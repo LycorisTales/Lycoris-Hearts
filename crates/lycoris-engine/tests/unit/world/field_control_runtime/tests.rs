@@ -216,6 +216,60 @@ fn resident_clock_does_not_own_field_input_but_message_window_does() {
 }
 
 #[test]
+fn clock_input_obeys_live_event_and_conversation_ownership() -> io::Result<()> {
+    use crate::message::{clock_window::CLOCK_WINDOW_ID, window::WindowProcessState};
+
+    for blocked_by in [0, 99, u32::MAX] {
+        let (mut world, _, mut interpreter) = field_world()?;
+        world
+            .messages
+            .windows
+            .set_overlay_running(crate::message::window::Overlay::Field, true);
+        let pad = Ps2PadState {
+            connected: true,
+            held: crate::pad::L1,
+            ..Default::default()
+        };
+        if blocked_by == u32::MAX {
+            world.talk_action_running = true;
+        } else {
+            interpreter.flags.set(blocked_by, true);
+        }
+        world.run_field_control(&mut FieldAssets, 1.0, pad, &mut interpreter)?;
+        let clock =
+            |world: &World| match &world.messages.windows.get(CLOCK_WINDOW_ID).unwrap().state {
+                WindowProcessState::Clock(clock) => clock.framed_in(),
+                _ => panic!("resident clock process missing"),
+            };
+        assert!(
+            !clock(&world),
+            "clock opened while owner {blocked_by} blocked field input"
+        );
+
+        world.talk_action_running = false;
+        interpreter.flags.set(0, false);
+        interpreter.flags.set(99, false);
+        world.run_field_control(&mut FieldAssets, 1.0, pad, &mut interpreter)?;
+        assert!(
+            clock(&world),
+            "holding L1 after the owner releases opens the clock"
+        );
+
+        world.talk_action_running = true;
+        world.run_field_control(&mut FieldAssets, 1.0, pad, &mut interpreter)?;
+        assert!(world.messages.windows.session_clock_invalidated);
+        world.messages.windows.run(1, 1.0, None, None);
+        if let WindowProcessState::Clock(clock) =
+            &world.messages.windows.get(CLOCK_WINDOW_ID).unwrap().state
+        {
+            assert!(!clock.framed_in());
+            assert!(clock.snapshot().exit_elapsed_frames.is_some());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn successful_talk_replaces_running_lasting_motion_with_idle_one() {
     let mut intent = select_intent(2.0, 1.0, 90.0, true, 0, 1, 1);
     let running_yaw = intent.yaw;

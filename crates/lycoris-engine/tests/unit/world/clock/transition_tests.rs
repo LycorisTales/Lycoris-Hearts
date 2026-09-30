@@ -35,6 +35,175 @@ fn state(sub_state: u8) -> TimeTransition {
         load_hold: 0,
     }
 }
+
+fn staged_clock_map(
+    accuracy: crate::accuracy::AccuracyPolicy,
+    status: u16,
+    displayed: Option<u32>,
+) -> (World, Interpreter) {
+    let (mut world, interpreter) = setup();
+    world.policy.accuracy = accuracy;
+    world.policy.current_character = 6;
+    world.map.displayed = displayed;
+    world.map.next_load_serial = 13;
+    world.map.slots =
+        crate::background::BackgroundSlots::from_slots(std::array::from_fn(|index| {
+            let (map, status, serial) = match index {
+                0 => (42, status, Some(11)),
+                1 => (73, 4, Some(12)),
+                _ => (0, 0, None),
+            };
+            crate::background::BackgroundSlot {
+                map,
+                status,
+                flags: 0,
+                resource: serial.map(|serial| crate::world::MapResource {
+                    map: u32::from(map),
+                    serial,
+                    disk: None,
+                }),
+            }
+        }));
+    world.entry_context.set_map(19);
+    world.entry_context.set_stand(5);
+    world
+        .entry_context
+        .set_saved(Some([91.0, 92.0, 93.0, 1.0]), Some([0.7, 0.8, 0.9, 0.0]));
+    world.map.time_transition = Some(state(4));
+    (world, interpreter)
+}
+
+#[test]
+fn same_or_zero_person_map_reuses_raw_resource_and_saves_or_clears_pose() -> io::Result<()> {
+    use crate::accuracy::AccuracyPolicy;
+    for accuracy in [AccuracyPolicy::Strict, AccuracyPolicy::Preview] {
+        for (status, displayed) in [(4, None), (0x40, Some(42)), (4, Some(81))] {
+            for person_map in [0, 42] {
+                for actor_present in [false, true] {
+                    let (mut world, mut interpreter) =
+                        staged_clock_map(accuracy, status, displayed);
+                    world.persons.get_mut(6).unwrap().map = person_map;
+                    if actor_present {
+                        let crate::actors::CreateOutcome::Created(id) =
+                            world.actors.create(6, 0, None, 0)?
+                        else {
+                            panic!("synthetic hero was not created");
+                        };
+                        let actor = world.actors.get_mut(id).unwrap();
+                        actor.placement.position = crate::placement::Vector3::new(12.0, 23.0, 34.0);
+                        actor.placement.posture = crate::placement::Posture {
+                            pitch: 0.1,
+                            yaw: 0.2,
+                            roll: 0.3,
+                        };
+                    }
+                    let resource = world.map.slots.slots()[0].resource;
+                    world.take_events();
+
+                    world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
+
+                    assert_eq!(world.map.time_transition.unwrap().sub_state, 5);
+                    assert_eq!(world.map.displayed, None);
+                    assert_eq!(world.map.slots.slots()[0].map, 0);
+                    assert_eq!(world.map.slots.slots()[0].status, 0);
+                    assert_eq!(world.map.slots.slots()[0].resource, None);
+                    assert_eq!(world.map.slots.slots()[1].map, 42);
+                    assert_eq!(
+                        world.map.slots.slots()[1].status,
+                        if status == 0x40 { 0x2000 } else { 4 }
+                    );
+                    assert_eq!(world.map.slots.slots()[1].resource, resource);
+                    assert_eq!(world.map.next_load_serial, 13);
+                    assert_eq!(world.entry_context.map(), 42);
+                    assert_eq!(world.entry_context.stand(), 0);
+                    assert_eq!(
+                        world.entry_context.position,
+                        if actor_present {
+                            [12.0, 23.0, 34.0, 1.0]
+                        } else {
+                            [0.0; 4]
+                        }
+                    );
+                    assert_eq!(
+                        world.entry_context.rotation,
+                        if actor_present {
+                            [0.1, 0.2, 0.3, 0.0]
+                        } else {
+                            [0.0; 4]
+                        }
+                    );
+                    assert!(world.persons.requested_refresh);
+                    assert!(!world.take_events().iter().any(|event| matches!(
+                        event,
+                        crate::world::SessionEvent::MapLoadRequested { .. }
+                    )));
+
+                    world.map.time_transition.as_mut().unwrap().sub_state = 7;
+                    world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
+                    assert_eq!(world.map.time_transition.unwrap().sub_state, 8);
+                    let transition = world.map.transition.unwrap();
+                    assert_eq!(transition.to_slot, 1);
+                    assert_eq!(transition.map, 42);
+                    assert_eq!(transition.flags, STEP4_CHANGE_MAP_FLAGS);
+                    assert_eq!(world.map.slots.slots()[1].resource, resource);
+                    assert_eq!(world.map.displayed, None);
+                    assert!(world.accuracy_fault.is_none());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn different_person_map_loads_destination_and_preserves_outgoing_entry_pose() -> io::Result<()> {
+    use crate::accuracy::AccuracyPolicy;
+    for accuracy in [AccuracyPolicy::Strict, AccuracyPolicy::Preview] {
+        for (status, displayed) in [(4, None), (0x40, Some(42)), (4, Some(81))] {
+            let (mut world, mut interpreter) = staged_clock_map(accuracy, status, displayed);
+            world.persons.get_mut(6).unwrap().map = 81;
+            let outgoing = world.map.slots.slots()[0].resource;
+            let entry = world.entry_context;
+            world.take_events();
+
+            world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
+
+            assert_eq!(world.map.time_transition.unwrap().sub_state, 5);
+            assert_eq!(world.map.slots.slots()[0].map, 42);
+            assert_eq!(world.map.slots.slots()[0].status, status);
+            assert_eq!(world.map.slots.slots()[0].resource, outgoing);
+            assert_eq!(world.map.displayed, displayed);
+            assert_eq!(world.map.slots.slots()[1].map, 81);
+            assert_eq!(world.map.slots.slots()[1].status, 2);
+            let destination = world.map.slots.slots()[1].resource.unwrap();
+            assert_eq!(destination.map, 81);
+            assert_eq!(destination.serial, 13);
+            assert_eq!(world.map.next_load_serial, 14);
+            assert_eq!(world.entry_context.map(), 42);
+            assert_eq!(world.entry_context.stand(), entry.stand());
+            assert_eq!(world.entry_context.position, entry.position);
+            assert_eq!(world.entry_context.rotation, entry.rotation);
+            assert_eq!(
+                world
+                    .take_events()
+                    .iter()
+                    .filter(|event| matches!(
+                        event,
+                        crate::world::SessionEvent::MapLoadRequested {
+                            slot: 1,
+                            map: 81,
+                            ..
+                        }
+                    ))
+                    .count(),
+                1
+            );
+            assert!(world.accuracy_fault.is_none());
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn live_field_reaction_halts_both_counters_until_ownership_ends() {
     let (mut world, interpreter) = setup();

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "particle_relayout_tests.rs"]
+mod particle_relayout_tests;
+
 #[test]
 fn strict_render_guards_select_only_activated_missing_states() {
     assert!(!unsupported_blend(BlendMode::Opaque));

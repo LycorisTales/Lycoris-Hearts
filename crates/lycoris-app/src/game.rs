@@ -2000,7 +2000,7 @@ impl Game {
             if self.persist_boot_source
                 && let Err(error) = self.settings.save()
             {
-                self.error = Some(format!("Could not save the Remember setting: {error}"));
+                self.error = Some(format!("Could not save the Auto-Load setting: {error}"));
             }
         }
         if startup_settings {

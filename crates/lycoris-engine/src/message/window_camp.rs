@@ -1268,7 +1268,6 @@ impl CampStyleWindow {
     /// Called only after the world commits the requested native mutation.
     pub fn resolve_event_party(&mut self) {
         if self.event_party.pending.take().is_some() {
-            self.card = None;
             self.event_party.phase = super::event_party::Phase::End;
         }
     }
@@ -1391,15 +1390,21 @@ impl CampStyleWindow {
             }
             Phase::In | Phase::Out | Phase::Breakup => {
                 // The native branch requires BOTH settled animation and Cross.
-                if self.card.is_some()
+                let has_notice = self.card.is_some()
+                    && !(self.event_party.phase == Phase::In
+                        && self.event_party.incoming == 0
+                        && self.event_party.outgoing != 0);
+                if has_notice
                     && (self.event_party.settled != Some(true)
                         || input != Some(WindowInput::Confirm))
                 {
                     return;
                 }
                 if self.event_party.phase == Phase::Out {
-                    self.card = (self.event_party.incoming != 0).then(CampCard::default);
-                    self.variant = 2;
+                    if self.event_party.incoming != 0 {
+                        self.card = Some(CampCard::default());
+                        self.variant = 2;
+                    }
                     self.event_party.settled = None;
                     self.event_party.phase = Phase::In;
                 } else {
@@ -1420,6 +1425,12 @@ impl CampStyleWindow {
             Phase::End => {
                 self.result = CAMP_RESULT_DONE;
                 self.event_party.phase = Phase::Done;
+                // The answer is visible while the notice plays its exit. The
+                // base publishes idle only after the last child has retired.
+                if self.card.is_some() {
+                    self.card_exiting = true;
+                    self.card_exit_clock_bits = 0.0f32.to_bits();
+                }
             }
             Phase::Idle | Phase::Pending | Phase::Done => {}
         }
@@ -1458,7 +1469,7 @@ impl CampStyleWindow {
             self.manager_elements = self.manager_elements.saturating_sub(1);
         }
 
-        if self.card.is_some() {
+        if self.card.is_some() && !self.card_exiting {
             self.card_exiting = true;
             self.card_exit_clock_bits = 0.0f32.to_bits();
         }
@@ -2504,6 +2515,16 @@ impl CampStyleWindow {
                 && self.warp_region.is_some()
                 && self.result == CAMP_RESULT_RUNNING
                 && !self.warp_fade_working;
+        }
+        if self.is_event_party()
+            && matches!(
+                self.event_party.phase,
+                super::event_party::Phase::Pending
+                    | super::event_party::Phase::End
+                    | super::event_party::Phase::Done
+            )
+        {
+            return false;
         }
         self.card.is_some_and(|card| card.working)
     }

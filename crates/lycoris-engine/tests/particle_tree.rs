@@ -947,3 +947,61 @@ fn the_particle_sampler_is_handed_backgroundprocess_00287b1c_play_records() -> i
     assert_eq!(assets.counter, world.map.animation.evaluated_frame());
     Ok(())
 }
+
+#[test]
+fn scaled_particle_engine_preserves_birth_world_position() -> io::Result<()> {
+    let frames = [
+        [
+            [0.0, 2.0, 0.0, 0.0],
+            [-0.5, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.5, 0.0],
+            [10.0, -20.0, 30.0, 1.0],
+        ],
+        [
+            [1.25, 0.25, 0.0, 0.0],
+            [0.0, 0.75, 0.125, 0.0],
+            [0.0, 0.0, 1.5, 0.0],
+            [-70.0, 15.0, 90.0, 1.0],
+        ],
+    ];
+    for engine in frames {
+        for origin in [[37.0, -91.0, 640.0], [-3010.0, 700.0, -1800.0]] {
+            let mut node = emitter(0, false, -1)?;
+            node.parameters.volume = parameters::Volume::Point;
+            node.parameters.life = parameters::Life::Never;
+            let mut world = ParticleWorld::new(0, 0);
+            let id = world.add_tree(&[node])?[0];
+            let mut source = math::IDENTITY;
+            source[3] = [origin[0], origin[1], origin[2], 1.0];
+            world.set_live_frame(id, source, Some(engine));
+            assert_eq!(world.emit_now(id, 1, None), 1);
+            let mut drawn = Vec::new();
+            world.world_sprite_elements(1, &mut drawn);
+            assert_eq!(drawn.len(), 1);
+            for (actual, expected) in drawn[0].position[..3].iter().zip(origin) {
+                assert!(
+                    (actual - expected).abs() < 0.002,
+                    "scaled engine moved particle birth: {:?} != {origin:?}",
+                    drawn[0].position
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn particle_inverse_preserves_native_unit_basis_fast_path() {
+    let mut near_unit = math::IDENTITY;
+    near_unit[0][0] += 0.0000005;
+    near_unit[3] = [12.0, -7.0, 20.0, 1.0];
+    assert_eq!(math::inverse(&near_unit), math::inverse_rotate(&near_unit));
+    let mut scaled = near_unit;
+    scaled[0][0] = 1.25;
+    assert_ne!(math::inverse(&scaled), math::inverse_rotate(&scaled));
+    let source = [31.0, -19.0, 43.0, 1.0];
+    let restored = math::transform(math::transform(source, &math::inverse(&scaled)), &scaled);
+    for (actual, expected) in restored.into_iter().zip(source) {
+        assert!((actual - expected).abs() < 0.00001);
+    }
+}

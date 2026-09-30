@@ -1,4 +1,4 @@
-//! USA Save/Load source PAF3 (runtime17), texture31/35 in slots17/18.
+//! Save/Load source PAF3 (runtime17), texture31/35 in slots17/18.
 //! Geometry comes only from PAF. Storage and animation clocks are caller-owned.
 use crate::{
     camp_dynamic_draw, item_window_draw,
@@ -602,16 +602,30 @@ fn compose_inner(
                 offset,
                 &sjis(
                     font,
-                    &[
-                        0x82, 0x6f, 0x82, 0x8c, 0x82, 0x81, 0x82, 0x99, 0x82, 0x89, 0x82, 0x8e,
-                        0x82, 0x87, 0x81, 0x40, 0x82, 0x73, 0x82, 0x89, 0x82, 0x8d, 0x82, 0x85,
-                    ],
+                    if font.build() == lycoris_core::GameBuild::Japan {
+                        &[
+                            0x82, 0x6f, 0x82, 0x6b, 0x82, 0x60, 0x82, 0x78, 0x82, 0x73, 0x82, 0x68,
+                            0x82, 0x6c, 0x82, 0x64,
+                        ]
+                    } else {
+                        &[
+                            0x82, 0x6f, 0x82, 0x8c, 0x82, 0x81, 0x82, 0x99, 0x82, 0x89, 0x82, 0x8e,
+                            0x82, 0x87, 0x81, 0x40, 0x82, 0x73, 0x82, 0x89, 0x82, 0x8d, 0x82, 0x85,
+                        ]
+                    },
                 )?,
                 mode,
                 &mut sequence,
                 diagnostics,
             )?;
-            let mut level = sjis(font, &[0x82, 0x6b, 0x82, 0x96, 0x82, 0x8c, 0x81, 0x40])?;
+            let mut level = sjis(
+                font,
+                if font.build() == lycoris_core::GameBuild::Japan {
+                    &[0x82, 0x6b, 0x82, 0x96]
+                } else {
+                    &[0x82, 0x6b, 0x82, 0x96, 0x82, 0x8c, 0x81, 0x40]
+                },
+            )?;
             level.extend(wide_number(font, u32::from(row.level), 2, false)?);
             words(
                 items,

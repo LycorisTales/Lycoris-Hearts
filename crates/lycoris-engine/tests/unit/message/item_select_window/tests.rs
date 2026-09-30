@@ -316,12 +316,18 @@ fn bought_equipment_offers_native_equip_choice() {
                 Some(ItemSelectAction::Equip { player, item: 11 })
             );
             assert_eq!(window.focus, ItemSelectFocus::List);
+            assert!(window.equipment_pending);
+            assert!(!window.accepting_input());
+            window.run(1.0, Some(WindowInput::Cancel));
+            assert_eq!(window.phase, ItemSelectPhase::Active);
+            window.equipment_pending = false;
+            assert!(window.accepting_input());
             assert_eq!(window.outgoing_focus, Some(ItemSelectFocus::Equip));
             assert!(
                 !window.outgoing_values.unwrap().closing_quantity,
                 "Equip frame-out must not resurrect count/subtotal"
             );
-            window.run(8.0, None);
+            window.run(7.0, None);
             assert_eq!(window.outgoing_focus, Some(ItemSelectFocus::Equip));
             window.run(1.0, None);
             assert_eq!(

@@ -193,6 +193,9 @@ impl ItemGetWindow {
                         _ => ItemGetPhase::Finished,
                     };
                     self.clock_bits = 0;
+                    if self.phase == ItemGetPhase::Finished {
+                        self.result = -1;
+                    }
                 }
             }
             ItemGetPhase::Active => {
@@ -215,6 +218,7 @@ impl ItemGetWindow {
     pub fn failure_talk_finished(&mut self) {
         if self.phase == ItemGetPhase::FailureTalk {
             self.phase = ItemGetPhase::Finished;
+            self.result = -1;
         }
     }
     #[must_use]
@@ -238,3 +242,7 @@ impl ItemGetWindow {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/message/field_item_get/tests.rs"]
+mod tests;

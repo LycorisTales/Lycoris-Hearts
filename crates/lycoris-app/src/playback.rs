@@ -1968,27 +1968,23 @@ struct CollectionClock {
 /// this tick under this host epoch. Initial startup therefore keeps its existing
 /// audio gate, and an older seek to the same numeric tick cannot authorize a new
 /// session or epoch.
+/// Transition endpoints keep the ordinary audio gate: simulation can run ahead
+/// of the presenter, so admitting an endpoint immediately would discard the
+/// intermediate fade pictures that are still due before it.
 pub(crate) fn held_picture_admission_tick(
     status: &crate::simulation_worker::SimulationStatus,
 ) -> Option<Tick> {
     let capture = status
         .capture_hold_pending
         .filter(|pending| *pending == status.tick);
-    capture
-        .or_else(|| {
-            status
-                .transition_picture_pending
-                .map(|(tick, _)| tick)
-                .filter(|pending| *pending == status.tick)
+    capture.or_else(|| {
+        status.first_picture_pending.filter(|pending| {
+            *pending == status.tick
+                && status.seek_reports.last().is_some_and(|seek| {
+                    !seek.cancelled && seek.epoch == status.epoch && seek.target == pending.0
+                })
         })
-        .or_else(|| {
-            status.first_picture_pending.filter(|pending| {
-                *pending == status.tick
-                    && status.seek_reports.last().is_some_and(|seek| {
-                        !seek.cancelled && seek.epoch == status.epoch && seek.target == pending.0
-                    })
-            })
-        })
+    })
 }
 
 const PENDING_PICTURES: usize = 2;

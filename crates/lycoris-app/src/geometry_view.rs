@@ -1187,28 +1187,7 @@ impl GeometryView {
                 self.scene.bustup_item_count(),
             );
         }
-        let bustup = match self.scene.bustup_camera()? {
-            Some((camera, draw)) => {
-                // The same rule as the scene's own camera: this path
-                // letterboxes by **restricting the viewport**, never by
-                // scaling the projection, so the clip rows are the camera's
-                // own.
-                let clip = camera.wgpu_clip()?;
-                let drawn = self
-                    .scene
-                    .prepare_bustup(queue, &clip, camera.view(), &camera)?;
-                if std::env::var_os("LYCORIS_BUSTUP_PROBE").is_some() {
-                    eprintln!(
-                        "BUSTUPPROBE camera world {:?} nudge {:?} offset {:?} drawn {drawn}",
-                        camera.world()[1],
-                        draw.nudge,
-                        draw.offset
-                    );
-                }
-                drawn.then_some(draw)
-            }
-            None => None,
-        };
+        let bustups = self.scene.prepare_bustups(queue)?;
         let split = resolve_at.is_some() && !shadows.is_empty();
         let filters = self.scene.frame_filters();
         let mut wave_filter = self.wave_filter.borrow_mut();
@@ -1460,7 +1439,7 @@ impl GeometryView {
             }
         }
 
-        let filter_before_bustup = bustup.is_some()
+        let filter_before_bustup = bustups.iter().any(Option::is_some)
             && request
                 .focus
                 .as_ref()
@@ -1483,7 +1462,7 @@ impl GeometryView {
             });
         }
 
-        if let Some(draw) = bustup {
+        for (portrait_index, draw) in bustups.into_iter().flatten().enumerate() {
             let target = if !multisampled {
                 view
             } else if slot == 0 {
@@ -1505,7 +1484,11 @@ impl GeometryView {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth_view,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: if portrait_index == 0 {
+                            wgpu::LoadOp::Clear(1.0)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -1538,7 +1521,7 @@ impl GeometryView {
                     pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                 }
             }
-            self.scene.encode_bustup(&mut pass)?;
+            self.scene.encode_bustup(&mut pass, draw.slot)?;
         }
         let recorded = started.map(|start| start.elapsed().as_secs_f64() * 1000.0);
         let finish_started = record_started.map(|start| {

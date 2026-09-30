@@ -44,6 +44,7 @@ mod face;
 mod fade;
 mod flags;
 mod fog_colour_anim;
+mod generic_actor_dialogue;
 mod head_look;
 mod hero_loading;
 mod interpreter;

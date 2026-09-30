@@ -50,6 +50,174 @@ struct NoAssets;
 impl crate::world::EventAssets for NoAssets {}
 
 #[test]
+fn placed_map_remains_the_person_destination_for_time_resync() -> io::Result<()> {
+    struct Assets;
+    impl crate::world::EventAssets for Assets {
+        fn packing_file_size(&mut self, _: u16) -> io::Result<Option<u64>> {
+            Ok(Some(0))
+        }
+    }
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.persons.initialized = true;
+    world.policy.current_character = 7;
+    world.persons.get_mut(7).unwrap().map = 11;
+    world.persons.get_mut(7).unwrap().flags[2] |= 16;
+    world.actors.create(7, 0, None, 0)?;
+    world.map.displayed = Some(11);
+    world.entry_context.set_map(11);
+    world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|index| {
+        let map = match index {
+            0 => 11,
+            1 => 23,
+            _ => 0,
+        };
+        BackgroundSlot {
+            map,
+            status: if index == 0 {
+                0x40
+            } else if index == 1 {
+                4
+            } else {
+                0
+            },
+            flags: 0,
+            resource: (index < 2).then_some(crate::world::MapResource {
+                serial: index as u64 + 1,
+                map: u32::from(map),
+                disk: None,
+            }),
+        }
+    }));
+    assert_eq!(change_map(&mut world, 1, 0x11), ChangeMapResult::Started);
+    for _ in 0..16 {
+        process(&mut world, &mut Assets)?;
+    }
+    assert!(world.map.transition.is_none());
+    assert_eq!(world.map.displayed, Some(23));
+    assert_eq!(world.persons.get(7).unwrap().map, 23);
+    assert_eq!(world.persons.get(7).unwrap().flags[2] & 16, 0);
+    assert_eq!(world.persons.map_requests, vec![(7, 3)]);
+    let destination = world.map.slots.slots()[0].resource;
+
+    world.map.time_transition = Some(crate::world::clock::TimeTransition {
+        mode: 1,
+        target_hour: 7,
+        target_minute: 0,
+        step: 4,
+        sub_state: 4,
+        started_tick: 0,
+        applied_tick: None,
+        load_hold: 0,
+    });
+    let mut interpreter = crate::interpreter::Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    world.run_time_transition_scripts(&mut interpreter, &mut Assets)?;
+    assert_eq!(world.map.slots.slots()[1].resource, destination);
+    assert_eq!(world.map.slots.slots()[1].map, 23);
+    assert_eq!(world.map.slots.slots()[0].map, 0);
+    Ok(())
+}
+
+#[test]
+fn personal_map_publication_obeys_placement_and_actor_gates() -> io::Result<()> {
+    for (argument, variant, map, expected, follow) in [
+        (0, Some(0), 23, 11, false),
+        (1, None, 23, 11, false),
+        (1, Some(1), 23, 11, false),
+        (1, Some(0), 9999, 11, true),
+    ] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        world.persons.initialized = true;
+        world.policy.current_character = 7;
+        world.persons.get_mut(7).unwrap().map = 11;
+        if let Some(variant) = variant {
+            world.actors.create(7, variant, None, 0)?;
+        }
+        world.map.slots =
+            BackgroundSlots::from_slots(std::array::from_fn(|index| BackgroundSlot {
+                map: if index == 0 { map } else { 0 },
+                status: if index == 0 { 4 } else { 0 },
+                flags: 0,
+                resource: (index == 0).then_some(crate::world::MapResource {
+                    serial: 1,
+                    map: u32::from(map),
+                    disk: None,
+                }),
+            }));
+        setting_map(&mut world, &mut NoAssets, argument)?;
+        assert_eq!(world.persons.get(7).unwrap().map, expected);
+        assert_eq!(world.persons.get(7).unwrap().flags[2] & 16 != 0, follow);
+    }
+    Ok(())
+}
+
+#[test]
+fn field_map_load_waits_for_attachment_regardless_of_session_origin() -> io::Result<()> {
+    use crate::{accuracy::AccuracyPolicy, game_state::SeedSource};
+    struct Assets;
+    impl crate::world::EventAssets for Assets {
+        fn event_script(&mut self, _: i32, _: u32) -> io::Result<Option<std::sync::Arc<[u8]>>> {
+            let mut payload = b"EVD\x01".to_vec();
+            payload.extend_from_slice(&[0; 12]);
+            Ok(Some(payload.into()))
+        }
+    }
+    for source in [SeedSource::NewGame, SeedSource::DebugR2] {
+        for accuracy in [AccuracyPolicy::Strict, AccuracyPolicy::Preview] {
+            for mode in [1, 3] {
+                let mut seed = crate::game_state::SessionSeed::blank(
+                    GameBuild::Usa,
+                    "synthetic-source".into(),
+                    std::sync::Arc::from(vec![0; 1024 * 28]),
+                )?;
+                seed.ready_mut().unwrap().provenance.source = source;
+                let mut world = World::new(
+                    GameBuild::Usa,
+                    PlaybackPolicy {
+                        accuracy,
+                        map_load_completes_immediately: false,
+                        ..PlaybackPolicy::default()
+                    },
+                );
+                world.install_session_seed(seed.ready().unwrap().clone());
+                world.field_active = true;
+                world.event_file = Some(7);
+                world.background_load(
+                    &mut Assets,
+                    crate::commands::request::RequestOrigin {
+                        tick: 1,
+                        slot: 0,
+                        mode,
+                        script: 1,
+                    },
+                    crate::background::BackgroundLoad {
+                        slot: 0,
+                        map: 42,
+                        option: false,
+                    },
+                )?;
+                let resource = world.map.slots.slots()[0].resource.unwrap();
+                world.run_background(&mut Assets, 1.0)?;
+                assert_eq!(world.map.slots.slots()[0].status, 2);
+                assert_eq!(world.map.displayed, None);
+                world.complete_map_request(resource);
+                world.run_background(&mut Assets, 1.0)?;
+                assert_eq!(world.map.slots.slots()[0].status, 4);
+                assert_eq!(world.map.displayed, None);
+                assert!(world.pending_script_starts.is_empty());
+                setting_map(&mut world, &mut Assets, 0)?;
+                assert_eq!(world.map.slots.slots()[0].status, 0x40);
+                assert_eq!(world.map.displayed, Some(42));
+                assert!(world.pending_script_starts.is_empty());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn script_and_stand_queries_use_attached_data_before_scene_publication() -> io::Result<()> {
     use crate::interpreter::ScriptHost;
     use std::sync::Arc;

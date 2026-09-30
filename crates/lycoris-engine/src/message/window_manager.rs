@@ -618,6 +618,20 @@ impl WindowRuntime {
             })
     }
 
+    pub fn shop_equipment_pending(&self) -> bool {
+        self.processes.iter().any(|process| {
+            matches!(&process.state, WindowProcessState::ItemSelect(window) if window.equipment_pending)
+        })
+    }
+
+    pub fn finish_shop_equipment(&mut self) {
+        for process in &mut self.processes {
+            if let WindowProcessState::ItemSelect(window) = &mut process.state {
+                window.equipment_pending = false;
+            }
+        }
+    }
+
     /// The live party and money that camp classes read from game state.
     /// The world refreshes both before every window Run.
     pub fn set_session(&mut self, party: &[u16], money: i64, map: u32) {
@@ -801,6 +815,7 @@ impl WindowRuntime {
         options: super::layout::LaidPage,
         main_block: window::BoxTextBlock,
         option_block: window::BoxTextBlock,
+        metrics: window::BoxTextMetrics,
     ) -> bool {
         let Some(process) = self
             .processes
@@ -810,7 +825,7 @@ impl WindowRuntime {
             return false;
         };
         if let WindowProcessState::MessageBox(window) = &mut process.state {
-            window.attach_text(main_block, option_block);
+            window.attach_text_with_metrics(main_block, option_block, metrics);
         }
         process.text = vec![main, options];
         true

@@ -239,3 +239,251 @@ fn real_map994_circle_starts_blackjack_talk_and_reaches_service_ui() -> io::Resu
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires LYCORIS_GAME_PATH source; purchase armor, equip and leave shop"]
+fn shop_armor_purchase_restores_visible_moving_hero() -> io::Result<()> {
+    use lycoris_engine::message::item_select_window::{ItemSelectFocus, ItemSelectPhase};
+    use lycoris_engine::pad::{CROSS, DOWN};
+    let mut request = request()?;
+    request.accuracy_preview = true;
+    request.starting_map = None;
+    let (initial, _) = start_session(&request, || false)?;
+    let mut seed = initial.world().session_seed.clone().unwrap();
+    let position = [-542.0f32, -2.0, 1300.0, 1.0];
+    let posture = [0.0f32, 0.0, 0.0, 1.0];
+    let location = ReturnLocation {
+        map: 994,
+        position: [-542, -2, 1300],
+    };
+    seed.entry.active_map = Some(994);
+    seed.entry.return_location = Some(location);
+    seed.entry.hero_position = position.map(f32::to_bits);
+    seed.entry.hero_posture = posture.map(f32::to_bits);
+    seed.state.config.set_return_location(location);
+    seed.state.config.set_hero_position(position);
+    seed.state.config.set_hero_posture(posture);
+    seed.state.config.set_startup_script(0, 0);
+    seed.state.set_config_event_flag(0, false);
+    seed.state
+        .set_config_event_flag(lycoris_engine::flags::GAME_MODE_CHANGED_FLAG, false);
+    seed.state.people.get_mut(1).unwrap().set_money(1_000);
+    request.session_seed = Some(SessionSeed::Ready(Box::new(seed)));
+    let (mut session, facts) = start_session(&request, || false)?;
+    let mut pad = Ps2PadState::default();
+    let step = |session: &mut lycoris_engine::session::PlaybackSession,
+                pad: &mut Ps2PadState,
+                held,
+                sticks|
+     -> io::Result<()> {
+        pad.sample(true, held, sticks, [0; 12]);
+        session.set_pad_state(*pad);
+        run_with_capture_feedback(session)
+    };
+    let shop = |session: &lycoris_engine::session::PlaybackSession| {
+        session.world().messages.windows.publish().item_select
+    };
+    for tick in 0..1600 {
+        if shop(&session).is_some_and(|w| w.subtype == 8 && w.phase == ItemSelectPhase::Active) {
+            break;
+        }
+        let held = if tick % 24 == 0 {
+            if let Some(menu) = session
+                .world()
+                .messages
+                .windows
+                .publish()
+                .message_box
+                .filter(|menu| menu.rows == 13)
+            {
+                if menu.cursor == 4 { CROSS } else { DOWN }
+            } else if session.world().talk.snapshot.window_open() {
+                CROSS
+            } else {
+                CIRCLE
+            }
+        } else {
+            0
+        };
+        step(&mut session, &mut pad, held, [128; 4])?;
+    }
+    let window = shop(&session).ok_or_else(|| {
+        io::Error::other(format!(
+            "shop not reached; talk={:?} flags={:?}",
+            (
+                session.world().talk.snapshot.packet,
+                session.world().messages.windows.open_ids(),
+                session
+                    .world()
+                    .messages
+                    .windows
+                    .publish()
+                    .message_box
+                    .map(|w| (w.cursor, w.rows, w.stage))
+            ),
+            session.world().input_context()
+        ))
+    })?;
+    assert_eq!(window.subtype, 8);
+    let before_model = session
+        .world()
+        .actors
+        .get(session.world().actors.find(1, 0).unwrap())
+        .unwrap()
+        .modelling_selector;
+    let (target, expected_model) = {
+        let seed = session.world().session_seed.as_ref().unwrap();
+        let parameters = lycoris_formats::item_parameters::ItemParameters::parse(
+            &seed.resources.item_parameters,
+            1024,
+        )?;
+        window
+            .rows
+            .iter()
+            .enumerate()
+            .find_map(|(index, row)| {
+                let record = parameters.record(u32::from(row.item)).ok()?;
+                (row.kind == 2
+                    && row.price == 100
+                    && Some(record.modeling_value() as u8) != before_model)
+                    .then_some((index, record.modeling_value() as u8))
+            })
+            .ok_or_else(|| io::Error::other("shop has no affordable alternate armor"))?
+    };
+    let item = window.rows[target].item;
+    assert!(
+        window.money >= 100,
+        "purchase fixture must provide sufficient funds"
+    );
+    let press = |session: &mut lycoris_engine::session::PlaybackSession,
+                 pad: &mut Ps2PadState,
+                 held|
+     -> io::Result<()> {
+        step(session, pad, held, [128; 4])?;
+        for _ in 0..24 {
+            step(session, pad, 0, [128; 4])?;
+        }
+        Ok(())
+    };
+    for _ in 0..window.rows.len() {
+        if shop(&session).unwrap().cursor == target {
+            break;
+        }
+        press(&mut session, &mut pad, DOWN)?;
+    }
+    assert_eq!(shop(&session).unwrap().cursor, target);
+    for expected in [
+        ItemSelectFocus::Quantity,
+        ItemSelectFocus::Confirm,
+        ItemSelectFocus::Equip,
+    ] {
+        press(&mut session, &mut pad, CROSS)?;
+        assert_eq!(shop(&session).unwrap().focus, expected);
+    }
+    let hero_id = session.world().actors.find(1, 0).unwrap();
+    let placement = session.world().actors.get(hero_id).unwrap().placement;
+    let previous_animation = session
+        .world()
+        .actors
+        .get(hero_id)
+        .unwrap()
+        .animation_slot(1);
+    step(&mut session, &mut pad, CROSS, [128; 4])?;
+    let mut saw_pending = shop(&session).unwrap().equipment_pending;
+    let mut loaded = false;
+    for _ in 0..600 {
+        step(&mut session, &mut pad, 0, [128; 4])?;
+        saw_pending |= shop(&session).unwrap().equipment_pending;
+        if !shop(&session).unwrap().equipment_pending {
+            loaded = true;
+            break;
+        }
+    }
+    assert!(saw_pending, "equip must wait for model/animation reads");
+    assert!(loaded, "shop model completion did not release its wait");
+    let hero = session.world().actors.get(hero_id).unwrap();
+    assert_eq!(hero.modelling_selector, Some(expected_model));
+    assert!(hero.data_attached && !hero.render.no_render);
+    assert_eq!(hero.placement, placement);
+    assert_eq!(
+        hero.animation_slot(0),
+        Some(0x400 | u32::from(expected_model))
+    );
+    assert_eq!(
+        hero.animation_slot(1),
+        if expected_model == 3 {
+            Some(0x803)
+        } else {
+            previous_animation.or(Some(0x801))
+        }
+    );
+    assert_eq!(hero.shared_model_load.unwrap() & 0x3ff, 0);
+    assert!(hero.animation.field_lasting.is_some());
+    let person = session
+        .world()
+        .session_seed
+        .as_ref()
+        .unwrap()
+        .state
+        .people
+        .get(1)
+        .unwrap();
+    assert_eq!(person.armor_model(), expected_model);
+    assert!(
+        person
+            .inventory
+            .entries()
+            .any(|entry| entry.item() == item && entry.0[3] & 1 != 0)
+    );
+    for tick in 0..1200 {
+        if shop(&session).is_none() && !session.interpreter().flags.get(0) {
+            break;
+        }
+        let held = if tick % 24 == 0 {
+            if shop(&session).is_some() {
+                CIRCLE
+            } else if let Some(menu) = session
+                .world()
+                .messages
+                .windows
+                .publish()
+                .message_box
+                .filter(|menu| menu.rows == 13)
+            {
+                if menu.cursor == 12 { CROSS } else { DOWN }
+            } else {
+                CROSS
+            }
+        } else {
+            0
+        };
+        step(&mut session, &mut pad, held, [128; 4])?;
+    }
+    assert!(shop(&session).is_none(), "shop did not finish");
+    assert!(
+        !session.interpreter().flags.get(0),
+        "authored shop interaction did not release control"
+    );
+    let before = session
+        .world()
+        .actors
+        .get(hero_id)
+        .unwrap()
+        .placement
+        .position;
+    for _ in 0..45 {
+        step(&mut session, &mut pad, 0, [128, 255, 128, 128])?;
+    }
+    let hero = session.world().actors.get(hero_id).unwrap();
+    let after = hero.placement.position;
+    assert!(hero.data_attached && !hero.render.no_render);
+    assert!(
+        (after.x - before.x).abs() + (after.z - before.z).abs() > 1.0,
+        "hero failed to move after shop armor change: {before:?} -> {after:?}"
+    );
+    eprintln!(
+        "SHOP_ARMOR {:?} item={item} selector={expected_model} position={before:?}->{after:?}",
+        facts.build
+    );
+    Ok(())
+}

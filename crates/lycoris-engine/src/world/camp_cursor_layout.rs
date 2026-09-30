@@ -55,8 +55,8 @@ impl CampCursorLayout {
             182, 190, 192, 210, 212, 216, 218, 250, 252, 254, 258, 260, 262, 280, 290, 292, 512,
         ];
         for id in ids.into_iter().chain([
-            86, 88, 92, 136, 370, 374, 376, 378, 380, 556, 558, 562, 564, 568, 569, 570, 714, 715,
-            716, 717,
+            86, 88, 92, 128, 129, 134, 135, 136, 370, 374, 376, 378, 380, 556, 558, 562, 564, 568,
+            569, 570, 714, 715, 716, 717,
         ]) {
             if let Some(member) = archive.member(usize::from(id), &paf::Limits::default())? {
                 members.insert(id, Arc::new(member));
@@ -205,6 +205,34 @@ impl CampCursorLayout {
             }
         }
         admitted
+    }
+
+    pub fn run_items_parent(&self, menu: &mut CampMenu, wide: bool, sync: f32) -> bool {
+        if !menu.active || menu.items.is_none() {
+            menu.items_parent = None;
+            return true;
+        }
+        if menu.items_parent.is_none() {
+            let member = |id| {
+                self.members
+                    .get(&(id + u16::from(wide)))
+                    .filter(|p| p.duration != u16::MAX)
+                    .or_else(|| self.members.get(&id))
+                    .cloned()
+            };
+            let (Some(setup), Some(entry)) = (member(134), member(128)) else {
+                return false;
+            };
+            menu.items_parent = super::camp_items_parent::CampItemsParent::new(setup, entry, sync);
+        }
+        let Some(parent) = menu.items_parent.as_mut() else {
+            return false;
+        };
+        let usage = menu
+            .items_normal_usage
+            .filter(|_| menu.items.as_ref().is_some_and(|child| !child.special_bank));
+        parent.run_window(usage, sync);
+        true
     }
 
     pub fn party_card_object(&self, menu: &CampMenu, slot: u8, wide: bool) -> Option<CursorObject> {

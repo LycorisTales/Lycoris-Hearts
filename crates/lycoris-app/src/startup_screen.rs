@@ -76,7 +76,7 @@ pub(crate) fn show(
             actions.remember_changed = ui
                 .checkbox(
                     remember,
-                    egui::RichText::new("Remember").size(15.0 * control_scale),
+                    egui::RichText::new("Auto-Load").size(15.0 * control_scale),
                 )
                 .on_hover_text("Open this game automatically next time.")
                 .changed();

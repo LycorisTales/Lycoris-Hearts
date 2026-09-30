@@ -1582,6 +1582,18 @@ impl World {
         {
             self.refuse_accuracy("CB10c", "Camp party-card animation has no admitted finite PAF5 owner; preview retains the last admitted card geometry");
         }
+        if let Some(layout) = &self.camp_cursor_layout
+            && !layout.run_items_parent(
+                &mut self.game_mode.menu,
+                self.camera_system.display_option.widescreen(),
+                sync,
+            )
+        {
+            self.refuse_accuracy(
+                "CB10c",
+                "Camp item footer has no admitted finite animation source",
+            );
+        }
         self.game_mode.menu.track_cursor(sync);
         if let Some(layout) = &self.camp_cursor_layout
             && !self.game_mode.menu.run_native_cursor(

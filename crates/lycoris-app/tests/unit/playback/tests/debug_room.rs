@@ -5,6 +5,147 @@ const PARTY_FLOOR_SCRIPT: u32 = 117;
 const PARTY_WINDOW: u32 = 13;
 const PARTY_CONTACT: [f32; 3] = [-489.05798, -2.0, 1549.6149];
 
+#[test]
+#[ignore = "requires game source, LYCORIS_RESEARCH_EVENT and LYCORIS_RESEARCH_SCENE"]
+fn source_event_scene_transition() -> io::Result<()> {
+    let parameter = |key: &str| {
+        std::env::var(key)
+            .map_err(io::Error::other)?
+            .parse::<u32>()
+            .map_err(io::Error::other)
+    };
+    let event = u16::try_from(parameter("LYCORIS_RESEARCH_EVENT")?).map_err(io::Error::other)?;
+    let scene = parameter("LYCORIS_RESEARCH_SCENE")?;
+    let end_scene = std::env::var("LYCORIS_RESEARCH_END_SCENE")
+        .ok()
+        .map(|value| value.parse::<u32>().map_err(io::Error::other))
+        .transpose()?;
+    let continuation_ticks = std::env::var("LYCORIS_RESEARCH_TICKS")
+        .ok()
+        .map(|value| value.parse::<u32>().map_err(io::Error::other))
+        .transpose()?
+        .unwrap_or(300);
+    let chooser = std::env::var("LYCORIS_RESEARCH_CHOOSER").as_deref() == Ok("1");
+    let mut choices = std::env::var("LYCORIS_RESEARCH_CHOICES")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|value| !value.is_empty())
+        .map(|value| value.parse::<u8>().map_err(io::Error::other))
+        .collect::<io::Result<std::collections::VecDeque<_>>>()?;
+    let mut answered_choice = None;
+    let mut request = real_native_title_request()?;
+    let (assets, _, _) = lycoris_session_assets::SourceAssets::open(&request.game_path)?;
+    let (mut seed, report) = assets.session_initializer_assets()?.debug_r2_executed()?;
+    assert!(report.finished);
+    let ready = seed.ready_mut().unwrap();
+    ready.entry.active_map = None;
+    ready.state.config.set_startup_script(event, 1);
+    ready.state.set_config_event_flag(8000, chooser);
+    request.accuracy_preview = true;
+    request.field_entry = Some(lycoris_engine::game_state::SeedSource::DebugR2);
+    request.session_seed = Some(seed);
+    let (mut session, _) = start_session(&request, || false)?;
+    let mut pad = lycoris_engine::pad::Ps2PadState::default();
+    let mut staged = false;
+    let mut attached = false;
+    for tick in 0..1_200 {
+        let held = if chooser && tick % 32 == 16 {
+            lycoris_engine::pad::CIRCLE
+        } else {
+            0
+        };
+        sample_and_run(&mut session, &mut pad, held, [128; 4])?;
+        let slot = &session.world().map.slots.slots()[0];
+        staged |= u32::from(slot.map) == scene && slot.status & 0x40 == 0;
+        if session.world().map.displayed == Some(scene) {
+            attached = true;
+            assert!(staged, "source never staged its scene before attachment");
+            assert_eq!(slot.status & 0x40, 0x40);
+            break;
+        }
+    }
+    assert!(
+        attached,
+        "source event never attached scene: {}",
+        crate::lycostate::research_state::observation(&session)
+    );
+    let mut trace = std::env::var_os("LYCORIS_RESEARCH_OUT")
+        .map(|path| {
+            let path = PathBuf::from(path);
+            std::fs::create_dir_all(&path)?;
+            std::fs::File::create(path.join("event-continuation.jsonl"))
+        })
+        .transpose()?;
+    for tick in 0..continuation_ticks {
+        let mut held = if end_scene.is_some() && tick % 64 == 48 {
+            lycoris_engine::pad::CROSS
+        } else if chooser && tick % 32 == 16 {
+            lycoris_engine::pad::CIRCLE
+        } else {
+            0
+        };
+        if let Some(window) = session.world().messages.windows.input_window()
+            && window.id == 9
+            && answered_choice != Some(window.opened_tick)
+            && let Some(&row) = choices.front()
+            && let Some(choice) = session.world().messages.windows.publish().message_box
+        {
+            held = 0;
+            if tick % 8 == 0 && !choice.cursor_moving {
+                held = match choice.cursor.cmp(&row) {
+                    std::cmp::Ordering::Less => lycoris_engine::pad::DOWN,
+                    std::cmp::Ordering::Greater => lycoris_engine::pad::UP,
+                    std::cmp::Ordering::Equal => {
+                        answered_choice = Some(window.opened_tick);
+                        choices.pop_front();
+                        lycoris_engine::pad::CROSS
+                    }
+                };
+            }
+        }
+        sample_and_run(&mut session, &mut pad, held, [128; 4])?;
+        if let Some(trace) = trace.as_mut() {
+            use std::io::Write;
+            let mut observation = crate::lycostate::research_state::observation(&session);
+            observation["controlled_person_map"] = serde_json::json!(
+                session
+                    .world()
+                    .persons
+                    .get(session.world().policy.current_character)
+                    .map(|person| person.map)
+            );
+            observation["input_context"] =
+                serde_json::json!(format!("{:?}", session.world().input_context()));
+            serde_json::to_writer(&mut *trace, &observation)?;
+            writeln!(trace)?;
+        }
+    }
+    assert_eq!(
+        session.world().map.displayed,
+        Some(end_scene.unwrap_or(scene))
+    );
+    assert!(
+        choices.is_empty(),
+        "source did not consume the requested choices"
+    );
+    if end_scene.is_some() {
+        assert!(!session.interpreter().flags.get(0));
+        assert!(!session.interpreter().flags.get(99));
+        assert!(session.world().map.transition.is_none());
+        assert!(session.world().map.time_transition.is_none());
+        assert!(session.world().field_transition.is_none());
+        assert_eq!(
+            session.world().input_context(),
+            lycoris_engine::pad::InputContext::Overworld
+        );
+    }
+    eprintln!(
+        "EVENT_SCENE event={event} chooser={chooser} final={}",
+        crate::lycostate::research_state::observation(&session)
+    );
+    Ok(())
+}
+
 fn sample_and_run(
     session: &mut PlaybackSession,
     pad: &mut lycoris_engine::pad::Ps2PadState,

@@ -104,16 +104,14 @@ impl World {
         pad: Ps2PadState,
         interpreter: &mut Interpreter,
     ) -> io::Result<()> {
-        let invalidated = self
-            .session_seed
-            .as_ref()
-            .is_some_and(|seed| seed.state.flags.get(0) || seed.state.flags.get(99));
+        let invalidated = interpreter.flags.get(0) || interpreter.flags.get(99);
+        let clock_invalidated = invalidated || self.talk_action_running;
         let lucky = self.lottery_lucky_effect();
         self.messages.windows.set_field_window_session(
             lucky,
             self.map.world_clock.current(),
-            !invalidated,
-            invalidated,
+            !clock_invalidated,
+            clock_invalidated,
         );
         if self
             .messages

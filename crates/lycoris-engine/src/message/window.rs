@@ -501,6 +501,16 @@ pub const fn box_text_origin(build: lycoris_core::GameBuild) -> [i32; 2] {
 
 pub const BOX_FRAME_ALTERNATE_CLUT: u32 = 2;
 
+/// The first emitted sprite may be in an outer line stored after its ruby.
+/// Native frame metrics read that sprite, not the first stored layout line.
+#[must_use]
+pub fn box_first_sprite_height(page: &super::layout::LaidPage) -> i32 {
+    page.revealed_glyphs(usize::MAX)
+        .filter(|glyph| glyph.kind == super::layout::DrawKind::Glyph)
+        .min_by_key(|glyph| glyph.draw_index)
+        .map_or(0, |glyph| super::layout::line_height(glyph.dimensions))
+}
+
 pub fn repitch_lines(page: &mut super::layout::LaidPage) -> u32 {
     let mut lines = 0u32;
     let mut base: Option<i32> = None;
@@ -558,6 +568,55 @@ impl BoxTextBlock {
     }
 }
 
+/// Regional measurements retained from the text sprites before frame placement.
+/// Japan keeps PutText's bounds and advances the cursor by the first option
+/// sprite's height. USA repitches to 28 and lifts the decoration by 14.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoxTextMetrics {
+    pub main_height: i32,
+    pub option_height: i32,
+    pub line_pitch: i32,
+    pub decoration_lift: i32,
+}
+
+impl BoxTextMetrics {
+    #[must_use]
+    pub const fn usa(main: BoxTextBlock, options: BoxTextBlock) -> Self {
+        Self {
+            main_height: main.height(),
+            option_height: options.height(),
+            line_pitch: BOX_LINE_PITCH,
+            decoration_lift: BOX_DECORATION_LIFT,
+        }
+    }
+
+    #[must_use]
+    pub const fn for_build(
+        build: lycoris_core::GameBuild,
+        main: BoxTextBlock,
+        options: BoxTextBlock,
+        measured_heights: [i32; 2],
+    ) -> Self {
+        match build {
+            lycoris_core::GameBuild::Japan => Self {
+                main_height: if main.lines == 0 {
+                    0
+                } else {
+                    measured_heights[0]
+                },
+                option_height: if options.lines == 0 {
+                    0
+                } else {
+                    measured_heights[1]
+                },
+                line_pitch: options.first_line_height,
+                decoration_lift: 0,
+            },
+            _ => Self::usa(main, options),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MessageBoxLayout {
     /// `s1` — the text column, the wider of the two blocks.
@@ -599,10 +658,34 @@ pub fn message_box_layout(
     decoration: [i32; 2],
     cursor: u8,
 ) -> MessageBoxLayout {
-    let has_emblem = emblem_variant != 0;
-    let main_height = main.height();
+    message_box_layout_with_metrics(
+        main,
+        options,
+        emblem_variant,
+        alternate_clut,
+        emblem,
+        decoration,
+        cursor,
+        BoxTextMetrics::usa(main, options),
+    )
+}
 
-    let option_height = options.height() + if main_height != 0 { BOX_TEXT_GAP } else { 0 };
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn message_box_layout_with_metrics(
+    main: BoxTextBlock,
+    options: BoxTextBlock,
+    emblem_variant: u8,
+    alternate_clut: bool,
+    emblem: [i32; 2],
+    decoration: [i32; 2],
+    cursor: u8,
+    metrics: BoxTextMetrics,
+) -> MessageBoxLayout {
+    let has_emblem = emblem_variant != 0;
+    let main_height = metrics.main_height;
+
+    let option_height = metrics.option_height + if main_height != 0 { BOX_TEXT_GAP } else { 0 };
 
     let option_width = options.width + decoration[0];
 
@@ -656,9 +739,9 @@ pub fn message_box_layout(
         option_left + (decoration[0] >> 1),
         text_top + main_height + options.first_line_height
             - (decoration[1] >> 1)
-            - BOX_DECORATION_LIFT
+            - metrics.decoration_lift
             + if main_height != 0 { BOX_TEXT_GAP } else { 0 }
-            + i32::from(cursor) * BOX_LINE_PITCH,
+            + i32::from(cursor) * metrics.line_pitch,
     ];
     MessageBoxLayout {
         column_width,
@@ -784,6 +867,7 @@ pub struct MessageBoxWindow {
     pub main_block: BoxTextBlock,
 
     pub option_block: BoxTextBlock,
+    text_metrics: Option<BoxTextMetrics>,
     /// `+0x7C`/`+0x7E`.
     pub open_se_bank: u16,
     pub open_se_id: u16,
@@ -834,6 +918,7 @@ impl MessageBoxWindow {
             text_owned: false,
             main_block: BoxTextBlock::default(),
             option_block: BoxTextBlock::default(),
+            text_metrics: None,
             message_data: param.message_data,
             open_se_bank: param.open_se_bank,
             open_se_id: param.open_se_id,
@@ -870,8 +955,18 @@ impl MessageBoxWindow {
     }
 
     pub const fn attach_text(&mut self, main: BoxTextBlock, options: BoxTextBlock) {
+        self.attach_text_with_metrics(main, options, BoxTextMetrics::usa(main, options));
+    }
+
+    pub const fn attach_text_with_metrics(
+        &mut self,
+        main: BoxTextBlock,
+        options: BoxTextBlock,
+        metrics: BoxTextMetrics,
+    ) {
         self.main_block = main;
         self.option_block = options;
+        self.text_metrics = Some(metrics);
         self.rows = options.lines;
         self.text_owned = true;
     }
@@ -880,7 +975,7 @@ impl MessageBoxWindow {
     /// authored sizes. The drawing side adds [`MessageBoxSnapshot::offset`].
     #[must_use]
     pub fn layout(&self) -> MessageBoxLayout {
-        let mut layout = message_box_layout(
+        let mut layout = message_box_layout_with_metrics(
             self.main_block,
             self.option_block,
             self.emblem_variant,
@@ -892,6 +987,8 @@ impl MessageBoxWindow {
                 BOX_DECORATION_SIZE
             },
             self.decoration_row,
+            self.text_metrics
+                .unwrap_or_else(|| BoxTextMetrics::usa(self.main_block, self.option_block)),
         );
         if let Some((_, applied)) = self.cursor_motion {
             layout.decoration_origin[1] += i32::from(applied);
@@ -1039,7 +1136,10 @@ impl MessageBoxWindow {
         };
         let clock = self.clock();
         let t = (clock / CURSOR_SLIDE_FRAMES).clamp(0.0, 1.0);
-        let target = f32::from(direction) * CURSOR_TRAVEL * t * t * (3.0 - 2.0 * t);
+        let travel = self
+            .text_metrics
+            .map_or(CURSOR_TRAVEL, |metrics| metrics.line_pitch as f32);
+        let target = f32::from(direction) * travel * t * t * (3.0 - 2.0 * t);
         // USA 2FFDC4..E44 rounds each delta and accumulates the rounded result.
         let delta = (target - f32::from(applied)).round_ties_even() as i16;
         self.cursor_motion = Some((direction, applied.wrapping_add(delta)));
@@ -1155,6 +1255,17 @@ impl MessageBoxWindow {
         if let Some((direction, applied)) = self.cursor_motion {
             fold(direction as u16 as u32);
             fold(applied as u16 as u32);
+        }
+        if let Some(metrics) = self.text_metrics
+            && metrics != BoxTextMetrics::usa(self.main_block, self.option_block)
+        {
+            // The default USA path keeps its established digest. Regional
+            // bounds and cursor stride affect future runs even before moving.
+            fold(0x4D42_4D32);
+            fold(metrics.main_height as u32);
+            fold(metrics.option_height as u32);
+            fold(metrics.line_pitch as u32);
+            fold(metrics.decoration_lift as u32);
         }
         self.cursor_orbit.fold_digest(fold);
     }
@@ -1937,3 +2048,7 @@ fn decode_param(
 #[cfg(test)]
 #[path = "../../tests/unit/message/window/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/message/window/regional_choice_tests.rs"]
+mod regional_choice_tests;

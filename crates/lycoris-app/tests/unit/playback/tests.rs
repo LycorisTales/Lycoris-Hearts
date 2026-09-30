@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "tests/debug_room.rs"]
 mod debug_room;
+#[path = "tests/guard_dialogue.rs"]
+mod guard_dialogue;
 #[path = "tests/phonobox.rs"]
 mod phonobox;
 
@@ -2641,6 +2643,60 @@ fn staged_successor_rechecks_pause_hold_and_epoch_before_promotion() -> Result<(
 }
 
 #[test]
+fn transition_endpoint_preserves_the_fade_pictures_due_before_it() -> Result<(), String> {
+    let sets = Arc::new(FrameBufferSets::new(3));
+    let clock = SampleClockTimeline::new(48_000, "transition collection fixture".to_owned());
+    clock.publish(800);
+    let timeline: SharedTimeline = Arc::new(Mutex::new(Box::new(clock.clone())));
+    let simulation = Arc::new(Mutex::new(crate::simulation_worker::SimulationStatus {
+        epoch: 7,
+        tick: Tick(3),
+        active_nanos: 3_000_000_000u128.div_ceil(60),
+        transition_picture_pending: Some((
+            Tick(3),
+            crate::simulation_worker::TransitionPicture::OpaqueFade,
+        )),
+        ..Default::default()
+    }));
+    assert_eq!(
+        held_picture_admission_tick(&simulation.lock().unwrap()),
+        None
+    );
+    let slot = PacketSlot::with_clock(
+        Arc::clone(&sets),
+        timeline,
+        simulation,
+        PictureSelector::default(),
+    );
+    for tick in [1, 2] {
+        let mut packet = sets.acquire().ok_or("missing transition fixture set")?;
+        packet.epoch = 7;
+        packet.tick = Tick(tick);
+        assert!(slot.publish(packet, Instant::now()).is_none());
+    }
+    for tick in 1..=3 {
+        assert_eq!(slot.newest_due_tick(), Some((7, Tick(tick))));
+        let packet = slot.take().ok_or("fade picture was skipped")?;
+        assert_eq!(packet.tick, Tick(tick));
+        sets.release(packet);
+        if tick == 1 {
+            let mut endpoint = sets.acquire().ok_or("missing endpoint fixture set")?;
+            endpoint.epoch = 7;
+            endpoint.tick = Tick(3);
+            assert!(slot.publish(endpoint, Instant::now()).is_none());
+        }
+        assert!(
+            slot.take().is_none(),
+            "transition admitted a future picture"
+        );
+        clock.publish((tick + 1) * 800);
+    }
+    assert_eq!(slot.dropped(), 0);
+    assert_eq!(sets.free_sets(), 3);
+    Ok(())
+}
+
+#[test]
 fn only_the_current_explicit_capture_hold_bypasses_audio_collection() -> Result<(), String> {
     let sets = Arc::new(FrameBufferSets::new(3));
     let clock = SampleClockTimeline::new(48_000, "capture collection fixture".to_owned());
@@ -3087,3 +3143,6 @@ fn a_rateless_timeline_falls_back_to_the_wall_clock() {
             <= Duration::from_nanos(1_000_000_000 / 60)
     );
 }
+
+#[path = "tests/item_pop.rs"]
+mod item_pop;

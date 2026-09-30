@@ -663,9 +663,14 @@ pub fn draw(
     let before = items.len();
     let mut sequence = 0x1A000;
     let member = |id| source.member_for(id, mode).map(|(_, plate)| plate);
-    let mut parent = member(134)?.clone();
+    let parent = if let Some(parent) = &menu.items_parent {
+        parent.pose().clone()
+    } else {
+        let mut parent = member(134)?.clone();
+        item_window_draw::replay_paf_animation(&mut parent, member(128)?, menu.items_list_clock());
+        parent
+    };
     let parent_shift = source.offset(134, mode);
-    item_window_draw::replay_paf_animation(&mut parent, member(128)?, menu.items_list_clock());
 
     let special = child.special_bank;
     camp_menu_draw::emit_source_member(

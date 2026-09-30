@@ -2224,6 +2224,7 @@ pub struct CollisionCandidate {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CharacterCollision<'a> {
     pub slot: usize,
+    pub yaw: f32,
     pub volume: Option<WalkVolume>,
     pub candidates: &'a [CollisionCandidate],
 
@@ -2258,6 +2259,331 @@ pub struct CollisionOutcome {
 
     pub hit: Option<usize>,
     pub diagnostics: Diagnostics,
+}
+
+type CollisionPoint = [f32; 2];
+
+fn collision_point_sub(a: CollisionPoint, b: CollisionPoint) -> CollisionPoint {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn collision_point_add(a: CollisionPoint, b: CollisionPoint) -> CollisionPoint {
+    [a[0] + b[0], a[1] + b[1]]
+}
+
+fn collision_point_scale(a: CollisionPoint, scale: f32) -> CollisionPoint {
+    [a[0] * scale, a[1] * scale]
+}
+
+fn collision_point_square(a: CollisionPoint) -> f32 {
+    a[0].mul_add(a[0], a[1] * a[1])
+}
+
+fn collision_point_cross(a: CollisionPoint, b: CollisionPoint) -> f32 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+fn collision_box_corners(
+    volume: WalkVolume,
+    centre: CollisionPoint,
+    yaw: f32,
+) -> [CollisionPoint; 4] {
+    let (sine, cosine) = sin_cos(wrap_tau(std::f32::consts::TAU - yaw));
+    let x_cos = volume.half_x * cosine;
+    let x_sin = volume.half_x * sine;
+    let z_cos = volume.half_z * cosine;
+    let z_sin = volume.half_z * sine;
+    [
+        [centre[0] + (x_cos - z_sin), centre[1] + (x_sin + z_cos)],
+        [centre[0] + (-x_cos - z_sin), centre[1] + (-x_sin + z_cos)],
+        [centre[0] + (-x_cos + z_sin), centre[1] + (-x_sin - z_cos)],
+        [centre[0] + (x_cos + z_sin), centre[1] + (x_sin - z_cos)],
+    ]
+}
+
+fn collision_box_contains(corners: &[CollisionPoint; 4], point: CollisionPoint) -> bool {
+    (0..4).all(|edge| {
+        let start = corners[edge];
+        collision_point_cross(
+            collision_point_sub(corners[(edge + 1) & 3], start),
+            collision_point_sub(point, start),
+        ) >= 0.0
+    })
+}
+
+/// Segment endpoints and parallel edges do not count as crossings.
+fn collision_segment_crossing(
+    a: CollisionPoint,
+    b: CollisionPoint,
+    c: CollisionPoint,
+    d: CollisionPoint,
+) -> Option<CollisionPoint> {
+    let ab = collision_point_sub(b, a);
+    let cd = collision_point_sub(d, c);
+    let c_side = collision_point_cross(ab, collision_point_sub(c, a));
+    let d_side = collision_point_cross(ab, collision_point_sub(d, a));
+    if !is_less(c_side * d_side, 0.0) {
+        return None;
+    }
+    let a_side = collision_point_cross(cd, collision_point_sub(a, c));
+    let b_side = collision_point_cross(cd, collision_point_sub(b, c));
+    if !is_less(a_side * b_side, 0.0) {
+        return None;
+    }
+    let divisor = collision_point_cross(ab, cd);
+    if divisor == 0.0 {
+        return None;
+    }
+    let along = collision_point_cross(collision_point_sub(c, a), cd) / divisor;
+    Some(collision_point_add(a, collision_point_scale(ab, along)))
+}
+
+/// Finds the first circle boundary crossing from the outside endpoint.
+fn collision_circle_crossing(
+    mut a: CollisionPoint,
+    mut b: CollisionPoint,
+    centre: CollisionPoint,
+    radius: f32,
+) -> Option<CollisionPoint> {
+    let radius_square = radius * radius;
+    if collision_point_square(collision_point_sub(a, centre)) < radius_square {
+        if collision_point_square(collision_point_sub(b, centre)) < radius_square {
+            return None;
+        }
+        std::mem::swap(&mut a, &mut b);
+    }
+    let step = collision_point_sub(b, a);
+    let relative = collision_point_sub(a, centre);
+    let square = collision_point_square(step);
+    let linear = 2.0 * (step[0] * relative[0] + step[1] * relative[1]);
+    let constant = collision_point_square(relative) - radius_square;
+    let discriminant = linear * linear - 4.0 * square * constant;
+    if discriminant < 0.0 || square == 0.0 {
+        return None;
+    }
+    let along = (-linear - discriminant.sqrt()) / (2.0 * square);
+    if !(along > 0.0 && along < 1.0) {
+        return None;
+    }
+    Some(collision_point_add(a, collision_point_scale(step, along)))
+}
+
+fn character_box_push(
+    walk: WalkVolume,
+    yaw: f32,
+    target: [f32; 3],
+    other: &CollisionCandidate,
+    resolve: bool,
+) -> Option<CollisionPoint> {
+    let centre = [target[0], target[2]];
+    let other_centre = [other.centre[0], other.centre[2]];
+    let corners = collision_box_corners(walk, centre, yaw);
+    let other_corners = collision_box_corners(other.volume, other_centre, other.yaw);
+    let mut edges = 0_u8;
+    if walk.box_shape && other.volume.box_shape {
+        for edge in 0..4 {
+            for other_edge in 0..4 {
+                if collision_segment_crossing(
+                    corners[edge],
+                    corners[(edge + 1) & 3],
+                    other_corners[other_edge],
+                    other_corners[(other_edge + 1) & 3],
+                )
+                .is_some()
+                {
+                    edges |= 1 << other_edge;
+                }
+            }
+        }
+    } else {
+        let (box_corners, circle_centre, radius) = if walk.box_shape {
+            (&corners, other_centre, other.volume.radius)
+        } else {
+            (&other_corners, centre, walk.radius)
+        };
+        for edge in 0..4 {
+            if collision_circle_crossing(
+                box_corners[edge],
+                box_corners[(edge + 1) & 3],
+                circle_centre,
+                radius,
+            )
+            .is_some()
+            {
+                edges |= 1 << edge;
+            }
+        }
+    }
+    if edges == 0
+        && ((walk.box_shape && collision_box_contains(&corners, other_centre))
+            || (other.volume.box_shape && collision_box_contains(&other_corners, centre)))
+    {
+        edges = 15;
+    }
+    if edges == 0 {
+        return None;
+    }
+    if !resolve {
+        return Some([0.0; 2]);
+    }
+
+    // Add the outward normals of the intersected edges. Opposing edges use
+    // the line between the centres instead of choosing an arbitrary side.
+    let normal_x = i32::from(edges & 8 != 0) - i32::from(edges & 2 != 0);
+    let normal_z = i32::from(edges & 1 != 0) - i32::from(edges & 4 != 0);
+    let direction = if normal_x == 0 && normal_z == 0 {
+        collision_point_sub(centre, other_centre)
+    } else {
+        let box_yaw = if walk.box_shape && !other.volume.box_shape {
+            yaw
+        } else {
+            other.yaw
+        };
+        let edge_angle = (normal_z as f32).atan2(normal_x as f32);
+        let (sine, cosine) = sin_cos(wrap_tau(
+            edge_angle + wrap_tau(std::f32::consts::TAU - box_yaw),
+        ));
+        collision_point_scale([cosine, sine], 2.0 * other.volume.radius)
+    };
+
+    let mut push = [0.0; 2];
+    let mut push_square = 0.0;
+    let mut keep_farthest = |candidate: CollisionPoint| {
+        let square = collision_point_square(candidate);
+        if square > push_square {
+            push = candidate;
+            push_square = square;
+        }
+    };
+    if walk.box_shape && other.volume.box_shape {
+        for corner in corners {
+            for edge in 0..4 {
+                if let Some(hit) = collision_segment_crossing(
+                    corner,
+                    collision_point_add(corner, direction),
+                    other_corners[edge],
+                    other_corners[(edge + 1) & 3],
+                ) {
+                    keep_farthest(collision_point_sub(hit, corner));
+                }
+            }
+        }
+        for corner in other_corners {
+            for edge in 0..4 {
+                if let Some(hit) = collision_segment_crossing(
+                    corner,
+                    collision_point_sub(corner, direction),
+                    corners[edge],
+                    corners[(edge + 1) & 3],
+                ) {
+                    keep_farthest(collision_point_sub(corner, hit));
+                }
+            }
+        }
+    } else if !walk.box_shape {
+        for edge in 0..4 {
+            let inward =
+                collision_point_sub(other_corners[(edge + 2) & 3], other_corners[(edge + 1) & 3]);
+            let probe = collision_point_add(centre, collision_point_scale(inward, walk.radius));
+            if let Some(hit) = collision_segment_crossing(
+                probe,
+                centre,
+                other_corners[edge],
+                other_corners[(edge + 1) & 3],
+            ) {
+                if let Some(boundary) =
+                    collision_circle_crossing(probe, centre, centre, walk.radius)
+                {
+                    push = collision_point_sub(hit, boundary);
+                    push_square = collision_point_square(push);
+                    break;
+                }
+            }
+        }
+        if push_square == 0.0 {
+            for corner in other_corners {
+                if collision_point_square(collision_point_sub(centre, corner))
+                    <= walk.radius * walk.radius
+                {
+                    if let Some(hit) = collision_circle_crossing(
+                        collision_point_sub(corner, direction),
+                        corner,
+                        centre,
+                        walk.radius,
+                    ) {
+                        let candidate = collision_point_sub(corner, hit);
+                        let square = collision_point_square(candidate);
+                        if square > push_square {
+                            push = candidate;
+                            push_square = square;
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        for edge in 0..4 {
+            let inward = collision_point_sub(corners[(edge + 2) & 3], corners[(edge + 1) & 3]);
+            let probe = collision_point_add(
+                other_centre,
+                collision_point_scale(inward, other.volume.radius),
+            );
+            if let Some(boundary) =
+                collision_circle_crossing(probe, other_centre, other_centre, other.volume.radius)
+            {
+                let probe = collision_point_add(
+                    boundary,
+                    collision_point_scale(collision_point_sub(other_centre, boundary), walk.radius),
+                );
+                if let Some(hit) = collision_segment_crossing(
+                    probe,
+                    boundary,
+                    corners[edge],
+                    corners[(edge + 1) & 3],
+                ) {
+                    let candidate = collision_point_sub(boundary, hit);
+                    let square = collision_point_square(candidate);
+                    if push_square == 0.0 || square < push_square {
+                        push = candidate;
+                        push_square = square;
+                    }
+                }
+            }
+        }
+        if push_square == 0.0 {
+            for corner in corners {
+                if collision_point_square(collision_point_sub(other_centre, corner))
+                    <= other.volume.radius * other.volume.radius
+                {
+                    if let Some(hit) = collision_circle_crossing(
+                        collision_point_sub(corner, direction),
+                        corner,
+                        other_centre,
+                        other.volume.radius,
+                    ) {
+                        let candidate = collision_point_sub(hit, corner);
+                        let square = collision_point_square(candidate);
+                        if square > push_square {
+                            push = candidate;
+                            push_square = square;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if push_square > 0.0 {
+        let distance = push_square.sqrt();
+        let reach = distance + 0.04;
+        Some([reach * (push[0] / distance), reach * (push[1] / distance)])
+    } else {
+        let distance = collision_point_square(direction).sqrt();
+        Some(if distance > 0.0 {
+            [direction[0] / distance, direction[1] / distance]
+        } else {
+            [0.0; 2]
+        })
+    }
 }
 
 pub fn collision_check_of_chara(
@@ -2309,10 +2635,14 @@ pub fn collision_check_of_chara(
         if target[1] <= row.centre[1] - row.volume.height {
             continue;
         }
-        if walk.box_shape || row.volume.box_shape {
-            diagnostics.push(MovementDiagnostic::CharacterBoxCollisionUnported);
-            continue;
-        }
+        let box_push = if walk.box_shape || row.volume.box_shape {
+            let Some(push) = character_box_push(walk, collision.yaw, target, row, resolve) else {
+                continue;
+            };
+            Some(push)
+        } else {
+            None
+        };
 
         if outcome.hit.is_none() {
             outcome.hit = Some(row.slot);
@@ -2320,16 +2650,24 @@ pub fn collision_check_of_chara(
         if !resolve {
             return stop(outcome, diagnostics);
         }
-        let mut distance = square.sqrt();
-        if distance == 0.0 {
-            distance = 1.0;
-        }
-        let reach = sum + CHARACTER_PUSH_MARGIN;
-        let pushed = [
-            (reach * (dx / distance)) + row.centre[0] - position[0],
-            outcome.differ[1],
-            (reach * (dz / distance)) + row.centre[2] - position[2],
-        ];
+        let pushed = if let Some(push) = box_push {
+            [
+                outcome.differ[0] + push[0],
+                outcome.differ[1],
+                outcome.differ[2] + push[1],
+            ]
+        } else {
+            let mut distance = square.sqrt();
+            if distance == 0.0 {
+                distance = 1.0;
+            }
+            let reach = sum + CHARACTER_PUSH_MARGIN;
+            [
+                (reach * (dx / distance)) + row.centre[0] - position[0],
+                outcome.differ[1],
+                (reach * (dz / distance)) + row.centre[2] - position[2],
+            ]
+        };
         outcome.differ = pushed;
 
         let retry = collision_check_of_chara(collision, position, pushed, false);
@@ -3419,3 +3757,7 @@ mod special_movement_tests;
 #[cfg(test)]
 #[path = "../tests/unit/movement/usa_field_wall_tests.rs"]
 mod usa_field_wall_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/movement/box_collision_tests.rs"]
+mod box_collision_tests;

@@ -4578,3 +4578,7 @@ include!("../tests/unit/live_message/helpers.rs");
 #[cfg(test)]
 #[path = "../tests/unit/live_message/regional_windows.rs"]
 mod regional_windows;
+
+#[cfg(test)]
+#[path = "../tests/unit/live_message/regional_choices.rs"]
+mod regional_choices;

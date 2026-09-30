@@ -16,6 +16,7 @@ pub mod camp_cursor_layout;
 pub mod camp_display;
 pub mod camp_equipment;
 pub mod camp_item_actions;
+pub mod camp_items_parent;
 pub mod camp_paf_window;
 pub mod camp_personal;
 pub mod camp_personal_info;
@@ -75,6 +76,7 @@ mod scale_digest_tests;
 pub mod script_files;
 pub mod script_pause;
 pub mod semantics;
+mod shop_equipment;
 pub mod spatial_audio;
 pub mod special_effects;
 pub mod stages;
@@ -7110,85 +7112,6 @@ impl World {
         Ok(())
     }
 
-    fn apply_shop_equipment(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        character: u32,
-        item: u16,
-    ) -> io::Result<()> {
-        let Some(seed) = self.session_seed.as_ref() else {
-            return Ok(());
-        };
-        let table = lycoris_formats::item_parameters::ItemParameters::parse(
-            &seed.resources.item_parameters,
-            1024,
-        )?;
-        let kind = table.record(u32::from(item))?.kind();
-        self.apply_equipment(
-            assets,
-            EquipmentRequest {
-                character: u16::try_from(character).unwrap_or(u16::MAX),
-                variant: 0,
-                item,
-                update_inventory_equipment: true,
-                equipment_flags: 1,
-                display_type: kind,
-                display_operation: 2,
-            },
-        )?;
-        if kind != 2 {
-            return Ok(());
-        }
-        let selector = self
-            .session_seed
-            .as_ref()
-            .and_then(|seed| seed.state.people.get(character))
-            .map(crate::personal::PersonalData::armor_model);
-        let actor = self.actors.find(character, 0);
-        let (Some(selector), Some(actor)) = (selector, actor) else {
-            return Ok(());
-        };
-        let previous = self
-            .actors
-            .get(actor)
-            .and_then(|actor| actor.modelling_selector);
-        if previous == Some(selector) {
-            return Ok(());
-        }
-        if self
-            .actors
-            .get(actor)
-            .is_some_and(|entry| entry.shared_model_load.is_some())
-        {
-            if self.load_shared_actor_model(assets, actor, selector, 1, true)? < 0 {
-                return Err(io::Error::other("equipment model source admission refused"));
-            }
-            return Ok(());
-        }
-        self.animation
-            .stop_animation_slots(&mut self.actors, actor, 1);
-        let set = 0x0400 | u32::from(selector);
-        let source = match self.actors.get(actor).and_then(|actor| actor.file) {
-            Some(file) => assets.animation_set_source(file.disk, set)?,
-            None => None,
-        };
-        if let Some(actor) = self.actors.get_mut(actor) {
-            actor.invalidate_model_facts();
-            actor.reset_model_face();
-            actor.modelling_selector = Some(selector);
-            actor.model_load = if actor.file.is_some() {
-                crate::actors::ModelLoadState::Requested
-            } else {
-                crate::actors::ModelLoadState::Idle
-            };
-            actor.set_animation_slot(0, set);
-            actor.animation.loaded_sources[0] = source;
-            actor.arm_attach_dynamics_blend();
-        }
-        self.faces.detach_model(actor);
-        self.install_package_facts(assets, actor)
-    }
-
     fn apply_inventory(
         &mut self,
         command: &DecodedCommand,
@@ -8643,7 +8566,7 @@ impl World {
         param: &crate::message::window::MessageBoxParam,
     ) -> io::Result<()> {
         use crate::message::layout::{
-            Dimensions, FixedPitch, GlyphMetrics, LaidPage, PageStyle, SpacingTable, line_height,
+            Dimensions, FixedPitch, GlyphMetrics, LaidPage, PageStyle, SpacingTable,
         };
         use crate::message::window::{self, BoxTextBlock};
         use crate::message::{AttachMode, MessagePacket};
@@ -8660,7 +8583,9 @@ impl World {
         let character = (defaults.character, defaults.variant);
         let main_asset = self.resolve_message_asset(assets, mode, origin, character, packet)?;
         self.messages.windows.set_message_box_local_tiles(
-            main_asset.as_ref().and_then(|asset| asset.local_tiles.clone()),
+            main_asset
+                .as_ref()
+                .and_then(|asset| asset.local_tiles.clone()),
         );
         let main_bytes = main_asset.map(|asset| asset.packet.to_vec());
         let option_bytes = self
@@ -8702,7 +8627,17 @@ impl World {
         )?;
         let text_origin = window::box_text_origin(self.build);
         let mut main_page = main_packet.simple_page_with_style(text_origin, style, metrics);
-        let main_lines = window::repitch_lines(&mut main_page);
+        let measure_lines = |page: &mut LaidPage| {
+            if self.build == GameBuild::Japan {
+                page.extent[1]
+                    .checked_div(window::box_first_sprite_height(page))
+                    .unwrap_or(0)
+                    .max(0) as u32
+            } else {
+                window::repitch_lines(page)
+            }
+        };
+        let main_lines = measure_lines(&mut main_page);
         let mut option_page = LaidPage::default();
         let mut option_lines = 0u32;
         if let Some(bytes) = option_bytes.as_ref() {
@@ -8713,22 +8648,17 @@ impl World {
                 crate::world::talk::MAX_PACKET_TOKENS,
             )?;
             option_page = parsed.simple_page_with_style(text_origin, style, metrics);
-            option_lines = window::repitch_lines(&mut option_page);
+            option_lines = measure_lines(&mut option_page);
         }
-        let first_height = |page: &LaidPage| {
-            page.lines
-                .first()
-                .map_or(0, |line| line_height(line.dimensions))
-        };
         let main_block = BoxTextBlock {
             width: main_page.extent[0],
             lines: main_lines,
-            first_line_height: first_height(&main_page),
+            first_line_height: window::box_first_sprite_height(&main_page),
         };
         let mut option_block = BoxTextBlock {
             width: option_page.extent[0],
             lines: option_lines,
-            first_line_height: first_height(&option_page),
+            first_line_height: window::box_first_sprite_height(&option_page),
         };
 
         let plain = self
@@ -8746,7 +8676,10 @@ impl World {
             option_block = BoxTextBlock::default();
             option_page = LaidPage::default();
         }
-        let layout = window::message_box_layout(
+        let text_metrics = window::BoxTextMetrics::for_build(
+            self.build, main_block, option_block, [main_page.extent[1], option_page.extent[1]],
+        );
+        let layout = window::message_box_layout_with_metrics(
             main_block,
             option_block,
             param.field_15,
@@ -8758,6 +8691,7 @@ impl World {
                 window::BOX_DECORATION_SIZE
             },
             param.cursor,
+            text_metrics,
         );
         window::translate_page(&mut main_page, layout.text_origin);
         window::translate_page(&mut option_page, layout.option_origin);
@@ -8766,6 +8700,7 @@ impl World {
             option_page,
             main_block,
             option_block,
+            text_metrics,
         ) {
             self.note_once(
                 "session.window.message_packet_unresolved",
@@ -9237,9 +9172,18 @@ impl World {
     fn run_windows(
         &mut self,
         assets: &mut dyn EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
         sync: f32,
         random: &mut crate::rng::EngineRandom,
     ) -> io::Result<()> {
+        if let Some(interpreter) = interpreter.as_deref_mut() {
+            interpreter.random = random.clone();
+        }
+        let equipment = self.finish_shop_equipment_load(assets, interpreter.as_deref_mut());
+        if let Some(interpreter) = interpreter.as_deref_mut() {
+            *random = interpreter.random.clone();
+        }
+        equipment?;
         self.sync_save_load_audio();
         let tick = self.tick;
         let auto = self.policy.window_auto_confirm;
@@ -9529,12 +9473,17 @@ impl World {
                 .refresh_warp_name_points(|flag| seed.state.flags.get(flag));
         }
         let lottery_lucky = self.lottery_lucky_effect();
-        let clock_invalidated = self
-            .session_seed
-            .as_ref()
-            .map_or(self.event_flag_zero, |seed| {
-                seed.state.flags.get(0) || seed.state.flags.get(99)
-            });
+        let clock_invalidated = self.talk_action_running
+            || interpreter.as_ref().map_or_else(
+                || {
+                    self.session_seed
+                        .as_ref()
+                        .map_or(self.event_flag_zero, |seed| {
+                            seed.state.flags.get(0) || seed.state.flags.get(99)
+                        })
+                },
+                |interpreter| interpreter.flags.get(0) || interpreter.flags.get(99),
+            );
         if self.special_effects.is_none()
             && (self.messages.windows.get(12).is_some()
                 || self
@@ -9738,7 +9687,19 @@ impl World {
                 }
                 ItemSelectAction::Equip { player, item } => {
                     let customer = self.resolve_inventory_character(u32::from(player))?;
-                    self.apply_shop_equipment(assets, customer, item)?;
+                    if let Some(interpreter) = interpreter.as_deref_mut() {
+                        interpreter.random = random.clone();
+                    }
+                    let equipment = self.apply_shop_equipment(
+                        assets,
+                        interpreter.as_deref_mut(),
+                        customer,
+                        item,
+                    );
+                    if let Some(interpreter) = interpreter.as_deref_mut() {
+                        *random = interpreter.random.clone();
+                    }
+                    equipment?;
                 }
             }
         }
@@ -10547,7 +10508,7 @@ impl World {
             seed.state
                 .set_config_event_flag(914, interpreter.flags.get(914));
         }
-        self.run_windows(assets, sync, random)?;
+        self.run_windows(assets, interpreter.as_deref_mut(), sync, random)?;
         if let (Some(interpreter), Some(seed)) =
             (interpreter.as_deref_mut(), self.session_seed.as_ref())
         {
@@ -13178,13 +13139,17 @@ impl ScriptHost for WorldHost<'_> {
         }
         let spec = crate::profile::chara_para_code_field(u8::try_from(code).ok()?)?;
         if code == 17 {
-            let record = self
+            // Native initializes the return value to zero and skips both
+            // reads and writes when no personal record exists. Map-owned
+            // actors use this getter in their conditional dialogue endings.
+            let Some(record) = self
                 .world
                 .session_seed
-                .as_mut()?
-                .state
-                .people
-                .get_mut(character)?;
+                .as_mut()
+                .and_then(|seed| seed.state.people.get_mut(character))
+            else {
+                return Some(0);
+            };
             let Some(value) = store else {
                 return Some(u32::from(record.prefix()[0x7e]));
             };

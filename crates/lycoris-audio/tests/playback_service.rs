@@ -1853,6 +1853,10 @@ fn host_loading_keeps_existing_pcm_and_restores_its_held_boundary() -> io::Resul
         service.clock().reading().playback_sample <= target * 800,
         "physical continuation must not advance the held picture clock"
     );
+    assert!(
+        service.clock().reading().lead_frames <= 3 * 800,
+        "held PCM must not fill the ordinary eight-block lookahead before resume"
+    );
     control.set_host_hold(false);
     let held_blocks = (hold_frames / 800) as usize;
     assert!(

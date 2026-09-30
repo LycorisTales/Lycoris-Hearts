@@ -2222,6 +2222,7 @@ fn a_walker_stops_or_is_pushed_out_of_another_character() -> io::Result<()> {
     let candidates = [other];
     let collision = movement::CharacterCollision {
         slot: 0,
+        yaw: 0.0,
         volume: Some(self_volume),
         candidates: &candidates,
         resolve: false,
@@ -2309,6 +2310,7 @@ fn an_overlapping_walker_is_not_frozen_in_place() -> io::Result<()> {
     }];
     let collision = movement::CharacterCollision {
         slot: 0,
+        yaw: 0.0,
         volume: Some(cylinder(25.0, 168.917)),
         candidates: &candidates,
         resolve: false,
@@ -2379,7 +2381,7 @@ fn a_walker_with_no_volume_reports_the_engines_own_null_arm() -> io::Result<()> 
 }
 
 #[test]
-fn a_box_volume_is_reported_and_left_unclipped() -> io::Result<()> {
+fn a_box_volume_stops_an_overlapping_walker() -> io::Result<()> {
     let candidates = [movement::CollisionCandidate {
         slot: 1,
         yaw: 0.0,
@@ -2393,17 +2395,19 @@ fn a_box_volume_is_reported_and_left_unclipped() -> io::Result<()> {
     }];
     let collision = movement::CharacterCollision {
         slot: 0,
+        yaw: 0.0,
         volume: Some(cylinder(25.0, 168.917)),
         candidates: &candidates,
         resolve: false,
     };
     let outcome = movement::collision_check_of_chara(&collision, [0.0; 3], [5.0, 0.0, 0.0], false);
-    require(!outcome.blocked, "the box arm clips nothing here")?;
+    require(outcome.blocked, "the overlapping box stops the walk")?;
+    require(outcome.hit == Some(1), "the box is recorded as the hit")?;
     require(
-        outcome
+        !outcome
             .diagnostics
             .contains(MovementDiagnostic::CharacterBoxCollisionUnported),
-        "and names 0x002BACD0",
+        "box geometry is handled",
     )?;
     Ok(())
 }
@@ -2494,6 +2498,7 @@ fn the_follow_off_arm_carries_no_land_event() -> io::Result<()> {
     };
     let collision = movement::CharacterCollision {
         slot: 0,
+        yaw: 0.0,
         volume: None,
         candidates: &[],
         resolve: false,

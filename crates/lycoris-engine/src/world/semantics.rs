@@ -1380,6 +1380,66 @@ impl World {
             .map(|tree| tree.render_world(node)))
     }
 
+    fn query_node_transform(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        name: NodeName,
+        query: actor_semantics::NodeQuery,
+    ) -> io::Result<Option<[f32; 3]>> {
+        use actor_semantics::NodeQuery;
+        let Some(entry) = self.actors.get(actor).filter(|entry| entry.data_attached) else {
+            return Ok(None);
+        };
+        if matches!(name, NodeName::None) {
+            match query {
+                NodeQuery::LocalPosition(_) => return Ok(Some(entry.local_position().as_array())),
+                NodeQuery::LocalEuler(_) => {
+                    let posture = entry.local_posture();
+                    return Ok(Some(crate::node_billboard::matrix_to_euler(
+                        &crate::dynamics::root_matrix(
+                            [posture.pitch, posture.yaw, posture.roll],
+                            [0.0; 3],
+                        ),
+                    )));
+                }
+                _ => {}
+            }
+        }
+        let Some(matrix) = self.position_character_matrix(assets, actor, name, &mut Vec::new())?
+        else {
+            return Ok(None);
+        };
+        match query {
+            NodeQuery::WorldPosition(_) => Ok(Some([matrix[0][3], matrix[1][3], matrix[2][3]])),
+            NodeQuery::WorldEuler(_) => Ok(Some(crate::node_billboard::camera_euler(&matrix))),
+            NodeQuery::LocalPosition(_) | NodeQuery::LocalEuler(_) => {
+                // The world read above resolves the named node and refreshes its
+                // animation channels, including earlier setters in this script.
+                let name = node_bytes(&name);
+                let Some(graph) = self.attach_graphs.iter().find(|graph| graph.actor == actor)
+                else {
+                    return Ok(None);
+                };
+                let Some(node) = graph.names.iter().position(|candidate| *candidate == name) else {
+                    return Ok(None);
+                };
+                let Some(tree) = graph.skeleton.as_ref() else {
+                    return Ok(None);
+                };
+                Ok(Some(if matches!(query, NodeQuery::LocalPosition(_)) {
+                    tree.node_position(node)
+                } else {
+                    crate::node_billboard::matrix_to_euler(&crate::dynamics::quaternion_rows(
+                        tree.node_rotation(node),
+                        [0.0; 3],
+                    ))
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub(super) fn resolve_position(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -2876,6 +2936,60 @@ impl World {
             Call::QueryNode {
                 actor,
                 name,
+                query:
+                    query @ (actor_semantics::NodeQuery::WorldPosition(_)
+                    | actor_semantics::NodeQuery::LocalPosition(_)
+                    | actor_semantics::NodeQuery::WorldEuler(_)
+                    | actor_semantics::NodeQuery::LocalEuler(_)),
+                combine,
+                value_id,
+            } => {
+                let Some(id) = self.resolve_ref(actor, *created) else {
+                    return Ok(false);
+                };
+                let Some(vector) = self.query_node_transform(assets, id, name, query)? else {
+                    return Ok(false);
+                };
+                let Some(values) = script_values else {
+                    return Ok(false);
+                };
+                use actor_semantics::NodeQuery;
+                let (axis, angular) = match query {
+                    NodeQuery::WorldPosition(axis) | NodeQuery::LocalPosition(axis) => {
+                        (axis, false)
+                    }
+                    NodeQuery::WorldEuler(axis) | NodeQuery::LocalEuler(axis) => (axis, true),
+                    _ => unreachable!(),
+                };
+                let w = if angular {
+                    values.stand_vectors().1[3]
+                } else {
+                    1.0
+                };
+                values.write_slot_field(
+                    if angular { 0x70 } else { 0x60 },
+                    FieldValue::Vec4([vector[0], vector[1], vector[2], w]),
+                );
+                let scalar = vector[usize::from(axis)];
+                let result = if angular {
+                    (180.0 * scalar) / std::f32::consts::PI
+                } else {
+                    scalar
+                } as i32;
+                let previous = if combine == actor_semantics::QueryCombine::Replace {
+                    0
+                } else {
+                    values.get(i32::from(value_id))? as i32
+                };
+                values.set(
+                    i32::from(value_id),
+                    combine_node_query(combine, previous, result) as u32,
+                );
+                Ok(true)
+            }
+            Call::QueryNode {
+                actor,
+                name,
                 query: actor_semantics::NodeQuery::AnimationSignal,
                 combine,
                 value_id,
@@ -2932,18 +3046,9 @@ impl World {
                 let Some(values) = script_values else {
                     return Ok(false);
                 };
-                use actor_semantics::QueryCombine;
-                if combine != QueryCombine::Replace {
+                if combine != actor_semantics::QueryCombine::Replace {
                     let previous = values.get(i32::from(value_id))? as i32;
-                    result = match combine {
-                        QueryCombine::Add => result.wrapping_add(previous),
-                        QueryCombine::ReverseSubtract => previous.wrapping_sub(result),
-                        QueryCombine::Divide if result != 0 => previous.wrapping_div(result),
-                        QueryCombine::Modulo if result != 0 => previous.wrapping_rem(result),
-                        QueryCombine::And => result & previous,
-                        QueryCombine::Or => result | previous,
-                        _ => result,
-                    };
+                    result = combine_node_query(combine, previous, result);
                 }
                 values.set(i32::from(value_id), result as u32);
                 Ok(true)
@@ -2953,7 +3058,7 @@ impl World {
                     format!("session.actor.query_node:{query:?}"),
                     "session.actor.query_node",
                     format!(
-                        "opcode 0x36 query {query:?} reads a live node's draw flags, world or local transform, or get playing animation signal; the session publishes a per-track pose and owns no FSS node tree, so the destination event value and script state+0x60/+0x70 are left alone"
+                        "opcode 0x36 query {query:?} has no live node-state implementation; the destination event value and script vectors are left alone"
                     ),
                     Some(0x36),
                 );
@@ -3144,6 +3249,21 @@ fn move_position_timing(
         authored
     };
     (frames, 1.0)
+}
+
+fn combine_node_query(combine: actor_semantics::QueryCombine, previous: i32, result: i32) -> i32 {
+    use actor_semantics::QueryCombine;
+    match combine {
+        QueryCombine::Replace => result,
+        QueryCombine::Add => previous.wrapping_add(result),
+        QueryCombine::ReverseSubtract => previous.wrapping_sub(result),
+        QueryCombine::Multiply => previous.wrapping_mul(result),
+        QueryCombine::Divide if result != 0 => previous.wrapping_div(result),
+        QueryCombine::Modulo if result != 0 => previous.wrapping_rem(result),
+        QueryCombine::And => previous & result,
+        QueryCombine::Or => previous | result,
+        QueryCombine::Divide | QueryCombine::Modulo => result,
+    }
 }
 
 /// `NodeName` as the sixteen bytes an attachment stores.
@@ -4033,3 +4153,7 @@ mod p09_auto_rate_stop_targets;
 #[cfg(test)]
 #[path = "../../tests/unit/world/semantics/p10_rotation_tests.rs"]
 mod p10_rotation_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/semantics/node_query_tests.rs"]
+mod node_query_tests;

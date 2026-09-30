@@ -1071,54 +1071,70 @@ impl super::World {
                 if let Some(saved) = self.clock_environment.saved_map_halt.take() {
                     self.map.animation.set_halt(saved, 0xff);
                 }
-                // Step4 reloads the map named by the controlled character,
-                // then swaps that freshly staged copy through slot 1. Slot 1
-                // may still contain a cutscene's previous map; carrying it
-                // into state 7 makes the day/night reload return there.
-                if let (Some(assets), Some(displayed)) = (assets.as_deref_mut(), self.map.displayed)
-                {
-                    let hero = u32::from(self.policy.current_character);
-                    let map = self
+                if let Some(assets) = assets.as_deref_mut() {
+                    let current_map = self.map.slots.slots()[0].map;
+                    let destination = self
                         .persons
                         .get(self.policy.current_character)
-                        .map(|person| person.map)
-                        .filter(|map| *map != 0)
-                        .map(u32::from)
-                        .unwrap_or(displayed);
-                    if map != displayed {
-                        // 3B76EC..3B771C records the outgoing map for the
-                        // authored destination entry; retain its chosen stand.
-                        self.entry_context.set_map(displayed as u16);
-                    } else if let Some(actor) = self
-                        .actors
-                        .find_any_variant(hero)
-                        .and_then(|id| self.actors.get(id))
-                    {
-                        let position = actor.placement.position;
-                        let posture = actor.placement.posture;
-                        if let Ok(map_word) = u16::try_from(map) {
-                            self.entry_context.set_map(map_word);
-                        }
+                        .map_or(0, |person| person.map);
+                    if destination != 0 && destination != current_map {
+                        self.entry_context.set_map(current_map);
+                        self.background_load(
+                            assets,
+                            crate::commands::request::RequestOrigin {
+                                tick: self.tick,
+                                slot: 0,
+                                mode: 3,
+                                script: 0,
+                            },
+                            crate::background::BackgroundLoad {
+                                slot: STEP4_CHANGE_MAP_SLOT as u8,
+                                map: u32::from(destination),
+                                option: false,
+                            },
+                        )?;
+                    } else {
+                        let hero = u32::from(self.policy.current_character);
+                        let pose = self
+                            .actors
+                            .find_any_variant(hero)
+                            .and_then(|id| self.actors.get(id))
+                            .map(|actor| {
+                                let position = actor.placement.position;
+                                let posture = actor.placement.posture;
+                                (
+                                    [position.x, position.y, position.z, 1.0],
+                                    [posture.pitch, posture.yaw, posture.roll, 0.0],
+                                )
+                            });
+                        self.entry_context.set_map(current_map);
                         self.entry_context.set_stand(0);
-                        self.entry_context.set_saved(
-                            Some([position.x, position.y, position.z, 1.0]),
-                            Some([posture.pitch, posture.yaw, posture.roll, 0.0]),
-                        );
+                        self.entry_context
+                            .set_saved(pose.map(|pose| pose.0), pose.map(|pose| pose.1));
+                        let mut released = false;
+                        self.map
+                            .slots
+                            .delete_data(STEP4_CHANGE_MAP_SLOT, |_, entry| {
+                                released = true;
+                                entry.resource = None;
+                                Ok(())
+                            })?;
+                        if released {
+                            self.emit(super::SessionEvent::MapReleased {
+                                tick: self.tick,
+                                slot: STEP4_CHANGE_MAP_SLOT,
+                            });
+                        }
+                        // A same-map time change retains the current resource,
+                        // including raw data that has not been attached yet.
+                        // The ordinary map transition will attach it again.
+                        if self.map.slots.swap_bg_data(STEP4_CHANGE_MAP_SLOT, false) {
+                            self.map.displayed = None;
+                            self.map.animation.detach();
+                            self.map.object_animation.clear();
+                            self.camera_system.reset_scene_objects();
+                        }
                     }
-                    self.background_load(
-                        assets,
-                        crate::commands::request::RequestOrigin {
-                            tick: self.tick,
-                            slot: 0,
-                            mode: 3,
-                            script: 0,
-                        },
-                        crate::background::BackgroundLoad {
-                            slot: STEP4_CHANGE_MAP_SLOT as u8,
-                            map,
-                            option: false,
-                        },
-                    )?;
                 }
                 if interpreter.is_some() {
                     self.persons.requested_refresh = true;

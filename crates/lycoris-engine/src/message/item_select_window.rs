@@ -167,6 +167,7 @@ pub struct ItemSelectSnapshot {
     pub playing_item: Option<u16>,
     pub result: i32,
     pub idle_runs: u32,
+    pub equipment_pending: bool,
 }
 
 impl ItemSelectSnapshot {
@@ -213,6 +214,7 @@ pub struct ItemSelectWindow {
     pub playing_item: Option<u16>,
     pub result: i32,
     pub idle_runs: u32,
+    pub equipment_pending: bool,
     pending_action: Option<ItemSelectAction>,
     child_result: Option<ChildResult>,
     result_pending: Option<i32>,
@@ -250,6 +252,7 @@ impl Default for ItemSelectWindow {
             playing_item: None,
             result: RESULT_LOADING,
             idle_runs: 0,
+            equipment_pending: false,
             pending_action: None,
             child_result: None,
             result_pending: None,
@@ -320,6 +323,7 @@ impl ItemSelectWindow {
             self.result = RESULT_IDLE;
         }
         self.idle_runs = 0;
+        self.equipment_pending = false;
         self.pending_action = None;
         self.child_result = None;
         self.result_pending = None;
@@ -459,7 +463,9 @@ impl ItemSelectWindow {
                     self.resolve_child(child);
                     return;
                 }
-                self.run_active(input);
+                if !self.equipment_pending {
+                    self.run_active(input);
+                }
             }
             ItemSelectPhase::Decided => self.advance_outgoing(sync),
             ItemSelectPhase::Exiting => {
@@ -756,6 +762,7 @@ impl ItemSelectWindow {
                         self.characters[0]
                     };
                     self.pending_action = Some(ItemSelectAction::Equip { player, item });
+                    self.equipment_pending = true;
                 }
                 self.set_focus(ItemSelectFocus::List);
             }
@@ -854,6 +861,7 @@ impl ItemSelectWindow {
             && matches!(self.phase, ItemSelectPhase::Active)
             && self.child_result.is_none()
             && self.result_pending.is_none()
+            && !self.equipment_pending
     }
 
     #[must_use]
@@ -884,6 +892,7 @@ impl ItemSelectWindow {
             playing_item: self.playing_item,
             result: self.result,
             idle_runs: self.idle_runs,
+            equipment_pending: self.equipment_pending,
         }
     }
 }

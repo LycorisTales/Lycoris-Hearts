@@ -145,3 +145,7 @@ fn draw_pool(
     items.extend(output.items);
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/lottery_window_draw/tests.rs"]
+mod tests;

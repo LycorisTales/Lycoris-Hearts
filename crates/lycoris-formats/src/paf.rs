@@ -856,19 +856,17 @@ pub fn apply_command(primitive: &mut Primitive, command: &Command, offset: [i16;
     }
 }
 
-/// The vtable pair the colour commands take: `+0x1C` replaces a corner,
-/// `+0x24` adds to it. The addition is per byte with the GS's own wrap, because
-/// a colour is four independent 0..255 channels and nothing here promotes them.
+/// Relative colours add a signed operand byte to each unsigned channel and
+/// saturate the result to 0..255. Absolute colours remain unsigned.
 fn colours(current: Option<[u32; 4]>, values: [u32; 4], absolute: bool) -> [u32; 4] {
     if absolute {
         return values;
     }
     let base = current.unwrap_or([0; 4]);
     std::array::from_fn(|i| {
-        let (a, b) = (base[i], values[i]);
+        let (a, b) = (base[i].to_le_bytes(), values[i].to_le_bytes());
         u32::from_le_bytes(std::array::from_fn(|byte| {
-            let shift = 8 * byte;
-            (((a >> shift) & 0xFF) as u8).wrapping_add(((b >> shift) & 0xFF) as u8)
+            (i16::from(a[byte]) + i16::from(b[byte] as i8)).clamp(0, 255) as u8
         }))
     })
 }
@@ -1424,3 +1422,7 @@ pub fn read_system_page(
 #[cfg(test)]
 #[path = "../tests/unit/paf/page_palette_tests.rs"]
 mod page_palette_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/paf/colour_tests.rs"]
+mod colour_tests;

@@ -326,7 +326,8 @@ impl CampCardPage {
     /// The 2-D page one primitive's slot-8 word resolves to, and the slot it
     /// named.
     pub(crate) fn page_for(&self, slot: u16) -> (&paf::TexturePageImage, u32) {
-        if slot == CAMP_FRAME_TEXTURE_SLOT {
+        // Field acquisition cards bind the same sheet in their own slot.
+        if slot == CAMP_FRAME_TEXTURE_SLOT || slot == 35 {
             (&self.camp_page, u32::from(CAMP_FRAME_TEXTURE_SLOT))
         } else if slot == 20 {
             (&self.lottery_page, 20)

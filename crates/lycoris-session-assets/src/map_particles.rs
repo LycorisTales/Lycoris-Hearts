@@ -771,7 +771,7 @@ pub(crate) fn decode(
                 mesh,
                 emitter_matrix: transpose(&emitter_matrix.world),
                 engine_matrix: transpose(&engine.world),
-                engine_inverse: transpose(&skin::inverse_rotate_matrix(&engine.world)),
+                engine_inverse: math::inverse(&transpose(&engine.world)),
             });
             materials.push(material);
         }

@@ -1,6 +1,188 @@
 use super::*;
 
 #[test]
+#[ignore = "requires GPU, LYCORIS_USA_ISO, and LYCORIS_JAPAN_ISO"]
+fn source_item_footer_reaches_opaque_source_colour() -> io::Result<()> {
+    use crate::overlay_pass::{COLOUR_FORMAT, OverlayDraw, OverlayPass, read_texture};
+    use egui_wgpu::wgpu;
+    use lycoris_engine::{
+        message::window_items::{CampItemsChild, ItemTab, ItemsPhase},
+        world::camp_cursor_layout::CampCursorLayout,
+    };
+    use lycoris_render::overlay::{Placement, submission_order};
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::PRIMARY,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+        .map_err(io::Error::other)?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+        .map_err(io::Error::other)?;
+    let mut pass = OverlayPass::new(&device, &queue)?;
+
+    for (build, variable) in [
+        (GameBuild::Usa, "LYCORIS_USA_ISO"),
+        (GameBuild::Japan, "LYCORIS_JAPAN_ISO"),
+    ] {
+        let path = std::env::var_os(variable)
+            .ok_or_else(|| io::Error::other(format!("{variable} required")))?;
+        let source = lycoris_formats::source::open_source(
+            std::path::Path::new(&path),
+            lycoris_formats::source::DEFAULT_READ_LIMIT,
+        )?;
+        let page = CampItemsPage::load(source.as_ref(), build)?;
+        let textures = CampMenuPage::load(source.as_ref(), build)?;
+        let font = Font::load(source.as_ref(), build, &Default::default())?;
+        let archive = paf::read_archive(source.as_ref(), 5, crate::live_message::MAX_PAGE_BYTES)?
+            .ok_or_else(|| io::Error::other("camp animation source absent"))?;
+        let layout = CampCursorLayout::load(&archive)?;
+
+        for mode in [DisplayMode::FourThree, DisplayMode::SixteenNine] {
+            let wide = mode == DisplayMode::SixteenNine;
+            let setup = page.member_for(134, mode)?.1.evaluate(0.0, [0, 0]);
+            let depths = setup.primitives[..2]
+                .iter()
+                .map(|p| p.depth.unwrap())
+                .collect::<Vec<_>>();
+            let mut menu = CampMenu::default();
+            assert!(menu.start(3));
+            menu.page = CampPage::Items;
+            assert!(menu.start_items_child(CampItemsChild {
+                tab: ItemTab::All,
+                selected_row: 0,
+                first_visible_row: 0,
+                special_bank: false,
+                phase: ItemsPhase::Active,
+            }));
+            menu.items_rows = Some(Vec::new());
+            menu.items_normal_usage = Some((7, 24));
+            assert!(layout.run_items_parent(&mut menu, wide, 1.0));
+            for _ in 0..32 {
+                menu.advance_window_primitives(1.0);
+                menu.tick_animation(1.0);
+                assert!(layout.run_items_parent(&mut menu, wide, 1.0));
+            }
+            let parent = menu.items_parent.as_ref().unwrap();
+            let settled = parent.pose().evaluate(0.0, [0, 0]);
+            for index in 0..2 {
+                let expected =
+                    (setup.primitives[index].colours.unwrap()[0] & 0x00ff_ffff) | 0x8000_0000;
+                assert_eq!(settled.primitives[index].colours, Some([expected; 4]));
+            }
+            // This comparison excludes message adapters, preserving the source
+            // track's final decoration colours as an independent reference.
+            let mut authored = page.member_for(134, mode)?.1.clone();
+            authored.compose_animation(page.member_for(128, mode)?.1, f32::MAX);
+            let authored = authored.evaluate(0.0, [0, 0]);
+            for index in 2..settled.primitives.len() {
+                assert_eq!(
+                    settled.primitives[index].colours,
+                    authored.primitives[index].colours
+                );
+            }
+
+            let (mut items, mut images, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+            draw(
+                &mut items,
+                &mut images,
+                &page,
+                &textures,
+                None,
+                &menu,
+                mode,
+                &font,
+                None,
+                &mut notes,
+            )?;
+            items.retain(|item| depths.contains(&u32::from(item.priority)));
+            assert!(
+                !items.is_empty(),
+                "footer glyphs must reach the renderer: {notes:?}"
+            );
+            for item in &items {
+                let index = depths
+                    .iter()
+                    .position(|&depth| depth == u32::from(item.priority))
+                    .unwrap();
+                assert_eq!(item.corners, settled.primitives[index].colours.unwrap());
+            }
+            submission_order(&mut items);
+            let (width, height) = (1280, 720);
+            let placement = Placement::draw_target([width, height])?;
+            let target = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("item footer source colour"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: COLOUR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = target.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("item footer backdrop"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            }
+            queue.submit([encoder.finish()]);
+            pass.composite(
+                &device,
+                &queue,
+                OverlayDraw {
+                    target: &view,
+                    canvas: [width, height],
+                    placement: &placement,
+                    items: &items,
+                    images: &images,
+                },
+            )?;
+            let pixels = read_texture(&device, &queue, &target, width, height)?;
+            assert!(
+                pixels
+                    .chunks_exact(4)
+                    .any(|p| p[0] < 64 && p[1] < 64 && p[2] < 64),
+                "opaque source text must produce dark interior pixels"
+            );
+            if let Some(out) = std::env::var_os("LYCORIS_APP_TEST_OUTPUT") {
+                let out = std::path::PathBuf::from(out);
+                std::fs::create_dir_all(&out)?;
+                let file =
+                    std::fs::File::create(out.join(format!("footer-{build:?}-{mode:?}.png")))?;
+                let mut encoder = png::Encoder::new(file, width, height);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                encoder.write_header()?.write_image_data(&pixels)?;
+            }
+            println!(
+                "footer {build:?} {mode:?}: {} opaque glyph quads",
+                items.len()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires LYCORIS_GAME_SOURCE USA source"]
 fn actual_usa_item_browse_draws_live_rows_and_description() -> io::Result<()> {
     use lycoris_engine::message::window_items::{CampItemRow, CampItemsChild, ItemTab, ItemsPhase};

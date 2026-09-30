@@ -96,6 +96,56 @@ pub fn inverse_rotate(matrix: &Matrix) -> Matrix {
     result
 }
 
+/// Hierarchy inverse used by particle birth frames. Native keeps the rigid
+/// transpose path only when all three basis lengths are within its unit-scale
+/// tolerance; authored engine scale otherwise requires a general inverse.
+pub fn inverse(matrix: &Matrix) -> Matrix {
+    let unit_basis = matrix.iter().take(3).all(|axis| {
+        let mut square = axis[0] * axis[0] + axis[1] * axis[1];
+        square += axis[2] * axis[2];
+        (square.sqrt() - 1.0).abs() < 1.0e-6
+    });
+    if unit_basis {
+        return inverse_rotate(matrix);
+    }
+    // Pivoted elimination and back substitution preserve the full affine
+    // frame, including translation, nonuniform scale and inherited shear.
+    // Like the native general path, division by a singular pivot is unguarded.
+    let mut work = *matrix;
+    let mut right = IDENTITY;
+    for column in 0..4 {
+        let mut pivot = column;
+        for row in column + 1..4 {
+            if work[row][column].abs() > work[pivot][column].abs() {
+                pivot = row;
+            }
+        }
+        work.swap(column, pivot);
+        right.swap(column, pivot);
+        for row in column + 1..4 {
+            let factor = work[row][column] / work[column][column];
+            work[row][column] = 0.0;
+            for lane in column + 1..4 {
+                work[row][lane] -= factor * work[column][lane];
+            }
+            for lane in 0..4 {
+                right[row][lane] -= factor * right[column][lane];
+            }
+        }
+    }
+    let mut result = [[0.0; 4]; 4];
+    for row in (0..4).rev() {
+        for column in 0..4 {
+            let mut value = right[row][column];
+            for lane in row + 1..4 {
+                value -= work[row][lane] * result[lane][column];
+            }
+            result[row][column] = value / work[row][row];
+        }
+    }
+    result
+}
+
 pub fn normalize3(vector: Vector) -> Vector {
     let length = (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt();
     if length == 0.0 {

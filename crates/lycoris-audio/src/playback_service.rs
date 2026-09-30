@@ -1082,8 +1082,8 @@ pub trait BlockSink: Send {
     /// Zero when the backend produced none. A device-clock prediction: it
     /// measures the endpoint buffer's fill in time and nothing downstream.
     fn playback_delay_micros(&self) -> u64;
-    /// Device frames per callback, averaged. Used only to state the clock's
-    /// uncertainty.
+    /// Device frames per callback, averaged. Bounds clock uncertainty and the
+    /// reserve needed while the host has not committed its next tick.
     fn frames_per_callback(&self) -> u64 {
         let totals = self.totals();
         totals
@@ -4223,7 +4223,23 @@ where
             let lead = sink
                 .cursor()
                 .saturating_sub(sink.consumed_timeline_sample());
-            let bound = if started_device {
+            let bound = if started_device && host_hold {
+                // Held PCM advances the sound sources while picture time is
+                // stopped. Filling the ordinary lookahead with it would leave
+                // that entire reserve to drain after the host resumes. Wait
+                // until committed PCM drains to a callback plus one block of
+                // scheduling reserve before generating more held audio.
+                let callback_frames = u64::try_from(
+                    (u128::from(sink.frames_per_callback()) * u128::from(config.timeline_rate))
+                        .div_ceil(u128::from(sink.device_rate().max(1))),
+                )
+                .unwrap_or(u64::MAX);
+                lead_frames.min(
+                    callback_frames
+                        .max(block_frames as u64)
+                        .saturating_add(block_frames as u64),
+                )
+            } else if started_device {
                 lead_frames
             } else {
                 // Even zero requested prime must queue real committed PCM

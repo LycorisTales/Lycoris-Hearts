@@ -2517,19 +2517,16 @@ fn command_35_bits_one_to_four_are_character_conditions() -> io::Result<()> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn command_36_publishes_into_the_two_script_slot_quads() -> io::Result<()> {
+fn command_36_defers_transform_publication_until_the_node_resolves() -> io::Result<()> {
     let live = one();
-    for (selector, query, offset) in [
-        (1u32, NodeQuery::WorldPosition(0), 0x60u16),
-        (5, NodeQuery::LocalPosition(1), 0x60),
-        (9, NodeQuery::WorldEuler(2), 0x70),
-        (10, NodeQuery::LocalEuler(0), 0x70),
+    for (selector, query) in [
+        (1u32, NodeQuery::WorldPosition(0)),
+        (5, NodeQuery::LocalPosition(1)),
+        (9, NodeQuery::WorldEuler(2)),
+        (10, NodeQuery::LocalEuler(0)),
     ] {
         let mutation = run(0x36, 0x00, &[(selector << 16) | 0x0042], &live)?;
-        let writes: Vec<_> = mutation.writes().collect();
-        assert_eq!(writes.len(), 1);
-        assert_eq!(writes[0].target, Target::ScriptSlot);
-        assert_eq!(writes[0].offset, offset);
+        assert_eq!(mutation.writes().count(), 0);
         let Call::QueryNode {
             query: actual,
             value_id,
@@ -2571,13 +2568,13 @@ fn command_36_query_fourteen_is_the_animation_signal() -> io::Result<()> {
 }
 
 #[test]
-fn command_36_combine_three_discards_its_product() -> io::Result<()> {
+fn command_36_decodes_each_result_combination() -> io::Result<()> {
     let live = one();
     let expected = [
         (0u8, QueryCombine::Replace),
         (1, QueryCombine::Add),
         (2, QueryCombine::ReverseSubtract),
-        (3, QueryCombine::MultiplyDiscarded),
+        (3, QueryCombine::Multiply),
         (4, QueryCombine::Divide),
         (5, QueryCombine::Modulo),
         (6, QueryCombine::And),

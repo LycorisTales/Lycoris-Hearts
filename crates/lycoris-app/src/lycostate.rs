@@ -1014,3 +1014,11 @@ mod field_fixture;
 #[cfg(test)]
 #[path = "../tests/unit/lycostate_movement_tests.rs"]
 mod movement;
+
+#[cfg(test)]
+#[path = "../tests/unit/lycostate/research_state.rs"]
+pub(crate) mod research_state;
+
+#[cfg(test)]
+#[path = "../tests/unit/lycostate/field_states.rs"]
+mod field_states;

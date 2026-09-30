@@ -678,6 +678,7 @@ impl World {
             };
             let collision = crate::movement::CharacterCollision {
                 slot: usize::from(id.index),
+                yaw: input.yaw,
                 volume: actor
                     .camera_walk
                     .map(crate::character_display::CharacterWalk::volume),

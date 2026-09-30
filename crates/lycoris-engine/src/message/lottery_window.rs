@@ -83,7 +83,10 @@ impl LotteryWindow {
             4 => self.shown = false,
             8 => self.suspended = true,
             9 => self.suspended = false,
-            11 if self.phase == LotteryPhase::Waiting && !self.open_requested => {
+            11 if matches!(self.phase, LotteryPhase::Waiting | LotteryPhase::Finished)
+                && !self.open_requested =>
+            {
+                self.phase = LotteryPhase::Waiting;
                 self.result = 0;
                 self.open_requested = true;
             }
@@ -141,6 +144,10 @@ impl LotteryWindow {
         self.phase = phase;
         self.clock_bits = 0f32.to_bits();
         self.idle_runs = 0;
+        if phase == LotteryPhase::Finished {
+            // Scripts read the outcome before waiting for the card to retire.
+            self.result = -1;
+        }
     }
     pub fn run(
         &mut self,

@@ -132,14 +132,14 @@ fn live_warp_analog_stops_before_a_fabricated_destination() -> io::Result<()> {
     }
     world.run_input = Some(crate::message::WindowInput::Down);
     let mut random = crate::rng::EngineRandom::from_seed(17);
-    world.run_windows(&mut Assets, 1.0, &mut random)?;
+    world.run_windows(&mut Assets, None, 1.0, &mut random)?;
     assert_eq!(
         world.messages.windows.result, 0,
         "unbound D-pad direction does not fabricate free-cursor movement"
     );
     world.warp_axis = [70, 0];
     let error = world
-        .run_windows(&mut Assets, 1.0, &mut random)
+        .run_windows(&mut Assets, None, 1.0, &mut random)
         .unwrap_err();
     assert!(error.to_string().contains("WG03"), "{error}");
     assert_eq!(
@@ -258,7 +258,7 @@ fn warp_opener_attaches_source_filtered_points_before_start() -> io::Result<()> 
     let mut random = crate::rng::EngineRandom::from_seed(17);
     let mut left_from_absent_default = world.clone();
     left_from_absent_default.run_input = Some(crate::message::WindowInput::PreviousTab);
-    left_from_absent_default.run_windows(&mut WarpAssets, 1.0, &mut random)?;
+    left_from_absent_default.run_windows(&mut WarpAssets, None, 1.0, &mut random)?;
     let left_target = left_from_absent_default
         .messages
         .windows
@@ -275,9 +275,9 @@ fn warp_opener_attaches_source_filtered_points_before_start() -> io::Result<()> 
         "L1 from -1 targets the last cursor-present ID while SetMove runs"
     );
     world.run_input = Some(crate::message::WindowInput::NextTab);
-    world.run_windows(&mut WarpAssets, 1.0, &mut random)?;
+    world.run_windows(&mut WarpAssets, None, 1.0, &mut random)?;
     for _ in 0..6 {
-        world.run_windows(&mut WarpAssets, 1.0, &mut random)?;
+        world.run_windows(&mut WarpAssets, None, 1.0, &mut random)?;
     }
     let first = world
         .messages
@@ -295,10 +295,10 @@ fn warp_opener_attaches_source_filtered_points_before_start() -> io::Result<()> 
         "R1 from an absent default settles on the first point"
     );
     world.run_input = Some(crate::message::WindowInput::NextTab);
-    world.run_windows(&mut WarpAssets, 1.0, &mut random)?;
+    world.run_windows(&mut WarpAssets, None, 1.0, &mut random)?;
     let checkpoint = world.clone();
     world.run_input = Some(crate::message::WindowInput::Confirm);
-    world.run_windows(&mut WarpAssets, 1.0, &mut random)?;
+    world.run_windows(&mut WarpAssets, None, 1.0, &mut random)?;
     assert_eq!(
         world
             .messages
@@ -313,7 +313,7 @@ fn warp_opener_attaches_source_filtered_points_before_start() -> io::Result<()> 
         "a moving free cursor does not confirm a destination"
     );
     for _ in 0..5 {
-        world.run_windows(&mut WarpAssets, 1.0, &mut random)?;
+        world.run_windows(&mut WarpAssets, None, 1.0, &mut random)?;
     }
     let selected = world
         .messages
@@ -331,15 +331,15 @@ fn warp_opener_attaches_source_filtered_points_before_start() -> io::Result<()> 
         "native R1 skips ID2 after SetMove(6) settles"
     );
     world.run_input = Some(crate::message::WindowInput::Confirm);
-    world.run_windows(&mut WarpAssets, 1.0, &mut random)?;
+    world.run_windows(&mut WarpAssets, None, 1.0, &mut random)?;
     world.window_send(18, window_message::PUBLISH_RESULT, None);
     assert_eq!(world.messages.windows.result, 5, "authored ID3 plus two");
     let mut restored = checkpoint;
     for _ in 0..6 {
-        restored.run_windows(&mut WarpAssets, 1.0, &mut random)?;
+        restored.run_windows(&mut WarpAssets, None, 1.0, &mut random)?;
     }
     restored.run_input = Some(crate::message::WindowInput::Confirm);
-    restored.run_windows(&mut WarpAssets, 1.0, &mut random)?;
+    restored.run_windows(&mut WarpAssets, None, 1.0, &mut random)?;
     restored.window_send(18, window_message::PUBLISH_RESULT, None);
     assert_eq!(
         restored.messages.windows.result,
@@ -574,7 +574,7 @@ fn money_window_waits_for_a_real_animation_receipt() -> io::Result<()> {
     world.window_send(2, window_message::OPEN, None);
     let mut refused = None;
     for _ in 0..8 {
-        match world.run_windows(&mut assets, 1.0, &mut random) {
+        match world.run_windows(&mut assets, None, 1.0, &mut random) {
             Ok(()) => {}
             Err(error) => {
                 refused = Some(error);
@@ -699,10 +699,10 @@ fn battle_window_stops_only_when_opaque_run_is_live() -> io::Result<()> {
         .set_overlay_running(crate::message::window::Overlay::Battle, true);
     let mut assets = Assets;
     let mut random = crate::rng::EngineRandom::from_seed(17);
-    world.run_windows(&mut assets, 1.0, &mut random)?;
+    world.run_windows(&mut assets, None, 1.0, &mut random)?;
     world.window_send(8, window_message::START, None);
     let error = world
-        .run_windows(&mut assets, 1.0, &mut random)
+        .run_windows(&mut assets, None, 1.0, &mut random)
         .unwrap_err();
     assert!(error.to_string().contains("WG09"), "{error}");
     assert_eq!(

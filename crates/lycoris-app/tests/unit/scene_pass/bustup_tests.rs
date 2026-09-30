@@ -174,3 +174,154 @@ fn the_bustup_clone_takes_the_map_manager_with_a_zero_light_mask() -> io::Result
     );
     Ok(())
 }
+
+fn transition_draw(slot: u8) -> BustupDraw {
+    BustupDraw {
+        slot,
+        offset: [0.0, 0.0, 700.0],
+        rotation: [0.0; 3],
+        nudge: [if slot == 0 { 160.0 } else { -160.0 }, 0.0, 0.0],
+        widescreen: false,
+        scissor: Some(if slot == 0 {
+            [0, 0, 288, 416]
+        } else {
+            [288, 0, 576, 416]
+        }),
+    }
+}
+
+#[test]
+fn overlapping_portraits_keep_their_own_camera_when_the_other_retires() -> io::Result<()> {
+    let mut builds: Vec<_> = [1, 0]
+        .into_iter()
+        .map(|slot| {
+            let mut build = PackageBuild::new(None);
+            build.bustup = Some(transition_draw(slot));
+            build.bustup_node = Some([f32::from(slot) * 20.0, 10.0, 30.0]);
+            build
+        })
+        .collect();
+    let left = bustup_camera(&builds, 0)?.expect("left camera").0;
+    let right = bustup_camera(&builds, 1)?.expect("right camera").0;
+    assert_ne!(left.screen_matrix()?, right.screen_matrix()?);
+    assert_ne!(left.world(), right.world());
+    builds.retain(|build| build.bustup.is_some_and(|draw| draw.slot == 1));
+    let remaining = bustup_camera(&builds, 1)?.expect("remaining camera").0;
+    assert_eq!(remaining.world(), right.world());
+    assert_eq!(remaining.screen_matrix()?, right.screen_matrix()?);
+    assert!(bustup_camera(&builds, 0)?.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires GPU and LYCORIS_GAME_PATH; verifies overlapping portrait cameras"]
+fn overlapping_portrait_pixels_match_isolated_slots() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::geometry_view::{CaptureTarget, FrameRequest, GeometryView};
+    use lycoris_formats::source::{DEFAULT_READ_LIMIT, open_source};
+    let path = std::env::var_os("LYCORIS_GAME_PATH").ok_or("LYCORIS_GAME_PATH is required")?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut files = lycoris_formats::vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    let bytes = files.read(&"1207#0.1/1~0".parse()?)?;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::PRIMARY,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    for target in [
+        CaptureTarget::console_draw_target(),
+        CaptureTarget::default(),
+    ] {
+        let render = |slots: &[u8]| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let packages: Vec<_> = slots
+                .iter()
+                .map(|&slot| ScenePackage {
+                    filter_capture_mode: None,
+                    prepared_materials: None,
+                    label: "portrait camera fixture".into(),
+                    bytes: &bytes,
+                    position: [0.0; 3],
+                    model_index: u32::from(slot) + 1,
+                    receiver: false,
+                    focus: true,
+                    hidden_nodes: &[],
+                    palette_morph: palette_morph::LiveParameters::default(),
+                    node_palette_morphs: &[],
+                    texture_modifiers: &[],
+                    static_texture_comparison: false,
+                    colour_rate: [1.0; 4],
+                    bustup: Some(transition_draw(slot)),
+                })
+                .collect();
+            let live: Vec<_> = slots.iter().map(|_| None).collect();
+            let mut prepared = PreparedSceneContent::default();
+            prepared.prepare(&packages, &live, None)?;
+            let view = GeometryView::new_with_scene_content(
+                &device,
+                &queue,
+                &packages,
+                &live,
+                target,
+                SceneOptions::default(),
+                None,
+                Some(&prepared),
+            )?;
+            let identity = [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ];
+            view.render_frame(
+                &device,
+                &queue,
+                &FrameRequest {
+                    clip: identity,
+                    view: identity,
+                    viewport: None,
+                    background: wgpu::Color::BLACK,
+                    shadows: &[],
+                    camera: None,
+                    focus: None,
+                    shadow_clip: None,
+                },
+            )?;
+            Ok(view.read_pixels(&device, &queue)?)
+        };
+        let left = render(&[0])?;
+        let right = render(&[1])?;
+        for (name, pixels) in [("left", &left), ("right", &right)] {
+            assert!(
+                pixels
+                    .chunks_exact(4)
+                    .filter(|pixel| pixel[..3] != [0, 0, 0])
+                    .count()
+                    > 100,
+                "{name} portrait must produce visible pixels"
+            );
+        }
+        let expected: Vec<_> = left
+            .chunks_exact(4)
+            .zip(right.chunks_exact(4))
+            .flat_map(|(left, right)| {
+                assert!(
+                    left[..3] == [0, 0, 0] || right[..3] == [0, 0, 0],
+                    "slot scissors must be disjoint"
+                );
+                if left[..3] != [0, 0, 0] { left } else { right }
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        for slots in [&[0, 1][..], &[1, 0][..]] {
+            let overlap = render(slots)?;
+            assert!(
+                overlap == expected,
+                "{}x portrait order {slots:?}: first changed byte {:?}",
+                target.sample_count,
+                overlap.iter().zip(&expected).position(|(a, b)| a != b)
+            );
+        }
+    }
+    Ok(())
+}

@@ -1738,6 +1738,15 @@ impl TickSnapshot {
             word(0x4443_5552);
             dictionary.native_cursor.fold_digest(&mut word);
         }
+        if self
+            .message
+            .windows
+            .item_select
+            .as_ref()
+            .is_some_and(|window| window.equipment_pending)
+        {
+            word(0x5348_4551);
+        }
         word(0x4343_5552);
         word(self.message.windows.card_cursors.len() as u32);
         for owner in &self.message.windows.card_cursors {
@@ -2436,7 +2445,7 @@ pub enum SessionState {
     Closed,
 }
 
-pub const REPLAY_TRANSCRIPT_VERSION: u32 = 58;
+pub const REPLAY_TRANSCRIPT_VERSION: u32 = 61;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapReadiness {

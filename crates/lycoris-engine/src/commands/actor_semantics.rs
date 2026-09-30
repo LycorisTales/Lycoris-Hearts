@@ -888,7 +888,8 @@ pub enum QueryCombine {
     /// 2: `value - result`.
     ReverseSubtract,
 
-    MultiplyDiscarded,
+    /// 3: `value * result`.
+    Multiply,
     /// 4: `value / result`, skipped when `result == 0`.
     Divide,
     /// 5: `value % result`, skipped when `result == 0`.
@@ -3271,23 +3272,10 @@ pub fn command_36(
         14 => NodeQuery::AnimationSignal,
         _ => NodeQuery::None,
     };
-    match query {
-        NodeQuery::WorldPosition(_) | NodeQuery::LocalPosition(_) => {
-            mutation.write(
-                Target::ScriptSlot,
-                0x60,
-                FieldValue::Vec4([0.0, 0.0, 0.0, 1.0]),
-            );
-        }
-        NodeQuery::WorldEuler(_) | NodeQuery::LocalEuler(_) => {
-            mutation.write(Target::ScriptSlot, 0x70, FieldValue::Vec4([0.0; 4]));
-        }
-        _ => {}
-    }
     let combine = match (args.argument >> 2) & 7 {
         1 => QueryCombine::Add,
         2 => QueryCombine::ReverseSubtract,
-        3 => QueryCombine::MultiplyDiscarded,
+        3 => QueryCombine::Multiply,
         4 => QueryCombine::Divide,
         5 => QueryCombine::Modulo,
         6 => QueryCombine::And,

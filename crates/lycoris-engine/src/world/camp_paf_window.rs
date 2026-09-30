@@ -53,6 +53,9 @@ impl CampPafWindow {
     pub fn pose(&self) -> &Paf {
         &self.pose
     }
+    pub(super) fn pose_mut(&mut self) -> &mut Paf {
+        &mut self.pose
+    }
     pub fn idle(&self) -> bool {
         self.playing.is_empty() && self.queued.is_empty()
     }

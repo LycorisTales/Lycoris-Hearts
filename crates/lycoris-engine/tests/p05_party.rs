@@ -335,7 +335,8 @@ fn leave_waits_for_following_in_phase_and_duplicate_aborts_without_mutation() {
     advance(&mut w, 9);
     press(&mut w, WindowInput::Confirm);
     assert_eq!(w.event_party.phase, Phase::In);
-    assert!(w.card.is_none());
+    assert!(w.card.is_some(), "the departure notice still needs to exit");
+    assert_eq!(w.variant, 1);
     assert!(w.event_party.pending.is_none());
     w.run_input(1.0, None, &mut vec![]);
     assert_eq!(

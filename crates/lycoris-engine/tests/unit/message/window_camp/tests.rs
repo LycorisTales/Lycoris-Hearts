@@ -486,6 +486,58 @@ fn a_full_party_turns_the_id_20_arm_into_the_list_selector() {
 }
 
 #[test]
+fn party_notices_publish_idle_after_their_exit_animation() {
+    use super::super::event_party::Phase;
+
+    for (party, character, flags, variant) in [
+        ([1, 0, 0, 0, 0], 2, [false, false, false], 2),
+        ([1, 2, 0, 0, 0], 2, [false, true, false], 1),
+        ([1, 2, 0, 0, 0], 0, [false, false, true], 3),
+    ] {
+        let mut window = CampStyleWindow::for_window(20);
+        let mut sounds = Vec::new();
+        window.set_session(&party, 0);
+        window.set_parameter(Some(&crate::message::window::WindowParam::EventChrInOut {
+            character,
+            flags,
+        }));
+        window.paf_durations[variant] = Some(CampPafDuration { entry: 2, exit: 5 });
+        window.send(11);
+        for _ in 0..6 {
+            window.run_input(1.0, None, &mut sounds);
+        }
+        window.run_input(1.0, Some(WindowInput::Confirm), &mut sounds);
+        if window.event_party.phase == Phase::In {
+            // A departure without an incoming member has no second prompt.
+            window.run_input(1.0, None, &mut sounds);
+        }
+        assert!(window.event_party.pending.is_some());
+        assert_eq!(window.window_result(), CAMP_RESULT_RUNNING);
+        window.resolve_event_party();
+        window.run_input(1.0, None, &mut sounds);
+        assert_eq!(window.window_result(), CAMP_RESULT_DONE);
+        assert!(window.card_exiting);
+        assert!(!window.accepting_input());
+        assert_eq!(window.variant as usize, variant);
+
+        window.run_input(1.0, None, &mut sounds);
+        window.send(12);
+        assert_eq!(f32::from_bits(window.card_exit_clock_bits), 1.0);
+        for _ in 0..3 {
+            window.run_input(1.0, None, &mut sounds);
+            assert_eq!(window.window_result(), CAMP_RESULT_DONE);
+            assert!(window.camp_card().is_some());
+        }
+        window.run_input(1.0, None, &mut sounds);
+        assert_eq!(window.window_result(), CAMP_RESULT_IDLE);
+        assert!(window.camp_card().is_none());
+        assert_eq!(window.manager_elements, 0);
+        window.run_input(1.0, None, &mut sounds);
+        assert_eq!(window.window_result(), CAMP_RESULT_IDLE);
+    }
+}
+
+#[test]
 fn the_party_selector_dispatches_keepse_for_cursor_and_decisions() {
     let mut se = Vec::new();
     let mut window = CampStyleWindow::for_window(13);

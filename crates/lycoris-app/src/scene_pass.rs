@@ -1578,8 +1578,8 @@ pub struct ScenePass {
     camera_buffer: wgpu::Buffer,
     camera_bind: wgpu::BindGroup,
 
-    bustup_camera_buffer: wgpu::Buffer,
-    bustup_camera_bind: wgpu::BindGroup,
+    bustup_camera_buffer: [wgpu::Buffer; 2],
+    bustup_camera_bind: [wgpu::BindGroup; 2],
     /// Source-declared object-manager textures. Each target is rendered from
     /// its own camera immediately before the ordinary scene samples it.
     multipass: Vec<MultipassTarget>,
@@ -1627,9 +1627,9 @@ pub struct ScenePass {
     /// workaround rebind OM attachments at blended draw boundaries.
     nvidia_dx12_msaa_boundary: bool,
     clip: RefCell<ClipState>,
-    /// The bust-up context's own order, clipped against its own camera and
-    /// compacted into the tail of the shared index buffer.
-    bustup_clip: RefCell<ClipState>,
+    /// Each portrait's order, clipped against its camera and compacted into
+    /// a disjoint range at the tail of the shared index buffer.
+    bustup_clip: [RefCell<ClipState>; 2],
     /// Indices [`Self::prepare`] wrote at the head of the index buffer, which
     /// is where [`Self::prepare_bustup`] starts. The two orders are disjoint —
     /// a bust-up item is excluded from the scene order — so the buffer that
@@ -2234,19 +2234,23 @@ impl ScenePass {
             library.timing(),
         );
 
-        let bustup_camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("bust-up camera"),
-            size: CAMERA_UNIFORM_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let bustup_camera_buffer = std::array::from_fn(|_| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("bust-up camera"),
+                size: CAMERA_UNIFORM_BYTES,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         });
-        let bustup_camera_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bust-up camera"),
-            layout: &camera_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: bustup_camera_buffer.as_entire_binding(),
-            }],
+        let bustup_camera_bind = std::array::from_fn(|slot| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bust-up camera"),
+                layout: &camera_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: bustup_camera_buffer[slot].as_entire_binding(),
+                }],
+            })
         });
         let multipass = multipass_sources
             .into_iter()
@@ -2304,7 +2308,7 @@ impl ScenePass {
             sample_count,
             nvidia_dx12_msaa_boundary,
             clip: RefCell::new(ClipState::default()),
-            bustup_clip: RefCell::new(ClipState::default()),
+            bustup_clip: std::array::from_fn(|_| RefCell::new(ClipState::default())),
             scene_indices: Cell::new(0),
             draw_stats: Cell::new(SceneDrawStats::default()),
             pass_probe: std::env::var_os("LYCORIS_SCENE_PASS_PROBE")
@@ -2851,6 +2855,9 @@ impl ScenePass {
             self.shadow_sphere_centers = assembled.sphere_centers;
             self.offsets = assembled.offsets;
             self.particle_offset = assembled.particle_offset;
+            // Assembly supplies placeholder particle vertices. Even unchanged
+            // particles need expansion into their new GPU buffer span.
+            self.particle_axes.set(None);
             self.receivers = assembled.receivers;
             self.scene_box = assembled.scene_box;
             self.receiver_box = assembled.receiver_box;
@@ -3370,8 +3377,8 @@ impl ScenePass {
             let view = target.camera.view();
             let mut bytes = [0u8; CAMERA_UNIFORM_BYTES as usize];
             let eye = camera_eye(&target.camera);
-            self.prepare_camera_scrolls(queue, eye, false, Some(pass_index))?;
-            self.prepare_reflect_uvs(queue, eye, false, Some(pass_index))?;
+            self.prepare_camera_scrolls(queue, eye, None, Some(pass_index))?;
+            self.prepare_reflect_uvs(queue, eye, None, Some(pass_index))?;
             let tail = [
                 0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, eye[0], eye[1], eye[2], 1.0,
             ];
@@ -3390,7 +3397,7 @@ impl ScenePass {
                 view,
                 Some(&target.camera),
                 None,
-                false,
+                None,
                 0,
                 Some(pass_index),
             )?;
@@ -3441,10 +3448,14 @@ impl ScenePass {
         &self,
         queue: &wgpu::Queue,
         eye: [f32; 3],
-        bustup: bool,
+        bustup_slot: Option<u8>,
         multipass: Option<u8>,
     ) -> io::Result<()> {
+        let bustup = bustup_slot.is_some();
         for build in &self.builds {
+            if build.bustup.map(|draw| draw.slot) != bustup_slot {
+                continue;
+            }
             let Some(plan) = build.plan.as_ref() else {
                 continue;
             };
@@ -3481,12 +3492,16 @@ impl ScenePass {
         &self,
         queue: &wgpu::Queue,
         eye: [f32; 3],
-        bustup: bool,
+        bustup_slot: Option<u8>,
         multipass_target: Option<u8>,
     ) -> io::Result<()> {
         let mut bytes = self.reflect_scratch.borrow_mut();
         let mut uvs = Vec::<[f32; 2]>::new();
+        let bustup = bustup_slot.is_some();
         for (package, build) in self.builds.iter().enumerate() {
+            if build.bustup.map(|draw| draw.slot) != bustup_slot {
+                continue;
+            }
             let package_base = self
                 .offsets
                 .get(package)
@@ -3584,9 +3599,9 @@ impl ScenePass {
         });
         let eye = self.eye(view_rows, camera)?;
         if camera.is_some() {
-            self.prepare_camera_scrolls(queue, eye, false, None)?;
+            self.prepare_camera_scrolls(queue, eye, None, None)?;
         }
-        self.prepare_reflect_uvs(queue, eye, false, None)?;
+        self.prepare_reflect_uvs(queue, eye, None, None)?;
         let tail = [
             fog.a,
             fog.b,
@@ -3643,34 +3658,38 @@ impl ScenePass {
             .count()
     }
 
-    pub fn bustup_camera(&self) -> io::Result<Option<(GameCamera, BustupDraw)>> {
-        let Some(build) = self.builds.iter().find(|build| build.bustup.is_some()) else {
-            return Ok(None);
-        };
-        let Some(draw) = build.bustup else {
-            return Ok(None);
-        };
-        let node = build.bustup_node.unwrap_or([0.0; 3]);
-        Ok(Some((bustup_game_camera(&draw, node)?, draw)))
+    /// Prepare each portrait with its own camera and a disjoint index range.
+    pub fn prepare_bustups(&self, queue: &wgpu::Queue) -> io::Result<[Option<BustupDraw>; 2]> {
+        let mut draws = [None; 2];
+        let mut index_base = self.scene_indices.get();
+        for slot in 0..2 {
+            let Some((camera, draw)) = bustup_camera(&self.builds, slot)? else {
+                continue;
+            };
+            let clip = camera.wgpu_clip()?;
+            let written =
+                self.prepare_bustup(queue, &clip, camera.view(), &camera, slot, index_base)?;
+            index_base += written;
+            if written != 0 {
+                draws[usize::from(slot)] = Some(draw);
+            }
+        }
+        Ok(draws)
     }
 
-    /// Order and clip the bust-up context against its own camera, into the
-    /// tail of the shared index buffer.
-    ///
-    /// [`Self::prepare`] must have run first: it decides where this order
-    /// starts. Answers whether anything survived to be drawn.
-    pub fn prepare_bustup(
+    fn prepare_bustup(
         &self,
         queue: &wgpu::Queue,
         clip_rows: &[[f32; 4]; 4],
         view_rows: &[[f32; 4]; 4],
         camera: &GameCamera,
-    ) -> io::Result<bool> {
+        slot: u8,
+        index_base: usize,
+    ) -> io::Result<usize> {
         let mut bytes = [0u8; CAMERA_UNIFORM_BYTES as usize];
-
         let eye = camera_eye(camera);
-        self.prepare_camera_scrolls(queue, eye, true, None)?;
-        self.prepare_reflect_uvs(queue, eye, true, None)?;
+        self.prepare_camera_scrolls(queue, eye, Some(slot), None)?;
+        self.prepare_reflect_uvs(queue, eye, Some(slot), None)?;
         let tail = [
             0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, eye[0], eye[1], eye[2], 1.0,
         ];
@@ -3683,16 +3702,25 @@ impl ScenePass {
         ) {
             chunk.copy_from_slice(&value.to_le_bytes());
         }
-        queue.write_buffer(&self.bustup_camera_buffer, 0, &bytes);
-        let base = self.scene_indices.get();
-        let written =
-            self.prepare_indices_into(queue, view_rows, Some(camera), None, true, base, None)?;
-        Ok(written != 0)
+        queue.write_buffer(&self.bustup_camera_buffer[usize::from(slot)], 0, &bytes);
+        self.prepare_indices_into(
+            queue,
+            view_rows,
+            Some(camera),
+            None,
+            Some(slot),
+            index_base,
+            None,
+        )
     }
 
-    pub fn encode_bustup(&self, pass: &mut wgpu::RenderPass<'_>) -> io::Result<()> {
-        let state = self.bustup_clip.borrow();
-        self.encode_draws(pass, &state.draws, &self.bustup_camera_bind)
+    pub fn encode_bustup(&self, pass: &mut wgpu::RenderPass<'_>, slot: u8) -> io::Result<()> {
+        let state = self.bustup_clip[usize::from(slot)].borrow();
+        self.encode_draws(
+            pass,
+            &state.draws,
+            &self.bustup_camera_bind[usize::from(slot)],
+        )
     }
 
     /// Record the colour pass for one span of the prepared submission order.
@@ -4304,19 +4332,15 @@ impl ScenePass {
         camera: Option<&GameCamera>,
         cost: Option<&mut ScenePreparationCost>,
     ) -> io::Result<()> {
-        let written = self.prepare_indices_into(queue, view_rows, camera, cost, false, 0, None)?;
+        let written = self.prepare_indices_into(queue, view_rows, camera, cost, None, 0, None)?;
         self.scene_indices.set(written);
         Ok(())
     }
 
     /// One camera's ordered, near-clipped, compacted submission.
     ///
-    /// `bustup` selects **which** items this order covers: `false` is every
-    /// ordinary submission, `true` is the bust-up context's alone
-    /// ([`SceneItem::bustup`]). The two sets are disjoint and their compacted
-    /// indices are written into one buffer, the scene's at 0 and the bust-up's
-    /// at `index_base` — which is exactly how the console's two contexts share
-    /// one GS index stream.
+    /// `bustup_slot` selects one portrait's submissions, or the ordinary scene
+    /// when absent. Each camera writes a disjoint range in the index buffer.
     #[allow(clippy::too_many_arguments)]
     fn prepare_indices_into(
         &self,
@@ -4324,7 +4348,7 @@ impl ScenePass {
         view_rows: &[[f32; 4]; 4],
         camera: Option<&GameCamera>,
         mut cost: Option<&mut ScenePreparationCost>,
-        bustup: bool,
+        bustup_slot: Option<u8>,
         index_base: usize,
         multipass: Option<u8>,
     ) -> io::Result<usize> {
@@ -4349,7 +4373,7 @@ impl ScenePass {
                                     .is_some_and(|mask| paint.clone_passes & mask != 0)
                             }))
                 }
-                None if bustup => item.bustup.is_some(),
+                None if bustup_slot.is_some() => item.bustup == bustup_slot,
                 None => item.bustup.is_none() && paint.render_pass == 0,
             }
         });
@@ -4373,8 +4397,8 @@ impl ScenePass {
         }
         let policy = clip_policy(camera);
 
-        let mut state = if bustup {
-            self.bustup_clip.borrow_mut()
+        let mut state = if let Some(slot) = bustup_slot {
+            self.bustup_clip[usize::from(slot)].borrow_mut()
         } else {
             self.clip.borrow_mut()
         };
@@ -4466,7 +4490,7 @@ impl ScenePass {
             &mut state.starts,
         )?;
         let total: usize = state.counts.iter().sum();
-        state.resolve_at = if bustup || multipass.is_some() {
+        state.resolve_at = if bustup_slot.is_some() || multipass.is_some() {
             // The bust-up context has no shadow receiver and no resolve point.
             None
         } else {
@@ -8562,6 +8586,23 @@ fn inspection_eye(center: [f32; 3], view_rows: &[[f32; 4]; 4]) -> io::Result<[f3
 /// Free rather than a method so it can be pinned against the console's own
 /// words with no GPU: see
 /// `crate::scene_pass::bustup_tests::the_bustup_camera_reproduces_the_retail_screen_matrix`.
+fn bustup_camera(
+    builds: &[PackageBuild],
+    slot: u8,
+) -> io::Result<Option<(GameCamera, BustupDraw)>> {
+    let Some(build) = builds
+        .iter()
+        .find(|build| build.bustup.is_some_and(|draw| draw.slot == slot))
+    else {
+        return Ok(None);
+    };
+    let Some(draw) = build.bustup else {
+        return Ok(None);
+    };
+    let node = build.bustup_node.unwrap_or([0.0; 3]);
+    Ok(Some((bustup_game_camera(&draw, node)?, draw)))
+}
+
 pub fn bustup_game_camera(draw: &BustupDraw, node: [f32; 3]) -> io::Result<GameCamera> {
     let (width, height) = lycoris_engine::message::bustup::DISPLAY_BUFFER;
     let configured =

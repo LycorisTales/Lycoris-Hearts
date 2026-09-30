@@ -930,7 +930,7 @@ impl ParticleWorld {
             engine.matrix = matrix;
         }
         let inverse = self.engines.get(index).map_or(math::IDENTITY, |engine| {
-            math::inverse_rotate(&engine.matrix)
+            math::inverse(&engine.matrix)
         });
         if let Some(entry) = self.emitters.get_mut(emitter) {
             entry.frame.engine_inverse = inverse;

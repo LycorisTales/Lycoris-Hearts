@@ -1261,6 +1261,7 @@ pub struct CampMenu {
     pub items_rows: Option<Vec<crate::message::window_items::CampItemRow>>,
 
     pub items_normal_usage: Option<(u16, u16)>,
+    pub items_parent: Option<super::camp_items_parent::CampItemsParent>,
 
     items_list_clock_bits: u32,
 
@@ -1329,6 +1330,7 @@ impl CampMenu {
             items_detail: None,
             items_rows: None,
             items_normal_usage: None,
+            items_parent: None,
             items_list_clock_bits: 0.0f32.to_bits(),
             items_view: CampItemsView::default(),
             personal_facts: None,
@@ -1520,6 +1522,9 @@ impl CampMenu {
             }
             for window in self.party_card_windows.iter_mut().flatten() {
                 window.run_primitives(sync);
+            }
+            if let Some(parent) = self.items_parent.as_mut() {
+                parent.run_primitives(sync);
             }
         }
     }
@@ -1849,6 +1854,7 @@ impl CampMenu {
         self.items_detail = None;
         self.items_rows = None;
         self.items_normal_usage = None;
+        self.items_parent = None;
         self.items_list_clock_bits = 0.0f32.to_bits();
 
         self.items_view = CampItemsView {
@@ -1983,6 +1989,7 @@ impl CampMenu {
         self.items_detail = None;
         self.items_rows = None;
         self.items_normal_usage = None;
+        self.items_parent = None;
         self.items_list_clock_bits = 0.0f32.to_bits();
         self.page = CampPage::Top;
         self.recreate_party_cards();
@@ -2059,6 +2066,7 @@ impl CampMenu {
             self.items_detail = None;
             self.items_rows = None;
             self.items_normal_usage = None;
+            self.items_parent = None;
             self.items_list_clock_bits = 0.0f32.to_bits();
             self.status_personal = None;
             self.personal_facts = None;
@@ -2342,6 +2350,10 @@ impl CampMenu {
         }
         fold(u32::from(self.items_normal_usage.is_some()));
         fold(self.items_list_clock_bits);
+        fold(u32::from(self.items_parent.is_some()));
+        if let Some(parent) = &self.items_parent {
+            parent.fold_digest(fold);
+        }
         self.items_view.fold_digest(fold);
         if let Some((count, capacity)) = self.items_normal_usage {
             fold(u32::from(count));

@@ -206,6 +206,23 @@ pub(crate) fn setting_map_with_init_suppressed(
 
     if place {
         world.setting_map_placement(assets, 0x42)?;
+        let character = world.policy.current_character;
+        if world.persons.initialized
+            && world.actors.find(u32::from(character), 0).is_some()
+            && let Some(person) = world.persons.get_mut(character)
+        {
+            // Placement also publishes the personal map used by subsequent
+            // schedule and time transitions, then checks ordinary membership.
+            let map = world.map.slots.slots()[0].map;
+            if map == 9999 {
+                person.flags[2] |= 16;
+            } else {
+                person.flags[2] &= !16;
+                person.map = map;
+            }
+            world.sync_person_record(character);
+            world.persons.map_requests.push((character, 3));
+        }
         if world.field_active {
             world.reset_native_field_placement(assets)?;
         }
