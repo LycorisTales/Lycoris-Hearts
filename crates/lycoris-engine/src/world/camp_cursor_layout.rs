@@ -1,0 +1,418 @@
+//! Authored PAF5 cursor-stop geometry shared by Run and presentation.
+//! Geometry follows each retained window's existing authored tracks; cursor
+//! coordinates and orbit history belong to `CampCursor`, never the renderer.
+use super::game_mode::{CampCursorPoint, CampMenu};
+use lycoris_formats::paf::{self, Paf, PafArchive, Primitive};
+use std::{collections::BTreeMap, io, sync::Arc};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CursorObject {
+    pub position: [i16; 2],
+    pub size: [u16; 2],
+    pub scale: [f32; 2],
+    pub depth: u16,
+}
+
+impl CursorObject {
+    pub fn from_primitive(primitive: &Primitive, offset: [i16; 2]) -> Option<Self> {
+        let [x, y] = primitive.position?;
+        Some(Self {
+            position: [x.wrapping_add(offset[0]), y.wrapping_add(offset[1])],
+            size: primitive.size?,
+            scale: primitive.scale.unwrap_or([1.0; 2]),
+            depth: primitive
+                .depth
+                .and_then(|v| u16::try_from(v).ok())
+                .unwrap_or(869),
+        })
+    }
+    /// USA31FC88..31FCF4 keeps the scaled height in float until the final
+    /// SetCursorPosition31F898/31F8A8 `cvt.w.s` stores signed halfwords.
+    pub fn float_target(&self) -> [f32; 2] {
+        [
+            f32::from(self.position[0]),
+            f32::from(self.position[1]) + f32::from(self.size[1]) * self.scale[1] - 5.0,
+        ]
+    }
+    pub fn target(&self) -> [i16; 2] {
+        self.float_target()
+            .map(|v| v.round_ties_even() as i32 as i16)
+    }
+}
+
+#[derive(Debug)]
+pub struct CampCursorLayout {
+    members: BTreeMap<u16, Arc<Paf>>,
+    aliases: Vec<i16>,
+}
+
+impl CampCursorLayout {
+    pub fn load(archive: &PafArchive) -> io::Result<Self> {
+        let mut members = BTreeMap::new();
+        let ids = [
+            20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 70, 71, 72, 82, 84, 104, 105, 106, 107,
+            108, 109, 110, 111, 112, 114, 116, 118, 120, 122, 124, 126, 140, 142, 170, 172, 180,
+            182, 190, 192, 210, 212, 216, 218, 250, 252, 254, 258, 260, 262, 280, 290, 292, 512,
+        ];
+        for id in ids.into_iter().chain([
+            86, 88, 92, 136, 370, 374, 376, 378, 380, 556, 558, 562, 564, 568, 569, 570, 714, 715,
+            716, 717,
+        ]) {
+            if let Some(member) = archive.member(usize::from(id), &paf::Limits::default())? {
+                members.insert(id, Arc::new(member));
+            }
+        }
+        let kods = archive.kods()?;
+        let aliases = (0..kods.count)
+            .map(|id| {
+                if kods.has_second_table {
+                    kods.raw(id, true).map(|v| v as i16)
+                } else {
+                    Ok(0)
+                }
+            })
+            .collect::<io::Result<_>>()?;
+        Ok(Self { members, aliases })
+    }
+    fn member(&self, id: u16) -> Option<&Paf> {
+        self.members.get(&id).map(Arc::as_ref)
+    }
+    fn member_for(&self, id: u16, wide: bool) -> Option<&Paf> {
+        if wide && let Some(member) = self.member(id + 1).filter(|p| p.duration != u16::MAX) {
+            return Some(member);
+        }
+        self.member(id)
+    }
+    fn alias(&self, id: u16, wide: bool) -> i16 {
+        if wide {
+            self.aliases.get(usize::from(id)).copied().unwrap_or(0)
+        } else {
+            0
+        }
+    }
+    fn replay(&self, plate: &mut Paf, id: u16, clock: f32) -> Option<()> {
+        plate.compose_animation(self.member(id)?, clock);
+        Some(())
+    }
+    fn object(&self, plate: &Paf, index: usize, offset: [i16; 2]) -> Option<CursorObject> {
+        CursorObject::from_primitive(plate.evaluate(0.0, [0, 0]).primitives.get(index)?, offset)
+    }
+    fn offset(&self, id: u16, clock: f32) -> Option<[i16; 2]> {
+        let member = self.member(id)?;
+        member
+            .evaluate(clock.min(f32::from(member.duration)), [0, 0])
+            .primitives
+            .first()?
+            .position
+    }
+
+    /// Apply source callbacks to retained windows, then run each window's
+    /// pending-animation queue. Global PAF advancement occurs before this.
+    pub fn run_top_rows(&self, menu: &mut CampMenu, sync: f32) -> bool {
+        if !menu.active || menu.kind != 3 {
+            return true;
+        }
+        for index in 0..6 {
+            if menu.top_row_windows[index].is_none()
+                && menu.tag_row_exists(index as u8 + 1) != Some(false)
+            {
+                let Some(setup) = self.member(20 + index as u16 * 2) else {
+                    return false;
+                };
+                menu.top_row_windows[index] =
+                    Some(super::camp_paf_window::CampPafWindow::new(setup));
+            }
+        }
+        let mut admitted = true;
+        for request in std::mem::take(&mut menu.top_row_requests) {
+            let source = self.members.get(&request.member);
+            let window = menu
+                .top_row_windows
+                .get_mut(usize::from(request.tag.saturating_sub(1)))
+                .and_then(Option::as_mut);
+            match (source, window) {
+                (Some(source), Some(window)) => {
+                    admitted &= window.play(request.member, Arc::clone(source), request.wait, sync)
+                }
+                _ => admitted = false,
+            }
+        }
+        for window in menu.top_row_windows.iter_mut().flatten() {
+            window.run_window(sync);
+        }
+        admitted
+    }
+
+    pub fn run_party_cards(&self, menu: &mut CampMenu, count: usize, sync: f32) -> bool {
+        use super::camp_paf_window::{CampPafWindow, PartyCardRequest};
+        if !menu.active || menu.kind != 3 {
+            return true;
+        }
+        let (Some(setup), Some(entry), Some(exit)) = (
+            self.members.get(&252),
+            self.members.get(&254),
+            self.members.get(&258),
+        ) else {
+            return false;
+        };
+        let mut admitted = true;
+        if !menu.party_cards_deleted {
+            for window in menu.party_card_windows.iter_mut().take(count) {
+                if window.is_none() {
+                    let Some(mut new) = CampPafWindow::with_setup(252, Arc::clone(setup), sync)
+                    else {
+                        return false;
+                    };
+                    admitted &= new.play(254, Arc::clone(entry), true, sync);
+                    *window = Some(new);
+                }
+            }
+        }
+        for request in std::mem::take(&mut menu.party_card_requests) {
+            match request {
+                PartyCardRequest::Delete => {
+                    menu.party_cards_deleted = true;
+                    for window in menu.party_card_windows.iter_mut().flatten() {
+                        admitted &= window.play_exit(258, Arc::clone(exit), sync);
+                    }
+                }
+                PartyCardRequest::Focus(slot) | PartyCardRequest::Release(slot) => {
+                    let id = if matches!(request, PartyCardRequest::Focus(_)) {
+                        260
+                    } else {
+                        262
+                    };
+                    match (
+                        self.members.get(&id),
+                        menu.party_card_windows
+                            .get_mut(usize::from(slot))
+                            .and_then(Option::as_mut),
+                    ) {
+                        (Some(source), Some(window)) => {
+                            admitted &= window.play(id, Arc::clone(source), true, sync)
+                        }
+                        _ => admitted = false,
+                    }
+                }
+            }
+        }
+        for slot in &mut menu.party_card_windows {
+            if let Some(window) = slot {
+                window.run_window(sync);
+                if menu.party_cards_deleted && window.idle() {
+                    *slot = None;
+                }
+            }
+        }
+        admitted
+    }
+
+    pub fn party_card_object(&self, menu: &CampMenu, slot: u8, wide: bool) -> Option<CursorObject> {
+        let anchor = self
+            .member(250)?
+            .evaluate(0.0, [self.alias(250, wide), 0])
+            .primitives
+            .get(usize::from(slot))?
+            .position?;
+        let window = menu.party_card_windows.get(usize::from(slot))?.as_ref()?;
+        self.object(
+            window.pose(),
+            6,
+            [anchor[0].wrapping_add(self.alias(252, wide)), anchor[1]],
+        )
+    }
+
+    pub fn dictionary_object(&self, slot: usize, clock: f32, wide: bool) -> Option<CursorObject> {
+        let mut plate = self.member_for(714, wide)?.clone();
+        let entry = self.member_for(716, wide)?;
+        plate.compose_animation(entry, clock);
+        self.object(&plate, 29 + slot, [self.alias(714, wide), 0])
+    }
+
+    pub fn point_object(
+        &self,
+        menu: &CampMenu,
+        point: CampCursorPoint,
+        wide: bool,
+    ) -> Option<CursorObject> {
+        match point {
+            CampCursorPoint::TopTag(tag) => {
+                let id = 20 + u16::from(tag.checked_sub(1)?) * 2;
+                let window = menu.top_row_windows.get(usize::from(tag - 1))?.as_ref()?;
+                self.object(window.pose(), 2, [self.alias(id, wide), 0])
+            }
+            CampCursorPoint::StatusCard(slot) => {
+                menu.status_party?;
+                self.party_card_object(menu, slot, wide)
+            }
+            CampCursorPoint::ItemsRow(row) => {
+                menu.items.as_ref()?;
+                let mut plate = self.member_for(70, wide)?.clone();
+                self.replay(&mut plate, 72, menu.items_list_clock())?;
+                if let Some((id, clock)) = menu.items_view.list_anim() {
+                    if id == 84 {
+                        self.replay(&mut plate, 82, f32::MAX)?;
+                    }
+                    self.replay(&mut plate, id, clock)?;
+                }
+                self.object(&plate, 29 + usize::from(row), [self.alias(70, wide), 0])
+            }
+            CampCursorPoint::ItemsTab(tab) => {
+                let items = menu.items.as_ref()?;
+                let id = 104 + 2 * u16::from(tab);
+                let mut plate = self.member_for(id, wide)?.clone();
+                self.replay(&mut plate, 112, menu.items_list_clock())?;
+                if items.tab.index() == tab {
+                    self.replay(&mut plate, 126, f32::MAX)?;
+                }
+                let view = *menu.items_view.tabs.get(usize::from(tab))?;
+                if view.hidden {
+                    self.replay(&mut plate, 118, f32::MAX)?;
+                }
+                if view.caught {
+                    self.replay(&mut plate, 120, f32::MAX)?;
+                }
+                if let Some((id, clock)) = view.anim() {
+                    self.replay(&mut plate, id, clock)?;
+                }
+                self.object(&plate, 1, [self.alias(id, wide), 0])
+            }
+            CampCursorPoint::ItemsAction(selected) => {
+                let action = menu.items_action?;
+                let mut plate = self.member(86)?.clone();
+                self.replay(&mut plate, 88, action.action_clock())?;
+                self.object(
+                    &plate,
+                    if selected == 2 { 5 } else { 3 },
+                    [self.alias(86, wide), 0],
+                )
+            }
+            CampCursorPoint::ItemsCount(step) => {
+                let action = menu.items_action?;
+                // USA406AD0 copies the selected list quantity object's Y to
+                // action+E8, then407CC0/31B31C pass it to the count setup.
+                // The modal owns input, so its parent row cannot change here.
+                let child = menu.items.as_ref()?;
+                let visible = child.visible_window(menu.items_rows.as_ref()?.len());
+                let row = child.selected_row.checked_sub(visible.start)?;
+                let mut list = self.member_for(70, wide)?.clone();
+                self.replay(&mut list, 72, f32::MAX)?;
+                let row_y = self.object(&list, 11 + row, [0, 0])?.position[1];
+                let mut plate = self.member(370)?.clone();
+                self.replay(
+                    &mut plate,
+                    370,
+                    if action.count_paf == 370 {
+                        action.count_clock()
+                    } else {
+                        f32::MAX
+                    },
+                )?;
+                if action.count_paf != 370 {
+                    self.replay(&mut plate, action.count_paf, action.count_clock())?;
+                }
+                self.object(
+                    &plate,
+                    if step == 10 { 4 } else { 3 },
+                    [self.alias(370, wide), row_y],
+                )
+            }
+            CampCursorPoint::ItemsAsk(no) => {
+                let action = menu.items_action?;
+                let mut plate = self.member(136)?.clone();
+                self.replay(&mut plate, 92, action.ask_clock())?;
+                self.object(
+                    &plate,
+                    if no == 0 { 5 } else { 7 },
+                    [self.alias(136, wide), 0],
+                )
+            }
+            CampCursorPoint::LinkNavi(slot)
+            | CampCursorPoint::LinkList(slot)
+            | CampCursorPoint::LinkRank(slot) => {
+                let link = menu.link.as_ref()?;
+                // USA3F9AB0,3F8E80,3F86B0 register these authored objects.
+                let (base, entry, index, clock) = match point {
+                    CampCursorPoint::LinkNavi(_) => {
+                        (556, 558, 15 + usize::from(slot), link.base_clock())
+                    }
+                    CampCursorPoint::LinkList(_) => (
+                        568,
+                        570,
+                        if usize::from(slot) < link.list_rows.len() {
+                            4 + usize::from(slot)
+                        } else {
+                            14
+                        },
+                        link.child_clock(),
+                    ),
+                    _ => (
+                        562,
+                        564,
+                        if slot < 4 { 21 + usize::from(slot) } else { 25 },
+                        link.base_clock(),
+                    ),
+                };
+                let mut plate = self.member(base)?.clone();
+                self.replay(&mut plate, entry, clock)?;
+                self.object(&plate, index, [self.alias(base, wide), 0])
+            }
+            _ => self.personal_object(menu, point, wide),
+        }
+    }
+
+    fn personal_object(
+        &self,
+        menu: &CampMenu,
+        point: CampCursorPoint,
+        wide: bool,
+    ) -> Option<CursorObject> {
+        let child = menu.status_personal?;
+        let (base, entry, index, clock) = match point {
+            CampCursorPoint::EquipmentRow(row) => {
+                (140, 142, 22 + usize::from(row), child.equipment?.clock())
+            }
+            CampCursorPoint::TecRow(row) => {
+                (180, 182, 15 + usize::from(row), child.tec?.list_clock())
+            }
+            CampCursorPoint::Volty(row) => {
+                (210, 212, if row == 2 { 8 } else { 6 }, child.entry_clock())
+            }
+            CampCursorPoint::Personal(focus) => {
+                let (base, entry, index) = match focus {
+                    1 => (512, 280, 2),
+                    2 => (512, 280, 32),
+                    3..=6 => (170, 172, 16 + usize::from(focus - 3)),
+                    7..=11 => (190, 192, 32 + usize::from(focus - 7)),
+                    12 => (290, 292, 1),
+                    13 => (210, 212, 1),
+                    _ => return None,
+                };
+                (base, entry, index, child.entry_clock())
+            }
+            _ => return None,
+        };
+        let mut plate = self.member(base)?.clone();
+        self.replay(&mut plate, entry, clock)?;
+        let mut offset = [self.alias(base, wide), 0];
+        if !matches!(point, CampCursorPoint::EquipmentRow(_))
+            && let Some(volty) = child.volty
+        {
+            let lift = self.offset(216, volty.lift_clock())?;
+            let drop = match volty.drop_clock() {
+                Some(clock) => self.offset(218, clock)?,
+                None => [0, 0],
+            };
+            for axis in 0..2 {
+                offset[axis] = offset[axis]
+                    .wrapping_add(lift[axis])
+                    .wrapping_add(drop[axis]);
+            }
+        }
+        self.object(&plate, index, offset)
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/camp_cursor_layout/tests.rs"]
+mod tests;

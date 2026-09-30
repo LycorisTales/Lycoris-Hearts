@@ -1,0 +1,761 @@
+//! USA DataCenter model2AC960/animation2ABB70 admission and model2AC110 development.
+//! Source I/O remains explicit; this owns counters, placeholders and decoded buffers.
+use crate::{
+    character_files::SourceSpan,
+    model_development::{
+        Buffer, DevelopmentOwner, DevelopmentResult, ModelDevelopment, split::SplitDecoder,
+    },
+};
+use lycoris_formats::{kods::Kods, slz};
+use std::{io, sync::Arc};
+const LIMIT: usize = 32 * 1024 * 1024;
+const PREFIX: [u16; 4] = [0x400, 0xc00, 0x1400, 0x1800];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    pub character: u16,
+    pub selector: u16,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub span: SourceSpan,
+    pub packed: Option<Arc<[u8]>>,
+}
+pub trait Locator {
+    fn locate(&mut self, character: u16, kind: u8, list: u16) -> io::Result<Option<Source>>;
+}
+/// Production source-index/packing bridge. The session prepares metadata before
+/// admission; direct bytes are completed at the host I/O boundary afterward.
+pub struct SourceLocator<'a> {
+    pub assets: &'a mut dyn crate::world::EventAssets,
+    pub packing: &'a crate::world::packing_files::PackingFiles,
+}
+impl Locator for SourceLocator<'_> {
+    fn locate(&mut self, character: u16, kind: u8, list: u16) -> io::Result<Option<Source>> {
+        if !self.assets.character_file_source_owned() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "shared model source metadata is unowned",
+            ));
+        }
+        let Some(span) = self.assets.character_file_span(character, kind, list)? else {
+            return Ok(None);
+        };
+        let packed = self.packing.character_member(character, kind, list as u8)?;
+        Ok(Some(Source { span, packed }))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    pub incarnation: u64,
+    pub source: SourceSpan,
+    pub status: u16,
+    pub data: Option<Arc<[u8]>>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnimationNode {
+    pub key: Key,
+    pub references: u32,
+    pub file: File,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelNode {
+    pub key: Key,
+    pub references: u32,
+    pub file: File,
+    pub attributes: Option<Arc<[u8]>>,
+    pub collision: Option<Arc<[u8]>>,
+    pub development: Option<ModelDevelopment>,
+    work: Work,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Work {
+    model: Option<Arc<[u8]>>,
+    animations: [Option<Arc<[u8]>>; 4],
+    split: Option<(Buffer, SplitDecoder)>,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelResources {
+    models: Vec<ModelNode>,
+    animations: Vec<AnimationNode>,
+    next_incarnation: u64,
+    fast: bool,
+}
+fn add(count: u32, amount: u32) -> u32 {
+    if amount & 0x8000_0000 != 0 {
+        count | 0x8000_0000
+    } else {
+        count.wrapping_add(amount)
+    }
+}
+fn subtract(count: u32, amount: u32) -> u32 {
+    if amount == u32::MAX {
+        0
+    } else if amount & 0x8000_0000 != 0 {
+        count & 0x7fff_ffff
+    } else {
+        (count & 0x8000_0000) | (count & 0x7fff_ffff).saturating_sub(amount)
+    }
+}
+fn invalid(s: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, s)
+}
+impl ModelResources {
+    pub fn fast(&self) -> bool {
+        self.fast
+    }
+    pub fn set_fast(&mut self, fast: bool) {
+        self.fast = fast;
+    }
+    /// Uses the retained DataCenter byte0 bit0 set by field/map producers.
+    pub fn run(&mut self, locator: &mut impl Locator) -> io::Result<()> {
+        self.run_models(self.fast, locator)
+    }
+    pub fn is_pristine(&self) -> bool {
+        !self.fast
+            && self.next_incarnation == 0
+            && self.models.is_empty()
+            && self.animations.is_empty()
+    }
+    /// Charge all owned heap storage, deduplicating shared Arc allocations within
+    /// this owner. Separate checkpoints conservatively charge their retained Arcs.
+    pub fn retained_bytes(&self) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut arc_bytes = |data: &Option<Arc<[u8]>>| {
+            data.as_ref().map_or(0, |data| {
+                if seen.insert((data.as_ptr(), data.len())) {
+                    data.len()
+                } else {
+                    0
+                }
+            })
+        };
+        let mut total = self.models.capacity() * std::mem::size_of::<ModelNode>()
+            + self.animations.capacity() * std::mem::size_of::<AnimationNode>();
+        for node in &self.models {
+            total += arc_bytes(&node.file.data)
+                + arc_bytes(&node.attributes)
+                + arc_bytes(&node.collision)
+                + arc_bytes(&node.work.model);
+            for animation in &node.work.animations {
+                total += arc_bytes(animation);
+            }
+            if let Some((_, decoder)) = &node.work.split {
+                total += decoder.retained_bytes();
+            }
+        }
+        for node in &self.animations {
+            total += arc_bytes(&node.file.data);
+        }
+        total
+    }
+    pub fn fold_digest(&self, bytes: &mut dyn FnMut(&[u8])) {
+        self.fold_with_blobs(bytes, &mut |data, bytes| bytes(data));
+    }
+    /// Mutable resource state is folded every Run. Only the immutable source
+    /// payload is represented by its full content hash; never by an address.
+    pub(crate) fn fold_content_digest(
+        &self,
+        bytes: &mut dyn FnMut(&[u8]),
+        cache: &mut crate::immutable_digest::ImmutableDigestCache,
+    ) {
+        self.fold_with_blobs(bytes, &mut |data, bytes| bytes(&cache.digest(data)));
+    }
+    fn fold_with_blobs(
+        &self,
+        bytes: &mut dyn FnMut(&[u8]),
+        content: &mut dyn FnMut(&Arc<[u8]>, &mut dyn FnMut(&[u8])),
+    ) {
+        fn blob(
+            data: &Option<Arc<[u8]>>,
+            bytes: &mut dyn FnMut(&[u8]),
+            content: &mut dyn FnMut(&Arc<[u8]>, &mut dyn FnMut(&[u8])),
+        ) {
+            bytes(&[data.is_some() as u8]);
+            if let Some(data) = data {
+                bytes(&(data.len() as u64).to_le_bytes());
+                content(data, bytes);
+            }
+        }
+        fn file(
+            key: Key,
+            references: u32,
+            file: &File,
+            bytes: &mut dyn FnMut(&[u8]),
+            content: &mut dyn FnMut(&Arc<[u8]>, &mut dyn FnMut(&[u8])),
+        ) {
+            bytes(&key.character.to_le_bytes());
+            bytes(&key.selector.to_le_bytes());
+            bytes(&references.to_le_bytes());
+            bytes(&file.incarnation.to_le_bytes());
+            bytes(&file.source.disk.to_le_bytes());
+            bytes(&file.source.offset.to_le_bytes());
+            bytes(&file.source.length.to_le_bytes());
+            bytes(&file.status.to_le_bytes());
+            blob(&file.data, bytes, content);
+        }
+        bytes(&[self.fast as u8]);
+        bytes(&self.next_incarnation.to_le_bytes());
+        bytes(&(self.models.len() as u64).to_le_bytes());
+        for node in &self.models {
+            file(node.key, node.references, &node.file, bytes, content);
+            blob(&node.attributes, bytes, content);
+            blob(&node.collision, bytes, content);
+            bytes(&[node.development.is_some() as u8]);
+            if let Some(development) = &node.development {
+                development.fold_digest(bytes);
+            }
+            blob(&node.work.model, bytes, content);
+            for animation in &node.work.animations {
+                blob(animation, bytes, content);
+            }
+            bytes(&[node.work.split.is_some() as u8]);
+            if let Some((destination, decoder)) = &node.work.split {
+                match destination {
+                    Buffer::Model => bytes(&[0, 0]),
+                    Buffer::Action => bytes(&[1, 0]),
+                    Buffer::Animation(index) => bytes(&[2, *index]),
+                }
+                decoder.fold_digest(bytes);
+            }
+        }
+        bytes(&(self.animations.len() as u64).to_le_bytes());
+        for node in &self.animations {
+            file(node.key, node.references, &node.file, bytes, content);
+        }
+    }
+    pub fn models(&self) -> &[ModelNode] {
+        &self.models
+    }
+    pub fn animations(&self) -> &[AnimationNode] {
+        &self.animations
+    }
+    pub fn model(&self, key: Key) -> Option<&ModelNode> {
+        self.models.iter().find(|n| n.key == key)
+    }
+    pub fn animation(&self, key: Key) -> Option<&AnimationNode> {
+        self.animations.iter().find(|n| n.key == key)
+    }
+    fn file(&mut self, source: Source, placeholder: bool) -> File {
+        self.next_incarnation = self.next_incarnation.wrapping_add(1).max(1);
+        File {
+            incarnation: self.next_incarnation,
+            source: source.span,
+            status: if placeholder {
+                0x82
+            } else if source.packed.is_some() {
+                4
+            } else {
+                2
+            },
+            data: if placeholder { None } else { source.packed },
+        }
+    }
+    /// Native signed result -1 refused,0 pending,1 ready. Flags10 action coupling
+    /// requires the shared action owner and is explicitly unsupported here.
+    pub fn load_model(
+        &mut self,
+        key: Key,
+        flags: u8,
+        count: u32,
+        locator: &mut impl Locator,
+    ) -> io::Result<i32> {
+        if flags & 0x10 != 0 {
+            return Err(io::Error::other(
+                "model action-coupling flag10 has no shared owner",
+            ));
+        }
+        let existing = self.models.iter().position(|n| n.key == key);
+        let source = if existing.is_none() {
+            let Some(source) = locator.locate(key.character, 0, key.selector)? else {
+                return Ok(-1);
+            };
+            Some(source)
+        } else {
+            None
+        };
+        let from_model = existing.is_none_or(|i| self.models[i].file.status & 0x18 == 0);
+        if let Some(i) = existing
+            && flags & 7 != 0
+            && from_model
+        {
+            let Some(development) = self.models[i].development.as_mut() else {
+                return Ok(-1);
+            };
+            development.requested |= flags & 7;
+        }
+        for index in 0..3 {
+            if flags & (1 << index) != 0
+                && self.load_animation(
+                    Key {
+                        character: key.character,
+                        selector: key.selector | PREFIX[index],
+                    },
+                    count,
+                    from_model,
+                    None,
+                    locator,
+                )? < 0
+            {
+                return Ok(-1);
+            }
+        }
+        // Existing model always calls this with from_model=false (2ACB00).
+        let linked = self.load_animation(
+            Key {
+                character: key.character,
+                selector: key.selector | 0x1800,
+            },
+            count,
+            existing.is_none(),
+            None,
+            locator,
+        )?;
+        if let Some(index) = existing {
+            let node = &mut self.models[index];
+            node.references = add(node.references, count);
+            return Ok(i32::from(node.file.status & 0x10 != 0));
+        }
+        let file = self.file(source.unwrap(), false);
+        self.models.push(ModelNode {
+            key,
+            references: count,
+            file,
+            attributes: None,
+            collision: None,
+            development: Some(ModelDevelopment::new(
+                key.selector,
+                flags | if linked == 0 { 8 } else { 0 },
+            )),
+            work: Work::default(),
+        });
+        Ok(0)
+    }
+    /// USA2ABB70. Supplied model data only replaces a status80 placeholder.
+    /// Missing node with supplied data returns2 after metadata lookup; no node is created.
+    pub fn load_animation(
+        &mut self,
+        key: Key,
+        count: u32,
+        from_model: bool,
+        supplied: Option<Arc<[u8]>>,
+        locator: &mut impl Locator,
+    ) -> io::Result<i32> {
+        if let Some(index) = self.animations.iter().position(|n| n.key == key) {
+            let node = &mut self.animations[index];
+            if let Some(data) = supplied
+                && node.file.status & 0x80 != 0
+            {
+                match file_decompress(data) {
+                    Ok((bytes, status)) => {
+                        node.file.data = Some(bytes);
+                        node.file.status = status;
+                        return Ok(0);
+                    }
+                    Err(error) => {
+                        self.animations.remove(index);
+                        return Err(error);
+                    }
+                }
+            }
+            node.references = add(node.references, count);
+            return Ok(i32::from(
+                node.file.status & 0x54 != 0 && node.file.data.is_some(),
+            ));
+        }
+        let Some(source) = locator.locate(
+            key.character,
+            (key.selector >> 10) as u8,
+            key.selector & 0x3ff,
+        )?
+        else {
+            return Ok(-1);
+        };
+        if from_model && supplied.is_some() {
+            return Ok(2);
+        }
+        let file = self.file(source, from_model);
+        self.animations.push(AnimationNode {
+            key,
+            references: count,
+            file,
+        });
+        Ok(0)
+    }
+    pub fn complete_model(
+        &mut self,
+        key: Key,
+        incarnation: u64,
+        data: Arc<[u8]>,
+    ) -> io::Result<bool> {
+        let Some(node) = self
+            .models
+            .iter_mut()
+            .find(|n| n.key == key && n.file.incarnation == incarnation)
+        else {
+            return Ok(false);
+        };
+        complete(&mut node.file, data)
+    }
+    pub fn complete_animation(
+        &mut self,
+        key: Key,
+        incarnation: u64,
+        data: Arc<[u8]>,
+    ) -> io::Result<bool> {
+        let Some(node) = self
+            .animations
+            .iter_mut()
+            .find(|n| n.key == key && n.file.incarnation == incarnation)
+        else {
+            return Ok(false);
+        };
+        if node.file.status & 0x80 != 0 {
+            return Err(invalid(
+                "model-linked animation needs model publication, not a file completion",
+            ));
+        }
+        complete(&mut node.file, data)
+    }
+    /// USA2AD348..2AD378: normal Run stops after the first eligible model,
+    /// even when its development is unfinished. Fast Run visits every eligible
+    /// model in append order. The caller owns the DataCenter fast bit; this is
+    /// only the model-list portion of Run (not the separate cache aging).
+    pub fn run_models(&mut self, fast: bool, locator: &mut impl Locator) -> io::Result<()> {
+        for index in 0..self.models.len() {
+            if self.models[index].file.status & 0x0c == 0 {
+                continue;
+            }
+            self.develop(self.models[index].key, fast, locator)?;
+            if !fast {
+                break;
+            }
+        }
+        Ok(())
+    }
+    pub fn develop(
+        &mut self,
+        key: Key,
+        fast: bool,
+        locator: &mut impl Locator,
+    ) -> io::Result<DevelopmentResult> {
+        let Some(index) = self.models.iter().position(|n| n.key == key) else {
+            return Ok(DevelopmentResult::SourceUnavailable);
+        };
+        let mut node = self.models.remove(index);
+        let result = if let Some(mut development) = node.development.take() {
+            let mut owner = PacketOwner {
+                node: &mut node,
+                pool: self,
+                locator,
+            };
+            let result = development.run(fast, &mut owner);
+            if !matches!(result, Ok(DevelopmentResult::Complete)) {
+                node.development = Some(development);
+            }
+            result
+        } else {
+            Ok(DevelopmentResult::Complete)
+        };
+        self.models.insert(index, node);
+        result
+    }
+    /// GetCharaModelingData: missing=-1, not developed=-2. Null model buffers
+    /// remain distinguishable from an absent entry or an unfinished read.
+    pub fn get_model(&self, key: Key) -> Result<&ModelNode, i32> {
+        let node = self.model(key).ok_or(-1)?;
+        if node.file.status & 0x10 == 0 {
+            Err(-2)
+        } else {
+            Ok(node)
+        }
+    }
+    pub fn release_model(&mut self, key: Key, amount: u32) {
+        release(
+            &mut self.models,
+            key,
+            amount,
+            |n| (&n.key, n.references),
+            |n, v| n.references = v,
+        );
+    }
+    pub fn release_animation(&mut self, key: Key, amount: u32) {
+        release(
+            &mut self.animations,
+            key,
+            amount,
+            |n| (&n.key, n.references),
+            |n, v| n.references = v,
+        );
+    }
+}
+fn complete(file: &mut File, data: Arc<[u8]>) -> io::Result<bool> {
+    if file.status != 2 {
+        return Ok(false);
+    }
+    if data.len() as u64 != file.source.length {
+        return Err(invalid("model source length differs from admission span"));
+    }
+    file.data = Some(data);
+    file.status = 4;
+    Ok(true)
+}
+fn release<T>(
+    nodes: &mut Vec<T>,
+    key: Key,
+    mut amount: u32,
+    get: impl Fn(&T) -> (&Key, u32),
+    set: impl Fn(&mut T, u32),
+) {
+    let mut index = 0;
+    while index < nodes.len() {
+        let (current, count) = get(&nodes[index]);
+        if current.character != key.character
+            || (key.selector != 0 && current.selector != key.selector)
+        {
+            index += 1;
+            continue;
+        }
+        if amount < 0x8000_0000 {
+            amount = amount.min(count & 0x7fff_ffff);
+        }
+        let count = subtract(count, amount);
+        set(&mut nodes[index], count);
+        let removed = count == 0;
+        if removed {
+            nodes.remove(index);
+        }
+        if key.selector != 0 {
+            break;
+        }
+        // Native unlink changes current to its successor before loop increment.
+        index += 1;
+    }
+}
+fn decoded(block: &[u8]) -> io::Result<Option<Arc<[u8]>>> {
+    if !matches!(block.get(..3), Some(b"SLZ") | Some(b"SLE")) {
+        return Ok(None);
+    }
+    let h = slz::Header::parse(block)?;
+    let mut bytes = block
+        .get(16..16 + h.compressed_size as usize)
+        .ok_or_else(|| invalid("truncated model compression member"))?
+        .to_vec();
+    if h.encrypted {
+        slz::decrypt(&mut bytes);
+    }
+    Ok(Some(
+        slz::decode_payload(&bytes, h.mode, h.raw_size as usize, LIMIT)?.into(),
+    ))
+}
+fn file_decompress(data: Arc<[u8]>) -> io::Result<(Arc<[u8]>, u16)> {
+    if data.get(..3) == Some(b"SLZ") {
+        Ok((decoded(&data)?.unwrap(), 0x14))
+    } else {
+        Ok((data, 4))
+    }
+}
+struct PacketOwner<'a, L> {
+    node: &'a mut ModelNode,
+    pool: &'a mut ModelResources,
+    locator: &'a mut L,
+}
+impl<L: Locator> PacketOwner<'_, L> {
+    fn member(&self, index: u8) -> io::Result<Option<Arc<[u8]>>> {
+        let Some(data) = &self.node.file.data else {
+            return Ok(None);
+        };
+        let packet = Kods::parse(data, 0)?;
+        if usize::from(index) >= packet.count {
+            return Ok(None);
+        }
+        let span = packet
+            .internal_slices()?
+            .into_iter()
+            .find(|m| m.slot == usize::from(index));
+        Ok(span.map(|m| Arc::from(&data[m.offset..m.offset + m.bytes])))
+    }
+    fn store(&mut self, destination: Buffer, data: Arc<[u8]>) -> io::Result<()> {
+        match destination {
+            Buffer::Model => self.node.work.model = Some(data),
+            Buffer::Animation(i) if i < 4 => self.node.work.animations[i as usize] = Some(data),
+            _ => return Err(invalid("unowned model development destination")),
+        }
+        Ok(())
+    }
+}
+impl<L: Locator> DevelopmentOwner for PacketOwner<'_, L> {
+    fn source_available(&mut self) -> io::Result<bool> {
+        Ok(self.node.file.status & 0x54 != 0 && self.node.file.data.is_some())
+    }
+    fn decode_auxiliary(&mut self, member: u8) -> io::Result<()> {
+        let data = match self.member(member)? {
+            Some(block) => decoded(&block)?,
+            None => None,
+        };
+        match member {
+            0 => self.node.attributes = data,
+            2 => self.node.collision = data,
+            _ => return Err(invalid("unknown auxiliary model member")),
+        }
+        Ok(())
+    }
+    fn set_file_status(&mut self, status: u16) -> io::Result<()> {
+        self.node.file.status = status;
+        Ok(())
+    }
+    fn member_exists(&mut self, member: u8) -> io::Result<bool> {
+        Ok(self.member(member)?.is_some())
+    }
+    fn animation_available(&mut self, selector: u16) -> io::Result<bool> {
+        Ok(self
+            .pool
+            .animation(Key {
+                character: self.node.key.character,
+                selector,
+            })
+            .is_some_and(|n| n.file.status & 0x54 != 0 && n.file.data.is_some()))
+    }
+    fn begin_decode(
+        &mut self,
+        member: u8,
+        destination: Buffer,
+        padding: usize,
+        alignment: usize,
+        split: bool,
+    ) -> io::Result<bool> {
+        let expected = if destination == Buffer::Model {
+            128
+        } else {
+            64
+        };
+        if padding != expected || alignment != expected {
+            return Err(invalid("model buffer alignment contract mismatch"));
+        }
+        let Some(block) = self.member(member)? else {
+            return Ok(false);
+        };
+        if !matches!(block.get(..3), Some(b"SLZ") | Some(b"SLE")) {
+            return Ok(false);
+        }
+        if split {
+            if self.node.work.split.is_some() {
+                return Err(invalid("model decoder replaced before completion"));
+            }
+            self.node.work.split = Some((destination, SplitDecoder::new(&block, LIMIT)?));
+        } else if let Some(data) = decoded(&block)? {
+            self.store(destination, data)?;
+        }
+        Ok(true)
+    }
+    fn continue_decode(&mut self, budget: u32) -> io::Result<bool> {
+        let Some((_, decoder)) = self.node.work.split.as_mut() else {
+            return Err(invalid("model split state missing"));
+        };
+        if !decoder.step(budget)? {
+            return Ok(false);
+        }
+        let (destination, decoder) = self.node.work.split.take().unwrap();
+        self.store(destination, Arc::from(decoder.output()))?;
+        Ok(true)
+    }
+    fn publish_model(&mut self) -> io::Result<()> {
+        self.node.file.data = self.node.work.model.take();
+        self.node.file.status = 0x10;
+        Ok(())
+    }
+    fn has_buffer(&self, buffer: Buffer) -> bool {
+        match buffer {
+            Buffer::Model => self.node.work.model.is_some(),
+            Buffer::Animation(i) if i < 4 => self.node.work.animations[i as usize].is_some(),
+            _ => false,
+        }
+    }
+    fn publish_buffer(&mut self, buffer: Buffer, selector: u16) -> io::Result<()> {
+        let Buffer::Animation(i) = buffer else {
+            return Err(invalid("model action publication has no shared owner"));
+        };
+        let data = self
+            .node
+            .work
+            .animations
+            .get_mut(i as usize)
+            .ok_or_else(|| invalid("model animation index outside4"))?
+            .take();
+        self.pool.load_animation(
+            Key {
+                character: self.node.key.character,
+                selector,
+            },
+            0,
+            true,
+            data,
+            self.locator,
+        )?;
+        Ok(())
+    }
+    fn release_development(&mut self) -> io::Result<()> {
+        self.node.work = Work::default();
+        Ok(())
+    }
+}
+
+impl crate::world::World {
+    /// Host I/O boundary; decoding and publication wait for SceneAfter.
+    pub fn prepare_pending_shared_model_reads(
+        &mut self,
+        assets: &mut dyn crate::world::EventAssets,
+    ) -> io::Result<()> {
+        let pending: Vec<_> = self
+            .model_resources
+            .models()
+            .iter()
+            .filter(|node| node.file.status == 2)
+            .map(|node| (node.key, node.file.incarnation, node.file.source))
+            .collect();
+        for (key, incarnation, span) in pending {
+            let bytes = assets.prepare_character_file(span)?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "shared model source read is unowned",
+                )
+            })?;
+            self.model_resources
+                .complete_model(key, incarnation, bytes)?;
+        }
+        let pending: Vec<_> = self
+            .model_resources
+            .animations()
+            .iter()
+            .filter(|node| node.file.status == 2)
+            .map(|node| (node.key, node.file.incarnation, node.file.source))
+            .collect();
+        for (key, incarnation, span) in pending {
+            let bytes = assets.prepare_character_file(span)?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "shared animation source read is unowned",
+                )
+            })?;
+            self.model_resources
+                .complete_animation(key, incarnation, bytes)?;
+        }
+        Ok(())
+    }
+    /// USA SceneAfter2C4F08 reaches this tail on both pause branches.
+    pub fn run_shared_model_resources(
+        &mut self,
+        assets: &mut dyn crate::world::EventAssets,
+    ) -> io::Result<()> {
+        let mut locator = SourceLocator {
+            assets,
+            packing: &self.packing_files,
+        };
+        self.model_resources.run(&mut locator)
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/model_resources/tests.rs"]
+mod tests;

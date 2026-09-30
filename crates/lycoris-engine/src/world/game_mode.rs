@@ -1,0 +1,2737 @@
+use super::application::ApplicationTasks;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeRequest {
+    Accepted,
+    Busy,
+    Invalid,
+    BackgroundBusy,
+    BackgroundUnknown,
+    AppTransitionBusy,
+    UnsupportedMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeEffect {
+    SaveAndHalt,
+
+    BeginCamp,
+
+    StopMapNameAndLoadCampAssets,
+
+    RunCampTask,
+    /// Camp stage3, task3 readiness 0 or 6: unpause status3 scripts, pop
+    /// audio/environment and clear scene+28/+2C.
+    RestoreField,
+
+    BeginExitFade,
+    /// Camp Loading starts a black-to-visible 15-frame fade.
+    CampFadeIn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModeInputs {
+    pub task_2_ready: u8,
+    pub task_3_ready: u8,
+    pub fade_running: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CampPage {
+    #[default]
+    Top,
+
+    Status,
+    PersonalStatus,
+    Items,
+    Link,
+    /// Tag 4 enters the friend dictionary member state.
+    Dictionary,
+
+    Map,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapCamp {
+    pub location_code: u32,
+    /// Internal OtherData 8 selector: town 0, world 1, castle 2.
+    pub region: Option<u8>,
+
+    pub working: bool,
+
+    cursor_bits: Option<[u32; 2]>,
+    pub cursor_orbit: crate::cursor_orbit::CampOrbit,
+
+    pub covers: u16,
+
+    pub marker: Option<MapMarker>,
+    /// `+0x138`, the current point record's floor.
+    pub floor: i8,
+    /// +0x120/+0x124 base icons, +0x128 main goal, +0x12C sub goal.
+    pub icons: [Option<MapIcon>; 4],
+
+    pub warp_icons: [Option<[i16; 2]>; 24],
+
+    pub anim_clock_bits: u32,
+    /// `+0xFA`: the current-map record's map number (0 when none matched).
+    pub current_map: u16,
+
+    pub field_map: u32,
+
+    pub hover: Option<MapHover>,
+    /// `+0xF8`: `Work` chose the current-map record.
+    pub on_current: bool,
+
+    pub home: Option<[i16; 2]>,
+
+    move_from_bits: [u32; 2],
+    move_to: [i16; 2],
+    move_frames_bits: u32,
+    move_remaining_bits: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapHover {
+    pub map: u16,
+    pub position: [i16; 2],
+    /// Record+0x0A (`+0x114`).
+    pub kind: u8,
+}
+
+impl MapHover {
+    #[must_use]
+    pub fn from_point(point: &crate::message::warp::WarpPoint) -> Self {
+        Self {
+            map: point.map,
+            position: [point.x, point.y],
+            kind: point.kind,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapName {
+    Field(u32),
+
+    Point(u16),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapMarker {
+    pub position: [i16; 2],
+    pub floor: i8,
+    /// Object 2's `SetRotation` bits, or `None` while it is hidden (record
+    /// arrow byte zero, or no current-hero character slot).
+    pub arrow_bits: Option<u32>,
+}
+
+impl MapMarker {
+    #[must_use]
+    pub fn arrow(&self) -> Option<f32> {
+        self.arrow_bits.map(f32::from_bits)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapIcon {
+    pub setup: u16,
+    pub anim: u16,
+    pub position: [i16; 2],
+    pub floor: i8,
+}
+
+impl MapIcon {
+    #[must_use]
+    pub fn ids(slot: usize, map: u16) -> (u16, u16) {
+        let (world, town, castle, anim) = match slot {
+            0 | 1 => (694, 692, 696, 698),
+            2 => (738, 736, 740, 742),
+            _ => (746, 744, 748, 750),
+        };
+        let setup = if map < 1000 {
+            world
+        } else if map < 2000 {
+            town
+        } else {
+            castle
+        };
+        (setup, anim)
+    }
+}
+
+impl MapCamp {
+    /// USA3A7F90 / Camp base Init: per-display ownership shared by both callers.
+    pub fn new(location_code: u32) -> Self {
+        Self {
+            location_code,
+            region: crate::message::warp::region(location_code),
+            working: true,
+            cursor_bits: None,
+            cursor_orbit: crate::cursor_orbit::CampOrbit::default(),
+            covers: 0,
+            marker: None,
+            floor: 0,
+            icons: [None; 4],
+            warp_icons: [None; 24],
+            anim_clock_bits: 0.0f32.to_bits(),
+            current_map: 0,
+            field_map: 0,
+            hover: None,
+            on_current: false,
+            home: None,
+            move_from_bits: [0; 2],
+            move_to: [0; 2],
+            move_frames_bits: 0,
+            move_remaining_bits: 0,
+        }
+    }
+
+    /// Original point records, config and hero orientation, never save-state pose data.
+    pub fn attach_source(
+        &mut self,
+        points: &crate::message::warp::WarpRegion,
+        field_map: u32,
+        hero_yaw: Option<f32>,
+        targets: [u32; 4],
+        flag: impl Fn(u32) -> bool,
+    ) {
+        let covers = crate::message::warp::world_map_covers(&flag);
+        let map = &mut *self;
+        let region = map.region.unwrap_or(0);
+        let current = map.location_code % 1000;
+        let here = points
+            .points
+            .iter()
+            .find(|point| u32::from(point.map) % 1000 == current);
+        let position = here.map_or([0.0; 2], |point| [f32::from(point.x), f32::from(point.y)]);
+
+        let tau = f32::from_bits(0x40C9_0FDB);
+        let wrap = |angle: f32| {
+            let angle = angle % tau;
+            if angle < 0.0 { angle + tau } else { angle }
+        };
+        let marker = here.map(|point| MapMarker {
+            position: [point.x, point.y],
+            floor: point.floor,
+
+            arrow_bits: (point.arrow != 0).then(|| {
+                hero_yaw
+                    .map_or(0.0, |yaw| {
+                        let bearing = wrap(f32::from_bits(0x3C8E_FA35) * f32::from(point.bearing));
+                        wrap(tau - (yaw + bearing))
+                    })
+                    .to_bits()
+            }),
+        });
+        // The four icon windows take the first matching kind-4/5/6 record.
+        let mut icons = [None; 4];
+        for (slot, (kind, target)) in [
+            (4u8, targets[0]),
+            (4, targets[1]),
+            (5, targets[2]),
+            (6, targets[3]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            icons[slot] = points
+                .points
+                .iter()
+                .find(|point| point.kind == kind && point.id != 0 && u32::from(point.id) == target)
+                .map(|point| {
+                    let (setup, anim) = MapIcon::ids(slot, point.map);
+                    MapIcon {
+                        setup,
+                        anim,
+                        position: [point.x, point.y],
+                        floor: point.floor,
+                    }
+                });
+        }
+
+        let mut warp_icons = [None; 24];
+        if region == 1 && !flag(787) {
+            let ids = points.selected_ids(|id| flag(u32::from(id)));
+            for (slot, id) in ids.iter().take(24).enumerate() {
+                warp_icons[slot] = points
+                    .points
+                    .iter()
+                    .find(|point| point.id == *id && point.kind == 1)
+                    .map(|point| [point.x, point.y]);
+            }
+        }
+        {
+            map.place_cursor(position);
+
+            map.current_map = here.map_or(0, |point| point.map);
+            map.hover = here.map(MapHover::from_point);
+            map.home = here.map(|point| [point.x, point.y]);
+            map.field_map = field_map;
+            map.covers = covers;
+            map.floor = marker.map_or(0, |marker| marker.floor);
+            map.marker = marker;
+            map.icons = icons;
+            map.warp_icons = warp_icons;
+        }
+    }
+
+    pub(crate) fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        let map = self;
+        fold(map.location_code);
+        fold(map.region.map_or(u32::MAX, u32::from));
+        fold(u32::from(map.working));
+        match map.cursor_bits {
+            Some([x, y]) => {
+                fold(x);
+                fold(y);
+            }
+            None => fold(u32::MAX),
+        }
+        fold(u32::from(map.covers));
+        fold(map.floor as u32);
+        fold(map.anim_clock_bits);
+        match map.marker {
+            Some(marker) => {
+                fold(u32::from(marker.position[0] as u16));
+                fold(u32::from(marker.position[1] as u16));
+                fold(marker.floor as u32);
+                fold(marker.arrow_bits.unwrap_or(u32::MAX));
+            }
+            None => fold(u32::MAX),
+        }
+        for icon in map.icons {
+            match icon {
+                Some(icon) => {
+                    fold(u32::from(icon.setup) | (u32::from(icon.anim) << 16));
+                    fold(u32::from(icon.position[0] as u16));
+                    fold(u32::from(icon.position[1] as u16));
+                    fold(icon.floor as u32);
+                }
+                None => fold(u32::MAX),
+            }
+        }
+        for icon in map.warp_icons {
+            fold(icon.map_or(u32::MAX, |[x, y]| {
+                u32::from(x as u16) | (u32::from(y as u16) << 16)
+            }));
+        }
+        fold(u32::from(map.current_map));
+        fold(map.field_map);
+        match map.hover {
+            Some(hover) => {
+                fold(u32::from(hover.map));
+                fold(
+                    u32::from(hover.position[0] as u16)
+                        | (u32::from(hover.position[1] as u16) << 16),
+                );
+                fold(u32::from(hover.kind));
+            }
+            None => fold(u32::MAX),
+        }
+        fold(u32::from(map.on_current));
+        fold(map.home.map_or(u32::MAX, |[x, y]| {
+            u32::from(x as u16) | (u32::from(y as u16) << 16)
+        }));
+        fold(map.move_from_bits[0]);
+        fold(map.move_from_bits[1]);
+        fold(u32::from(map.move_to[0] as u16) | (u32::from(map.move_to[1] as u16) << 16));
+        fold(map.move_frames_bits);
+        fold(map.move_remaining_bits);
+        map.cursor_orbit.fold_digest(fold);
+    }
+
+    #[must_use]
+    pub fn anim_clock(&self) -> f32 {
+        f32::from_bits(self.anim_clock_bits)
+    }
+    #[must_use]
+    pub fn cursor(&self) -> Option<[f32; 2]> {
+        self.cursor_bits.map(|bits| bits.map(f32::from_bits))
+    }
+    pub fn place_cursor(&mut self, position: [f32; 2]) {
+        self.cursor_bits = Some(position.map(f32::to_bits));
+    }
+
+    #[must_use]
+    pub fn move_remaining(&self) -> f32 {
+        f32::from_bits(self.move_remaining_bits)
+    }
+    /// Where the feather is drawn this frame, a running move included.
+    #[must_use]
+    pub fn cursor_draw_position(&self) -> Option<[f32; 2]> {
+        self.cursor()
+    }
+
+    pub fn start_move(&mut self, to: [i16; 2], frames: f32) {
+        let from = self.cursor().unwrap_or(to.map(f32::from));
+        self.move_from_bits = from.map(f32::to_bits);
+        self.move_to = to;
+        self.move_frames_bits = frames.to_bits();
+        self.move_remaining_bits = frames.to_bits();
+    }
+
+    pub fn run_cursor(&mut self, axis: [i16; 2], sync: f32) -> bool {
+        let remaining = self.move_remaining();
+        if remaining > 0.0 {
+            if let Some(current) = self.cursor() {
+                self.place_cursor(crate::cursor_orbit::moving_position(
+                    current,
+                    self.move_to.map(f32::from),
+                    remaining,
+                    sync,
+                ));
+            }
+            let next = (remaining - sync.max(0.0)).max(0.0);
+            self.move_remaining_bits = next.to_bits();
+            if next == 0.0 {
+                self.place_cursor(self.move_to.map(f32::from));
+            }
+            return false;
+        }
+        if let Some(position) = self.cursor() {
+            self.place_cursor(crate::message::warp::free_cursor_step(
+                position, axis, true, sync,
+            ));
+        }
+        true
+    }
+
+    pub fn shortcut_move(&mut self) {
+        if let Some(home) = self.home {
+            self.start_move(home, crate::message::warp::SHOULDER_MOVE_FRAMES);
+        }
+    }
+
+    fn admits(&self, point: &crate::message::warp::WarpPoint, flag: &impl Fn(u32) -> bool) -> bool {
+        let base = point.map == self.current_map || matches!(point.kind, 2 | 3);
+        match self.region {
+            Some(1) => {
+                point.map == self.current_map
+                    || point.kind == 3
+                    || (point.kind == 2
+                        && point.cover < 0x25
+                        && flag(1500 + u32::from(point.cover)))
+            }
+            Some(2) => base && point.floor == self.floor,
+            _ => base,
+        }
+    }
+
+    pub fn work(&mut self, points: &[crate::message::warp::WarpPoint], flag: impl Fn(u32) -> bool) {
+        if self.move_remaining() > 0.0 {
+            return;
+        }
+        let Some(position) = self.cursor() else {
+            return;
+        };
+        let old = self.hover.map_or(0, |hover| hover.map);
+        let cursor = position.map(|value| f32::from(value as i32 as i16));
+        let distance = |x: i16, y: i16, at: [f32; 2]| {
+            let dx = f32::from(x) - at[0];
+            let dy = f32::from(y) - at[1];
+            (dx * dx + dy * dy).sqrt()
+        };
+        let mut current: Option<&crate::message::warp::WarpPoint> = None;
+        let mut named: Option<&crate::message::warp::WarpPoint> = None;
+        for point in points {
+            if !self.admits(point, &flag)
+                || distance(point.x, point.y, cursor) >= f32::from(point.radius)
+            {
+                continue;
+            }
+            if point.map == self.current_map {
+                current = Some(point);
+            }
+            if point.kind == 2 {
+                named = Some(point);
+            } else if point.kind == 3 && named.is_none_or(|held| held.kind != 2) {
+                named = Some(point);
+            }
+        }
+        let current = current.filter(|point| point.map != 0);
+        let named = named.filter(|point| point.map != 0);
+        self.on_current = false;
+        self.hover = match (named, current) {
+            (Some(named), Some(current)) if named.kind == 2 => {
+                self.on_current = true;
+                let apart = distance(
+                    named.x,
+                    named.y,
+                    [f32::from(current.x), f32::from(current.y)],
+                );
+                Some(MapHover::from_point(if apart < f32::from(current.radius) {
+                    named
+                } else {
+                    current
+                }))
+            }
+            (_, Some(current)) => {
+                self.on_current = true;
+                Some(MapHover::from_point(current))
+            }
+            (Some(named), None) => {
+                let map = u32::from(named.map);
+                let unvisited = match named.map {
+                    1..=0xDD => Some(6999 + map),
+                    0x3E9..=0x475 => Some(3791 + map),
+                    0x7D1..=0x885 => Some(5219 + map),
+                    _ => None,
+                };
+                (!unvisited.is_some_and(&flag)).then(|| MapHover::from_point(named))
+            }
+            (None, None) => None,
+        };
+        if let Some(hover) = self.hover
+            && hover.kind == 2
+            && hover.map != old
+        {
+            self.start_move(hover.position, crate::message::warp::HOVER_MOVE_FRAMES);
+        }
+    }
+
+    #[must_use]
+    pub fn name(&self) -> Option<MapName> {
+        let hover = self.hover.filter(|hover| hover.map != 0)?;
+        if hover.kind == 0 || self.on_current {
+            Some(MapName::Field(self.field_map))
+        } else {
+            (hover.map < 3000).then_some(MapName::Point(hover.map))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CampItemsFocus {
+    Tabs,
+    List,
+    Action,
+    Count,
+    LastAsk,
+    AskResult,
+    CountResult,
+    ActionResult,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CampItemsAction {
+    pub facts: super::camp_item_actions::CampItemActions,
+    /// Action cursor userdata 1 is Use and userdata 2 is Discard.
+    pub selected: u8,
+    pub count: u8,
+
+    pub step: u8,
+    /// LastAsk starts at No (userdata 2).
+    pub ask_yes: bool,
+    /// 1=No, 2=Yes, consumed by the next parent Work.
+    pub result: u8,
+    action_clock_bits: u32,
+    count_clock_bits: u32,
+    ask_clock_bits: u32,
+    /// Current Count PAF: entry370 or directional374/376/378/380.
+    pub count_paf: u16,
+}
+
+impl CampItemsAction {
+    pub fn new(facts: super::camp_item_actions::CampItemActions) -> Self {
+        Self {
+            facts,
+            selected: 1,
+            count: 1,
+            step: 1,
+            ask_yes: false,
+            result: 0,
+            action_clock_bits: 0.0f32.to_bits(),
+            count_clock_bits: 0.0f32.to_bits(),
+            ask_clock_bits: 0.0f32.to_bits(),
+            count_paf: 370,
+        }
+    }
+    #[must_use]
+    pub fn action_clock(&self) -> f32 {
+        f32::from_bits(self.action_clock_bits)
+    }
+    #[must_use]
+    pub fn count_clock(&self) -> f32 {
+        f32::from_bits(self.count_clock_bits)
+    }
+    #[must_use]
+    pub fn ask_clock(&self) -> f32 {
+        f32::from_bits(self.ask_clock_bits)
+    }
+    #[must_use]
+    pub fn ask_moving(&self) -> bool {
+        self.ask_clock() < 9.0
+    }
+    #[must_use]
+    pub fn count_moving(&self) -> bool {
+        self.count_clock() < if self.count_paf == 370 { 11.0 } else { 7.0 }
+    }
+    fn tick_animation(&mut self, focus: CampItemsFocus, sync: f32) {
+        let delta = sync.max(0.0);
+        match focus {
+            CampItemsFocus::Action => {
+                self.action_clock_bits = (self.action_clock() + delta).min(9.0).to_bits()
+            }
+            CampItemsFocus::Count => {
+                self.count_clock_bits = (self.count_clock() + delta)
+                    .min(if self.count_paf == 370 { 11.0 } else { 7.0 })
+                    .to_bits()
+            }
+            CampItemsFocus::LastAsk => {
+                self.ask_clock_bits = (self.ask_clock() + delta).min(9.0).to_bits()
+            }
+            _ => {}
+        }
+    }
+    /// Action PAF86 cursor points are userdata1 Use and userdata2 Discard.
+    pub fn select_action(&mut self, discard: bool) {
+        self.selected = if discard { 2 } else { 1 };
+    }
+
+    pub fn adjust_count(&mut self, increment: bool, newly_pressed: bool) {
+        let maximum = self.facts.quantity.max(1);
+        let step = self.step;
+        let before = self.count;
+        self.count = if increment {
+            if self.count == maximum && newly_pressed {
+                1
+            } else {
+                self.count.saturating_add(step).min(maximum)
+            }
+        } else if self.count == 1 && newly_pressed {
+            maximum
+        } else {
+            self.count.saturating_sub(step).max(1)
+        };
+        if self.count != before {
+            self.count_paf = if increment { 374 } else { 376 };
+            self.count_clock_bits = 0.0f32.to_bits();
+        }
+    }
+    pub fn select_digit(&mut self, tens: bool) {
+        let next = if tens { 10 } else { 1 };
+        if self.step != next {
+            self.step = next;
+            self.count_paf = if tens { 380 } else { 378 };
+            self.count_clock_bits = 0.0f32.to_bits();
+        }
+    }
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        self.facts.fold_digest(fold);
+        for value in [
+            self.selected,
+            self.count,
+            self.step,
+            u8::from(self.ask_yes),
+            self.result,
+        ] {
+            fold(u32::from(value));
+        }
+        fold(self.action_clock_bits);
+        fold(self.count_clock_bits);
+        fold(self.ask_clock_bits);
+        fold(u32::from(self.count_paf));
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CampItemDetail {
+    pub item: u16,
+    entry_clock_bits: u32,
+}
+impl CampItemDetail {
+    #[must_use]
+    pub fn entry_clock(&self) -> f32 {
+        f32::from_bits(self.entry_clock_bits)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CampItemsTabView {
+    /// A Catch not yet undone, before `anim`.
+    pub caught: bool,
+    /// A Hide not yet undone, before `anim`.
+    pub hidden: bool,
+    /// The last animation played and its clock.
+    anim: Option<(u16, u32)>,
+}
+
+impl CampItemsTabView {
+    #[must_use]
+    pub fn anim(&self) -> Option<(u16, f32)> {
+        self.anim.map(|(id, bits)| (id, f32::from_bits(bits)))
+    }
+    fn play(&mut self, id: u16) {
+        if let Some((previous, _)) = self.anim {
+            match previous {
+                120 => self.caught = true,
+                122 | 124 => self.caught = false,
+                118 => self.hidden = true,
+                116 => self.hidden = false,
+                _ => {}
+            }
+        }
+        self.anim = Some((id, 0.0f32.to_bits()));
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CampItemsView {
+    /// The list's bank switch, PAF82 (to the special bank) or 84 (back).
+    list_anim: Option<(u16, u32)>,
+    pub tabs: [CampItemsTabView; 4],
+
+    pub icons_armed: bool,
+
+    icons_bits: Option<u32>,
+
+    detail_exit: Option<(u16, u32)>,
+}
+
+impl CampItemsView {
+    #[must_use]
+    pub fn list_anim(&self) -> Option<(u16, f32)> {
+        self.list_anim.map(|(id, bits)| (id, f32::from_bits(bits)))
+    }
+    #[must_use]
+    pub fn icons_clock(&self) -> Option<f32> {
+        self.icons_bits.map(f32::from_bits)
+    }
+    #[must_use]
+    pub fn detail_exit(&self) -> Option<(u16, f32)> {
+        self.detail_exit
+            .map(|(item, bits)| (item, f32::from_bits(bits)))
+    }
+
+    pub fn delete_icons(&mut self) {
+        self.icons_armed = false;
+        self.icons_bits = None;
+    }
+    pub fn play_tab(&mut self, tab: u8, id: u16) {
+        if let Some(view) = self.tabs.get_mut(usize::from(tab)) {
+            view.play(id);
+        }
+    }
+
+    pub fn switch_bank(&mut self, special: bool) {
+        self.list_anim = Some((if special { 82 } else { 84 }, 0.0f32.to_bits()));
+        for tab in &mut self.tabs {
+            tab.play(if special { 118 } else { 116 });
+        }
+    }
+    fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        let pair = |value: Option<(u16, u32)>| {
+            value.map_or([u32::MAX, 0], |(id, bits)| [u32::from(id), bits])
+        };
+        for word in pair(self.list_anim) {
+            fold(word);
+        }
+        for tab in &self.tabs {
+            fold(u32::from(tab.caught) | u32::from(tab.hidden) << 1);
+            for word in pair(tab.anim) {
+                fold(word);
+            }
+        }
+        fold(u32::from(self.icons_armed));
+        fold(self.icons_bits.unwrap_or(u32::MAX));
+        for word in pair(self.detail_exit) {
+            fold(word);
+        }
+    }
+    fn tick(&mut self, delta: f32, list_settled: bool) {
+        let advance = |bits: &mut u32| *bits = (f32::from_bits(*bits) + delta).to_bits();
+        if let Some((_, bits)) = self.list_anim.as_mut() {
+            advance(bits);
+        }
+        for tab in &mut self.tabs {
+            if let Some((_, bits)) = tab.anim.as_mut() {
+                advance(bits);
+            }
+        }
+        if let Some(bits) = self.icons_bits.as_mut() {
+            advance(bits);
+        }
+        if let Some((_, bits)) = self.detail_exit.as_mut() {
+            advance(bits);
+        }
+        if self
+            .detail_exit()
+            .is_some_and(|(_, clock)| clock >= ITEMS_DETAIL_EXIT_FRAMES)
+        {
+            self.detail_exit = None;
+        }
+        // List Work creates the icons once no list animation moves.
+        let bank_moving = self
+            .list_anim()
+            .is_some_and(|(_, clock)| clock < ITEMS_LIST_ANIM_FRAMES);
+        if self.icons_armed && self.icons_bits.is_none() && list_settled && !bank_moving {
+            self.icons_bits = Some(0.0f32.to_bits());
+        }
+    }
+}
+
+pub const ITEMS_DETAIL_EXIT_FRAMES: f32 = 9.0;
+/// PAF72 and the bank PAF82/84 on the Items list run nine frames.
+pub const ITEMS_LIST_ANIM_FRAMES: f32 = 9.0;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CampRowPhase {
+    #[default]
+    Unregistered,
+
+    Set,
+
+    Clear,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CampRowPoint {
+    pub phase: CampRowPhase,
+    clock_bits: u32,
+}
+impl CampRowPoint {
+    #[must_use]
+    pub fn clock(self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+}
+
+/// Camp top-menu dispatch maps source-qualified child classes;
+/// Save/load/settings are typed pending requests for their owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CampRequest {
+    Tag(u8),
+    Save,
+    Load,
+    Settings,
+    Exit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FriendsDictionaryWrapper {
+    /// Wrapper constructed after the black fade held (camp windows cleared).
+    pub constructed: bool,
+
+    pub state: i8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusPartyCursor {
+    pub selected: u8,
+    pub count: u8,
+    pub returning: bool,
+
+    pub previous: Option<u8>,
+
+    entry_clock_bits: u32,
+
+    selection_clock_bits: u32,
+}
+
+impl StatusPartyCursor {
+    #[must_use]
+    pub fn entry_clock(&self) -> f32 {
+        f32::from_bits(self.entry_clock_bits)
+    }
+    #[must_use]
+    pub fn selection_clock(&self) -> f32 {
+        f32::from_bits(self.selection_clock_bits)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusPersonalChild {
+    pub info: super::camp_personal_info::PersonalInfo,
+
+    pub volty: Option<PersonalVolty>,
+    /// Nested attack editing (Cross on a Tec row, current hero only).
+    pub tec: Option<PersonalTec>,
+    pub equipment: Option<super::camp_equipment::PersonalEquipment>,
+
+    pub switch_target: Option<PersonalSection>,
+
+    sections_exit_bits: Option<u32>,
+
+    sections_rebuild_bits: Option<u32>,
+
+    pub rebuilt_target: Option<PersonalSection>,
+
+    pub rebuild_countdown: i8,
+    pub character: u16,
+    pub party_index: u8,
+    pub returning: bool,
+
+    pub command_page: u8,
+    pub command_scroll: u8,
+    entry_clock_bits: u32,
+    /// Controller +0x10C / cursor point userdata 1..13 (Init seeds 1).
+    pub focus: u8,
+    /// OnPush LEFT writes the current row into u1/u2's right link.
+    pub remembered_right: [Option<u8>; 2],
+
+    focus_move_bits: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersonalSection {
+    Equipment,
+    Tec,
+    Commands,
+    Volty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PersonalTec {
+    pub edit: super::camp_personal::TecEdit,
+    /// List cursor userdata 0..=10.
+    pub row: u8,
+    /// List +0xD8: Decide or a SubTec underflow clears it.
+    pub list_working: bool,
+    list_bits: u32,
+    list_exit_bits: Option<u32>,
+    row_move_bits: u32,
+}
+
+impl PersonalTec {
+    #[must_use]
+    pub fn list_clock(&self) -> f32 {
+        f32::from_bits(self.list_bits)
+    }
+    #[must_use]
+    pub fn list_exit_clock(&self) -> Option<f32> {
+        self.list_exit_bits.map(f32::from_bits)
+    }
+    #[must_use]
+    pub fn row_move(&self) -> f32 {
+        f32::from_bits(self.row_move_bits)
+    }
+    #[must_use]
+    pub fn accepts_input(&self) -> bool {
+        self.list_working && self.row_move() <= 0.0
+    }
+
+    pub fn move_row(&mut self, down: bool) {
+        self.row = if down {
+            (self.row + 1) % 11
+        } else {
+            (self.row + 10) % 11
+        };
+        self.row_move_bits = 6.0f32.to_bits();
+    }
+
+    pub fn after_add(&mut self) {
+        if self.edit.remaining() & 0xff == 0 || self.edit.count == 5 {
+            self.row = 10;
+        }
+    }
+}
+
+/// Every Personal section's entry, exit, and Volty's lift/drop PAF is nine
+/// frames (PAF172/174, 192/194, 212/214, 216/218, 292/294, 202/204).
+pub const PERSONAL_ANIM_FRAMES: f32 = 9.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PersonalVolty {
+    /// Cursor row userdata, 1 or 2.
+    pub row: u8,
+    lift_bits: u32,
+    drop_bits: Option<u32>,
+
+    row_move_bits: u32,
+}
+
+impl PersonalVolty {
+    #[must_use]
+    pub fn lift_clock(&self) -> f32 {
+        f32::from_bits(self.lift_bits)
+    }
+    #[must_use]
+    pub fn drop_clock(&self) -> Option<f32> {
+        self.drop_bits.map(f32::from_bits)
+    }
+    #[must_use]
+    pub fn row_move(&self) -> f32 {
+        f32::from_bits(self.row_move_bits)
+    }
+    /// `OnPush` runs only while no PAF moves and the cursor is settled.
+    #[must_use]
+    pub fn accepts_input(&self) -> bool {
+        self.lift_clock() >= PERSONAL_ANIM_FRAMES
+            && self.drop_bits.is_none()
+            && self.row_move() <= 0.0
+    }
+}
+
+impl StatusPersonalChild {
+    pub fn open_equipment(&mut self, list: super::camp_equipment::PersonalEquipment) {
+        self.equipment = Some(list);
+        self.switch_target = Some(PersonalSection::Equipment);
+        self.sections_exit_bits = Some(0);
+        self.sections_rebuild_bits = None;
+    }
+    pub fn run_equipment_work(&mut self) {
+        if let Some(list) = self.equipment.as_mut() {
+            if !list.working && list.exit_bits.is_none() {
+                list.exit_bits = Some(0);
+                if self.rebuild_countdown < 0 {
+                    self.rebuild_countdown = 2;
+                }
+            }
+        }
+    }
+
+    pub fn open_tec(&mut self, edit: super::camp_personal::TecEdit) -> bool {
+        if self.tec.is_some() || self.volty.is_some() {
+            return false;
+        }
+        self.tec = Some(PersonalTec {
+            edit,
+            row: 0,
+            list_working: true,
+            list_bits: 0.0f32.to_bits(),
+            list_exit_bits: None,
+            row_move_bits: 0.0f32.to_bits(),
+        });
+        self.switch_target = Some(PersonalSection::Tec);
+        self.sections_exit_bits = Some(0.0f32.to_bits());
+        self.sections_rebuild_bits = None;
+        true
+    }
+
+    pub fn run_tec_work(&mut self) -> bool {
+        let Some(tec) = self.tec.as_mut() else {
+            return false;
+        };
+        if tec.list_working || tec.list_exit_bits.is_some() {
+            return false;
+        }
+        tec.list_exit_bits = Some(0.0f32.to_bits());
+        if self.rebuild_countdown < 0 {
+            self.rebuild_countdown = 2;
+        }
+        true
+    }
+
+    #[must_use]
+    pub fn section_exit_clock(&self, section: PersonalSection) -> Option<f32> {
+        match self.switch_target {
+            Some(target) if target != section => self.sections_exit_clock(),
+            _ => None,
+        }
+    }
+
+    pub fn open_volty(&mut self) -> bool {
+        if self.volty.is_some() || self.tec.is_some() {
+            return false;
+        }
+        self.switch_target = Some(PersonalSection::Volty);
+        self.volty = Some(PersonalVolty {
+            row: 1,
+            lift_bits: 0.0f32.to_bits(),
+            drop_bits: None,
+            row_move_bits: 0.0f32.to_bits(),
+        });
+        self.sections_exit_bits = Some(0.0f32.to_bits());
+        self.sections_rebuild_bits = None;
+        true
+    }
+
+    pub fn close_volty(&mut self) {
+        if let Some(volty) = self.volty.as_mut() {
+            volty.drop_bits = Some(0.0f32.to_bits());
+        }
+        if self.rebuild_countdown < 0 {
+            self.rebuild_countdown = 2;
+        }
+    }
+    /// UP/DOWN over the linked rows; row 2 exists only for the hero.
+    pub fn move_volty_row(&mut self, down: bool, second_row: bool) {
+        if let Some(volty) = self.volty.as_mut() {
+            let next = match (volty.row, down) {
+                (1, true) if second_row => 2,
+                (2, false) => 1,
+                (row, _) => row,
+            };
+            if next != volty.row {
+                volty.row = next;
+                volty.row_move_bits = 6.0f32.to_bits();
+            }
+        }
+    }
+
+    pub fn run_rebuild(&mut self) {
+        if self.rebuild_countdown == 0 {
+            self.sections_exit_bits = None;
+            self.sections_rebuild_bits = Some(0.0f32.to_bits());
+
+            self.rebuilt_target = self.switch_target.take();
+        }
+        if self.rebuild_countdown >= 0 {
+            self.rebuild_countdown -= 1;
+        }
+    }
+    #[must_use]
+    pub fn sections_exit_clock(&self) -> Option<f32> {
+        self.sections_exit_bits.map(f32::from_bits)
+    }
+    #[must_use]
+    pub fn sections_rebuild_clock(&self) -> Option<f32> {
+        self.sections_rebuild_bits.map(f32::from_bits)
+    }
+    #[must_use]
+    pub fn focus_move(&self) -> f32 {
+        f32::from_bits(self.focus_move_bits)
+    }
+    /// Move the focus with the native six-frame cursor motion.
+    pub fn move_focus(&mut self, focus: u8) {
+        if focus != self.focus {
+            self.focus = focus;
+            self.focus_move_bits = 6.0f32.to_bits();
+        }
+    }
+
+    pub fn change_character(&mut self, party_index: u8, character: u16) {
+        self.party_index = party_index;
+        self.character = character;
+        self.remembered_right = [None; 2];
+        self.focus_move_bits = 0.0f32.to_bits();
+    }
+    #[must_use]
+    pub fn entry_clock(&self) -> f32 {
+        f32::from_bits(self.entry_clock_bits)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CampSound {
+    Ok,
+
+    Cancel,
+
+    Warning,
+
+    Cursor,
+
+    WinMove,
+
+    BookOpen,
+}
+
+impl CampSound {
+    #[must_use]
+    pub const fn id(self) -> u32 {
+        match self {
+            Self::Ok | Self::BookOpen => 1,
+            Self::Cancel => 2,
+            Self::Warning => 3,
+            Self::Cursor => 0,
+            Self::WinMove => 15,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CampCursorPoint {
+    /// TopInit's six rows (object 3 of PAF20..30).
+    TopTag(u8),
+
+    StatusCard(u8),
+
+    Personal(u8),
+    /// Nested Volty rows 1/2 (objects 7/9).
+    Volty(u8),
+
+    TecRow(u8),
+    EquipmentRow(u8),
+    /// Items list row by its visible (viewport) index.
+    ItemsRow(u8),
+    /// Items category tab 0..3.
+    ItemsTab(u8),
+    ItemsAction(u8),
+    ItemsCount(u8),
+    ItemsAsk(u8),
+    LinkNavi(u8),
+    LinkList(u8),
+    LinkRank(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CampCursorMove {
+    /// The point the cursor left; `None` places it directly.
+    pub from: Option<CampCursorPoint>,
+    pub to: CampCursorPoint,
+    /// Camp cursor frame the move started on.
+    start_bits: u32,
+}
+
+impl CampCursorMove {
+    /// A move record as `track_cursor` makes it (fixtures and tests).
+    #[must_use]
+    pub fn for_test(from: Option<CampCursorPoint>, to: CampCursorPoint, start: f32) -> Self {
+        Self {
+            from,
+            to,
+            start_bits: start.to_bits(),
+        }
+    }
+    #[must_use]
+    pub fn start(&self) -> f32 {
+        f32::from_bits(self.start_bits)
+    }
+}
+
+fn cursor_point_word(point: CampCursorPoint) -> u32 {
+    let (kind, value) = match point {
+        CampCursorPoint::TopTag(value) => (0, value),
+        CampCursorPoint::StatusCard(value) => (1, value),
+        CampCursorPoint::Personal(value) => (2, value),
+        CampCursorPoint::Volty(value) => (3, value),
+        CampCursorPoint::TecRow(value) => (4, value),
+        CampCursorPoint::EquipmentRow(value) => (7, value),
+        CampCursorPoint::ItemsRow(value) => (5, value),
+        CampCursorPoint::ItemsTab(value) => (6, value),
+        CampCursorPoint::ItemsAction(value) => (8, value),
+        CampCursorPoint::ItemsCount(value) => (9, value),
+        CampCursorPoint::ItemsAsk(value) => (10, value),
+        CampCursorPoint::LinkNavi(value) => (11, value),
+        CampCursorPoint::LinkList(value) => (12, value),
+        CampCursorPoint::LinkRank(value) => (13, value),
+    };
+    (kind << 8) | u32::from(value)
+}
+
+pub const CAMP_CURSOR_MOVE_FRAMES: f32 = 6.0;
+
+pub const CAMP_CURSOR_TRAIL_FRAMES: u32 = 19;
+
+pub const CAMP_IDLE_START_FRAMES: f32 = 300.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CampCtrlInfo {
+    /// PAF350 sequence clock, from Setup.
+    clock_bits: u32,
+
+    exit_bits: Option<u32>,
+}
+
+impl CampCtrlInfo {
+    #[must_use]
+    pub fn clock(&self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+    #[must_use]
+    pub fn exit_clock(&self) -> Option<f32> {
+        self.exit_bits.map(f32::from_bits)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CampMenu {
+    /// Mode 3 ordinary camp. Mode 4 uses a distinct map-camp owner.
+    pub kind: u8,
+    pub selection: u8,
+
+    pub tag_states: [Option<u8>; 6],
+
+    pub row_points: [CampRowPoint; 6],
+    pub row_points_initialized: bool,
+
+    pub top_row_windows: [Option<super::camp_paf_window::CampPafWindow>; 6],
+    pub(crate) top_row_requests: Vec<super::camp_paf_window::RowAnimationRequest>,
+    top_row_focus: Option<u8>,
+    pub party_card_windows: [Option<super::camp_paf_window::CampPafWindow>; 4],
+    pub(crate) party_card_requests: Vec<super::camp_paf_window::PartyCardRequest>,
+    pub(crate) party_cards_deleted: bool,
+    /// Retained list+10C versus provider camp+28 (414490/4147E0).
+    pub(crate) party_card_selection: u8,
+    party_provider_selection: u8,
+    status_personal_request: Option<u16>,
+    /// Config flag220 hides top tags4 and6 during TopInit.
+    pub hide_special_tags: Option<bool>,
+    pub active: bool,
+    pub page: CampPage,
+    pub exit_stage: u8,
+    pub status_party: Option<StatusPartyCursor>,
+    pub status_personal: Option<StatusPersonalChild>,
+    pub link: Option<crate::message::window_link::LinkState>,
+    pub items: Option<crate::message::window_items::CampItemsChild>,
+    pub items_focus: Option<CampItemsFocus>,
+    pub items_action: Option<CampItemsAction>,
+    pub items_detail: Option<CampItemDetail>,
+    pub items_rows: Option<Vec<crate::message::window_items::CampItemRow>>,
+
+    pub items_normal_usage: Option<(u16, u16)>,
+
+    items_list_clock_bits: u32,
+
+    pub items_view: CampItemsView,
+    pub personal_facts: Option<super::camp_personal::CampPersonalPresentation>,
+    /// Tag 4 Friends dictionary wrapper while `page == Dictionary`.
+    pub dictionary: Option<FriendsDictionaryWrapper>,
+    /// Mode 4 map camp state.
+    pub map: Option<MapCamp>,
+    /// The map camp region's OtherData 8 records and name RMF.
+    pub map_region: Option<std::sync::Arc<crate::message::warp::WarpRegion>>,
+    /// Top entry elapsed: card254 duration19, row32 duration6, HUD508/14 duration4.
+    entry_clock_bits: u32,
+    /// Cursor move PAF36 duration6, reset on a changed tag.
+    selection_clock_bits: u32,
+
+    child_rows_clock_bits: u32,
+
+    party_back_clock_bits: u32,
+    pub request: Option<CampRequest>,
+    pub load_started: bool,
+    pub load_wait_bits: u32,
+
+    idle_clock_bits: u32,
+
+    pub ctrl_info: Option<CampCtrlInfo>,
+
+    pub ctrl_info_exit: Option<CampCtrlInfo>,
+    /// Frames of sync since the camp cursor was created.
+    cursor_frame_bits: u32,
+    /// Semantic movement receipts; actual coordinates/history are retained below.
+    pub cursor_moves: [Option<CampCursorMove>; 4],
+    pub native_cursor: crate::cursor_orbit::CampCursor,
+}
+
+impl CampMenu {
+    pub fn start(&mut self, kind: u8) -> bool {
+        if kind != 3 {
+            return false;
+        }
+        *self = Self {
+            kind,
+            selection: 1,
+            tag_states: [None; 6],
+            row_points: [CampRowPoint::default(); 6],
+            row_points_initialized: false,
+            top_row_windows: Default::default(),
+            top_row_requests: Vec::new(),
+            top_row_focus: None,
+            party_card_windows: Default::default(),
+            party_card_requests: Vec::new(),
+            party_cards_deleted: false,
+            party_card_selection: 0,
+            party_provider_selection: 0,
+            status_personal_request: None,
+            hide_special_tags: None,
+            active: true,
+            page: CampPage::Top,
+            exit_stage: 0,
+            status_party: None,
+            status_personal: None,
+            link: None,
+            items: None,
+            items_focus: None,
+            items_action: None,
+            items_detail: None,
+            items_rows: None,
+            items_normal_usage: None,
+            items_list_clock_bits: 0.0f32.to_bits(),
+            items_view: CampItemsView::default(),
+            personal_facts: None,
+            dictionary: None,
+            map: None,
+            map_region: None,
+            entry_clock_bits: 0.0f32.to_bits(),
+            selection_clock_bits: 0.0f32.to_bits(),
+            child_rows_clock_bits: 0.0f32.to_bits(),
+            party_back_clock_bits: 0.0f32.to_bits(),
+            request: None,
+            load_started: false,
+            load_wait_bits: 0,
+            idle_clock_bits: 0.0f32.to_bits(),
+            ctrl_info: None,
+            ctrl_info_exit: None,
+            cursor_frame_bits: 0.0f32.to_bits(),
+            cursor_moves: [None; 4],
+            native_cursor: crate::cursor_orbit::CampCursor::default(),
+        };
+        true
+    }
+
+    pub fn start_map(&mut self, location_code: u32) -> bool {
+        *self = Self {
+            kind: 4,
+            active: true,
+            page: CampPage::Map,
+            map: Some(MapCamp::new(location_code)),
+            ..Self::default()
+        };
+        true
+    }
+
+    pub fn run_idle(&mut self, held: u16, sync: f32) {
+        if !self.active
+            || self.kind != 3
+            || self.dictionary.is_some_and(|wrapper| wrapper.constructed)
+        {
+            return;
+        }
+        let clock = f32::from_bits(self.idle_clock_bits);
+        if held == 0 {
+            if clock == f32::MAX {
+                return;
+            }
+            let next = clock + sync;
+            if next < CAMP_IDLE_START_FRAMES {
+                self.idle_clock_bits = next.to_bits();
+                return;
+            }
+
+            if self.ctrl_info.is_none() {
+                self.ctrl_info = Some(CampCtrlInfo {
+                    clock_bits: 0.0f32.to_bits(),
+                    exit_bits: None,
+                });
+            }
+            self.idle_clock_bits = f32::MAX.to_bits();
+        } else {
+            if clock == f32::MAX
+                && let Some(window) = self.ctrl_info.take()
+            {
+                self.ctrl_info_exit = Some(CampCtrlInfo {
+                    exit_bits: Some(0.0f32.to_bits()),
+                    ..window
+                });
+            }
+            self.idle_clock_bits = 0.0f32.to_bits();
+        }
+    }
+
+    #[must_use]
+    pub fn idle_clock(&self) -> f32 {
+        f32::from_bits(self.idle_clock_bits)
+    }
+
+    /// Cursor tag is supplied by the native-style menu input owner.
+    pub fn select_tag(&mut self, tag: u8) -> bool {
+        if !self.active
+            || self.page != CampPage::Top
+            || !(1..=6).contains(&tag)
+            || self.tag_visible(tag) == Some(false)
+        {
+            return false;
+        }
+        if self.selection != tag {
+            self.focus_top_row(tag);
+            self.selection = tag;
+            self.selection_clock_bits = 0.0f32.to_bits();
+        }
+        true
+    }
+
+    pub fn refresh_tag_states(&mut self, flags: Option<&crate::flags::EventFlags>) {
+        self.hide_special_tags = flags.map(|flags| flags.get(220));
+        self.tag_states = std::array::from_fn(|index| {
+            flags.map(|flags| {
+                let first = 439 + index as u32 * 2;
+                u8::from(flags.get(first)) | (u8::from(flags.get(first + 1)) << 1)
+            })
+        });
+        if self.active
+            && self.page == CampPage::Top
+            && !self.row_points_initialized
+            && flags.is_some()
+        {
+            self.reset_top_row_points();
+        }
+        if self.tag_visible(self.selection) == Some(false) {
+            if let Some(first) = (1..=6).find(|&tag| self.tag_visible(tag) != Some(false)) {
+                self.selection = first;
+                self.selection_clock_bits = 0.0f32.to_bits();
+            }
+        }
+    }
+
+    pub fn reset_top_row_points(&mut self) {
+        self.clear_top_row_points();
+        for index in 0..6 {
+            self.row_points[index] = if self.desired_tag_visible(index as u8 + 1) == Some(false) {
+                let phase = if self.row_points[index].phase != CampRowPhase::Unregistered {
+                    CampRowPhase::Clear
+                } else {
+                    CampRowPhase::Unregistered
+                };
+                CampRowPoint {
+                    phase,
+                    clock_bits: 0.0f32.to_bits(),
+                }
+            } else {
+                CampRowPoint {
+                    phase: CampRowPhase::Set,
+                    clock_bits: 0.0f32.to_bits(),
+                }
+            };
+        }
+        self.row_points_initialized = true;
+        if self.tag_visible(self.selection) == Some(false) {
+            if let Some(first) = (1..=6).find(|&tag| self.tag_visible(tag) == Some(true)) {
+                self.selection = first;
+                self.selection_clock_bits = 0.0f32.to_bits();
+            }
+        }
+        for tag in 1..=6 {
+            if self
+                .row_point(tag)
+                .is_some_and(|p| p.phase == CampRowPhase::Set)
+            {
+                self.request_row_animation(tag, 32, false);
+            }
+        }
+        if self.tag_visible(self.selection) == Some(true) {
+            self.focus_top_row(self.selection);
+        }
+    }
+    fn request_row_animation(&mut self, tag: u8, member: u16, wait: bool) {
+        self.top_row_requests
+            .push(super::camp_paf_window::RowAnimationRequest { tag, member, wait });
+    }
+    fn focus_top_row(&mut self, tag: u8) {
+        if self.top_row_focus == Some(tag) {
+            return;
+        }
+        if let Some(previous) = self.top_row_focus {
+            self.request_row_animation(previous, 38, true);
+        }
+        self.request_row_animation(tag, 36, true);
+        self.top_row_focus = Some(tag);
+    }
+    /// USA31FE50: detach the selected point with NULL before clearing every
+    /// registered point. Row callbacks are40E8C8 (40) and40E900 (34).
+    fn clear_top_row_points(&mut self) {
+        if let Some(selected) = self.top_row_focus.take() {
+            self.request_row_animation(selected, 40, true);
+        }
+        for index in 0..6 {
+            if self.row_points[index].phase == CampRowPhase::Set {
+                self.request_row_animation(index as u8 + 1, 34, false);
+                self.row_points[index].phase = CampRowPhase::Clear;
+                self.row_points[index].clock_bits = 0;
+            }
+        }
+    }
+    pub fn advance_window_primitives(&mut self, sync: f32) {
+        if self.active {
+            for window in self.top_row_windows.iter_mut().flatten() {
+                window.run_primitives(sync);
+            }
+            for window in self.party_card_windows.iter_mut().flatten() {
+                window.run_primitives(sync);
+            }
+        }
+    }
+    fn recreate_party_cards(&mut self) {
+        self.party_card_windows = Default::default();
+        self.party_card_requests.clear();
+        self.party_cards_deleted = false;
+        self.party_card_selection = self.party_provider_selection;
+    }
+    fn delete_party_cards(&mut self) {
+        self.party_card_requests
+            .push(super::camp_paf_window::PartyCardRequest::Delete);
+    }
+    #[must_use]
+    pub fn row_point(&self, tag: u8) -> Option<CampRowPoint> {
+        self.row_points
+            .get(usize::from(tag.checked_sub(1)?))
+            .copied()
+    }
+    /// TopInit registers cursor points. Later flag updates can affect
+    /// TopLoop's denial result immediately, but do not rebuild its points.
+    #[must_use]
+    pub fn tag_visible(&self, tag: u8) -> Option<bool> {
+        let index = usize::from(tag.checked_sub(1)?);
+        if self.row_points_initialized {
+            return self
+                .row_points
+                .get(index)
+                .map(|point| point.phase == CampRowPhase::Set);
+        }
+        self.desired_tag_visible(tag)
+    }
+
+    #[must_use]
+    pub fn tag_row_exists(&self, tag: u8) -> Option<bool> {
+        let index = usize::from(tag.checked_sub(1)?);
+        let state = self.tag_states.get(index).copied().flatten()?;
+        Some(state != 3)
+    }
+
+    fn desired_tag_visible(&self, tag: u8) -> Option<bool> {
+        let index = usize::from(tag.checked_sub(1)?);
+        let state = self.tag_states.get(index).copied().flatten()?;
+        if state == 1 || state == 3 {
+            return Some(false);
+        }
+        if matches!(tag, 4 | 6) {
+            return self.hide_special_tags.map(|hide| !hide);
+        }
+        Some(true)
+    }
+
+    pub fn move_selection(&mut self, forward: bool) -> bool {
+        if !self.active || self.page != CampPage::Top {
+            return false;
+        }
+        let mut tag = self.selection;
+        for _ in 0..6 {
+            tag = if forward {
+                tag % 6 + 1
+            } else {
+                (tag + 4) % 6 + 1
+            };
+            if tag == self.selection {
+                return false;
+            }
+            if self.tag_visible(tag) != Some(false) {
+                return self.select_tag(tag);
+            }
+        }
+        false
+    }
+
+    pub fn exit_shortcut(&mut self) -> bool {
+        if !self.active
+            || self.kind != 3
+            || self.exit_stage != 0
+            || self.request == Some(CampRequest::Exit)
+            || self.request == Some(CampRequest::Load)
+            || self.dictionary.is_some_and(|wrapper| wrapper.constructed)
+        {
+            return false;
+        }
+        self.request = Some(CampRequest::Exit);
+        true
+    }
+    #[must_use]
+    pub fn selected_tag_state(&self) -> Option<u8> {
+        self.tag_states
+            .get(usize::from(self.selection.saturating_sub(1)))
+            .copied()
+            .flatten()
+    }
+    pub fn confirm(&mut self) -> bool {
+        if !self.active
+            || self.request.is_some()
+            || self.selected_tag_state() == Some(2)
+            || self.tag_visible(self.selection) == Some(false)
+        {
+            return false;
+        }
+        match self.selection {
+            1 => {
+                self.page = CampPage::Status;
+                self.child_rows_clock_bits = 0.0f32.to_bits();
+            }
+            2 => {
+                self.page = CampPage::Items;
+                self.child_rows_clock_bits = 0.0f32.to_bits();
+            }
+            3 => {
+                self.page = CampPage::Link;
+                self.child_rows_clock_bits = 0.0f32.to_bits();
+                if self.link.is_none() {
+                    self.link = Some(crate::message::window_link::LinkState::new());
+                }
+            }
+            4 => {
+                self.page = CampPage::Dictionary;
+                self.dictionary = Some(FriendsDictionaryWrapper {
+                    constructed: false,
+                    state: 0,
+                });
+            }
+            5 => self.request = Some(CampRequest::Settings),
+            6 => self.request = Some(CampRequest::Load),
+            other => self.request = Some(CampRequest::Tag(other)),
+        }
+        if matches!(
+            self.page,
+            CampPage::Status | CampPage::Items | CampPage::Link
+        ) {
+            self.clear_top_row_points();
+        }
+        if matches!(self.page, CampPage::Items | CampPage::Link) {
+            self.delete_party_cards();
+        }
+        true
+    }
+
+    /// Party child Init obtains count and current cursor from its +C8
+    /// provider. The host passes that source-backed projection here.
+    pub fn start_status_party(&mut self, count: u8, selected: u8) -> bool {
+        if self.page != CampPage::Status || count == 0 || selected >= count {
+            return false;
+        }
+
+        self.status_party = Some(StatusPartyCursor {
+            selected,
+            count,
+            returning: false,
+            previous: None,
+            entry_clock_bits: self.party_back_clock_bits,
+            selection_clock_bits: 0.0f32.to_bits(),
+        });
+        self.party_card_requests
+            .push(super::camp_paf_window::PartyCardRequest::Focus(selected));
+        self.party_card_selection = selected;
+        true
+    }
+
+    pub fn move_status_party(&mut self, forward: bool) -> bool {
+        let Some(cursor) = self.status_party.as_mut() else {
+            return false;
+        };
+        if cursor.returning || cursor.count <= 1 {
+            return false;
+        }
+        cursor.selection_clock_bits = 0.0f32.to_bits();
+        cursor.previous = Some(cursor.selected);
+        cursor.selected = if forward {
+            (cursor.selected + 1) % cursor.count
+        } else {
+            (cursor.selected + cursor.count - 1) % cursor.count
+        };
+        self.party_card_requests
+            .push(super::camp_paf_window::PartyCardRequest::Release(
+                cursor.previous.unwrap(),
+            ));
+        self.party_card_requests
+            .push(super::camp_paf_window::PartyCardRequest::Focus(
+                cursor.selected,
+            ));
+        self.party_card_selection = cursor.selected;
+        true
+    }
+    /// Circle produces child result 1; the parent Work observes the child
+    /// inactive on its following Run before BackDataLoop returns to Top.
+    pub fn begin_status_return(&mut self) -> bool {
+        let Some(cursor) = self.status_party.as_mut() else {
+            return false;
+        };
+        if cursor.returning {
+            return false;
+        }
+        cursor.returning = true;
+        // USA404FB0..404FD4 releases the card on the accepted Circle Run,
+        // before the controller observes the inactive list on its next Run.
+        self.party_card_requests
+            .push(super::camp_paf_window::PartyCardRequest::Release(
+                cursor.selected,
+            ));
+        true
+    }
+    pub fn finish_status_return(&mut self) -> bool {
+        if !self.status_party.is_some_and(|cursor| cursor.returning) {
+            return false;
+        }
+
+        self.party_back_clock_bits = self.status_party.unwrap().entry_clock_bits;
+        self.status_party = None;
+        self.page = CampPage::Top;
+        self.selection_clock_bits = 0.0f32.to_bits();
+        self.reset_top_row_points();
+
+        true
+    }
+    /// USA404F58/404FB0 publishes result2 and releases selection. Controller
+    /// Work405100 observes that result on its following Run.
+    pub fn begin_status_personal(&mut self, character: u16) -> bool {
+        let Some(cursor) = self.status_party else {
+            return false;
+        };
+        if self.page != CampPage::Status
+            || cursor.returning
+            || character == 0
+            || self.status_personal_request.is_some()
+            || self.status_personal.is_some()
+        {
+            return false;
+        }
+        self.status_personal_request = Some(character);
+        self.party_provider_selection = cursor.selected;
+        self.party_card_requests
+            .push(super::camp_paf_window::PartyCardRequest::Release(
+                cursor.selected,
+            ));
+        true
+    }
+    pub fn finish_status_personal_start(&mut self) -> bool {
+        let Some(character) = self.status_personal_request.take() else {
+            return false;
+        };
+        self.start_status_personal(character)
+    }
+    /// Party child Cross result2 constructs the personal child. The party
+    /// cursor remains as controller-owned context while the child is active.
+    pub fn start_status_personal(&mut self, character: u16) -> bool {
+        let Some(cursor) = self.status_party else {
+            return false;
+        };
+        if self.page != CampPage::Status
+            || cursor.returning
+            || character == 0
+            || self.status_personal.is_some()
+        {
+            return false;
+        }
+        self.status_personal = Some(StatusPersonalChild {
+            info: Default::default(),
+            character,
+            party_index: cursor.selected,
+            returning: false,
+            command_page: 0,
+            command_scroll: 0,
+            entry_clock_bits: 0.0f32.to_bits(),
+            focus: 1,
+            remembered_right: [None; 2],
+            focus_move_bits: 0.0f32.to_bits(),
+            volty: None,
+            tec: None,
+            equipment: None,
+            switch_target: None,
+            rebuilt_target: None,
+            sections_exit_bits: None,
+            sections_rebuild_bits: None,
+            rebuild_countdown: -1,
+        });
+        self.page = CampPage::PersonalStatus;
+        self.party_provider_selection = cursor.selected;
+        self.delete_party_cards();
+        true
+    }
+    pub fn begin_status_personal_return(&mut self) -> bool {
+        let Some(child) = self.status_personal.as_mut() else {
+            return false;
+        };
+        if self.page != CampPage::PersonalStatus || child.returning {
+            return false;
+        }
+        child.returning = true;
+        true
+    }
+    pub fn finish_status_personal_return(&mut self) -> bool {
+        if self.page != CampPage::PersonalStatus
+            || !self.status_personal.is_some_and(|child| child.returning)
+        {
+            return false;
+        }
+        let index = self.status_personal.take().unwrap().party_index;
+        if let Some(cursor) = self.status_party.as_mut() {
+            cursor.selected = index;
+            cursor.returning = false;
+            cursor.previous = None;
+            cursor.entry_clock_bits = 0.0f32.to_bits();
+            cursor.selection_clock_bits = 0.0f32.to_bits();
+        }
+        self.page = CampPage::Status;
+        self.party_provider_selection = index;
+        self.recreate_party_cards();
+        self.party_card_requests
+            .push(super::camp_paf_window::PartyCardRequest::Focus(index));
+        self.personal_facts = None;
+        true
+    }
+
+    pub fn start_items_child(
+        &mut self,
+        child: crate::message::window_items::CampItemsChild,
+    ) -> bool {
+        if self.page != CampPage::Items || self.items.is_some() {
+            return false;
+        }
+        self.items = Some(child);
+        self.items_focus = Some(CampItemsFocus::List);
+        self.items_action = None;
+        self.items_detail = None;
+        self.items_rows = None;
+        self.items_normal_usage = None;
+        self.items_list_clock_bits = 0.0f32.to_bits();
+
+        self.items_view = CampItemsView {
+            icons_armed: true,
+            ..CampItemsView::default()
+        };
+        true
+    }
+    #[must_use]
+    pub fn items_list_clock(&self) -> f32 {
+        f32::from_bits(self.items_list_clock_bits)
+    }
+    #[must_use]
+    pub fn items_list_moving(&self) -> bool {
+        self.items.is_some() && self.items_list_clock() < 9.0
+    }
+    /// List Square creates a detail child only for a selected nonzero item.
+    /// The modeled normal browse state has no other list-local queue child.
+    pub fn start_items_detail(&mut self, item: u16) -> bool {
+        if self.page != CampPage::Items
+            || self.items_focus != Some(CampItemsFocus::List)
+            || self.items_detail.is_some()
+            || item == 0
+        {
+            return false;
+        }
+        self.items_detail = Some(CampItemDetail {
+            item,
+            entry_clock_bits: 0.0f32.to_bits(),
+        });
+
+        self.items_view.delete_icons();
+        true
+    }
+
+    pub fn finish_items_detail(&mut self) -> bool {
+        let Some(detail) = self.items_detail.take() else {
+            return false;
+        };
+        self.items_view.detail_exit = Some((detail.item, 0.0f32.to_bits()));
+        self.items_view.icons_armed = true;
+        true
+    }
+
+    pub fn start_items_action(&mut self, facts: super::camp_item_actions::CampItemActions) -> bool {
+        if self.page != CampPage::Items
+            || self.items_focus != Some(CampItemsFocus::List)
+            || self.items_action.is_some()
+        {
+            return false;
+        }
+        self.items_action = Some(CampItemsAction::new(facts));
+        self.items_focus = Some(CampItemsFocus::Action);
+        true
+    }
+    pub fn cancel_items_action(&mut self) -> bool {
+        if self.items_focus != Some(CampItemsFocus::Action) {
+            return false;
+        }
+        self.items_action = None;
+        self.items_focus = Some(CampItemsFocus::List);
+        true
+    }
+
+    pub fn start_items_count(&mut self) -> bool {
+        let Some(action) = self.items_action.as_mut() else {
+            return false;
+        };
+        if self.items_focus != Some(CampItemsFocus::Action)
+            || action.selected != 2
+            || !action.facts.can_discard
+            || action.facts.quantity == 0
+        {
+            return false;
+        }
+        action.count = 1;
+        action.step = 1;
+        action.result = 0;
+        action.count_paf = 370;
+        action.count_clock_bits = 0.0f32.to_bits();
+        self.items_focus = Some(CampItemsFocus::Count);
+        true
+    }
+    pub fn start_items_last_ask(&mut self) -> bool {
+        let Some(action) = self.items_action.as_mut() else {
+            return false;
+        };
+        if self.items_focus != Some(CampItemsFocus::Count) {
+            return false;
+        }
+        action.ask_yes = false;
+        action.result = 0;
+        action.ask_clock_bits = 0.0f32.to_bits();
+        self.items_focus = Some(CampItemsFocus::LastAsk);
+        true
+    }
+    /// LastAsk result is consumed by Count Work on the next Run, then by
+    /// Action Work and List Work on separate following Runs.
+    pub fn finish_items_last_ask(&mut self, accepted: bool) -> bool {
+        let Some(action) = self.items_action.as_mut() else {
+            return false;
+        };
+        if self.items_focus != Some(CampItemsFocus::LastAsk) {
+            return false;
+        }
+        action.result = if accepted { 2 } else { 1 };
+        self.items_focus = Some(CampItemsFocus::AskResult);
+        true
+    }
+    pub fn cancel_items_count(&mut self) -> bool {
+        let Some(action) = self.items_action.as_mut() else {
+            return false;
+        };
+        if self.items_focus != Some(CampItemsFocus::Count) {
+            return false;
+        }
+        action.result = 1;
+        self.items_focus = Some(CampItemsFocus::CountResult);
+        true
+    }
+    pub fn finish_items_return(&mut self) -> bool {
+        if self.page != CampPage::Items
+            || !self.items.as_ref().is_some_and(|items| {
+                items.phase == crate::message::window_items::ItemsPhase::Returning
+            })
+        {
+            return false;
+        }
+        self.items = None;
+        self.items_focus = None;
+        self.items_action = None;
+        self.items_detail = None;
+        self.items_rows = None;
+        self.items_normal_usage = None;
+        self.items_list_clock_bits = 0.0f32.to_bits();
+        self.page = CampPage::Top;
+        self.recreate_party_cards();
+        self.entry_clock_bits = 0.0f32.to_bits();
+        self.selection_clock_bits = 0.0f32.to_bits();
+        self.party_back_clock_bits = 0.0f32.to_bits();
+        self.reset_top_row_points();
+
+        true
+    }
+    /// The Link navi child clears Working on Circle; BackDataLoop observes it
+    /// on the next Run before returning the top cursor.
+    pub fn finish_link_return(&mut self) -> bool {
+        if self.page != CampPage::Link
+            || !self
+                .link
+                .as_ref()
+                .is_some_and(|link| link.stage == crate::message::window_link::LinkStage::Returning)
+        {
+            return false;
+        }
+        self.link = None;
+        self.page = CampPage::Top;
+        self.recreate_party_cards();
+        self.entry_clock_bits = 0.0f32.to_bits();
+        self.selection_clock_bits = 0.0f32.to_bits();
+        self.party_back_clock_bits = 0.0f32.to_bits();
+        self.reset_top_row_points();
+
+        true
+    }
+
+    pub fn finish_dictionary(&mut self) -> bool {
+        if self.page != CampPage::Dictionary
+            || !self.dictionary.is_some_and(|wrapper| wrapper.state < 0)
+        {
+            return false;
+        }
+        self.dictionary = None;
+        self.page = CampPage::Top;
+        self.recreate_party_cards();
+
+        self.idle_clock_bits = 0.0f32.to_bits();
+        self.ctrl_info = None;
+        self.ctrl_info_exit = None;
+        self.entry_clock_bits = 0.0f32.to_bits();
+        self.selection_clock_bits = 0.0f32.to_bits();
+        self.party_back_clock_bits = 0.0f32.to_bits();
+        self.row_points_initialized = false;
+        self.top_row_windows = Default::default();
+        self.top_row_requests.clear();
+        self.top_row_focus = None;
+        self.row_points = Default::default();
+        self.reset_top_row_points();
+        true
+    }
+    pub fn cancel(&mut self) -> bool {
+        if !self.active || self.request == Some(CampRequest::Exit) {
+            return false;
+        }
+        if self.request.take().is_some() {
+            return true;
+        }
+        if self.page == CampPage::Top {
+            self.request = Some(CampRequest::Exit);
+        } else {
+            self.page = CampPage::Top;
+            self.recreate_party_cards();
+            self.status_personal_request = None;
+            self.link = None;
+            self.items = None;
+            self.items_focus = None;
+            self.items_action = None;
+            self.items_detail = None;
+            self.items_rows = None;
+            self.items_normal_usage = None;
+            self.items_list_clock_bits = 0.0f32.to_bits();
+            self.status_personal = None;
+            self.personal_facts = None;
+            self.entry_clock_bits = 0.0f32.to_bits();
+            self.selection_clock_bits = 0.0f32.to_bits();
+            self.party_back_clock_bits = 0.0f32.to_bits();
+            self.reset_top_row_points();
+        }
+        true
+    }
+    #[must_use]
+    pub fn entry_clock(&self) -> f32 {
+        f32::from_bits(self.entry_clock_bits)
+    }
+    #[must_use]
+    pub fn selection_clock(&self) -> f32 {
+        f32::from_bits(self.selection_clock_bits)
+    }
+    #[must_use]
+    pub fn child_rows_clock(&self) -> f32 {
+        f32::from_bits(self.child_rows_clock_bits)
+    }
+    #[must_use]
+    pub fn party_back_clock(&self) -> f32 {
+        f32::from_bits(self.party_back_clock_bits)
+    }
+    /// Advance source PAF one-shots once per simulation Run.
+    pub fn tick_animation(&mut self, sync: f32) {
+        if !self.active {
+            return;
+        }
+        let delta = sync.max(0.0);
+        if let Some(map) = self.map.as_mut()
+            && map.cursor().is_some()
+        {
+            map.anim_clock_bits = (map.anim_clock() + delta).to_bits();
+        }
+        self.entry_clock_bits = (self.entry_clock() + delta).min(19.0).to_bits();
+        self.selection_clock_bits = (self.selection_clock() + delta).min(6.0).to_bits();
+        if matches!(
+            self.page,
+            CampPage::Top | CampPage::Status | CampPage::PersonalStatus
+        ) {
+            self.party_back_clock_bits = (self.party_back_clock() + delta).min(19.0).to_bits();
+        }
+        if matches!(
+            self.page,
+            CampPage::Status | CampPage::PersonalStatus | CampPage::Items | CampPage::Link
+        ) {
+            self.child_rows_clock_bits = (self.child_rows_clock() + delta).min(6.0).to_bits();
+        }
+        for point in &mut self.row_points {
+            if point.phase != CampRowPhase::Unregistered {
+                point.clock_bits = (point.clock() + delta).min(6.0).to_bits();
+            }
+        }
+        if let Some(personal) = self.status_personal.as_mut() {
+            let wanted = self
+                .personal_facts
+                .as_ref()
+                .filter(|_| {
+                    !personal.returning
+                        && personal.switch_target.is_none()
+                        && personal.tec.is_none()
+                        && personal.equipment.is_none()
+                        && personal.volty.is_none()
+                })
+                .and_then(|facts| {
+                    super::camp_personal_info::PersonalInfoMessage::from_focus(
+                        facts,
+                        personal.focus,
+                    )
+                });
+            personal.info.tick(wanted, delta);
+            personal.entry_clock_bits = (personal.entry_clock() + delta).to_bits();
+            personal.focus_move_bits = (personal.focus_move() - delta).max(0.0).to_bits();
+            for clock in [
+                personal.sections_exit_bits.as_mut(),
+                personal.sections_rebuild_bits.as_mut(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                *clock = (f32::from_bits(*clock) + delta).to_bits();
+            }
+            if let Some(tec) = personal.tec.as_mut() {
+                tec.list_bits = (tec.list_clock() + delta).to_bits();
+                tec.row_move_bits = (tec.row_move() - delta).max(0.0).to_bits();
+                if let Some(exit) = tec.list_exit_clock() {
+                    tec.list_exit_bits = Some((exit + delta).to_bits());
+                }
+                if tec
+                    .list_exit_clock()
+                    .is_some_and(|exit| exit >= PERSONAL_ANIM_FRAMES)
+                {
+                    personal.tec = None;
+                }
+            }
+            if let Some(list) = personal.equipment.as_mut() {
+                list.tick(delta);
+                if list
+                    .exit_clock()
+                    .is_some_and(|clock| clock >= PERSONAL_ANIM_FRAMES)
+                {
+                    personal.equipment = None;
+                }
+            }
+            if let Some(volty) = personal.volty.as_mut() {
+                volty.lift_bits = (volty.lift_clock() + delta).to_bits();
+                volty.row_move_bits = (volty.row_move() - delta).max(0.0).to_bits();
+                if let Some(drop) = volty.drop_clock() {
+                    volty.drop_bits = Some((drop + delta).to_bits());
+                }
+                if volty
+                    .drop_clock()
+                    .is_some_and(|drop| drop >= PERSONAL_ANIM_FRAMES)
+                {
+                    personal.volty = None;
+                }
+            }
+        }
+        if let Some(link) = self.link.as_mut() {
+            link.tick_animation(sync);
+        }
+        for window in [self.ctrl_info.as_mut(), self.ctrl_info_exit.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            window.clock_bits = (window.clock() + delta).to_bits();
+            if let Some(exit) = window.exit_clock() {
+                window.exit_bits = Some((exit + delta).to_bits());
+            }
+        }
+        if self.items.is_some() {
+            self.items_list_clock_bits = (self.items_list_clock() + delta).min(9.0).to_bits();
+            let settled = self.items_list_clock() >= ITEMS_LIST_ANIM_FRAMES
+                && self.items_focus == Some(CampItemsFocus::List)
+                && self.items_detail.is_none();
+            self.items_view.tick(delta, settled);
+        }
+        if let Some(detail) = self.items_detail.as_mut() {
+            detail.entry_clock_bits = (detail.entry_clock() + delta).to_bits();
+        }
+        if let (Some(action), Some(focus)) = (self.items_action.as_mut(), self.items_focus) {
+            action.tick_animation(focus, sync);
+        }
+        if self.page == CampPage::Status {
+            if let Some(cursor) = self.status_party.as_mut() {
+                cursor.entry_clock_bits = (cursor.entry_clock() + delta).to_bits();
+                cursor.selection_clock_bits = (cursor.selection_clock() + delta).to_bits();
+            }
+        }
+    }
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(u32::from(self.kind));
+        fold(u32::from(self.selection));
+        for state in self.tag_states {
+            fold(state.map_or(u32::MAX, u32::from));
+        }
+        fold(u32::from(self.row_points_initialized));
+        fold(self.top_row_focus.map_or(u32::MAX, u32::from));
+        for window in &self.top_row_windows {
+            fold(u32::from(window.is_some()));
+            if let Some(window) = window {
+                window.fold_digest(fold);
+            }
+        }
+        fold(self.top_row_requests.len() as u32);
+        for request in &self.top_row_requests {
+            fold(u32::from(request.tag));
+            fold(u32::from(request.member));
+            fold(u32::from(request.wait));
+        }
+        fold(u32::from(self.party_cards_deleted));
+        fold(u32::from(self.party_card_selection));
+        fold(u32::from(self.party_provider_selection));
+        fold(self.status_personal_request.map_or(u32::MAX, u32::from));
+        for window in &self.party_card_windows {
+            fold(u32::from(window.is_some()));
+            if let Some(window) = window {
+                window.fold_digest(fold);
+            }
+        }
+        fold(self.party_card_requests.len() as u32);
+        for request in &self.party_card_requests {
+            use super::camp_paf_window::PartyCardRequest;
+            match *request {
+                PartyCardRequest::Focus(slot) => {
+                    fold(0);
+                    fold(u32::from(slot));
+                }
+                PartyCardRequest::Release(slot) => {
+                    fold(1);
+                    fold(u32::from(slot));
+                }
+                PartyCardRequest::Delete => fold(2),
+            }
+        }
+        for point in self.row_points {
+            fold(match point.phase {
+                CampRowPhase::Unregistered => 0,
+                CampRowPhase::Set => 1,
+                CampRowPhase::Clear => 2,
+            });
+            fold(point.clock_bits);
+        }
+        fold(self.hide_special_tags.map_or(u32::MAX, u32::from));
+        fold(u32::from(self.active));
+        fold(u32::from(self.exit_stage));
+        fold(u32::from(self.status_party.is_some()));
+        if let Some(status) = self.status_party {
+            fold(u32::from(status.selected));
+            fold(u32::from(status.count));
+            fold(u32::from(status.returning));
+            fold(status.entry_clock_bits);
+            fold(status.selection_clock_bits);
+            fold(status.previous.map_or(u32::MAX, u32::from));
+        }
+        fold(u32::from(self.status_personal.is_some()));
+        if let Some(personal) = self.status_personal {
+            personal.info.fold_digest(fold);
+            fold(u32::from(personal.character));
+            fold(u32::from(personal.party_index));
+            fold(u32::from(personal.returning));
+            fold(u32::from(personal.command_page));
+            fold(u32::from(personal.command_scroll));
+            fold(personal.entry_clock_bits);
+            fold(u32::from(personal.focus));
+            for link in personal.remembered_right {
+                fold(link.map_or(u32::MAX, u32::from));
+            }
+            fold(personal.focus_move_bits);
+            match personal.volty {
+                Some(volty) => {
+                    fold(u32::from(volty.row));
+                    fold(volty.lift_bits);
+                    fold(volty.drop_bits.unwrap_or(u32::MAX));
+                    fold(volty.row_move_bits);
+                }
+                None => fold(0),
+            }
+            fold(personal.sections_exit_bits.unwrap_or(u32::MAX));
+            let section = |section: Option<PersonalSection>| match section {
+                None => 0,
+                Some(PersonalSection::Equipment) => 1,
+                Some(PersonalSection::Tec) => 2,
+                Some(PersonalSection::Commands) => 3,
+                Some(PersonalSection::Volty) => 4,
+            };
+            fold(section(personal.switch_target));
+            fold(section(personal.rebuilt_target));
+            match personal.tec {
+                Some(tec) => {
+                    for slot in 0..5 {
+                        fold(u32::from(tec.edit.original[slot]));
+                        fold(u32::from(tec.edit.working[slot]));
+                        fold(u32::from(tec.edit.pending[slot]));
+                    }
+                    fold(u32::from(tec.edit.count));
+                    fold(u32::from(tec.edit.committed));
+                    fold(tec.edit.total as u32);
+                    fold(u32::from(tec.edit.capacity));
+                    fold(u32::from(tec.row));
+                    fold(u32::from(tec.list_working));
+                    fold(tec.list_bits);
+                    fold(tec.list_exit_bits.unwrap_or(u32::MAX));
+                    fold(tec.row_move_bits);
+                }
+                None => fold(0),
+            }
+            fold(u32::from(personal.equipment.is_some()));
+            if let Some(list) = personal.equipment {
+                list.fold_digest(fold);
+            }
+            fold(personal.sections_rebuild_bits.unwrap_or(u32::MAX));
+            fold(personal.rebuild_countdown as i32 as u32);
+        }
+        fold(u32::from(self.personal_facts.is_some()));
+        if let Some(facts) = &self.personal_facts {
+            facts.fold_digest(fold);
+        }
+        fold(u32::from(self.items_normal_usage.is_some()));
+        fold(self.items_list_clock_bits);
+        self.items_view.fold_digest(fold);
+        if let Some((count, capacity)) = self.items_normal_usage {
+            fold(u32::from(count));
+            fold(u32::from(capacity));
+        }
+        fold(u32::from(self.items_rows.is_some()));
+        if let Some(rows) = &self.items_rows {
+            fold(rows.len() as u32);
+            for row in rows {
+                fold(u32::from(row.inventory_index));
+                fold(u32::from(row.item));
+                fold(u32::from(row.quantity));
+                fold(u32::from(row.equipped));
+                fold(u32::from(row.kind));
+            }
+        }
+        fold(u32::from(self.items.is_some()));
+        if let Some(items) = &self.items {
+            items.fold_digest(fold);
+        }
+        fold(self.items_focus.map_or(u32::MAX, |focus| focus as u32));
+        fold(u32::from(self.items_action.is_some()));
+        if let Some(action) = self.items_action {
+            action.fold_digest(fold);
+        }
+        fold(u32::from(self.items_detail.is_some()));
+        if let Some(detail) = self.items_detail {
+            fold(u32::from(detail.item));
+            fold(detail.entry_clock_bits);
+        }
+        fold(u32::from(self.link.is_some()));
+        if let Some(link) = &self.link {
+            link.fold_digest(fold);
+        }
+        fold(self.entry_clock_bits);
+        fold(self.selection_clock_bits);
+        fold(self.child_rows_clock_bits);
+        fold(self.party_back_clock_bits);
+        match self.dictionary {
+            Some(wrapper) => {
+                fold(1);
+                fold(u32::from(wrapper.constructed));
+                fold(wrapper.state as i32 as u32);
+            }
+            None => fold(0),
+        }
+        fold(self.idle_clock_bits);
+        match self.map {
+            Some(map) => {
+                map.fold_digest(fold);
+            }
+            None => fold(0),
+        }
+        fold(
+            self.map_region
+                .as_ref()
+                .map_or(u32::MAX, |region| region.points.len() as u32),
+        );
+        for window in [self.ctrl_info, self.ctrl_info_exit] {
+            fold(window.map_or(u32::MAX, |window| window.clock_bits));
+            fold(
+                window
+                    .and_then(|window| window.exit_bits)
+                    .unwrap_or(u32::MAX),
+            );
+        }
+        fold(match self.page {
+            CampPage::Top => 0,
+            CampPage::Status => 1,
+            CampPage::PersonalStatus => 5,
+            CampPage::Items => 2,
+            CampPage::Link => 3,
+            CampPage::Dictionary => 4,
+            CampPage::Map => 5,
+        });
+        fold(u32::from(self.load_started));
+        fold(self.load_wait_bits);
+        fold(match self.request {
+            None => 0,
+            Some(CampRequest::Tag(tag)) => 1 + u32::from(tag),
+            Some(CampRequest::Save) => 9,
+            Some(CampRequest::Load) => 10,
+            Some(CampRequest::Settings) => 11,
+            Some(CampRequest::Exit) => 12,
+        });
+        fold(self.cursor_frame_bits);
+        self.native_cursor.fold_digest(fold);
+        for moved in &self.cursor_moves {
+            fold(u32::from(moved.is_some()));
+            if let Some(moved) = moved {
+                fold(moved.from.map_or(u32::MAX, cursor_point_word));
+                fold(cursor_point_word(moved.to));
+                fold(moved.start_bits);
+            }
+        }
+    }
+    #[must_use]
+    pub fn cursor_frame(&self) -> f32 {
+        f32::from_bits(self.cursor_frame_bits)
+    }
+    /// The stop the camp cursor is on, or `None` while no cursor window of
+    /// the ordinary camp owns it (dictionary, exit, map camp).
+    #[must_use]
+    pub fn cursor_point(&self) -> Option<CampCursorPoint> {
+        if !self.active || self.kind != 3 {
+            return None;
+        }
+        match self.page {
+            CampPage::Top => (self.tag_visible(self.selection) != Some(false))
+                .then_some(CampCursorPoint::TopTag(self.selection)),
+            CampPage::Status => self
+                .status_party
+                .map(|cursor| CampCursorPoint::StatusCard(cursor.selected)),
+            CampPage::PersonalStatus => self.status_personal.map(|personal| {
+                if let Some(list) = personal.equipment.filter(|list| list.working) {
+                    CampCursorPoint::EquipmentRow(list.row())
+                } else if let Some(tec) = personal.tec {
+                    CampCursorPoint::TecRow(tec.row)
+                } else if let Some(volty) = personal.volty {
+                    CampCursorPoint::Volty(volty.row)
+                } else {
+                    CampCursorPoint::Personal(personal.focus)
+                }
+            }),
+            CampPage::Items => {
+                let items = self.items.as_ref()?;
+                match self.items_focus? {
+                    CampItemsFocus::Tabs => Some(CampCursorPoint::ItemsTab(items.tab.index())),
+                    CampItemsFocus::List => Some(CampCursorPoint::ItemsRow(
+                        items
+                            .selected_row
+                            .saturating_sub(items.first_visible_row)
+                            .min(usize::from(u8::MAX)) as u8,
+                    )),
+                    CampItemsFocus::Action => {
+                        Some(CampCursorPoint::ItemsAction(self.items_action?.selected))
+                    }
+                    CampItemsFocus::Count => {
+                        Some(CampCursorPoint::ItemsCount(self.items_action?.step))
+                    }
+                    CampItemsFocus::LastAsk => Some(CampCursorPoint::ItemsAsk(u8::from(
+                        !self.items_action?.ask_yes,
+                    ))),
+                    _ => None,
+                }
+            }
+            CampPage::Link => {
+                use crate::message::window_link::LinkStage;
+                let link = self.link.as_ref()?;
+                if link.detail_id.is_some() {
+                    return None;
+                }
+                match link.stage {
+                    LinkStage::Navi => Some(CampCursorPoint::LinkNavi(link.slot)),
+                    LinkStage::List => Some(CampCursorPoint::LinkList(link.list_cursor)),
+                    LinkStage::Rank => Some(CampCursorPoint::LinkRank(link.rank_cursor)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub fn track_cursor(&mut self, sync: f32) {
+        if !self.active {
+            return;
+        }
+        self.cursor_frame_bits = (self.cursor_frame() + sync.max(0.0)).to_bits();
+        let Some(point) = self.cursor_point() else {
+            return;
+        };
+        let last = self.cursor_moves.iter().rev().flatten().next().copied();
+        if last.is_some_and(|last| last.to == point) {
+            return;
+        }
+        self.cursor_moves.rotate_left(1);
+        self.cursor_moves[3] = Some(CampCursorMove {
+            from: last.map(|last| last.to),
+            to: point,
+            start_bits: self.cursor_frame_bits,
+        });
+    }
+    pub fn run_native_cursor(
+        &mut self,
+        layout: &super::camp_cursor_layout::CampCursorLayout,
+        wide: bool,
+        sync: f32,
+    ) -> bool {
+        if !self.active || self.kind != 3 {
+            return true;
+        }
+        let point = self.cursor_point();
+        let target = point.and_then(|point| {
+            layout
+                .point_object(self, point, wide)
+                .map(|object| (cursor_point_word(point), object.float_target()))
+        });
+        if point.is_some() && target.is_none() {
+            return false;
+        }
+        self.native_cursor.run(target, sync);
+        true
+    }
+    pub fn take_request(&mut self) -> Option<CampRequest> {
+        self.request.take()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CampEnvironment {
+    pub clock: super::clock::ClockEnvironment,
+    pub map_halt: u8,
+    pub actor_halts: [u8; crate::actors::ACTOR_SLOTS],
+
+    pub display: Option<super::camp_display::CampDisplay>,
+
+    pub windows: Option<super::camp_window_status::CampWindowStatus>,
+
+    pub camera: Option<super::camp_camera::CampCameraSnapshot>,
+    pub camera_halted: bool,
+    pub scripts_halted: bool,
+    /// USA2C3440 push ownership; restore only once on the matching return.
+    pub audio_pushed: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GameMode {
+    /// USA410864..41093C: a camp armor reload leaves the hero detached until
+    /// Exit2 admits loaded data, restores his position and restarts idle.
+    pub equipment_return_pending: bool,
+    /// scene+0x28; zero means no mode change.
+    pub pending: u8,
+    /// scene+0x2C; the native camp proc handles 1/2/3.
+    pub stage: u8,
+    pub save_environment_live: bool,
+    pub menu: CampMenu,
+    pub environment: Option<CampEnvironment>,
+}
+
+impl GameMode {
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        self.menu.items_rows.as_ref().map_or(0, |rows| {
+            rows.capacity() * std::mem::size_of::<crate::message::window_items::CampItemRow>()
+        }) + self
+            .menu
+            .items
+            .as_ref()
+            .map_or(0, |items| items.retained_bytes())
+            + self
+                .menu
+                .link
+                .as_ref()
+                .map_or(0, |link| link.retained_bytes())
+            + self.environment.as_ref().map_or(0, |environment| {
+                environment
+                    .display
+                    .as_ref()
+                    .map_or(0, |display| display.retained_bytes())
+                    + environment
+                        .windows
+                        .as_ref()
+                        .map_or(0, |windows| windows.retained_bytes())
+                    + environment
+                        .camera
+                        .as_ref()
+                        .map_or(0, |camera| camera.retained_bytes())
+            })
+    }
+    #[must_use]
+    pub fn is_pristine(&self) -> bool {
+        !self.equipment_return_pending
+            && self.pending == 0
+            && self.stage == 0
+            && !self.save_environment_live
+            && self.menu == CampMenu::default()
+            && self.environment.is_none()
+    }
+
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(u32::from(self.equipment_return_pending));
+        fold(u32::from(self.pending));
+        fold(u32::from(self.stage));
+        fold(u32::from(self.save_environment_live));
+        self.menu.fold_digest(fold);
+        if let Some(environment) = &self.environment {
+            fold(1);
+            for counter in environment.clock.counters {
+                fold(counter as u32);
+            }
+            fold(u32::from(environment.clock.selected));
+            for running in environment.clock.running {
+                fold(u32::from(running));
+            }
+            fold(u32::from(environment.clock.enabled));
+            fold(u32::from(environment.map_halt));
+            fold(u32::from(environment.camera_halted));
+            fold(u32::from(environment.scripts_halted));
+            fold(u32::from(environment.audio_pushed));
+            fold(u32::from(environment.display.is_some()));
+            if let Some(display) = &environment.display {
+                display.fold_digest(fold);
+            }
+            fold(u32::from(environment.windows.is_some()));
+            if let Some(windows) = &environment.windows {
+                windows.fold_digest(fold);
+            }
+            fold(u32::from(environment.camera.is_some()));
+            if let Some(camera) = &environment.camera {
+                camera.fold_digest(fold);
+            }
+            for halt in environment.actor_halts {
+                fold(u32::from(halt));
+            }
+        } else {
+            fold(0);
+        }
+    }
+
+    pub fn request(
+        &mut self,
+        mode: u8,
+        app: &mut ApplicationTasks,
+        background_mode_low6: Option<u8>,
+    ) -> ModeRequest {
+        if self.pending != 0 {
+            return ModeRequest::Busy;
+        }
+        if mode == 0 {
+            return ModeRequest::Invalid;
+        }
+        let Some(background_mode_low6) = background_mode_low6 else {
+            return ModeRequest::BackgroundUnknown;
+        };
+        if background_mode_low6 & 0x3f != 0 {
+            return ModeRequest::BackgroundBusy;
+        }
+        if app.flags_174 & 0x0c != 0 {
+            return ModeRequest::AppTransitionBusy;
+        }
+        if !matches!(mode, 3 | 4) {
+            return ModeRequest::UnsupportedMode;
+        }
+        self.pending = mode;
+        self.stage = 0;
+
+        app.flags_176 &= !0x20;
+        ModeRequest::Accepted
+    }
+
+    pub fn advance(&mut self, input: ModeInputs) -> Vec<ModeEffect> {
+        if !matches!(self.pending, 3 | 4) {
+            return Vec::new();
+        }
+        let mut effects = Vec::new();
+        if self.stage == 0 {
+            self.save_environment_live = true;
+            self.stage = 1;
+            effects.push(ModeEffect::SaveAndHalt);
+        }
+        match self.stage {
+            1 => {
+                effects.push(ModeEffect::BeginCamp);
+                if input.task_2_ready == 4 {
+                    effects.push(ModeEffect::StopMapNameAndLoadCampAssets);
+                    self.stage = 2;
+                }
+            }
+            2 if !input.fade_running => {
+                effects.push(ModeEffect::RunCampTask);
+                self.stage = 3;
+            }
+            3 if matches!(input.task_3_ready, 0 | 6) => {
+                effects.push(ModeEffect::RestoreField);
+                self.stage = 0;
+                self.pending = 0;
+                self.save_environment_live = false;
+                self.menu = CampMenu::default();
+            }
+            _ => {}
+        }
+        effects
+    }
+
+    #[must_use]
+    pub const fn owns_field_halt(&self) -> bool {
+        self.save_environment_live
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/game_mode/tests.rs"]
+mod tests;

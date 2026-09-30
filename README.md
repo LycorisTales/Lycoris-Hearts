@@ -1,0 +1,109 @@
+# Lycoris Tales
+
+A Windows-first Rust game runtime, asset viewer, and command-line toolset.
+The project is under active development; gameplay and compatibility are incomplete.
+
+## Build and run
+
+Rust 1.98.1 is pinned in `rust-toolchain.toml`. The workspace uses Cargo's
+lockfile and includes a patched graphics dependency in `vendor/`.
+
+```powershell
+cargo build --workspace --locked
+cargo run -p lycoris-app --bin lycoris-game --locked -- --game-path 'C:/path/to/game.iso'
+cargo run -p lycoris-app --bin lycoris-viewer --locked
+cargo run -p lycoris-cli --locked -- status
+```
+
+The game accepts an ISO image or an extracted data directory through
+`--game-path`. Source data is supplied separately and is not included in this
+repository. The startup splash is embedded in the executable.
+
+On an existing checkout with the local dependency cache, use:
+
+```powershell
+$env:CARGO_HOME = Join-Path (Get-Location) '.cargo-local'
+$env:RUST_MIN_STACK = '33554432'
+cargo test --workspace --locked --offline
+```
+
+The larger test-thread stack accommodates the runtime-state fixtures on Windows.
+Tests that need local source data or captures skip when their inputs are absent.
+Set `LYCORIS_GAME_PATH` to opt into source-backed checks. Local research,
+captures, data, build output, and archives are excluded by `.gitignore`.
+
+## Controls
+
+F1 opens game settings. F11 toggles fullscreen. Keyboard controls are arrows,
+Z, X, A, S, Enter, and right Shift. Controller selection and button mappings
+are available in settings.
+
+The default window uses a 16:9 presentation. Graphics startup tries Direct3D 12
+and falls back to Vulkan. The viewer accepts `--backend dx12` or `--backend vulkan`.
+
+Application settings are stored in the `Lycoris Tales` configuration directory
+(`%APPDATA%\Lycoris Tales` on Windows). Saves use `.lycorissave` files under
+`saves/eng` or `saves/jpn`, selected from the game source. `--save-dir` changes
+the parent save directory and retains those language subfolders. Development
+state snapshots use `.lycostate`.
+
+Existing settings are read from the previous `lycoris-tales` directory when a
+replacement has not yet been saved. Existing save files are not moved automatically;
+older English saves belong in the new `saves/eng` directory.
+
+## Workspace
+
+`crates/` contains the runtime, parsers, rendering, audio, asset services, viewer,
+and CLI. `test-support/` contains shared integration-test registration checks.
+Third-party source and runtime notices are recorded in `THIRD_PARTY_LICENSES.txt`.
+
+## Tests
+
+Test implementations live under each crate's `tests/` directory. Unit tests in
+`tests/unit/` are linked through test-only module declarations so they can check
+private behavior without exposing it in the public API. Integration suites test
+the public interfaces and interactions between components.
+
+Run the workspace tests with `cargo test --workspace --locked`. On Windows,
+set `$env:RUST_MIN_STACK = '33554432'` for the large runtime-state fixtures.
+To narrow a run, select a crate and a behavior, for example:
+
+```powershell
+cargo test -p lycoris-audio --locked sac_tables
+cargo test -p lycoris-engine --locked equipment
+```
+
+Keep tests that protect observable behavior, malformed-input handling, or a
+specific regression. Avoid tests that merely repeat a constant, match source-code
+spelling, or export research data without checking a result. Tests must use
+synthetic inputs or explicitly configured external fixtures and temporary output
+directories; they must not depend on a developer's files or modify user settings.
+
+## License
+
+Third-party components retain their own terms. The GS pixel-addressing implementation
+adapted from Play! uses BSD-2-Clause; the patched `wgpu-hal` dependency retains its
+MIT/Apache-2.0 licenses. See `THIRD_PARTY_LICENSES.txt` for the applicable notices,
+including dependencies and bundled UI fonts. Include that file and `licensing/rust/`
+with distributed builds. Regenerate and verify notices after dependency changes with
+`python tools/license-notices.py` and `python tools/license-notices.py --check`.
+
+User-supplied game files, extracted data, and local captures are outside this license.
+
+## Audio reference tables
+
+SAC playback loads validated decoder tables from the selected game source and caches
+the parsed tables in memory. Extracted data directories also need their boot executable
+or an explicit set of previously extracted tables. Decoder tables are not embedded
+in the application or stored in this repository.
+
+For standalone SAC files, provide `--game-path`, or extract the tables once into a
+local directory and pass the three files with `--tables`:
+
+```powershell
+cargo run -p lycoris-cli --locked -- sac-extract-tables --game-path 'C:/path/to/game.iso' docs/private/sac-tables
+cargo run -p lycoris-cli --locked -- sac-decode input.sac output.wav --tables docs/private/sac-tables/pass1.bin docs/private/sac-tables/idct.bin docs/private/sac-tables/pass3.bin
+```
+
+The extractor never overwrites existing table files. Keep extracted tables local;
+the example directory is ignored by Git.

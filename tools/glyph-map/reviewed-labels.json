@@ -1,0 +1,83 @@
+{
+  "schema": "lycoris.reviewed-glyph-labels.v1",
+  "builds": [
+    "Usa"
+  ],
+  "font_sha256": [
+    "1f7dd8d3c4c40cf471498abe13673176e397f47d8c59f073b7ebcbfd57b0f18e"
+  ],
+  "review": "All 425 native-coded character tiles were checked against local source-pixel contact sheets. Native identities agree with the visible glyphs. The 12 populated controller-picture tiles have project-authored display aliases; the remaining 20 picture slots are blank and have no alias. This manifest contains labels and verification hashes only, no font artwork. The project owner authored the previous lookup; that lookup is used only in an optional comparison report, not regeneration.",
+  "normalization": "Normalize fullwidth ASCII and currency variants only. Preserve kana, kanji, punctuation identities, Roman numerals, and symbols.",
+  "text_controls": {
+    "1": " ",
+    "10": "\n"
+  },
+  "text_control_note": "These are inherited plain-text inspection conventions for control words, not native font tiles; normal engine execution retains the control-token rules.",
+  "labels": {
+    "33": {
+      "text": "'",
+      "tile_sha256": "c66f480030162670c16b852da7d5297e40c67679d0f7077d46c4921feeb9f04c",
+      "review": "ASCII apostrophe display convention for the visible right quotation mark; preserves ordinary English text."
+    },
+    "49168": {
+      "text": "○",
+      "tile_sha256": "b0e50d3f160510f6958bd2b7e3b46d9a9d7fae5e6a1f432f20efc039737a0a4e",
+      "review": "Circle controller button."
+    },
+    "49169": {
+      "text": "×",
+      "tile_sha256": "dfea676569f4229a91f194afcf5184fbe77c37e4e4c08423907a53bbea26633d",
+      "review": "Cross controller button."
+    },
+    "49170": {
+      "text": "□",
+      "tile_sha256": "e166e5e8328168204c67fafbe30825201c70336fbf2591d9245b52279c6c0520",
+      "review": "Square controller button."
+    },
+    "49171": {
+      "text": "△",
+      "tile_sha256": "ae0a94451e545871012d324228e5acec173d7afde39865b1a640ce6f6b38860e",
+      "review": "Triangle controller button."
+    },
+    "49172": {
+      "text": "[R1]",
+      "tile_sha256": "4bf234ff01fe5c29e40857e89ba0bed4293b36144cbba9225a8e2baa642cc41b",
+      "review": "Controller shoulder button visibly labeled R1."
+    },
+    "49173": {
+      "text": "[R2]",
+      "tile_sha256": "75a6acff011ee9ae4f8e61fb36ef786e32afd7d53a8e3b05c76f9163472e66c3",
+      "review": "Controller shoulder button visibly labeled R2."
+    },
+    "49174": {
+      "text": "[L1]",
+      "tile_sha256": "b52836f3a879bf540abb7f0c09c674889c2ee87a275f763454b45c744ab3beab",
+      "review": "Controller shoulder button visibly labeled L1."
+    },
+    "49175": {
+      "text": "[L2]",
+      "tile_sha256": "50ae7f43c91b0906bcab90d9554213a5a98b58e97741ec103d386f285d74a3cb",
+      "review": "Controller shoulder button visibly labeled L2."
+    },
+    "49176": {
+      "text": "↑",
+      "tile_sha256": "3587d8cd8ca7d091fc77100c71ccaf5076039897484bcd6ed25b7cd65d77a354",
+      "review": "Up direction button."
+    },
+    "49177": {
+      "text": "↓",
+      "tile_sha256": "3e3f89c54f4af52f9384c6a709f420ad6ff3dfd9ccb374540d7f0eb5571d8470",
+      "review": "Down direction button."
+    },
+    "49178": {
+      "text": "→",
+      "tile_sha256": "dd1369bc0ad999a73deabaadd5e03cc9c24a5c28f14f418841bec2a4ab3b7391",
+      "review": "Right direction button."
+    },
+    "49179": {
+      "text": "←",
+      "tile_sha256": "269968b9e00d4d70b6ad5fb07d2dcee2fca0f3c2ca121379aaa4dd3fddbeaed3",
+      "review": "Left direction button."
+    }
+  }
+}

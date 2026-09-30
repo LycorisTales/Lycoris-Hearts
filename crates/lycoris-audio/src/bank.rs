@@ -1,0 +1,226 @@
+//! A thin audio-side adapter over the formats-owned SEQW container reader.
+//!
+//! The container, the instrument/zone records, the sequence bank and the
+//! datacenter sound index all live in [`lycoris_formats::seqw`]; this module
+//! adds only what needs the audio crate's own codec — grouping an instrument's
+//! stored extent by whole ADPCM blocks — and keeps the `Bank`/`Sample` spelling
+//! the ADPCM corpus command and its fixtures already use.
+//!
+//! Nothing here parses bytes. When the SEQW reader gains a caller that wants
+//! zones, sequences or round-trip sections it should use
+//! [`lycoris_formats::seqw::Seqw`] directly rather than growing this shim.
+use crate::adpcm;
+use lycoris_formats::seqw::Seqw;
+use std::io;
+
+pub use lycoris_formats::seqw::{
+    DATACENTER_INDEX, Instrument as Sample, KEEP_SE_DISK, MAP_DISK_BASE, MAP_ID_LIMIT,
+    MAP_SEQW_SLOT, MapSlot, SOUND_KINDS, SOUND_SLOT_BIAS, SoundIndex, SoundKind, SoundTable,
+    map_bank, map_disk,
+};
+
+/// A SEQW container viewed as a set of ADPCM bodies.
+#[derive(Debug, Clone)]
+pub struct Bank<'a>(Seqw<'a>);
+
+impl<'a> Bank<'a> {
+    pub fn parse(data: &'a [u8]) -> io::Result<Self> {
+        Ok(Self(Seqw::parse(data)?))
+    }
+    /// The full container model, for callers that need more than bodies.
+    pub fn container(&self) -> &Seqw<'a> {
+        &self.0
+    }
+    pub fn wav_offset(&self) -> usize {
+        self.0.wav_offset()
+    }
+    pub fn adpcm_offset(&self) -> usize {
+        self.0.adpcm_offset()
+    }
+    /// Records the WAV header declares, which a truncated walk may not reach.
+    pub fn declared_entries(&self) -> usize {
+        self.0.declared_instruments()
+    }
+    pub fn samples(&self) -> &[Sample] {
+        self.0.instruments()
+    }
+    /// The whole stored ADPCM area, padding included.
+    pub fn adpcm_area(&self) -> &'a [u8] {
+        self.0.adpcm_area()
+    }
+    /// One record's stored body. Empty aliases share a range and report zero.
+    pub fn body(&self, index: usize) -> io::Result<&'a [u8]> {
+        self.0.body(index)
+    }
+    /// Bodies whose stored extent holds at least one whole ADPCM block.
+    pub fn playable_bodies(&self) -> impl Iterator<Item = (usize, &'a [u8])> + '_ {
+        (0..self.samples().len()).filter_map(move |index| {
+            let body = self.body(index).ok()?;
+            (body.len() >= adpcm::BLOCK_BYTES).then_some((index, body))
+        })
+    }
+}
+
+// --- resident SE banks ------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct SeBank {
+    slot: i32,
+    label: String,
+    bytes: Vec<u8>,
+    programs: Vec<BankProgram>,
+    adpcm_offset: usize,
+    adpcm_end: usize,
+}
+
+/// One instrument record of a loaded bank with its zone chain already walked.
+#[derive(Debug, Clone)]
+pub struct BankProgram {
+    /// `WAV` record `+0x02`, the number a `C0` event plus controller `0x20`
+    /// selects.
+    pub program: u16,
+    /// Position in the container's stored record order.
+    pub instrument: usize,
+    pub zones: Vec<lycoris_formats::seqw::Zone>,
+}
+
+impl SeBank {
+    /// Take ownership of one container's bytes as bank slot `slot`.
+    pub fn load(slot: i32, label: impl Into<String>, bytes: Vec<u8>) -> io::Result<Self> {
+        let (programs, adpcm_offset, adpcm_end) = {
+            let container = Seqw::parse(&bytes)?;
+            let mut programs = Vec::new();
+            programs.try_reserve(container.instruments().len())?;
+            for record in container.instruments() {
+                programs.push(BankProgram {
+                    program: record.program,
+                    instrument: record.index,
+                    zones: container.zones(record.index).unwrap_or_default(),
+                });
+            }
+            let start = container.adpcm_offset();
+            (programs, start, start + container.adpcm_bytes())
+        };
+        Ok(Self {
+            slot,
+            label: label.into(),
+            bytes,
+            programs,
+            adpcm_offset,
+            adpcm_end,
+        })
+    }
+    pub fn slot(&self) -> i32 {
+        self.slot
+    }
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn programs(&self) -> &[BankProgram] {
+        &self.programs
+    }
+    /// Re-parse the container. Sequence records and tracks are decoded through
+    /// this, once per sound start, not per note.
+    pub fn container(&self) -> io::Result<Seqw<'_>> {
+        Seqw::parse(&self.bytes)
+    }
+    /// `Csm_ sub_002E30` compares the halfword at record `+0x02`; the first
+    /// match in stored order wins, so a duplicated program is unreachable.
+    pub fn program(&self, program: u16) -> Option<&BankProgram> {
+        self.programs.iter().find(|entry| entry.program == program)
+    }
+    /// A zone's stored block chain: from its sample offset to the end of the
+    /// declared ADPCM area. Where the chain stops is the flag byte's business,
+    /// which [`crate::adpcm::Span`] reports and the voice decides.
+    pub fn zone_body(&self, zone: &lycoris_formats::seqw::Zone) -> Option<&[u8]> {
+        let start = zone.sample_offset?;
+        if start < self.adpcm_offset || start >= self.adpcm_end {
+            return None;
+        }
+        self.bytes.get(start..self.adpcm_end)
+    }
+}
+
+/// Resident SE banks in load order. Program resolution searches every bank, allowing a sequence to
+/// use another bank's zones. Replacing a bank preserves its position.
+#[derive(Debug, Clone, Default)]
+pub struct SeBankSet {
+    banks: Vec<SeBank>,
+    file_banks: std::collections::HashMap<(i32, u32), usize>,
+    retired: std::collections::HashSet<i32>,
+}
+
+impl SeBankSet {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Install a bank, replacing whatever occupied the same slot.
+    pub fn insert(&mut self, bank: SeBank) {
+        self.retired.remove(&bank.slot);
+        match self.banks.iter().position(|held| held.slot == bank.slot) {
+            Some(index) => self.banks[index] = bank,
+            None => self.banks.push(bank),
+        }
+    }
+
+    pub fn insert_file(&mut self, source_bank: i32, alias: u32, mut bank: SeBank) {
+        let key = (source_bank, alias);
+        if self.file_banks.contains_key(&key) {
+            return;
+        }
+        let index = self.banks.len();
+        // Private identity only; never exposed as native pad/script state.
+        bank.slot = i32::MIN + i32::try_from(index).expect("bank index fits i32");
+        self.banks.push(bank);
+        self.file_banks.insert(key, index);
+    }
+    pub fn file_index(&self, source_bank: i32, alias: u32) -> Option<usize> {
+        self.file_banks.get(&(source_bank, alias)).copied()
+    }
+    pub fn banks(&self) -> impl Iterator<Item = &SeBank> {
+        self.banks
+            .iter()
+            .filter(|bank| !self.retired.contains(&bank.slot))
+    }
+    /// Remove residency without shifting the indexes held by other live voices.
+    pub fn retire(&mut self, slot: i32) {
+        self.retired.insert(slot);
+    }
+    pub fn is_empty(&self) -> bool {
+        self.banks().next().is_none()
+    }
+    /// The bank occupying one slot.
+    pub fn slot(&self, slot: i32) -> Option<&SeBank> {
+        self.banks().find(|bank| bank.slot == slot)
+    }
+    pub fn index_of_slot(&self, slot: i32) -> Option<usize> {
+        self.banks
+            .iter()
+            .position(|bank| bank.slot == slot && !self.retired.contains(&slot))
+    }
+    pub fn bank(&self, index: usize) -> Option<&SeBank> {
+        self.banks
+            .get(index)
+            .filter(|bank| !self.retired.contains(&bank.slot))
+    }
+    /// Resolve a program across every loaded bank, starting at the sequence's
+    /// own bank and then walking the rest in load order. Returns the bank index
+    /// and the record.
+    pub fn resolve(&self, home: usize, program: u16) -> Option<(usize, &BankProgram)> {
+        if let Some(entry) = self.bank(home).and_then(|bank| bank.program(program)) {
+            return Some((home, entry));
+        }
+        self.banks
+            .iter()
+            .enumerate()
+            .filter(|(index, bank)| *index != home && !self.retired.contains(&bank.slot))
+            .find_map(|(index, bank)| bank.program(program).map(|entry| (index, entry)))
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/bank/tests.rs"]
+mod tests;

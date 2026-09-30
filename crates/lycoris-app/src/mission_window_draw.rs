@@ -1,0 +1,291 @@
+use crate::item_window_draw::{
+    CARD_FIRST_SEQUENCE, CampCardPage, CardPrimitive, CardRun, animated_setup, camp_text_bank,
+    draw_select_cursor, draw_select_primitive, primitives, replay_paf_animation, select_packet_run,
+};
+use crate::live_message::{PAGE_FIRST_KEY, build_atlases, page_slots};
+use lycoris_engine::message::{
+    layout::{DrawKind, glyph_box},
+    mission_window::{MissionFocus, MissionPhase, MissionSnapshot},
+    window::translate_page,
+};
+use lycoris_formats::font::Font;
+use lycoris_render::{
+    overlay::{self, OverlayImage, OverlayItem},
+    sprites, text_layout,
+};
+use std::io;
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_mission(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    font: &Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    state: &MissionSnapshot,
+    widescreen: bool,
+    diagnostics: &mut Vec<String>,
+    cursor: Option<&lycoris_engine::cursor_orbit::CampCursor>,
+) -> io::Result<()> {
+    if matches!(state.phase, MissionPhase::Waiting | MissionPhase::Finished) {
+        return Ok(());
+    }
+    let revise = |id| {
+        if widescreen && page.member(id + 1).is_some_and(|p| p.duration != u16::MAX) {
+            id + 1
+        } else {
+            id
+        }
+    };
+    let mut seq = CARD_FIRST_SEQUENCE + 0x40000;
+    let mut runs = Vec::<CardRun>::new();
+    let exiting = state.phase == MissionPhase::Exiting;
+    if state.focus != MissionFocus::CurrentDetail {
+        if let Some(base) = page.member(revise(270)) {
+            let clock = if matches!(state.phase, MissionPhase::Entering | MissionPhase::Exiting) {
+                state.clock()
+            } else {
+                f32::MAX
+            };
+            let mut setup = animated_setup(page, base, revise(272), revise(274), clock, exiting);
+            if let Some(first) = state.scroll_from {
+                if let Some(reset) = page.member(revise(276)) {
+                    setup = reset.clone();
+                }
+                let id = if state.first > first { 278 } else { 280 };
+                if let Some(animation) = page.member(revise(id)) {
+                    replay_paf_animation(&mut setup, animation, state.scroll_clock());
+                }
+            }
+            let prims = primitives(&setup);
+            let shift = page.setup_offset(revise(270), widescreen);
+            for object in [1, 2, 36] {
+                draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
+            }
+            select_packet_run(&mut runs, font, &prims, 37, page.packet(32), shift, None)?;
+            for row in 0..if state.scroll_from.is_some() { 11 } else { 10 } {
+                let index = if let Some(first) = state.scroll_from {
+                    if row == 10 {
+                        if state.first > first {
+                            state.first + 9
+                        } else {
+                            state.first
+                        }
+                    } else {
+                        first + row
+                    }
+                } else {
+                    state.first + row
+                };
+                let Some(mission) = state.rows.get(index) else {
+                    continue;
+                };
+                select_packet_run(
+                    &mut runs,
+                    font,
+                    &prims,
+                    3 + row,
+                    page.mission_packet(4 * u16::from(mission.mission.saturating_sub(1))),
+                    shift,
+                    None,
+                )?;
+                if mission.status != 1 {
+                    draw_select_primitive(items, images, page, &setup, 25 + row, shift, &mut seq)?;
+                }
+            }
+            if state.phase == MissionPhase::Active
+                && state.focus == MissionFocus::List
+                && !state.rows.is_empty()
+            {
+                let row =
+                    state
+                        .scroll_from
+                        .map_or(state.cursor.saturating_sub(state.first), |first| {
+                            if state.first > first { 9 } else { 0 }
+                        });
+                if let Some(target) = prims.get(13 + row) {
+                    draw_select_cursor(items, images, page, target, shift, &mut seq, cursor, true)?;
+                }
+            }
+        }
+    }
+    let current = if state.focus != MissionFocus::List {
+        Some((state.focus, false))
+    } else {
+        None
+    };
+    let outgoing = state.outgoing_focus.map(|focus| (focus, true));
+    for (focus, departing) in current.into_iter().chain(outgoing) {
+        let modal_clock = if departing {
+            state.outgoing_clock()
+        } else if matches!(state.phase, MissionPhase::Entering | MissionPhase::Exiting) {
+            state.clock()
+        } else if focus == MissionFocus::CurrentDetail {
+            f32::MAX
+        } else {
+            state.focus_clock()
+        };
+        let modal_exit = departing || exiting;
+        if matches!(focus, MissionFocus::TakeAsk | MissionFocus::CurrentDetail) {
+            let mission = if departing {
+                state.outgoing_mission
+            } else if focus == MissionFocus::CurrentDetail {
+                Some(state.current_mission)
+            } else {
+                state.selected_mission
+            };
+            if let Some(mission) = mission.filter(|id| (1..=50).contains(id)) {
+                if let Some(base) = page.member(revise(282)) {
+                    let setup = animated_setup(
+                        page,
+                        base,
+                        revise(284),
+                        revise(286),
+                        modal_clock,
+                        modal_exit,
+                    );
+                    let prims = primitives(&setup);
+                    let shift = page.setup_offset(revise(282), widescreen);
+                    for object in [1, 2, 10, 11, 12, 13] {
+                        draw_select_primitive(
+                            items, images, page, &setup, object, shift, &mut seq,
+                        )?;
+                    }
+                    for (object, field) in [(3, 0), (5, 1), (7, 2), (9, 3)] {
+                        let before = runs.len();
+                        select_packet_run(
+                            &mut runs,
+                            font,
+                            &prims,
+                            object,
+                            page.mission_packet(4 * u16::from(mission - 1) + field),
+                            shift,
+                            if object == 9 { Some(28) } else { None },
+                        )?;
+                        if matches!(object, 5 | 7) && runs.len() > before {
+                            if let Some(primitive) = prims.get(object - 1) {
+                                align_right(&mut runs[before], primitive, shift);
+                            }
+                        }
+                    }
+                    for (object, packet) in [(4, 33), (6, 34), (8, 35)] {
+                        select_packet_run(
+                            &mut runs,
+                            font,
+                            &prims,
+                            object,
+                            page.packet(packet),
+                            shift,
+                            None,
+                        )?;
+                    }
+                }
+            }
+        }
+        if matches!(focus, MissionFocus::TakeAsk | MissionFocus::EndAsk) {
+            let base_id = if focus == MissionFocus::TakeAsk {
+                288
+            } else {
+                294
+            };
+            if let Some(base) = page.member(revise(base_id)) {
+                let setup = animated_setup(
+                    page,
+                    base,
+                    revise(base_id + 2),
+                    revise(base_id + 4),
+                    modal_clock,
+                    modal_exit,
+                );
+                let prims = primitives(&setup);
+                let shift = page.setup_offset(revise(base_id), widescreen);
+                for object in [1, 2, 3] {
+                    draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
+                }
+                let first = if focus == MissionFocus::TakeAsk {
+                    36
+                } else {
+                    39
+                };
+                for (object, packet) in [(4, first), (5, first + 1), (6, first + 2)] {
+                    select_packet_run(
+                        &mut runs,
+                        font,
+                        &prims,
+                        object,
+                        page.packet(packet),
+                        shift,
+                        None,
+                    )?;
+                }
+                if !modal_exit && state.phase == MissionPhase::Active && state.focus_clock() >= 11.0
+                {
+                    if let Some(target) = prims.get(if state.yes { 6 } else { 7 }) {
+                        draw_select_cursor(
+                            items, images, page, target, shift, &mut seq, cursor, true,
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+    let bank = camp_text_bank();
+    let slots: Vec<_> = runs
+        .iter()
+        .flat_map(|run| page_slots(&run.page, run.page.drawn, bank))
+        .collect();
+    if !slots.is_empty() {
+        let (atlases, textures) =
+            build_atlases(font, None, &slots, PAGE_FIRST_KEY + 0x0060_0000, raster)?;
+        for image in textures {
+            if !images.iter().any(|held| held.key == image.key) {
+                images.push(image);
+            }
+        }
+        for run in &runs {
+            for quad in text_layout::page_quads_in_bank(
+                &run.page,
+                &atlases,
+                run.page.drawn,
+                bank,
+                &mut Vec::new(),
+            )? {
+                items.push(overlay::glyph_quad_at(
+                    quad.rect,
+                    run.colour,
+                    quad.texture,
+                    run.priority,
+                    seq,
+                ));
+                seq += 1;
+            }
+        }
+    }
+    diagnostics.push(format!(
+        "[overlay.mission] rows {} first {} cursor {} focus {:?} phase {:?}",
+        state.rows.len(),
+        state.first,
+        state.cursor,
+        state.focus,
+        state.phase
+    ));
+    Ok(())
+}
+
+/// ChangeRight0x00324BB0 uses the last glyph's physical right edge, not advance.
+fn align_right(run: &mut CardRun, primitive: &CardPrimitive, shift: [i16; 2]) {
+    if let Some(glyph) = run
+        .page
+        .lines
+        .iter()
+        .flat_map(|line| &line.glyphs)
+        .filter(|glyph| glyph.kind == DrawKind::Glyph)
+        .max_by_key(|glyph| glyph.x)
+    {
+        let right = glyph.x + glyph_box(glyph.dimensions)[0];
+        let target = i32::from(primitive.position[0])
+            + i32::from(shift[0])
+            + sprites::scaled_extent(primitive.size[0], primitive.scale[0]);
+        translate_page(&mut run.page, [target - right, 0]);
+    }
+}

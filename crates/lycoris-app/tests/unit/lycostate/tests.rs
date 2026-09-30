@@ -1,0 +1,206 @@
+#[test]
+fn memory_card_host_events_round_trip_and_validate_catalog() {
+    use lycoris_engine::{message::save_load_window::SlotKind, session::SaveLoadHostEvent as E};
+    let mut slots = [SlotKind::Empty; 99];
+    slots[0] = SlotKind::Ready;
+    slots[98] = SlotKind::Damaged;
+    assert!(
+        E::try_from(super::SaveLoadHostEventDto::Catalog {
+            sequence: 1,
+            result: Ok(vec![0; 99]),
+            completed: vec![false; 98],
+        })
+        .is_err()
+    );
+    let events = vec![
+        E::Catalog {
+            sequence: 7,
+            result: Ok(slots),
+            completed: std::array::from_fn(|index| index == 0),
+        },
+        E::Catalog {
+            sequence: 8,
+            result: Err("directory failure".into()),
+            completed: [false; 99],
+        },
+        E::Io {
+            sequence: 9,
+            result: Ok(()),
+        },
+        E::Io {
+            sequence: 10,
+            result: Err("write failure".into()),
+        },
+        E::Animation {
+            sequence: 11,
+            settled: true,
+        },
+        E::Close { sequence: 12 },
+    ];
+    for event in events {
+        let bytes = serde_json::to_vec(&super::SaveLoadHostEventDto::from(event.clone())).unwrap();
+        let dto = serde_json::from_slice::<super::SaveLoadHostEventDto>(&bytes).unwrap();
+        assert_eq!(E::try_from(dto).unwrap(), event);
+    }
+    assert!(
+        E::try_from(super::SaveLoadHostEventDto::Catalog {
+            sequence: 1,
+            result: Ok(vec![0; 98]),
+            completed: vec![false; 99]
+        })
+        .is_err()
+    );
+    assert!(
+        E::try_from(super::SaveLoadHostEventDto::Catalog {
+            sequence: 1,
+            result: Ok(vec![3; 99]),
+            completed: vec![false; 99]
+        })
+        .is_err()
+    );
+}
+use super::*;
+
+#[test]
+fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
+    let transcript = ReplayTranscript {
+        map_readiness: Vec::new(),
+        version: REPLAY_TRANSCRIPT_VERSION,
+        generation: 7,
+        target_tick: 12,
+        target_digest: "00".repeat(32),
+        seed_source_revision: Some("fixture-revision".to_owned()),
+        initial_config_flags: vec![(8000, true)],
+        initial_playtime: Some(42),
+        boundaries: vec![ReplayBoundary {
+            tick: 12,
+            movie_input: MovieInput::new(0),
+            movie_feedback: None,
+            pad: None,
+            dissolve_capture: None,
+            wide_display: None,
+            window_inputs: Vec::new(),
+            save_load_events: Vec::new(),
+            prepare_normal_save: true,
+            native_save: Some(lycoris_engine::normal_save_native::NativeSaveRequest {
+                slot: 99,
+                timestamp: lycoris_engine::normal_save_native::NativeSaveTimestamp {
+                    year: 2026,
+                    month: 9,
+                    day: 27,
+                    hour: 12,
+                    minute: 34,
+                    second: 56,
+                },
+                encoding: lycoris_formats::save::SaveEncoding::Native,
+                bgm_state: 2,
+            }),
+        }],
+        accuracy_stop: Some(UnsupportedBehavior {
+            finding: "SC17".to_owned(),
+            form: "unowned loading manager bit 0x0040".to_owned(),
+            tick: 13,
+            opcode: Some(0x79),
+            offset: Some(0x1c),
+            slot: Some(2),
+            script: Some(17),
+        }),
+    };
+    let state = LycoState {
+        format_version: FORMAT_VERSION,
+        application_build: executable_identity()?,
+        source: SourceIdentity {
+            build: GameBuild::Debug,
+            revision: "fixture-revision".to_owned(),
+            fingerprint: None,
+            original_hint: PathBuf::from("fixture"),
+            leaf_hint: Some(PathBuf::from("fixture")),
+        },
+        launch: LaunchDto {
+            file: 650,
+            script: 1,
+            mode: 1,
+            seed: 2,
+            fast_seed: Some(3),
+            accuracy_preview: false,
+            current_character: 1,
+            widescreen: true,
+            world_clock_start_ticks: 4,
+            ticks: None,
+            witness: None,
+            fast_forward: None,
+            capture_hold: None,
+            window_capture_holds: Vec::new(),
+            window_capture_fast_forward_lead: None,
+            preload_trigger_map: false,
+            starting_map: Some(144),
+            session_seed: SeedDto::None,
+            field_entry: Some(SeedSourceDto::FreshR1),
+            normal_playtime: Some(42),
+            title_save_available: None,
+            title_resume_flags: None,
+            debug_block: false,
+            player_attached: true,
+            window_auto_confirm: None,
+            message_auto_advance: false,
+            voice_source_2: None,
+            dual_voice_wait: false,
+        },
+        transcript: transcript.clone().into(),
+        media: serde_json::json!({"frame": 12}),
+        saved_tick: transcript.target_tick,
+        saved_digest: transcript.target_digest.clone(),
+        loaded_from: None,
+    };
+    let path = std::env::temp_dir().join(format!("lycoris-{}-codec.lycostate", std::process::id()));
+    let _ = fs::remove_file(&path);
+    write(&path, &state)?;
+    let restored = read(&path)?;
+    assert_eq!(restored.transcript()?, transcript);
+    assert_eq!(restored.media(), &serde_json::json!({"frame": 12}));
+
+    let mut legacy_json = serde_json::to_value(&state).map_err(io::Error::other)?;
+    legacy_json
+        .get_mut("source")
+        .and_then(Value::as_object_mut)
+        .and_then(|source| source.remove("fingerprint"));
+    legacy_json
+        .get_mut("transcript")
+        .and_then(Value::as_object_mut)
+        .and_then(|transcript| transcript.remove("seed_source_revision"));
+    legacy_json
+        .get_mut("transcript")
+        .and_then(Value::as_object_mut)
+        .and_then(|transcript| transcript.remove("accuracy_stop"));
+    legacy_json
+        .get_mut("transcript")
+        .and_then(Value::as_object_mut)
+        .and_then(|transcript| transcript.remove("initial_playtime"));
+    legacy_json
+        .get_mut("transcript")
+        .and_then(|transcript| transcript.get_mut("boundaries"))
+        .and_then(Value::as_array_mut)
+        .and_then(|boundaries| boundaries.first_mut())
+        .and_then(Value::as_object_mut)
+        .and_then(|boundary| boundary.remove("prepare_normal_save"));
+    let legacy: LycoState = serde_json::from_value(legacy_json).map_err(io::Error::other)?;
+    assert_eq!(legacy.transcript()?.initial_playtime, None);
+    assert!(!legacy.transcript()?.boundaries[0].prepare_normal_save);
+    assert_eq!(
+        legacy.transcript()?.seed_source_revision.as_deref(),
+        Some("fixture-revision")
+    );
+    assert!(legacy.transcript()?.accuracy_stop.is_none());
+
+    let mut damaged = fs::read(&path)?;
+    let last = damaged.last_mut().ok_or_else(|| invalid("empty fixture"))?;
+    *last ^= 1;
+    fs::write(&path, damaged)?;
+    let error = match read(&path) {
+        Ok(_) => return Err(invalid("damaged lycostate was accepted")),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    fs::remove_file(path)?;
+    Ok(())
+}

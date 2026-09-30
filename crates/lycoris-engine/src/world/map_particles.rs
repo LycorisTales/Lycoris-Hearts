@@ -1,0 +1,273 @@
+use super::{EventAssets, World};
+use crate::particles::{Matrix, parameters::EmitterParameters};
+use std::io;
+
+/// Loader-owned immutable SAF and tree decode, shared by checkpoints.
+#[derive(Debug)]
+pub struct PreparedAnimation {
+    pub bytes: Vec<u8>,
+    pub parsed: lycoris_formats::fas::OwnedAnimation,
+    pub nodes: Vec<PreparedNode>,
+    pub order: Vec<usize>,
+    pub bindings: Vec<Option<usize>>,
+    pub authored_scale: bool,
+}
+
+#[derive(Debug)]
+pub struct PreparedNode {
+    pub local: lycoris_formats::ssf::TransformChannels,
+    pub pivot: lycoris_formats::ssf::TransformChannels,
+    pub parent: Option<usize>,
+    pub flags: u16,
+    pub root: bool,
+    pub composes: bool,
+}
+
+impl PreparedAnimation {
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.bytes.capacity()
+            + self.parsed.retained_bytes()
+            + self.nodes.capacity() * std::mem::size_of::<PreparedNode>()
+            + self.order.capacity() * std::mem::size_of::<usize>()
+            + self.bindings.capacity() * std::mem::size_of::<Option<usize>>()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ParticleFrame {
+    pub slot: usize,
+    pub emitter: Matrix,
+    pub engine: Option<Matrix>,
+    pub writes: Vec<ParticleWrite>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ParticleWrite {
+    Scalar { id: i16, value: f32 },
+    Vector { id: i16, value: [f32; 3] },
+}
+
+impl ParticleWrite {
+    pub fn apply(self, p: &mut EmitterParameters) -> bool {
+        match self {
+            Self::Scalar { id, value } => match id {
+                98 => p.falloff = value,
+                115 | 116 => {
+                    p.launch_base[0] = value;
+                    p.launch_scalars[0] = value;
+                }
+                117 | 118 => {
+                    p.launch_range[0] = value;
+                    p.launch_scalars[1] = value;
+                }
+                265 => p.record[0] = (value + 0.5) as i32 as u8, // +0x494
+                267 => p.record[1] = (value + 0.5) as i32 as u8, // +0x495
+                91 | 92 => p.rate = value,
+                93 | 94 => p.rate_percent = value,
+                155 | 156 => p.colour[3] = value,
+                159 | 160 => p.colour_range[3] = value,
+                161 | 162 => p.rotation[0] = value,
+                163 | 164 => p.rotation[1] = value,
+                165 | 166 => p.rotation_speed[0] = value,
+                167 | 168 => p.rotation_speed[1] = value,
+                169 | 170 => p.scale[0] = value,
+                171 | 172 => p.scale[1] = value,
+                173 | 174 => p.scale_speed[0] = value,
+                175 | 176 => p.scale_speed[1] = value,
+                179 | 180 => p.colour_speed[3] = value,
+                183 | 184 => p.colour_speed_range[3] = value,
+                187 | 188 => p.colour_accel[3] = value,
+                _ => return false,
+            },
+            Self::Vector { id: 95 | 96, value } => {
+                p.extent[..3].copy_from_slice(&value);
+            }
+            Self::Vector {
+                id: 111 | 112,
+                value,
+            } => {
+                if p.launch == crate::particles::parameters::Launch::PositionBasedXz {
+                    p.launch_base[1] = value[1];
+                } else {
+                    p.launch_base[..3].copy_from_slice(&value);
+
+                    p.launch_scalars[0] = value[0];
+                    p.launch_scalars[2] = value[2];
+                }
+            }
+            Self::Vector {
+                id: 113 | 114,
+                value,
+            } => {
+                if p.launch == crate::particles::parameters::Launch::PositionBasedXz {
+                    p.launch_range[1] = value[1];
+                } else {
+                    p.launch_range[..3].copy_from_slice(&value);
+                    p.launch_scalars[1] = value[0]; // SetInitialAllDirection0x00211FB0
+                }
+            }
+            Self::Vector { id: 136, value } => {
+                p.accel_base[..3].copy_from_slice(&value);
+            }
+            Self::Vector {
+                id: 181 | 182,
+                value,
+            } => {
+                p.colour_speed_range[..3].copy_from_slice(&value);
+            }
+            Self::Vector {
+                id: 185 | 186,
+                value,
+            } => {
+                p.colour_accel[..3].copy_from_slice(&value);
+            }
+            Self::Vector {
+                id: 177 | 178,
+                value,
+            } => {
+                p.colour_speed[..3].copy_from_slice(&value);
+            }
+            Self::Vector {
+                id: 153 | 154,
+                value,
+            } => {
+                p.colour[..3].copy_from_slice(&value);
+            }
+            Self::Vector {
+                id: 157 | 158,
+                value,
+            } => {
+                p.colour_range[..3].copy_from_slice(&value);
+                p.colour_range[3] = p.colour[3];
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// SetValue90 follows emitter+0x3E4 to the attached engine, then +0xA80
+    /// to its pool. A missing target makes the native handler a no-op. Together
+    /// emitters share their partner's engine, so the store targets that pool.
+    pub fn apply_to(self, particles: &mut crate::particles::ParticleWorld, emitter: usize) -> bool {
+        if let Self::Scalar { id: 90, value } = self {
+            let Some(engine) = particles
+                .emitters
+                .get(emitter)
+                .and_then(|entry| particles.engines.get_mut(entry.engine))
+            else {
+                return false;
+            };
+            engine.life_param = value;
+            return true;
+        }
+        particles
+            .emitters
+            .get_mut(emitter)
+            .is_some_and(|entry| self.apply(&mut entry.parameters))
+    }
+}
+
+impl World {
+    pub(super) fn map_particle_frames(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        let Some(owner) = self.map_particle_owner.as_mut() else {
+            return Ok(());
+        };
+
+        let frames = assets.sample_map_particles(
+            &owner.pack,
+            self.map.animation.evaluated_frame(),
+            self.map.world_clock.day_frame(),
+            &self.map.object_animation.frames,
+            &mut owner.locals,
+            &mut owner.euler,
+        )?;
+        let gate = self.policy.map_particle_visibility;
+        for frame in frames {
+            let Some(emitter) = owner.emitters.get(frame.slot).copied() else {
+                return Err(io::Error::other(
+                    "SetValues 0x002879E8 map particle slot outside tree",
+                ));
+            };
+
+            self.particles
+                .set_live_frame(emitter, frame.emitter, frame.engine);
+            for write in frame.writes {
+                if write.apply_to(&mut self.particles, emitter)
+                    && matches!(write, ParticleWrite::Scalar { id: 91..=94, .. })
+                {
+                    self.subsystems.particle_rate_writes =
+                        self.subsystems.particle_rate_writes.saturating_add(1);
+                }
+            }
+        }
+
+        for (slot, &emitter) in owner.emitters.iter().enumerate() {
+            let flags = if gate {
+                visibility_flags(&owner.pack, &self.map.visibility, slot)
+            } else {
+                0
+            };
+            self.particles.set_engine_visibility(emitter, flags);
+        }
+        owner.hidden.clear();
+        for &emitter in &owner.emitters {
+            owner.hidden.push(
+                self.particles
+                    .emitters
+                    .get(emitter)
+                    .and_then(|entry| self.particles.engines.get(entry.engine))
+                    .is_some_and(|engine| engine.draw_flags & 0x41 != 0),
+            );
+        }
+        Ok(())
+    }
+}
+
+fn visibility_flags(
+    pack: &super::MapParticlePack,
+    visibility: &crate::background::BackgroundVisibility,
+    slot: usize,
+) -> u16 {
+    let no_render = u16::from(visibility.display(0) == Some(false));
+    let Some(entry) = pack.tree.get(slot) else {
+        return no_render;
+    };
+    let named = visibility
+        .ops()
+        .iter()
+        .rev()
+        .filter(|op| op.slot == 0)
+        .find(|op| {
+            let mut current = Some(entry.node_index);
+            // The prepared hierarchy is validated. Bound this walk as well so a
+            // synthetic provider cannot create an infinite parent cycle.
+            for _ in 0..pack.visibility_nodes.len() {
+                let Some(index) = current else { break };
+                let Some(node) = pack.visibility_nodes.get(index) else {
+                    break;
+                };
+                if node.accepts_named_visibility && op.matches(&node.name) {
+                    return true;
+                }
+                if !op.with_children {
+                    break;
+                }
+                current = node.parent;
+            }
+            // Older synthetic providers may supply only the emitter's own name.
+            // Production packs always carry the complete FSS visibility hierarchy.
+            pack.visibility_nodes.is_empty()
+                && pack.names.get(slot).is_some_and(|name| op.matches(name))
+        });
+    no_render
+        | if named.is_some_and(|op| op.value < 0.5) {
+            0x40
+        } else {
+            0
+        }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/map_particles/tests.rs"]
+mod tests;

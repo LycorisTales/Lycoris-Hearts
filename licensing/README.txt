@@ -1,0 +1,47 @@
+Third-party notice inventory
+============================
+
+The Play!
+adaptation, vendored wgpu-hal, Cargo dependencies, bundled dependency fonts,
+and Rust standard library retain their own licenses.
+
+THIRD_PARTY_LICENSES.txt at the project root contains the collected full
+Cargo and Play! license texts with a package-to-text index. Duplicate texts
+are printed once and referenced by SHA-256. dependencies.json records the
+versions, declared terms, source notice names, text hashes, and coverage.
+Keep licensing/rust/COPYRIGHT-library.html with binary distributions as well;
+it reproduces the installed toolchain's complete standard-library notices.
+
+Generate or verify the current Windows inventory from the project root:
+
+    python tools/license-notices.py
+    python tools/license-notices.py --check
+
+The script requires Python 3.10+, Cargo, the pinned Rust toolchain, and the
+locked dependency sources already cached locally. It uses CARGO_HOME when
+set, otherwise the project .cargo-local cache when that directory exists.
+It runs cargo metadata with --locked --offline; it does not compile or make
+network requests. --check does not change generated files and fails if the
+checked-in results are stale. Missing notice records also cause failure.
+
+The default target is x86_64-pc-windows-msvc, with the workspace's default
+features. Build and development dependencies are included conservatively.
+Use --target for a different target and refresh notices when dependencies,
+features, or the toolchain change. Enabled non-default features require an
+equivalent metadata graph update in the generator before packaging.
+
+Some crate archives omit the repository-level license files. upstream/
+contains copies retrieved at the revision recorded in each crate's
+.cargo_vcs_info.json. sources.json records their pinned URLs and SHA-256
+hashes; the generator validates each copy before including it. The ANGLE
+license uses the submodule revision pinned by the khronos_api repository.
+New dependency versions may require new revision-pinned supplements.
+
+The egui font inventory also reads copyright, trademark, and license names
+from the bundled TTF name tables. Its source-font texts include the Hack /
+Bitstream Vera notices in addition to the OFL, Ubuntu, and emoji MIT terms.
+
+The dependency inventory does not determine which DLLs or external programs
+will be included in a release. Any bundled DXC, Microsoft/native runtimes,
+FFmpeg build, other fonts, or separately sourced assets need their own exact
+redistribution inventory. No complete release-bundle audit is implied.

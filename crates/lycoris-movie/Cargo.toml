@@ -1,0 +1,15 @@
+[package]
+name = "lycoris-movie"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+lycoris-core.workspace = true
+
+[dev-dependencies]
+lycoris-formats.workspace = true
+
+[lints]
+workspace = true

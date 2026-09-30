@@ -1,0 +1,1511 @@
+use crate::{
+    config::AudioSettings,
+    movie_service::{MovieAudioBlock, MovieAudioCodec},
+};
+use lycoris_audio::{
+    playback_service::{BlockSink, SimulatedSink, SinkGap, SinkSubmit, SinkTotals},
+    recovery::{DeviceSession, LossCause, RecoveryPolicy, SessionConfig, UNITY_VOLUME},
+    sequencer::Diagnostic,
+    transport::StereoFrame,
+};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+/// Largest block either movie decoder publishes: two `0x400`-frame PCM
+/// transfers. Event blocks remain 800 frames.
+pub const MAX_MEDIA_BLOCK_FRAMES: usize = lycoris_audio::movie_pcm::MOVIE_PCM_TRANSFER_FRAMES;
+/// Shared physical queue. It is the next power of two above the console PCM
+/// movie prime (20,480 decoded stereo frames), while the event service keeps
+/// its existing smaller lead bound.
+pub const MEDIA_QUEUE_FRAMES: usize = 32_768;
+pub const MEDIA_TIMESTAMP_CAPACITY: usize = 65_536;
+
+const SELECTOR_NONE: u64 = 0;
+const SELECTOR_EVENT: u64 = 1;
+const SELECTOR_MOVIE: u64 = 2;
+
+const PCM_MOVIE_PRIME_FRAMES: u64 = 20_480;
+
+fn selector_tag(kind: u64, token: u64) -> u64 {
+    token.wrapping_mul(4) | kind
+}
+
+/// Device-independent endpoint settings. Conversion to the physical device
+/// rate still belongs to `DeviceSession`; both producers supply stereo 48 kHz.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaOutputConfig {
+    pub enabled: bool,
+    pub mute: bool,
+    pub requested_device_rate: Option<u32>,
+    pub volume: u16,
+
+    pub device_name: Option<Arc<str>>,
+}
+
+impl Default for MediaOutputConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mute: false,
+            requested_device_rate: None,
+            volume: UNITY_VOLUME,
+            device_name: None,
+        }
+    }
+}
+
+impl MediaOutputConfig {
+    #[must_use]
+    pub fn from_settings(settings: &AudioSettings) -> Self {
+        Self {
+            enabled: settings.enabled,
+            mute: settings.mute,
+            requested_device_rate: None,
+            volume: crate::audio_lane::volume_scale(settings.volume),
+            device_name: settings.device.as_deref().map(Arc::from),
+        }
+    }
+}
+
+/// Stable facts about the endpoint selected for the current process.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MediaEndpoint {
+    pub audible: bool,
+    pub description: String,
+    pub device_rate: u32,
+    pub note: Option<String>,
+}
+
+/// Which producer currently owns the physical output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MediaSelector {
+    #[default]
+    None,
+    Event {
+        token: u64,
+    },
+    Movie {
+        epoch: u64,
+    },
+}
+
+impl MediaSelector {
+    fn tag(self) -> u64 {
+        match self {
+            Self::None => SELECTOR_NONE,
+            Self::Event { token } => selector_tag(SELECTOR_EVENT, token),
+            Self::Movie { epoch } => selector_tag(SELECTOR_MOVIE, epoch),
+        }
+    }
+}
+
+/// Output-level counters. These sit beside the event service counters: they
+/// describe routing decisions made after either decoder produced PCM.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MediaOutputCounters {
+    pub selector: MediaSelector,
+    pub event_frames_submitted: u64,
+    pub event_frames_suppressed: u64,
+    pub movie_frames_submitted: u64,
+    pub movie_blocks_backpressured: u64,
+    pub stale_movie_blocks: u64,
+    pub paused_movie_blocks: u64,
+    pub owner_switches: u64,
+    pub device_recoveries: u64,
+    pub device_failures: u64,
+    pub device_missing_frames: u64,
+    pub device_underrun_chunks: u64,
+    pub movie_prime_failures: u64,
+}
+
+impl MediaOutputCounters {
+    /// Per-client/run view of the cumulative app-owned output counters.
+    #[must_use]
+    pub fn since(self, baseline: Self) -> Self {
+        Self {
+            selector: self.selector,
+            event_frames_submitted: self
+                .event_frames_submitted
+                .saturating_sub(baseline.event_frames_submitted),
+            event_frames_suppressed: self
+                .event_frames_suppressed
+                .saturating_sub(baseline.event_frames_suppressed),
+            movie_frames_submitted: self
+                .movie_frames_submitted
+                .saturating_sub(baseline.movie_frames_submitted),
+            movie_blocks_backpressured: self
+                .movie_blocks_backpressured
+                .saturating_sub(baseline.movie_blocks_backpressured),
+            stale_movie_blocks: self
+                .stale_movie_blocks
+                .saturating_sub(baseline.stale_movie_blocks),
+            paused_movie_blocks: self
+                .paused_movie_blocks
+                .saturating_sub(baseline.paused_movie_blocks),
+            owner_switches: self.owner_switches.saturating_sub(baseline.owner_switches),
+            device_recoveries: self
+                .device_recoveries
+                .saturating_sub(baseline.device_recoveries),
+            device_failures: self
+                .device_failures
+                .saturating_sub(baseline.device_failures),
+            device_missing_frames: self
+                .device_missing_frames
+                .saturating_sub(baseline.device_missing_frames),
+            device_underrun_chunks: self
+                .device_underrun_chunks
+                .saturating_sub(baseline.device_underrun_chunks),
+            movie_prime_failures: self
+                .movie_prime_failures
+                .saturating_sub(baseline.movie_prime_failures),
+        }
+    }
+}
+
+/// Result of trying to submit one complete movie block. Backpressure never
+/// consumes a prefix: the caller retains the same block and retries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MovieSubmit {
+    Accepted { frames: usize },
+    Backpressure,
+    StaleEpoch,
+    Paused,
+    Discontinuous { expected: u64, received: u64 },
+}
+
+// --- submitted-audio dump ----------------------------------------------------
+
+/// Whether a dump records only the movie route or both producers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DumpRoute {
+    Movie,
+    Both,
+}
+
+impl DumpRoute {
+    fn accepts(self, selector: MediaSelector) -> bool {
+        matches!(
+            (self, selector),
+            (
+                Self::Both,
+                MediaSelector::Movie { .. } | MediaSelector::Event { .. }
+            ) | (Self::Movie, MediaSelector::Movie { .. })
+        )
+    }
+}
+
+/// A bounded capture of exactly the frames handed to the device sink.
+///
+/// Audibility cannot be heard from a headless run, so a report needs the
+/// samples themselves. This tap sits after [`Core::submit_scaled`] has applied
+/// the settings' mute and volume and immediately before `BlockSink::submit`,
+/// which is the last point the application owns them: what it writes is what
+/// [`DeviceSession`] converts to the endpoint's rate. It is a diagnostic only —
+/// it never alters, delays or drops a block, and with no `--movie-audio-dump`
+/// on the command line it is one relaxed atomic load per block.
+struct DumpState {
+    path: PathBuf,
+    route: DumpRoute,
+    /// Frames dropped before the window opens. A movie that fades in from
+    /// silence would otherwise be measured over its own fade.
+    skip_frames: usize,
+    skipped: usize,
+    capacity_frames: usize,
+    frames: Vec<StereoFrame>,
+    written: bool,
+    square_sum: u128,
+    peak: u32,
+}
+
+impl DumpState {
+    fn push(&mut self, block: &[StereoFrame]) {
+        if self.written {
+            return;
+        }
+        let mut block = block;
+        if self.skipped < self.skip_frames {
+            let drop = (self.skip_frames - self.skipped).min(block.len());
+            self.skipped += drop;
+            block = &block[drop..];
+            if block.is_empty() {
+                return;
+            }
+        }
+        let room = self.capacity_frames.saturating_sub(self.frames.len());
+        let taken = &block[..room.min(block.len())];
+        for frame in taken {
+            for sample in frame {
+                let magnitude = u32::from(sample.unsigned_abs());
+                self.peak = self.peak.max(magnitude);
+                self.square_sum += u128::from(magnitude) * u128::from(magnitude);
+            }
+        }
+        self.frames.extend_from_slice(taken);
+        if self.frames.len() >= self.capacity_frames {
+            self.write();
+        }
+    }
+
+    fn rms(&self) -> f64 {
+        let samples = self.frames.len().saturating_mul(2);
+        if samples == 0 {
+            return 0.0;
+        }
+        ((self.square_sum as f64) / (samples as f64)).sqrt()
+    }
+
+    fn write(&mut self) {
+        if self.written || self.frames.is_empty() {
+            return;
+        }
+        self.written = true;
+        let report = match write_wav(&self.path, &self.frames) {
+            Ok(()) => format!(
+                "movie audio dump: {} frames ({:.2} s at 48000 Hz, after {:.2} s skipped) peak {} rms {:.1} -> {}",
+                self.frames.len(),
+                self.frames.len() as f64 / 48_000.0,
+                self.skipped as f64 / 48_000.0,
+                self.peak,
+                self.rms(),
+                self.path.display()
+            ),
+            Err(error) => format!("movie audio dump: {} failed: {error}", self.path.display()),
+        };
+        eprintln!("{report}");
+        if let Ok(mut slot) = DUMP_REPORT.lock() {
+            *slot = Some(report);
+        }
+    }
+}
+
+static DUMP: Mutex<Option<DumpState>> = Mutex::new(None);
+static DUMP_REPORT: Mutex<Option<String>> = Mutex::new(None);
+/// Set once when a dump is armed so the hot path stays a relaxed load.
+static DUMP_ARMED: AtomicU64 = AtomicU64::new(0);
+
+/// Arm the submitted-audio dump. One dump per process; a second call replaces
+/// nothing and is refused, so a flag cannot silently discard an earlier run.
+pub fn arm_audio_dump(
+    path: PathBuf,
+    seconds: f64,
+    skip_seconds: f64,
+    route: DumpRoute,
+) -> io::Result<()> {
+    if !(0.0..=600.0).contains(&seconds) || seconds <= 0.0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "audio dump length must be above zero and at most 600 seconds",
+        ));
+    }
+    if !(0.0..=3600.0).contains(&skip_seconds) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "audio dump skip must be 0..=3600 seconds",
+        ));
+    }
+    let mut slot = DUMP
+        .lock()
+        .map_err(|_| io::Error::other("audio dump state is poisoned"))?;
+    if slot.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "an audio dump is already armed for this process",
+        ));
+    }
+    let capacity_frames = (seconds * 48_000.0) as usize;
+    let mut frames = Vec::new();
+    frames
+        .try_reserve_exact(capacity_frames)
+        .map_err(|_| io::Error::other("audio dump buffer allocation failed"))?;
+    *slot = Some(DumpState {
+        path,
+        route,
+        skip_frames: (skip_seconds * 48_000.0) as usize,
+        skipped: 0,
+        capacity_frames,
+        frames,
+        written: false,
+        square_sum: 0,
+        peak: 0,
+    });
+    DUMP_ARMED.store(1, Ordering::Release);
+    Ok(())
+}
+
+/// Write whatever the dump holds, even if it never filled. Safe to call twice.
+pub fn flush_audio_dump() -> Option<String> {
+    if DUMP_ARMED.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    if let Ok(mut slot) = DUMP.lock()
+        && let Some(state) = slot.as_mut()
+    {
+        state.write();
+    }
+    DUMP_REPORT.lock().ok().and_then(|report| report.clone())
+}
+
+fn capture_submitted(selector: MediaSelector, block: &[StereoFrame]) {
+    if DUMP_ARMED.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    if let Ok(mut slot) = DUMP.lock()
+        && let Some(state) = slot.as_mut()
+        && state.route.accepts(selector)
+    {
+        state.push(block);
+    }
+}
+
+/// 16-bit stereo 48 kHz RIFF, the shared output's own timeline format.
+fn write_wav(path: &Path, frames: &[StereoFrame]) -> io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let data_bytes = u32::try_from(frames.len().saturating_mul(4))
+        .map_err(|_| io::Error::other("audio dump exceeds the RIFF size limit"))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(44 + data_bytes as usize)
+        .map_err(|_| io::Error::other("audio dump serialisation allocation failed"))?;
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&48_000u32.to_le_bytes());
+    bytes.extend_from_slice(&192_000u32.to_le_bytes());
+    bytes.extend_from_slice(&4u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_bytes.to_le_bytes());
+    for frame in frames {
+        bytes.extend_from_slice(&frame[0].to_le_bytes());
+        bytes.extend_from_slice(&frame[1].to_le_bytes());
+    }
+    std::fs::write(path, &bytes)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EventRoute {
+    token: u64,
+    generation: u64,
+    cursor: u64,
+    started: bool,
+    paused: bool,
+    finished: bool,
+    restore_needs_pcm: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MovieRoute {
+    epoch: u64,
+    cursor: Option<u64>,
+    started: bool,
+    paused: bool,
+    finished: bool,
+    primed_frames: u64,
+    codec: Option<crate::movie_service::MovieAudioCodec>,
+    source_primed: bool,
+}
+
+struct Core {
+    sink: Option<Box<dyn BlockSink>>,
+    config: Option<MediaOutputConfig>,
+    endpoint: MediaEndpoint,
+    selected: MediaSelector,
+    event: Option<EventRoute>,
+    movie: Option<MovieRoute>,
+    counters: MediaOutputCounters,
+    attribution_baseline: SinkTotals,
+    event_totals: SinkTotals,
+    movie_totals: SinkTotals,
+    scratch: Vec<StereoFrame>,
+    sink_pristine: bool,
+}
+
+impl Default for Core {
+    fn default() -> Self {
+        Self {
+            sink: None,
+            config: None,
+            endpoint: MediaEndpoint::default(),
+            selected: MediaSelector::None,
+            event: None,
+            movie: None,
+            counters: MediaOutputCounters::default(),
+            attribution_baseline: SinkTotals::default(),
+            event_totals: SinkTotals::default(),
+            movie_totals: SinkTotals::default(),
+            scratch: Vec::with_capacity(MAX_MEDIA_BLOCK_FRAMES),
+            sink_pristine: true,
+        }
+    }
+}
+
+struct Shared {
+    core: Mutex<Core>,
+    selector: AtomicU64,
+    next_event_token: AtomicU64,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            core: Mutex::new(Core::default()),
+            selector: AtomicU64::new(SELECTOR_NONE),
+            next_event_token: AtomicU64::new(1),
+        }
+    }
+}
+
+/// The app-owned lifetime anchor for the sole endpoint.
+pub struct MediaOutput {
+    shared: Arc<Shared>,
+}
+
+impl Default for MediaOutput {
+    fn default() -> Self {
+        Self {
+            shared: Arc::new(Shared::default()),
+        }
+    }
+}
+
+impl MediaOutput {
+    #[must_use]
+    pub fn client(&self) -> MediaOutputClient {
+        MediaOutputClient {
+            shared: Some(Arc::clone(&self.shared)),
+        }
+    }
+}
+
+/// Cloneable producer/control handle. `Default` is intentionally detached so
+/// tests and workspaces that have no app shell cannot open a surprise device.
+#[derive(Clone, Default)]
+pub struct MediaOutputClient {
+    shared: Option<Arc<Shared>>,
+}
+
+impl std::fmt::Debug for MediaOutputClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MediaOutputClient")
+            .field("attached", &self.shared.is_some())
+            .finish()
+    }
+}
+
+impl MediaOutputClient {
+    /// Portable snapshot of the actual shared route and applied settings.
+    pub fn diagnostic_line(&self) -> String {
+        let Ok(shared) = self.shared() else {
+            return "media output detached".to_owned();
+        };
+        let Ok(core) = lock_core(shared) else {
+            return "media output state unavailable".to_owned();
+        };
+        format!(
+            "route={:?} config={:?} endpoint={:?} movie={:?}",
+            core.selected, core.config, core.endpoint, core.movie,
+        )
+    }
+
+    #[must_use]
+    pub fn detached() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn attached(&self) -> bool {
+        self.shared.is_some()
+    }
+
+    /// Create one event-service sink. A movie that already owns the selector
+    /// keeps it; the event service then advances through explicitly suppressed
+    /// blocks until movie release restores this route.
+    pub fn event_sink(
+        &self,
+        config: MediaOutputConfig,
+        generation: u64,
+    ) -> io::Result<(MediaEventSink, MediaEndpoint)> {
+        let shared = self.shared()?;
+        let token = shared.next_event_token.fetch_add(1, Ordering::AcqRel);
+        let mut core = lock_core(shared)?;
+        core.configure(config)?;
+        if let Some(old) = core.event
+            && core.selected == (MediaSelector::Event { token: old.token })
+        {
+            core.select(shared, MediaSelector::None, 0)?;
+        }
+        core.event = Some(EventRoute {
+            token,
+            generation,
+            cursor: 0,
+            started: false,
+            paused: false,
+            finished: false,
+            restore_needs_pcm: false,
+        });
+        if !matches!(core.selected, MediaSelector::Movie { .. }) {
+            core.select(shared, MediaSelector::Event { token }, 0)?;
+        }
+        let endpoint = core.endpoint.clone();
+        drop(core);
+        Ok((
+            MediaEventSink {
+                shared: Arc::clone(shared),
+                token,
+            },
+            endpoint,
+        ))
+    }
+
+    /// Claim exclusive output for a movie-service epoch.
+    pub fn claim_movie(&self, epoch: u64, settings: &AudioSettings) -> io::Result<MediaEndpoint> {
+        self.claim_movie_with_config(epoch, MediaOutputConfig::from_settings(settings))
+    }
+
+    fn claim_movie_with_config(
+        &self,
+        epoch: u64,
+        config: MediaOutputConfig,
+    ) -> io::Result<MediaEndpoint> {
+        let shared = self.shared()?;
+        let mut core = lock_core(shared)?;
+        core.configure(config)?;
+        if core.movie.is_some_and(|route| route.epoch == epoch)
+            && core.selected == (MediaSelector::Movie { epoch })
+        {
+            return Ok(core.endpoint.clone());
+        }
+        core.movie = Some(MovieRoute {
+            epoch,
+            cursor: None,
+            started: false,
+            paused: false,
+            primed_frames: 0,
+            codec: None,
+            source_primed: false,
+            finished: false,
+        });
+        core.select(shared, MediaSelector::Movie { epoch }, 0)?;
+        Ok(core.endpoint.clone())
+    }
+
+    /// Submit one epoch-tagged stereo 48 kHz block. The accepted unit is the
+    /// whole block; this preserves the movie service's PTS/sample boundary.
+    pub fn submit_movie(&self, block: &MovieAudioBlock) -> io::Result<MovieSubmit> {
+        let shared = self.shared()?;
+        if shared.selector.load(Ordering::Acquire) != selector_tag(SELECTOR_MOVIE, block.epoch) {
+            if let Ok(mut core) = shared.core.lock() {
+                core.counters.stale_movie_blocks =
+                    core.counters.stale_movie_blocks.saturating_add(1);
+            }
+            return Ok(MovieSubmit::StaleEpoch);
+        }
+        if block.frames.len() > MAX_MEDIA_BLOCK_FRAMES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "movie audio block has {} frames; shared output limit is {MAX_MEDIA_BLOCK_FRAMES}",
+                    block.frames.len()
+                ),
+            ));
+        }
+        let mut core = lock_core(shared)?;
+        let Some(route) = core.movie else {
+            core.counters.stale_movie_blocks = core.counters.stale_movie_blocks.saturating_add(1);
+            return Ok(MovieSubmit::StaleEpoch);
+        };
+        if route.epoch != block.epoch
+            || core.selected != (MediaSelector::Movie { epoch: block.epoch })
+        {
+            core.counters.stale_movie_blocks = core.counters.stale_movie_blocks.saturating_add(1);
+            return Ok(MovieSubmit::StaleEpoch);
+        }
+        if route.paused {
+            core.counters.paused_movie_blocks = core.counters.paused_movie_blocks.saturating_add(1);
+            return Ok(MovieSubmit::Paused);
+        }
+        if route.finished {
+            core.counters.stale_movie_blocks = core.counters.stale_movie_blocks.saturating_add(1);
+            return Ok(MovieSubmit::StaleEpoch);
+        }
+        if route.codec.is_some_and(|codec| codec != block.codec) {
+            return Err(io::Error::other(
+                "movie audio codec changed inside one shared-output epoch",
+            ));
+        }
+        if let Some(expected) = route.cursor
+            && expected != block.start_sample
+        {
+            if block.start_sample < expected {
+                core.counters.stale_movie_blocks =
+                    core.counters.stale_movie_blocks.saturating_add(1);
+                return Ok(MovieSubmit::StaleEpoch);
+            }
+            return Ok(MovieSubmit::Discontinuous {
+                expected,
+                received: block.start_sample,
+            });
+        }
+        if route.cursor.is_none() && block.start_sample != 0 {
+            core.reprime_selected(block.start_sample)?;
+        }
+        core.recover_if_needed()?;
+        let report = core.submit_scaled(&block.frames)?;
+        if !report.accepted() {
+            core.counters.movie_blocks_backpressured =
+                core.counters.movie_blocks_backpressured.saturating_add(1);
+            if core.movie.is_some_and(|movie| !movie.started) {
+                core.counters.movie_prime_failures =
+                    core.counters.movie_prime_failures.saturating_add(1);
+                return Err(io::Error::other(
+                    "the bounded shared endpoint queue filled before the engine movie-audio prime; playback cannot start without violating the proved threshold",
+                ));
+            }
+            return Ok(MovieSubmit::Backpressure);
+        }
+        let next = block
+            .start_sample
+            .saturating_add(report.timeline_frames as u64);
+        if let Some(movie) = core.movie.as_mut() {
+            movie.cursor = Some(next);
+            movie.codec.get_or_insert(block.codec);
+
+            movie.source_primed |= block.source_primed;
+            movie.primed_frames = movie
+                .primed_frames
+                .saturating_add(report.timeline_frames as u64);
+        }
+        core.counters.movie_frames_submitted = core
+            .counters
+            .movie_frames_submitted
+            .saturating_add(report.timeline_frames as u64);
+        let should_start = core.movie.is_some_and(|movie| {
+            !movie.started
+                && !movie.paused
+                && match movie.codec {
+                    Some(MovieAudioCodec::Pcm) => movie.primed_frames >= PCM_MOVIE_PRIME_FRAMES,
+                    Some(MovieAudioCodec::Sac) => movie.source_primed && movie.primed_frames != 0,
+                    None => false,
+                }
+        });
+        if should_start {
+            core.sink_mut()?.start()?;
+            if let Some(movie) = core.movie.as_mut() {
+                movie.started = true;
+            }
+        }
+        Ok(MovieSubmit::Accepted {
+            frames: report.timeline_frames,
+        })
+    }
+
+    pub fn pause_movie(&self, epoch: u64) -> io::Result<bool> {
+        let shared = self.shared()?;
+        let mut core = lock_core(shared)?;
+        let active = core.movie.is_some_and(|movie| movie.epoch == epoch)
+            && core.selected == (MediaSelector::Movie { epoch });
+        if !active {
+            return Ok(false);
+        }
+        if core.movie.is_some_and(|movie| movie.paused) {
+            return Ok(true);
+        }
+        core.sink_mut()?.pause()?;
+        if let Some(movie) = core.movie.as_mut() {
+            movie.paused = true;
+        }
+        Ok(true)
+    }
+
+    pub fn resume_movie(&self, epoch: u64) -> io::Result<bool> {
+        let shared = self.shared()?;
+        let mut core = lock_core(shared)?;
+        if core
+            .movie
+            .is_some_and(|movie| movie.epoch == epoch && movie.paused)
+            && core.selected == (MediaSelector::Movie { epoch })
+        {
+            core.recover_if_needed()?;
+        }
+        let Some(movie) = core.movie else {
+            return Ok(false);
+        };
+        if movie.epoch != epoch || core.selected != (MediaSelector::Movie { epoch }) {
+            return Ok(false);
+        }
+        if !movie.paused {
+            return Ok(true);
+        }
+        if movie.started {
+            core.sink_mut()?.start()?;
+        }
+        if let Some(movie) = core.movie.as_mut() {
+            movie.paused = false;
+        }
+        Ok(true)
+    }
+
+    /// Publish the ordered endpoint completion marker after the decoder's last
+    /// block. `false` is endpoint backpressure and must be retried; it never
+    /// turns the final callback gap into an ordinary underrun.
+    pub fn finish_movie(&self, epoch: u64) -> io::Result<bool> {
+        let shared = self.shared()?;
+        let mut core = lock_core(shared)?;
+        let Some(movie) = core.movie else {
+            return Ok(false);
+        };
+        if movie.epoch != epoch || core.selected != (MediaSelector::Movie { epoch }) {
+            return Ok(false);
+        }
+        if movie.finished {
+            return Ok(true);
+        }
+        if movie.started {
+            if !core.sink_mut()?.finish()? {
+                return Ok(false);
+            }
+            if let Some(movie) = core.movie.as_mut() {
+                movie.finished = true;
+            }
+        } else {
+            // A stream shorter than the prime must queue its ordered EOF before
+            // starting. Otherwise its first callback can drain the short block
+            // before the endpoint knows later silence is completion silence.
+            if !core.sink_mut()?.finish()? {
+                core.sink_mut()?.start()?;
+                if let Some(movie) = core.movie.as_mut() {
+                    movie.started = true;
+                }
+                return Ok(false);
+            }
+            core.sink_mut()?.start()?;
+            if let Some(movie) = core.movie.as_mut() {
+                movie.started = true;
+                movie.finished = true;
+            }
+        }
+        Ok(true)
+    }
+
+    /// True only after the ordered completion marker reached the endpoint and
+    /// its predicted final-sample fence has passed.
+    pub fn movie_drained(&self, epoch: u64) -> io::Result<bool> {
+        let shared = self.shared()?;
+        let mut core = lock_core(shared)?;
+        let Some(movie) = core.movie else {
+            return Ok(false);
+        };
+        if movie.epoch != epoch
+            || !movie.finished
+            || core.selected != (MediaSelector::Movie { epoch })
+        {
+            return Ok(false);
+        }
+        core.advance();
+        core.sink_ref()?.drained()
+    }
+
+    /// Stop/cancel/source replacement. Removing the route makes every block
+    /// still tagged with this epoch stale before the event route is restored.
+    pub fn release_movie(&self, epoch: u64) -> io::Result<bool> {
+        let shared = self.shared()?;
+        let mut core = lock_core(shared)?;
+        if !core.movie.is_some_and(|movie| movie.epoch == epoch) {
+            return Ok(false);
+        }
+        core.movie = None;
+        let next = core
+            .event
+            .filter(|event| !event.finished)
+            .map_or(MediaSelector::None, |event| MediaSelector::Event {
+                token: event.token,
+            });
+        let position = core.event.map_or(0, |event| event.cursor);
+        core.select(shared, next, position)?;
+        if let Some(event) = core.event.as_mut()
+            && next == (MediaSelector::Event { token: event.token })
+        {
+            event.restore_needs_pcm = true;
+        }
+        Ok(true)
+    }
+
+    #[must_use]
+    pub fn selector(&self) -> MediaSelector {
+        let Some(shared) = self.shared.as_ref() else {
+            return MediaSelector::None;
+        };
+        shared
+            .core
+            .lock()
+            .map_or(MediaSelector::None, |core| core.selected)
+    }
+
+    #[must_use]
+    pub fn counters(&self) -> MediaOutputCounters {
+        let Some(shared) = self.shared.as_ref() else {
+            return MediaOutputCounters::default();
+        };
+        shared.core.lock().map_or_else(
+            |_| MediaOutputCounters::default(),
+            |core| {
+                let mut counters = core.counters;
+                counters.selector = core.selected;
+                if let Some(sink) = core.sink.as_ref() {
+                    let totals = sink.totals();
+                    counters.device_missing_frames = totals.missing_frames;
+                    counters.device_underrun_chunks = totals.underrun_chunks;
+                }
+                counters
+            },
+        )
+    }
+
+    /// Current movie output position, used as the media clock for frame
+    /// selection. `None` means this epoch no longer owns the endpoint.
+    #[must_use]
+    pub fn movie_clock(&self, epoch: u64) -> Option<MediaClock> {
+        let shared = self.shared.as_ref()?;
+        let mut core = shared.core.lock().ok()?;
+        if core.selected != (MediaSelector::Movie { epoch }) {
+            return None;
+        }
+        core.advance();
+        let movie = core.movie?;
+        let sink = core.sink.as_ref()?;
+        Some(MediaClock {
+            epoch,
+            submitted_sample: movie.cursor.unwrap_or(0),
+            consumed_sample: sink.consumed_timeline_sample(),
+            sample_rate: 48_000,
+            playing: movie.started && !movie.paused,
+            audible: core.endpoint.audible,
+        })
+    }
+
+    fn shared(&self) -> io::Result<&Arc<Shared>> {
+        self.shared
+            .as_ref()
+            .ok_or_else(|| io::Error::other("shared media output is detached"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MediaClock {
+    pub epoch: u64,
+    pub submitted_sample: u64,
+    pub consumed_sample: u64,
+    pub sample_rate: u32,
+    pub playing: bool,
+    pub audible: bool,
+}
+
+/// The event audio service's view of the shared endpoint.
+pub struct MediaEventSink {
+    shared: Arc<Shared>,
+    token: u64,
+}
+
+impl MediaEventSink {
+    #[must_use]
+    pub fn endpoint(&self) -> MediaEndpoint {
+        self.shared
+            .core
+            .lock()
+            .map_or_else(|_| MediaEndpoint::default(), |core| core.endpoint.clone())
+    }
+
+    fn with_core<T>(&self, operation: impl FnOnce(&mut Core) -> T) -> Option<T> {
+        self.shared
+            .core
+            .lock()
+            .ok()
+            .map(|mut core| operation(&mut core))
+    }
+
+    fn route(core: &Core, token: u64) -> Option<EventRoute> {
+        core.event.filter(|event| event.token == token)
+    }
+}
+
+impl BlockSink for MediaEventSink {
+    fn advance(&mut self) {
+        let _ = self.with_core(Core::advance);
+    }
+
+    fn generation(&self) -> u64 {
+        self.with_core(|core| Self::route(core, self.token).map_or(0, |route| route.generation))
+            .unwrap_or(0)
+    }
+
+    fn cursor(&self) -> u64 {
+        self.with_core(|core| Self::route(core, self.token).map_or(0, |route| route.cursor))
+            .unwrap_or(0)
+    }
+
+    fn consumed_timeline_sample(&self) -> u64 {
+        self.with_core(|core| {
+            let Some(route) = Self::route(core, self.token) else {
+                return 0;
+            };
+            if core.selected == (MediaSelector::Event { token: self.token }) {
+                core.sink
+                    .as_ref()
+                    .map_or(route.cursor, |sink| sink.consumed_timeline_sample())
+            } else {
+                // Movie ownership suppresses event blocks. The event service
+                // sees its logical consumer advance with those discarded
+                // blocks, so it cannot accumulate an unbounded lead behind a
+                // full-screen movie.
+                route.cursor
+            }
+        })
+        .unwrap_or(0)
+    }
+
+    fn submit(&mut self, generation: u64, block: &[StereoFrame]) -> io::Result<SinkSubmit> {
+        if block.len() > MAX_MEDIA_BLOCK_FRAMES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "event block exceeds shared media-output block bound",
+            ));
+        }
+        let mut core = lock_core(&self.shared)?;
+        let Some(route) = Self::route(&core, self.token) else {
+            return Err(io::Error::other("event media route is stale"));
+        };
+        if generation != route.generation {
+            return Err(io::Error::other(format!(
+                "event block generation {generation} is stale; route expects {}",
+                route.generation
+            )));
+        }
+        if core.selected != (MediaSelector::Event { token: self.token }) {
+            if matches!(core.selected, MediaSelector::Movie { .. }) {
+                if let Some(event) = core.event.as_mut() {
+                    event.cursor = event.cursor.saturating_add(block.len() as u64);
+                }
+                core.counters.event_frames_suppressed = core
+                    .counters
+                    .event_frames_suppressed
+                    .saturating_add(block.len() as u64);
+                return Ok(SinkSubmit {
+                    timeline_frames: block.len(),
+                    device_frames: 0,
+                    clipped: 0,
+                });
+            }
+            return Err(io::Error::other("event media route no longer owns output"));
+        }
+        let report = core.submit_scaled(block)?;
+        if report.accepted() {
+            let mut restart = false;
+            if let Some(event) = core.event.as_mut() {
+                event.cursor = event.cursor.saturating_add(report.timeline_frames as u64);
+                if report.timeline_frames > 0 && event.restore_needs_pcm {
+                    event.restore_needs_pcm = false;
+                    restart = event.started && !event.paused;
+                }
+            }
+            if restart {
+                core.sink_mut()?.start()?;
+            }
+            core.counters.event_frames_submitted = core
+                .counters
+                .event_frames_submitted
+                .saturating_add(report.timeline_frames as u64);
+        }
+        Ok(report)
+    }
+
+    fn start(&mut self) -> io::Result<()> {
+        let mut core = lock_core(&self.shared)?;
+        let Some(event) = core
+            .event
+            .as_mut()
+            .filter(|event| event.token == self.token)
+        else {
+            return Err(io::Error::other("event media route is stale"));
+        };
+        event.started = true;
+        event.paused = false;
+        let ready = !event.restore_needs_pcm;
+        if ready && core.selected == (MediaSelector::Event { token: self.token }) {
+            core.sink_mut()?.start()?;
+        }
+        Ok(())
+    }
+
+    fn pause(&mut self) -> io::Result<()> {
+        let mut core = lock_core(&self.shared)?;
+        let Some(event) = core
+            .event
+            .as_mut()
+            .filter(|event| event.token == self.token)
+        else {
+            return Err(io::Error::other("event media route is stale"));
+        };
+        event.paused = true;
+        if core.selected == (MediaSelector::Event { token: self.token }) {
+            core.sink_mut()?.pause()?;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> io::Result<bool> {
+        let mut core = lock_core(&self.shared)?;
+        let Some(event) = core
+            .event
+            .as_mut()
+            .filter(|event| event.token == self.token)
+        else {
+            return Ok(true);
+        };
+        event.finished = true;
+        let restore_empty = event.restore_needs_pcm;
+        let restart = event.started && !event.paused;
+        if core.selected == (MediaSelector::Event { token: self.token }) {
+            let accepted = core.sink_mut()?.finish()?;
+            if accepted && restore_empty {
+                if let Some(event) = core.event.as_mut() {
+                    event.restore_needs_pcm = false;
+                }
+                if restart {
+                    core.sink_mut()?.start()?;
+                }
+            }
+            Ok(accepted)
+        } else {
+            Ok(true)
+        }
+    }
+
+    fn drained(&self) -> io::Result<bool> {
+        let core = lock_core(&self.shared)?;
+        if Self::route(&core, self.token).is_none()
+            || core.selected != (MediaSelector::Event { token: self.token })
+        {
+            return Ok(true);
+        }
+        core.sink_ref()?.drained()
+    }
+
+    fn poll_loss(&mut self) -> Option<LossCause> {
+        self.with_core(|core| {
+            if core.selected == (MediaSelector::Event { token: self.token }) {
+                core.sink.as_mut().and_then(|sink| sink.poll_loss())
+            } else {
+                None
+            }
+        })
+        .flatten()
+    }
+
+    fn recover(&mut self, cause: LossCause) -> io::Result<SinkGap> {
+        let mut core = lock_core(&self.shared)?;
+        let Some(route) = Self::route(&core, self.token) else {
+            return Err(io::Error::other("event media route is stale"));
+        };
+        if core.selected != (MediaSelector::Event { token: self.token }) {
+            return virtual_gap(&core, route.generation, route.cursor);
+        }
+        let gap = core.sink_mut()?.recover(cause)?;
+        core.counters.device_recoveries = core.counters.device_recoveries.saturating_add(1);
+        let next_generation = route.generation.saturating_add(1);
+        if let Some(event) = core.event.as_mut() {
+            event.generation = next_generation;
+            event.cursor = gap.timeline_sample_resumed_at;
+        }
+        Ok(SinkGap {
+            generation_before: route.generation,
+            generation_after: next_generation,
+            ..gap
+        })
+    }
+
+    fn reprime_at(&mut self, timeline_sample: u64) -> io::Result<SinkGap> {
+        let mut core = lock_core(&self.shared)?;
+        let Some(route) = Self::route(&core, self.token) else {
+            return Err(io::Error::other("event media route is stale"));
+        };
+        let next_generation = route.generation.saturating_add(1);
+        let gap = if core.selected == (MediaSelector::Event { token: self.token }) {
+            core.sink_mut()?.reprime_at(timeline_sample)?
+        } else {
+            virtual_gap(&core, route.generation, timeline_sample)?
+        };
+        if let Some(event) = core.event.as_mut() {
+            event.generation = next_generation;
+            event.cursor = timeline_sample;
+            event.finished = false;
+        }
+        Ok(SinkGap {
+            generation_before: route.generation,
+            generation_after: next_generation,
+            ..gap
+        })
+    }
+
+    fn totals(&self) -> SinkTotals {
+        self.with_core(|core| core.attributed_totals(MediaSelector::Event { token: self.token }))
+            .unwrap_or_default()
+    }
+
+    fn device_rate(&self) -> u32 {
+        self.with_core(|core| core.endpoint.device_rate)
+            .unwrap_or(0)
+    }
+
+    fn playback_delay_micros(&self) -> u64 {
+        self.with_core(|core| {
+            if core.selected == (MediaSelector::Event { token: self.token }) {
+                core.sink
+                    .as_ref()
+                    .map_or(0, |sink| sink.playback_delay_micros())
+            } else {
+                0
+            }
+        })
+        .unwrap_or(0)
+    }
+
+    fn frames_per_callback(&self) -> u64 {
+        self.with_core(|core| {
+            core.sink
+                .as_ref()
+                .map_or(0, |sink| sink.frames_per_callback())
+        })
+        .unwrap_or(0)
+    }
+
+    fn describe(&self) -> String {
+        self.endpoint().description
+    }
+
+    fn take_reports(&mut self) -> Vec<Diagnostic> {
+        self.with_core(|core| {
+            if core.selected == (MediaSelector::Event { token: self.token }) {
+                core.sink
+                    .as_mut()
+                    .map_or_else(Vec::new, |sink| sink.take_reports())
+            } else {
+                Vec::new()
+            }
+        })
+        .unwrap_or_default()
+    }
+}
+
+impl Drop for MediaEventSink {
+    fn drop(&mut self) {
+        let Ok(mut core) = self.shared.core.lock() else {
+            return;
+        };
+        if !core.event.is_some_and(|event| event.token == self.token) {
+            return;
+        }
+        if core.selected == (MediaSelector::Event { token: self.token }) {
+            core.settle_attribution();
+            core.selected = MediaSelector::None;
+            core.counters.selector = MediaSelector::None;
+            self.shared.selector.store(SELECTOR_NONE, Ordering::Release);
+            if let Some(sink) = core.sink.as_mut() {
+                let _ = sink.pause();
+            }
+        }
+        core.event = None;
+    }
+}
+
+impl Core {
+    fn configure(&mut self, config: MediaOutputConfig) -> io::Result<()> {
+        if self.config.as_ref() == Some(&config) && self.sink.is_some() {
+            return Ok(());
+        }
+        if self.selected != MediaSelector::None && self.sink.is_some() {
+            // A script-owned movie begins while the event route still exists.
+            // It must inherit that already-open endpoint; applying a settings
+            // edit here would require overlapping or replacing a live stream.
+            // Settings are applied on the next idle claim, matching the
+            // existing Settings panel's next-Play contract.
+            return Ok(());
+        }
+        if let Some(sink) = self.sink.as_mut() {
+            let _ = sink.pause();
+        }
+        self.sink = None;
+        let session_config = SessionConfig {
+            timeline_rate: 48_000,
+            requested_device_rate: config.requested_device_rate,
+            device_name: config.device_name.clone(),
+            queue_frames: MEDIA_QUEUE_FRAMES,
+            block_frames: MAX_MEDIA_BLOCK_FRAMES,
+            timestamp_capacity: MEDIA_TIMESTAMP_CAPACITY,
+            allow_rate_fallback: config.requested_device_rate.is_none(),
+            // One post-decoder stage below applies both settings before either
+            // producer reaches the endpoint. Keeping DeviceSession at identity
+            // also makes fake-sink tests exercise the shipping boundary.
+            mute: false,
+            volume: UNITY_VOLUME,
+            policy: RecoveryPolicy::default(),
+        };
+        let opened = config.enabled.then(|| DeviceSession::open(session_config));
+        let (sink, endpoint): (Box<dyn BlockSink>, MediaEndpoint) = match opened {
+            Some(Ok(session)) => {
+                let endpoint = MediaEndpoint {
+                    audible: true,
+                    description: format!(
+                        "{} at {} Hz stereo{}",
+                        session.device_name().unwrap_or("unknown device"),
+                        session.device_rate(),
+                        if config.mute {
+                            ", muted after conversion"
+                        } else {
+                            ""
+                        }
+                    ),
+                    device_rate: session.device_rate(),
+                    note: None,
+                };
+                (Box::new(session), endpoint)
+            }
+            attempted => {
+                let sink = SimulatedSink::try_new(48_000, 48_000, MEDIA_QUEUE_FRAMES as u64)?;
+                let note = match attempted {
+                    Some(Err(error)) => format!(
+                        "no audio endpoint was opened ({error}); media decode continues against the modelled sink but is inaudible"
+                    ),
+                    None => "audio is disabled; media decode continues against the modelled sink but is inaudible".to_owned(),
+                    Some(Ok(_)) => return Err(io::Error::other("unreachable media endpoint state")),
+                };
+                let endpoint = MediaEndpoint {
+                    audible: false,
+                    description: sink.describe(),
+                    device_rate: sink.device_rate(),
+                    note: Some(note),
+                };
+                (Box::new(sink), endpoint)
+            }
+        };
+        self.attribution_baseline = sink.totals();
+        self.sink = Some(sink);
+        self.endpoint = endpoint;
+        self.config = Some(config);
+        self.scratch.clear();
+        self.sink_pristine = true;
+        Ok(())
+    }
+
+    fn sink_ref(&self) -> io::Result<&dyn BlockSink> {
+        self.sink
+            .as_deref()
+            .ok_or_else(|| io::Error::other("shared media output has no sink"))
+    }
+
+    fn sink_mut(&mut self) -> io::Result<&mut (dyn BlockSink + '_)> {
+        match self.sink.as_deref_mut() {
+            Some(sink) => Ok(sink),
+            None => Err(io::Error::other("shared media output has no sink")),
+        }
+    }
+
+    fn advance(&mut self) {
+        if let Some(sink) = self.sink.as_mut() {
+            sink.advance();
+        }
+    }
+
+    fn recover_if_needed(&mut self) -> io::Result<()> {
+        let Some(cause) = self.sink_mut()?.poll_loss() else {
+            return Ok(());
+        };
+        match self.sink_mut()?.recover(cause) {
+            Ok(_) => {
+                self.counters.device_recoveries = self.counters.device_recoveries.saturating_add(1);
+                if let Some(movie) = self.movie.as_mut()
+                    && self.selected == (MediaSelector::Movie { epoch: movie.epoch })
+                {
+                    // Recovery replaced the stream and emptied its queue.
+                    // Retain logical pause/source-prime state, but prime the
+                    // new physical queue before starting it again.
+                    movie.started = false;
+                    movie.primed_frames = 0;
+                    movie.finished = false;
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.counters.device_failures = self.counters.device_failures.saturating_add(1);
+                Err(error)
+            }
+        }
+    }
+
+    fn submit_scaled(&mut self, block: &[StereoFrame]) -> io::Result<SinkSubmit> {
+        self.scratch.clear();
+        self.scratch.extend_from_slice(block);
+        let config = self.config.clone().unwrap_or_default();
+        if config.mute {
+            self.scratch.fill([0; 2]);
+        } else if config.volume < UNITY_VOLUME {
+            let gain = i32::from(config.volume);
+            for frame in &mut self.scratch {
+                for sample in frame {
+                    *sample = ((i32::from(*sample) * gain) / i32::from(UNITY_VOLUME)) as i16;
+                }
+            }
+        }
+        let generation = self.sink_ref()?.generation();
+        let scratch = std::mem::take(&mut self.scratch);
+        let report = self.sink_mut()?.submit(generation, &scratch);
+        self.scratch = scratch;
+        // The last point the application owns these samples: mute and volume
+        // are applied above, and the sink converts them to the device rate.
+        // Only the frames the sink took are captured — a block the queue
+        // refused is retried whole by the caller, so capturing it here would
+        // write every backpressured block into the file twice.
+        if let Ok(taken) = &report
+            && taken.accepted()
+        {
+            let frames = taken.timeline_frames.min(self.scratch.len());
+            capture_submitted(self.selected, &self.scratch[..frames]);
+        }
+        report
+    }
+
+    fn reprime_selected(&mut self, timeline_sample: u64) -> io::Result<SinkGap> {
+        self.settle_attribution();
+        let gap = self.sink_mut()?.reprime_at(timeline_sample)?;
+        self.attribution_baseline = self.sink_ref()?.totals();
+        Ok(gap)
+    }
+
+    fn select(
+        &mut self,
+        shared: &Shared,
+        next: MediaSelector,
+        timeline_sample: u64,
+    ) -> io::Result<()> {
+        if self.selected == next {
+            return Ok(());
+        }
+        self.settle_attribution();
+        shared.selector.store(SELECTOR_NONE, Ordering::Release);
+        if self.selected != MediaSelector::None || !self.sink_pristine {
+            let _ = self.sink_mut()?.pause();
+            let _ = self.sink_mut()?.reprime_at(timeline_sample)?;
+        }
+        if next != MediaSelector::None {
+            self.sink_pristine = false;
+        }
+        self.selected = next;
+        self.counters.selector = next;
+        self.counters.owner_switches = self.counters.owner_switches.saturating_add(1);
+        self.attribution_baseline = self.sink_ref()?.totals();
+        shared.selector.store(next.tag(), Ordering::Release);
+        Ok(())
+    }
+
+    fn settle_attribution(&mut self) {
+        let Some(sink) = self.sink.as_ref() else {
+            return;
+        };
+        let delta = totals_delta(sink.totals(), self.attribution_baseline);
+        match self.selected {
+            MediaSelector::Event { .. } => totals_add(&mut self.event_totals, delta),
+            MediaSelector::Movie { .. } => totals_add(&mut self.movie_totals, delta),
+            MediaSelector::None => {}
+        }
+        self.attribution_baseline = sink.totals();
+    }
+
+    fn attributed_totals(&self, selector: MediaSelector) -> SinkTotals {
+        let mut totals = match selector {
+            MediaSelector::Event { .. } => self.event_totals,
+            MediaSelector::Movie { .. } => self.movie_totals,
+            MediaSelector::None => SinkTotals::default(),
+        };
+        if self.selected == selector
+            && let Some(sink) = self.sink.as_ref()
+        {
+            totals_add(
+                &mut totals,
+                totals_delta(sink.totals(), self.attribution_baseline),
+            );
+        }
+        totals
+    }
+}
+
+fn lock_core(shared: &Shared) -> io::Result<std::sync::MutexGuard<'_, Core>> {
+    shared
+        .core
+        .lock()
+        .map_err(|_| io::Error::other("shared media output state is poisoned"))
+}
+
+fn virtual_gap(core: &Core, generation: u64, position: u64) -> io::Result<SinkGap> {
+    Ok(SinkGap {
+        generation_before: generation,
+        generation_after: generation.saturating_add(1),
+        timeline_sample_left: position,
+        timeline_sample_resumed_at: position,
+        device_frames_discarded: 0,
+        rate_before: core.endpoint.device_rate,
+        rate_after: core.endpoint.device_rate,
+        reopen_attempts: 0,
+        outage_micros: 0,
+    })
+}
+
+fn totals_delta(after: SinkTotals, before: SinkTotals) -> SinkTotals {
+    SinkTotals {
+        callbacks: after.callbacks.saturating_sub(before.callbacks),
+        output_frames: after.output_frames.saturating_sub(before.output_frames),
+        rendered_frames: after.rendered_frames.saturating_sub(before.rendered_frames),
+        missing_frames: after.missing_frames.saturating_sub(before.missing_frames),
+        discarded_frames: after
+            .discarded_frames
+            .saturating_sub(before.discarded_frames),
+        underrun_chunks: after.underrun_chunks.saturating_sub(before.underrun_chunks),
+        completion_silence_frames: after
+            .completion_silence_frames
+            .saturating_sub(before.completion_silence_frames),
+        errors: after.errors.saturating_sub(before.errors),
+    }
+}
+
+fn totals_add(target: &mut SinkTotals, value: SinkTotals) {
+    target.callbacks = target.callbacks.saturating_add(value.callbacks);
+    target.output_frames = target.output_frames.saturating_add(value.output_frames);
+    target.rendered_frames = target.rendered_frames.saturating_add(value.rendered_frames);
+    target.missing_frames = target.missing_frames.saturating_add(value.missing_frames);
+    target.discarded_frames = target
+        .discarded_frames
+        .saturating_add(value.discarded_frames);
+    target.underrun_chunks = target.underrun_chunks.saturating_add(value.underrun_chunks);
+    target.completion_silence_frames = target
+        .completion_silence_frames
+        .saturating_add(value.completion_silence_frames);
+    target.errors = target.errors.saturating_add(value.errors);
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/media_output/tests.rs"]
+mod tests;
+
+#[cfg(test)]
+include!("../tests/unit/media_output/helpers.rs");

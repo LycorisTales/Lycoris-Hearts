@@ -1,0 +1,46 @@
+/target/
+/artifacts/
+/.cargo-local/
+
+# Local research, source data, captures, and development archives.
+/docs/
+/game_iso/
+/game_data/
+/overlays/
+/references/
+/inventory/
+/crates/*/inventory/
+/scripts/
+/release/
+/repair-test*/
+/map-preload-test/
+/crates/*/examples/
+/vendor/wgpu-core-30.0.1/
+*.7z
+*.zip
+*.bak
+*.bak.*
+*.old
+*.orig
+*.log
+*.iso
+*.p2s
+*.lycostate
+*.lycorissave
+
+# Local editor state and credentials.
+/.codex/
+/.agents/
+/.github-local/
+/.env
+/.env.*
+/.vs/
+/.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
+
+# Python research-tool caches.
+__pycache__/
+*.py[cod]

@@ -1,0 +1,1190 @@
+use crate::commands::DecodedCommand;
+use std::{io, sync::Arc};
+
+pub const ENGINE_TICK_RATE: u32 = 60;
+
+pub const VOICE_BASE_MULTIPLIER: u32 = 1000;
+
+pub const VOICE_KIND: u32 = 3;
+
+pub const EVENT_SE_KIND: u32 = 5;
+
+// ---------------------------------------------------------------------------
+// Requests
+// ---------------------------------------------------------------------------
+
+/// The four `PlaySe` arguments the engine calls `p5`-`p8`.
+///
+/// `keep_se_bank.md` §5.1 names where each lands in the `Csm_` track record:
+/// `p6` at `+0x27` (level), `p7` at `+0x2C` (pan around `0x40`), `p8` at
+/// `+0x1A` (pitch offset). `p5` is carried because a report shows it; the
+/// module's track record has no field for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SeParams {
+    pub p5: i32,
+    pub p6: u8,
+    pub p7: u8,
+    pub p8: i16,
+}
+
+/// Native packed stereo channel magnitudes, before the IOP track level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SpatialVolume {
+    pub token: u64,
+    pub left: i16,
+    pub right: i16,
+}
+
+/// The three schedules a published request belongs to, for the per-family
+/// counters a report prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioFamily {
+    Se,
+    /// `0x70`-`0x73`.
+    Bgm,
+
+    Voice,
+    /// `0x74`: bank residency and the page-voice base, which change what a
+    /// later request resolves to and sound by themselves.
+    Residency,
+}
+
+impl AudioFamily {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Se => "se",
+            Self::Bgm => "bgm",
+            Self::Voice => "voice",
+            Self::Residency => "residency",
+        }
+    }
+}
+
+/// One executed audio request, in the engine's own arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioRequestKind {
+    SePlay {
+        bank: i32,
+        /// Word 1.
+        id: u32,
+
+        packed: u32,
+
+        positional: bool,
+        spatial: Option<SpatialVolume>,
+        params: SeParams,
+    },
+
+    SeStop {
+        key: u32,
+        mask: u32,
+        fade: u32,
+    },
+
+    SeSpatial(SpatialVolume),
+    /// USA2DDFF0/2DDF70: push/pop already-live SE except class5; native12-frame ramp0.
+    SeStack {
+        pushed: bool,
+        fade: u32,
+    },
+
+    LoadBank {
+        slot: i32,
+        alias: u32,
+    },
+
+    VoiceBase {
+        word: u32,
+        base: u32,
+    },
+
+    BgmSet {
+        bank: i32,
+        music: u32,
+        volume: i32,
+        /// `RADIBGM_INF+0x08`, `word1 & 0xFFFF`.
+        field_08: u32,
+        /// `RADIBGM_INF+0x0C`, `word1 >> 16`.
+        field_0c: u32,
+        /// Bit 0 from `argument & 0x40`, bit 1 from `argument & 0x80`.
+        flags: u32,
+    },
+
+    BgmPlay {
+        bank: i32,
+    },
+
+    BgmStop {
+        bank: i32,
+        fade: u32,
+    },
+
+    BgmPause {
+        bank: i32,
+        fade: u32,
+    },
+
+    BgmVolume {
+        bank: i32,
+        volume: i32,
+        time: i32,
+    },
+
+    Voice {
+        base_word: u32,
+
+        page_voice: u32,
+        /// `base_word * 1000 + page_voice`, the kind-3 alias.
+        alias: u32,
+
+        key: u32,
+        params: SeParams,
+    },
+}
+
+impl AudioRequestKind {
+    #[must_use]
+    pub fn family(&self) -> AudioFamily {
+        match self {
+            Self::SePlay { .. }
+            | Self::SeStop { .. }
+            | Self::SeSpatial(_)
+            | Self::SeStack { .. } => AudioFamily::Se,
+            Self::LoadBank { .. } | Self::VoiceBase { .. } => AudioFamily::Residency,
+            Self::BgmSet { .. }
+            | Self::BgmPlay { .. }
+            | Self::BgmStop { .. }
+            | Self::BgmPause { .. }
+            | Self::BgmVolume { .. } => AudioFamily::Bgm,
+            Self::Voice { .. } => AudioFamily::Voice,
+        }
+    }
+
+    #[must_use]
+    pub fn opcode(&self) -> Option<u8> {
+        Some(match self {
+            Self::SePlay { .. } => 0x75,
+            Self::SeSpatial(_) | Self::SeStack { .. } => return None,
+            Self::SeStop { .. } => 0x76,
+            Self::LoadBank { .. } | Self::VoiceBase { .. } => 0x74,
+            Self::BgmSet { .. } => 0x70,
+            Self::BgmPlay { .. } => 0x71,
+            Self::BgmStop { .. } | Self::BgmPause { .. } => 0x72,
+            Self::BgmVolume { .. } => 0x73,
+            Self::Voice { .. } => return None,
+        })
+    }
+}
+
+/// One published request with the tick and generation it belongs to.
+///
+/// `audio-playback-service.md` §1: a batch for tick *T* is also the statement
+/// that no further request for *T* will arrive, and every batch carries the
+/// session generation that produced it, because that is what invalidates
+/// queued work after a seek.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioRequestRecord {
+    pub tick: u64,
+    pub generation: u64,
+
+    pub order: usize,
+    pub kind: AudioRequestKind,
+}
+
+/// Everything one Run published, plus the logical state it left behind.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AudioPublication {
+    pub tick: u64,
+    pub generation: u64,
+    pub sync: f32,
+    pub requests: Vec<AudioRequestRecord>,
+    pub state: AudioState,
+}
+
+impl AudioPublication {
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        self.requests.capacity() * std::mem::size_of::<AudioRequestRecord>()
+            + self.state.spatial.retained_bytes()
+    }
+
+    /// Fold this publication into a snapshot digest, in declaration order.
+    ///
+    /// Floats enter as bit patterns, like every other field of the digest, and
+    /// nothing is normalised.
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        word(self.tick as u32);
+        word((self.tick >> 32) as u32);
+        word(self.generation as u32);
+        word(self.sync.to_bits());
+        word(self.requests.len() as u32);
+        for record in &self.requests {
+            word(record.order as u32);
+            word(u32::from(record.kind.opcode().unwrap_or(0xff)));
+            match record.kind {
+                AudioRequestKind::SePlay {
+                    bank,
+                    id,
+                    packed,
+                    positional,
+                    spatial,
+                    params,
+                } => {
+                    word(0);
+                    word(bank as u32);
+                    word(id);
+                    word(packed);
+                    word(u32::from(positional));
+                    if let Some(v) = spatial {
+                        word(v.token as u32);
+                        word((v.token >> 32) as u32);
+                        word(v.left as u32);
+                        word(v.right as u32);
+                    }
+                    fold_params(word, params);
+                }
+                AudioRequestKind::SeSpatial(v) => {
+                    word(v.token as u32);
+                    word((v.token >> 32) as u32);
+                    word(v.left as u32);
+                    word(v.right as u32);
+                }
+                AudioRequestKind::SeStack { pushed, fade } => {
+                    word(11);
+                    word(u32::from(pushed));
+                    word(fade);
+                }
+                AudioRequestKind::SeStop { key, mask, fade } => {
+                    word(1);
+                    word(key);
+                    word(mask);
+                    word(fade);
+                }
+                AudioRequestKind::LoadBank { slot, alias } => {
+                    word(2);
+                    word(slot as u32);
+                    word(alias);
+                }
+                AudioRequestKind::VoiceBase { word: raw, base } => {
+                    word(3);
+                    word(raw);
+                    word(base);
+                }
+                AudioRequestKind::BgmSet {
+                    bank,
+                    music,
+                    volume,
+                    field_08,
+                    field_0c,
+                    flags,
+                } => {
+                    word(4);
+                    word(bank as u32);
+                    word(music);
+                    word(volume as u32);
+                    word(field_08);
+                    word(field_0c);
+                    word(flags);
+                }
+                AudioRequestKind::BgmPlay { bank } => {
+                    word(5);
+                    word(bank as u32);
+                }
+                AudioRequestKind::BgmStop { bank, fade } => {
+                    word(6);
+                    word(bank as u32);
+                    word(fade);
+                }
+                AudioRequestKind::BgmPause { bank, fade } => {
+                    word(7);
+                    word(bank as u32);
+                    word(fade);
+                }
+                AudioRequestKind::BgmVolume { bank, volume, time } => {
+                    word(8);
+                    word(bank as u32);
+                    word(volume as u32);
+                    word(time as u32);
+                }
+                AudioRequestKind::Voice {
+                    base_word,
+                    page_voice,
+                    alias,
+                    key,
+                    params,
+                } => {
+                    word(9);
+                    word(base_word);
+                    word(page_voice);
+                    word(alias);
+                    word(key);
+                    fold_params(word, params);
+                }
+            }
+        }
+        self.state.fold_digest(word);
+    }
+}
+
+fn fold_params(word: &mut dyn FnMut(u32), params: SeParams) {
+    word(params.p5 as u32);
+    word(u32::from(params.p6));
+    word(u32::from(params.p7));
+    word(i32::from(params.p8) as u32);
+}
+
+/// What one audio-family command decoded to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decoded {
+    Requests(Vec<AudioRequestKind>),
+    /// `0x78`/`0x79`/`0x7A`: decoded, and D005 keeps them unapplied.
+    Positional {
+        opcode: u8,
+    },
+
+    LoadModeUntranscribed {
+        mode: u8,
+        alias: u32,
+    },
+    /// The operand stream is shorter than the handler reads.
+    Truncated {
+        opcode: u8,
+    },
+    /// An opcode in the family with no transcribed layout.
+    Unowned {
+        opcode: u8,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScriptIdentity {
+    pub mode: u8,
+
+    pub script: u32,
+}
+
+#[must_use]
+pub fn play_se_packed(word0: u32, identity: ScriptIdentity) -> u32 {
+    let top_byte = word0 >> 24;
+    let mode_bits = ((word0 >> 21) & 7) << 28;
+    let script = ((u32::from(identity.mode & 0xf) << 16) | (identity.script & 0xffff)) & 0xf_ffff;
+    0x8000_0000 | mode_bits | (script << 8) | top_byte
+}
+
+#[must_use]
+pub fn stop_type_se(class: u32, fade: u32) -> AudioRequestKind {
+    AudioRequestKind::SeStop {
+        key: (class & 7) << 28,
+        mask: 0x7000_0000,
+        fade,
+    }
+}
+
+pub const MAP_CHANGE_FADE_FRAMES: u32 = 45;
+
+#[must_use]
+pub fn map_change_stop_type_se() -> [AudioRequestKind; 2] {
+    [
+        stop_type_se(4, MAP_CHANGE_FADE_FRAMES),
+        stop_type_se(3, MAP_CHANGE_FADE_FRAMES),
+    ]
+}
+
+#[must_use]
+pub fn map_swap_stop_type_se() -> [AudioRequestKind; 4] {
+    [
+        stop_type_se(0, 0),
+        stop_type_se(1, 0),
+        stop_type_se(4, 0),
+        stop_type_se(3, 0),
+    ]
+}
+
+pub const CHARACTER_ABSTRACTION_FLOOR: u32 = 0x26ac;
+
+#[must_use]
+pub fn stop_se_key(argument: u8, word0: u32, word1: u32, identity: ScriptIdentity) -> (u32, u32) {
+    let class = u32::from(argument >> 4);
+    let mut key = (word0 >> 16) & 0xff;
+    let mut mask = 0x7000_0000 | if argument & 1 != 0 { 0xff } else { 0 };
+
+    if class == 15 {
+        return (0, 0);
+    }
+    let mode = (word0 >> 24) & 3;
+    let identity_bits =
+        ((u32::from(identity.mode & 0xf) << 16) | (identity.script & 0xffff)) & 0xf_ffff;
+    match class {
+        1 => {
+            match mode {
+                1 => {
+                    mask |= 0x0fff_ff00;
+                    key |= (word1 & 0xf_ffff) << 8;
+                }
+                2 => {
+                    mask |= 0x0fff_ff00;
+                    key |= identity_bits << 8;
+                }
+                _ => {}
+            }
+            key |= 1 << 28;
+        }
+        3 => {
+            let pair = match mode {
+                1 => Some((word1 & 0xffff, (word1 >> 16) & 0xff)),
+
+                _ => None,
+            };
+            if let Some((a, b)) = pair
+                && a != 0
+                && a < CHARACTER_ABSTRACTION_FLOOR
+            {
+                mask |= 0x0fff_ff00;
+                key |= ((((b & 0x7f) << 13) | (a & 0x1fff)) & 0xf_ffff) << 8;
+            }
+            key |= 3 << 28;
+        }
+        4 => key |= 4 << 28,
+        5 => key |= 5 << 28,
+
+        _ => {}
+    }
+    (key, mask)
+}
+
+#[must_use]
+pub fn decode(command: &DecodedCommand, identity: ScriptIdentity) -> Decoded {
+    let argument = command.argument;
+    let word = |index: usize| command.operands.get(index).copied();
+    let bank = i32::from(argument & 3);
+    match command.opcode {
+        0x70 => {
+            let Some(word0) = word(0) else {
+                return Decoded::Truncated { opcode: 0x70 };
+            };
+            let word1 = word(1).unwrap_or(0);
+            Decoded::Requests(vec![AudioRequestKind::BgmSet {
+                bank,
+                music: word0 & 0xffff,
+                volume: ((word0 >> 16) & 0x7fff) as i32,
+                field_08: word1 & 0xffff,
+                field_0c: word1 >> 16,
+                flags: u32::from(argument & 0x40 != 0) | (u32::from(argument & 0x80 != 0) << 1),
+            }])
+        }
+        0x71 => Decoded::Requests(vec![AudioRequestKind::BgmPlay { bank }]),
+        0x72 => {
+            let Some(word0) = word(0) else {
+                return Decoded::Truncated { opcode: 0x72 };
+            };
+            let fade = word0 & 0xffff;
+            Decoded::Requests(vec![if argument & 0x80 != 0 {
+                AudioRequestKind::BgmPause { bank, fade }
+            } else {
+                AudioRequestKind::BgmStop { bank, fade }
+            }])
+        }
+        0x73 => {
+            let Some(word0) = word(0) else {
+                return Decoded::Truncated { opcode: 0x73 };
+            };
+            Decoded::Requests(vec![AudioRequestKind::BgmVolume {
+                bank,
+                volume: (word0 & 0xffff) as i32,
+                time: (word0 >> 16) as i32,
+            }])
+        }
+        0x74 => {
+            let alias = word(0).unwrap_or(0);
+            match argument & 0x1f {
+                9 => Decoded::Requests(vec![AudioRequestKind::LoadBank { slot: 9, alias }]),
+                31 => Decoded::Requests(vec![AudioRequestKind::VoiceBase {
+                    word: alias,
+                    base: alias.saturating_mul(VOICE_BASE_MULTIPLIER),
+                }]),
+                mode => Decoded::LoadModeUntranscribed { mode, alias },
+            }
+        }
+        0x75 => {
+            let (Some(word0), Some(id)) = (word(0), word(1)) else {
+                return Decoded::Truncated { opcode: 0x75 };
+            };
+            let third = word(2).unwrap_or(0);
+
+            let five_bit = (word0 >> 16) & 0x1f;
+            let bank = if five_bit < 0x10 {
+                five_bit as i32
+            } else {
+                five_bit as i32 - 32
+            };
+
+            let p7 = if argument >> 6 == 0 {
+                (word(3).unwrap_or(0x40) & 0xffff) as u16 as i16
+            } else {
+                0x40
+            };
+            Decoded::Requests(vec![AudioRequestKind::SePlay {
+                bank,
+                id,
+                packed: play_se_packed(word0, identity),
+
+                positional: matches!(argument >> 6, 1 | 2),
+                spatial: None,
+                params: SeParams {
+                    p5: (third >> 16) as i32,
+                    p6: (third & 0xff) as u8,
+                    p7: p7.clamp(0, 0x7f) as u8,
+                    p8: (word0 & 0xffff) as u16 as i16,
+                },
+            }])
+        }
+        0x76 => {
+            let word0 = word(0).unwrap_or(0);
+            let (key, mask) = stop_se_key(argument, word0, word(1).unwrap_or(0), identity);
+            Decoded::Requests(vec![AudioRequestKind::SeStop {
+                key,
+                mask,
+                fade: word0 & 0xffff,
+            }])
+        }
+        opcode @ 0x78..=0x7a => Decoded::Positional { opcode },
+        opcode => Decoded::Unowned { opcode },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Logical state
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BgmBankState {
+    /// The music id the last `set_bgm` staged, and its script volume.
+    pub staged_music: Option<u32>,
+    pub staged_volume: i32,
+    /// A `play_bgm` has committed this bank since its last stop.
+    pub committed: bool,
+    /// The last `0x73` ramp asked for, in the script's own units.
+    pub volume: i32,
+    pub volume_time: i32,
+    /// The last `0x72` fade, in engine frames.
+    pub fade: u32,
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VoiceChannelState {
+    /// The kind-3 alias the slot carries, when one is allocated.
+    pub alias: Option<u32>,
+    pub started_tick: u64,
+    /// The body's length in Runs, `ceil(samples * 60 / sample_rate)`.
+    pub ticks: u64,
+    /// Runs the prepared slot remains allocated after its body ends.
+    pub release_ticks: u64,
+    /// Runs since the request.
+    pub elapsed: u64,
+    /// The last Run [`Self::playing`] was asked and answered yes, so a hold is
+    /// counted once per Run however many dwell records ask.
+    pub counted_tick: Option<u64>,
+}
+
+impl VoiceChannelState {
+    /// Runs the record stays allocated: the unowned span plus the body.
+    #[must_use]
+    pub fn slot_ticks(&self) -> u64 {
+        self.release_ticks.saturating_add(self.ticks)
+    }
+
+    #[must_use]
+    pub fn playing(&self) -> bool {
+        self.alias.is_some() && self.elapsed < self.slot_ticks()
+    }
+
+    #[must_use]
+    pub fn is_playing_se(&self) -> u32 {
+        use crate::message::talk::slot;
+        if !self.playing() {
+            return slot::FREE;
+        }
+        slot::ALLOCATED
+    }
+    /// The body is being fed to the SPU2 this Run.
+    #[must_use]
+    pub fn audible(&self) -> bool {
+        self.alias.is_some() && self.elapsed < self.ticks
+    }
+    /// Runs the slot still holds the page for.
+    #[must_use]
+    pub fn remaining(&self) -> u64 {
+        self.slot_ticks().saturating_sub(self.elapsed)
+    }
+}
+
+/// One kind-3 voice body's length, as a provider reads it out of the sound
+/// index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoiceLength {
+    /// Decoded samples in the body the zone points at.
+    pub samples: u64,
+    /// The rate the zone's tuning plays them at
+    /// (`48000 * pitch / 0x1000`, `se-synthesis.md` §2).
+    pub sample_rate: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceLipEnvelope {
+    keys: Arc<[u16]>,
+    values: Arc<[u8]>,
+}
+
+impl VoiceLipEnvelope {
+    pub fn new(keys: Arc<[u16]>, values: Arc<[u8]>) -> io::Result<Self> {
+        if keys.len() != values.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "voice lip key/value counts differ",
+            ));
+        }
+        Ok(Self { keys, values })
+    }
+
+    #[must_use]
+    pub fn value_at(&self, position: f32, lead: f32) -> u8 {
+        if self.keys.len() < 2 || !position.is_finite() || !lead.is_finite() {
+            return 0;
+        }
+        let t = (position + lead + 3.0) as i32;
+        for index in 1..self.keys.len() {
+            if i32::from(self.keys[index]) >= t {
+                return self.values[index - 1];
+            }
+        }
+        0
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+}
+
+impl VoiceLength {
+    /// The body's length in engine Runs, rounded **up**: a body that ends
+    /// part-way through a field still occupies that field.
+    #[must_use]
+    pub fn ticks(self) -> u64 {
+        if self.sample_rate == 0 {
+            return 0;
+        }
+        self.samples
+            .saturating_mul(u64::from(ENGINE_TICK_RATE))
+            .div_ceil(u64::from(self.sample_rate))
+    }
+}
+
+/// The logical audio position a checkpoint carries.
+///
+/// Plan section 3 requires "logical audio decoder/sequence positions" in a
+/// checkpoint and excludes device queues; every field here is a request-side
+/// or channel-side position, and none of them is a sample the device holds.
+/// Checkpoints clone positional emitter bindings along with channel state.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AudioState {
+    pub requests_seen: u64,
+    pub unresolved_commands: u64,
+    /// Tick of the most recent audio request.
+    pub last_request_tick: Option<u64>,
+    /// Requests this session executed and published.
+    pub requests_published: u64,
+    pub se_plays: u64,
+    pub se_stops: u64,
+    pub bgm_requests: u64,
+    pub bank_loads: u64,
+    pub voice_requests: u64,
+
+    pub voice_base: Option<u32>,
+    /// The word before the multiply, which is what a kind-3 alias is reported
+    /// against.
+    pub voice_base_word: Option<u32>,
+
+    pub event_bank_alias: Option<u32>,
+
+    pub voice_key: u32,
+    pub voice: VoiceChannelState,
+    /// The **second** voice lane, used only by the dual-language recording
+    /// mode (`PlaybackPolicy::dual_voice_wait`). Untouched — and therefore
+    /// exactly `VoiceChannelState::default()` — when the mode is off, and
+    /// deliberately **not** folded into [`Self::fold_digest`], so no digest
+    /// can move because the field exists.
+    pub voice_secondary: VoiceChannelState,
+
+    pub voice_state: u8,
+    /// Runs a dialogue page was held for its clip.
+    pub voice_hold_runs: u64,
+    pub voices_started: u64,
+    pub voices_completed: u64,
+
+    pub voices_cut: u64,
+    /// Page voices whose body length the provider did not answer, so no hold
+    /// could be stated.
+    pub voice_lengths_unavailable: u64,
+
+    pub bgm_playing_bank: Option<i32>,
+    pub bgm: [BgmBankState; 3],
+    pub spatial: super::spatial_audio::State,
+}
+
+impl AudioState {
+    /// Fold the whole logical state into a snapshot digest.
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        for value in [
+            self.requests_seen,
+            self.unresolved_commands,
+            self.last_request_tick.unwrap_or(u64::MAX),
+            self.requests_published,
+            self.se_plays,
+            self.se_stops,
+            self.bgm_requests,
+            self.bank_loads,
+            self.voice_requests,
+            self.voice_hold_runs,
+            self.voices_started,
+            self.voices_completed,
+            self.voices_cut,
+            self.voice_lengths_unavailable,
+            self.voice.started_tick,
+            self.voice.ticks,
+            self.voice.elapsed,
+        ] {
+            word(value as u32);
+            word((value >> 32) as u32);
+        }
+        self.spatial.fold_digest(word);
+        word(self.voice_base.unwrap_or(u32::MAX));
+        word(self.voice_base_word.unwrap_or(u32::MAX));
+        word(self.event_bank_alias.unwrap_or(u32::MAX));
+        word(self.voice_key);
+        word(self.voice.alias.unwrap_or(u32::MAX));
+        word(u32::from(self.voice_state));
+        word(self.bgm_playing_bank.map_or(u32::MAX, |bank| bank as u32));
+        for bank in &self.bgm {
+            word(bank.staged_music.unwrap_or(u32::MAX));
+            word(bank.staged_volume as u32);
+            word(u32::from(bank.committed));
+            word(bank.volume as u32);
+            word(bank.volume_time as u32);
+            word(bank.fade);
+            word(u32::from(bank.paused));
+        }
+    }
+
+    /// One Run of the voice channel, stepped before the message phase asks
+    /// whether it is still sounding.
+    pub fn advance_voice(&mut self) {
+        // The second lane runs on the same Run clock as the first, so the two
+        // clips are compared on one timebase. It is idle unless the
+        // dual-language mode armed it.
+        if self.voice_secondary.playing() {
+            self.voice_secondary.elapsed = self.voice_secondary.elapsed.saturating_add(1);
+        }
+        if !self.voice.playing() {
+            return;
+        }
+        self.voice.elapsed = self.voice.elapsed.saturating_add(1);
+        if !self.voice.playing() {
+            self.voices_completed = self.voices_completed.saturating_add(1);
+        }
+    }
+
+    /// The bank slot a `0x70`-`0x73` names, when it is one of the three.
+    fn bank_mut(&mut self, bank: i32) -> Option<&mut BgmBankState> {
+        usize::try_from(bank).ok().and_then(|index| {
+            if index < 3 {
+                self.bgm.get_mut(index)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Apply one executed request to the logical state.
+    ///
+    /// Returns `false` for a request the engine's own state machine refuses,
+    /// which is reported rather than silently dropped.
+    pub fn apply(&mut self, request: &AudioRequestKind) -> bool {
+        self.requests_published = self.requests_published.saturating_add(1);
+        match *request {
+            AudioRequestKind::SePlay { .. } => {
+                self.se_plays = self.se_plays.saturating_add(1);
+                true
+            }
+            AudioRequestKind::SeSpatial(_) | AudioRequestKind::SeStack { .. } => true,
+            AudioRequestKind::SeStop { .. } => {
+                self.se_stops = self.se_stops.saturating_add(1);
+                true
+            }
+            AudioRequestKind::LoadBank { alias, .. } => {
+                self.bank_loads = self.bank_loads.saturating_add(1);
+                self.event_bank_alias = Some(alias);
+                true
+            }
+            AudioRequestKind::VoiceBase { word, base } => {
+                self.bank_loads = self.bank_loads.saturating_add(1);
+                self.voice_base_word = Some(word);
+                self.voice_base = Some(base);
+                true
+            }
+            AudioRequestKind::BgmSet {
+                bank,
+                music,
+                volume,
+                ..
+            } => {
+                self.bgm_requests = self.bgm_requests.saturating_add(1);
+                match self.bank_mut(bank) {
+                    Some(slot) => {
+                        slot.staged_music = Some(music);
+                        slot.staged_volume = volume;
+                        true
+                    }
+
+                    None => false,
+                }
+            }
+            AudioRequestKind::BgmPlay { bank } => {
+                self.bgm_requests = self.bgm_requests.saturating_add(1);
+                if self.bank_mut(bank).is_none() {
+                    return false;
+                }
+
+                match self.bgm_playing_bank {
+                    Some(playing) if playing == bank => false,
+                    Some(2) if bank != 2 => false,
+                    _ => {
+                        self.bgm_playing_bank = Some(bank);
+                        if let Some(slot) = self.bank_mut(bank) {
+                            slot.committed = true;
+                            slot.paused = false;
+                        }
+                        true
+                    }
+                }
+            }
+            AudioRequestKind::BgmStop { bank, fade } => {
+                self.bgm_requests = self.bgm_requests.saturating_add(1);
+                let Some(slot) = self.bank_mut(bank) else {
+                    return false;
+                };
+                slot.fade = fade;
+                slot.committed = false;
+                slot.staged_music = None;
+
+                if self.bgm_playing_bank == Some(bank) {
+                    self.bgm_playing_bank = None;
+                }
+                true
+            }
+            AudioRequestKind::BgmPause { bank, fade } => {
+                self.bgm_requests = self.bgm_requests.saturating_add(1);
+                let Some(slot) = self.bank_mut(bank) else {
+                    return false;
+                };
+                slot.fade = fade;
+                slot.paused = true;
+                true
+            }
+            AudioRequestKind::BgmVolume { bank, volume, time } => {
+                self.bgm_requests = self.bgm_requests.saturating_add(1);
+                let Some(slot) = self.bank_mut(bank) else {
+                    return false;
+                };
+                slot.volume = volume;
+                slot.volume_time = time;
+                true
+            }
+            AudioRequestKind::Voice { alias, .. } => {
+                self.voice_requests = self.voice_requests.saturating_add(1);
+                let _ = alias;
+                true
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The voice channel the message runtime talks to
+// ---------------------------------------------------------------------------
+
+/// A behaviour the voice channel reports rather than inventing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioNote {
+    VoiceBaseUnset {
+        page_voice: u16,
+    },
+    /// `base * 1000 + page` does not fit a `u32`.
+    VoiceAliasOverflow {
+        base_word: u32,
+        page_voice: u16,
+    },
+    /// A live dialogue voice was logically stopped but no physical stop was
+    /// published to the voice playback schedule.
+    VoiceStopUnpublished {
+        alias: u32,
+    },
+    /// A new dialogue voice replaced one still playing; the physical stream
+    /// hard-cuts instead of retaining the native six-frame stop tail.
+    VoiceReplacementHardCut {
+        old_alias: u32,
+        new_alias: u32,
+    },
+    /// The provider answered no body length for the alias, so the Run at which
+    /// the console's channel-status callback would end the hold is unknown.
+    VoiceLengthUnavailable {
+        alias: u32,
+    },
+    /// The provider's read failed.
+    VoiceLengthFailed {
+        alias: u32,
+    },
+    /// The dual-language mode is armed but the second voice source does not
+    /// resolve this alias, so the page waits on the first lane alone.
+    SecondaryVoiceUnavailable {
+        alias: u32,
+    },
+    /// The second voice source answered, and the page will hold for whichever
+    /// of the two clips is longer.
+    SecondaryVoiceArmed {
+        alias: u32,
+        ticks: u64,
+    },
+    /// `PlaybackPolicy::voice_timing` is clear, so the page is not held.
+    VoiceTimingDisabled {
+        alias: u32,
+    },
+
+    NonVoiceSound {
+        bank: i32,
+        id: u16,
+    },
+}
+
+pub struct VoiceChannel<'a> {
+    pub tick: u64,
+    pub generation: u64,
+    /// `PlaybackPolicy::voice_timing`.
+    pub voice_timing: bool,
+    /// `PlaybackPolicy::dual_voice_wait`: arm the second (Japanese) voice lane
+    /// and hold each voiced page until **both** clips have ended. Off by
+    /// default; it deliberately departs from console timing.
+    pub dual_voice_wait: bool,
+    /// `PlaybackPolicy::voice_slot_release_runs`: the post-body record tail.
+    pub voice_slot_release: u64,
+    pub state: &'a mut AudioState,
+    pub assets: &'a mut dyn super::EventAssets,
+    pub requests: &'a mut Vec<AudioRequestRecord>,
+    pub notes: &'a mut Vec<AudioNote>,
+}
+
+impl VoiceChannel<'_> {
+    fn publish(&mut self, kind: AudioRequestKind) {
+        let order = self.requests.len();
+        self.state.apply(&kind);
+        self.state.requests_seen = self.state.requests_seen.saturating_add(1);
+        self.state.last_request_tick = Some(self.tick);
+        self.requests.push(AudioRequestRecord {
+            tick: self.tick,
+            generation: self.generation,
+            order,
+            kind,
+        });
+    }
+    fn note(&mut self, note: AudioNote) {
+        if self.notes.len() < 64 {
+            self.notes.push(note);
+        }
+    }
+}
+
+impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
+    fn play_voice(&mut self, page_voice: u16) -> bool {
+        let Some(base_word) = self.state.voice_base_word else {
+            self.note(AudioNote::VoiceBaseUnset { page_voice });
+            return false;
+        };
+        let Some(alias) = base_word
+            .checked_mul(VOICE_BASE_MULTIPLIER)
+            .and_then(|base| base.checked_add(u32::from(page_voice)))
+        else {
+            self.note(AudioNote::VoiceAliasOverflow {
+                base_word,
+                page_voice,
+            });
+            return false;
+        };
+        if self.state.voice.playing() {
+            if let Some(old_alias) = self.state.voice.alias {
+                self.note(AudioNote::VoiceReplacementHardCut {
+                    old_alias,
+                    new_alias: alias,
+                });
+            }
+        }
+
+        self.state.voice_key = self.state.voice_key.wrapping_add(1) & 0xff;
+        let key = 0x2000_0000 | self.state.voice_key;
+        self.publish(AudioRequestKind::Voice {
+            base_word,
+            page_voice: u32::from(page_voice),
+            alias,
+            key,
+
+            params: SeParams {
+                p5: 0,
+                p6: 0x70,
+                p7: 0x40,
+                p8: 0,
+            },
+        });
+        self.state.voices_started = self.state.voices_started.saturating_add(1);
+        if !self.voice_timing {
+            self.note(AudioNote::VoiceTimingDisabled { alias });
+            return false;
+        }
+        let length = match self.assets.voice_length(alias) {
+            Ok(length) => length,
+            Err(_) => {
+                self.note(AudioNote::VoiceLengthFailed { alias });
+                None
+            }
+        };
+        // The second (Japanese) lane, when the dual-language recording mode is
+        // armed. The EVD scripts are byte-identical between the two releases,
+        // so the page's voice number — and therefore this kind-3 alias — is the
+        // same on both discs; only the body behind it differs. A line voiced in
+        // one language only resolves on one side, and the page then waits for
+        // whichever clip exists.
+        let secondary = if self.dual_voice_wait {
+            match self.assets.voice_length_secondary(alias) {
+                Ok(length) => length,
+                Err(_) => {
+                    self.note(AudioNote::VoiceLengthFailed { alias });
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if self.dual_voice_wait {
+            match secondary {
+                Some(length) => self.note(AudioNote::SecondaryVoiceArmed {
+                    alias,
+                    ticks: length.ticks(),
+                }),
+                None => self.note(AudioNote::SecondaryVoiceUnavailable { alias }),
+            }
+        }
+        self.state.voice_secondary = match secondary {
+            Some(length) => VoiceChannelState {
+                alias: Some(alias),
+                started_tick: self.tick,
+                ticks: length.ticks(),
+                release_ticks: self.voice_slot_release,
+                elapsed: 0,
+                counted_tick: None,
+            },
+            None => VoiceChannelState::default(),
+        };
+        let Some(length) = length else {
+            self.state.voice_lengths_unavailable =
+                self.state.voice_lengths_unavailable.saturating_add(1);
+            self.note(AudioNote::VoiceLengthUnavailable { alias });
+
+            return self.state.voice_secondary.playing();
+        };
+        self.state.voice = VoiceChannelState {
+            alias: Some(alias),
+            started_tick: self.tick,
+            ticks: length.ticks(),
+            release_ticks: self.voice_slot_release,
+            elapsed: 0,
+            counted_tick: None,
+        };
+        true
+    }
+
+    fn is_playing_se(&mut self) -> u32 {
+        let answer = self.state.voice.is_playing_se();
+        if answer != crate::message::talk::slot::FREE
+            && self.state.voice.counted_tick != Some(self.tick)
+        {
+            self.state.voice.counted_tick = Some(self.tick);
+            self.state.voice_hold_runs = self.state.voice_hold_runs.saturating_add(1);
+        }
+        answer
+    }
+
+    fn is_playing_se_secondary(&mut self) -> Option<u32> {
+        if !self.dual_voice_wait {
+            return None;
+        }
+        let answer = self.state.voice_secondary.is_playing_se();
+        // A page whose second lane has already been released — or was never
+        // armed, because this line is voiced in English only — must not be
+        // held by it. Reporting `FREE` is that: the fold in
+        // `talk::dual_lane_answer` then leaves the first lane's answer alone.
+        if answer != crate::message::talk::slot::FREE
+            && self.state.voice_secondary.counted_tick != Some(self.tick)
+        {
+            self.state.voice_secondary.counted_tick = Some(self.tick);
+            // A Run the *second* lane held on its own is a hold this page
+            // would not otherwise have had, and is counted like the first's.
+            if !self.state.voice.playing() {
+                self.state.voice_hold_runs = self.state.voice_hold_runs.saturating_add(1);
+            }
+        }
+        Some(answer)
+    }
+
+    fn stop_voice(&mut self) {
+        if self.state.voice.playing() || self.state.voice_secondary.playing() {
+            if let Some(alias) = self.state.voice.alias.or(self.state.voice_secondary.alias) {
+                self.note(AudioNote::VoiceStopUnpublished { alias });
+            }
+            self.state.voices_cut = self.state.voices_cut.saturating_add(1);
+        }
+        self.state.voice.alias = None;
+
+        self.state.voice_secondary.alias = None;
+    }
+
+    fn play_sound(&mut self, bank: i32, id: u16) {
+        self.publish(AudioRequestKind::SePlay {
+            bank,
+            id: u32::from(id),
+
+            packed: 0x1000_0000,
+            positional: false,
+            spatial: None,
+            params: SeParams {
+                p5: 0,
+                p6: 0x70,
+                p7: 0x40,
+                p8: 0,
+            },
+        });
+        self.note(AudioNote::NonVoiceSound { bank, id });
+    }
+}
+
+/// The `EventAssets` answer a page voice needs, kept beside the world so a
+/// provider can hand it over without linking `lycoris-audio`.
+pub type VoiceLengthResult = io::Result<Option<VoiceLength>>;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/audio/lip_tests.rs"]
+mod lip_tests;

@@ -1,0 +1,2874 @@
+use crate::live_message::{
+    MAX_OVERLAY_ASSET_BYTES, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_TOKENS, PAGE_FIRST_KEY,
+    build_atlases, page_slots,
+};
+use lycoris_core::GameBuild;
+use lycoris_engine::message::camp_windows as law;
+use lycoris_engine::message::item_window as item_law;
+use lycoris_engine::message::layout::{LaidPage, PageStyle, layout_page};
+use lycoris_engine::message::window_camp::{CAMP_PAF_ID, CAMP_PAF_SLOT};
+use lycoris_formats::{font::Font, paf, source::AssetSource};
+use lycoris_render::{
+    overlay::{self, OverlayImage, OverlayItem, TextureKey, TextureRef},
+    paf_draw, sprites, text_layout,
+};
+use lycoris_session_assets::item_window::{
+    CAMP_FRAME_TEXTURE_MEMBER, CAMP_FRAME_TEXTURE_SLOT, CharaNameWords, ICON_TEXTURE_MEMBER,
+    ItemIcons, ItemNameWords, read_icon_page, read_message_data, read_texture_page,
+};
+use std::io;
+
+fn other(message: impl Into<String>) -> io::Error {
+    io::Error::other(message.into())
+}
+
+/// The sequence band a camp card's quads take, clear of the message box's
+/// window-frame band.
+pub const CARD_FIRST_SEQUENCE: u32 = 8192;
+
+pub const CARD_PLATE_PRIORITY: u16 = 45;
+/// The icon, the digits and the text runs.
+pub const CARD_CONTENT_PRIORITY: u16 = 43;
+
+pub const CAMP_SEQUENCE_PAGE_BASE: u16 = 0;
+
+/// 2-D texture index 0 — every sheet these classes load is disc file
+/// `189 + 0`.
+pub const CAMP_TEXTURE_INDEX: u32 = 0;
+
+/// The fallback 2-D slot for a page byte that resolves to nothing this session
+/// holds: disc file 190, the page `PlatePage` and `WindowFramePage` read.
+pub const FALLBACK_TEXTURE_SLOT: u32 = 1;
+
+/// Every camp message packet the shipped cards ask for, so one load resolves
+/// them all.
+const CAMP_PACKETS: &[u16] = &[
+    66,
+    67,
+    68,
+    70,
+    57,
+    item_law::CAPTION_PACKET,
+    law::FRIEND_CAPTION_PACKET,
+    law::CHR_SELECT_PROMPT_PACKET,
+    law::CHR_OUT_PACKET,
+    law::CHR_IN_PACKET,
+    law::CHR_BREAKUP_PACKET,
+    law::PARTY_SELECT_HEADER_PACKET,
+    law::PARTY_LIST_HEADER_PACKET,
+    law::PARTY_LIST_EXIT_PACKET,
+    17,
+    18,
+    19,
+    20,
+    28,
+    55,
+    29,
+    30,
+    56,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    21,
+    22,
+    25,
+    26,
+    58,
+    59,
+    60,
+    61,
+    63,
+    64,
+    65,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+];
+
+/// Everything every camp card needs from the disc, read once per session.
+pub struct CampCardPage {
+    members: Vec<(u16, paf::Paf)>,
+    aliases: Vec<i16>,
+
+    pub camp_page: paf::TexturePageImage,
+    /// 2-D texture slot [`FALLBACK_TEXTURE_SLOT`], disc file 190.
+    pub plate_page: paf::TexturePageImage,
+    /// Disc file 189 `Kods` member 36, the item icon sheet.
+    pub icon_page: paf::TexturePageImage,
+    pub lottery_page: paf::TexturePageImage,
+    pub training_page: paf::TexturePageImage,
+
+    pub icons: ItemIcons,
+    pub item_descriptions: lycoris_session_assets::item_window::ItemDescriptions,
+    pub face_icons: lycoris_session_assets::item_window::FaceIcons,
+    pub skill_names: lycoris_session_assets::item_window::SkillMessages,
+
+    pub item_names: ItemNameWords,
+
+    pub chara_names: CharaNameWords,
+
+    packets: Vec<(u16, Vec<u8>)>,
+    mission_packets: Vec<(u16, Vec<u8>)>,
+    pub summary: String,
+}
+
+impl CampCardPage {
+    /// Read every camp card's PAF members and the five disc sources they draw
+    /// from.
+    pub fn load(source: &dyn AssetSource, build: GameBuild) -> io::Result<Self> {
+        let archive = paf::read_archive(source, u32::from(CAMP_PAF_ID), MAX_PAGE_BYTES)?
+            .ok_or_else(|| other(format!("PAF archive {CAMP_PAF_ID} is absent")))?;
+        let kods = archive.kods()?;
+        let aliases = (0..kods.count)
+            .map(|id| {
+                if kods.has_second_table {
+                    kods.raw(id, true).map(|v| v as i16)
+                } else {
+                    Ok(0)
+                }
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let mut members: Vec<(u16, paf::Paf)> = Vec::new();
+        let mut missing = Vec::new();
+        for card in law::CAMP_CARDS {
+            for id in [
+                card.setup_paf,
+                card.entry_paf,
+                card.exit_paf,
+                law::CAMP_CURSOR_PAF,
+                2,
+            ] {
+                if members.iter().any(|(held, _)| *held == id) {
+                    continue;
+                }
+                match archive.member(usize::from(id), &paf::Limits::default())? {
+                    Some(member) => members.push((id, member)),
+                    None => missing.push(id),
+                }
+            }
+        }
+        for id in [
+            2, 4, 6, 8, 30, 31, 32, 33, 34, 35, 82, 83, 84, 85, 86, 87, 130, 131, 132, 133, 134,
+            135, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 94, 95, 96, 97, 98, 99, 110, 111,
+            112, 113, 116, 117, 150, 151, 152, 153, 154, 155, 10, 11, 12, 13, 14, 15, 22, 23, 70,
+            71, 72, 73, 74, 75, 106, 107, 170, 171, 172, 173, 174, 175, 234, 236, 240, 242, 244,
+            362, 364, 365, 388, 390, 394, 396, 398, 400, 190, 191, 192, 193, 194, 195, 196, 197,
+            198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 320, 321, 322, 323, 324,
+            325, 326, 327, 328, 329, 330, 331, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279,
+            280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296,
+            297, 298, 299, 410, 411, 412, 413, 414, 415, 462, 463, 464, 465, 466, 467, 456, 457,
+            458, 459, 460, 461, 474, 475, 476, 477, 478, 479, 430, 431, 432, 433, 434, 435, 436,
+            437, 438, 439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453,
+            454, 455,
+        ] {
+            if !members.iter().any(|(held, _)| *held == id)
+                && let Some(member) = archive.member(usize::from(id), &paf::Limits::default())?
+            {
+                members.push((id, member));
+            }
+        }
+
+        for card in law::CAMP_CARDS {
+            for base in [card.setup_paf, card.entry_paf, card.exit_paf] {
+                let id = base.saturating_add(1);
+                if members.iter().any(|(held, _)| *held == id) {
+                    continue;
+                }
+                if let Some(member) = archive.member(usize::from(id), &paf::Limits::default())?
+                    && member.duration != u16::MAX
+                {
+                    members.push((id, member));
+                }
+            }
+        }
+        if members.is_empty() {
+            return Err(other(format!(
+                "PAF archive {CAMP_PAF_ID} holds none of the camp cards' members"
+            )));
+        }
+        let camp_page = read_texture_page(source, CAMP_TEXTURE_INDEX, CAMP_FRAME_TEXTURE_MEMBER)?;
+        let plate_page = read_plate_page(source)?;
+        let icon_page = read_icon_page(source)?;
+        let icons = ItemIcons::load(source)?;
+        let face_icons = lycoris_session_assets::item_window::FaceIcons::load(source)?;
+        let skill_names = lycoris_session_assets::item_window::SkillMessages::load(source, build)?;
+        let item_names = ItemNameWords::load(source, build)?;
+        let chara_names = CharaNameWords::load(source, build)?;
+        let container = read_message_data(source, law::CAMP_MESSAGE_DATA).ok();
+        let mut packets = Vec::new();
+        if let Some(container) = container.as_ref() {
+            for packet in CAMP_PACKETS {
+                if let Ok(Some(asset)) =
+                    lycoris_session_assets::message_asset_from_rmf(container, *packet, build)
+                {
+                    packets.push((*packet, asset.packet.to_vec()));
+                }
+            }
+        }
+
+        let mut mission_packets = Vec::new();
+        if let Ok(container) = read_message_data(source, 1) {
+            for packet in 0..200u16 {
+                if let Ok(Some(asset)) =
+                    lycoris_session_assets::message_asset_from_rmf(&container, packet, build)
+                {
+                    mission_packets.push((packet, asset.packet.to_vec()));
+                }
+            }
+        }
+        let summary = format!(
+            "camp PAF slot {CAMP_PAF_SLOT} archive {CAMP_PAF_ID}: {} member(s) read{}; plate \
+             texels from 2-D texture slot {CAMP_FRAME_TEXTURE_SLOT} (disc file {} Kods member \
+             {CAMP_FRAME_TEXTURE_MEMBER}), icons from Kods member {ICON_TEXTURE_MEMBER}, {} of {} \
+             camp message {} packet(s) resolved, {} item name(s) and {} character name(s)",
+            members.len(),
+            if missing.is_empty() {
+                String::new()
+            } else {
+                format!(", member(s) {missing:?} absent")
+            },
+            paf::TEXTURE_DISC_FILE_BASE + CAMP_TEXTURE_INDEX,
+            packets.len(),
+            CAMP_PACKETS.len(),
+            law::CAMP_MESSAGE_DATA,
+            item_names_count(&item_names),
+            chara_names.records(),
+        );
+        Ok(Self {
+            members,
+            aliases,
+            camp_page,
+            plate_page,
+            icon_page,
+            lottery_page: read_texture_page(source, CAMP_TEXTURE_INDEX, 40)?,
+            training_page: read_texture_page(source, CAMP_TEXTURE_INDEX, 41)?,
+            icons,
+            item_descriptions: lycoris_session_assets::item_window::ItemDescriptions::load(
+                source, build,
+            )?,
+            face_icons,
+            skill_names,
+            item_names,
+            chara_names,
+            packets,
+            mission_packets,
+            summary,
+        })
+    }
+
+    pub(crate) fn setup_offset(&self, id: u16, widescreen: bool) -> [i16; 2] {
+        [
+            if widescreen {
+                self.aliases.get(usize::from(id)).copied().unwrap_or(0)
+            } else {
+                0
+            },
+            0,
+        ]
+    }
+
+    /// One PAF member of the camp archive.
+    #[must_use]
+    pub fn member(&self, id: u16) -> Option<&paf::Paf> {
+        self.members
+            .iter()
+            .find(|(held, _)| *held == id)
+            .map(|(_, member)| member)
+    }
+
+    /// One camp message packet's bytes.
+    #[must_use]
+    pub fn packet(&self, packet: u16) -> Option<&[u8]> {
+        self.packets
+            .iter()
+            .find(|(held, _)| *held == packet)
+            .map(|(_, bytes)| bytes.as_slice())
+    }
+
+    /// One of mission data1's four fields per mission.
+    pub(crate) fn mission_packet(&self, packet: u16) -> Option<&[u8]> {
+        self.mission_packets
+            .iter()
+            .find(|(held, _)| *held == packet)
+            .map(|(_, bytes)| bytes.as_slice())
+    }
+
+    /// The 2-D page one primitive's slot-8 word resolves to, and the slot it
+    /// named.
+    pub(crate) fn page_for(&self, slot: u16) -> (&paf::TexturePageImage, u32) {
+        if slot == CAMP_FRAME_TEXTURE_SLOT {
+            (&self.camp_page, u32::from(CAMP_FRAME_TEXTURE_SLOT))
+        } else if slot == 20 {
+            (&self.lottery_page, 20)
+        } else if slot == 22 {
+            (&self.training_page, 22)
+        } else {
+            (&self.plate_page, FALLBACK_TEXTURE_SLOT)
+        }
+    }
+
+    pub(crate) fn page_key(slot: u32, binding: &paf::PageBinding) -> TextureKey {
+        TextureKey {
+            id: PAGE_FIRST_KEY
+                + (u64::from(binding.clut_block) << 32)
+                + (u64::from(slot) << 16)
+                + (u64::from(binding.psm) << 8)
+                + u64::from(binding.csa),
+            revision: 1,
+        }
+    }
+}
+
+fn item_names_count(names: &ItemNameWords) -> usize {
+    // The table has no count of its own; the report only needs "it decoded".
+    usize::from(!names.words(1).is_empty())
+}
+
+pub(crate) fn read_plate_page(source: &dyn AssetSource) -> io::Result<paf::TexturePageImage> {
+    let file = paf::texture_disc_file(FALLBACK_TEXTURE_SLOT)
+        .ok_or_else(|| other("2-D texture index 1 is outside GetTextureFileDatas' table"))?;
+    let size = source.size(file)?;
+    if size > MAX_OVERLAY_ASSET_BYTES as u64 {
+        return Err(other(format!(
+            "disc file {} is {size} bytes, above the overlay asset budget",
+            file.0
+        )));
+    }
+    let raw = source.read_range(file, 0, size)?;
+    let bytes = decompressed(raw)?;
+    paf::TexturePageImage::new(bytes, 0, MAX_PAGE_BYTES)
+}
+
+fn decompressed(raw: Vec<u8>) -> io::Result<Vec<u8>> {
+    if !raw.starts_with(b"SLZ") && !raw.starts_with(b"SLE") {
+        return Ok(raw);
+    }
+    let mut blocks = lycoris_formats::slz::decode_chain(&raw, MAX_PAGE_BYTES, 1)?;
+    if blocks.len() != 1 {
+        return Err(other("the camp 2-D page is not one SLZ block"));
+    }
+    Ok(blocks.remove(0))
+}
+
+/// One evaluated primitive of a card's setup member.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CardPrimitive {
+    pub(crate) depth: u32,
+    pub(crate) position: [i16; 2],
+    pub(crate) size: [u16; 2],
+    pub(crate) scale: [f32; 2],
+    pub(crate) colour: u32,
+    pub(crate) page: Option<paf::TexturePage>,
+}
+
+pub(crate) fn primitives(member: &paf::Paf) -> Vec<CardPrimitive> {
+    member
+        .evaluate(0.0, [0, 0])
+        .primitives
+        .iter()
+        .map(|primitive| CardPrimitive {
+            depth: primitive.depth.unwrap_or(995),
+            position: primitive.position.unwrap_or([0, 0]),
+            size: primitive.size.unwrap_or([0, 0]),
+            scale: primitive.scale.unwrap_or([1.0, 1.0]),
+            colour: primitive
+                .colours
+                .map_or(law::CAMP_TEXT_COLOUR, |corners| corners[0]),
+            page: primitive.page(),
+        })
+        .collect()
+}
+
+/// One laid text run of a card.
+pub struct CardRun {
+    pub object: u8,
+    /// Native primitive depth translated to the overlay priority convention.
+    pub priority: u16,
+    pub page: LaidPage,
+
+    pub colour: u32,
+
+    pub width: i32,
+}
+
+/// A card laid out and ready to draw.
+pub struct CampCardLayout {
+    pub widescreen: bool,
+    pub art: law::CampCardArt,
+    pub runs: Vec<CardRun>,
+    /// The entry animation's accumulated shift at this tick.
+    pub slide: [i16; 2],
+    /// The item card's own three-run row, when this is the item card.
+    pub item_row: Option<item_law::RowLayout>,
+    /// The two-run row law's answer, when this card uses it.
+    pub centering: Option<law::CenteringRow>,
+    pub notes: Vec<String>,
+}
+
+#[must_use]
+pub fn camp_text_style(scale: [f32; 2]) -> PageStyle {
+    PageStyle {
+        speed: 0,
+        colour: law::CAMP_TEXT_COLOUR,
+        shadow: law::CAMP_TEXT_SHADOW,
+        font_page: law::CAMP_TEXT_FONT_PAGE,
+        dimensions: law::glyph_box(scale),
+    }
+}
+
+#[must_use]
+pub const fn camp_text_bank() -> usize {
+    law::clut_bank(law::CAMP_STYLE_CLUT_NUM)
+}
+
+/// Apply the native optional wide PAF revision before laying the card.
+pub fn lay_camp_card_for_display(
+    page: &CampCardPage,
+    font: &Font,
+    card: &lycoris_engine::message::camp_windows::CampCardState,
+    widescreen: bool,
+) -> io::Result<CampCardLayout> {
+    let mut art = *law::card(card.window, card.variant)
+        .ok_or_else(|| other(format!("no camp card for window {}", card.window)))?;
+    if widescreen {
+        for id in [&mut art.setup_paf, &mut art.entry_paf, &mut art.exit_paf] {
+            let revised = id.saturating_add(1);
+            if page
+                .member(revised)
+                .is_some_and(|member| member.duration != u16::MAX)
+            {
+                *id = revised;
+            }
+        }
+    }
+    let setup = page
+        .member(art.setup_paf)
+        .ok_or_else(|| other(format!("camp PAF member {} is absent", art.setup_paf)))?;
+    let setup = animated_setup(
+        page,
+        setup,
+        art.entry_paf,
+        art.exit_paf,
+        card.clock(),
+        card.exiting,
+    );
+    let setup = &setup;
+    let prims = primitives(setup);
+    let metrics = lycoris_engine::message::layout::SpacingTable::new(font);
+    let mut notes = Vec::new();
+    let mut runs: Vec<CardRun> = Vec::new();
+    for object in art.objects {
+        let Some(source) = run_source(page, card, object.content) else {
+            continue;
+        };
+        let Some(primitive) = prims.get(usize::from(object.object) - 1) else {
+            notes.push(format!(
+                "[overlay.camp-window-object-missing] {} object {} has no primitive in camp PAF \
+                 member {}",
+                art.class, object.object, art.setup_paf
+            ));
+            continue;
+        };
+        let style = camp_text_style(primitive.scale);
+        let mut laid = match source {
+            RunSource::Words(words) => lay_words(&words, style, &metrics)?,
+            source @ (RunSource::Packet(_) | RunSource::SkillPacket(_)) => {
+                let (packet, bytes) = match source {
+                    RunSource::Packet(packet) => (packet, page.packet(packet)),
+                    RunSource::SkillPacket(skill) => (
+                        u16::from(skill.saturating_sub(1)),
+                        page.skill_names.packet(skill),
+                    ),
+                    RunSource::Words(_) => unreachable!(),
+                };
+                let parsed = bytes.and_then(|bytes| {
+                    lycoris_engine::message::MessagePacket::parse(
+                        usize::from(packet),
+                        bytes,
+                        style,
+                        MAX_TOKENS,
+                    )
+                    .ok()
+                });
+                match parsed {
+                    Some(parsed) => parsed.simple_page_with_style([0, 0], style, &metrics),
+                    None => {
+                        notes.push(format!(
+                            "[overlay.camp-window-packet-unresolved] {} object {} wants camp                              message {} packet {}, which this session could not read",
+                            art.class,
+                            object.object,
+                            law::CAMP_MESSAGE_DATA,
+                            packet
+                        ));
+                        continue;
+                    }
+                }
+            }
+        };
+        if let law::CampContent::CampPacketWithLinePitch { pitch, .. } = object.content {
+            law::change_lines_pitch(&mut laid, i32::from(pitch));
+        }
+        let width = laid.extent[0];
+        let selected_candidate = match object.content {
+            law::CampContent::PartySelectRowName { row } => card
+                .selector_candidates
+                .get(usize::from(row))
+                .copied()
+                .unwrap_or(0),
+            law::CampContent::PartySelectCurrentName => card.character,
+            _ => 0,
+        };
+        let locked_current = match object.content {
+            law::CampContent::PartyRowName { row } if matches!(card.window, 13 | 20) => !card
+                .party_removable
+                .get(usize::from(row))
+                .copied()
+                .unwrap_or(false),
+            _ => false,
+        };
+        let colour = if object.content == law::CampContent::PartyInfoSkill
+            && card.info.is_some_and(|info| !info.skill_known)
+        {
+            0x6405_2350
+        } else if locked_current
+            || (selected_candidate != 0 && card.selected_party.contains(&selected_candidate))
+        {
+            law::PARTY_LIST_LOCKED_COLOUR
+        } else {
+            primitive.colour
+        };
+        runs.push(CardRun {
+            object: object.object,
+            priority: select_priority(primitive),
+            page: laid,
+            colour,
+            width,
+        });
+    }
+    // The row.
+    let (plate_x, plate_width) =
+        prims
+            .get(usize::from(art.plate) - 1)
+            .map_or((0, 0), |primitive| {
+                (
+                    i32::from(primitive.position[0]),
+                    sprites::scaled_extent(primitive.size[0], primitive.scale[0]),
+                )
+            });
+    let mut item_row = None;
+    let mut centering = None;
+    match art.row {
+        law::CampRow::ItemRow => {
+            let caption = run_width(&runs, item_law::OBJECT_CAPTION);
+            let name = run_width(&runs, item_law::OBJECT_NAME);
+            let row = item_law::row_layout(
+                plate_x,
+                plate_width,
+                i32::from(item_law::ICON_TILE),
+                caption,
+                name,
+            );
+            place(&mut runs, item_law::OBJECT_CAPTION, row.caption_x, &prims);
+            place(&mut runs, item_law::OBJECT_NAME, row.name_x, &prims);
+            item_row = Some(row);
+        }
+        law::CampRow::Centering { runs: count } => {
+            let ordered: Vec<u8> = art
+                .objects
+                .iter()
+                .filter(|object| runs.iter().any(|run| run.object == object.object))
+                .map(|object| object.object)
+                .collect();
+            let first = ordered.first().copied();
+            let second = if count >= 2 {
+                ordered.get(1).copied()
+            } else {
+                None
+            };
+            let first_width = first.map_or(0, |object| run_width(&runs, object));
+            let second_width = second.map(|object| run_width(&runs, object));
+            let row = law::centering_row(plate_x, plate_width, first_width, second_width);
+            if let Some(object) = first {
+                place(&mut runs, object, row.first_x, &prims);
+            }
+            if let (Some(object), Some(x)) = (second, row.second_x) {
+                place(&mut runs, object, x, &prims);
+            }
+            centering = Some(row);
+        }
+        law::CampRow::Authored => {
+            let objects: Vec<u8> = runs.iter().map(|run| run.object).collect();
+            for object in objects {
+                let x = prims
+                    .get(usize::from(object) - 1)
+                    .map_or(0, |primitive| i32::from(primitive.position[0]));
+                place(&mut runs, object, x, &prims);
+            }
+        }
+    }
+    let mut slide = [0_i16, 0_i16];
+    let offset = page.setup_offset(art.setup_paf, widescreen);
+    slide[0] = slide[0].saturating_add(offset[0]);
+    slide[1] = slide[1].saturating_add(offset[1]);
+    for run in &mut runs {
+        lycoris_engine::message::window::translate_page(
+            &mut run.page,
+            [i32::from(slide[0]), i32::from(slide[1])],
+        );
+    }
+    Ok(CampCardLayout {
+        widescreen,
+        art,
+        runs,
+        slide,
+        item_row,
+        centering,
+        notes,
+    })
+}
+
+fn run_width(runs: &[CardRun], object: u8) -> i32 {
+    runs.iter()
+        .find(|run| run.object == object)
+        .map_or(0, |run| run.width)
+}
+
+fn place(runs: &mut [CardRun], object: u8, x: i32, prims: &[CardPrimitive]) {
+    let y = prims
+        .get(usize::from(object) - 1)
+        .map_or(0, |primitive| i32::from(primitive.position[1]));
+    let Some(run) = runs.iter_mut().find(|run| run.object == object) else {
+        return;
+    };
+    let shift = law::reflect_sprite_shift(&run.page, [x, y], law::MSG_ALIGN_OFFSET_X);
+    lycoris_engine::message::window::translate_page(&mut run.page, shift);
+}
+
+pub(crate) fn lay_words(
+    words: &[u16],
+    style: PageStyle,
+    metrics: &lycoris_engine::message::layout::SpacingTable,
+) -> io::Result<LaidPage> {
+    use lycoris_engine::message::tokens::walk_tokens;
+    let mut stream = Vec::new();
+    stream
+        .try_reserve_exact(words.len() * 2)
+        .map_err(io::Error::other)?;
+    for word in words {
+        stream.extend_from_slice(&word.to_le_bytes());
+    }
+    let tokens = walk_tokens(&stream, 0, MAX_TOKENS)?;
+    Ok(layout_page(&tokens, style, [0, 0], metrics))
+}
+
+enum RunSource {
+    Words(Vec<u16>),
+    Packet(u16),
+    SkillPacket(u8),
+}
+
+/// What one object's content resolves to, or `None` when the card hides it or
+/// it is not a text object at all.
+fn run_source(
+    page: &CampCardPage,
+    card: &lycoris_engine::message::camp_windows::CampCardState,
+    content: law::CampContent,
+) -> Option<RunSource> {
+    match content {
+        law::CampContent::CampPacket(packet)
+        | law::CampContent::CampPacketWithLinePitch { packet, .. } => {
+            Some(RunSource::Packet(packet))
+        }
+        law::CampContent::CampPacketFromCard => Some(RunSource::Packet(card.breakup_packet)),
+        law::CampContent::ItemName => Some(RunSource::Words(page.item_names.words(card.item))),
+        law::CampContent::CharaName => {
+            Some(RunSource::Words(page.chara_names.words(card.character)))
+        }
+        law::CampContent::PartyRowName { row } => {
+            let member = card.party().get(usize::from(row)).copied().unwrap_or(0);
+
+            (member != 0).then(|| RunSource::Words(page.chara_names.words(member)))
+        }
+        law::CampContent::PartySelectRowName { row } => {
+            let member = card
+                .selector_candidates
+                .get(usize::from(row))
+                .copied()
+                .unwrap_or(0);
+            if row >= card.selector_candidate_len {
+                None
+            } else if member == 0 {
+                Some(RunSource::Packet(56))
+            } else {
+                Some(RunSource::Words(page.chara_names.words(member)))
+            }
+        }
+        // The eleventh item is a transient scrolling row, not a second
+        // rendering of the selected character.
+        law::CampContent::PartySelectCurrentName => None,
+        law::CampContent::PartyInfoName => card
+            .info
+            .map(|info| RunSource::Words(page.chara_names.words(info.character))),
+        law::CampContent::PartyInfoSkill => card
+            .info
+            .and_then(|info| u8::try_from(info.skill).ok())
+            .filter(|skill| (1..40).contains(skill))
+            .map(RunSource::SkillPacket),
+        law::CampContent::Plate
+        | law::CampContent::ItemIcon
+        | law::CampContent::Number { .. }
+        | law::CampContent::NumberCleared
+        | law::CampContent::PartyInfoNumber { .. }
+        | law::CampContent::PartyInfoPortrait
+        | law::CampContent::PartyInfoGauge
+        | law::CampContent::Hidden => None,
+    }
+}
+
+/// The native animation sequences edit the existing setup primitive pool.
+/// Replay reached command blocks over that pool, including each object's
+/// authored colour/alpha changes. Exit starts from the completed entry pose.
+pub(crate) fn animated_setup(
+    page: &CampCardPage,
+    setup: &paf::Paf,
+    entry: u16,
+    exit: u16,
+    clock: f32,
+    exiting: bool,
+) -> paf::Paf {
+    let mut composed = setup.clone();
+    let mut append = |id: u16, clock: f32| {
+        if let Some(animation) = page.member(id) {
+            replay_paf_animation(&mut composed, animation, clock);
+        }
+    };
+    append(entry, if exiting { f32::MAX } else { clock });
+    if exiting {
+        append(exit, clock);
+    }
+    composed
+}
+
+/// Replay reached commands over an existing PAF pool, retaining each object's
+/// authored movement/colour rather than treating the animation as a new setup.
+pub(crate) fn replay_paf_animation(composed: &mut paf::Paf, animation: &paf::Paf, clock: f32) {
+    composed.compose_animation(animation, clock);
+}
+
+/// Quads one card placed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CampCardQuads {
+    pub plate: usize,
+
+    pub cursor: usize,
+    pub icon: usize,
+    pub digits: usize,
+    pub glyphs: usize,
+}
+
+impl CampCardQuads {
+    #[must_use]
+    pub const fn total(self) -> usize {
+        self.plate + self.cursor + self.icon + self.digits + self.glyphs
+    }
+}
+
+/// Draw one live camp card.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_camp_card(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    font: &Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    card: &lycoris_engine::message::camp_windows::CampCardState,
+    layout: &CampCardLayout,
+    diagnostics: &mut Vec<String>,
+    cursor: Option<&lycoris_engine::cursor_orbit::CampCursor>,
+) -> io::Result<CampCardQuads> {
+    let art = layout.art;
+    let Some(setup) = page.member(art.setup_paf) else {
+        return Ok(CampCardQuads::default());
+    };
+    let setup = animated_setup(
+        page,
+        setup,
+        art.entry_paf,
+        art.exit_paf,
+        card.clock(),
+        card.exiting,
+    );
+    let setup = &setup;
+    let prims = primitives(setup);
+    let mut quads = CampCardQuads::default();
+    let mut sequence = CARD_FIRST_SEQUENCE + card.window * 256 + u32::from(card.variant) * 1024;
+
+    // ---- the plate primitives, straight from the PAF ------------------------
+    let hidden = paf_draw::PrimitiveOverride {
+        hide: true,
+        ..Default::default()
+    };
+    let shown = paf_draw::PrimitiveOverride::default();
+    let draw = paf_draw::SequenceDraw {
+        paf: setup,
+        clock: 0.0,
+        offset: [0, 0],
+        seed: 0,
+        priority: CARD_PLATE_PRIORITY,
+        colour: None,
+        scale: None,
+        translate: layout.slide,
+    };
+    let mut resolved_slots = Vec::new();
+    for object in art.objects {
+        if object.content != law::CampContent::Plate {
+            continue;
+        }
+        let index = usize::from(object.object) - 1;
+        let Some(primitive) = prims.get(index) else {
+            continue;
+        };
+        let Some(word) = primitive.page else {
+            continue;
+        };
+        let slot = word.texture_slot(
+            CAMP_SEQUENCE_PAGE_BASE,
+            u16::try_from(FALLBACK_TEXTURE_SLOT).unwrap_or(1),
+        );
+        let (_, named) = page.page_for(slot);
+        let binding = word.binding(paf::PSMT8H);
+        let reference = camp_page_reference(page, word, images)?;
+        let mut table = vec![hidden; prims.len().max(index + 1)];
+        if let Some(entry) = table.get_mut(index) {
+            *entry = shown;
+        }
+        let draw = paf_draw::SequenceDraw {
+            priority: camp_priority(card, primitive, CARD_PLATE_PRIORITY),
+            ..draw
+        };
+        if card.party_panel == Some(law::PartyPanel::Info) && (12..=16).contains(&object.object) {
+            let rank = card.info.map_or(0, |info| info.skill_rank);
+            if object.object - 12 < rank {
+                table[index].corner_colours =
+                    Some([if rank == 5 { 0x8005_3264 } else { 0x8000_6480 }; 4]);
+            }
+        }
+        let composed = paf_draw::sequence_items_with(&draw, Some(reference), sequence, &table)?;
+        quads.plate += composed.items.len();
+        sequence = sequence.saturating_add(8);
+        items.extend(composed.items);
+        resolved_slots.push((object.object, slot, named, binding.csa));
+    }
+
+    let cursor_target = match (card.party_panel, card.party_focus) {
+        (Some(law::PartyPanel::CurrentParty), law::PartyFocus::CurrentParty) => {
+            Some(if card.party_cursor < 4 {
+                9 + card.party_cursor
+            } else {
+                14
+            })
+        }
+        (Some(law::PartyPanel::Friends), law::PartyFocus::Friends) => {
+            Some(law::PARTY_SELECT_FIRST_TARGET + card.cursor_row)
+        }
+        (Some(law::PartyPanel::Confirm), law::PartyFocus::Confirm) => Some(7 + card.confirm_cursor),
+        _ => None,
+    };
+    if let Some(target) = cursor_target.and_then(|object| prims.get(usize::from(object) - 1)) {
+        let before = items.len();
+        draw_select_cursor(
+            items,
+            images,
+            page,
+            target,
+            layout.slide,
+            &mut sequence,
+            cursor,
+            true,
+        )?;
+        quads.cursor += items.len() - before;
+    }
+
+    // ---- the icon -----------------------------------------------------------
+    for object in art.objects {
+        if object.content != law::CampContent::ItemIcon {
+            continue;
+        }
+        match page.icons.icon(card.item) {
+            Some(icon) => {
+                let binding = paf::PageBinding {
+                    psm: page
+                        .icon_page
+                        .image(MAX_PAGE_BYTES)
+                        .map(|image| u8::try_from(image.psm).unwrap_or(paf::PSMT4HL))
+                        .unwrap_or(paf::PSMT4HL),
+                    tcc: item_law::ICON_TCC,
+                    tfx: item_law::ICON_TFX,
+                    four_bit: true,
+                    clut_block: 0,
+                    csa: icon.palette,
+                    nibble: None,
+                };
+                let rgba = page.icon_page.rgba(
+                    &binding,
+                    MAX_PAGE_BYTES,
+                    MAX_PAGE_TEXELS,
+                    MAX_PAGE_BYTES,
+                )?;
+                let key = CampCardPage::page_key(
+                    u32::from(lycoris_session_assets::item_window::ICON_TEXTURE_SLOT),
+                    &binding,
+                );
+                if !images.iter().any(|held| held.key == key) {
+                    images.push(OverlayImage::new(key, &rgba)?);
+                }
+                let uv = sprites::page_uv(icon.source_uv, icon.size, rgba.dimensions)?;
+                let authored_y = prims
+                    .get(usize::from(object.object) - 1)
+                    .map_or(0, |primitive| i32::from(primitive.position[1]));
+                let x = layout.item_row.map_or(0, |row| row.icon_x) + i32::from(layout.slide[0]);
+                let y = authored_y + item_law::ICON_Y_LIFT + i32::from(layout.slide[1]);
+                let placed = sprites::plane_sprite(
+                    [
+                        i16::try_from(x).unwrap_or(i16::MAX),
+                        i16::try_from(y).unwrap_or(i16::MAX),
+                    ],
+                    [0, 0],
+                    icon.size,
+                    [1.0, 1.0],
+                );
+                let mut quad = overlay::plane_quad(
+                    placed.rect,
+                    [law::CAMP_TEXT_COLOUR; 4],
+                    Some(TextureRef { key, uv }),
+                    CARD_CONTENT_PRIORITY,
+                    sequence,
+                );
+                quad.alpha = overlay::fade_alpha();
+                quad.blend = lycoris_render::blend::BlendMode::Alpha;
+                items.push(quad);
+                sequence = sequence.saturating_add(1);
+                quads.icon += 1;
+                diagnostics.push(format!(
+                    "[overlay.camp-window-icon] item {} kind {} group {} takes icon tile {} at uv {:?} through PaletteData selector {} (set item icon usa:)",
+                    card.item, icon.kind, icon.group, icon.tile, icon.source_uv, icon.palette
+                ));
+            }
+            None => diagnostics.push(format!(
+                "[overlay.camp-window-icon-unresolved] chara-parameter kind 5 has no record for item {}, so set item icon has no tile and none is invented",
+                card.item
+            )),
+        }
+    }
+
+    if card.party_panel == Some(law::PartyPanel::Info)
+        && let Some(info) = card.info
+    {
+        if let (Some(primitive), Some(face)) =
+            (prims.get(4), page.face_icons.icon(info.character, 0)?)
+        {
+            let psm = face.image(MAX_PAGE_BYTES)?.psm as u8;
+            let binding = paf::PageBinding {
+                psm,
+                tcc: 1,
+                tfx: 0,
+                four_bit: psm == 0x14,
+                clut_block: 0,
+                csa: 0,
+                nibble: None,
+            };
+            let rgba = face
+                .rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)
+                .map_err(|error| {
+                    other(format!(
+                        "party portrait {} psm {psm:#x}: {error}",
+                        info.character
+                    ))
+                })?;
+            let key = TextureKey {
+                id: PAGE_FIRST_KEY + 0x0030_0000 + u64::from(info.character),
+                revision: 1,
+            };
+            if !images.iter().any(|held| held.key == key) {
+                images.push(OverlayImage::new(key, &rgba)?);
+            }
+            let uv = sprites::page_uv([0, 0], primitive.size, rgba.dimensions)?;
+            let placed = sprites::plane_sprite(
+                [
+                    primitive.position[0].saturating_add(layout.slide[0]),
+                    primitive.position[1].saturating_add(layout.slide[1]),
+                ],
+                [0, 0],
+                primitive.size,
+                primitive.scale,
+            );
+            let mut quad = overlay::plane_quad(
+                placed.rect,
+                [primitive.colour; 4],
+                Some(TextureRef { key, uv }),
+                camp_priority(card, primitive, CARD_CONTENT_PRIORITY),
+                sequence,
+            );
+            quad.alpha = overlay::fade_alpha();
+            quad.blend = lycoris_render::blend::BlendMode::Alpha;
+            items.push(quad);
+            sequence += 1;
+            quads.icon += 1;
+        }
+        if let Some(primitive) = prims.get(8)
+            && let Some(word) = primitive.page
+        {
+            let reference = camp_page_reference(page, word, images)?;
+            let mut overrides = vec![hidden; prims.len()];
+            let ratio = if info.max_hp == 0 {
+                0.0
+            } else {
+                (info.hp as f32 / info.max_hp as f32).clamp(0.0, 1.0)
+            };
+            overrides[8] = paf_draw::PrimitiveOverride {
+                show: true,
+                scale: Some([primitive.scale[0] * ratio, primitive.scale[1]]),
+                ..Default::default()
+            };
+            let draw = paf_draw::SequenceDraw {
+                paf: setup,
+                clock: 0.0,
+                offset: [0, 0],
+                seed: 0,
+                priority: camp_priority(card, primitive, CARD_CONTENT_PRIORITY),
+                colour: None,
+                scale: None,
+                translate: layout.slide,
+            };
+            let composed =
+                paf_draw::sequence_items_with(&draw, Some(reference), sequence, &overrides)?;
+            sequence += composed.items.len() as u32;
+            quads.plate += composed.items.len();
+            items.extend(composed.items);
+        }
+    }
+
+    // ---- the number strip ---------------------------------------------------
+    for object in art.objects {
+        let (value, digits) = match object.content {
+            law::CampContent::Number { digits } => (card.money, digits),
+            law::CampContent::PartyInfoNumber { field, digits } => {
+                let Some(info) = card.info else {
+                    continue;
+                };
+                let value = match field {
+                    7 => i64::from(info.level),
+                    10 => i64::from(info.hp),
+                    18 => i64::from(info.experience_left),
+                    24 => i64::from(info.strength),
+                    25 => i64::from(info.defense),
+                    26 => i64::from(info.evasion),
+                    27 => i64::from(info.luck),
+                    _ => 0,
+                };
+                (value, digits)
+            }
+            _ => continue,
+        };
+        let Some(primitive) = prims.get(usize::from(object.object) - 1) else {
+            continue;
+        };
+        let fraction = matches!(
+            object.content,
+            law::CampContent::PartyInfoNumber { field: 10, .. }
+        );
+        let number_scale = if fraction {
+            [primitive.scale[1]; 2]
+        } else {
+            primitive.scale
+        };
+        let strip = if fraction {
+            law::number_fraction(
+                value,
+                card.info.map_or(0, |info| i64::from(info.max_hp)),
+                digits,
+                number_scale[0],
+            )
+        } else {
+            law::number_digits(value, digits, number_scale[0])
+        };
+        if strip.is_empty() {
+            continue;
+        }
+        let binding = paf::PageBinding {
+            psm: law::NUMBER_TEX_INFO.page as u8,
+            tcc: 1,
+            tfx: 0,
+            four_bit: true,
+            clut_block: 0,
+            csa: law::NUMBER_TEX_INFO.clut,
+            nibble: Some(paf::Nibble::Low),
+        };
+        let key = CampCardPage::page_key(u32::from(law::NUMBER_TEX_INFO.slot), &binding);
+        let dimensions = if let Some(image) = images.iter().find(|held| held.key == key) {
+            image.dimensions
+        } else {
+            let rgba =
+                page.camp_page
+                    .rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
+            let dimensions = rgba.dimensions;
+            images.push(OverlayImage::new(key, &rgba)?);
+            dimensions
+        };
+        let base = primitive.position;
+        for digit in strip {
+            if digit.hidden {
+                continue;
+            }
+            let size = [law::NUMBER_TEX_INFO.width, law::NUMBER_TEX_INFO.height];
+            let uv = sprites::page_uv([digit.u, digit.v], size, dimensions)?;
+            let placed = sprites::plane_sprite(
+                [
+                    base[0].saturating_add(i16::try_from(digit.x).unwrap_or(0)) + layout.slide[0],
+                    base[1] + layout.slide[1],
+                ],
+                [0, 0],
+                size,
+                number_scale,
+            );
+            let mut quad = overlay::plane_quad(
+                placed.rect,
+                [primitive.colour; 4],
+                Some(TextureRef { key, uv }),
+                camp_priority(card, primitive, CARD_CONTENT_PRIORITY),
+                sequence,
+            );
+            quad.alpha = overlay::fade_alpha();
+            quad.blend = lycoris_render::blend::BlendMode::Alpha;
+            items.push(quad);
+            sequence = sequence.saturating_add(1);
+            quads.digits += 1;
+        }
+        diagnostics.push(format!(
+            "[overlay.camp-window-number] {} drew {} digit(s) of {} from 2-D texture slot {} at V {} through CLUT selector {} (set number usa:, get num tex info usa:)",
+            art.class,
+            quads.digits,
+            card.money,
+            law::NUMBER_TEX_INFO.slot,
+            law::NUMBER_TEX_INFO.v,
+            law::NUMBER_TEX_INFO.clut,
+        ));
+    }
+
+    // ---- the text runs ------------------------------------------------------
+    let bank = camp_text_bank();
+    let mut slots = Vec::new();
+    for run in &layout.runs {
+        slots.extend(page_slots(&run.page, run.page.drawn, bank));
+    }
+    if !slots.is_empty() {
+        // Several camp cards coexist in window 13. The renderer caches by
+        // texture ID, so their independently sized glyph atlases need distinct
+        // IDs as well as content revisions.
+        let atlas_key = PAGE_FIRST_KEY
+            + 0x0010_0000
+            + u64::from(card.window) * 0x1000
+            + u64::from(card.variant) * 0x100;
+        let (atlases, atlas_images) = build_atlases(font, None, &slots, atlas_key, raster)?;
+        for image in atlas_images {
+            if !images.iter().any(|held| held.key == image.key) {
+                images.push(image);
+            }
+        }
+        for run in &layout.runs {
+            let mut missing = Vec::new();
+            let glyphs = text_layout::page_quads_in_bank(
+                &run.page,
+                &atlases,
+                run.page.drawn,
+                bank,
+                &mut missing,
+            )?;
+            for quad in &glyphs {
+                items.push(overlay::glyph_quad_at(
+                    quad.rect,
+                    run.colour,
+                    quad.texture,
+                    prims
+                        .get(usize::from(run.object) - 1)
+                        .map_or(CARD_CONTENT_PRIORITY, |p| {
+                            camp_priority(card, p, CARD_CONTENT_PRIORITY)
+                        }),
+                    sequence,
+                ));
+                sequence = sequence.saturating_add(1);
+            }
+            quads.glyphs += glyphs.len();
+            // Probe for `camp.name-run-pen-overshoot`: the laid pen against
+            // the rectangles actually placed, so the 0.746 the font-spacing
+            // note measured can be attributed to a side.
+            if let (Some(first), Some(last)) = (glyphs.first(), glyphs.last()) {
+                diagnostics.push(format!(
+                    "[overlay.camp-window-run] object {} laid extent {} box {:?} first rect                      {:?} last rect {:?} placed {}",
+                    run.object,
+                    run.width,
+                    run.page.style.dimensions.box_size(),
+                    (first.rect.x, first.rect.width),
+                    (last.rect.x, last.rect.width),
+                    glyphs.len(),
+                ));
+            }
+            if !missing.is_empty() {
+                diagnostics.push(format!(
+                    "[overlay.camp-window-glyph-missing] {} object {} has {} word(s) with no tile \
+                     in the attached font",
+                    art.class,
+                    run.object,
+                    missing.len()
+                ));
+            }
+        }
+    }
+    crate::party_window_decor::draw_party_decor(
+        items,
+        images,
+        page,
+        font,
+        raster,
+        card,
+        layout.widescreen,
+        diagnostics,
+    )?;
+    diagnostics.extend(layout.notes.iter().cloned());
+    diagnostics.push(format!(
+        "[overlay.camp-window] {} (window {} variant {}) drew {} plate, {} cursor, {} icon, {} digit and {} glyph quad(s) from camp PAF member {}/{}; slide {:?}, clock {:.1}, CLUT bank {bank} (get clut num+1), plate slot(s) {:?}, runs {:?}, item row {:?}, centering {:?}",
+        art.class,
+        card.window,
+        card.variant,
+        quads.plate,
+        quads.cursor,
+        quads.icon,
+        quads.digits,
+        quads.glyphs,
+        art.setup_paf,
+        art.entry_paf,
+        layout.slide,
+        card.clock(),
+        resolved_slots,
+        layout
+            .runs
+            .iter()
+            .map(|run| (run.object, run.width, run.page.extent))
+            .collect::<Vec<_>>(),
+        layout.item_row,
+        layout.centering,
+    ));
+    Ok(quads)
+}
+
+type MapNameKey = (u32, u16);
+type MapNameResult = Result<std::sync::Arc<[u8]>, String>;
+
+/// Only owned requests/results cross threads; the non-Send source is opened
+/// and retained on the loader thread. Drawing never reads or decodes assets.
+pub struct MapNamePackets {
+    requests: std::sync::mpsc::SyncSender<MapNameKey>,
+    results: std::sync::Mutex<std::sync::mpsc::Receiver<(MapNameKey, MapNameResult)>>,
+    cache: std::sync::Mutex<std::collections::BTreeMap<MapNameKey, Option<MapNameResult>>>,
+}
+
+fn load_map_name_packet(
+    source: &dyn AssetSource,
+    build: GameBuild,
+    map: u32,
+    packet: u16,
+) -> io::Result<std::sync::Arc<[u8]>> {
+    let archive = lycoris_assets::map_archive::PreparedMapArchive::load_in_session(
+        source,
+        map,
+        MAX_OVERLAY_ASSET_BYTES,
+    )?
+    .ok_or_else(|| io::Error::other("map-name archive missing"))?;
+    let container = archive
+        .decode_attachment(6, MAX_OVERLAY_ASSET_BYTES)?
+        .ok_or_else(|| io::Error::other("map-name RMF attachment missing"))?;
+    let asset = lycoris_session_assets::message_asset_from_rmf(&container, packet, build)?
+        .ok_or_else(|| io::Error::other("map-name packet missing"))?;
+    Ok(asset.packet)
+}
+
+impl MapNamePackets {
+    pub fn new(path: std::path::PathBuf, build: GameBuild) -> Self {
+        let (requests, receive) = std::sync::mpsc::sync_channel::<MapNameKey>(32);
+        let (send, results) = std::sync::mpsc::sync_channel(32);
+        std::thread::spawn(move || {
+            let source = lycoris_formats::source::open_source(
+                &path,
+                lycoris_formats::source::DEFAULT_READ_LIMIT,
+            )
+            .map_err(|error| error.to_string());
+            while let Ok(key) = receive.recv() {
+                let result = match source.as_ref() {
+                    Ok(source) => load_map_name_packet(source.as_ref(), build, key.0, key.1)
+                        .map_err(|error| error.to_string()),
+                    Err(error) => Err(error.clone()),
+                };
+                if send.send((key, result)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            requests,
+            results: std::sync::Mutex::new(results),
+            cache: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }
+    }
+
+    /// None means an asynchronous load is pending, not a missing packet.
+    pub fn packet(&self, map: u32, packet: u16) -> io::Result<Option<std::sync::Arc<[u8]>>> {
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| io::Error::other("map-name cache poisoned"))?;
+        let results = self
+            .results
+            .lock()
+            .map_err(|_| io::Error::other("map-name results poisoned"))?;
+        while let Ok((key, result)) = results.try_recv() {
+            cache.insert(key, Some(result));
+        }
+        let key = (map, packet);
+        if !cache.contains_key(&key) {
+            if cache.len() >= 32 {
+                cache.retain(|_, result| result.is_none());
+            }
+            match self.requests.try_send(key) {
+                Ok(()) => {
+                    cache.insert(key, None);
+                }
+                Err(std::sync::mpsc::TrySendError::Full(_)) => return Ok(None),
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                    return Err(io::Error::other("map-name loader stopped"));
+                }
+            }
+        }
+        match cache.get(&key).and_then(Option::as_ref) {
+            Some(Ok(raw)) => Ok(Some(raw.clone())),
+            Some(Err(error)) => Err(io::Error::other(error.clone())),
+            None => Ok(None),
+        }
+    }
+}
+
+pub fn draw_map_name_text(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    raw: &[u8],
+    snapshot: &lycoris_engine::message::window_camp::MapNameSnapshot,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+) -> io::Result<usize> {
+    use lycoris_engine::message::window_camp::name_plate as plate;
+    use lycoris_engine::message::{
+        MessagePacket,
+        layout::{PageStyle, SpacingTable},
+    };
+    let style = PageStyle {
+        colour: plate::TEXT_COLOUR,
+        speed: 0,
+        ..PageStyle::default()
+    };
+    let packet = MessagePacket::parse(usize::from(snapshot.packet), raw, style, MAX_TOKENS)?;
+    let metrics = SpacingTable::new(font);
+    let page = packet.simple_page_with_style([0, 0], style, &metrics);
+
+    let (first, width) = map_name_glyph_span(&page);
+    let offset = [
+        i32::from(snapshot.x) + if snapshot.mirror { -20 - width } else { 20 } - first[0],
+        i32::from(snapshot.y) - 6 - first[1],
+    ];
+    let slots = page_slots(&page, page.drawn, plate::TEXT_CLUT_BANK);
+    let (atlases, uploads) =
+        build_atlases(font, None, &slots, PAGE_FIRST_KEY + 0x0020_0000, raster)?;
+    images.extend(uploads);
+    let mut missing = Vec::new();
+    let glyphs = text_layout::page_quads_in_bank(
+        &page,
+        &atlases,
+        page.drawn,
+        plate::TEXT_CLUT_BANK,
+        &mut missing,
+    )?;
+    let alpha = snapshot.text_alpha().clamp(0.0, 128.0) as u32;
+    for (index, glyph) in glyphs.iter().enumerate() {
+        let mut rect = glyph.rect;
+        rect.x += offset[0];
+        rect.y += offset[1];
+        let mut shadow = rect;
+        shadow.x += 2;
+        shadow.y += 2;
+        items.push(overlay::glyph_quad_at(
+            shadow,
+            ((alpha as f32 * plate::TEXT_SHADOW_SHARE) as u32) << 24,
+            glyph.texture,
+            plate::PRIORITY.1,
+            CARD_FIRST_SEQUENCE + 0x5000 + index as u32 * 2,
+        ));
+        items.push(overlay::glyph_quad_at(
+            rect,
+            (alpha << 24) | plate::TEXT_COLOUR,
+            glyph.texture,
+            plate::PRIORITY.1,
+            CARD_FIRST_SEQUENCE + 0x5001 + index as u32 * 2,
+        ));
+    }
+    Ok(glyphs.len())
+}
+
+/// Native primitive span: spaces advance the pen but do not create sprites.
+fn map_name_glyph_span(page: &lycoris_engine::message::layout::LaidPage) -> ([i32; 2], i32) {
+    use lycoris_engine::message::layout::DrawKind;
+    let mut rects = page
+        .revealed_glyphs(page.drawn)
+        .filter(|glyph| glyph.kind == DrawKind::Glyph)
+        .map(text_layout::glyph_rect);
+    let Some(first) = rects.next() else {
+        return ([0, 0], 0);
+    };
+    let last = rects.last().unwrap_or(first);
+    ([first.x, first.y], last.x + last.width - first.x)
+}
+
+pub fn map_name_full_width(font: &Font, raw: &[u8], packet: u16) -> io::Result<i32> {
+    use lycoris_engine::message::{
+        MessagePacket,
+        layout::{PageStyle, SpacingTable},
+    };
+    let style = PageStyle::default();
+    let packet = MessagePacket::parse(usize::from(packet), raw, style, MAX_TOKENS)?;
+    let page = packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font));
+    Ok(map_name_glyph_span(&page).1.saturating_add(60).max(256))
+}
+
+pub fn draw_map_name_plate(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    snapshot: &lycoris_engine::message::window_camp::MapNameSnapshot,
+    full_width: i32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    use lycoris_engine::message::window_camp::name_plate as plate;
+    if snapshot.width <= 0 {
+        return Ok(0);
+    }
+    let (tcc, tfx, selector, psm) = plate::TEXTURE_PAGE;
+    let four_bit = lycoris_formats::paf::is_four_bit_psm(psm);
+    let binding = paf::PageBinding {
+        psm,
+        tcc,
+        tfx,
+        four_bit,
+        clut_block: 0,
+        csa: selector,
+        nibble: match psm {
+            paf::PSMT4HL => Some(paf::Nibble::Low),
+            paf::PSMT4HH => Some(paf::Nibble::High),
+            _ => None,
+        },
+    };
+    let rgba = page
+        .plate_page
+        .rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
+    let key = CampCardPage::page_key(plate::TEXTURE_SLOT, &binding);
+    if !images.iter().any(|held| held.key == key) {
+        images.push(OverlayImage::new(key, &rgba)?);
+    }
+
+    let x = i32::from(snapshot.x) - if snapshot.mirror { full_width } else { 0 };
+    let placed = sprites::plane_sprite(
+        [i16::try_from(x).unwrap_or(i16::MIN), snapshot.y],
+        [0, 0],
+        [
+            u16::try_from(snapshot.width.saturating_mul(full_width) / plate::FULL_WIDTH)
+                .unwrap_or(0),
+            u16::try_from(plate::HEIGHT).unwrap_or(0),
+        ],
+        [1.0, 1.0],
+    );
+    let uv = sprites::page_uv(
+        [0, 193],
+        [
+            u16::try_from(snapshot.width).unwrap_or(0),
+            u16::try_from(plate::HEIGHT).unwrap_or(0),
+        ],
+        rgba.dimensions,
+    )?;
+    let [left, right] = snapshot.plate_alpha;
+    let corner = |alpha: u8| (u32::from(alpha) << 24) | 0x0080_8080;
+    let mut quad = overlay::plane_quad(
+        placed.rect,
+        [corner(left), corner(right), corner(left), corner(right)],
+        Some(TextureRef { key, uv }),
+        plate::PRIORITY.0,
+        CARD_FIRST_SEQUENCE + 0x4000,
+    );
+    quad.alpha = overlay::fade_alpha();
+    quad.blend = lycoris_render::blend::BlendMode::Alpha;
+    items.push(quad);
+    diagnostics.push(format!(
+        "[overlay.map-name-plate] map {} phase {:?} width {} position ({}, {}) packet {}",
+        snapshot.map, snapshot.phase, snapshot.width, x, snapshot.y, snapshot.packet,
+    ));
+    Ok(1)
+}
+
+/// Resolve a source camp sprite's texture page with the same binding as its plate.
+pub(crate) fn camp_page_reference(
+    page: &CampCardPage,
+    word: paf::TexturePage,
+    images: &mut Vec<OverlayImage>,
+) -> io::Result<paf_draw::PageRef> {
+    let slot = word.texture_slot(CAMP_SEQUENCE_PAGE_BASE, FALLBACK_TEXTURE_SLOT as u16);
+    let (source, named) = page.page_for(slot);
+    let binding = word.binding(paf::PSMT8H);
+    let key = CampCardPage::page_key(named, &binding);
+    if let Some(image) = images.iter().find(|held| held.key == key) {
+        return Ok(paf_draw::PageRef {
+            key,
+            dimensions: image.dimensions,
+        });
+    }
+    let rgba = source
+        .rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)
+        .map_err(|error| other(format!("camp page {slot} binding {binding:?}: {error}")))?;
+    if !images.iter().any(|held| held.key == key) {
+        images.push(OverlayImage::new(key, &rgba)?);
+    }
+    Ok(paf_draw::PageRef {
+        key,
+        dimensions: rgba.dimensions,
+    })
+}
+
+/// Preserve source PAF Z ordering between the party manager's overlapping
+/// constituent windows. Other camp owners retain their existing overlay band.
+pub(crate) fn camp_priority(
+    card: &law::CampCardState,
+    primitive: &CardPrimitive,
+    fallback: u16,
+) -> u16 {
+    if matches!(card.window, 13 | 20) {
+        primitive.depth.saturating_sub(950).min(u32::from(u16::MAX)) as u16
+    } else {
+        fallback
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/item_window_draw/tests.rs"]
+mod tests;
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_item_select(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    font: &Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    state: &lycoris_engine::message::item_select_window::ItemSelectSnapshot,
+    widescreen: bool,
+    diagnostics: &mut Vec<String>,
+    cursor_owner: Option<&lycoris_engine::message::window::WindowCursor>,
+) -> io::Result<()> {
+    use lycoris_engine::message::item_select_window::{
+        ItemSelectFocus, ItemSelectKind, ItemSelectPhase,
+    };
+    let cursor = cursor_owner.map(|owner| &owner.cursor);
+    if matches!(
+        state.phase,
+        ItemSelectPhase::WaitingParameter | ItemSelectPhase::Finished
+    ) {
+        return Ok(());
+    }
+    let shop = state.kind == ItemSelectKind::Shop;
+    let setup_id = if shop {
+        if state.subtype == 9 { 106 } else { 70 }
+    } else if matches!(state.subtype, 1 | 3 | 5) {
+        22
+    } else {
+        10
+    };
+    let entry_id = if shop { 72 } else { 12 };
+    let exit_id = if shop { 74 } else { 14 };
+    let clock = if matches!(
+        state.phase,
+        ItemSelectPhase::Active | ItemSelectPhase::Decided
+    ) {
+        f32::MAX
+    } else {
+        state.phase_clock()
+    };
+    let exiting = state.phase == ItemSelectPhase::Exiting;
+    let revise = |id: u16| {
+        if widescreen && page.member(id + 1).is_some_and(|p| p.duration != u16::MAX) {
+            id + 1
+        } else {
+            id
+        }
+    };
+    let Some(setup) = page.member(revise(setup_id)) else {
+        return Ok(());
+    };
+    let setup = animated_setup(
+        page,
+        setup,
+        revise(entry_id),
+        revise(exit_id),
+        clock,
+        exiting,
+    );
+    let prims = primitives(&setup);
+    let shift = page.setup_offset(revise(setup_id), widescreen);
+    let mut seq = CARD_FIRST_SEQUENCE + 0x10000;
+    let mut runs = Vec::<CardRun>::new();
+    // Only the two frame layers and heading rule are static artwork. The
+    // remaining authored slots belong to icons, messages, numbers and cursors.
+    for object in [1, 2, if shop { 66 } else { 39 }] {
+        draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
+    }
+    let headings: Vec<(usize, u16)> = if shop {
+        vec![
+            (67, if state.subtype == 9 { 61 } else { 58 }),
+            (68, 59),
+            (69, 60),
+        ]
+    } else {
+        vec![(
+            40,
+            [9, 10, 7, 8, 11, 12, 13, 6]
+                .get(usize::from(state.subtype))
+                .copied()
+                .unwrap_or(6),
+        )]
+    };
+    for (object, packet) in headings {
+        select_packet_run(
+            &mut runs,
+            font,
+            &prims,
+            object,
+            page.packet(packet),
+            shift,
+            None,
+        )?;
+    }
+    for (row, item) in state.rows.iter().skip(state.first).take(8).enumerate() {
+        let object = 12 + row;
+        if item.item == 0 {
+            select_packet_run(
+                &mut runs,
+                font,
+                &prims,
+                object,
+                page.packet(25),
+                shift,
+                None,
+            )?;
+        } else {
+            if let Some(primitive) = prims.get(object - 1) {
+                let style = camp_text_style(primitive.scale);
+                let mut laid = lay_words(
+                    &page.item_names.words(item.item),
+                    style,
+                    &lycoris_engine::message::layout::SpacingTable::new(font),
+                )?;
+                let origin = [
+                    i32::from(primitive.position[0]),
+                    i32::from(primitive.position[1]),
+                ];
+                let delta = law::reflect_sprite_shift(&laid, origin, law::MSG_ALIGN_OFFSET_X);
+                lycoris_engine::message::window::translate_page(
+                    &mut laid,
+                    [
+                        delta[0] + i32::from(shift[0]),
+                        delta[1] + i32::from(shift[1]),
+                    ],
+                );
+                runs.push(CardRun {
+                    object: object as u8,
+                    priority: select_priority(primitive),
+                    width: laid.extent[0],
+                    page: laid,
+                    colour: if item.enabled {
+                        primitive.colour
+                    } else {
+                        0x8028_2828
+                    },
+                });
+            }
+            if let (Some(primitive), Some(icon)) = (prims.get(row + 2), page.icons.icon(item.item))
+            {
+                draw_select_icon(items, images, page, primitive, icon, shift, &mut seq)?;
+            }
+            if let Some(primitive) = prims.get(29 + row) {
+                draw_select_number(
+                    items,
+                    images,
+                    page,
+                    primitive,
+                    if shop {
+                        i64::from(item.price)
+                    } else {
+                        i64::from(item.count)
+                    },
+                    if shop { 8 } else { 2 },
+                    shift,
+                    &mut seq,
+                )?;
+            }
+            if shop && let Some(primitive) = prims.get(38 + row) {
+                draw_select_number(
+                    items,
+                    images,
+                    page,
+                    primitive,
+                    i64::from(if state.subtype == 9 {
+                        u16::from(item.count)
+                    } else {
+                        item.owned
+                    }),
+                    2,
+                    shift,
+                    &mut seq,
+                )?;
+            }
+
+            if shop && item.owned_marker {
+                draw_select_primitive(items, images, page, &setup, 57 + row, shift, &mut seq)?;
+            }
+        }
+    }
+    if !state.rows.is_empty() && state.focus == ItemSelectFocus::List {
+        let row = state.cursor.saturating_sub(state.first).min(7);
+
+        if let Some(target) = prims.get(20 + row) {
+            draw_select_cursor(items, images, page, target, shift, &mut seq, cursor, true)?;
+        }
+    }
+    if let Some(line) = cursor_owner.and_then(|owner| owner.held_list_line)
+        && let Some(target) = prims.get(20 + line.visible_row)
+    {
+        // The held parent underline is a separate native window; drawing it
+        // must not duplicate the feather/orbit now owned by the child.
+        draw_select_line(items, images, page, target, shift, &mut seq, line.clock())?;
+    }
+    let info_id = if shop { 82 } else { 30 };
+    if let Some(info) = page.member(revise(info_id)) {
+        let info = animated_setup(
+            page,
+            info,
+            revise(info_id + 2),
+            revise(info_id + 4),
+            clock,
+            exiting,
+        );
+        let info_prims = primitives(&info);
+        let info_shift = page.setup_offset(revise(info_id), widescreen);
+        for object in [1, 2] {
+            draw_select_primitive(items, images, page, &info, object, info_shift, &mut seq)?;
+        }
+        if let Some(row) = state.rows.get(state.cursor) {
+            let bytes = if row.item == 0 {
+                page.packet(26)
+            } else {
+                page.item_descriptions.packet(row.item)
+            };
+            select_packet_run(&mut runs, font, &info_prims, 3, bytes, info_shift, Some(28))?;
+        }
+    }
+
+    if shop && let Some(money) = page.member(revise(130)) {
+        let money = animated_setup(page, money, revise(132), revise(134), clock, exiting);
+        let money_shift = page.setup_offset(revise(130), widescreen);
+        for object in [1, 2, 4] {
+            draw_select_primitive(items, images, page, &money, object, money_shift, &mut seq)?;
+        }
+        if let Some(primitive) = primitives(&money).get(2) {
+            draw_select_number(
+                items,
+                images,
+                page,
+                primitive,
+                state.money_shown,
+                8,
+                money_shift,
+                &mut seq,
+            )?;
+        }
+    }
+    let modal_clock = state.focus_clock();
+    // OnPush copies the selected price object's anchor once. The count card
+    // does not inherit later movement of the list during a window exit.
+    let quantity_targets = if shop {
+        page.member(revise(setup_id)).map(|base| {
+            primitives(&animated_setup(
+                page,
+                base,
+                revise(entry_id),
+                revise(exit_id),
+                f32::MAX,
+                false,
+            ))
+        })
+    } else {
+        None
+    };
+    // The departing card owns its values: inventory/money may already have
+    // changed, or the list may have moved to another row while the exit runs.
+    for departing in [false, true] {
+        let outgoing = state.outgoing_values;
+        let quantity_visible = if departing {
+            outgoing.is_some_and(|values| values.closing_quantity)
+        } else {
+            shop && matches!(
+                state.focus,
+                ItemSelectFocus::Quantity | ItemSelectFocus::Confirm
+            )
+        };
+        if !quantity_visible {
+            continue;
+        }
+        let quantity_clock = if departing {
+            state.outgoing_focus_clock()
+        } else if state.focus == ItemSelectFocus::Confirm {
+            f32::MAX
+        } else {
+            modal_clock
+        };
+        let (visible_row, quantity_value, unit_price, money_value) = if departing {
+            let values = outgoing.expect("departing quantity has retained values");
+            (
+                values.visible_row,
+                values.quantity,
+                values.unit_price,
+                values.money,
+            )
+        } else {
+            (
+                state.cursor.saturating_sub(state.first).min(7),
+                state.quantity,
+                state.rows.get(state.cursor).map_or(0, |row| row.price),
+                state.money,
+            )
+        };
+        if let Some(quantity) = page.member(revise(110)) {
+            let quantity = animated_setup(
+                page,
+                quantity,
+                revise(112),
+                revise(116),
+                quantity_clock,
+                departing,
+            );
+            if let Some(target) = quantity_targets
+                .as_ref()
+                .and_then(|targets| targets.get(29 + visible_row))
+            {
+                let anchor = [target.position[0] + shift[0], target.position[1] + shift[1]];
+                for object in [1, 2] {
+                    draw_select_quarter_turn_primitive(
+                        items, images, page, &quantity, object, anchor, &mut seq,
+                    )?;
+                }
+                if let Some(p) = primitives(&quantity).get(2) {
+                    draw_select_number(
+                        items,
+                        images,
+                        page,
+                        p,
+                        i64::from(quantity_value),
+                        2,
+                        anchor,
+                        &mut seq,
+                    )?;
+                }
+
+                if !departing
+                    && state.focus == ItemSelectFocus::Quantity
+                    && let Some(target) = primitives(&quantity).get(3)
+                {
+                    draw_select_cursor(
+                        items, images, page, target, anchor, &mut seq, cursor, false,
+                    )?;
+                }
+            }
+        }
+        if let Some(subtotal) = page.member(revise(150)) {
+            let subtotal = animated_setup(
+                page,
+                subtotal,
+                revise(152),
+                revise(154),
+                quantity_clock,
+                departing,
+            );
+            let subtotal_prims = primitives(&subtotal);
+            let offset = page.setup_offset(revise(150), widescreen);
+            for object in [1, 2, 4, 7] {
+                draw_select_primitive(items, images, page, &subtotal, object, offset, &mut seq)?;
+            }
+            for (object, packet) in [(5, 21), (8, 22)] {
+                select_packet_run(
+                    &mut runs,
+                    font,
+                    &subtotal_prims,
+                    object,
+                    page.packet(packet),
+                    offset,
+                    None,
+                )?;
+            }
+            let total = i64::from(unit_price) * i64::from(quantity_value);
+            let remaining = if state.subtype == 8 {
+                money_value - total
+            } else {
+                (money_value + total).min(99_999_999)
+            };
+            for (object, value) in [(3, total), (6, remaining)] {
+                if let Some(p) = subtotal_prims.get(object - 1) {
+                    draw_select_number(items, images, page, p, value, 8, offset, &mut seq)?;
+                }
+            }
+        }
+    }
+    for departing in [false, true] {
+        let focus = if departing {
+            state.outgoing_focus
+        } else {
+            Some(state.focus)
+        };
+        if !matches!(
+            focus,
+            Some(ItemSelectFocus::Confirm | ItemSelectFocus::Leave)
+        ) {
+            continue;
+        }
+        let leave = focus == Some(ItemSelectFocus::Leave);
+        let id = if leave {
+            48
+        } else if shop {
+            94
+        } else {
+            42
+        };
+        if let Some(confirm) = page.member(revise(id)) {
+            let confirm = animated_setup(
+                page,
+                confirm,
+                revise(id + 2),
+                revise(id + 4),
+                if departing {
+                    state.outgoing_focus_clock()
+                } else {
+                    modal_clock
+                },
+                departing,
+            );
+            let confirm_prims = primitives(&confirm);
+            let offset = page.setup_offset(revise(id), widescreen);
+            for object in [1, 2, if shop { 3 } else { 4 }] {
+                draw_select_primitive(items, images, page, &confirm, object, offset, &mut seq)?;
+            }
+            let labels = if leave {
+                // USA3994F8..399500: Continue/Cancel question, not the
+                // gift confirmation's packets0/1/2.
+                [(3, 14), (5, 15), (6, 16)]
+            } else if shop {
+                [(4, 3), (5, 4), (6, 5)]
+            } else {
+                [(3, 0), (5, 1), (6, 2)]
+            };
+            for (object, packet) in labels {
+                select_packet_run(
+                    &mut runs,
+                    font,
+                    &confirm_prims,
+                    object,
+                    page.packet(packet),
+                    offset,
+                    Some(28),
+                )?;
+            }
+            let object = if state.confirm_yes { 7 } else { 8 };
+            if !departing && let Some(target) = confirm_prims.get(object - 1) {
+                draw_select_cursor(items, images, page, target, offset, &mut seq, cursor, true)?;
+            }
+        }
+    }
+    for departing in [false, true] {
+        if (if departing {
+            state.outgoing_focus
+        } else {
+            Some(state.focus)
+        }) != Some(ItemSelectFocus::Equip)
+        {
+            continue;
+        }
+
+        if let Some(equip) = page.member(revise(410)) {
+            let equip = animated_setup(
+                page,
+                equip,
+                revise(412),
+                revise(414),
+                if departing {
+                    state.outgoing_focus_clock()
+                } else {
+                    modal_clock
+                },
+                departing,
+            );
+            let equip_prims = primitives(&equip);
+            let offset = page.setup_offset(revise(410), widescreen);
+            for object in [1, 2, 3] {
+                draw_select_primitive(items, images, page, &equip, object, offset, &mut seq)?;
+            }
+            for (object, packet) in [(4, 63), (5, 64), (6, 65)] {
+                select_packet_run(
+                    &mut runs,
+                    font,
+                    &equip_prims,
+                    object,
+                    page.packet(packet),
+                    offset,
+                    Some(28),
+                )?;
+            }
+            let object = if state.confirm_yes { 7 } else { 8 };
+            if !departing && let Some(target) = equip_prims.get(object - 1) {
+                draw_select_cursor(items, images, page, target, offset, &mut seq, cursor, true)?;
+            }
+        }
+    }
+    let bank = camp_text_bank();
+    let slots: Vec<_> = runs
+        .iter()
+        .flat_map(|run| page_slots(&run.page, run.page.drawn, bank))
+        .collect();
+    if !slots.is_empty() {
+        let (atlases, textures) =
+            build_atlases(font, None, &slots, PAGE_FIRST_KEY + 0x0040_0000, raster)?;
+        for image in textures {
+            if !images.iter().any(|held| held.key == image.key) {
+                images.push(image);
+            }
+        }
+        for run in &runs {
+            let mut missing = Vec::new();
+            for quad in text_layout::page_quads_in_bank(
+                &run.page,
+                &atlases,
+                run.page.drawn,
+                bank,
+                &mut missing,
+            )? {
+                items.push(overlay::glyph_quad_at(
+                    quad.rect,
+                    run.colour,
+                    quad.texture,
+                    run.priority,
+                    seq,
+                ));
+                seq += 1;
+            }
+        }
+    }
+    diagnostics.push(format!("[overlay.item-select] {:?} subtype {} PAF {setup_id}/{entry_id}/{exit_id} {:?} clock {:.1}, rows {} first {} cursor {}",state.kind,state.subtype,state.phase,state.phase_clock(),state.rows.len(),state.first,state.cursor));
+    Ok(())
+}
+
+/// Authored event reward overflow lists (debug 3CAA10/3CB890).
+pub fn draw_event_item_replacement(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    font: &Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    state: &lycoris_engine::message::event_item_replace::Replacement,
+    widescreen: bool,
+    diagnostics: &mut Vec<String>,
+    owner: Option<&lycoris_engine::message::window::WindowCursor>,
+) -> io::Result<()> {
+    use lycoris_engine::message::event_item_replace::Phase;
+    let cursor = owner.map(|owner| &owner.cursor);
+    let mut seq = CARD_FIRST_SEQUENCE + 0x20000;
+    let mut runs = Vec::<CardRun>::new();
+    let revise = |id| {
+        if widescreen && page.member(id + 1).is_some_and(|p| p.duration != u16::MAX) {
+            id + 1
+        } else {
+            id
+        }
+    };
+    for incoming in [false, true] {
+        let id = if incoming { 446 } else { 430 };
+        let (base_id, tracks) = state.list_pafs(incoming);
+        let Some(base) = page.member(revise(base_id)) else {
+            continue;
+        };
+        let mut setup = base.clone();
+        for (track, clock) in tracks.into_iter().flatten() {
+            if let Some(animation) = page.member(revise(track)) {
+                replay_paf_animation(&mut setup, animation, clock);
+            }
+        }
+        let scrolling = !incoming && !state.exiting && state.scroll_from.is_some();
+        let prims = primitives(&setup);
+        let shift = page.setup_offset(revise(id), widescreen);
+        for object in [1, 2] {
+            draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
+        }
+        select_packet_run(
+            &mut runs,
+            font,
+            &prims,
+            if incoming { 3 } else { 49 },
+            page.packet(if incoming { 67 } else { 66 }),
+            shift,
+            None,
+        )?;
+        if incoming {
+            select_packet_run(&mut runs, font, &prims, 10, page.packet(57), shift, None)?;
+            if !state.can_leave {
+                if let Some(run) = runs.last_mut() {
+                    run.colour = 0x80282828;
+                }
+            }
+        }
+        let first = if incoming {
+            0
+        } else {
+            usize::from(state.owned_first)
+        };
+        let len = usize::from(if incoming {
+            state.incoming_len
+        } else {
+            state.owned_len
+        });
+        for row in 0..if incoming {
+            5
+        } else if scrolling {
+            9
+        } else {
+            8
+        } {
+            // USA3967C8 draws the eight retained rows;3966A0 draws the
+            // entering row with text20/icon11/count38 during PAF438/440.
+            let index = if scrolling {
+                let old = usize::from(state.scroll_from.unwrap());
+                if row == 8 {
+                    if first > old { old + 8 } else { first }
+                } else {
+                    old + row
+                }
+            } else {
+                first + row
+            };
+            if index >= len {
+                break;
+            }
+            let (item, count, enabled) = if incoming {
+                let (i, c) = state.incoming[index];
+                (i, c, state.incoming_releasable[index])
+            } else {
+                let r = state.owned[index];
+                (r.item, r.count, r.releasable)
+            };
+            let object = if incoming {
+                5 + row
+            } else if row == 8 {
+                20
+            } else {
+                12 + row
+            };
+            if let Some(p) = prims.get(object - 1) {
+                let mut laid = lay_words(
+                    &page.item_names.words(item),
+                    camp_text_style(p.scale),
+                    &lycoris_engine::message::layout::SpacingTable::new(font),
+                )?;
+                let delta = law::reflect_sprite_shift(
+                    &laid,
+                    [i32::from(p.position[0]), i32::from(p.position[1])],
+                    law::MSG_ALIGN_OFFSET_X,
+                );
+                lycoris_engine::message::window::translate_page(
+                    &mut laid,
+                    [
+                        delta[0] + i32::from(shift[0]),
+                        delta[1] + i32::from(shift[1]),
+                    ],
+                );
+                runs.push(CardRun {
+                    object: object as u8,
+                    priority: select_priority(p),
+                    width: laid.extent[0],
+                    page: laid,
+                    colour: if enabled {
+                        p.colour
+                    } else if incoming {
+                        0x80050f69
+                    } else {
+                        0x80282828
+                    },
+                });
+            }
+            if let (Some(p), Some(icon)) = (
+                prims.get(if incoming {
+                    16 + row
+                } else if row == 8 {
+                    10
+                } else {
+                    2 + row
+                }),
+                page.icons.icon(item),
+            ) {
+                draw_select_icon(items, images, page, p, icon, shift, &mut seq)?;
+            }
+            if let Some(p) = prims.get(if incoming {
+                21 + row
+            } else if row == 8 {
+                37
+            } else {
+                29 + row
+            }) {
+                draw_select_number(items, images, page, p, i64::from(count), 2, shift, &mut seq)?;
+            }
+        }
+        let cursor_object = match state.phase {
+            Phase::Incoming if incoming => Some(if state.incoming_cursor == state.incoming_len {
+                16
+            } else {
+                11 + usize::from(state.incoming_cursor)
+            }),
+            Phase::Owned if !incoming => Some(21 + usize::from(state.owned_cursor) - first),
+            _ => None,
+        };
+        if let Some(p) = cursor_object.and_then(|o| prims.get(o - 1)) {
+            draw_select_cursor(items, images, page, p, shift, &mut seq, cursor, true)?;
+        }
+        if incoming
+            && let Some(line) = owner.and_then(|owner| owner.held_list_line)
+            && let Some(p) = prims.get(10 + line.visible_row)
+        {
+            draw_select_line(items, images, page, p, shift, &mut seq, line.clock())?;
+        }
+    }
+
+    if let Some(base) = page.member(revise(462)) {
+        let setup = animated_setup(
+            page,
+            base,
+            revise(464),
+            revise(466),
+            state.panel_clock(),
+            state.exiting,
+        );
+        let prims = primitives(&setup);
+        let shift = page.setup_offset(revise(462), widescreen);
+        for object in [1, 2] {
+            draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
+        }
+        let item = if state.phase == Phase::Owned {
+            state
+                .owned
+                .get(usize::from(state.owned_cursor))
+                .filter(|_| state.owned_len > 0)
+                .map(|r| r.item)
+        } else {
+            state
+                .incoming
+                .get(usize::from(state.incoming_cursor))
+                .filter(|_| state.incoming_cursor < state.incoming_len)
+                .map(|r| r.0)
+        };
+        if let Some(item) = item {
+            select_packet_run(
+                &mut runs,
+                font,
+                &prims,
+                3,
+                page.item_descriptions.packet(item),
+                shift,
+                Some(28),
+            )?;
+        }
+    }
+    for (id, packets) in [
+        (456, &[(3usize, 68u16)][..]),
+        (474, &[(3, 70), (5, 29), (6, 30)][..]),
+    ] {
+        if id == 474 && state.phase != Phase::ConfirmLeave {
+            continue;
+        }
+        if let Some(base) = page.member(revise(id)) {
+            let setup = animated_setup(
+                page,
+                base,
+                revise(id + 2),
+                revise(id + 4),
+                if id == 474 {
+                    state.confirm_clock()
+                } else {
+                    state.panel_clock()
+                },
+                if id == 474 {
+                    state.confirm_closing
+                } else {
+                    state.exiting
+                },
+            );
+            let prims = primitives(&setup);
+            let shift = page.setup_offset(revise(id), widescreen);
+            for object in [1, 2] {
+                draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
+            }
+            for &(object, packet) in packets {
+                select_packet_run(
+                    &mut runs,
+                    font,
+                    &prims,
+                    object,
+                    page.packet(packet),
+                    shift,
+                    Some(28),
+                )?;
+            }
+            if id == 474 {
+                if let Some(target) = prims.get(if state.leave_yes { 6 } else { 7 }) {
+                    draw_select_cursor(items, images, page, target, shift, &mut seq, cursor, true)?;
+                }
+            }
+        }
+    }
+    let bank = camp_text_bank();
+    let slots: Vec<_> = runs
+        .iter()
+        .flat_map(|run| page_slots(&run.page, run.page.drawn, bank))
+        .collect();
+    if !slots.is_empty() {
+        let (atlases, textures) =
+            build_atlases(font, None, &slots, PAGE_FIRST_KEY + 0x0040_0000, raster)?;
+        for image in textures {
+            if !images.iter().any(|held| held.key == image.key) {
+                images.push(image);
+            }
+        }
+        for run in &runs {
+            let mut missing = Vec::new();
+            for quad in text_layout::page_quads_in_bank(
+                &run.page,
+                &atlases,
+                run.page.drawn,
+                bank,
+                &mut missing,
+            )? {
+                items.push(overlay::glyph_quad_at(
+                    quad.rect,
+                    run.colour,
+                    quad.texture,
+                    run.priority,
+                    seq,
+                ));
+                seq += 1;
+            }
+        }
+    }
+    diagnostics.push(format!(
+        "[overlay.event-item-replacement] {:?}",
+        state.phase
+    ));
+    Ok(())
+}
+
+pub(crate) fn select_packet_run(
+    runs: &mut Vec<CardRun>,
+    font: &Font,
+    prims: &[CardPrimitive],
+    object: usize,
+    bytes: Option<&[u8]>,
+    shift: [i16; 2],
+    pitch: Option<i32>,
+) -> io::Result<()> {
+    let (Some(primitive), Some(bytes)) = (prims.get(object - 1), bytes) else {
+        return Ok(());
+    };
+    let style = camp_text_style(primitive.scale);
+    let parsed = lycoris_engine::message::MessagePacket::parse(0, bytes, style, MAX_TOKENS)?;
+    let laid = parsed.simple_page_with_style(
+        [0, 0],
+        style,
+        &lycoris_engine::message::layout::SpacingTable::new(font),
+    );
+    place_select_run(runs, primitive, object, laid, shift, pitch);
+    Ok(())
+}
+
+pub(crate) fn select_words_run(
+    runs: &mut Vec<CardRun>,
+    font: &Font,
+    prims: &[CardPrimitive],
+    object: usize,
+    words: &[u16],
+    shift: [i16; 2],
+    pitch: Option<i32>,
+) -> io::Result<()> {
+    let Some(primitive) = prims.get(object - 1) else {
+        return Ok(());
+    };
+    let laid = lay_words(
+        words,
+        camp_text_style(primitive.scale),
+        &lycoris_engine::message::layout::SpacingTable::new(font),
+    )?;
+    place_select_run(runs, primitive, object, laid, shift, pitch);
+    Ok(())
+}
+
+fn place_select_run(
+    runs: &mut Vec<CardRun>,
+    primitive: &CardPrimitive,
+    object: usize,
+    mut laid: LaidPage,
+    shift: [i16; 2],
+    pitch: Option<i32>,
+) {
+    if let Some(pitch) = pitch {
+        law::change_lines_pitch(&mut laid, pitch);
+    }
+    let delta = law::reflect_sprite_shift(
+        &laid,
+        [
+            i32::from(primitive.position[0]),
+            i32::from(primitive.position[1]),
+        ],
+        law::MSG_ALIGN_OFFSET_X,
+    );
+    lycoris_engine::message::window::translate_page(
+        &mut laid,
+        [
+            delta[0] + i32::from(shift[0]),
+            delta[1] + i32::from(shift[1]),
+        ],
+    );
+    runs.push(CardRun {
+        object: object as u8,
+        priority: select_priority(primitive),
+        width: laid.extent[0],
+        page: laid,
+        colour: primitive.colour,
+    });
+}
+
+/// PAF Z values use the same native priority convention as party camp cards.
+pub(crate) fn select_priority(primitive: &CardPrimitive) -> u16 {
+    primitive.depth.saturating_sub(950).min(u32::from(u16::MAX)) as u16
+}
+
+pub(crate) fn draw_select_primitive(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    setup: &paf::Paf,
+    object: usize,
+    shift: [i16; 2],
+    seq: &mut u32,
+) -> io::Result<()> {
+    let prims = primitives(setup);
+    let Some(primitive) = prims.get(object - 1) else {
+        return Ok(());
+    };
+    let Some(word) = primitive.page else {
+        return Ok(());
+    };
+    let reference = camp_page_reference(page, word, images)?;
+    let mut overrides = vec![
+        paf_draw::PrimitiveOverride {
+            hide: true,
+            ..Default::default()
+        };
+        prims.len()
+    ];
+    overrides[object - 1] = paf_draw::PrimitiveOverride {
+        show: true,
+        ..Default::default()
+    };
+    let draw = paf_draw::SequenceDraw {
+        paf: setup,
+        clock: 0.0,
+        offset: [0, 0],
+        seed: 0,
+        // Preserve each authored layer, as camp_priority does. List plates
+        // (994/993) occlude the information plates (996/995); flattening both
+        // to one priority incorrectly lets the later information card overlap.
+        priority: select_priority(primitive),
+        colour: None,
+        scale: None,
+        translate: shift,
+    };
+    let composed = paf_draw::sequence_items_with(&draw, Some(reference), *seq, &overrides)?;
+    *seq += composed.items.len() as u32;
+    items.extend(composed.items);
+    Ok(())
+}
+
+fn draw_select_quarter_turn_primitive(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    setup: &paf::Paf,
+    object: usize,
+    shift: [i16; 2],
+    seq: &mut u32,
+) -> io::Result<()> {
+    let before = items.len();
+    draw_select_primitive(items, images, page, setup, object, shift, seq)?;
+    let Some(item) = items.get_mut(before) else {
+        return Ok(());
+    };
+    let evaluated = setup.evaluate(0.0, [0, 0]);
+    let Some(primitive) = evaluated.primitives.get(object - 1) else {
+        return Ok(());
+    };
+    let angle = primitive.angle.unwrap_or(0.0);
+    let quarter = (angle / std::f32::consts::FRAC_PI_2).round() as i32;
+    if (angle - quarter as f32 * std::f32::consts::FRAC_PI_2).abs() > 0.001 {
+        return Err(io::Error::other(
+            "shop quantity PAF contains a non-quarter-turn primitive",
+        ));
+    }
+    let quarter = quarter.rem_euclid(4) as u32;
+    if quarter == 0 {
+        return Ok(());
+    }
+    let (Some(source), Some(uv), Some(size), Some(mut position)) = (
+        item.texture,
+        primitive.source_uv,
+        primitive.size,
+        primitive.position,
+    ) else {
+        return Ok(());
+    };
+    position[0] = position[0].wrapping_add(shift[0]);
+    position[1] = position[1].wrapping_add(shift[1]);
+    let key = TextureKey {
+        id: source.key.id ^ 0x4000_0000_0000_0000 ^ (u64::from(quarter) << 52),
+        revision: (u64::from(uv[0]) << 48)
+            | (u64::from(uv[1]) << 32)
+            | (u64::from(size[0]) << 16)
+            | u64::from(size[1]),
+    };
+    if !images.iter().any(|image| image.key == key) {
+        let sheet = images
+            .iter()
+            .find(|image| image.key == source.key)
+            .ok_or_else(|| io::Error::other("shop quantity rotation source absent"))?;
+        let [w, h] = size.map(u32::from);
+        let dimensions = if quarter % 2 == 1 { [h, w] } else { [w, h] };
+        let mut pixels = vec![[0; 4]; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let [dx, dy] = match quarter {
+                    1 => [y, w - 1 - x],
+                    2 => [w - 1 - x, h - 1 - y],
+                    _ => [h - 1 - y, x],
+                };
+                let sx = x + u32::from(uv[0]);
+                let sy = y + u32::from(uv[1]);
+                if sx < sheet.dimensions[0] && sy < sheet.dimensions[1] {
+                    pixels[(dy * dimensions[0] + dx) as usize] =
+                        sheet.pixels[(sy * sheet.dimensions[0] + sx) as usize];
+                }
+            }
+        }
+        images.push(OverlayImage {
+            key,
+            dimensions,
+            pixels,
+            sdf: None,
+        });
+    }
+    let origin = primitive.origin.unwrap_or([0, 0]);
+    let scale = primitive.scale.unwrap_or([1.0, 1.0]);
+    let mut low = [f32::INFINITY; 2];
+    let mut high = [f32::NEG_INFINITY; 2];
+    for x in [
+        -f32::from(origin[0]) * scale[0],
+        (f32::from(size[0]) - f32::from(origin[0])) * scale[0],
+    ] {
+        for y in [
+            -f32::from(origin[1]) * scale[1],
+            (f32::from(size[1]) - f32::from(origin[1])) * scale[1],
+        ] {
+            let point = match quarter {
+                1 => [y, -x],
+                2 => [-x, -y],
+                _ => [-y, x],
+            };
+            for axis in 0..2 {
+                low[axis] = low[axis].min(point[axis]);
+                high[axis] = high[axis].max(point[axis]);
+            }
+        }
+    }
+    item.rect = [
+        f64::from(position[0]) + f64::from(low[0]),
+        f64::from(position[1]) + f64::from(low[1]),
+        f64::from(high[0] - low[0]),
+        f64::from(high[1] - low[1]),
+    ];
+    item.texture = Some(TextureRef {
+        key,
+        uv: [0.0, 0.0, 1.0, 1.0],
+    });
+    Ok(())
+}
+
+pub(crate) fn draw_select_number(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    primitive: &CardPrimitive,
+    value: i64,
+    digits: u8,
+    shift: [i16; 2],
+    seq: &mut u32,
+) -> io::Result<()> {
+    let binding = paf::PageBinding {
+        psm: law::NUMBER_TEX_INFO.page as u8,
+        tcc: 1,
+        tfx: 0,
+        four_bit: true,
+        clut_block: 0,
+        csa: law::NUMBER_TEX_INFO.clut,
+        nibble: Some(paf::Nibble::Low),
+    };
+    let key = CampCardPage::page_key(u32::from(CAMP_FRAME_TEXTURE_SLOT), &binding);
+    let dimensions = if let Some(image) = images.iter().find(|held| held.key == key) {
+        image.dimensions
+    } else {
+        let rgba =
+            page.camp_page
+                .rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
+        let dimensions = rgba.dimensions;
+        images.push(OverlayImage::new(key, &rgba)?);
+        dimensions
+    };
+    for digit in law::number_digits(value, digits, primitive.scale[0]) {
+        if digit.hidden {
+            continue;
+        }
+        let size = [law::NUMBER_TEX_INFO.width, law::NUMBER_TEX_INFO.height];
+        let uv = sprites::page_uv([digit.u, digit.v], size, dimensions)?;
+        let position = [
+            primitive.position[0]
+                .saturating_add(digit.x as i16)
+                .saturating_add(shift[0]),
+            primitive.position[1].saturating_add(shift[1]),
+        ];
+        let rect = sprites::plane_sprite(position, [0, 0], size, primitive.scale).rect;
+        let mut quad = overlay::plane_quad(
+            rect,
+            [primitive.colour; 4],
+            Some(TextureRef { key, uv }),
+            select_priority(primitive),
+            *seq,
+        );
+        quad.alpha = overlay::fade_alpha();
+        quad.blend = lycoris_render::blend::BlendMode::Alpha;
+        items.push(quad);
+        *seq += 1;
+    }
+    Ok(())
+}
+
+fn draw_select_icon(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    primitive: &CardPrimitive,
+    icon: lycoris_session_assets::item_window::ItemIcon,
+    shift: [i16; 2],
+    seq: &mut u32,
+) -> io::Result<()> {
+    let binding = paf::PageBinding {
+        psm: page.icon_page.image(MAX_PAGE_BYTES)?.psm as u8,
+        tcc: item_law::ICON_TCC,
+        tfx: item_law::ICON_TFX,
+        four_bit: true,
+        clut_block: 0,
+        csa: icon.palette,
+        nibble: None,
+    };
+    let key = CampCardPage::page_key(
+        u32::from(lycoris_session_assets::item_window::ICON_TEXTURE_SLOT),
+        &binding,
+    );
+    let dimensions = if let Some(image) = images.iter().find(|held| held.key == key) {
+        image.dimensions
+    } else {
+        let rgba =
+            page.icon_page
+                .rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
+        let dimensions = rgba.dimensions;
+        images.push(OverlayImage::new(key, &rgba)?);
+        dimensions
+    };
+    let uv = sprites::page_uv(icon.source_uv, icon.size, dimensions)?;
+    let rect = sprites::plane_sprite(
+        [
+            primitive.position[0] + shift[0],
+            primitive.position[1] + shift[1],
+        ],
+        [0, 0],
+        icon.size,
+        primitive.scale,
+    )
+    .rect;
+    let mut quad = overlay::plane_quad(
+        rect,
+        [primitive.colour; 4],
+        Some(TextureRef { key, uv }),
+        select_priority(primitive),
+        *seq,
+    );
+    quad.alpha = overlay::fade_alpha();
+    quad.blend = lycoris_render::blend::BlendMode::Alpha;
+    items.push(quad);
+    *seq += 1;
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/item_window_draw/native_window_art_tests.rs"]
+mod native_window_art_tests;
+
+pub(crate) fn draw_select_cursor(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    target: &CardPrimitive,
+    shift: [i16; 2],
+    seq: &mut u32,
+    cursor: Option<&lycoris_engine::cursor_orbit::CampCursor>,
+    show_line: bool,
+) -> io::Result<()> {
+    let Some(cursor) = cursor else {
+        return Ok(());
+    };
+    let Some(position) = cursor.draw_position() else {
+        return Ok(());
+    };
+    if show_line && !cursor.moving() {
+        draw_select_line(items, images, page, target, shift, seq, cursor.line_clock())?;
+    }
+    if let Some(hand) = page.member(2)
+        && let Some(p) = primitives(hand).first()
+    {
+        let hand_shift = [
+            position[0].wrapping_sub(p.position[0]),
+            position[1].wrapping_sub(p.position[1]),
+        ];
+        draw_select_primitive(items, images, page, hand, 1, hand_shift, seq)?;
+        // The caller applies the family's widescreen conversion once to all
+        // composed quads. USA3196A0 puts the orbit one depth behind the hand.
+        crate::cursor_orbit_draw::draw(
+            items,
+            &cursor.orbit.orbit,
+            select_priority(p).saturating_add(1),
+            lycoris_render::view::DisplayMode::FourThree,
+            seq,
+        );
+    }
+    Ok(())
+}
+
+fn draw_select_line(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    target: &CardPrimitive,
+    shift: [i16; 2],
+    seq: &mut u32,
+    clock: f32,
+) -> io::Result<()> {
+    if let Some(line) = page.member(law::CAMP_CURSOR_PAF) {
+        let prims = primitives(line);
+        if let Some(p) = prims.first()
+            && let Some(word) = p.page
+        {
+            let reference = camp_page_reference(page, word, images)?;
+            let draw = paf_draw::SequenceDraw {
+                paf: line,
+                clock: 0.0,
+                offset: [0, 0],
+                seed: 0,
+                priority: select_priority(target).saturating_sub(1),
+                colour: None,
+                scale: None,
+                translate: [0, 0],
+            };
+            let over = paf_draw::PrimitiveOverride {
+                show: true,
+                corner_colours: page.member(362).and_then(|fade| {
+                    fade.evaluate(clock.min(f32::from(fade.duration)), [0, 0])
+                        .primitives
+                        .first()
+                        .and_then(|p| p.colours)
+                }),
+                scale: Some([
+                    f32::from(target.size[0]) * target.scale[0] / f32::from(p.size[0].max(1)),
+                    f32::from(target.size[1]) * target.scale[1] / f32::from(p.size[1].max(1)),
+                ]),
+                translate: [
+                    target.position[0] + shift[0] - p.position[0],
+                    target.position[1] + shift[1] - p.position[1],
+                ],
+                ..Default::default()
+            };
+            let composed = paf_draw::sequence_items_with(&draw, Some(reference), *seq, &[over])?;
+            *seq += composed.items.len() as u32;
+            items.extend(composed.items);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+include!("../tests/unit/item_window_draw/helpers.rs");

@@ -1,0 +1,420 @@
+//! Event reward overflow lists: UpdateItemData3CBD20, SwapItem3CBFE0.
+use super::window::WindowInput;
+use crate::inventory::{ItemInfo, PersonalInventory, special_bank};
+use lycoris_formats::item_parameters::ItemParameters;
+use std::io;
+// Authored archive8 entry/exit432/434,448/450,476/478 all last9frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Incoming,
+    Owned,
+    ConfirmLeave,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OwnedRow {
+    pub index: u32,
+    pub item: u16,
+    pub count: u8,
+    pub releasable: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Replacement {
+    pub phase: Phase,
+    pub incoming: [(u16, u8); 5],
+    pub incoming_releasable: [bool; 5],
+    pub incoming_len: u8,
+    pub incoming_cursor: u8,
+    pub owned: [OwnedRow; 100],
+    pub owned_len: u8,
+    pub owned_cursor: u8,
+    pub owned_first: u8,
+    pub scroll_from: Option<u8>,
+    pub scroll_clock_bits: u32,
+
+    pub owned_layout_reset: bool,
+    /// USA3978B0/3978EC and397940/3979A0 change both list selections.
+    pub focus_from_owned: bool,
+    pub focus_owned: bool,
+    pub focus_changed: bool,
+    pub focus_clock_bits: u32,
+    pub leave_yes: bool,
+    pub can_leave: bool,
+    pub pending_swap: Option<(u8, u32)>,
+    pub finished: bool,
+    pub panel_clock_bits: u32,
+    pub confirm_clock_bits: u32,
+    pub exiting: bool,
+    pub confirm_closing: bool,
+    pub leave_after_confirm: bool,
+}
+impl Replacement {
+    pub fn new(
+        incoming: &[(u16, u8)],
+        inventory: &PersonalInventory,
+        table: &ItemParameters<'_>,
+    ) -> io::Result<Self> {
+        let mut this = Self {
+            phase: Phase::Incoming,
+            incoming: [(0, 0); 5],
+            incoming_releasable: [false; 5],
+            incoming_len: incoming.len().min(5) as u8,
+            incoming_cursor: 0,
+            owned: [OwnedRow::default(); 100],
+            owned_len: 0,
+            owned_cursor: 0,
+            owned_first: 0,
+            scroll_from: None,
+            scroll_clock_bits: 0,
+            owned_layout_reset: false,
+            focus_from_owned: false,
+            focus_owned: false,
+            focus_changed: false,
+            focus_clock_bits: 0,
+            leave_yes: false,
+            can_leave: false,
+            pending_swap: None,
+            finished: false,
+            panel_clock_bits: 0,
+            confirm_clock_bits: 0,
+            exiting: false,
+            confirm_closing: false,
+            leave_after_confirm: false,
+        };
+        this.incoming[..usize::from(this.incoming_len)]
+            .copy_from_slice(&incoming[..usize::from(this.incoming_len)]);
+        this.refresh(inventory, table)?;
+        Ok(this)
+    }
+    pub fn refresh(
+        &mut self,
+        inventory: &PersonalInventory,
+        table: &ItemParameters<'_>,
+    ) -> io::Result<()> {
+        self.owned_len = 0;
+        for (index, row) in inventory.entries().enumerate() {
+            let flags = table.record(u32::from(row.item()))?.bytes()[0x15];
+            if flags & 1 != 0 {
+                continue;
+            }
+            self.owned[usize::from(self.owned_len)] = OwnedRow {
+                index: index as u32,
+                item: row.item(),
+                count: row.quantity(),
+                releasable: flags & 0x80 != 0 && !row.equipped(),
+            };
+            self.owned_len += 1;
+        }
+        self.can_leave = true;
+        for (index, &(item, _)) in self.incoming[..usize::from(self.incoming_len)]
+            .iter()
+            .enumerate()
+        {
+            self.incoming_releasable[index] =
+                table.record(u32::from(item))?.bytes()[0x15] & 0x80 != 0;
+            self.can_leave &= self.incoming_releasable[index];
+        }
+        self.owned_cursor = self.owned_cursor.min(self.owned_len.saturating_sub(1));
+        self.keep_owned_visible(false);
+        Ok(())
+    }
+    pub fn panel_clock(&self) -> f32 {
+        f32::from_bits(self.panel_clock_bits)
+    }
+    pub fn confirm_clock(&self) -> f32 {
+        f32::from_bits(self.confirm_clock_bits)
+    }
+    pub fn scroll_clock(&self) -> f32 {
+        f32::from_bits(self.scroll_clock_bits)
+    }
+    pub fn focus_clock(&self) -> f32 {
+        f32::from_bits(self.focus_clock_bits)
+    }
+    fn select_owned(&mut self, owned: bool) {
+        if self.focus_owned != owned {
+            self.focus_from_owned = self.focus_owned;
+            self.focus_owned = owned;
+            self.focus_changed = true;
+            self.focus_clock_bits = 0;
+        }
+    }
+    /// The draw and cursor paths consume the same authored list composition.
+    /// USA395D10 uses442/444;394DD0 uses452/454. Each lasts five frames;
+    /// the shared six-frame cursor transition gates a subsequent list switch.
+    /// Reset436 is already in the owned-selected pose, unlike entry430/432.
+    pub fn list_pafs(&self, incoming: bool) -> (u16, [Option<(u16, f32)>; 5]) {
+        let base = if incoming { 446 } else { 430 };
+        let reset = !incoming && self.owned_layout_reset;
+        let mut tracks = [None; 5];
+        let mut next = 0;
+        let mut push = |id, clock| {
+            tracks[next] = Some((id, clock));
+            next += 1;
+        };
+        if !reset {
+            push(
+                base + 2,
+                if self.exiting {
+                    9.0
+                } else {
+                    self.panel_clock()
+                },
+            );
+        }
+        let focus_paf = |owned| match (incoming, owned) {
+            (false, true) => 442,
+            (false, false) => 444,
+            (true, true) => 454,
+            (true, false) => 452,
+        };
+        if self.focus_changed {
+            if reset != self.focus_from_owned {
+                push(focus_paf(self.focus_from_owned), 5.0);
+            }
+            push(focus_paf(self.focus_owned), self.focus_clock());
+        }
+        if !incoming
+            && !self.exiting
+            && let Some(first) = self.scroll_from
+        {
+            push(
+                if self.owned_first > first { 438 } else { 440 },
+                self.scroll_clock(),
+            );
+        }
+        if self.exiting {
+            push(base + 4, self.panel_clock());
+        }
+        (if reset { 436 } else { base }, tracks)
+    }
+    pub fn accepting_input(&self) -> bool {
+        self.pending_swap.is_none()
+            && !self.finished
+            && !self.exiting
+            && self.panel_clock() >= 9.0
+            && self.scroll_from.is_none()
+            && !self.confirm_closing
+            && (self.phase != Phase::ConfirmLeave || self.confirm_clock() >= 9.0)
+    }
+    fn keep_owned_visible(&mut self, animate: bool) {
+        let old = self.owned_first;
+        self.owned_first = self.owned_first.min(self.owned_len.saturating_sub(8));
+        if self.owned_cursor < self.owned_first {
+            self.owned_first = self.owned_cursor;
+        }
+        if self.owned_cursor >= self.owned_first + 8 {
+            self.owned_first = self.owned_cursor + 1 - 8;
+        }
+        if animate && old != self.owned_first {
+            self.scroll_from = Some(old);
+            self.scroll_clock_bits = 0;
+        }
+    }
+    pub fn advance(&mut self, sync: f32) {
+        let sync = sync.max(0.0);
+        self.panel_clock_bits = (self.panel_clock() + sync).to_bits();
+        if !self.exiting && self.focus_changed {
+            self.focus_clock_bits = (self.focus_clock() + sync).min(5.0).to_bits();
+        }
+        if self.scroll_from.is_some() {
+            self.scroll_clock_bits = (self.scroll_clock() + sync).to_bits();
+            // USA396AE4..EC installs PAF438/440; both authored tracks last9.
+            if self.scroll_clock() >= 9.0 {
+                self.scroll_from = None;
+                self.owned_layout_reset = true;
+            }
+        }
+        if self.exiting && self.panel_clock() >= 9.0 {
+            self.finished = true;
+        }
+        if self.phase == Phase::ConfirmLeave {
+            self.confirm_clock_bits = (self.confirm_clock() + sync).to_bits();
+            if self.confirm_closing && self.confirm_clock() >= 9.0 {
+                self.phase = Phase::Incoming;
+                // USA395004 selects the End stop after declining the child.
+                self.incoming_cursor = self.incoming_len;
+                self.confirm_closing = false;
+                if self.leave_after_confirm {
+                    self.exiting = true;
+                    self.panel_clock_bits = 0;
+                }
+            }
+        }
+    }
+    fn close_confirmation(&mut self, leave: bool) {
+        self.confirm_closing = true;
+        self.confirm_clock_bits = 0;
+        self.leave_after_confirm = leave;
+    }
+    pub fn input(&mut self, input: WindowInput) {
+        self.input_with_pad(input, u16::MAX);
+    }
+    /// USA3950C0/396180 read the cursor's press word; common31D664/31D7E4
+    /// permits endpoint wrapping on a new directional press only.
+    pub fn input_with_pad(&mut self, input: WindowInput, pressed: u16) -> Option<u32> {
+        if !self.accepting_input() {
+            return None;
+        }
+        let before = (
+            self.phase,
+            self.incoming_cursor,
+            self.owned_cursor,
+            self.leave_yes,
+        );
+        let mut sound = None;
+        match self.phase {
+            Phase::Incoming => match input {
+                WindowInput::Up => {
+                    self.incoming_cursor = if self.incoming_cursor == 0 {
+                        self.incoming_len
+                    } else {
+                        self.incoming_cursor - 1
+                    }
+                }
+                WindowInput::Down => {
+                    self.incoming_cursor = (self.incoming_cursor + 1) % (self.incoming_len + 1)
+                }
+                WindowInput::Confirm if self.incoming_cursor < self.incoming_len => {
+                    self.phase = Phase::Owned;
+                    self.select_owned(true);
+                    sound = Some(1);
+                }
+                WindowInput::Confirm if self.can_leave => {
+                    self.phase = Phase::ConfirmLeave;
+                    self.confirm_clock_bits = 0;
+                    self.leave_yes = false;
+                    sound = Some(1);
+                }
+                WindowInput::Cancel if self.can_leave => {
+                    self.phase = Phase::ConfirmLeave;
+                    self.confirm_clock_bits = 0;
+                    self.leave_yes = false;
+                    sound = Some(2);
+                }
+                WindowInput::Confirm | WindowInput::Cancel => sound = Some(3),
+                _ => {}
+            },
+            Phase::Owned => match input {
+                button @ (WindowInput::Up | WindowInput::Down) if self.owned_len != 0 => {
+                    let down = button == WindowInput::Down;
+                    let end = self.owned_len - 1;
+                    let boundary = if down {
+                        self.owned_cursor == end
+                    } else {
+                        self.owned_cursor == 0
+                    };
+                    let fresh = pressed & if down { 0x40 } else { 0x10 } != 0;
+                    if !boundary {
+                        self.owned_cursor = if down {
+                            self.owned_cursor + 1
+                        } else {
+                            self.owned_cursor - 1
+                        };
+                    } else if self.owned_len <= 8 || fresh {
+                        self.owned_cursor = if down { 0 } else { end };
+                    }
+                    self.keep_owned_visible(!boundary);
+                }
+                button @ (WindowInput::PreviousTab | WindowInput::NextTab) => {
+                    if let Some(next) = super::list_navigation::shoulder_cursor(
+                        usize::from(self.owned_cursor),
+                        usize::from(self.owned_len),
+                        8,
+                        button == WindowInput::NextTab,
+                    ) {
+                        self.owned_cursor = next as u8;
+                        self.keep_owned_visible(false);
+                    }
+                }
+                WindowInput::Confirm if self.owned_len != 0 => {
+                    let row = self.owned[usize::from(self.owned_cursor)];
+                    if row.releasable {
+                        self.pending_swap = Some((self.incoming_cursor, row.index));
+                        sound = Some(1);
+                    } else {
+                        sound = Some(3);
+                    }
+                }
+                WindowInput::Cancel => {
+                    self.phase = Phase::Incoming;
+                    self.select_owned(false);
+                    sound = Some(2);
+                }
+                _ => {}
+            },
+            Phase::ConfirmLeave => match input {
+                WindowInput::Up | WindowInput::Down => self.leave_yes = !self.leave_yes,
+                WindowInput::Cancel => {
+                    self.close_confirmation(false);
+                    sound = Some(2);
+                }
+                WindowInput::Confirm => {
+                    self.close_confirmation(self.leave_yes);
+                    sound = Some(1);
+                }
+                _ => {}
+            },
+        }
+        let after = (
+            self.phase,
+            self.incoming_cursor,
+            self.owned_cursor,
+            self.leave_yes,
+        );
+        sound.or_else(|| (before != after).then_some(0))
+    }
+    pub fn apply_pending(
+        &mut self,
+        inventory: &mut PersonalInventory,
+        table: &ItemParameters<'_>,
+    ) -> io::Result<bool> {
+        let Some((incoming, index)) = self.pending_swap.take() else {
+            return Ok(false);
+        };
+        let (item, count) = self.incoming[usize::from(incoming)];
+        let Some(displaced) = swap(
+            inventory,
+            table,
+            index,
+            ItemInfo([item as u8, (item >> 8) as u8, count, 0]),
+        )?
+        else {
+            return Ok(false);
+        };
+        self.incoming[usize::from(incoming)] = (displaced.item(), displaced.quantity());
+        self.refresh(inventory, table)?;
+        self.phase = Phase::Incoming;
+        self.select_owned(false);
+        Ok(true)
+    }
+}
+/// ChangeItemInfo2A9870 forbids either special bank and existing stackable IDs.
+/// The list additionally checks IsCanRelease3CAB70 before requesting this swap.
+pub fn swap(
+    inventory: &mut PersonalInventory,
+    table: &ItemParameters<'_>,
+    index: u32,
+    incoming: ItemInfo,
+) -> io::Result<Option<ItemInfo>> {
+    let Some(old) = inventory.get(index).copied() else {
+        return Ok(None);
+    };
+    let flags = table.record(u32::from(old.item()))?.bytes()[0x15];
+    if flags & 1 != 0
+        || flags & 0x80 == 0
+        || old.equipped()
+        || special_bank(table, u32::from(incoming.item()))?
+    {
+        return Ok(None);
+    }
+    if table.record(u32::from(incoming.item()))?.bytes()[0x16] & 0x10 == 0
+        && inventory.search(u32::from(incoming.item()), 0).is_some()
+    {
+        return Ok(None);
+    }
+    *inventory.get_mut(index).unwrap() = incoming;
+    Ok(Some(old))
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/message/event_item_replace/tests.rs"]
+mod tests;

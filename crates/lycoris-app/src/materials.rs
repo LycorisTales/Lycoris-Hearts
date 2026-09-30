@@ -1,0 +1,2575 @@
+use egui_wgpu::wgpu;
+use lycoris_formats::{chain::Segment, fis, fps, palette_morph, texture};
+use std::{
+    collections::BTreeMap,
+    io,
+    time::{Duration, Instant},
+};
+
+#[cfg(test)]
+#[path = "../tests/unit/materials/animated_tests.rs"]
+mod animated_tests;
+mod decode;
+pub use decode::{PredecodeLimits, PreparedMaterialSource, PreparedMaterials};
+
+/// The GS texture filter this path uses everywhere, frozen by D004.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum TextureFilter {
+    #[default]
+    Bilinear,
+    Nearest,
+}
+
+impl TextureFilter {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Bilinear => "Bilinear",
+            Self::Nearest => "Nearest",
+        }
+    }
+
+    #[must_use]
+    pub const fn setting(self) -> &'static str {
+        match self {
+            Self::Bilinear => "bilinear",
+            Self::Nearest => "nearest",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "bilinear" | "linear" => Some(Self::Bilinear),
+            "nearest" | "point" => Some(Self::Nearest),
+            _ => None,
+        }
+    }
+
+    const fn wgpu(self) -> wgpu::FilterMode {
+        match self {
+            Self::Bilinear => wgpu::FilterMode::Linear,
+            Self::Nearest => wgpu::FilterMode::Nearest,
+        }
+    }
+}
+
+/// Anisotropic tap ratios [`TextureFiltering`] offers. Only these four exist,
+/// so a ratio the sampler cannot take is unrepresentable rather than clamped
+/// somewhere later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Anisotropy {
+    X2,
+    X4,
+    X8,
+    X16,
+}
+
+impl Anisotropy {
+    #[must_use]
+    pub const fn ratio(self) -> u16 {
+        match self {
+            Self::X2 => 2,
+            Self::X4 => 4,
+            Self::X8 => 8,
+            Self::X16 => 16,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_ratio(ratio: u16) -> Option<Self> {
+        match ratio {
+            2 => Some(Self::X2),
+            4 => Some(Self::X4),
+            8 => Some(Self::X8),
+            16 => Some(Self::X16),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TextureFiltering {
+    /// No mip chain and no LOD: the GS's own `MXL = 0` sampling.
+    #[default]
+    Console,
+    /// A full box-filtered mip chain built at upload, sampled trilinearly.
+    Mipmapped,
+    /// `Mipmapped` plus anisotropic taps at the named ratio.
+    Anisotropic(Anisotropy),
+}
+
+/// The process-wide selection, so that every scene-building path — the event
+/// presenter, the maps workspace, the model workspace and the command-line
+/// capture paths — reads one value without each of them having to carry it.
+/// It is a presentation preference, set once from the settings file or the
+/// command line and again when the settings menu changes it; nothing in the
+/// engine, event or simulation path reads it.
+static ACTIVE_FILTERING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl TextureFiltering {
+    /// Every mode the settings UI offers, in menu order.
+    pub const ALL: [Self; 6] = [
+        Self::Console,
+        Self::Mipmapped,
+        Self::Anisotropic(Anisotropy::X2),
+        Self::Anisotropic(Anisotropy::X4),
+        Self::Anisotropic(Anisotropy::X8),
+        Self::Anisotropic(Anisotropy::X16),
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Console => "Console (no mips)",
+            Self::Mipmapped => "Mipmapped",
+            Self::Anisotropic(Anisotropy::X2) => "Anisotropic 2x",
+            Self::Anisotropic(Anisotropy::X4) => "Anisotropic 4x",
+            Self::Anisotropic(Anisotropy::X8) => "Anisotropic 8x",
+            Self::Anisotropic(Anisotropy::X16) => "Anisotropic 16x",
+        }
+    }
+
+    #[must_use]
+    pub const fn setting(self) -> &'static str {
+        match self {
+            Self::Console => "console",
+            Self::Mipmapped => "mipmapped",
+            Self::Anisotropic(Anisotropy::X2) => "anisotropic2",
+            Self::Anisotropic(Anisotropy::X4) => "anisotropic4",
+            Self::Anisotropic(Anisotropy::X8) => "anisotropic8",
+            Self::Anisotropic(Anisotropy::X16) => "anisotropic16",
+        }
+    }
+
+    /// Parse a settings-file or command-line value. `anisotropic` with no
+    /// ratio means 16x, the highest the sampler interface allows; an
+    /// unrecognised ratio is refused rather than rounded, so a typo falls back
+    /// to the default instead of silently selecting a different cost.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        let value = value.trim().to_ascii_lowercase();
+        match value.as_str() {
+            "console" | "none" | "off" => return Some(Self::Console),
+            "mipmapped" | "mipmap" | "trilinear" => return Some(Self::Mipmapped),
+            "anisotropic" | "aniso" => return Some(Self::Anisotropic(Anisotropy::X16)),
+            _ => {}
+        }
+        let ratio = value
+            .strip_prefix("anisotropic")
+            .or_else(|| value.strip_prefix("aniso"))?
+            .trim()
+            .trim_start_matches(['-', '_', ':', 'x', ' '])
+            .trim_end_matches('x')
+            .trim();
+        Anisotropy::from_ratio(ratio.parse::<u16>().ok()?).map(Self::Anisotropic)
+    }
+
+    /// Whether [`MaterialLibrary::upload`] builds a chain for this mode.
+    #[must_use]
+    pub const fn generates_mips(self) -> bool {
+        !matches!(self, Self::Console)
+    }
+
+    const fn code(self) -> u8 {
+        match self {
+            Self::Console => 0,
+            Self::Mipmapped => 1,
+            Self::Anisotropic(Anisotropy::X2) => 2,
+            Self::Anisotropic(Anisotropy::X4) => 3,
+            Self::Anisotropic(Anisotropy::X8) => 4,
+            Self::Anisotropic(Anisotropy::X16) => 5,
+        }
+    }
+
+    const fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Mipmapped,
+            2 => Self::Anisotropic(Anisotropy::X2),
+            3 => Self::Anisotropic(Anisotropy::X4),
+            4 => Self::Anisotropic(Anisotropy::X8),
+            5 => Self::Anisotropic(Anisotropy::X16),
+            _ => Self::Console,
+        }
+    }
+
+    /// The selection every scene build reads.
+    #[must_use]
+    pub fn active() -> Self {
+        Self::from_code(ACTIVE_FILTERING.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Replace the selection. Retiring the material libraries that were built
+    /// under the previous one is the caller's job; nothing here reaches a
+    /// sampler that already exists.
+    pub fn set_active(self) {
+        ACTIVE_FILTERING.store(self.code(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The `anisotropy_clamp` a sampler is asked for.
+    ///
+    /// Anisotropy requires all three filter modes to be `Linear`
+    /// (`wgpu-core-30.0.1/src/device/resource.rs:2288-2315` rejects the sampler
+    /// otherwise), so a `Nearest` base tap takes 1 and the mode degrades to a
+    /// plain mip chain rather than failing to create the sampler. wgpu then
+    /// applies the adapter's own ceiling: the same file's lines 2318-2329 clamp
+    /// the request to 16 and to 1 when the adapter does not report
+    /// `DownlevelFlags::ANISOTROPIC_FILTERING`.
+    const fn anisotropy(self, filter: TextureFilter) -> u16 {
+        match (self, filter) {
+            (Self::Anisotropic(level), TextureFilter::Bilinear) => level.ratio(),
+            _ => 1,
+        }
+    }
+
+    const fn mipmap_filter(self) -> wgpu::MipmapFilterMode {
+        match self {
+            Self::Console => wgpu::MipmapFilterMode::Nearest,
+            Self::Mipmapped | Self::Anisotropic(_) => wgpu::MipmapFilterMode::Linear,
+        }
+    }
+}
+
+/// Which of a library's two samplers a bind takes.
+///
+/// The two exist so that adding a mip chain to ordinary map and actor images
+/// does not silently change the particle images that share this library:
+/// `resolve_particle` binds `SamplerKind::Console` in every mode, because the
+/// reference frame shows the aliasing on a foreshortened *mesh* surface and no
+/// equivalent was measured on the camera-facing particle quads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SamplerKind {
+    /// The GS's own sampling, whatever the selected mode is.
+    Console,
+    /// The selected mode's sampling.
+    Filtered,
+}
+
+/// Per-image decode ceiling, matching the inspection path's previous budget.
+const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+/// Per-image VRAM replay ceiling for indexed formats.
+const MAX_VRAM_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AddressMode {
+    Repeat,
+
+    Clamp,
+}
+
+impl AddressMode {
+    fn wgpu(self) -> wgpu::AddressMode {
+        match self {
+            Self::Repeat => wgpu::AddressMode::Repeat,
+            Self::Clamp => wgpu::AddressMode::ClampToEdge,
+        }
+    }
+}
+
+/// The addressing one FPS mesh's records draw with.
+///
+/// The runtime halves of the condition (`this[0x796]` and `this[0x797] & 0x20`)
+/// are not in the archive and are assumed clear; the file half is the mesh
+/// header's `+0x54` bit 0, which `fps::transparency_header` already exposes as
+/// `flags_54`.
+pub fn address_mode(segment: &Segment<'_>) -> AddressMode {
+    match fps::transparency_header(segment) {
+        Ok(header) if header.flags_54 & 1 != 0 => AddressMode::Clamp,
+        _ => AddressMode::Repeat,
+    }
+}
+
+/// Which loaded package a cached image or palette-morph list belongs to.
+///
+/// **Why it exists.** A chain segment index is only unique inside one package:
+/// a scene of a map plus four live characters has an FPS at segment 3 in every
+/// one of them. Keying a decode cache by that index alone makes the second
+/// package's first texture reference hit the first package's image.
+///
+/// **Why it is generational and not the address.** Two `ScenePackage`s can name
+/// the same VFS address, and an address is a *name*: a cache keyed by one would
+/// still conflate two loads whose bytes differ, and would silently share state
+/// between them. [`MaterialLibrary::register_package`] therefore mints one id
+/// per registration, in order, and never derives it from the address or from
+/// the content. The address and the content digest are kept beside it in
+/// [`PackageIdentity`] so a report can *say* which package an id is, without
+/// either of them ever being the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PackageId(u32);
+
+impl PackageId {
+    pub fn index(self) -> u32 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageIdentity {
+    pub id: PackageId,
+    /// VFS address or disk file the bytes came from.
+    pub address: String,
+    /// FNV-1a 64 over the package bytes.
+    pub content_digest: u64,
+    /// Length of the registered package, in bytes.
+    pub bytes: usize,
+}
+
+impl PackageIdentity {
+    /// `address (package N, content 0x窶ｦ)`, the phrase every report uses.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        format!(
+            "{} (package {}, content {:#018x})",
+            self.address,
+            self.id.index(),
+            self.content_digest
+        )
+    }
+}
+
+/// FNV-1a 64 over every byte, the digest [`PackageIdentity`] records.
+fn content_digest(bytes: &[u8]) -> u64 {
+    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    hash
+}
+
+/// Log the exact level-zero bytes handed to wgpu for the two 256x256 cloud
+/// materials in map 731. This is a bounded diagnostic: it is inert unless the
+/// existing map-cloud probe is enabled, and cache misses make each row one
+/// actual bind allocation rather than one row per draw.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "diagnostic records the complete material bind and its image"
+)]
+fn probe_cloud_material_upload(
+    owner: PackageId,
+    segment_index: usize,
+    slot: usize,
+    reference: [u32; 2],
+    address: AddressMode,
+    filter: TextureFilter,
+    filtering: TextureFiltering,
+    bind: usize,
+    image: &fis::RgbaImage,
+) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static ROWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    if !*ENABLED.get_or_init(|| std::env::var_os("LYCORIS_MAP_CLOUD_PROBE").is_some())
+        || !matches!(segment_index, 5 | 8)
+        || image.dimensions != [256, 256]
+    {
+        return;
+    }
+    let row = ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if row >= 32 {
+        return;
+    }
+
+    let mut minimum = [u8::MAX; 4];
+    let mut maximum = [u8::MIN; 4];
+    let mut sum = [0_u64; 4];
+    let mut nonwhite_rgb = 0_usize;
+    let mut nonzero_alpha = 0_usize;
+    let mut hash = 0xCBF2_9CE4_8422_2325_u64;
+    for pixel in &image.pixels {
+        if pixel[..3] != [u8::MAX; 3] {
+            nonwhite_rgb += 1;
+        }
+        if pixel[3] != 0 {
+            nonzero_alpha += 1;
+        }
+        for channel in 0..4 {
+            minimum[channel] = minimum[channel].min(pixel[channel]);
+            maximum[channel] = maximum[channel].max(pixel[channel]);
+            sum[channel] += u64::from(pixel[channel]);
+            hash ^= u64::from(pixel[channel]);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    }
+    let count = image.pixels.len() as f64;
+    let mean = sum.map(|value| value as f64 / count);
+    eprintln!(
+        "MAPMATERIALPROBE row={row} package={} segment={segment_index} slot={slot} \
+         reference={reference:?} address={address:?} filter={} filtering={filtering:?} \
+         bind={bind} dimensions={:?} alpha={:?} pixels={} rgba_min={minimum:?} \
+         rgba_max={maximum:?} rgba_sum={sum:?} rgba_mean={mean:?} \
+         nonwhite_rgb={nonwhite_rgb} nonzero_alpha={nonzero_alpha} rgba_fnv={hash:#018x}",
+        owner.index(),
+        filter.setting(),
+        image.dimensions,
+        image.alpha,
+        image.pixels.len(),
+    );
+}
+
+/// One texture reference the pass could not turn into pixels.
+///
+/// A neutral bind is used in its place, and the reference is named here so the
+/// reduced-effects report can say which one. Drawing neutral without this entry
+/// would be the silent reduction the M2 rule forbids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnresolvedReference {
+    /// The package that names it. Carrying the identity 窶・rather than an index
+    /// namespaced across packages 窶・is what lets a multi-package report say
+    /// *which* package's segment 3 could not be resolved.
+    pub package: PackageIdentity,
+    /// Segment index of the FPS that names it, in that package's own chain.
+    pub segment_index: usize,
+    /// 0 for the header's slot A, 1 for slot B.
+    pub slot: usize,
+
+    pub reference: [u32; 2],
+    pub reason: String,
+}
+
+impl UnresolvedReference {
+    /// One line for a report list.
+    pub fn summary(&self) -> String {
+        format!(
+            "{} FPS segment {} slot {} id {} CSA {}: {}",
+            self.package.summary(),
+            self.segment_index,
+            self.slot,
+            self.reference[0],
+            self.reference[1],
+            self.reason
+        )
+    }
+}
+
+/// One slot of one draw header, as [`MaterialLibrary::resolve`] receives it.
+pub struct SlotRequest<'a, 'data> {
+    /// The package the header belongs to, from
+    /// [`MaterialLibrary::register_package`].
+    pub package: PackageId,
+    /// Segment index of the FPS the header belongs to, in that package's own
+    /// chain. Package-local: two packages share the numbering and the key
+    /// keeps them apart by [`Self::package`].
+    pub segment_index: usize,
+    pub segment: &'a Segment<'data>,
+    /// That FPS's local SPFTEXTURE list.
+    pub entries: &'a [texture::Entry<'data>],
+    /// 0 for the header's slot A, 1 for slot B.
+    pub slot: usize,
+
+    pub reference: [u32; 2],
+    pub address: AddressMode,
+
+    pub palette_morph: palette_morph::LiveParameters,
+    /// Live +0x5C values for exact SPF records in this object's FPS segment.
+    pub palette_records: &'a [palette_morph::RecordLiveValue],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ParticleImageRequest<'a> {
+    pub source: &'a [u8],
+    pub digest: &'a str,
+    /// The nested `FIS` offset the emitter's own texture chain resolved.
+    pub fis_offset: usize,
+
+    pub csa: u8,
+    pub address: AddressMode,
+}
+
+/// Optional host preparation timings; these do not measure GPU completion.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MaterialTiming {
+    pub registration: Duration,
+    pub decode: Duration,
+    pub upload: Duration,
+    pub misses: usize,
+    pub hits: usize,
+}
+
+impl MaterialTiming {
+    pub fn since(self, earlier: Self) -> Self {
+        Self {
+            registration: self.registration.saturating_sub(earlier.registration),
+            decode: self.decode.saturating_sub(earlier.decode),
+            upload: self.upload.saturating_sub(earlier.upload),
+            misses: self.misses.saturating_sub(earlier.misses),
+            hits: self.hits.saturating_sub(earlier.hits),
+        }
+    }
+}
+
+/// Decoded, uploaded materials and the bind groups that name them.
+///
+/// Bind index 0 is the neutral 1x1 opaque white image. It exists so a pipeline
+/// always has a binding, and it is never counted as a resolved texture.
+type AnimatedKey = (
+    PackageId,
+    usize,
+    u32,
+    [u32; 2],
+    AddressMode,
+    palette_morph::LiveParameters,
+    Vec<palette_morph::RecordLiveValue>,
+    TextureFiltering,
+);
+
+type SlotKey = (
+    PackageId,
+    usize,
+    [u32; 2],
+    AddressMode,
+    palette_morph::LiveParameters,
+    Vec<palette_morph::RecordLiveValue>,
+    TextureFiltering,
+);
+
+#[derive(Clone)]
+struct CameraScrollSurface {
+    texture: wgpu::Texture,
+    pristine: fis::RgbaImage,
+    scrolls: Vec<lycoris_assets::material_animation::ScrollAnimation>,
+    counters: Vec<[i32; 2]>,
+}
+
+#[derive(Clone)]
+pub struct MaterialLibrary {
+    layout: wgpu::BindGroupLayout,
+    samplers: BTreeMap<(AddressMode, SamplerKind), wgpu::Sampler>,
+    /// The mag/min tap every sampler here was built with.
+    filter: TextureFilter,
+    /// The minification mode every sampler and every cache line here was built
+    /// with. One library holds exactly one mode; changing it retires the
+    /// library rather than mixing chains.
+    filtering: TextureFiltering,
+    /// Texels written by [`Self::upload`] over this library's life, level 0
+    /// and every generated mip level, for the upload-cost report.
+    uploaded_texels: usize,
+    /// Of [`Self::uploaded_texels`], the generated mip levels alone.
+    mip_texels: usize,
+    binds: Vec<Option<wgpu::BindGroup>>,
+    bind_pixels: Vec<usize>,
+    /// Registered packages, indexed by [`PackageId::index`].
+    packages: BTreeMap<PackageId, PackageIdentity>,
+    next_package: u32,
+    /// `(package, segment, reference, address mode)` to bind index, so one FPS
+    /// decoding the same reference twice uploads it once 窶・and so two packages
+    /// whose local segment indices and stored references happen to agree do
+    /// **not** share one image.
+    cache: BTreeMap<SlotKey, usize>,
+    animated: BTreeMap<AnimatedKey, (lycoris_render::map_material::AnimatedBinding, usize)>,
+
+    palette_pixels: BTreeMap<usize, Vec<[u8; 4]>>,
+    /// Camera-mode SetTag writes this binding's texels again for each active view.
+    camera_scroll: std::cell::RefCell<BTreeMap<usize, CameraScrollSurface>>,
+    /// The upload routine returns a bind index; this is its matching GPU image.
+    last_uploaded_texture: Option<wgpu::Texture>,
+    /// Palette-morph records per package FPS segment, parsed once. Keyed the
+    /// same way for the same reason: the records are read out of that
+    /// package's own segment payload.
+    morph: BTreeMap<(PackageId, usize), Vec<palette_morph::Record>>,
+
+    particle_cache: BTreeMap<(String, usize, u8, TextureFiltering), usize>,
+
+    multipass_targets: BTreeMap<(u32, AddressMode), usize>,
+    /// Particle images that did not decode, named once each.
+    particle_unresolved: Vec<String>,
+    unresolved: Vec<UnresolvedReference>,
+    decoded: usize,
+    remaining_pixels: usize,
+    timing: Option<MaterialTiming>,
+}
+
+impl MaterialLibrary {
+    /// Stage a complete plan's image replacements. If a later slot fails,
+    /// every earlier bind remains owned by the currently selected picture.
+    pub fn transaction<T>(
+        &mut self,
+        action: impl FnOnce(&mut Self) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut staged = self.clone();
+        let result = action(&mut staged)?;
+        *self = staged;
+        Ok(result)
+    }
+    /// Create the layout, both samplers and the neutral bind.
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pixel_budget: usize,
+    ) -> io::Result<Self> {
+        Self::new_with_filter(
+            device,
+            queue,
+            pixel_budget,
+            TextureFilter::default(),
+            TextureFiltering::Console,
+        )
+    }
+
+    pub fn new_with_filter(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pixel_budget: usize,
+        filter: TextureFilter,
+        filtering: TextureFiltering,
+    ) -> io::Result<Self> {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("scene material"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let mut samplers = BTreeMap::new();
+        for mode in [AddressMode::Repeat, AddressMode::Clamp] {
+            // The console sampler is the GS's own state and is built the same
+            // way in every mode: `TEX1` `MXL = 0`, so no mip chain and no LOD.
+            samplers.insert(
+                (mode, SamplerKind::Console),
+                device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("GS CLAMP_1 sampler"),
+                    address_mode_u: mode.wgpu(),
+                    address_mode_v: mode.wgpu(),
+                    address_mode_w: mode.wgpu(),
+                    mag_filter: filter.wgpu(),
+                    min_filter: filter.wgpu(),
+                    mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                    ..Default::default()
+                }),
+            );
+            // Under `TextureFiltering::Console` this descriptor is field-for-
+            // field the console one, which is what makes the default
+            // byte-identical to the behaviour before the option existed.
+            samplers.insert(
+                (mode, SamplerKind::Filtered),
+                device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("GS CLAMP_1 sampler"),
+                    address_mode_u: mode.wgpu(),
+                    address_mode_v: mode.wgpu(),
+                    address_mode_w: mode.wgpu(),
+                    mag_filter: filter.wgpu(),
+                    min_filter: filter.wgpu(),
+                    mipmap_filter: filtering.mipmap_filter(),
+                    anisotropy_clamp: filtering.anisotropy(filter),
+                    ..Default::default()
+                }),
+            );
+        }
+        let mut library = Self {
+            layout,
+            samplers,
+            filter,
+            filtering,
+            uploaded_texels: 0,
+            mip_texels: 0,
+            binds: Vec::new(),
+            bind_pixels: Vec::new(),
+            packages: BTreeMap::new(),
+            next_package: 0,
+            cache: BTreeMap::new(),
+            animated: BTreeMap::new(),
+            palette_pixels: BTreeMap::new(),
+            camera_scroll: std::cell::RefCell::new(BTreeMap::new()),
+            last_uploaded_texture: None,
+            morph: BTreeMap::new(),
+            particle_cache: BTreeMap::new(),
+            multipass_targets: BTreeMap::new(),
+            particle_unresolved: Vec::new(),
+            unresolved: Vec::new(),
+            decoded: 0,
+            remaining_pixels: pixel_budget,
+            timing: std::env::var_os("LYCORIS_LAYOUT_PROBE").map(|_| MaterialTiming::default()),
+        };
+        // The neutral image is the GS identity for MODULATE, not white: 128 is
+        // 1.0, so `(128 * Cf) >> 7 == Cf` on every lane. A record that reaches
+        // it therefore draws its own vertex colour rather than a substituted
+        // white wash, and the substitution is still named in `unresolved`.
+        let neutral = fis::RgbaImage {
+            dimensions: [1, 1],
+            pixels: vec![[128; 4]],
+            alpha: fis::AlphaScale::GsStored,
+        };
+        let index = library.upload_console(device, queue, &neutral, AddressMode::Repeat)?;
+        if index != 0 {
+            return Err(io::Error::other("neutral material is not bind zero"));
+        }
+        Ok(library)
+    }
+
+    pub fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.layout
+    }
+
+    /// The mag/min tap this library's samplers were built with.
+    #[must_use]
+    pub fn filter(&self) -> TextureFilter {
+        self.filter
+    }
+
+    /// The minification mode this library's samplers and cache lines belong to.
+    #[must_use]
+    pub fn filtering(&self) -> TextureFiltering {
+        self.filtering
+    }
+
+    /// Texels this library has written to the GPU, level 0 and mips together.
+    #[must_use]
+    pub fn uploaded_texels(&self) -> usize {
+        self.uploaded_texels
+    }
+
+    /// Of [`Self::uploaded_texels`], those belonging to generated mip levels.
+    #[must_use]
+    pub fn mip_texels(&self) -> usize {
+        self.mip_texels
+    }
+
+    pub(crate) fn timing(&self) -> MaterialTiming {
+        self.timing.unwrap_or_default()
+    }
+
+    pub fn bind(&self, index: usize) -> Option<&wgpu::BindGroup> {
+        self.binds.get(index).and_then(Option::as_ref)
+    }
+
+    /// Bind one live render target into the ordinary material namespace.
+    /// `MlPs,n` keeps the mesh's authored UVs and sampler; only its image owner
+    /// differs from a package-local FIS.
+    pub fn register_multipass_target(
+        &mut self,
+        device: &wgpu::Device,
+        one_based_index: u32,
+        view: &wgpu::TextureView,
+    ) -> io::Result<()> {
+        if one_based_index == 0 {
+            return Err(io::Error::other("multipass target index is one-based"));
+        }
+        for address in [AddressMode::Repeat, AddressMode::Clamp] {
+            let sampler = self
+                .samplers
+                .get(&(address, SamplerKind::Filtered))
+                .ok_or_else(|| io::Error::other("multipass sampler is missing"))?;
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("multipass material target"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            });
+            let key = (one_based_index, address);
+            if let Some(&index) = self.multipass_targets.get(&key) {
+                let slot = self
+                    .binds
+                    .get_mut(index)
+                    .ok_or_else(|| io::Error::other("multipass bind slot is missing"))?;
+                *slot = Some(bind);
+                continue;
+            }
+            let index = self.binds.len();
+            self.binds.try_reserve(1).map_err(io::Error::other)?;
+            self.bind_pixels.try_reserve(1).map_err(io::Error::other)?;
+            self.binds.push(Some(bind));
+            self.bind_pixels.push(0);
+            self.multipass_targets.insert(key, index);
+        }
+        Ok(())
+    }
+
+    /// Distinct images decoded and uploaded, excluding the neutral bind.
+    pub fn decoded(&self) -> usize {
+        self.decoded
+    }
+
+    pub fn unresolved(&self) -> &[UnresolvedReference] {
+        &self.unresolved
+    }
+
+    /// What one [`PackageId`] stands for.
+    pub fn identity(&self, package: PackageId) -> Option<&PackageIdentity> {
+        self.packages.get(&package)
+    }
+
+    /// Mint the identity one loaded package's slots resolve under.
+    ///
+    /// Call it **once per `ScenePackage`**, before its first
+    /// [`Self::resolve`]. Two calls are two packages even when the address and
+    /// the bytes are the same: registration order is the identity, so nothing
+    /// about a name or a digest can make two loads share a decoded image. The
+    /// address and the digest are recorded for the report and for the length
+    /// check `resolve` makes.
+    pub fn register_package(&mut self, address: &str, bytes: &[u8]) -> io::Result<PackageId> {
+        self.register_package_prepared(address, bytes, None)
+    }
+
+    pub fn register_package_prepared(
+        &mut self,
+        address: &str,
+        bytes: &[u8],
+        prepared: Option<&PreparedMaterials>,
+    ) -> io::Result<PackageId> {
+        if prepared.is_some_and(|prepared| !prepared.matches(bytes)) {
+            return Err(io::Error::other(
+                "prepared materials belong to another source allocation",
+            ));
+        }
+        let started = self.timing.map(|_| Instant::now());
+        let id = PackageId(self.next_package);
+        self.next_package = self
+            .next_package
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("material package generation exhausted"))?;
+        self.packages.insert(
+            id,
+            PackageIdentity {
+                id,
+                address: address.to_owned(),
+                content_digest: prepared
+                    .map_or_else(|| content_digest(bytes), PreparedMaterials::digest),
+                bytes: bytes.len(),
+            },
+        );
+        if let (Some(timing), Some(started)) = (&mut self.timing, started) {
+            timing.registration += started.elapsed();
+        }
+        Ok(id)
+    }
+
+    /// Retain only current-layout owners. Bind slots remain stable for the
+    /// survivors; freed slots are reused and trailing holes are removed.
+    /// Cloning the library first makes layout preparation transactional: old
+    /// GPU handles stay alive until the replacement successfully commits.
+    ///
+    /// **A particle image's slot is live too.** [`Self::particle_cache`] is a
+    /// second index into the same `binds`, keyed by the source's own digest
+    /// rather than by a [`PackageId`], so a liveness set built from
+    /// [`Self::cache`] alone frees a slot that cache still names, and the next
+    /// [`Self::upload`] takes that hole, leaving `resolve_particle`'s cache hit
+    /// pointing at another image. The particle draw then samples whatever
+    /// landed there: the same quads, the same vertices, the same paint order,
+    /// different pixels, and which image it is depends on how many textures the
+    /// replacement decoded first. Their own retirement
+    /// is [`Self::retain_particle_sources`], which the same replacement calls
+    /// with the sources the incoming picture actually draws.
+    pub fn retain_packages(&mut self, owners: &std::collections::BTreeSet<PackageId>) {
+        self.packages.retain(|id, _| owners.contains(id));
+        self.cache.retain(|(id, ..), _| owners.contains(id));
+        self.animated.retain(|(id, ..), _| owners.contains(id));
+        self.morph.retain(|(id, _), _| owners.contains(id));
+        self.unresolved
+            .retain(|entry| owners.contains(&entry.package.id));
+        let live: std::collections::BTreeSet<usize> = self
+            .cache
+            .values()
+            .copied()
+            .chain(self.particle_cache.values().copied())
+            .chain(self.multipass_targets.values().copied())
+            .chain(self.animated.values().map(|(_, index)| *index))
+            .chain(std::iter::once(0))
+            .collect();
+        self.camera_scroll
+            .borrow_mut()
+            .retain(|index, _| live.contains(index));
+        self.palette_pixels.retain(|index, _| live.contains(index));
+        for (index, bind) in self.binds.iter_mut().enumerate() {
+            if !live.contains(&index) && bind.take().is_some() {
+                self.remaining_pixels = self
+                    .remaining_pixels
+                    .saturating_add(self.bind_pixels.get(index).copied().unwrap_or_default());
+                if let Some(pixels) = self.bind_pixels.get_mut(index) {
+                    *pixels = 0;
+                }
+            }
+        }
+        while self.binds.last().is_some_and(Option::is_none) {
+            self.binds.pop();
+            self.bind_pixels.pop();
+        }
+        self.decoded = self
+            .binds
+            .iter()
+            .filter(|bind| bind.is_some())
+            .count()
+            .saturating_sub(1);
+    }
+
+    /// Retire particle images whose source the next picture does not draw.
+    ///
+    /// [`Self::retain_packages`] cannot do this: a particle image belongs to a
+    /// `MapParticlePack`, which has no [`PackageId`] and is addressed by the
+    /// source's own SHA-256. So the two run together 窶・packages first, then
+    /// this with the digests of the sources the replacement's particle content
+    /// pinned 窶・and between them every live slot is named exactly once. A slot
+    /// freed here is refunded and reusable like any other; one still named by
+    /// `particle_cache` is not.
+    pub fn retain_particle_sources(&mut self, keep: &std::collections::BTreeSet<String>) {
+        let dropped: Vec<usize> = self
+            .particle_cache
+            .iter()
+            .filter(|((digest, ..), _)| !keep.contains(digest))
+            .map(|(_, index)| *index)
+            .collect();
+        self.particle_cache
+            .retain(|(digest, ..), _| keep.contains(digest));
+        let live: std::collections::BTreeSet<usize> = self
+            .cache
+            .values()
+            .copied()
+            .chain(self.particle_cache.values().copied())
+            .chain(self.multipass_targets.values().copied())
+            .chain(self.animated.values().map(|(_, index)| *index))
+            .chain(std::iter::once(0))
+            .collect();
+        self.camera_scroll
+            .borrow_mut()
+            .retain(|index, _| live.contains(index));
+        for index in dropped {
+            if live.contains(&index) {
+                continue;
+            }
+            if self.binds.get_mut(index).and_then(Option::take).is_some() {
+                self.remaining_pixels = self
+                    .remaining_pixels
+                    .saturating_add(self.bind_pixels.get(index).copied().unwrap_or_default());
+                if let Some(pixels) = self.bind_pixels.get_mut(index) {
+                    *pixels = 0;
+                }
+            }
+        }
+        while self.binds.last().is_some_and(Option::is_none) {
+            self.binds.pop();
+            self.bind_pixels.pop();
+        }
+        self.decoded = self
+            .binds
+            .iter()
+            .filter(|bind| bind.is_some())
+            .count()
+            .saturating_sub(1);
+    }
+
+    /// Bind index for one slot of one draw header.
+    ///
+    /// Returns 0 窶・the neutral image 窶・when the reference does not resolve, and
+    /// records why in [`Self::unresolved`]. `Ok(0)` therefore means "drawn
+    /// neutral and reported", never "drawn neutral and forgotten".
+    pub fn resolve(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        package: &[u8],
+        request: SlotRequest<'_, '_>,
+    ) -> io::Result<usize> {
+        self.resolve_prepared(device, queue, package, request, None)
+    }
+
+    pub fn resolve_particle(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: ParticleImageRequest<'_>,
+    ) -> io::Result<usize> {
+        let ParticleImageRequest {
+            source,
+            digest,
+            fis_offset,
+            csa,
+            address,
+        } = request;
+        let key = (digest.to_owned(), fis_offset, csa, self.filtering);
+        if let Some(&index) = self.particle_cache.get(&key) {
+            if let Some(timing) = &mut self.timing {
+                timing.hits += 1;
+            }
+            return Ok(index);
+        }
+        let started = self.timing.map(|_| Instant::now());
+        let decoded = decode::decode_particle_image(source, fis_offset, csa, self.remaining_pixels);
+        if let (Some(timing), Some(started)) = (&mut self.timing, started) {
+            timing.decode += started.elapsed();
+            timing.misses += 1;
+        }
+        let index = match decoded {
+            Ok(image) => {
+                self.remaining_pixels = self
+                    .remaining_pixels
+                    .checked_sub(image.pixels.len())
+                    .ok_or_else(|| io::Error::other("decoded texture pixel budget exceeded"))?;
+                let started = self.timing.map(|_| Instant::now());
+                // Particle images keep the console sampler in every mode.
+                let index = self.upload_console(device, queue, &image, address)?;
+                if let (Some(timing), Some(started)) = (&mut self.timing, started) {
+                    timing.upload += started.elapsed();
+                }
+                self.decoded += 1;
+                index
+            }
+            Err(reason) => {
+                let line = format!(
+                    "particle image at FIS offset {fis_offset} CSA {csa} of source {}: {reason}",
+                    &digest[..digest.len().min(16)]
+                );
+                if !self.particle_unresolved.contains(&line) {
+                    self.particle_unresolved
+                        .try_reserve(1)
+                        .map_err(io::Error::other)?;
+                    self.particle_unresolved.push(line);
+                }
+                0
+            }
+        };
+        self.particle_cache.insert(key, index);
+        Ok(index)
+    }
+
+    /// Particle images this library could not decode, one line each.
+    pub fn particle_unresolved(&self) -> &[String] {
+        &self.particle_unresolved
+    }
+
+    pub(crate) fn update_camera_scroll(
+        &self,
+        queue: &wgpu::Queue,
+        material: usize,
+        world: &lycoris_assets::skin::MatrixRows,
+        eye: [f32; 3],
+    ) -> io::Result<bool> {
+        let mut held = self.camera_scroll.borrow_mut();
+        let Some(surface) = held.get_mut(&material) else {
+            return Ok(false);
+        };
+        let axis = [world[0][1], -world[1][1], world[2][1]];
+        let to_camera = [
+            eye[0] - world[0][3],
+            eye[1] - world[1][3],
+            eye[2] - world[2][3],
+        ];
+        let mut scrolls = surface.scrolls.clone();
+        for scroll in &mut scrolls {
+            if scroll.record.mode == 2 {
+                scroll.camera_counters(axis, to_camera)?;
+            }
+        }
+        let counters: Vec<_> = scrolls.iter().map(|scroll| scroll.offset).collect();
+        if counters == surface.counters {
+            return Ok(false);
+        }
+        let mut image = surface.pristine.clone();
+        for scroll in &scrolls {
+            lycoris_render::map_material::scroll_image(&mut image, scroll)?;
+        }
+        let mut levels = vec![(image.dimensions[0], image.dimensions[1], image.pixels)];
+        if self.filtering.generates_mips() {
+            let mips = decode::box_mip_chain(surface.pristine.dimensions, &levels[0].2)?;
+            levels.extend(
+                mips.into_iter()
+                    .map(|mip| (mip.width, mip.height, mip.pixels)),
+            );
+        }
+        for (level, (width, height, pixels)) in levels.into_iter().enumerate() {
+            let mut rgba = Vec::new();
+            rgba.try_reserve_exact(pixels.len() * 4)
+                .map_err(io::Error::other)?;
+            for pixel in pixels {
+                rgba.extend_from_slice(&pixel);
+            }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &surface.texture,
+                    mip_level: u32::try_from(level).map_err(io::Error::other)?,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        surface.scrolls = scrolls;
+        surface.counters = counters;
+        Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_animated(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        package: &[u8],
+        request: SlotRequest<'_, '_>,
+        prepared: Option<&PreparedMaterials>,
+        node: u32,
+        animation: Option<&lycoris_render::map_material::AnimatedBinding>,
+    ) -> io::Result<usize> {
+        if multipass_reference(request.entries, request.reference)?.is_some() {
+            return self.resolve_prepared(device, queue, package, request, prepared);
+        }
+        let Some(animation) = animation else {
+            return match prepared {
+                Some(prepared) => {
+                    self.resolve_prepared(device, queue, package, request, Some(prepared))
+                }
+                None => self.resolve(device, queue, package, request),
+            };
+        };
+        if prepared.is_some_and(|prepared| !prepared.matches(package)) {
+            return Err(io::Error::other(
+                "prepared materials belong to another source allocation",
+            ));
+        }
+        if !self
+            .identity(request.package)
+            .is_some_and(|owner| owner.bytes == package.len())
+        {
+            return Err(io::Error::other(
+                "animated material request names no matching registered package",
+            ));
+        }
+        let live_morph = self.reference_morph(
+            request.segment,
+            request.entries,
+            request.package,
+            request.segment_index,
+            request.reference,
+            request.palette_morph,
+        );
+        let record_morph = self.reference_record_morph(
+            request.segment,
+            request.entries,
+            request.package,
+            request.segment_index,
+            request.reference,
+            request.palette_records,
+        );
+        let key = (
+            request.package,
+            request.segment_index,
+            node,
+            request.reference,
+            request.address,
+            live_morph,
+            record_morph.clone(),
+            self.filtering,
+        );
+        if let Some((current, index)) = self.animated.get(&key)
+            && current == animation
+        {
+            return Ok(*index);
+        }
+        let replaceable: Vec<(AnimatedKey, usize)> = self
+            .animated
+            .iter()
+            .filter(|(held, _)| {
+                (held.0, held.1, held.2, held.3, held.4, held.7)
+                    == (key.0, key.1, key.2, key.3, key.4, key.7)
+            })
+            .map(|(held, (_, index))| (held.clone(), *index))
+            .collect();
+        let refund = replaceable
+            .iter()
+            .map(|(_, index)| self.bind_pixels.get(*index).copied().unwrap_or_default())
+            .sum::<usize>();
+        let budget = self.remaining_pixels.saturating_add(refund);
+        let mut image = if let Some(payload) = animation.texture {
+            let offset = payload
+                .checked_sub(16)
+                .ok_or_else(|| io::Error::other("FISA payload underflow"))?;
+            let entry = texture::Entry {
+                package_offset: 0,
+                id: 0,
+                kind: 4,
+                raw: &[],
+                image: texture::ImageReference::ClutHeader {
+                    package_offset: offset + 16,
+                },
+            };
+            entry.decode_with_options(
+                package,
+                request.reference[1],
+                texture::DecodeOptions {
+                    max_image_bytes: MAX_IMAGE_BYTES,
+                    max_pixels: budget,
+                    max_vram_bytes: MAX_VRAM_BYTES,
+                    texa: Some(lycoris_formats::gs::Texa::initial_camera_profile()),
+                },
+            )?
+        } else {
+            decode::decode_image(
+                package,
+                request.segment,
+                request.entries,
+                request.reference,
+                budget,
+                &mut self.morph,
+                (request.package, request.segment_index),
+                &live_morph,
+                &record_morph,
+            )
+            .map_err(io::Error::other)?
+        };
+        let has_camera_scroll = animation
+            .scrolls
+            .iter()
+            .any(|scroll| scroll.record.mode == 2);
+        let pristine = has_camera_scroll.then(|| image.clone());
+        for scroll in &animation.scrolls {
+            lycoris_render::map_material::scroll_image(&mut image, scroll)?;
+        }
+
+        if !has_camera_scroll
+            && let Some((_, existing)) = replaceable.iter().find(|(_, index)| {
+                !self.camera_scroll.borrow().contains_key(index)
+                    && self
+                        .palette_pixels
+                        .get(index)
+                        .is_some_and(|pixels| *pixels == image.pixels)
+            })
+        {
+            let existing = *existing;
+            for (held, index) in &replaceable {
+                self.animated.remove(held);
+                if *index != existing {
+                    self.binds[*index] = None;
+                    self.remaining_pixels = self
+                        .remaining_pixels
+                        .saturating_add(self.bind_pixels[*index]);
+                    self.bind_pixels[*index] = 0;
+                    self.palette_pixels.remove(index);
+                    self.camera_scroll.borrow_mut().remove(index);
+                }
+            }
+            self.animated.insert(key, (animation.clone(), existing));
+            self.decoded = self
+                .binds
+                .iter()
+                .filter(|bind| bind.is_some())
+                .count()
+                .saturating_sub(1);
+            return Ok(existing);
+        }
+        // Allocate before retiring old bindings, so failed upload leaves the
+        // selected picture valid. The refund above is charged exactly once.
+        let index = self.upload(device, queue, &image, request.address)?;
+        for (held, retired) in &replaceable {
+            self.animated.remove(held);
+            self.binds[*retired] = None;
+            self.bind_pixels[*retired] = 0;
+            self.palette_pixels.remove(retired);
+            self.camera_scroll.borrow_mut().remove(retired);
+        }
+        self.palette_pixels.insert(index, image.pixels.clone());
+        if let Some(pristine) = pristine {
+            let texture = self
+                .last_uploaded_texture
+                .as_ref()
+                .ok_or_else(|| io::Error::other("camera scroll upload retained no GPU image"))?
+                .clone();
+            self.camera_scroll.borrow_mut().insert(
+                index,
+                CameraScrollSurface {
+                    texture,
+                    pristine,
+                    scrolls: animation.scrolls.clone(),
+                    counters: animation
+                        .scrolls
+                        .iter()
+                        .map(|scroll| scroll.offset)
+                        .collect(),
+                },
+            );
+        }
+        self.remaining_pixels = budget
+            .checked_sub(image.pixels.len())
+            .ok_or_else(|| io::Error::other("animated material pixel budget exceeded"))?;
+        self.animated.insert(key, (animation.clone(), index));
+        self.decoded = self
+            .binds
+            .iter()
+            .filter(|bind| bind.is_some())
+            .count()
+            .saturating_sub(1);
+        Ok(index)
+    }
+
+    pub fn resolve_prepared(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        package: &[u8],
+        request: SlotRequest<'_, '_>,
+        prepared: Option<&PreparedMaterials>,
+    ) -> io::Result<usize> {
+        if prepared.is_some_and(|prepared| !prepared.matches(package)) {
+            return Err(io::Error::other(
+                "prepared materials belong to another source allocation",
+            ));
+        }
+        let SlotRequest {
+            package: owner,
+            segment_index,
+            segment,
+            entries,
+            slot,
+            reference,
+            address,
+            palette_morph: live_morph,
+            palette_records,
+        } = request;
+        // The identity is looked up rather than trusted: an id this library did
+        // not mint would key a cache line nothing can name, and bytes of a
+        // different length are a different package than the one registered.
+        let registered = self
+            .identity(owner)
+            .ok_or_else(|| io::Error::other("material request names an unregistered package"))?;
+        if registered.bytes != package.len() {
+            return Err(io::Error::other(format!(
+                "material request for {} was handed {} bytes, not the {} registered",
+                registered.summary(),
+                package.len(),
+                registered.bytes
+            )));
+        }
+        if let Some(one_based_index) = multipass_reference(entries, reference)? {
+            if let Some(&index) = self.multipass_targets.get(&(one_based_index, address)) {
+                return Ok(index);
+            }
+            let identity = registered.clone();
+            self.unresolved.try_reserve(1).map_err(io::Error::other)?;
+            self.unresolved.push(UnresolvedReference {
+                package: identity,
+                segment_index,
+                slot,
+                reference,
+                reason: format!("MlPs,{one_based_index} names no active opcode-6 context"),
+            });
+            return Ok(0);
+        }
+        let live_morph = self.reference_morph(
+            segment,
+            entries,
+            owner,
+            segment_index,
+            reference,
+            live_morph,
+        );
+        let record_morph = self.reference_record_morph(
+            segment,
+            entries,
+            owner,
+            segment_index,
+            reference,
+            palette_records,
+        );
+        let key = (
+            owner,
+            segment_index,
+            reference,
+            address,
+            live_morph,
+            record_morph.clone(),
+            self.filtering,
+        );
+        if let Some(&index) = self.cache.get(&key) {
+            if let Some(timing) = &mut self.timing {
+                timing.hits += 1;
+            }
+            return Ok(index);
+        }
+        let prior_palette = self
+            .cache
+            .iter()
+            .find(|(held, _)| {
+                (held.0, held.1, held.2, held.3, held.6) == (key.0, key.1, key.2, key.3, key.6)
+            })
+            .map(|(held, index)| (held.clone(), *index));
+        let before_remaining = self.remaining_pixels;
+        if let Some((_, index)) = &prior_palette {
+            // The resident bind may be replaced after decode. Count its
+            // pixels as a refundable allowance until that decision is made.
+            self.remaining_pixels = self
+                .remaining_pixels
+                .saturating_add(self.bind_pixels.get(*index).copied().unwrap_or_default());
+        }
+        let started = self.timing.map(|_| Instant::now());
+        // Borrow immutable prepared pixels; every live owner still receives its
+        // own texture/bind and is charged its own original GPU pixel allowance.
+        let cold;
+        // Loader preparation decodes at the authored `+0x0C` parameter, which is
+        // the right image only while nothing has written `anim+0x5C`; a live set
+        // decodes here instead. `PreparedMaterials` is never re-prepared, so the
+        // test is on the request and not on the cache.
+        let prepared = prepared.filter(|_| live_morph.is_empty() && record_morph.is_empty());
+        let decoded = match prepared.and_then(|prepared| prepared.get(segment_index, reference)) {
+            Some(decode::PreparedImage::Decoded(image))
+                if image.pixels.len() <= self.remaining_pixels =>
+            {
+                self.remaining_pixels -= image.pixels.len();
+                Ok(image)
+            }
+            _ => {
+                // Live pixel-budget refusal uses the ordinary decoder's exact
+                // diagnostic, including its ordering before malformed transfer
+                // validation. Cached failures are rechecked under this budget.
+                // A preparation-budget deferral is never a material fault.
+                cold = self.decode(
+                    package,
+                    owner,
+                    segment_index,
+                    segment,
+                    entries,
+                    reference,
+                    &live_morph,
+                    &record_morph,
+                );
+                cold.as_ref().map_err(Clone::clone)
+            }
+        };
+        if let (Some(timing), Some(started)) = (&mut self.timing, started) {
+            timing.decode += started.elapsed();
+            timing.misses += 1;
+        }
+        let index = match decoded {
+            Ok(image) => {
+                if let Some((old_key, old_index)) = &prior_palette
+                    && self
+                        .palette_pixels
+                        .get(old_index)
+                        .is_some_and(|pixels| *pixels == image.pixels)
+                {
+                    self.remaining_pixels = before_remaining;
+                    self.cache.remove(old_key);
+                    self.cache.insert(key, *old_index);
+                    return Ok(*old_index);
+                }
+                let started = self.timing.map(|_| Instant::now());
+                let index = self.upload(device, queue, image, address)?;
+                self.palette_pixels.insert(index, image.pixels.clone());
+                probe_cloud_material_upload(
+                    owner,
+                    segment_index,
+                    slot,
+                    reference,
+                    address,
+                    self.filter,
+                    self.filtering,
+                    index,
+                    image,
+                );
+                if let (Some(timing), Some(started)) = (&mut self.timing, started) {
+                    timing.upload += started.elapsed();
+                }
+                self.decoded += 1;
+                index
+            }
+            Err(reason) => {
+                self.remaining_pixels = before_remaining;
+                let identity = self
+                    .identity(owner)
+                    .ok_or_else(|| {
+                        io::Error::other("material request names an unregistered package")
+                    })?
+                    .clone();
+                self.unresolved.try_reserve(1).map_err(io::Error::other)?;
+                self.unresolved.push(UnresolvedReference {
+                    package: identity,
+                    segment_index,
+                    slot,
+                    reference,
+                    reason,
+                });
+                0
+            }
+        };
+
+        if index != 0 {
+            let stale: Vec<SlotKey> = self
+                .cache
+                .keys()
+                .filter(|held| {
+                    (held.0, held.1, held.2, held.3) == (owner, segment_index, reference, address)
+                        && (held.4 != live_morph || held.5 != record_morph)
+                })
+                .cloned()
+                .collect();
+            for held in stale {
+                if let Some(retired) = self.cache.remove(&held)
+                    && retired != 0
+                    && retired != index
+                {
+                    if let Some(slot) = self.binds.get_mut(retired) {
+                        *slot = None;
+                    }
+                    if let Some(pixels) = self.bind_pixels.get_mut(retired) {
+                        if prior_palette
+                            .as_ref()
+                            .is_none_or(|(_, old)| *old != retired)
+                        {
+                            self.remaining_pixels = self.remaining_pixels.saturating_add(*pixels);
+                        }
+                        *pixels = 0;
+                    }
+                    self.palette_pixels.remove(&retired);
+                    self.camera_scroll.borrow_mut().remove(&retired);
+                    self.decoded = self.decoded.saturating_sub(1);
+                }
+            }
+        }
+        self.cache.insert(key, index);
+        Ok(index)
+    }
+
+    /// This package's palette-morph records for one FPS segment, parsed once.
+    fn morph_records(
+        &mut self,
+        segment: &Segment<'_>,
+        owner: PackageId,
+        segment_index: usize,
+    ) -> io::Result<&[palette_morph::Record]> {
+        let slot = match self.morph.entry((owner, segment_index)) {
+            std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => slot.insert(
+                palette_morph::records(segment, palette_morph::Limits::default().records)?,
+            ),
+        };
+        Ok(slot.as_slice())
+    }
+
+    fn reference_morph(
+        &mut self,
+        segment: &Segment<'_>,
+        entries: &[texture::Entry<'_>],
+        owner: PackageId,
+        segment_index: usize,
+        reference: [u32; 2],
+        live: palette_morph::LiveParameters,
+    ) -> palette_morph::LiveParameters {
+        if live.is_empty() {
+            return live;
+        }
+        let Ok(entry) = texture::by_id(entries, reference[0]) else {
+            return palette_morph::LiveParameters::default();
+        };
+        let id = i32::from(entry.id);
+        let Ok(records) = self.morph_records(segment, owner, segment_index) else {
+            return palette_morph::LiveParameters::default();
+        };
+        let mut narrowed = palette_morph::LiveParameters::default();
+        for (index, step) in live.entries() {
+            if records
+                .iter()
+                .any(|record| i32::from(record.slot) == id && record.morph_index() == *index)
+            {
+                narrowed.set(*index, palette_morph::LiveParameters::dequantise(*step));
+            }
+        }
+        narrowed
+    }
+
+    fn reference_record_morph(
+        &mut self,
+        segment: &Segment<'_>,
+        entries: &[texture::Entry<'_>],
+        owner: PackageId,
+        segment_index: usize,
+        reference: [u32; 2],
+        live: &[palette_morph::RecordLiveValue],
+    ) -> Vec<palette_morph::RecordLiveValue> {
+        if live.is_empty() {
+            return Vec::new();
+        }
+        let Ok(entry) = texture::by_id(entries, reference[0]) else {
+            return Vec::new();
+        };
+        let slot = i32::from(entry.id);
+        let Ok(records) = self.morph_records(segment, owner, segment_index) else {
+            return Vec::new();
+        };
+        records
+            .iter()
+            .filter(|record| i32::from(record.slot) == slot)
+            .filter_map(|record| {
+                live.iter()
+                    .find(|value| value.offset == record.offset)
+                    .copied()
+            })
+            .collect()
+    }
+
+    /// Decode one reference to RGBA in the GS alpha scale, applying the
+    /// palette-morph write-back the engine performs at attach.
+    #[allow(clippy::too_many_arguments)]
+    fn decode(
+        &mut self,
+        package: &[u8],
+        owner: PackageId,
+        segment_index: usize,
+        segment: &Segment<'_>,
+        entries: &[texture::Entry<'_>],
+        reference: [u32; 2],
+        live_morph: &palette_morph::LiveParameters,
+        record_morph: &[palette_morph::RecordLiveValue],
+    ) -> Result<fis::RgbaImage, String> {
+        let image = decode::decode_image(
+            package,
+            segment,
+            entries,
+            reference,
+            self.remaining_pixels,
+            &mut self.morph,
+            (owner, segment_index),
+            live_morph,
+            record_morph,
+        )?;
+        self.remaining_pixels = self
+            .remaining_pixels
+            .checked_sub(image.pixels.len())
+            .ok_or_else(|| "decoded texture pixel budget exceeded".to_owned())?;
+        Ok(image)
+    }
+    /// Upload one decoded image as `Rgba8Unorm`. Never an `窶ｦSrgb` format: the
+    /// framebuffer arithmetic is integer PS2 space and a transfer function
+    /// would silently move every measured ratio.
+    ///
+    /// Crate-visible because `scene_pass`'s colour-arithmetic check uploads a
+    /// synthetic texel through exactly this path, so what it measures is the
+    /// path the scene uses and not a second one.
+    pub(crate) fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image: &fis::RgbaImage,
+        address: AddressMode,
+    ) -> io::Result<usize> {
+        self.upload_kind(device, queue, image, address, SamplerKind::Filtered)
+    }
+
+    /// Upload one image that keeps the console's sampling whatever the selected
+    /// mode is: the neutral bind, and every particle element's image.
+    pub(crate) fn upload_console(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image: &fis::RgbaImage,
+        address: AddressMode,
+    ) -> io::Result<usize> {
+        self.upload_kind(device, queue, image, address, SamplerKind::Console)
+    }
+
+    fn upload_kind(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image: &fis::RgbaImage,
+        address: AddressMode,
+        kind: SamplerKind,
+    ) -> io::Result<usize> {
+        let [width, height] = image.dimensions;
+        let limit = device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > limit || height > limit {
+            return Err(io::Error::other(format!(
+                "material image {width}x{height} exceeds the GPU dimension limit {limit}"
+            )));
+        }
+        let expected = usize::try_from(width)
+            .ok()
+            .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)));
+        if expected != Some(image.pixels.len()) {
+            return Err(io::Error::other(
+                "material image size disagrees with its pixels",
+            ));
+        }
+
+        let mips = if kind == SamplerKind::Filtered && self.filtering.generates_mips() {
+            decode::box_mip_chain(image.dimensions, &image.pixels)?
+        } else {
+            Vec::new()
+        };
+        let mip_level_count = u32::try_from(mips.len())
+            .ok()
+            .and_then(|levels| levels.checked_add(1))
+            .ok_or_else(|| io::Error::other("mip chain is longer than a texture can hold"))?;
+        let gpu = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("decoded FIS image"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let mut rgba = Vec::new();
+        rgba.try_reserve_exact(image.pixels.len() * 4)
+            .map_err(io::Error::other)?;
+        for pixel in &image.pixels {
+            rgba.extend_from_slice(pixel);
+        }
+        queue.write_texture(
+            gpu.as_image_copy(),
+            &rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.uploaded_texels = self.uploaded_texels.saturating_add(image.pixels.len());
+        for (level, mip) in mips.iter().enumerate() {
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(mip.pixels.len() * 4)
+                .map_err(io::Error::other)?;
+            for pixel in &mip.pixels {
+                bytes.extend_from_slice(pixel);
+            }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &gpu,
+                    mip_level: u32::try_from(level)
+                        .ok()
+                        .and_then(|level| level.checked_add(1))
+                        .ok_or_else(|| io::Error::other("mip level index overflows"))?,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(mip.width * 4),
+                    rows_per_image: Some(mip.height),
+                },
+                wgpu::Extent3d {
+                    width: mip.width,
+                    height: mip.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.uploaded_texels = self.uploaded_texels.saturating_add(mip.pixels.len());
+            self.mip_texels = self.mip_texels.saturating_add(mip.pixels.len());
+        }
+        self.last_uploaded_texture = Some(gpu.clone());
+        let sampler = self
+            .samplers
+            .get(&(address, kind))
+            .ok_or_else(|| io::Error::other("sampler for this address mode is missing"))?;
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene material"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &gpu.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
+        if let Some(index) = self.binds.iter().position(Option::is_none) {
+            if let (Some(slot), Some(pixels)) =
+                (self.binds.get_mut(index), self.bind_pixels.get_mut(index))
+            {
+                *slot = Some(bind);
+                *pixels = image.pixels.len();
+                self.camera_scroll.borrow_mut().remove(&index);
+                return Ok(index);
+            }
+            return Err(io::Error::other(
+                "material bind accounting differs from bind slots",
+            ));
+        }
+        self.binds.try_reserve(1).map_err(io::Error::other)?;
+        self.bind_pixels.try_reserve(1).map_err(io::Error::other)?;
+        self.binds.push(Some(bind));
+        self.bind_pixels.push(image.pixels.len());
+        Ok(self.binds.len() - 1)
+    }
+}
+
+pub(crate) fn multipass_reference(
+    entries: &[texture::Entry<'_>],
+    reference: [u32; 2],
+) -> io::Result<Option<u32>> {
+    let Ok(entry) = texture::by_id(entries, reference[0]) else {
+        return Ok(None);
+    };
+    Ok(match entry.image {
+        texture::ImageReference::Named(name) => match texture::NamedTarget::from_name(name) {
+            texture::NamedTarget::Multipass { one_based_index } => Some(one_based_index),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct RgbaTint {
+    /// Package segment index of the mesh the modifier is attached to.
+    pub mesh_segment: usize,
+    pub initial: [f32; 4],
+    pub selection: lycoris_formats::physique::RecordSelection,
+}
+
+pub fn rgba_tints(
+    segments: &[Segment<'_>],
+    diagnostics: &mut Vec<String>,
+) -> io::Result<Vec<RgbaTint>> {
+    use lycoris_formats::{model, physique, ssf};
+    let mut output = Vec::new();
+    for tree_segment in segments.iter().filter(|s| s.magic == *b"FSS\0") {
+        let tree = ssf::parse(tree_segment, 65536, 65536)?;
+        for node in model::modifier_nodes(&tree)? {
+            if node.node_type != physique::NODE_RGBA {
+                continue;
+            }
+            let Some(mesh_offset) = node.mesh_segment_offset else {
+                continue;
+            };
+            let position = |offset: u32| {
+                segments
+                    .iter()
+                    .position(|s| u32::try_from(s.offset).is_ok_and(|o| o == offset))
+            };
+            let (Some(segment), Some(mesh)) =
+                (position(node.segment_offset), position(mesh_offset))
+            else {
+                diagnostics.push(format!(
+                    "node {}: RGBA modifier segment not found",
+                    node.node
+                ));
+                continue;
+            };
+            let Some(source) = segments.get(segment) else {
+                continue;
+            };
+            match physique::parse_rgba(source, physique::ModifierLimits::default()) {
+                Ok(modifier) => {
+                    output.try_reserve(1).map_err(io::Error::other)?;
+                    output.push(RgbaTint {
+                        mesh_segment: mesh,
+                        initial: modifier.initial,
+                        selection: modifier.selection,
+                    });
+                }
+                Err(error) => diagnostics.push(format!(
+                    "node {}: RGBA modifier not decoded: {error}",
+                    node.node
+                )),
+            }
+        }
+    }
+    Ok(output)
+}
+
+pub fn record_colours_posed(
+    geometry: &lycoris_formats::fps::Geometry,
+    record_index: usize,
+    tint: Option<&RgbaTint>,
+    pose: Option<lycoris_render::pose::NodePose>,
+) -> io::Result<Vec<[u8; 4]>> {
+    let mut output = Vec::new();
+    record_colours_posed_into(geometry, record_index, tint, pose, &mut output)?;
+    Ok(output)
+}
+
+/// The stored byte a record with no colour packet is read as: GS 1.0.
+pub const STORED_COLOUR_ONE: u8 = 128;
+
+pub fn record_colours_posed_into(
+    geometry: &lycoris_formats::fps::Geometry,
+    record_index: usize,
+    tint: Option<&RgbaTint>,
+    pose: Option<lycoris_render::pose::NodePose>,
+    output: &mut Vec<[u8; 4]>,
+) -> io::Result<()> {
+    let vertices = geometry.positions.len();
+    let scale = modifier_scale(record_index, tint, pose)?;
+    let stored = geometry
+        .colours
+        .as_ref()
+        .filter(|values| values.len() == vertices);
+    output.clear();
+    output
+        .try_reserve_exact(vertices)
+        .map_err(io::Error::other)?;
+    match (scale, stored) {
+        (None, Some(values)) => output.extend_from_slice(values),
+        (None, None) => output.resize(vertices, [STORED_COLOUR_ONE; 4]),
+        (Some(_), _) => {
+            for vertex in 0..vertices {
+                let bytes = stored
+                    .and_then(|values| values.get(vertex))
+                    .copied()
+                    .unwrap_or([STORED_COLOUR_ONE; 4]);
+                output.push(quantise_stored_colour(bytes, scale));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn modifier_scale(
+    record_index: usize,
+    tint: Option<&RgbaTint>,
+    pose: Option<lycoris_render::pose::NodePose>,
+) -> io::Result<Option<[f32; 4]>> {
+    let Some(tint) = tint else {
+        return Ok(None);
+    };
+    if record_index >= tint.selection.count || !tint.selection.covers(record_index)? {
+        return Ok(None);
+    }
+    Ok(Some(pose.map_or(tint.initial, |pose| {
+        pose.rgba_scale(tint.initial)
+    })))
+}
+
+#[must_use]
+pub fn quantise_stored_colour(stored: [u8; 4], scale: Option<[f32; 4]>) -> [u8; 4] {
+    let mut bytes = stored.map(f32::from);
+    if let Some(scale) = scale {
+        for (channel, value) in bytes.iter_mut().enumerate() {
+            *value = modifier_quantise(*value, scale[channel]);
+        }
+    }
+    // The per-vertex clamp, in GS byte space: 255/128 on the 1.0 = 128
+    // scale is byte 255.
+    bytes.map(|value| value.clamp(0.0, VERTEX_COLOUR_CLAMP) as u8)
+}
+
+#[must_use]
+pub fn modifier_quantise(byte: f32, scale: f32) -> f32 {
+    (byte * scale).clamp(0.0, 255.0).trunc()
+}
+
+/// Identity matrix rows, the root every inspection scene is assembled under.
+const IDENTITY: lycoris_assets::skin::MatrixRows = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+#[derive(Debug, Clone)]
+pub struct SceneLight {
+    pub name: Option<String>,
+    /// The FSS node the TGIL record binds to, for diagnostics.
+    pub node_index: usize,
+    pub record: lycoris_formats::tgil::LightRecord,
+    pub base: lycoris_assets::lights::BaseParameters,
+}
+
+#[derive(Debug, Clone)]
+pub struct LightBindings {
+    /// VFS addresses the bindings were read from, for the capture report.
+    pub source: String,
+    pub lights: Vec<SceneLight>,
+    /// `lights::prepare_object`'s manager list, parallel to [`Self::lights`].
+    pub prepared: Vec<lycoris_assets::lights::PreparedLight>,
+    /// `lighting::assemble`'s manager list, parallel to the same.
+    pub shading: Vec<lycoris_render::lighting::ShadingLight>,
+
+    pub ambient: [f32; 4],
+    /// Where [`Self::ambient`] came from. `Constructed` is the untouched
+    /// binding; the capture report reads this rather than guessing from the
+    /// value, because a decoded seed of RGB zero and the constructor's own zero
+    /// are different facts.
+    pub ambient_source: lycoris_render::ambient::AmbientSource,
+    /// `gpLightManager+0x3D7`'s hemisphere row. Absent: no decoder produces it.
+    pub hemisphere: Option<lycoris_render::lighting::Hemisphere>,
+
+    pub renderer_580: [f32; 4],
+    /// `gpLightManager+0x340`, the manager's global colour rate. One likewise.
+    pub manager_340: [f32; 4],
+
+    pub limit_alpha: bool,
+    pub max_manager_lights: usize,
+
+    pub camera_colour_rate: [f32; 3],
+
+    pub live: Option<lycoris_render::lighting::LiveLightRates>,
+}
+
+/// What one object's shading resolved to.
+pub struct ObjectLightState {
+    pub state: lycoris_render::lighting::LightState,
+    /// Rows `lights::prepare_object` accepted for this object.
+    pub rows: Vec<lycoris_assets::lights::SelectedLight>,
+}
+
+pub(crate) fn package_scale_flag_mode(
+    segments: &[lycoris_formats::chain::Segment<'_>],
+    policy: lycoris_render::map_scene::ScaleFlagPolicy,
+) -> io::Result<lycoris_assets::transform::ScaleFlagMode> {
+    match policy {
+        lycoris_render::map_scene::ScaleFlagPolicy::ForceInherit => {
+            Ok(lycoris_assets::transform::ScaleFlagMode::ForceInherit)
+        }
+        lycoris_render::map_scene::ScaleFlagPolicy::Archive => {
+            lycoris_render::map_scene::package_scale_flag_mode(
+                segments,
+                &lycoris_render::map_scene::MapSceneLimits::default(),
+            )
+        }
+    }
+}
+
+impl LightBindings {
+    /// Bind every authored TGIL light in the given packages, in FSS order.
+    ///
+    /// `label` names the addresses for the report. Returns `None` when the
+    /// packages carry no light node at all, which is the honest answer for a
+    /// character package: it has no light state of its own.
+    pub fn from_packages(label: &str, packages: &[&[u8]]) -> io::Result<Option<Self>> {
+        Self::from_packages_with_policy(
+            label,
+            packages,
+            lycoris_render::map_scene::ScaleFlagPolicy::Archive,
+        )
+    }
+
+    pub fn from_packages_with_policy(
+        label: &str,
+        packages: &[&[u8]],
+        policy: lycoris_render::map_scene::ScaleFlagPolicy,
+    ) -> io::Result<Option<Self>> {
+        let mut lights: Vec<SceneLight> = Vec::new();
+        for package in packages {
+            let segments = lycoris_formats::chain::segments(package, 65536)?;
+            let scale_flags = package_scale_flag_mode(&segments, policy)?;
+            for segment in segments.iter().filter(|s| s.magic == *b"FSS\0") {
+                let tree = lycoris_formats::ssf::parse(segment, 65536, 65536)?;
+                let bound = lycoris_assets::lights::bind(&tree, &segments, 65536)?;
+                if bound.is_empty() {
+                    continue;
+                }
+                let worlds = lycoris_assets::lights::evaluate_tree(
+                    &tree,
+                    &segments,
+                    lycoris_assets::transform::NodeMatrices {
+                        base: IDENTITY,
+                        world: IDENTITY,
+                    },
+                    scale_flags,
+                    65536,
+                )?;
+                for light in bound {
+                    let world = worlds
+                        .get(light.node_index)
+                        .copied()
+                        .flatten()
+                        .ok_or_else(|| io::Error::other("authored light pose unresolved"))?
+                        .world;
+                    lights.try_reserve(1).map_err(io::Error::other)?;
+                    lights.push(SceneLight {
+                        name: light.name.map(|raw| {
+                            String::from_utf8_lossy(raw)
+                                .trim_end_matches('\0')
+                                .to_owned()
+                        }),
+                        node_index: light.node_index,
+                        record: light.record,
+                        base: lycoris_assets::lights::BaseParameters::from_world(&world)?,
+                    });
+                }
+            }
+        }
+        if lights.is_empty() {
+            return Ok(None);
+        }
+        Self::new(label.to_owned(), lights).map(Some)
+    }
+
+    pub fn light_node_count(package: &[u8]) -> io::Result<usize> {
+        let segments = lycoris_formats::chain::segments(package, 65536)?;
+        let mut count = 0;
+        for segment in segments.iter().filter(|s| s.magic == *b"FSS\0") {
+            let tree = lycoris_formats::ssf::parse(segment, 65536, 65536)?;
+            count += lycoris_assets::lights::bind(&tree, &segments, 65536)?.len();
+        }
+        Ok(count)
+    }
+
+    #[must_use]
+    pub fn empty(source: String) -> Self {
+        Self {
+            source,
+            lights: Vec::new(),
+            prepared: Vec::new(),
+            shading: Vec::new(),
+            ambient: lycoris_render::ambient::CONSTRUCTED,
+            ambient_source: lycoris_render::ambient::AmbientSource::Constructed,
+            hemisphere: None,
+            renderer_580: [1.0; 4],
+            manager_340: [1.0; 4],
+            limit_alpha: false,
+            max_manager_lights: 65536,
+            camera_colour_rate: [1.0; 3],
+            live: None,
+        }
+    }
+
+    pub fn extend_from_tree(
+        &mut self,
+        owner: &str,
+        package: &[u8],
+        root: lycoris_assets::transform::NodeMatrices,
+        drives: &[lycoris_render::lighting::TreeLightDrive],
+    ) -> io::Result<Vec<(String, String)>> {
+        self.extend_from_tree_posed(owner, package, root, drives, None)
+    }
+
+    /// Append actor light rows using their current posed hierarchy.
+    pub fn extend_from_tree_posed(
+        &mut self,
+        owner: &str,
+        package: &[u8],
+        root: lycoris_assets::transform::NodeMatrices,
+        drives: &[lycoris_render::lighting::TreeLightDrive],
+        pose: Option<&lycoris_render::pose::ScenePose>,
+    ) -> io::Result<Vec<(String, String)>> {
+        let mut notes = Vec::new();
+        let segments = lycoris_formats::chain::segments(package, 65536)?;
+        let scale_flags = package_scale_flag_mode(
+            &segments,
+            lycoris_render::map_scene::ScaleFlagPolicy::Archive,
+        )?;
+        for segment in segments.iter().filter(|s| s.magic == *b"FSS\0") {
+            let tree = lycoris_formats::ssf::parse(segment, 65536, 65536)?;
+            let bound = lycoris_assets::lights::bind(&tree, &segments, 65536)?;
+            if bound.is_empty() {
+                continue;
+            }
+            let pose = pose.filter(|pose| pose.applies_to(segment.offset));
+            let worlds = lycoris_assets::lights::evaluate_tree_with(
+                &tree,
+                &segments,
+                root,
+                scale_flags,
+                65536,
+                |index, local| {
+                    pose.map_or((local, None), |pose| {
+                        let node = pose.node(index);
+                        (node.local_transform(local), node.target_roll)
+                    })
+                },
+            )?;
+            for light in bound {
+                let world = worlds
+                    .get(light.node_index)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| io::Error::other("tree light pose unresolved"))?
+                    .world;
+                let base = lycoris_assets::lights::BaseParameters::from_world(&world)?;
+                let name = light.name.map(|raw| {
+                    String::from_utf8_lossy(raw)
+                        .trim_end_matches('\0')
+                        .to_owned()
+                });
+                let drive = name
+                    .as_deref()
+                    .and_then(|name| drives.iter().find(|drive| drive.name == name));
+                let mut record = light.record;
+                if let Some(drive) = drive {
+                    if let Some(intensity) = drive.intensity {
+                        record.intensity = intensity;
+                    }
+                    for (lane, value) in record.colour.iter_mut().zip(drive.colour) {
+                        if let Some(value) = value {
+                            *lane = value;
+                        }
+                    }
+                }
+                let prepared =
+                    lycoris_assets::lights::PreparedLight::from_loaded_record(&record, base)?;
+                let mut shading =
+                    lycoris_render::lighting::ShadingLight::from_record(&record, base);
+
+                shading.colour =
+                    std::array::from_fn(|lane| record.colour[lane] * self.camera_colour_rate[lane]);
+                if !shading.colour.iter().all(|value| value.is_finite()) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "nonfinite tree light colour",
+                    ));
+                }
+                notes.try_reserve(1).map_err(io::Error::other)?;
+                notes.push((
+                    format!(
+                        "{owner}|{}|{}|{}|{:#x}",
+                        light.node_index,
+                        name.as_deref().unwrap_or("<unnamed>"),
+                        record.kind,
+                        record.group_mask,
+                    ),
+                    format!(
+                        "lighting: {owner} light node {} ({}) joins the manager list \u{2014} kind \
+                         {}, group mask {:#x}, intensity {} (authored {}), colour {:?}, position \
+                         {:?}, direction {:?}, active {}",
+                        light.node_index,
+                        name.as_deref().unwrap_or("<unnamed>"),
+                        record.kind,
+                        record.group_mask,
+                        record.intensity,
+                        light.record.intensity,
+                        record.colour,
+                        [base.position[0], base.position[1], base.position[2]],
+                        [base.direction[0], base.direction[1], base.direction[2]],
+                        prepared.eligibility.active,
+                    ),
+                ));
+                self.lights.try_reserve(1).map_err(io::Error::other)?;
+                self.prepared.try_reserve(1).map_err(io::Error::other)?;
+                self.shading.try_reserve(1).map_err(io::Error::other)?;
+                self.lights.push(SceneLight {
+                    name,
+                    node_index: light.node_index,
+                    record,
+                    base,
+                });
+                self.prepared.push(prepared);
+                self.shading.push(shading);
+            }
+        }
+        Ok(notes)
+    }
+
+    /// Build the manager lists once, so a per-object `prepare_object` walk
+    /// never re-parses a record.
+    pub fn new(source: String, lights: Vec<SceneLight>) -> io::Result<Self> {
+        let mut prepared = Vec::new();
+        let mut shading = Vec::new();
+        prepared
+            .try_reserve_exact(lights.len())
+            .map_err(io::Error::other)?;
+        shading
+            .try_reserve_exact(lights.len())
+            .map_err(io::Error::other)?;
+        for light in &lights {
+            prepared.push(lycoris_assets::lights::PreparedLight::from_loaded_record(
+                &light.record,
+                light.base,
+            )?);
+            shading.push(lycoris_render::lighting::ShadingLight::from_record(
+                &light.record,
+                light.base,
+            ));
+        }
+        Ok(Self {
+            source,
+            lights,
+            prepared,
+            shading,
+
+            ambient: lycoris_render::ambient::CONSTRUCTED,
+            ambient_source: lycoris_render::ambient::AmbientSource::Constructed,
+            hemisphere: None,
+            renderer_580: [1.0; 4],
+            manager_340: [1.0; 4],
+            limit_alpha: false,
+            max_manager_lights: 65536,
+            camera_colour_rate: [1.0; 3],
+            live: None,
+        })
+    }
+
+    #[must_use]
+    pub fn shading_digest(&self) -> u64 {
+        const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        const PRIME: u64 = 0x0000_0100_0000_01b3;
+        let mut hash = OFFSET;
+        let mut fold = |value: u64| {
+            for byte in value.to_le_bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(PRIME);
+            }
+        };
+        for lane in self.ambient {
+            fold(u64::from(lane.to_bits()));
+        }
+        for lane in self.renderer_580.iter().chain(&self.manager_340) {
+            fold(u64::from(lane.to_bits()));
+        }
+        for lane in self.camera_colour_rate {
+            fold(u64::from(lane.to_bits()));
+        }
+        fold(u64::from(self.limit_alpha));
+        fold(self.max_manager_lights as u64);
+        for (prepared, shading) in self.prepared.iter().zip(&self.shading) {
+            for lane in prepared
+                .base
+                .position
+                .iter()
+                .chain(&prepared.base.direction)
+            {
+                fold(u64::from(lane.to_bits()));
+            }
+            fold(u64::from(prepared.intensity.to_bits()));
+            fold(u64::from(prepared.eligibility.active));
+            for lane in shading.colour {
+                fold(u64::from(lane.to_bits()));
+            }
+        }
+        hash
+    }
+
+    pub fn apply_map_pose(&mut self, pose: &lycoris_render::map_pose::MapPose) -> io::Result<()> {
+        for (index, light) in self.lights.iter_mut().enumerate() {
+            if !pose
+                .light_nodes
+                .iter()
+                .any(|(node, name)| *node == light.node_index && *name == light.name)
+            {
+                continue;
+            }
+            let matrix = pose
+                .matrices
+                .get(light.node_index)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| io::Error::other("animated light matrix unresolved"))?;
+            let base = lycoris_assets::lights::BaseParameters::from_world(&matrix.world)?;
+            light.base = base;
+            self.prepared
+                .get_mut(index)
+                .ok_or_else(|| io::Error::other("light manager row"))?
+                .base = base;
+            let shading = self
+                .shading
+                .get_mut(index)
+                .ok_or_else(|| io::Error::other("light shading row"))?;
+            shading.world_position = std::array::from_fn(|lane| base.position[lane]);
+            shading.cached_direction = std::array::from_fn(|lane| base.direction[lane]);
+        }
+        Ok(())
+    }
+
+    pub fn apply_live_light_rates(
+        &mut self,
+        rates: lycoris_render::lighting::LiveLightRates,
+    ) -> io::Result<Vec<String>> {
+        let mut notes = Vec::new();
+        for (index, light) in self.lights.iter().enumerate() {
+            let Some(name) = light.name.as_deref() else {
+                continue;
+            };
+            let Some(row) = rates.find(name) else {
+                continue;
+            };
+            let prepared = self
+                .prepared
+                .get_mut(index)
+                .ok_or_else(|| io::Error::other("live light row outside the manager list"))?;
+            if let Some(intensity) = row.intensity {
+                if !intensity.is_finite() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        format!("nonfinite live intensity for light {name}"),
+                    ));
+                }
+                if intensity.to_bits() != prepared.intensity.to_bits() {
+                    notes.try_reserve(1).map_err(io::Error::other)?;
+                    notes.push(format!(
+                        "lighting: {name} intensity light+0x22C {} -> {intensity} from its {} channel at frame {} (authored seed {})",
+                        prepared.intensity,
+                        row.clock.name(),
+                        row.frame,
+                        light.record.intensity,
+                    ));
+                }
+                prepared.intensity = intensity;
+
+                prepared.eligibility.active = intensity.abs() >= f32::from_bits(0x38d1_b717);
+            }
+            let shading = self
+                .shading
+                .get_mut(index)
+                .ok_or_else(|| io::Error::other("live light row outside the shading list"))?;
+            let mut authored = row.colour.unwrap_or(light.record.colour);
+
+            for (lane, value) in authored.iter_mut().zip(row.colour_lanes) {
+                if let Some(value) = value {
+                    *lane = value;
+                }
+            }
+            let modulated: [f32; 3] =
+                std::array::from_fn(|lane| authored[lane] * self.camera_colour_rate[lane]);
+            if !modulated.iter().all(|value| value.is_finite()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("nonfinite live colour for light {name}"),
+                ));
+            }
+            if modulated.map(f32::to_bits) != shading.colour.map(f32::to_bits) {
+                notes.try_reserve(1).map_err(io::Error::other)?;
+                notes.push(format!(
+                    "lighting: {name} colour light+0x230 {:?} -> {modulated:?} at frame {}",
+                    shading.colour, row.frame,
+                ));
+            }
+            shading.colour = modulated;
+        }
+        for refusal in rates.refusals() {
+            notes.try_reserve(1).map_err(io::Error::other)?;
+            notes.push(format!(
+                "lighting: live light channel refused 窶・{refusal}"
+            ));
+        }
+        self.live = Some(rates);
+        Ok(notes)
+    }
+
+    pub fn object_state(&self, mask: u32, position: [f32; 3]) -> io::Result<ObjectLightState> {
+        self.object_state_with_rate(mask, position, self.renderer_580)
+    }
+
+    pub fn object_state_with_rate(
+        &self,
+        mask: u32,
+        position: [f32; 3],
+        renderer_580: [f32; 4],
+    ) -> io::Result<ObjectLightState> {
+        let rows = lycoris_assets::lights::prepare_object(
+            &self.prepared,
+            mask,
+            position,
+            self.hemisphere.is_some(),
+            self.max_manager_lights,
+        )?;
+        let base_colour = lycoris_render::lighting::base_colour(renderer_580, self.manager_340)?;
+        let state = lycoris_render::lighting::assemble(&lycoris_render::lighting::ObjectShading {
+            lights: &self.shading,
+            rows: &rows,
+            manager: lycoris_render::lighting::ManagerShading {
+                ambient: self.ambient,
+                hemisphere: self.hemisphere,
+            },
+            position,
+            base_colour,
+            limit_alpha: self.limit_alpha,
+        })?;
+        Ok(ObjectLightState { state, rows })
+    }
+
+    /// The shadow-selection candidates one object's accepted rows produce.
+    /// `shadow_world_y` is the shadow object's own height, which the above-light
+    /// gate compares against (`shadows.md`, engine light selection).
+    pub fn shadow_candidates(
+        &self,
+        rows: &[lycoris_assets::lights::SelectedLight],
+    ) -> io::Result<Vec<lycoris_assets::shadow::CandidateLight>> {
+        let mut candidates = Vec::new();
+        candidates
+            .try_reserve_exact(rows.len())
+            .map_err(io::Error::other)?;
+        for row in rows {
+            let light = self
+                .prepared
+                .get(row.index)
+                .ok_or_else(|| io::Error::other("shadow row outside the manager light list"))?;
+            candidates.push(lycoris_assets::shadow::CandidateLight {
+                casts_shadow: light.casts_shadow,
+                require_above: light.require_above,
+                world_y: light.base.position[1],
+                weight: row.shadow_weight,
+            });
+        }
+        Ok(candidates)
+    }
+
+    /// The projection light one accepted row supplies: cached `+Y` for a
+    /// directional light, cached position for a point or spot.
+    pub fn shadow_light(
+        &self,
+        row: &lycoris_assets::lights::SelectedLight,
+    ) -> io::Result<lycoris_assets::shadow::Light> {
+        let light = self
+            .prepared
+            .get(row.index)
+            .ok_or_else(|| io::Error::other("shadow row outside the manager light list"))?;
+        light.base.shadow_light(light.kind)
+    }
+
+    /// One line naming what shades this scene, for the capture report.
+    pub fn summary(&self) -> String {
+        let names: Vec<String> = self
+            .lights
+            .iter()
+            .map(|light| {
+                format!(
+                    "{}@{}",
+                    light.name.as_deref().unwrap_or("unnamed"),
+                    light.node_index
+                )
+            })
+            .collect();
+        format!(
+            "{} authored lights from {} [{}] (ambient {:?} {}, hemisphere {}, base colour {:?}, \
+             live rate {})",
+            self.lights.len(),
+            self.source,
+            names.join(", "),
+            self.ambient,
+            self.ambient_source.name(),
+            self.hemisphere.is_some(),
+            self.renderer_580,
+            self.live.as_ref().map_or_else(
+                || "not sampled: every light keeps CreateTree's authored +0x22C".to_owned(),
+                lycoris_render::lighting::LiveLightRates::summary
+            ),
+        )
+    }
+}
+
+/// The GS byte that is 1.0 for a MODULATE multiply and for the ALPHA `C` term.
+pub const COLOUR_ONE: f32 = 128.0;
+/// The per-vertex clamp `255/128`, written in GS bytes so the scale it is
+/// expressed against is visible: `1.9921875 * 128 = 255`.
+pub const VERTEX_COLOUR_CLAMP: f32 = COLOUR_ONE * (255.0 / 128.0);
+
+#[cfg(test)]
+#[path = "../tests/unit/materials/tests.rs"]
+mod tests;
+
+#[cfg(test)]
+include!("../tests/unit/materials/helpers.rs");

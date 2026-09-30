@@ -1,0 +1,200 @@
+use lycoris_formats::slz;
+use std::io;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitDecoder {
+    payload: Vec<u8>,
+    output: Vec<u8>,
+    input: usize,
+    raw_size: usize,
+    mode: u8,
+    flags: u16,
+    remaining: u8,
+    finished: bool,
+    failed: bool,
+}
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+impl SplitDecoder {
+    pub fn new(block: &[u8], output_limit: usize) -> io::Result<Self> {
+        let h = slz::Header::parse(block)?;
+        let raw_size = h.raw_size as usize;
+        if raw_size > output_limit {
+            return Err(invalid("split output exceeds allocation budget"));
+        }
+        let end = 16usize
+            .checked_add(h.compressed_size as usize)
+            .ok_or_else(|| invalid("split input length overflow"))?;
+        let mut payload = block
+            .get(16..end)
+            .ok_or_else(|| invalid("truncated split payload"))?
+            .to_vec();
+        if h.encrypted {
+            slz::decrypt(&mut payload);
+        }
+        let mut output = Vec::new();
+        output
+            .try_reserve_exact(raw_size)
+            .map_err(io::Error::other)?;
+        Ok(Self {
+            payload,
+            output,
+            input: 0,
+            raw_size,
+            mode: h.mode,
+            flags: 0,
+            remaining: 1,
+            finished: false,
+            failed: false,
+        })
+    }
+    pub(crate) fn fold_digest(&self, bytes: &mut dyn FnMut(&[u8])) {
+        for value in [
+            self.input,
+            self.raw_size,
+            self.payload.len(),
+            self.output.len(),
+        ] {
+            bytes(&(value as u64).to_le_bytes());
+        }
+        bytes(&[
+            self.mode,
+            self.remaining,
+            self.finished as u8,
+            self.failed as u8,
+        ]);
+        bytes(&self.flags.to_le_bytes());
+        bytes(&self.payload);
+        bytes(&self.output);
+    }
+    pub fn output(&self) -> &[u8] {
+        &self.output
+    }
+    pub fn retained_bytes(&self) -> usize {
+        self.payload.capacity() + self.output.capacity()
+    }
+    pub fn step(&mut self, budget: u32) -> io::Result<bool> {
+        if self.failed {
+            return Err(invalid("split decoder previously failed"));
+        }
+        let result = self.step_inner(budget);
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+    fn take(&mut self) -> io::Result<u8> {
+        let value = *self
+            .payload
+            .get(self.input)
+            .ok_or_else(|| invalid("truncated split token"))?;
+        self.input += 1;
+        Ok(value)
+    }
+    fn push(&mut self, value: u8) -> io::Result<()> {
+        if self.output.len() >= self.raw_size {
+            return Err(invalid("split token exceeds declared output"));
+        }
+        self.output.push(value);
+        Ok(())
+    }
+    fn step_inner(&mut self, budget: u32) -> io::Result<bool> {
+        if self.finished {
+            return Ok(true);
+        }
+        if budget > i32::MAX as u32 {
+            return Err(invalid("negative native split budget"));
+        }
+        let budget = budget as usize;
+        if self.mode == 0 {
+            let amount = budget.min(self.raw_size - self.output.len());
+            let end = self.input + amount;
+            self.output.extend_from_slice(
+                self.payload
+                    .get(self.input..end)
+                    .ok_or_else(|| invalid("truncated stored split payload"))?,
+            );
+            self.input = end;
+            self.finished = self.output.len() == self.raw_size;
+            return Ok(self.finished);
+        }
+        let start = self.output.len();
+        loop {
+            // LZRun's end check precedes the budget test; the other two modes
+            // must consume a terminator on a later call if budget was exhausted.
+            if self.mode == 2 && self.output.len() == self.raw_size {
+                self.finished = true;
+                break;
+            }
+            if self.output.len() - start >= budget {
+                break;
+            }
+            self.remaining -= 1;
+            if self.remaining == 0 {
+                self.flags = u16::from(self.take()?);
+                self.remaining = 8;
+                if self.mode == 3 {
+                    self.flags |= u16::from(self.take()?) << 8;
+                    self.remaining = 16;
+                }
+            } else {
+                self.flags >>= 1;
+            }
+            if self.flags & 1 != 0 {
+                let byte = self.take()?;
+                self.push(byte)?;
+                if self.mode == 3 {
+                    let byte = self.take()?;
+                    self.push(byte)?;
+                }
+                continue;
+            }
+            // Native zero-distance terminator leaves the input pointer on it.
+            let token_start = self.input;
+            let lo = self.take()?;
+            let hi = self.take()?;
+            let distance = (usize::from(hi & 15) << 8) | usize::from(lo);
+            if self.mode != 2 && distance == 0 {
+                self.input = token_start;
+                if self.output.len() != self.raw_size {
+                    return Err(invalid("split terminates before declared output"));
+                }
+                self.finished = true;
+                break;
+            }
+            if self.mode == 2 && hi >= 0xf0 {
+                let (length, value) = if hi == 0xf0 {
+                    (usize::from(lo) + 19, self.take()?)
+                } else {
+                    (usize::from(hi & 15) + 3, lo)
+                };
+                for _ in 0..length {
+                    self.push(value)?;
+                }
+            } else {
+                let (distance, length) = if self.mode == 3 {
+                    (distance * 2, (usize::from(hi >> 4) + 2) * 2)
+                } else {
+                    (distance, usize::from(hi >> 4) + 3)
+                };
+                if distance == 0 || distance > self.output.len() {
+                    return Err(invalid("split back-reference outside initialized output"));
+                }
+                for _ in 0..length {
+                    let value = self.output[self.output.len() - distance];
+                    self.push(value)?;
+                }
+            }
+        }
+        Ok(self.finished)
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/model_development/split/tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/model_development/split/usa_source_tests.rs"]
+mod usa_source_tests;

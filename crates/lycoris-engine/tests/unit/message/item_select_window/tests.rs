@@ -1,0 +1,435 @@
+use super::*;
+
+#[test]
+fn non_shop_confirmation_retains_parent_and_present_waits_for_caller() {
+    for subtype in [0, 2, 7] {
+        let mut window = ItemSelectWindow::default();
+        window.set_parameter(Some(&WindowParam::ItemSelect {
+            character_a: 1,
+            character_b: 48,
+            field_08: subtype,
+            field_09: 0,
+        }));
+        window.set_session(&[row(42, 4)], 0);
+        window.send(11);
+        window.run(11., None);
+        window.run(1., Some(WindowInput::Confirm));
+        assert_eq!(window.focus, ItemSelectFocus::Confirm);
+        assert_eq!(window.take_action(), None);
+        window.run(1., Some(WindowInput::Cancel));
+        assert!(!window.accepting_input());
+        window.run(1., None);
+        assert_eq!(window.focus, ItemSelectFocus::List);
+        assert_eq!(window.take_action(), None);
+        window.run(1., Some(WindowInput::Confirm));
+        window.run(1., Some(WindowInput::Confirm));
+        assert_eq!(window.take_action(), None, "child has only released");
+        window.run(1., Some(WindowInput::Confirm));
+        if subtype == 7 {
+            assert_eq!(
+                window.take_action(),
+                Some(ItemSelectAction::Gift {
+                    from: 1,
+                    to: 48,
+                    item: 42,
+                    source_slot: 0,
+                })
+            );
+            assert_eq!(window.result, 0, "manager precedes list Work");
+            window.run(1., Some(WindowInput::Confirm));
+            assert_eq!((window.phase, window.result), (ItemSelectPhase::Decided, 1));
+            assert_eq!(window.committed_item, Some(42));
+            assert_eq!(window.take_action(), None);
+            window.send(12);
+            assert_eq!(window.result, 1);
+            window.run(11., None);
+            assert_eq!(window.result, -1);
+        } else {
+            assert!(matches!(
+                window.take_action(),
+                Some(ItemSelectAction::Transfer { item: 42, .. })
+            ));
+            assert_eq!(window.phase, ItemSelectPhase::Active);
+        }
+    }
+}
+
+#[test]
+fn present_leave_question_can_resume_or_publish_cancel_without_a_gift() {
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 1,
+        character_b: 48,
+        field_08: 7,
+        field_09: 0,
+    }));
+    window.set_session(&[row(42, 4)], 0);
+    window.send(11);
+    window.run(11., None);
+    window.run(1., Some(WindowInput::Cancel));
+    assert_eq!(window.focus, ItemSelectFocus::Leave);
+    window.run(1., Some(WindowInput::Confirm)); // first point resumes
+    window.run(1., None);
+    assert_eq!(window.focus, ItemSelectFocus::List);
+    assert_eq!(window.result, 0);
+    window.run(1., Some(WindowInput::Cancel));
+    window.run(1., Some(WindowInput::Cancel)); // Circle answers point0
+    window.run(1., None);
+    assert_eq!((window.phase, window.result), (ItemSelectPhase::Decided, 2));
+    assert_eq!(window.take_action(), None);
+    assert_eq!(window.committed_item, None);
+    window.send(12);
+    assert_eq!(window.result, 2);
+}
+
+fn row(item: u16, kind: u8) -> ItemSelectRow {
+    ItemSelectRow {
+        item,
+        count: 3,
+        maximum_quantity: 3,
+        source_slot: 0,
+        kind,
+        price: 25,
+        owned: 0,
+        owned_marker: false,
+        enabled: true,
+    }
+}
+
+#[test]
+fn shop_money_roll_survives_row_refresh_and_emits_native_count_sound() {
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 264,
+        character_b: 1,
+        field_08: 8,
+        field_09: 0,
+    }));
+    window.set_session(&[], 1000);
+    window.send(11);
+    window.run(9.0, None);
+    window.set_session(&[], 900);
+    assert_eq!(window.publish().money_shown, 1000);
+    window.run(1.0, None);
+    window.run(1.0, None);
+    assert_eq!(window.publish().money_shown, 990);
+    assert_eq!(window.take_sounds(), vec![ItemSelectSound::MoneyDown]);
+    window.set_session(&[], 900);
+    window.run(1.0, None);
+    window.run(1.0, None);
+    assert_eq!(window.publish().money_shown, 980);
+    window.take_sounds();
+    window.run(1.0, Some(WindowInput::Confirm));
+    assert_eq!(window.publish().money_shown, 900);
+    assert!(!window.take_sounds().contains(&ItemSelectSound::MoneyDown));
+    window.set_session(&[], 1000);
+    window.run(1.0, None);
+    window.run(1.0, None);
+    assert_eq!(window.publish().money_shown, 910);
+    assert_eq!(window.take_sounds(), vec![ItemSelectSound::MoneyUp]);
+}
+
+#[test]
+fn all_native_subtypes_select_their_manager_family() {
+    assert_eq!(ItemSelectKind::from_subtype(0), ItemSelectKind::Bookshelf);
+    assert_eq!(ItemSelectKind::from_subtype(2), ItemSelectKind::Library);
+    assert_eq!(ItemSelectKind::from_subtype(6), ItemSelectKind::Gramophone);
+    assert_eq!(ItemSelectKind::from_subtype(7), ItemSelectKind::Present);
+    assert_eq!(ItemSelectKind::from_subtype(8), ItemSelectKind::Shop);
+    assert_eq!(ItemSelectKind::from_subtype(10), ItemSelectKind::Invalid);
+}
+
+#[test]
+fn gramophone_confirms_stop_and_play_before_acting() {
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 260,
+        character_b: 1,
+        field_08: 6,
+        field_09: 0,
+    }));
+    window.set_session(&[row(42, 5)], 0);
+    window.send(11);
+    window.run(COMMON_TRANSITION_FRAMES, None);
+    window.run(1.0, Some(WindowInput::Confirm));
+    assert_eq!(window.focus, ItemSelectFocus::Confirm);
+    assert_eq!(window.take_action(), None);
+    window.run(1.0, Some(WindowInput::Cancel));
+    window.run(1.0, None); // list Work consumes the released child
+    assert_eq!(window.focus, ItemSelectFocus::List);
+    assert_eq!(window.take_action(), None);
+
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(1.0, None);
+    assert_eq!(
+        window.take_action(),
+        Some(ItemSelectAction::PlayRecord { item: None })
+    );
+    window.run(1.0, Some(WindowInput::Down));
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(1.0, Some(WindowInput::Down));
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(1.0, None);
+    assert_eq!(
+        window.take_action(),
+        None,
+        "No must leave playback unchanged"
+    );
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(1.0, None);
+    assert_eq!(
+        window.take_action(),
+        Some(ItemSelectAction::PlayRecord { item: Some(42) })
+    );
+}
+
+#[test]
+fn gramophone_insert_and_remove_confirm_before_transfer() {
+    for subtype in [4, 5] {
+        let mut window = ItemSelectWindow::default();
+        window.set_parameter(Some(&WindowParam::ItemSelect {
+            character_a: 23,
+            character_b: 41,
+            field_08: subtype,
+            field_09: 0,
+        }));
+        window.set_session(&[row(42, 5)], 0);
+        window.send(11);
+        window.run(COMMON_TRANSITION_FRAMES, None);
+        window.run(1.0, Some(WindowInput::Confirm));
+        assert_eq!(window.focus, ItemSelectFocus::Confirm);
+        assert_eq!(window.take_action(), None);
+        window.run(1.0, Some(WindowInput::Confirm));
+        window.run(1.0, None);
+        assert_eq!(
+            window.take_action(),
+            Some(ItemSelectAction::Transfer {
+                from: 23,
+                to: 41,
+                item: 42,
+                count: 1,
+                source_slot: 0,
+            })
+        );
+    }
+}
+
+#[test]
+fn shop_modal_exit_retains_values_until_longest_native_animation_finishes() {
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 264,
+        character_b: 1,
+        field_08: 8,
+        field_09: 0,
+    }));
+    window.set_session(&[row(11, 3)], 100);
+    window.send(11);
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(1.0, Some(WindowInput::Up));
+    window.run(1.0, Some(WindowInput::Confirm));
+    assert_eq!(window.outgoing_focus, None, "count stays under confirm");
+    window.run(1.0, Some(WindowInput::Cancel));
+    assert_eq!(window.outgoing_focus, Some(ItemSelectFocus::Confirm));
+    assert!(!window.outgoing_values.unwrap().closing_quantity);
+    assert_eq!(window.publish().focus_clock(), f32::MAX);
+    window.run(9.0, None);
+    assert_eq!(window.outgoing_focus, None);
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(1.0, Some(WindowInput::Confirm));
+    let values = window.outgoing_values.unwrap();
+    assert_eq!(
+        (values.quantity, values.unit_price, values.money),
+        (2, 25, 100)
+    );
+    assert!(values.closing_quantity);
+    window.set_session(&[], 50);
+    assert_eq!(window.outgoing_values, Some(values));
+    window.run(9.0, None);
+    assert!(
+        window.outgoing_focus.is_some(),
+        "count116 outlives confirm98"
+    );
+    window.run(2.0, None);
+    assert_eq!(window.outgoing_focus, None);
+    assert_eq!(window.outgoing_values, None);
+}
+
+#[test]
+fn shop_uses_quantity_and_yes_confirmation_before_transaction() {
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 264,
+        character_b: 1,
+        field_08: 8,
+        field_09: 0,
+    }));
+    window.set_session(&[row(11, 2)], 100);
+    window.send(11);
+    window.run(COMMON_TRANSITION_FRAMES, None);
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(1.0, Some(WindowInput::Up));
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(1.0, Some(WindowInput::Confirm));
+    assert_eq!(
+        window.take_action(),
+        Some(ItemSelectAction::Shop {
+            buyer: 1,
+            seller: 264,
+            player: 1,
+            buying: true,
+            item: 11,
+            count: 2,
+            unit_price: 25,
+            source_slot: 0,
+        })
+    );
+}
+#[test]
+fn bought_equipment_offers_native_equip_choice() {
+    for (player, kind, offered) in [(1, 1, true), (23, 1, false), (23, 2, true), (1, 3, false)] {
+        let mut window = ItemSelectWindow::default();
+        window.set_parameter(Some(&WindowParam::ItemSelect {
+            character_a: 264,
+            character_b: player,
+            field_08: 8,
+            field_09: 0,
+        }));
+        window.set_session(&[row(11, kind)], 100);
+        window.send(11);
+        window.run(SHOP_TRANSITION_FRAMES, None);
+        window.run(1.0, Some(WindowInput::Confirm));
+        window.run(1.0, Some(WindowInput::Confirm));
+        window.run(1.0, Some(WindowInput::Confirm));
+        assert_eq!(window.focus == ItemSelectFocus::Equip, offered);
+        assert!(matches!(
+            window.take_action(),
+            Some(ItemSelectAction::Shop { .. })
+        ));
+        if offered {
+            window.run(1.0, Some(WindowInput::Confirm));
+            assert_eq!(
+                window.take_action(),
+                Some(ItemSelectAction::Equip { player, item: 11 })
+            );
+            assert_eq!(window.focus, ItemSelectFocus::List);
+            assert_eq!(window.outgoing_focus, Some(ItemSelectFocus::Equip));
+            assert!(
+                !window.outgoing_values.unwrap().closing_quantity,
+                "Equip frame-out must not resurrect count/subtotal"
+            );
+            window.run(8.0, None);
+            assert_eq!(window.outgoing_focus, Some(ItemSelectFocus::Equip));
+            window.run(1.0, None);
+            assert_eq!(
+                window.outgoing_focus, None,
+                "native frame-out414 lasts nine runs"
+            );
+        }
+    }
+}
+
+#[test]
+fn odd_transfer_and_sell_subtypes_keep_parameter_a_as_source() {
+    for subtype in [1, 3, 5, 7, 9] {
+        let mut window = ItemSelectWindow::default();
+        window.set_parameter(Some(&WindowParam::ItemSelect {
+            character_a: 23,
+            character_b: 41,
+            field_08: subtype,
+            field_09: 0,
+        }));
+        let kind = if subtype == 5 { 5 } else { 4 };
+        window.set_session(&[row(11, kind)], 100);
+        window.send(11);
+        window.run(11.0, None);
+        window.run(1.0, Some(WindowInput::Confirm));
+        if subtype == 9 {
+            window.run(1.0, Some(WindowInput::Confirm));
+            window.run(1.0, Some(WindowInput::Confirm));
+            assert!(matches!(
+                window.take_action(),
+                Some(ItemSelectAction::Shop {
+                    buyer: 41,
+                    seller: 23,
+                    player: 23,
+                    buying: false,
+                    ..
+                })
+            ));
+        } else {
+            window.run(1.0, Some(WindowInput::Confirm));
+            window.run(1.0, None);
+            let action = window.take_action();
+            if subtype == 7 {
+                assert!(matches!(
+                    action,
+                    Some(ItemSelectAction::Gift {
+                        from: 23,
+                        to: 41,
+                        ..
+                    })
+                ));
+            } else {
+                assert!(matches!(
+                    action,
+                    Some(ItemSelectAction::Transfer {
+                        from: 23,
+                        to: 41,
+                        ..
+                    })
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn buy_quantity_wraps_at_native_purchase_limit_instead_of_catalog_stack() {
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 264,
+        character_b: 1,
+        field_08: 8,
+        field_09: 0,
+    }));
+    let mut catalog = row(11, 3);
+    catalog.count = 1;
+    catalog.maximum_quantity = 9;
+    window.set_session(&[catalog], 225);
+    window.send(11);
+    window.run(11.0, None);
+    window.run(1.0, Some(WindowInput::Confirm));
+    for _ in 0..12 {
+        window.run(1.0, Some(WindowInput::Up));
+    }
+    assert_eq!(window.quantity, 4);
+    assert_eq!(
+        window.take_sounds(),
+        std::iter::once(ItemSelectSound::Decide)
+            .chain(std::iter::repeat(ItemSelectSound::Cursor).take(12))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn disabled_row_uses_the_native_warning_callback() {
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 23,
+        character_b: 41,
+        field_08: 7,
+        field_09: 0,
+    }));
+    let mut disabled = row(11, 2);
+    disabled.enabled = false;
+    window.set_session(&[disabled], 0);
+    window.send(11);
+    window.run(COMMON_TRANSITION_FRAMES, None);
+    window.run(1.0, Some(WindowInput::Confirm));
+    assert_eq!(window.take_sounds(), vec![ItemSelectSound::Warning]);
+    assert_eq!(window.take_action(), None);
+}

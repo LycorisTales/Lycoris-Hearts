@@ -1,0 +1,480 @@
+use super::layout::{Dimensions, GlyphMetrics, LaidPage, PageStyle, SavedTextState, layout_page};
+use super::tokens::{Token, walk_tokens};
+use crate::message::MessageDiagnostic;
+use std::io;
+use std::ops::Range;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SpeakerEntry {
+    pub character: u16,
+    pub variant: u16,
+}
+
+pub const CHARACTER_ABSTRACTION_BASE: u16 = 0x26AC;
+
+/// The decoded per-page records `_split_pages` would report, none of which the
+/// layout needs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageRecords {
+    pub speaker_selector: Option<u16>,
+
+    pub speaker_mode: Option<u16>,
+
+    pub face: Option<(u8, u8)>,
+
+    pub name_mode: Option<u16>,
+    pub name_y: Option<i16>,
+    pub name_message: Option<u16>,
+
+    pub voice: Option<(u8, u16)>,
+
+    pub wait: Option<(u16, u16)>,
+
+    pub signals: Vec<u16>,
+    /// True when the page carries a `0F 24` / `0F 62` selection record.
+    pub selection: bool,
+}
+
+/// One `0F x5` page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageSpec {
+    pub index: usize,
+    /// Byte offset of the `0F x5` record inside the packet.
+    pub offset: usize,
+
+    pub flags: u16,
+    /// `0F x5` `+4`, the page's own glyph count.
+    pub glyph_count: u16,
+    /// Index of the sentence record in the packet's token vector.
+    pub record: usize,
+    /// The page's body tokens, exclusive of its own sentence record.
+    pub tokens: Range<usize>,
+
+    pub style: PageStyle,
+    pub records: PageRecords,
+}
+
+impl PageSpec {
+    #[must_use]
+    pub fn auto_centres(&self) -> bool {
+        self.flags & 3 != 0
+    }
+}
+
+/// A packet ready to be played or laid out.
+#[derive(Debug, Clone)]
+pub struct MessagePacket<'a> {
+    pub index: usize,
+    /// The packet's own bytes, header included.
+    ///
+    /// Selection option strings stay here, while `tokens` follows the
+    /// message stream around them to the native continuation offset.
+    pub raw: &'a [u8],
+    /// `packet+0x00`.
+    pub glyph_count: u32,
+    pub speakers: Vec<SpeakerEntry>,
+    /// `8 + 4 * speaker_count`.
+    pub stream_offset: usize,
+    pub tokens: Vec<Token<'a>>,
+    pub pages: Vec<PageSpec>,
+
+    pub preamble: Range<usize>,
+    pub diagnostics: Vec<MessageDiagnostic>,
+}
+
+impl<'a> MessagePacket<'a> {
+    pub fn parse(
+        index: usize,
+        raw: &'a [u8],
+        initial: PageStyle,
+        max_tokens: usize,
+    ) -> io::Result<Self> {
+        let mut packet = Self {
+            index,
+            raw,
+            glyph_count: 0,
+            speakers: Vec::new(),
+            stream_offset: 0,
+            tokens: Vec::new(),
+            pages: Vec::new(),
+            preamble: 0..0,
+            diagnostics: Vec::new(),
+        };
+        if raw.len() < 8 {
+            return Ok(packet);
+        }
+        packet.glyph_count = word(raw, 0)?;
+        let count = word(raw, 4)? as usize;
+        let stream_offset = 8usize
+            .checked_add(
+                count
+                    .checked_mul(4)
+                    .ok_or_else(|| invalid("speaker table overflows"))?,
+            )
+            .ok_or_else(|| invalid("speaker table overflows"))?;
+        if stream_offset > raw.len() {
+            return Err(invalid(format!(
+                "packet {index} declares {count} speakers, which do not fit in {} bytes",
+                raw.len()
+            )));
+        }
+        packet
+            .speakers
+            .try_reserve_exact(count)
+            .map_err(io::Error::other)?;
+        for entry in 0..count {
+            let at = 8 + entry * 4;
+            packet.speakers.push(SpeakerEntry {
+                character: half(raw, at)?,
+                variant: half(raw, at + 2)?,
+            });
+        }
+        packet.stream_offset = stream_offset;
+        packet.tokens = walk_message_tokens(raw, stream_offset, max_tokens)?;
+        for token in &packet.tokens {
+            if token.truncated() {
+                packet.diagnostics.push(MessageDiagnostic::RecordTruncated {
+                    code: "message.record.truncated",
+                    offset: token.offset,
+                    declared_size: 2 + usize::from((token.subcode().unwrap_or(0) >> 4) & 0x0f) * 2,
+                    available: token.raw.len(),
+                });
+            }
+        }
+        packet.split_pages(initial);
+        Ok(packet)
+    }
+
+    pub fn proper_tokens(&self) -> io::Result<Vec<Token<'a>>> {
+        let mut out: Vec<Token<'a>> = self
+            .tokens
+            .iter()
+            .copied()
+            .filter(|token| token.dispatch() == Some(0x26))
+            .collect();
+        for choice in self
+            .tokens
+            .iter()
+            .filter(|token| token.dispatch() == Some(0x24))
+        {
+            let after = choice.offset + choice.raw.len();
+            let count = usize::from(choice.byte(4).unwrap_or(0) & super::balloon::COUNT_MASK);
+            let (options, _) = super::balloon::read_options(self.raw, after, count);
+            for range in options {
+                let bytes = self.raw.get(range.clone()).unwrap_or_default();
+                out.extend(
+                    walk_tokens(bytes, range.start, 16_384)?
+                        .into_iter()
+                        .filter(|token| token.dispatch() == Some(0x26)),
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    #[must_use]
+    pub fn empty(&self) -> bool {
+        self.pages.is_empty() && !self.tokens.iter().any(|token| token.glyph().is_some())
+    }
+
+    #[must_use]
+    pub fn starts_with_sentence(&self) -> bool {
+        match self.tokens.first() {
+            None => true,
+            Some(token) => token.opcode() == Some(0x00) || token.dispatch() == Some(0x25),
+        }
+    }
+
+    /// Lay one page out at `origin`.
+    #[must_use]
+    pub fn layout(
+        &self,
+        page: usize,
+        origin: [i32; 2],
+        metrics: &dyn GlyphMetrics,
+    ) -> Option<LaidPage> {
+        let spec = self.pages.get(page)?;
+        let tokens = self.tokens.get(spec.tokens.clone())?;
+        Some(layout_page(tokens, spec.style, origin, metrics))
+    }
+
+    #[must_use]
+    pub fn layout_with_proper(
+        &self,
+        page: usize,
+        origin: [i32; 2],
+        metrics: &dyn GlyphMetrics,
+        proper: &std::collections::BTreeMap<usize, Vec<u16>>,
+    ) -> Option<LaidPage> {
+        let spec = self.pages.get(page)?;
+        let source = self.tokens.get(spec.tokens.clone())?;
+        let generated: Vec<[u8; 2]> = source
+            .iter()
+            .flat_map(|token| {
+                proper
+                    .get(&token.offset)
+                    .filter(|_| token.dispatch() == Some(0x26))
+                    .into_iter()
+                    .flatten()
+                    .map(|word| word.to_le_bytes())
+            })
+            .collect();
+        let mut tokens = Vec::with_capacity(source.len() + generated.len());
+        let mut index = 0;
+        for token in source {
+            if token.dispatch() == Some(0x26)
+                && let Some(words) = proper.get(&token.offset)
+            {
+                for _ in words {
+                    let raw = &generated[index];
+                    tokens.push(Token {
+                        offset: token.offset,
+                        raw,
+                        kind: if *raw == [1, 0] {
+                            super::tokens::TokenKind::Record {
+                                opcode: 1,
+                                subcode: 0,
+                                dispatch: 1,
+                                truncated: false,
+                            }
+                        } else {
+                            super::tokens::TokenKind::Glyph(u16::from_le_bytes(*raw))
+                        },
+                    });
+                    index += 1;
+                }
+            } else {
+                tokens.push(*token);
+            }
+        }
+        Some(layout_page(&tokens, spec.style, origin, metrics))
+    }
+
+    #[must_use]
+    pub fn simple_page(
+        &self,
+        origin: [i32; 2],
+        dimensions: Dimensions,
+        metrics: &dyn GlyphMetrics,
+    ) -> LaidPage {
+        self.simple_page_with_style(
+            origin,
+            PageStyle {
+                speed: 0,
+                dimensions,
+                ..PageStyle::default()
+            },
+            metrics,
+        )
+    }
+
+    #[must_use]
+    pub fn simple_page_with_style(
+        &self,
+        origin: [i32; 2],
+        mut style: PageStyle,
+        metrics: &dyn GlyphMetrics,
+    ) -> LaidPage {
+        let end = self
+            .tokens
+            .iter()
+            .position(Token::is_end)
+            .unwrap_or(self.tokens.len());
+        style.speed = 0;
+        layout_page(
+            self.tokens.get(..end).unwrap_or_default(),
+            style,
+            origin,
+            metrics,
+        )
+    }
+
+    #[must_use]
+    pub fn speaker(&self, selector: u16) -> Option<(usize, SpeakerEntry)> {
+        if selector == 0 {
+            return None;
+        }
+        let index = usize::from(selector.wrapping_sub(1) & 0xFF);
+        self.speakers.get(index).map(|entry| (index, *entry))
+    }
+
+    fn split_pages(&mut self, initial: PageStyle) {
+        let mut style = initial;
+        let mut saved: Option<SavedTextState> = None;
+        let mut current: Option<usize> = None;
+        let mut first_sentence: Option<usize> = None;
+        for (index, token) in self.tokens.iter().enumerate() {
+            if token.dispatch() == Some(0x25) {
+                if let Some(page) = current
+                    && let Some(spec) = self.pages.get_mut(page)
+                {
+                    spec.tokens.end = index;
+                }
+                if first_sentence.is_none() {
+                    first_sentence = Some(index);
+                }
+                self.pages.push(PageSpec {
+                    index: self.pages.len(),
+                    offset: token.offset,
+                    flags: token.half(2).unwrap_or(0),
+                    glyph_count: token.half(4).unwrap_or(0),
+                    record: index,
+                    tokens: (index + 1)..self.tokens.len(),
+                    style,
+                    records: PageRecords::default(),
+                });
+                current = Some(self.pages.len() - 1);
+                continue;
+            }
+            // Style records take effect in stream order and carry across pages,
+            // because the new `_MES_DATA` inherits them from the template.
+            if let (Some(opcode), Some(subcode)) = (token.opcode(), token.subcode()) {
+                match (opcode, subcode) {
+                    (0x03, 0x20) => {
+                        if let (Some(width), Some(height)) = (token.half(2), token.half(4)) {
+                            style.dimensions = Dimensions { width, height };
+                        }
+                    }
+                    (0x07, 0x10) => {
+                        if let Some(speed) = token.half(2) {
+                            style.speed = u32::from(speed);
+                        }
+                    }
+                    (0x05, _) => style.font_page = (subcode & 0x0F) % 3,
+                    (0x02, 0x20) => {
+                        if let Some(colour) = raw_word(token, 2) {
+                            style.colour = colour;
+                        }
+                    }
+                    (0x02, 0x21) => {
+                        if let Some(shadow) = raw_word(token, 2) {
+                            style.shadow = shadow;
+                        }
+                    }
+                    (0x09, subcode) if subcode & 1 == 0 => {
+                        if let Some(mask) = token.half(2) {
+                            saved = Some(SavedTextState::new(mask, style, [0, 0]));
+                        }
+                    }
+                    (0x09, _) => {
+                        if let Some(mask) = token.half(2)
+                            && let Some(saved) = saved.take()
+                        {
+                            saved.restore_style(mask, &mut style);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.preamble = 0..first_sentence.unwrap_or(self.tokens.len());
+        for page in 0..self.pages.len() {
+            let range = match self.pages.get(page) {
+                Some(spec) => spec.tokens.clone(),
+                None => continue,
+            };
+            let mut records = PageRecords::default();
+            for token in self.tokens.get(range).unwrap_or_default() {
+                let (Some(opcode), Some(subcode), Some(dispatch)) =
+                    (token.opcode(), token.subcode(), token.dispatch())
+                else {
+                    continue;
+                };
+                match (opcode, dispatch) {
+                    (0x06, _) => {
+                        if let Some(value) = token.half(2) {
+                            records.signals.push(value);
+                        }
+                    }
+                    (_, 0x10) => {
+                        records.speaker_selector = token.half(2);
+                        records.speaker_mode = token.half(4);
+                    }
+                    (_, 0x14) => {
+                        records.face = token
+                            .half(4)
+                            .map(|word| ((word & 0xFF) as u8, (word >> 8) as u8));
+                    }
+                    (_, 0x1E) => {
+                        records.name_mode = token.half(4);
+                        records.name_y = token.signed_half(6);
+                        records.name_message = token.half(8);
+                    }
+                    (_, 0x28) => {
+                        if let (Some(channel), Some(id)) = (token.byte(2), token.half(4)) {
+                            records.voice = Some((channel, id));
+                        }
+                    }
+                    (_, 0x20) => {
+                        records.wait =
+                            Some((token.half(2).unwrap_or(0), token.half(4).unwrap_or(0)));
+                    }
+                    (_, 0x22) | (_, 0x24) => records.selection = true,
+                    _ => {
+                        let _ = subcode;
+                    }
+                }
+            }
+            if let Some(spec) = self.pages.get_mut(page) {
+                spec.records = records;
+            }
+        }
+    }
+}
+
+fn walk_message_tokens<'a>(
+    raw: &'a [u8],
+    stream_offset: usize,
+    max_tokens: usize,
+) -> io::Result<Vec<Token<'a>>> {
+    let mut out = Vec::new();
+    let mut at = stream_offset;
+    while at < raw.len() {
+        let segment = walk_tokens(&raw[at..], at, max_tokens.saturating_sub(out.len()))?;
+        let Some(choice_index) = segment
+            .iter()
+            .position(|token| token.dispatch() == Some(0x24))
+        else {
+            out.extend(segment);
+            break;
+        };
+        let choice = segment[choice_index];
+        let after = choice.offset + choice.raw.len();
+        out.extend_from_slice(&segment[..=choice_index]);
+        let count = usize::from(choice.byte(4).unwrap_or(0) & super::balloon::COUNT_MASK);
+        let (_, resume) = super::balloon::read_options(raw, after, count);
+        if resume < after || resume > raw.len() {
+            return Err(invalid("selection continuation is outside its packet"));
+        }
+        if resume == after && count != 0 {
+            // A truncated option has no valid continuation. The live handler
+            // still reports the option bytes from raw and reaches stream end.
+            break;
+        }
+        at = resume;
+    }
+    Ok(out)
+}
+
+fn word(raw: &[u8], at: usize) -> io::Result<u32> {
+    let bytes = raw
+        .get(at..at + 4)
+        .ok_or_else(|| invalid("packet header is shorter than eight bytes"))?;
+    Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+fn half(raw: &[u8], at: usize) -> io::Result<u16> {
+    let bytes = raw
+        .get(at..at + 2)
+        .ok_or_else(|| invalid("speaker entry outside the packet"))?;
+    Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+}
+
+fn raw_word(token: &Token<'_>, at: usize) -> Option<u32> {
+    let bytes = token.raw.get(at..at + 4)?;
+    Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}

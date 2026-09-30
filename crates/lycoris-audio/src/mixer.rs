@@ -1,0 +1,184 @@
+//! The 48-voice SPU2 mix, driven by [`crate::sequencer::VoiceEvent`]s.
+//!
+//! The mixer owns the SPU2 hardware side: one [`crate::voice::Voice`] per
+//! hardware voice slot, a fixed-size i32 accumulator and the saturation into
+//! stereo `i16`. The interpreter owns which slot a note takes and when a voice
+//! is stolen, because that is `Csm_`'s decision (`sub_0038D0`), not the mixer's.
+//!
+//! Allocation. `Mixer::new` takes every buffer it will ever need; `render`
+//! allocates nothing, reads nothing and blocks on nothing, so it runs on a
+//! preparation worker and the device callback only drains the finished PCM
+//! through the bounded transport. `retired` is a reused `Vec` whose capacity is
+//! the voice count, so pushing into it never reallocates either.
+//!
+//! Summing. Voices add into a signed 32-bit accumulator and the block is
+//! clamped once, at the end, into `i16`. The SPU2 sums its 24 voices per core
+//! the same way before the core's master volume; this port has no master
+//! volume, no wet return and no core-to-core routing, and
+//! [`RenderStats::clipped`] counts every sample the clamp had to move so an
+//! over-hot mix is visible rather than silently distorted.
+use crate::bank::SeBankSet;
+use crate::sequencer::{Synth, VoiceEvent};
+use crate::voice::Voice;
+
+/// Frames a block holds by default: one 60 Hz engine frame at 48 kHz, so a
+/// block is exactly the work one `Csm::7` frame routine produced.
+pub const DEFAULT_BLOCK_FRAMES: usize = 800;
+
+/// What one `render` call did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RenderStats {
+    pub frames: usize,
+    /// Voices that produced at least one sample.
+    pub sounding: usize,
+    /// Samples the final clamp had to move.
+    pub clipped: usize,
+    /// Largest absolute sample in the block, after the clamp.
+    pub peak: i32,
+    /// Sum of squares of both channels, for an RMS the caller can report
+    /// without keeping the PCM.
+    pub energy: u64,
+}
+
+/// The SPU2 voice bank.
+#[derive(Debug)]
+pub struct Mixer {
+    voices: Vec<Option<Voice>>,
+    accumulator: Vec<i32>,
+    retired: Vec<usize>,
+    block_frames: usize,
+}
+
+impl Mixer {
+    /// `block_frames` must be nonzero; it fixes every buffer this mixer owns.
+    pub fn new(voice_count: usize, block_frames: usize) -> Self {
+        let block_frames = block_frames.max(1);
+        let mut retired = Vec::new();
+        retired.reserve_exact(voice_count);
+        Self {
+            voices: vec![None; voice_count],
+            accumulator: vec![0; block_frames * 2],
+            retired,
+            block_frames,
+        }
+    }
+    pub fn block_frames(&self) -> usize {
+        self.block_frames
+    }
+    pub fn voices(&self) -> &[Option<Voice>] {
+        &self.voices
+    }
+    pub fn sounding(&self) -> usize {
+        self.voices.iter().filter(|slot| slot.is_some()).count()
+    }
+
+    /// Apply one frame's events, in the order the interpreter emitted them.
+    pub fn apply(&mut self, events: &[VoiceEvent]) {
+        for event in events {
+            match *event {
+                VoiceEvent::KeyOn { voice, key, .. } => {
+                    if let Some(slot) = self.voices.get_mut(voice) {
+                        *slot = Some(Voice::key_on(key));
+                    }
+                }
+                VoiceEvent::KeyOff { voice } => {
+                    if let Some(Some(slot)) = self.voices.get_mut(voice) {
+                        slot.key_off();
+                    }
+                }
+                VoiceEvent::Stolen { voice } => {
+                    if let Some(slot) = self.voices.get_mut(voice) {
+                        *slot = None;
+                    }
+                }
+                VoiceEvent::Retune { voice, pitch } => {
+                    if let Some(Some(slot)) = self.voices.get_mut(voice) {
+                        slot.set_pitch(pitch);
+                    }
+                }
+                VoiceEvent::Relevel { voice, voll, volr } => {
+                    if let Some(Some(slot)) = self.voices.get_mut(voice) {
+                        slot.set_volume(voll, volr);
+                    }
+                }
+                VoiceEvent::Dropped { .. } | VoiceEvent::SequenceEnd { .. } => {}
+            }
+        }
+    }
+
+    /// Render one block of interleaved stereo into caller-owned storage.
+    ///
+    /// `out` must be `2 * frames` long and `frames` at most
+    /// [`Mixer::block_frames`]. Voices whose envelope reached silence are
+    /// released and their indices handed back to `synth`, which is where the
+    /// free-voice ring lives.
+    pub fn render(&mut self, banks: &SeBankSet, synth: &mut Synth, out: &mut [i16]) -> RenderStats {
+        let frames = (out.len() / 2).min(self.block_frames);
+        let samples = frames * 2;
+        let accumulator = &mut self.accumulator[..samples];
+        accumulator.fill(0);
+        self.retired.clear();
+        let mut sounding = 0;
+        for (index, slot) in self.voices.iter_mut().enumerate() {
+            let Some(voice) = slot.as_mut() else { continue };
+            let key = *voice.key();
+            let body = banks
+                .bank(key.body_bank)
+                .and_then(|bank| bank.bytes().get(key.body_start..));
+            let Some(body) = body else {
+                *slot = None;
+                self.retired.push(index);
+                continue;
+            };
+            if voice.render_into(body, accumulator) > 0 {
+                sounding += 1;
+            }
+            if voice.finished() {
+                *slot = None;
+                self.retired.push(index);
+            }
+        }
+        for index in &self.retired {
+            synth.retire_voice(*index);
+        }
+        let mut stats = RenderStats {
+            frames,
+            sounding,
+            ..RenderStats::default()
+        };
+        for (target, value) in out[..samples].iter_mut().zip(accumulator.iter()) {
+            let clamped = (*value).clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+            if clamped != *value {
+                stats.clipped += 1;
+            }
+            stats.peak = stats.peak.max(clamped.abs());
+            stats.energy += (clamped as i64 * clamped as i64) as u64;
+            *target = clamped as i16;
+        }
+        for target in out.iter_mut().skip(samples) {
+            *target = 0;
+        }
+        stats
+    }
+}
+
+/// A mixer clones by value so a timeline checkpoint can reproduce a block
+/// sequence exactly. The accumulator and the retired-index scratch are
+/// preallocated to the same capacities, so a restored mixer allocates nothing
+/// in `render` either.
+impl Clone for Mixer {
+    fn clone(&self) -> Self {
+        let mut retired = Vec::new();
+        retired.reserve_exact(self.voices.len());
+        Self {
+            voices: self.voices.clone(),
+            accumulator: self.accumulator.clone(),
+            retired,
+            block_frames: self.block_frames,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/mixer/tests.rs"]
+mod tests;

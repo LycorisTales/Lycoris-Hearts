@@ -1,0 +1,377 @@
+/// Validated decoded task image retained across watcher and checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskArtifact {
+    pub number: u8,
+    pub disk: u32,
+    pub overlay_index: u32,
+    pub sha256: String,
+    pub decoded: std::sync::Arc<[u8]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskPrimitive {
+    pub id: u32,
+    pub span_start: u64,
+    pub span_end: u64,
+    pub sha256: String,
+    pub decoded: std::sync::Arc<[u8]>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProcessTask {
+    /// Native record+0 halfword, 0..9 in ordinary watcher operation.
+    pub status: u16,
+    /// Native record+4 word, task number 1..16.
+    pub number: u32,
+
+    pub task_present: bool,
+
+    pub task_ready_byte: u8,
+
+    pub flags: u32,
+}
+
+impl ProcessTask {
+    #[must_use]
+    pub const fn readiness(self) -> u8 {
+        match self.status {
+            0 => 0,
+            1 | 2 => 1,
+            3 | 4 => 2,
+            5 | 6 => 3,
+            8 => 6,
+            9 => 7,
+            7 | 10..=u16::MAX => {
+                if !self.task_present || self.task_ready_byte != 0 {
+                    4
+                } else {
+                    5
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplicationTasks {
+    /// Set after a native task registration plus source-backed owner startup.
+    /// A fresh World has no qualified application table.
+    pub installed: bool,
+    pub records: [ProcessTask; 8],
+    /// Source images retained by the native row that requested them.
+    pub artifacts: [Option<TaskArtifact>; 8],
+    pub paf_slot3_requested: bool,
+    pub paf_slot3: Option<TaskPrimitive>,
+    /// Radi+0x176 and +0x174 are part of the application owner.
+    /// Radi+0x177 is already owned by SystemParameterState.
+    pub flags_176: u8,
+    pub flags_174: u8,
+    /// Radi+0x1AC.
+    pub pending_1ac: bool,
+}
+
+impl Default for ApplicationTasks {
+    fn default() -> Self {
+        Self {
+            installed: false,
+            records: [ProcessTask::default(); 8],
+            artifacts: std::array::from_fn(|_| None),
+            paf_slot3_requested: false,
+            paf_slot3: None,
+            flags_176: 0,
+            flags_174: 0,
+            pending_1ac: false,
+        }
+    }
+}
+
+impl ApplicationTasks {
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        self.artifacts
+            .iter()
+            .filter_map(Option::as_ref)
+            .map(|artifact| artifact.decoded.len() + artifact.sha256.capacity())
+            .sum::<usize>()
+            + self.paf_slot3.as_ref().map_or(0, |primitive| {
+                primitive.decoded.len() + primitive.sha256.capacity()
+            })
+    }
+
+    #[must_use]
+    pub fn is_pristine(&self) -> bool {
+        !self.installed
+            && self
+                .records
+                .iter()
+                .all(|record| *record == ProcessTask::default())
+            && self.artifacts.iter().all(Option::is_none)
+            && !self.paf_slot3_requested
+            && self.paf_slot3.is_none()
+            && self.flags_176 == 0
+            && self.flags_174 == 0
+            && !self.pending_1ac
+    }
+
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(u32::from(self.installed));
+        fold(u32::from(self.flags_176));
+        fold(u32::from(self.flags_174));
+        fold(u32::from(self.pending_1ac));
+        fold(u32::from(self.paf_slot3_requested));
+        if let Some(primitive) = &self.paf_slot3 {
+            fold(1);
+            fold(primitive.id);
+            fold(primitive.span_start as u32);
+            fold((primitive.span_start >> 32) as u32);
+            fold(primitive.span_end as u32);
+            fold((primitive.span_end >> 32) as u32);
+            fold(primitive.decoded.len() as u32);
+            for chunk in primitive.sha256.as_bytes().chunks(4) {
+                let mut bytes = [0; 4];
+                bytes[..chunk.len()].copy_from_slice(chunk);
+                fold(u32::from_le_bytes(bytes));
+            }
+        } else {
+            fold(0);
+        }
+        for (record, artifact) in self.records.iter().zip(&self.artifacts) {
+            fold(u32::from(record.status));
+            fold(record.number);
+            fold(u32::from(record.task_present));
+            fold(u32::from(record.task_ready_byte));
+            fold(record.flags);
+            if let Some(artifact) = artifact {
+                fold(1);
+                fold(u32::from(artifact.number));
+                fold(artifact.disk);
+                fold(artifact.overlay_index);
+                fold(artifact.decoded.len() as u32);
+                for chunk in artifact.sha256.as_bytes().chunks(4) {
+                    let mut bytes = [0; 4];
+                    bytes[..chunk.len()].copy_from_slice(chunk);
+                    fold(u32::from_le_bytes(bytes));
+                }
+            } else {
+                fold(0);
+            }
+        }
+    }
+
+    pub fn request_talk_primitive(&mut self) {
+        self.paf_slot3_requested = true;
+        self.paf_slot3 = None;
+    }
+
+    /// Host-boundary publication after actual archive decode and validation.
+    pub fn publish_talk_primitive(&mut self, archive: &lycoris_formats::paf::PafArchive) -> bool {
+        if !self.paf_slot3_requested || archive.id != 2 {
+            return false;
+        }
+        let mut hash = lycoris_core::sha256::Sha256::new();
+        hash.update(&archive.bytes);
+        self.paf_slot3 = Some(TaskPrimitive {
+            id: archive.id,
+            span_start: archive.span.start,
+            span_end: archive.span.end,
+            sha256: hash.finish_hex(),
+            decoded: std::sync::Arc::from(archive.bytes.as_slice()),
+        });
+        true
+    }
+
+    /// Unknown before a native request, pending while the source is prepared,
+    /// clear only when the archive is actually installed in slot3.
+    #[must_use]
+    pub fn talk_paf_slot3_loading(&self) -> Option<bool> {
+        self.paf_slot3_requested.then_some(self.paf_slot3.is_none())
+    }
+
+    /// Command61 slot3/release can replace the shared PAF owner.
+    pub fn invalidate_talk_primitive(&mut self) {
+        self.paf_slot3_requested = false;
+        self.paf_slot3 = None;
+    }
+
+    pub fn register_title_preloads(&mut self) -> bool {
+        if self.records.iter().any(|record| record.status != 0) {
+            return false;
+        }
+        self.set_process_task(1, 0) == Some(0)
+            && self.set_process_task(3, 2) == Some(1)
+            && self.set_process_task(2, 3) == Some(2)
+    }
+
+    pub fn retire_title_at_field_transition(&mut self) -> bool {
+        if self.records[0].number != 1 || self.records[2].number != 2 {
+            return false;
+        }
+        self.records[0] = ProcessTask::default();
+        self.artifacts[0] = None;
+        true
+    }
+
+    /// A source image for title-preloaded field2 is loaded, but the field
+    /// task has not decompressed/started. Native status3 answers readiness2.
+    pub fn publish_source_loaded(&mut self, number: u8) -> bool {
+        let Some(index) = self
+            .records
+            .iter()
+            .position(|record| record.status != 0 && record.number == u32::from(number))
+        else {
+            return false;
+        };
+        if self.artifacts[index].is_none() || self.records[index].task_present {
+            return false;
+        }
+        self.records[index].status = 3;
+        true
+    }
+
+    pub fn publish_preloaded(&mut self, number: u8) -> bool {
+        let Some(index) = self
+            .records
+            .iter()
+            .position(|record| record.status != 0 && record.number == u32::from(number))
+        else {
+            return false;
+        };
+        if self.artifacts[index].is_none() || self.records[index].task_present {
+            return false;
+        }
+        self.records[index].status = 5;
+        true
+    }
+
+    pub fn publish_artifact(&mut self, artifact: TaskArtifact) -> bool {
+        let Some(index) = self
+            .records
+            .iter()
+            .position(|record| record.status != 0 && record.number == u32::from(artifact.number))
+        else {
+            return false;
+        };
+        self.artifacts[index] = Some(artifact);
+        true
+    }
+
+    /// Called only after the corresponding Rust task has actually started.
+    /// Native status7 with task+0xE nonzero answers readiness4.
+    pub fn publish_started(&mut self, number: u8) -> bool {
+        let Some(index) = self
+            .records
+            .iter()
+            .position(|record| record.status != 0 && record.number == u32::from(number))
+        else {
+            return false;
+        };
+        if self.artifacts[index].is_none() {
+            return false;
+        }
+        let record = &mut self.records[index];
+        record.status = 7;
+        record.task_present = true;
+        record.task_ready_byte = 1;
+        true
+    }
+
+    /// Native release enters status8, which answers readiness6 until cleanup.
+    pub fn publish_releasing(&mut self, number: u8) -> bool {
+        let Some(record) = self
+            .records
+            .iter_mut()
+            .find(|record| record.status != 0 && record.number == u32::from(number))
+        else {
+            return false;
+        };
+        record.status = 8;
+        record.task_ready_byte = 0;
+        true
+    }
+
+    pub fn set_process_task(&mut self, number: u32, flags: u32) -> Option<usize> {
+        if !(1..=16).contains(&number) {
+            return None;
+        }
+        if let Some(index) = self
+            .records
+            .iter()
+            .position(|r| r.number == number && r.status == 6)
+        {
+            self.records[index].status = 5;
+            self.records[index].flags = flags;
+            return Some(index);
+        }
+        if self
+            .records
+            .iter()
+            .any(|r| r.number == number && r.status != 0)
+        {
+            return None;
+        }
+        let index = self.records.iter().position(|r| r.status == 0)?;
+        self.records[index] = ProcessTask {
+            status: 1,
+            number,
+            flags,
+            ..ProcessTask::default()
+        };
+        Some(index)
+    }
+
+    /// Selector 12 scans slots, not task numbers, and returns the first
+    /// ready record's number (record+4), or zero.
+    #[must_use]
+    pub fn first_ready_task_number(&self) -> u32 {
+        self.records
+            .iter()
+            .find(|r| r.readiness() == 4)
+            .map_or(0, |r| r.number)
+    }
+
+    #[must_use]
+    pub fn task_readiness(&self, number: u32) -> u8 {
+        self.records
+            .iter()
+            .find(|r| r.status != 0 && r.number == number)
+            .map_or(0, |r| r.readiness())
+    }
+
+    /// Selector 13 ORs the mode-transition bits with the installed task's
+    /// low-six-bit +0x14E8 state, supplied by that task's actual owner.
+    #[must_use]
+    pub fn mode_task_busy(&self, task_mode_low6: Option<u8>) -> Option<bool> {
+        if self.flags_174 & 0x0c != 0 {
+            Some(true)
+        } else {
+            task_mode_low6.map(|mode| mode & 0x3f != 0)
+        }
+    }
+
+    /// The watcher decrements Radi+0x178 before scanning these records.
+    /// The task owner publishes status changes only after its corresponding
+    /// file/task event; no elapsed-time shortcut is inferred here.
+    pub fn publish_task_state(
+        &mut self,
+        number: u32,
+        status: u16,
+        task_present: bool,
+        task_ready_byte: u8,
+    ) -> bool {
+        let Some(record) = self
+            .records
+            .iter_mut()
+            .find(|r| r.status != 0 && r.number == number)
+        else {
+            return false;
+        };
+        record.status = status;
+        record.task_present = task_present;
+        record.task_ready_byte = task_ready_byte;
+        true
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/application/tests.rs"]
+mod tests;

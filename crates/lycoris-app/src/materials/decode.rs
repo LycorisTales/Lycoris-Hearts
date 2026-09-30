@@ -1,0 +1,538 @@
+//! Immutable, source-pinned material pixels prepared without a graphics device.
+use super::{MAX_IMAGE_BYTES, MAX_VRAM_BYTES};
+use lycoris_formats::{chain, fis, fps, gs, palette_morph, texture};
+use lycoris_render::blend;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    mem::size_of,
+    sync::Arc,
+};
+
+#[derive(Debug, Clone)]
+pub enum PreparedMaterialSource {
+    Entity(Arc<Vec<u8>>),
+    Map(Arc<crate::map_view::PreparedMap>),
+}
+
+impl PreparedMaterialSource {
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Entity(bytes) => bytes,
+            Self::Map(map) => &map.scene,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PredecodeLimits {
+    pub max_pixels: usize,
+    pub max_bytes: usize,
+    pub max_references: usize,
+}
+
+impl Default for PredecodeLimits {
+    fn default() -> Self {
+        Self {
+            max_pixels: 16 * 1024 * 1024,
+            max_bytes: 64 * 1024 * 1024,
+            max_references: 65536,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PredecodeStats {
+    pub decoded: usize,
+    pub unresolved: usize,
+    pub deferred: usize,
+    pub scan_failures: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Reference {
+    segment: usize,
+    material: [u32; 2],
+}
+
+#[derive(Debug)]
+pub(super) enum PreparedImage {
+    Decoded(fis::RgbaImage),
+    Unresolved(String),
+}
+
+#[derive(Debug)]
+pub struct PreparedMaterials {
+    source: PreparedMaterialSource,
+    digest: u64,
+    entries: Vec<(Reference, PreparedImage)>,
+    pixels: usize,
+    stats: PredecodeStats,
+}
+
+impl PreparedMaterials {
+    pub fn empty(source: PreparedMaterialSource) -> Self {
+        let digest = super::content_digest(source.bytes());
+        Self {
+            source,
+            digest,
+            entries: Vec::new(),
+            pixels: 0,
+            stats: PredecodeStats::default(),
+        }
+    }
+
+    /// Includes the cache's Arc header and source-owner handle, not source data.
+    pub fn empty_retained_bytes() -> usize {
+        size_of::<Self>() + 2 * size_of::<usize>()
+    }
+    pub fn retained_bytes(&self) -> usize {
+        Self::empty_retained_bytes()
+            + self.entries.capacity() * size_of::<(Reference, PreparedImage)>()
+            + self
+                .entries
+                .iter()
+                .map(|(_, image)| match image {
+                    PreparedImage::Decoded(image) => image.pixels.capacity() * size_of::<[u8; 4]>(),
+                    PreparedImage::Unresolved(reason) => reason.capacity(),
+                })
+                .sum::<usize>()
+    }
+    pub fn pixels(&self) -> usize {
+        self.pixels
+    }
+    pub fn digest(&self) -> u64 {
+        self.digest
+    }
+    pub fn stats(&self) -> PredecodeStats {
+        self.stats
+    }
+    pub fn matches(&self, bytes: &[u8]) -> bool {
+        let owner = self.source.bytes();
+        owner.as_ptr() == bytes.as_ptr() && owner.len() == bytes.len()
+    }
+    pub(super) fn get(&self, segment: usize, material: [u32; 2]) -> Option<&PreparedImage> {
+        let key = Reference { segment, material };
+        self.entries
+            .binary_search_by_key(&key, |(key, _)| *key)
+            .ok()
+            .map(|index| &self.entries[index].1)
+    }
+
+    pub fn prepare(
+        source: PreparedMaterialSource,
+        limits: PredecodeLimits,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> io::Result<Self> {
+        check_cancelled(&mut cancelled)?;
+        let mut result = Self::empty(source);
+        check_cancelled(&mut cancelled)?;
+        if limits.max_bytes < Self::empty_retained_bytes() || limits.max_references == 0 {
+            return Ok(result);
+        }
+        // Keep a second handle while filling the cache; no source allocation is copied.
+        let source = result.source.clone();
+        let bytes = source.bytes();
+        let segments = match chain::segments(bytes, 65536) {
+            Ok(segments) => segments,
+            Err(_) => {
+                result.stats.scan_failures = 1;
+                return Ok(result);
+            }
+        };
+        let mut morph = BTreeMap::new();
+        let mut visited = 0usize;
+        for (segment_index, segment) in segments
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.magic == *b"FPS\0")
+        {
+            check_cancelled(&mut cancelled)?;
+            // Only one segment's palette records are temporary at a time.
+            morph.clear();
+            let references = match references(segment) {
+                Ok(references) => references,
+                Err(_) => {
+                    result.stats.scan_failures += 1;
+                    continue;
+                }
+            };
+            let entries = match texture::entries(bytes, segment, 65536) {
+                Ok(entries) => entries,
+                Err(_) => {
+                    result.stats.scan_failures += 1;
+                    continue;
+                }
+            };
+            for material in references {
+                check_cancelled(&mut cancelled)?;
+                visited += 1;
+                if visited > limits.max_references {
+                    result.stats.deferred += 1;
+                    continue;
+                }
+                if texture::by_id(&entries, material[0])
+                    .ok()
+                    .is_some_and(|entry| {
+                        matches!(
+                            entry.image,
+                            texture::ImageReference::Named(name)
+                                if matches!(
+                                    texture::NamedTarget::from_name(name),
+                                    texture::NamedTarget::Multipass { .. }
+                                )
+                        )
+                    })
+                {
+                    result.stats.deferred += 1;
+                    continue;
+                }
+                let base = result.retained_bytes();
+                let entry_bytes = size_of::<(Reference, PreparedImage)>();
+                let available = limits.max_bytes.saturating_sub(base + entry_bytes);
+                let pixels = limits
+                    .max_pixels
+                    .saturating_sub(result.pixels)
+                    .min(available / 4);
+                // Budget failure belongs to preparation, never to a material's
+                // eventual error. Decode with the ordinary per-image ceiling,
+                // but skip a known image whose dimensions exceed this allowance.
+                if image_pixels(bytes, &entries, material).is_some_and(|needed| needed > pixels) {
+                    result.stats.deferred += 1;
+                    continue;
+                }
+                let decoded = decode_image(
+                    bytes,
+                    segment,
+                    &entries,
+                    material,
+                    pixels,
+                    &mut morph,
+                    segment_index,
+                    // Loader preparation is per package and knows no actor, so
+                    // it decodes at the authored parameter. A live one decodes
+                    // on the presentation thread instead
+                    // (`MaterialLibrary::resolve_prepared`).
+                    &palette_morph::LiveParameters::default(),
+                    &[],
+                );
+                let image = match decoded {
+                    Ok(image) => PreparedImage::Decoded(image),
+                    Err(reason) => PreparedImage::Unresolved(reason),
+                };
+                let image_bytes = match &image {
+                    PreparedImage::Decoded(image) => image.pixels.capacity() * 4,
+                    PreparedImage::Unresolved(reason) => reason.capacity(),
+                };
+                if base.saturating_add(entry_bytes).saturating_add(image_bytes) > limits.max_bytes {
+                    result.stats.deferred += 1;
+                    continue;
+                }
+                // Exact capacity growth keeps persistent byte charging explicit.
+                result
+                    .entries
+                    .try_reserve_exact(1)
+                    .map_err(io::Error::other)?;
+                match &image {
+                    PreparedImage::Decoded(image) => {
+                        result.pixels += image.pixels.len();
+                        result.stats.decoded += 1;
+                    }
+                    PreparedImage::Unresolved(_) => result.stats.unresolved += 1,
+                }
+                result.entries.push((
+                    Reference {
+                        segment: segment_index,
+                        material,
+                    },
+                    image,
+                ));
+            }
+        }
+        check_cancelled(&mut cancelled)?;
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/materials/decode/tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/materials/decode/registration_tests.rs"]
+mod registration_tests;
+
+fn check_cancelled(cancelled: &mut impl FnMut() -> bool) -> io::Result<()> {
+    if cancelled() {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "material preparation cancelled",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn references(segment: &chain::Segment<'_>) -> io::Result<BTreeSet<[u32; 2]>> {
+    let records = fps::records(segment, 65536)?;
+    let draws = fps::draw_records(segment, 65536)?;
+    let bindings = fps::draw_bindings(segment.data, &records, &draws)?;
+    let states = blend::mesh_states(segment.data, &records, blend::UnnamedAlphaPolicy::default())?;
+    let mut references = BTreeSet::new();
+    for ((record, binding), state) in records.iter().zip(bindings).zip(states) {
+        let inline;
+        let draw = match binding {
+            Some(fps::DrawBinding::Listed(index)) => draws.get(index),
+            Some(fps::DrawBinding::Inline { offset }) => {
+                inline = fps::DrawRecord::read_at(segment.data, offset)?;
+                Some(&inline)
+            }
+            None => None,
+        };
+        let Some(draw) = draw else {
+            continue;
+        };
+        if state.is_none_or(|state| state.textured) {
+            references.insert(draw.texture);
+        }
+        if record.flags & blend::offsets::GEOMETRY_SECOND_PASS != 0
+            && let Some(second) = blend::slot_b_state(
+                draw,
+                state.is_some_and(|state| state.slot_b_zmsk),
+                blend::UnnamedAlphaPolicy::default(),
+            )?
+            && second.textured
+        {
+            references.insert(second.texture);
+        }
+    }
+    Ok(references)
+}
+
+fn image_pixels(
+    bytes: &[u8],
+    entries: &[texture::Entry<'_>],
+    reference: [u32; 2],
+) -> Option<usize> {
+    let entry = texture::by_id(entries, reference[0]).ok()?;
+    let texture::ImageReference::ClutHeader { package_offset } = entry.image else {
+        return None;
+    };
+    let image = fis::parse(bytes, package_offset.checked_sub(16)?, MAX_IMAGE_BYTES).ok()?;
+    let [width, height] = image.dimensions().ok()?;
+    usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)
+}
+
+fn clut_variant(psm: u16, csa: u32) -> Result<usize, String> {
+    if psm == 0x13 {
+        return Ok(0);
+    }
+    let csa = csa as usize;
+    if csa > 15 {
+        return Err("PSMT4 selector outside supported 32-bit CLUT slices".to_owned());
+    }
+    Ok(csa)
+}
+
+pub(super) fn decode_particle_image(
+    package: &[u8],
+    fis_offset: usize,
+    csa: u8,
+    max_pixels: usize,
+) -> Result<fis::RgbaImage, String> {
+    let image =
+        fis::parse(package, fis_offset, MAX_IMAGE_BYTES).map_err(|error| error.to_string())?;
+    match image.psm {
+        1 => image
+            .linear_rgb24_rgba(gs::Texa::initial_camera_profile(), max_pixels)
+            .map_err(|e| e.to_string()),
+        0 => image
+            .direct_rgba(package, max_pixels)
+            .map_err(|e| e.to_string()),
+        0x13 | 0x14 => {
+            let variant = clut_variant(image.psm, u32::from(csa))?;
+            image
+                .indexed_rgba(package, variant, max_pixels, MAX_VRAM_BYTES)
+                .map_err(|e| e.to_string())
+        }
+        psm => Err(format!("PSM {psm:#x} has no decoder")),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn decode_image<K: Ord>(
+    package: &[u8],
+    segment: &chain::Segment<'_>,
+    entries: &[texture::Entry<'_>],
+    reference: [u32; 2],
+    max_pixels: usize,
+    morph: &mut BTreeMap<K, Vec<palette_morph::Record>>,
+    key: K,
+    live: &palette_morph::LiveParameters,
+    record_live: &[palette_morph::RecordLiveValue],
+) -> Result<fis::RgbaImage, String> {
+    let entry = texture::by_id(entries, reference[0]).map_err(|error| error.to_string())?;
+    let start = match entry.image {
+        texture::ImageReference::ClutHeader { package_offset } => package_offset
+            .checked_sub(16)
+            .ok_or_else(|| "FIS reference underflow".to_owned())?,
+        texture::ImageReference::Named(name) => {
+            return Err(format!(
+                "named target {:?} requires a resolver outside the package",
+                texture::NamedTarget::from_name(name)
+            ));
+        }
+        texture::ImageReference::Unsupported { kind, .. } => {
+            return Err(format!("unsupported reference kind {kind}"));
+        }
+    };
+    let image = fis::parse(package, start, MAX_IMAGE_BYTES).map_err(|error| error.to_string())?;
+    match image.psm {
+        1 => image
+            .linear_rgb24_rgba(gs::Texa::initial_camera_profile(), max_pixels)
+            .map_err(|e| e.to_string()),
+        0 => image
+            .direct_rgba(package, max_pixels)
+            .map_err(|e| e.to_string()),
+        0x13 | 0x14 => {
+            let variant = clut_variant(image.psm, reference[1])?;
+            let records = match morph.entry(key) {
+                std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+                std::collections::btree_map::Entry::Vacant(slot) => slot.insert(
+                    palette_morph::records(segment, palette_morph::Limits::default().records)
+                        .map_err(|e| e.to_string())?,
+                ),
+            };
+            if records.iter().any(|record| {
+                i32::from(record.slot) == i32::from(entry.id) && record.first_for_slot
+            }) {
+                let (storage, _) = palette_morph::effective_clut_with_record_values(
+                    segment.payload(),
+                    records,
+                    entry.id,
+                    image.palette_storage,
+                    palette_morph::Limits::default(),
+                    live,
+                    record_live,
+                )
+                .map_err(|e| e.to_string())?;
+                image
+                    .indexed_rgba_with_storage(
+                        package,
+                        &storage,
+                        variant,
+                        max_pixels,
+                        MAX_VRAM_BYTES,
+                    )
+                    .map_err(|e| e.to_string())
+            } else {
+                image
+                    .indexed_rgba(package, variant, max_pixels, MAX_VRAM_BYTES)
+                    .map_err(|e| e.to_string())
+            }
+        }
+        psm => Err(format!("PSM {psm:#x} has no decoder")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MipLevel {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<[u8; 4]>,
+}
+
+/// Number of levels a full chain has for one image size, level 0 included.
+pub(super) fn mip_level_count(dimensions: [u32; 2]) -> u32 {
+    let longest = dimensions[0].max(dimensions[1]).max(1);
+    32 - longest.leading_zeros()
+}
+
+pub(super) fn box_mip_chain(dimensions: [u32; 2], pixels: &[[u8; 4]]) -> io::Result<Vec<MipLevel>> {
+    let [width, height] = dimensions;
+    let expected = usize::try_from(width)
+        .ok()
+        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)));
+    if expected != Some(pixels.len()) {
+        return Err(io::Error::other(
+            "mip source size disagrees with its pixels",
+        ));
+    }
+    let mut levels: Vec<MipLevel> = Vec::new();
+    let total = mip_level_count(dimensions);
+    levels
+        .try_reserve_exact(usize::try_from(total.saturating_sub(1)).unwrap_or_default())
+        .map_err(io::Error::other)?;
+    let mut source_width = width;
+    let mut source_height = height;
+    while source_width > 1 || source_height > 1 {
+        let previous: &[[u8; 4]] = match levels.last() {
+            Some(level) => &level.pixels,
+            None => pixels,
+        };
+        let next_width = (source_width / 2).max(1);
+        let next_height = (source_height / 2).max(1);
+        let count = usize::try_from(next_width)
+            .ok()
+            .and_then(|w| {
+                usize::try_from(next_height)
+                    .ok()
+                    .and_then(|h| w.checked_mul(h))
+            })
+            .ok_or_else(|| io::Error::other("mip level size overflows"))?;
+        let mut next: Vec<[u8; 4]> = Vec::new();
+        next.try_reserve_exact(count).map_err(io::Error::other)?;
+        let last_x = usize::try_from(source_width.saturating_sub(1)).unwrap_or_default();
+        let last_y = usize::try_from(source_height.saturating_sub(1)).unwrap_or_default();
+        let stride = usize::try_from(source_width).unwrap_or_default();
+        for y in 0..usize::try_from(next_height).unwrap_or_default() {
+            let y0 = (y * 2).min(last_y);
+            let y1 = (y * 2 + 1).min(last_y);
+            for x in 0..usize::try_from(next_width).unwrap_or_default() {
+                let x0 = (x * 2).min(last_x);
+                let x1 = (x * 2 + 1).min(last_x);
+                let zero = [0u8; 4];
+                let at = |row: usize, column: usize| {
+                    previous.get(row * stride + column).copied().unwrap_or(zero)
+                };
+                next.push(box_texel(&[at(y0, x0), at(y0, x1), at(y1, x0), at(y1, x1)]));
+            }
+        }
+        levels.push(MipLevel {
+            width: next_width,
+            height: next_height,
+            pixels: next,
+        });
+        source_width = next_width;
+        source_height = next_height;
+    }
+    Ok(levels)
+}
+
+/// One 2x2 block reduced to a single texel, alpha-weighted on RGB.
+fn box_texel(block: &[[u8; 4]; 4]) -> [u8; 4] {
+    let alpha_sum: u32 = block.iter().map(|texel| u32::from(texel[3])).sum();
+    let mut result: [u8; 4] = std::array::from_fn(|channel| {
+        let weighted: u32 = block
+            .iter()
+            .map(|texel| u32::from(texel[channel]) * u32::from(texel[3]))
+            .sum();
+        // No weight to divide by means the whole block is transparent; keep the
+        // plain average so an additive source's colour survives the level.
+        let value = (weighted + alpha_sum / 2)
+            .checked_div(alpha_sum)
+            .unwrap_or_else(|| {
+                let plain: u32 = block.iter().map(|texel| u32::from(texel[channel])).sum();
+                (plain + 2) / 4
+            });
+        u8::try_from(value).unwrap_or(u8::MAX)
+    });
+    result[3] = u8::try_from((alpha_sum + 2) / 4).unwrap_or(u8::MAX);
+    result
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/materials/decode/mip_tests.rs"]
+mod mip_tests;

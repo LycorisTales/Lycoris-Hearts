@@ -1,0 +1,1701 @@
+use super::*;
+
+#[test]
+fn strict_render_guards_select_only_activated_missing_states() {
+    assert!(!unsupported_blend(BlendMode::Opaque));
+    assert!(!unsupported_blend(BlendMode::Add));
+    assert!(unsupported_blend(BlendMode::Alpha));
+    assert!(unsupported_blend(BlendMode::Subtract));
+    let line = |vertices| particle_draw::ElementShape::Line {
+        vertices,
+        extend_line: 1.0,
+        width: 1.0,
+        tail_alpha_step: 0.0,
+    };
+    assert_eq!(unsupported_ribbon(line(3), false), None);
+    assert_eq!(unsupported_ribbon(line(2), true), None);
+    assert_eq!(unsupported_ribbon(line(3), true), Some(3));
+    assert_eq!(
+        unsupported_ribbon(particle_draw::ElementShape::Sprite, true),
+        None
+    );
+}
+use lycoris_render::paint::TextureBinding;
+
+fn bounds(x0: f64, x1: f64) -> PixelBounds {
+    PixelBounds {
+        minimum: [x0, 0.0],
+        maximum: [x1, 2.0],
+    }
+}
+
+#[test]
+fn nvidia_dx12_msaa_boundary_capability_is_narrow() {
+    assert!(uses_nvidia_dx12_msaa_boundary(
+        wgpu::Backend::Dx12,
+        0x10DE,
+        4
+    ));
+    assert!(!uses_nvidia_dx12_msaa_boundary(
+        wgpu::Backend::Vulkan,
+        0x10DE,
+        4
+    ));
+    assert!(!uses_nvidia_dx12_msaa_boundary(
+        wgpu::Backend::Dx12,
+        0x1002,
+        4
+    ));
+    assert!(!uses_nvidia_dx12_msaa_boundary(
+        wgpu::Backend::Dx12,
+        0x10DE,
+        1
+    ));
+}
+
+#[test]
+fn same_pass_records_keeps_one_record_draw() {
+    let automatic = dx12_pass_policy(None, true);
+    assert_eq!(
+        automatic,
+        Dx12PassPolicy {
+            one_public_pass: true,
+            split_additive_draws: true,
+        }
+    );
+
+    let same_pass = dx12_pass_policy(Some(std::ffi::OsStr::new("same-pass")), false);
+    assert_eq!(
+        same_pass,
+        Dx12PassPolicy {
+            one_public_pass: true,
+            split_additive_draws: true,
+        }
+    );
+
+    let records = dx12_pass_policy(Some(std::ffi::OsStr::new("records")), true);
+    assert_eq!(
+        records,
+        Dx12PassPolicy {
+            one_public_pass: false,
+            split_additive_draws: false,
+        }
+    );
+
+    let same_pass_records = dx12_pass_policy(Some(std::ffi::OsStr::new("SaMe-PaSs-ReCoRdS")), true);
+    assert_eq!(
+        same_pass_records,
+        Dx12PassPolicy {
+            one_public_pass: true,
+            split_additive_draws: false,
+        }
+    );
+
+    assert_eq!(
+        dx12_pass_policy(None, false),
+        Dx12PassPolicy {
+            one_public_pass: false,
+            split_additive_draws: false,
+        }
+    );
+}
+
+#[test]
+fn disjoint_triangle_groups_preserve_order_and_isolate_uncertainty() -> io::Result<()> {
+    let (ranges, stats) = group_disjoint_triangles(0, 15, |triangle| match triangle {
+        0 => Some(bounds(0.0, 2.0)),
+        3 => Some(bounds(4.0, 6.0)),
+        6 => Some(bounds(1.0, 3.0)),
+        9 => None,
+        12 => Some(bounds(8.0, 10.0)),
+        _ => None,
+    })?;
+    assert_eq!(ranges, [0..6, 6..9, 9..12, 12..15]);
+    assert_eq!(
+        stats,
+        DisjointPassStats {
+            source_triangles: 5,
+            uncertain_triangles: 1,
+            offscreen_triangles: 0,
+            saved_passes: 1,
+            max_group: 2,
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn disjoint_triangle_groups_have_a_hard_size_bound() -> io::Result<()> {
+    let count = (MAX_DISJOINT_TRIANGLES_PER_PASS as u32 + 1) * 3;
+    let (ranges, stats) = group_disjoint_triangles(0, count, |triangle| {
+        let x = f64::from(triangle) * 4.0;
+        Some(bounds(x, x + 2.0))
+    })?;
+    assert_eq!(ranges, [0..192, 192..195]);
+    assert_eq!(stats.max_group, MAX_DISJOINT_TRIANGLES_PER_PASS);
+    assert_eq!(stats.saved_passes, 63);
+    Ok(())
+}
+
+#[test]
+fn projected_bounds_expand_to_fragment_quads_and_refuse_bad_w() {
+    let frame = PassViewport {
+        target: [128, 128],
+        viewport: [0, 0, 128, 128],
+    };
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let positions = [
+        [-0.9, -0.9, 0.0],
+        [-0.8, -0.9, 0.0],
+        [-0.9, -0.8, 0.0],
+        [0.8, 0.8, 0.0],
+        [0.9, 0.8, 0.0],
+        [0.8, 0.9, 0.0],
+    ];
+    let Some(left) = triangle_pixel_bounds(&[0, 1, 2], &positions, &identity, frame) else {
+        panic!("finite positive w");
+    };
+    let Some(right) = triangle_pixel_bounds(&[3, 4, 5], &positions, &identity, frame) else {
+        panic!("finite positive w");
+    };
+    assert!(!left.overlaps(right));
+
+    let zero_w = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0; 4],
+    ];
+    assert!(triangle_pixel_bounds(&[0, 1, 2], &positions, &zero_w, frame).is_none());
+}
+
+#[test]
+fn actor_particle_rate_multiplies_the_engine_light_rate_once() {
+    assert_eq!(
+        combined_particle_colour_rate([0.5, 0.25, 1.0, 0.5], Some([0.8, 0.4, 0.2, 1.0])),
+        Some([0.4, 0.1, 0.2, 0.5])
+    );
+    assert_eq!(combined_particle_colour_rate([1.0; 4], None), None);
+    assert_eq!(
+        combined_particle_colour_rate([1.0, 1.0, 1.0, 0.0], None),
+        Some([1.0, 1.0, 1.0, 0.0])
+    );
+}
+
+fn item() -> DrawItem {
+    DrawItem {
+        name: None,
+        model_index: 0,
+        node_index: 0,
+        record_index: 0,
+        render_pass: 0,
+        clone_passes: 0,
+        bucket: 0,
+        blend: BlendMode::Opaque,
+        texture: Some(TextureBinding {
+            reference: [1, 0],
+            local_entry: Some(0),
+        }),
+        triangles: 1,
+        inherits_state: false,
+        textured: true,
+        two_sided: false,
+        zmsk: Some(false),
+        lit: false,
+        second_pass: false,
+        sphere_map: false,
+        shadow: false,
+        screen_locked: false,
+        colour_sum: 0.0,
+        sphere: None,
+        forced_sort_depth: None,
+    }
+}
+
+#[test]
+fn camera_scroll_material_keys_separate_draw_instances_from_ordinary_nodes() -> io::Result<()> {
+    let mut draw = item();
+    draw.node_index = 42;
+    let record = lycoris_formats::texture_order::ScrollRecord {
+        index: 0,
+        offset: 0,
+        slot: 0,
+        window: [0, 0, 64, 64],
+        far: [0, 0],
+        mode: 2,
+        id: 0,
+        rate_bits: 1.0f32.to_bits(),
+    };
+    let camera = lycoris_render::map_material::AnimatedBinding {
+        texture: None,
+        scrolls: vec![lycoris_assets::material_animation::ScrollAnimation::new(
+            record, 1,
+        )],
+    };
+    assert_eq!(animated_material_owner_key(&draw, 0, None)?, 42);
+    assert_eq!(
+        animated_material_owner_key(&draw, 0, Some(&camera))?,
+        0x8000_0000
+    );
+    assert_eq!(
+        animated_material_owner_key(&draw, 1, Some(&camera))?,
+        0x8000_0001
+    );
+    Ok(())
+}
+
+#[test]
+fn zmsk_decides_depth_writing_and_an_unknown_one_writes() {
+    let mut source = item();
+    assert!(PipelineKey::from_item(&source, BackfacePolicy::default()).depth_write);
+    source.zmsk = Some(true);
+    assert!(!PipelineKey::from_item(&source, BackfacePolicy::default()).depth_write);
+    // An inheriting record cannot answer; the archive says so and this
+    // treats it as ZMSK = 0, which SceneStats::unknown_zmsk counts.
+    source.zmsk = None;
+    assert!(PipelineKey::from_item(&source, BackfacePolicy::default()).depth_write);
+}
+
+#[test]
+fn two_sidedness_and_the_policy_together_decide_culling() {
+    let mut source = item();
+    assert_eq!(
+        PipelineKey::from_item(&source, BackfacePolicy::CullBackFaces).cull,
+        Cull::Back
+    );
+    assert_eq!(
+        PipelineKey::from_item(&source, BackfacePolicy::DrawBothFaces).cull,
+        Cull::None
+    );
+    source.two_sided = true;
+    for policy in [BackfacePolicy::CullBackFaces, BackfacePolicy::DrawBothFaces] {
+        assert_eq!(PipelineKey::from_item(&source, policy).cull, Cull::None);
+    }
+}
+
+#[test]
+fn every_named_blend_maps_to_its_recorded_equation() {
+    let expected = [
+        (BlendMode::Opaque, None),
+        (
+            BlendMode::Alpha,
+            Some((
+                wgpu::BlendFactor::One,
+                wgpu::BlendFactor::OneMinusSrcAlpha,
+                wgpu::BlendOperation::Add,
+            )),
+        ),
+        (
+            BlendMode::Add,
+            Some((
+                wgpu::BlendFactor::One,
+                wgpu::BlendFactor::One,
+                wgpu::BlendOperation::Add,
+            )),
+        ),
+        (
+            BlendMode::Subtract,
+            Some((
+                wgpu::BlendFactor::One,
+                wgpu::BlendFactor::One,
+                wgpu::BlendOperation::ReverseSubtract,
+            )),
+        ),
+    ];
+    for (mode, wanted) in expected {
+        let mut source = item();
+        source.blend = mode;
+        let key = PipelineKey::from_item(&source, BackfacePolicy::default());
+        match (key.blend_state(), wanted) {
+            (None, None) => {}
+            (Some(state), Some((src, dst, operation))) => {
+                assert_eq!(state.color.src_factor, src, "{mode:?}");
+                assert_eq!(state.color.dst_factor, dst, "{mode:?}");
+                assert_eq!(state.color.operation, operation, "{mode:?}");
+                // The GS ALPHA register blends RGB only.
+                assert_eq!(state.alpha.src_factor, wgpu::BlendFactor::One);
+                assert_eq!(state.alpha.dst_factor, wgpu::BlendFactor::Zero);
+            }
+            (state, wanted) => panic!("{mode:?}: {state:?} is not {wanted:?}"),
+        }
+    }
+}
+
+#[test]
+fn only_a_blended_record_premultiplies_and_only_a_textured_one_samples() {
+    let mut source = item();
+    source.textured = false;
+    let key = PipelineKey::from_item(&source, BackfacePolicy::default());
+    let flags = key.shader_flags(AlphaTestPolicy::DominantGreaterZero);
+    assert_eq!(flags & FLAG_TEXTURED, 0);
+    assert_eq!(flags & FLAG_PREMULTIPLY, 0, "opaque writes Cs as it stands");
+    assert_eq!(flags & FLAG_ALPHA_TEST, FLAG_ALPHA_TEST);
+    source.textured = true;
+    source.blend = BlendMode::Subtract;
+    let key = PipelineKey::from_item(&source, BackfacePolicy::default());
+    let flags = key.shader_flags(AlphaTestPolicy::Off);
+    assert_eq!(flags & FLAG_TEXTURED, FLAG_TEXTURED);
+    assert_eq!(flags & FLAG_PREMULTIPLY, FLAG_PREMULTIPLY);
+    assert_eq!(flags & FLAG_GS_ADD_TRUNCATE, 0);
+    assert_eq!(flags & FLAG_ALPHA_TEST, 0);
+    source.blend = BlendMode::Add;
+    let add_flags = PipelineKey::from_item(&source, BackfacePolicy::default())
+        .shader_flags(AlphaTestPolicy::Off);
+    assert_eq!(add_flags & FLAG_GS_ADD_TRUNCATE, FLAG_GS_ADD_TRUNCATE);
+    source.blend = BlendMode::Alpha;
+    let alpha_flags = PipelineKey::from_item(&source, BackfacePolicy::default())
+        .shader_flags(AlphaTestPolicy::Off);
+    assert_eq!(alpha_flags & FLAG_GS_ADD_TRUNCATE, 0);
+    assert_eq!(
+        submission_shader_flags(key, AlphaTestPolicy::Off, true) & FLAG_SPHERE_MAP,
+        FLAG_SPHERE_MAP
+    );
+    assert_eq!(
+        submission_shader_flags(key, AlphaTestPolicy::Off, false) & FLAG_SPHERE_MAP,
+        0
+    );
+}
+
+#[test]
+fn additive_source_is_truncated_before_destination_addition() {
+    let (source_byte, alpha_byte, destination_byte) = (255u32, 1u32, 13u32);
+    let gs = ((source_byte * alpha_byte) >> 7) + destination_byte;
+    let deferred_round =
+        (source_byte as f32 * alpha_byte as f32 / 128.0 + destination_byte as f32).round() as u32;
+    assert_eq!(gs, 14);
+    assert_eq!(deferred_round, 15);
+}
+
+#[test]
+fn the_key_distinguishes_exactly_the_four_pipeline_inputs() {
+    use std::collections::BTreeSet;
+    let mut keys = BTreeSet::new();
+    for blend in BlendMode::ALL {
+        for depth_write in [false, true] {
+            for cull in [Cull::None, Cull::Back] {
+                for textured in [false, true] {
+                    keys.insert(PipelineKey {
+                        blend,
+                        depth_write,
+                        cull,
+                        textured,
+                    });
+                }
+            }
+        }
+    }
+    assert_eq!(keys.len(), 4 * 2 * 2 * 2);
+    // Two items agreeing on all four share one pipeline.
+    let first = PipelineKey::from_item(&item(), BackfacePolicy::default());
+    let mut other = item();
+    other.node_index = 7;
+    other.record_index = 3;
+    assert_eq!(
+        first,
+        PipelineKey::from_item(&other, BackfacePolicy::default())
+    );
+}
+
+#[test]
+fn the_near_plane_is_the_inspection_volumes_own() {
+    // clip.z = 0.5 * (view_row2 . p) + 0.5 >= 0 is view_row2 . p >= -1.
+    assert_eq!(NEAR_Z, -1.0);
+    let policy = clip_policy(None);
+    assert_eq!(policy.near_z(), NEAR_Z);
+    match policy {
+        ClipPolicy::EngineFrustum { screen_scales, .. } => assert_eq!(
+            screen_scales, None,
+            "an orthographic transform has no sx to pass"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn inspection_orbit_direction_changes_the_sphere_map_eye() -> io::Result<()> {
+    let center = [10.0, 20.0, 30.0];
+    let along_x = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.5, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let along_y = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.25, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    assert_eq!(inspection_eye(center, &along_x)?, [-1990.0, 20.0, 30.0]);
+    assert_eq!(inspection_eye(center, &along_y)?, [10.0, -3980.0, 30.0]);
+    Ok(())
+}
+
+#[test]
+fn a_game_camera_supplies_the_near_plane_the_side_bands_and_the_eye() -> io::Result<()> {
+    use lycoris_assets::camera::CameraProjectionState;
+    use lycoris_render::{
+        near_clip::{self, vertex_survives},
+        view::{self, DisplayMode, GameCamera, ScreenPlacement},
+    };
+    let mut state = CameraProjectionState::background_defaults(640, 448);
+    view::apply_system_zoom(&mut state, DisplayMode::FourThree, 1.0)?;
+    // Columns X = right, Y = down, Z = forward, translation in column 3.
+    let world = [
+        [1., 0., 0., 10.],
+        [0., 1., 0., 20.],
+        [0., 0., 1., 30.],
+        [0., 0., 0., 1.],
+    ];
+    let camera = GameCamera::new(&state, ScreenPlacement::default(), &world)?;
+    let [scale_x, scale_y] = camera.screen_scales();
+    let policy = clip_policy(Some(&camera));
+    // `+0x3DD` is set for a background camera, so `+0x298` is `sx / 16`.
+    assert_ne!(state.flag_3dd, 0);
+    assert_eq!(policy.near_z(), near_clip::auto_near_plane(scale_x));
+    assert_eq!(policy.near_z(), camera.near());
+    assert_eq!(scale_y, state.ratio_27c * scale_x);
+    match policy {
+        ClipPolicy::EngineFrustum {
+            screen_scales,
+            guard,
+            ..
+        } => {
+            assert_eq!(screen_scales, Some([scale_x, scale_y]));
+            assert!(guard.is_none(), "`risky` is viewer-side, not engine");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    assert_eq!(camera_eye(&camera), [10., 20., 30.]);
+
+    // Both policies are scored against the same rows, so the only
+    // difference measured is the policy itself.
+    let identity = [
+        [1., 0., 0., 0.],
+        [0., 1., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 0., 0., 1.],
+    ];
+    let rows = camera.clip_rows(&identity);
+    let inspection = clip_policy(None);
+    let band = near_clip::band_coefficient(scale_x);
+    let depth = 100.0f32;
+    // |x_view * 2sx/4090| <= z_view, about the window centre.
+    let inside = [10.0 + depth / band * 0.5, 20.0, 30.0 + depth];
+    let outside = [10.0 + depth / band * 2.0, 20.0, 30.0 + depth];
+    assert!(vertex_survives(&policy, &rows, &inside));
+    assert!(!vertex_survives(&policy, &rows, &outside));
+    assert!(
+        vertex_survives(&inspection, &rows, &outside),
+        "the near-only reading has no side bands to reject it"
+    );
+    // And the near plane itself: closer than `+0x298` is rejected.
+    let near = [10.0, 20.0, 30.0 + policy.near_z() * 0.5];
+    assert!(!vertex_survives(&policy, &rows, &near));
+    assert!(
+        vertex_survives(&inspection, &rows, &near),
+        "the inspection volume's own near plane is -1 in view units"
+    );
+    Ok(())
+}
+
+/// A map is one package: every submission carries `model_index` 0 and the
+/// whole package is the receiver, so the resolve point is the end of
+/// bucket 0 — the console paints the map's opaque objects, resolves the
+/// volumes, then paints everything the transparency buckets hold.
+#[test]
+fn a_map_paint_list_resolves_at_the_end_of_bucket_zero() -> io::Result<()> {
+    let mut list = PaintList::default();
+    for (bucket, node) in [(0u8, 0u32), (0, 1), (0, 2), (1, 3), (2, 4), (2, 5)] {
+        let mut source = item();
+        source.bucket = bucket;
+        source.node_index = node;
+        source.textured = false;
+        source.texture = None;
+        list.items.push(source);
+    }
+    let order = list.paint_order([0.0; 3], DepthPolicy::default())?;
+    let receivers = [0u32];
+    let resolve_at = list.shadow_resolve_index(&order, &receivers);
+    assert_eq!(resolve_at, Some(3));
+    let before = SceneSpan::BeforeResolve.range(order.len(), resolve_at);
+    let after = SceneSpan::AfterResolve.range(order.len(), resolve_at);
+    assert_eq!(before, 0..3);
+    assert_eq!(after, 3..6);
+    assert_eq!(before.end, after.start, "the spans partition the order");
+    for position in before {
+        assert_eq!(list.items[order[position]].bucket, 0);
+    }
+    for position in after {
+        assert_ne!(list.items[order[position]].bucket, 0);
+    }
+    // A map whose terrain bound to nothing is no receiver at all, and then
+    // there is no insertion point rather than an invented one.
+    assert_eq!(list.shadow_resolve_index(&order, &[]), None);
+    Ok(())
+}
+
+/// The counter pass has no viewport, so a letterboxed frame folds the
+/// viewport transform into the volumes' clip rows. It is the identity when
+/// nothing is letterboxed, and it maps NDC exactly as `set_viewport` does.
+#[test]
+fn the_letterbox_clip_is_the_viewport_transform_and_nothing_else() -> io::Result<()> {
+    let clip = [
+        [2., 0., 0., 3.],
+        [0., 5., 0., 7.],
+        [0., 0., 1., 0.],
+        [0., 0., 0., 1.],
+    ];
+    assert_eq!(letterbox_clip(&clip, None, [1280, 720])?, clip);
+    assert_eq!(
+        letterbox_clip(&clip, Some([0, 0, 1280, 720]), [1280, 720])?,
+        clip
+    );
+    // 4:3 inside 1280x720 leaves two exact 160-pixel bars.
+    let viewport = lycoris_render::view::letterbox_viewport(1280, 720, 4.0 / 3.0)?;
+    assert_eq!(viewport, [160, 0, 960, 720]);
+    let folded = letterbox_clip(&clip, Some(viewport), [1280, 720])?;
+    // x scales by 960/1280 and the bars are exact, so no shift is added.
+    assert_eq!(folded[0], [1.5, 0., 0., 2.25]);
+    // y fills the target, so row 1 and every other row is untouched.
+    assert_eq!(folded[1], clip[1]);
+    assert_eq!(folded[2], clip[2]);
+    assert_eq!(folded[3], clip[3]);
+    // The composition reproduces `set_viewport`: an NDC x of +1 lands on
+    // the viewport's right edge, which is 1120 of 1280 pixels.
+    let pixel = |ndc: f32, scale: f32, shift: f32| (ndc * scale + shift) * 0.5 * 1280.0 + 640.0;
+    assert_eq!(pixel(1.0, 0.75, 0.0), 1120.0);
+    assert_eq!(pixel(-1.0, 0.75, 0.0), 160.0);
+    Ok(())
+}
+
+/// A map placed at model index 0 and a character at 1: the resolve lands
+/// between them, every receiver submission is in the first span and every
+/// caster submission in the second, and the two spans partition the order.
+#[test]
+fn the_colour_pass_splits_where_the_console_inserts_the_volume() -> io::Result<()> {
+    let mut list = PaintList::default();
+    for (model, node) in [(0u32, 0u32), (0, 1), (1, 0), (1, 1)] {
+        let mut source = item();
+        source.model_index = model;
+        source.node_index = node;
+        source.textured = false;
+        source.texture = None;
+        list.items.push(source);
+    }
+    let order = list.paint_order([0.0; 3], DepthPolicy::default())?;
+    let resolve_at = list.shadow_resolve_index(&order, &[0]);
+    // Bucket 0 is unsorted, so the order is the object array's own: the two
+    // receiver objects, then the two caster objects.
+    assert_eq!(resolve_at, Some(2));
+    let before = SceneSpan::BeforeResolve.range(order.len(), resolve_at);
+    let after = SceneSpan::AfterResolve.range(order.len(), resolve_at);
+    assert_eq!(before, 0..2);
+    assert_eq!(after, 2..4);
+    assert_eq!(before.end, after.start, "the spans partition the order");
+    assert_eq!(SceneSpan::All.range(order.len(), resolve_at), 0..4);
+    for (span, model) in [(before, 0u32), (after, 1)] {
+        for position in span {
+            let index = order[position];
+            assert_eq!(list.items[index].model_index, model);
+        }
+    }
+    // No receiver: no insertion point, so `All` and `BeforeResolve` agree
+    // and nothing is left unpainted.
+    let none = list.shadow_resolve_index(&order, &[]);
+    assert_eq!(none, None);
+    assert_eq!(SceneSpan::BeforeResolve.range(4, none), 0..4);
+    assert!(SceneSpan::AfterResolve.range(4, none).is_empty());
+    // A resolve point past the end still yields a valid partition.
+    assert_eq!(SceneSpan::BeforeResolve.range(4, Some(9)), 0..4);
+    assert!(SceneSpan::AfterResolve.range(4, Some(9)).is_empty());
+    Ok(())
+}
+
+/// The entry script's hide list removes exactly the items of the nodes it
+/// names, in the tree it names them in, and nothing else.
+///
+/// Synthetic: a two-tree package where both trees carry a node 4, plus one
+/// item `join_items` could not attribute to a tree. `map_scene` resolves
+/// hides per placement, so the tree ordinal is part of the key; keying on
+/// the node index alone would take tree 1's node 4 with tree 0's.
+#[test]
+fn the_entry_scripts_hide_list_drops_only_the_nodes_it_names() {
+    let identities = [
+        (Some(0usize), 2u32),
+        (Some(0), 4),
+        (Some(0), 4),
+        (Some(0), 5),
+        (Some(1), 4),
+        (Some(1), 7),
+        (None, 4),
+    ];
+    let mask = hidden_item_mask(&identities, &[(0, 4), (1, 7)]);
+    assert_eq!(mask, [false, true, true, false, false, true, false]);
+    assert_eq!(mask.iter().filter(|hidden| **hidden).count(), 3);
+    // Both records of tree 0's node 4 go, which is what `map_scene` does
+    // when it retains `!hide.contains(&item.node_index)`.
+    assert!(mask[1] && mask[2]);
+    // An unattributed item is never dropped on a bare node index.
+    assert!(!mask[6]);
+    // The `ScriptVisibility::Ignore` configuration: no hide, no change.
+    assert_eq!(hidden_item_mask(&identities, &[]), [false; 7]);
+}
+
+// -----------------------------------------------------------------------
+// Content rewrites: what a tick writes, what it skips, and what it grows
+// -----------------------------------------------------------------------
+
+/// A package with a stated shape and no device, for the bookkeeping the
+/// rewrite does before it touches a buffer.
+fn build(index: u32, vertices: usize, items: usize, shadows: usize) -> PackageBuild {
+    let mut build = PackageBuild::new(Some(materials::PackageId::synthetic(index)));
+    build.plan = Some(PackagePlan {
+        paint: u64::from(index),
+        morph: palette_morph::LiveParameters::default(),
+        morph_record_digest: 0,
+        texture_record_digest: 0,
+        static_texture_comparison: false,
+        items: (0..items).map(|_| item()).collect(),
+        sources: (0..items).map(|record| (0, record)).collect(),
+        submissions: (0..items)
+            .map(|_| PlannedSubmission {
+                segment_index: 0,
+                mesh: None,
+                material: 0,
+                multipass_target: None,
+                animation: None,
+                key: PipelineKey::from_item(&item(), BackfacePolicy::default()),
+                flags: 0,
+                tint: None,
+            })
+            .collect(),
+        tints: Vec::new(),
+        hidden_at_spawn: 0,
+        hidden_by_script_items: 0,
+        hidden_by_script_nodes: 0,
+        empty: false,
+    });
+    let per_item = vertices.div_ceil(items.max(1));
+    for slot in 0..items {
+        let base = slot * per_item;
+        let count = per_item.min(vertices.saturating_sub(base));
+        build.items.push(SceneItem {
+            key: PipelineKey::from_item(&item(), BackfacePolicy::default()),
+            material: 0,
+            sphere_map: false,
+            multipass_target: None,
+            shadow: false,
+            vertex_base: base,
+            vertex_count: count,
+            triangles: vec![[0, 1, 2]],
+            bustup: None,
+        });
+    }
+    for vertex in 0..vertices {
+        build.positions.push([vertex as f32, index as f32, 0.0]);
+        build
+            .vertex_bytes
+            .extend_from_slice(&[0u8; VERTEX_STRIDE as usize]);
+    }
+    for _ in 0..shadows {
+        build.shadows.push(RetainedShadow {
+            attachment: None,
+            mesh_segment: 0,
+            flags: 0,
+            parameters: None,
+            vertices: vec![[0.0; 3]; 3],
+            shadow_position: [0.0; 3],
+            caster_position: [0.0; 3],
+            caster_light_mask: 0,
+            probe_y_offset: 0.0,
+            root_local_y: 0.0,
+            programmable_colour_rate: [1.0; 4],
+        });
+        build.sphere_centers.push([0.0; 3]);
+    }
+    build.stats.items = items;
+    build.stats.triangles = items;
+    build.bounds = Some(([0.0; 3], [1.0, 1.0, 1.0]));
+    build
+}
+
+fn package<'a>(model_index: u32, bytes: &'a [u8]) -> ScenePackage<'a> {
+    ScenePackage {
+        filter_capture_mode: None,
+        prepared_materials: None,
+        label: format!("package {model_index}"),
+        bytes,
+        position: [0.0; 3],
+        model_index,
+        receiver: model_index == 0,
+        focus: model_index != 0,
+        hidden_nodes: &[],
+        palette_morph: palette_morph::LiveParameters::default(),
+        node_palette_morphs: &[],
+        texture_modifiers: &[],
+        static_texture_comparison: false,
+        colour_rate: [1.0; 4],
+        bustup: None,
+    }
+}
+
+fn placement(page: u64, x: f32) -> lycoris_assets::transform::NodeMatrices {
+    let _ = page;
+    let mut rows = [[0.0f32; 4]; 4];
+    for (index, row) in rows.iter_mut().enumerate() {
+        row[index] = 1.0;
+    }
+    rows[0][3] = x;
+    lycoris_assets::transform::NodeMatrices {
+        base: rows,
+        world: rows,
+    }
+}
+
+/// The whole skip rule, stated as one test: a placement writes nothing when
+/// its published pose page and its composed root are both unchanged, and
+/// writes when either moves. The page half is pointer identity, which is
+/// pose identity because the session republishes an unchanged page by `Arc`.
+#[test]
+fn a_placement_writes_nothing_when_its_page_and_its_root_are_unchanged() {
+    let bytes = [0u8; 8];
+    let scene = package(1, &bytes);
+    let stored = lycoris_render::pose::ScenePose::stored();
+    let at = |page: u64, x: f32| LivePlacement {
+        root: placement(page, x),
+        pose: &stored,
+        page,
+        colour_page: 0,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0; 4],
+    };
+
+    let base = content_key(&scene, Some(&at(0x1000, 4.0)), 0, 0);
+    assert_eq!(
+        base,
+        content_key(&scene, Some(&at(0x1000, 4.0)), 0, 0),
+        "the same page at the same place is the same content"
+    );
+    assert_ne!(
+        base,
+        content_key(&scene, Some(&at(0x2000, 4.0)), 0, 0),
+        "a re-posed actor republished a different page"
+    );
+    assert_ne!(
+        base,
+        content_key(&scene, Some(&at(0x1000, 4.25)), 0, 0),
+        "a moved actor composed a different root"
+    );
+    // A signed zero is a different placement, the same rule
+    // `TickSnapshot::digest` states.
+    assert_ne!(
+        content_key(&scene, Some(&at(0x1000, 0.0)), 0, 0),
+        content_key(&scene, Some(&at(0x1000, -0.0)), 0, 0)
+    );
+    // A package with no live placement — the map — is one constant key, so
+    // it is never rewritten inside a layout generation.
+    assert_eq!(
+        content_key(&scene, None, 0, 0),
+        content_key(&scene, None, 0, 0)
+    );
+    assert_ne!(content_key(&scene, None, 0, 0), base);
+}
+
+#[test]
+fn finite_fog_boundary_reaches_the_emitted_vertex_flag_and_camera_key() -> io::Result<()> {
+    let projection = lycoris_assets::camera::CameraProjectionState::background_defaults(640, 448);
+    let root = placement(0, 0.0).world;
+    let camera = GameCamera::new(
+        &projection,
+        lycoris_render::view::ScreenPlacement::default(),
+        &root,
+    )?;
+    let prepared = camera.projection_state().prepare_frustum(camera.world())?;
+    let culling = lycoris_assets::camera::PreparedFogCulling::from_threshold(Some(1_500.0))?;
+    let at_boundary = lycoris_render::paint::BoundingSphere {
+        center: [0.0, 0.0, 1_490.0],
+        radius: 10.0,
+    };
+    let before_boundary = lycoris_render::paint::BoundingSphere {
+        center: [0.0, 0.0, 1_489.5],
+        ..at_boundary
+    };
+    let at = finite_object_fogged(&culling, &prepared, at_boundary, &root)?;
+    let before = finite_object_fogged(&culling, &prepared, before_boundary, &root)?;
+    assert!(
+        at,
+        "native comparison includes threshold == center_z + radius"
+    );
+    assert!(!before);
+    assert_eq!(
+        resolved_vertex_flags(FLAG_TEXTURED, at) & FLAG_FOGGED,
+        FLAG_FOGGED
+    );
+    assert_eq!(
+        resolved_vertex_flags(FLAG_TEXTURED, before) & FLAG_FOGGED,
+        0
+    );
+
+    let fog = SceneFog {
+        enabled: true,
+        a: -195.0,
+        b: 675_000.0,
+        colour: [30, 51, 46],
+        always: false,
+        threshold: Some(1_500.0),
+    };
+    let still_key = fog_content_key(Some(fog), Some(&camera));
+    let moved_root = placement(0, 1.0).world;
+    let moved_camera = GameCamera::new(
+        &projection,
+        lycoris_render::view::ScreenPlacement::default(),
+        &moved_root,
+    )?;
+    assert_ne!(still_key, fog_content_key(Some(fog), Some(&moved_camera)));
+    assert_ne!(still_key, fog_content_key(Some(fog), None));
+    Ok(())
+}
+
+/// The licence a colour-lane rewrite runs under, stated as one test.
+///
+/// `same_geometry` must be true exactly when the positions, UVs, flag
+/// words, paint list and shadow corners of the retained build are the ones
+/// this picture draws — that is, for a moved light rate or a moved colour
+/// half of the pose, and for nothing else. If it were ever true across a
+/// moved geometry lane, [`shade_only_content`] would leave last picture's
+/// geometry on the GPU.
+#[test]
+fn only_the_colour_lanes_license_a_colour_lane_rewrite() {
+    let bytes = [0u8; 8];
+    let scene = package(1, &bytes);
+    let stored = lycoris_render::pose::ScenePose::stored();
+    let at = |page: u64, colour_page: u64, x: f32| LivePlacement {
+        root: placement(page, x),
+        pose: &stored,
+        page,
+        colour_page,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0; 4],
+    };
+
+    let base = content_key(&scene, Some(&at(0x1000, 7, 4.0)), 11, 0);
+    let lit = content_key(&scene, Some(&at(0x1000, 7, 4.0)), 12, 0);
+    let tinted = content_key(&scene, Some(&at(0x1000, 8, 4.0)), 11, 0);
+    let posed = content_key(&scene, Some(&at(0x2000, 7, 4.0)), 11, 0);
+    let moved = content_key(&scene, Some(&at(0x1000, 7, 4.25)), 11, 0);
+
+    for (label, other) in [
+        ("a moved light rate", lit),
+        ("a moved modifier quad", tinted),
+    ] {
+        assert_ne!(base, other, "{label} is a content change");
+        assert!(
+            base.same_geometry(&other),
+            "{label} moves no vertex, so the colour lane alone may be rewritten"
+        );
+    }
+    for (label, other) in [
+        ("a moved pose geometry half", posed),
+        ("a moved root", moved),
+    ] {
+        assert!(
+            !base.same_geometry(&other),
+            "{label} moves vertices and must be written whole"
+        );
+    }
+    // Two keys that agree entirely write nothing at all, which is the case
+    // the rewrite loop takes before this one is ever asked.
+    assert!(base.same_geometry(&base));
+    assert_eq!(base, content_key(&scene, Some(&at(0x1000, 7, 4.0)), 11, 0));
+    let named = [lycoris_engine::session::NodeColourRatePresentation {
+        node: 2,
+        value: [0.5, 0.25, 1.0, 0.75],
+    }];
+    let named_placement = LivePlacement {
+        node_colour_rates: &named,
+        ..at(0x1000, 7, 4.0)
+    };
+    assert_eq!(
+        object_colour_rate(Some(&named_placement), Some(2), [1.0; 4]),
+        named[0].value
+    );
+    assert_eq!(
+        object_colour_rate(Some(&named_placement), Some(1), [1.0; 4]),
+        [1.0; 4]
+    );
+    let changed = content_key(&scene, Some(&named_placement), 11, 0);
+    assert_ne!(base, changed);
+    assert!(base.same_geometry(&changed));
+}
+
+#[test]
+fn retained_palette_value_wins_over_direct_pose_fallback_at_same_record() {
+    let mut rows = vec![palette_morph::RecordLiveValue::new(0x104, 0.75)];
+    append_direct_palette_records(
+        &mut rows,
+        [
+            palette_morph::RecordLiveValue::new(0x104, 0.25),
+            palette_morph::RecordLiveValue::new(0x124, 0.5),
+        ],
+    );
+    assert_eq!(
+        rows,
+        vec![
+            palette_morph::RecordLiveValue::new(0x104, 0.75),
+            palette_morph::RecordLiveValue::new(0x124, 0.5),
+        ]
+    );
+}
+
+#[test]
+fn exact_palette_record_replans_material_and_filters_other_meshes() {
+    use lycoris_engine::animation_colour::ColourObjectId;
+    let bytes = [0u8; 8];
+    let mut scene = package(1, &bytes);
+    let mesh = ColourObjectId {
+        tree_offset: 16,
+        node: 2,
+    };
+    let other = ColourObjectId {
+        tree_offset: 16,
+        node: 3,
+    };
+    let rows = [
+        lycoris_engine::session::NodePaletteMorphPresentation {
+            mesh,
+            segment_offset: 128,
+            record_offset: 0x104,
+            slot: 5,
+            id: 7,
+            variant: 0,
+            value: 0.25,
+        },
+        lycoris_engine::session::NodePaletteMorphPresentation {
+            mesh: other,
+            segment_offset: 128,
+            record_offset: 0x104,
+            slot: 5,
+            id: 7,
+            variant: 0,
+            value: 0.75,
+        },
+    ];
+    let base = content_key(&scene, None, 0, 0);
+    scene.node_palette_morphs = &rows;
+    let changed = content_key(&scene, None, 0, 0);
+    assert_ne!(base, changed);
+    assert!(!base.same_geometry(&changed));
+    assert_eq!(
+        mesh_palette_records(&rows, Some(mesh), 128),
+        vec![palette_morph::RecordLiveValue::new(0x104, 0.25)]
+    );
+    assert!(mesh_palette_records(&rows, Some(mesh), 256).is_empty());
+    assert_eq!(
+        mesh_palette_records(&rows, Some(other), 128),
+        vec![palette_morph::RecordLiveValue::new(0x104, 0.75)]
+    );
+}
+
+#[test]
+fn retained_texture_records_filter_exact_mesh_and_replan_material() {
+    use lycoris_engine::animation_colour::ColourObjectId;
+    use lycoris_engine::animation_texture_modifier::TextureModifierValue;
+    use lycoris_engine::session::NodeTextureModifierPresentation;
+    let bytes = [0u8; 8];
+    let mut scene = package(1, &bytes);
+    let mesh = ColourObjectId {
+        tree_offset: 16,
+        node: 2,
+    };
+    let other = ColourObjectId {
+        tree_offset: 16,
+        node: 3,
+    };
+    let row = |mesh, record_offset, value| NodeTextureModifierPresentation {
+        mesh,
+        segment_offset: 128,
+        record_offset,
+        slot: 5,
+        id: 7,
+        name: [0; 2],
+        initial: match value {
+            TextureModifierValue::Scroll { .. } => {
+                TextureModifierValue::Scroll { counters: [0; 2] }
+            }
+            TextureModifierValue::Order { .. } => TextureModifierValue::Order { frame: 0 },
+            _ => value,
+        },
+        value,
+    };
+    let rows = [
+        row(
+            mesh,
+            0x84,
+            TextureModifierValue::Scroll { counters: [3, -4] },
+        ),
+        row(mesh, 0xb4, TextureModifierValue::Order { frame: 2 }),
+        row(mesh, 0xe4, TextureModifierValue::Order { frame: 0 }),
+        row(
+            other,
+            0x84,
+            TextureModifierValue::Scroll { counters: [9, 9] },
+        ),
+        row(
+            mesh,
+            0,
+            TextureModifierValue::UvShift {
+                lanes: [0.25f32.to_bits(), 0.5f32.to_bits()],
+            },
+        ),
+    ];
+    let base = content_key(&scene, None, 0, 0);
+    scene.texture_modifiers = &rows;
+    let changed = content_key(&scene, None, 0, 0);
+    assert_ne!(base, changed);
+    assert!(!base.same_geometry(&changed));
+    use lycoris_render::map_material::{LiveTextureRecord, LiveTextureValue};
+    assert_eq!(
+        mesh_texture_records(&rows, Some(mesh), 128),
+        vec![
+            LiveTextureRecord {
+                offset: 0x84,
+                value: LiveTextureValue::Scroll([3, -4])
+            },
+            LiveTextureRecord {
+                offset: 0xb4,
+                value: LiveTextureValue::Order(2)
+            },
+            LiveTextureRecord {
+                offset: 0xe4,
+                value: LiveTextureValue::Order(0)
+            },
+        ]
+    );
+    assert!(mesh_texture_records(&rows, Some(mesh), 256).is_empty());
+    assert_eq!(
+        mesh_texture_records(&rows, Some(other), 128),
+        vec![LiveTextureRecord {
+            offset: 0x84,
+            value: LiveTextureValue::Scroll([9, 9])
+        },]
+    );
+    let authored = row(
+        mesh,
+        0xe4,
+        TextureModifierValue::Scroll { counters: [0, 0] },
+    );
+    assert!(mesh_texture_records(&[authored], Some(mesh), 128).is_empty());
+    assert_eq!(texture_record_digest(&[authored]), 0);
+    let reset = [
+        row(mesh, 0xb4, TextureModifierValue::Order { frame: 0 }),
+        row(mesh, 0xe4, TextureModifierValue::Order { frame: 0 }),
+    ];
+    assert!(mesh_texture_records(&reset, Some(mesh), 128).is_empty());
+    assert_eq!(texture_record_digest(&reset), 0);
+    scene.static_texture_comparison = true;
+    let authored_comparison = content_key(&scene, None, 0, 0);
+    assert_ne!(changed, authored_comparison);
+    assert!(!changed.same_geometry(&authored_comparison));
+}
+
+/// The reusable worker path versus a fresh preparation at every sampled
+/// pose. Game data is supplied explicitly; an absent fixture is a failure
+/// when this opt-in test is run, never a passing skipped comparison.
+#[test]
+#[ignore = "requires read-only map6 game assets and GPU; LYCORIS_PARTICLE_PROBE=1 enables buffer readback"]
+fn floor_morph_reaches_retained_worker_and_gpu_vertex_buffers()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::geometry_view::{CaptureTarget, GeometryView};
+    use lycoris_formats::{
+        source::{DEFAULT_READ_LIMIT, open_source},
+        vfs,
+    };
+    let path = std::env::var_os("LYCORIS_GAME_PATH").ok_or("game path missing")?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut files = vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    let scene = files.read(&"212/3~0".parse()?)?;
+    let saf = files.read(&"212/4~0".parse()?)?;
+    let poses = [283.0, 343.0, 283.0]
+        .into_iter()
+        .map(|frame| {
+            lycoris_render::map_pose::sample_map_pose(
+                &scene,
+                Some(&saf),
+                65536,
+                Default::default(),
+                34.29516,
+                Some(frame),
+            )?
+            .ok_or_else(|| other("map pose missing"))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let floor = poses[0]
+        .rows
+        .iter()
+        .find(|row| row.name == "kasann02")
+        .and_then(|row| row.node)
+        .ok_or("floor node missing")?;
+    let packages = [package(0, &scene)];
+    let root = lycoris_assets::transform::translated_root([0.0; 3])?;
+    let live = |index: usize| {
+        [Some(LivePlacement {
+            root,
+            pose: &poses[index].pose,
+            page: lycoris_render::map_pose::pose_digest(&poses[index].pose),
+            colour_page: 0,
+            node_colour_rates: &[],
+            shadow_colour_rate: [1.0; 4],
+        })]
+    };
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let mut prepared = PreparedSceneContent::default();
+    prepared.prepare(&packages, &live(0), None)?;
+    let mut view = GeometryView::new_with_scene_content(
+        &device,
+        &queue,
+        &packages,
+        &live(0),
+        CaptureTarget::console_draw_target(),
+        SceneOptions::default(),
+        None,
+        Some(&prepared),
+    )?;
+    let mut frames = Vec::new();
+    for step in 0..3 {
+        if step > 0 {
+            prepared.prepare(&packages, &live(step), None)?;
+            view.rewrite_scene_content(
+                &device,
+                &queue,
+                &packages,
+                &live(step),
+                None,
+                Some(&prepared),
+            )?;
+        }
+        let built = prepared.builds.first().ok_or("worker package missing")?;
+        let plan = built.plan.as_ref().ok_or("worker plan missing")?;
+        let index = plan
+            .items
+            .iter()
+            .position(|item| item.node_index as usize == floor)
+            .ok_or("floor draw missing")?;
+        let item = built.items.get(index).ok_or("floor item missing")?;
+        let begin = item.vertex_base * VERTEX_STRIDE as usize;
+        let length = item.vertex_count * VERTEX_STRIDE as usize;
+        let expected = &built.vertex_bytes[begin..begin + length];
+        let gpu = view.scene();
+        assert!(
+            gpu.vertices.usage().contains(wgpu::BufferUsages::COPY_SRC),
+            "set LYCORIS_PARTICLE_PROBE=1"
+        );
+        let base = gpu
+            .offsets
+            .first()
+            .ok_or("map GPU offset missing")?
+            .vertex_base as u64
+            * VERTEX_STRIDE
+            + begin as u64;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("floor morph vertex receipt"),
+            size: length as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&gpu.vertices, base, &readback, 0, length as u64);
+        queue.submit([encoder.finish()]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        device.poll(wgpu::PollType::wait_indefinitely())?;
+        receiver.recv()??;
+        let bytes = readback.slice(..).get_mapped_range()?;
+        assert_eq!(
+            &*bytes, expected,
+            "GPU upload equals retained worker output at step{step}"
+        );
+        let positions: Vec<_> = bytes
+            .as_chunks::<VERTEX_STRIDE_BYTES>()
+            .0
+            .iter()
+            .map(|vertex| vertex[..12].to_vec())
+            .collect();
+        frames.push(positions);
+        drop(bytes);
+        readback.unmap();
+    }
+
+    let moved = frames[0]
+        .iter()
+        .zip(&frames[1])
+        .filter(|(a, b)| a != b)
+        .count();
+    println!(
+        "floor GPU vertices {} changed {moved}; replay exact",
+        frames[0].len()
+    );
+    assert_eq!(frames[0].len(), 16);
+    assert_eq!(moved, 12);
+    assert_eq!(frames[0], frames[2]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires LYCORIS_GAME_PATH; run explicitly for worker geometry verification"]
+fn worker_geometry_matches_fresh_geometry_over_rotating_picture_sets() -> io::Result<()> {
+    use lycoris_formats::{
+        fas,
+        source::{DEFAULT_READ_LIMIT, open_source},
+        ssf, vfs,
+    };
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| other("LYCORIS_GAME_PATH is required for geometry verification"))?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut vfs = vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    let bytes = vfs.read(&"1207#0.1/1~0".parse()?)?;
+    let animation_bytes = vfs.read(&"1207#1.1/2".parse()?)?;
+    let light_bytes = vfs.read(&"212/3~0".parse()?)?;
+    let lights = materials::LightBindings::from_packages("212/3~0", &[&light_bytes])?
+        .ok_or_else(|| other("map 6 must provide light bindings"))?;
+    let segments = chain::segments(&bytes, 65536)?;
+    let tree_segment = segments
+        .iter()
+        .find(|segment| segment.magic == *b"FSS\0")
+        .ok_or_else(|| other("Jack must provide an FSS hierarchy"))?;
+    let tree = ssf::parse(tree_segment, 65536, 65536)?;
+    let animation = fas::parse(&animation_bytes, 4096, fas::Limits::default())?
+        .ok_or_else(|| other("Jack's animation must provide HFAS"))?;
+    let packages = [package(1, &bytes)];
+    let mut slots: [PreparedSceneContent; 3] = std::array::from_fn(|_| Default::default());
+    let mut first_vertices = Vec::new();
+    let mut moved = false;
+    for step in 0..24u16 {
+        let pose = lycoris_render::pose::ScenePose::sample(
+            &tree,
+            tree_segment.offset,
+            &animation,
+            f32::from(step) * 1.5,
+            false,
+        )?;
+        let live = [Some(LivePlacement {
+            root: lycoris_assets::transform::translated_root([f32::from(step) * 0.25, 1.5, -0.75])?,
+            pose: &pose,
+            page: u64::from(step) + 1,
+            colour_page: 0,
+            node_colour_rates: &[],
+            shadow_colour_rate: [1.0; 4],
+        })];
+        let mut fresh = PackageBuild::new(None);
+        let mut context = ContentContext::new(SceneOptions::default(), Some(&lights));
+        prepare_package_content(
+            None,
+            &packages[0],
+            live[0].as_ref(),
+            &mut context,
+            &mut Vec::new(),
+            &mut fresh,
+        )?;
+        let slot = &mut slots[usize::from(step) % 3];
+        slot.prepare(&packages, &live, Some(&lights))?;
+        let built = slot
+            .builds
+            .first()
+            .ok_or_else(|| other("worker lost package"))?;
+        assert!(!built.vertex_bytes.is_empty());
+        assert_eq!(
+            built.vertex_bytes, fresh.vertex_bytes,
+            "vertex bytes at step {step}"
+        );
+        assert_eq!(built.stats, fresh.stats, "record counts at step {step}");
+        assert_eq!(built.items.len(), fresh.items.len());
+        for (actual, expected) in built.items.iter().zip(&fresh.items) {
+            assert_eq!(actual.triangles, expected.triangles);
+            assert_eq!(actual.key, expected.key);
+        }
+        assert_eq!(built.shadows.len(), fresh.shadows.len());
+        for (actual, expected) in built.shadows.iter().zip(&fresh.shadows) {
+            let bits = |shadow: &RetainedShadow| {
+                shadow
+                    .vertices
+                    .iter()
+                    .flatten()
+                    .chain(&shadow.shadow_position)
+                    .chain(&shadow.caster_position)
+                    .chain(&shadow.programmable_colour_rate)
+                    .map(|value| value.to_bits())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                bits(actual),
+                bits(expected),
+                "shadow corners at step {step}"
+            );
+        }
+        if step == 0 {
+            first_vertices.clone_from(&built.vertex_bytes);
+        }
+        moved |= first_vertices != built.vertex_bytes;
+        slot.prepare(&packages, &live, Some(&lights))?;
+        assert_eq!(
+            slot.stats.rewritten, 0,
+            "unchanged picture performs no CPU rewrite"
+        );
+    }
+    assert!(moved, "the test exercised changing geometry");
+    assert!(slots.iter().all(|slot| slot.builds[0].unpack.hits() > 0));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires LYCORIS_GAME_PATH; checks native package visibility transitions"]
+fn all_hidden_package_is_empty_and_reappears_without_stale_geometry() -> io::Result<()> {
+    use lycoris_formats::{
+        source::{DEFAULT_READ_LIMIT, open_source},
+        ssf, vfs,
+    };
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| other("LYCORIS_GAME_PATH is required"))?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut vfs = vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    let bytes = vfs.read(&"1207#0.1/1~0".parse()?)?;
+    let segments = chain::segments(&bytes, 65536)?;
+    let mut hidden = Vec::new();
+    for (ordinal, segment) in segments
+        .iter()
+        .filter(|segment| segment.magic == *b"FSS\0")
+        .enumerate()
+    {
+        let tree = ssf::parse(segment, 65536, 65536)?;
+        hidden.extend((0..tree.nodes.len()).map(|node| (ordinal, node as u32)));
+    }
+    let pose = lycoris_render::pose::ScenePose::stored();
+    let live = [Some(LivePlacement {
+        root: lycoris_assets::transform::translated_root([0.0; 3])?,
+        pose: &pose,
+        page: 1,
+        colour_page: 0,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0; 4],
+    })];
+    let mut packages = [package(1, &bytes)];
+    let mut prepared = PreparedSceneContent::default();
+    prepared.prepare(&packages, &live, None)?;
+    let original = assemble(&prepared.builds, &packages, &prepared.particles)?;
+    assert!(!original.items.is_empty());
+    assert!(!original.vertex_bytes.is_empty());
+
+    packages[0].hidden_nodes = &hidden;
+    prepared.prepare(&packages, &live, None)?;
+    assert!(prepared.valid);
+    assert!(
+        prepared.builds[0]
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.empty)
+    );
+    assert!(prepared.builds[0].stats.hidden_by_script_items > 0);
+    let invisible = assemble(&prepared.builds, &packages, &prepared.particles)?;
+    assert!(invisible.positions.is_empty());
+    assert!(invisible.vertex_bytes.is_empty());
+    assert!(invisible.items.is_empty());
+    assert!(invisible.shadows.is_empty());
+    assert_eq!(invisible.index_capacity, 0);
+    prepared.prepare(&packages, &live, None)?;
+    assert_eq!(
+        prepared.stats.rewritten, 0,
+        "an unchanged hidden picture remains valid"
+    );
+
+    packages[0].hidden_nodes = &[];
+    prepared.prepare(&packages, &live, None)?;
+    let restored = assemble(&prepared.builds, &packages, &prepared.particles)?;
+    assert_eq!(restored.vertex_bytes, original.vertex_bytes);
+    assert_eq!(restored.items.len(), original.items.len());
+    assert_eq!(restored.index_capacity, original.index_capacity);
+    Ok(())
+}
+
+#[test]
+fn failed_worker_preparation_cannot_be_submitted_as_valid_content() {
+    let bytes = [0xff; 32];
+    let mut prepared = PreparedSceneContent::default();
+    assert!(prepared.prepare(&[package(1, &bytes)], &[], None).is_err());
+    assert!(!prepared.valid);
+    prepared.invalidate();
+    assert!(prepared.builds.is_empty());
+    assert!(prepared.keys.is_empty());
+}
+
+/// Everything a rewrite may **not** change: the slot's package, its hides,
+/// its paint ordinal and its role. Those minted the material identity, the
+/// paint order and the buffer offsets, so a composition that moved one is a
+/// scene replacement and `rewrite_content` refuses it rather than resolving
+/// one package's references against another's decoded images.
+#[test]
+fn a_slot_that_changed_package_is_not_rewritable() {
+    let first = [0u8; 8];
+    let second = [0u8; 8];
+    let stored = lycoris_render::pose::ScenePose::stored();
+    let live = LivePlacement {
+        root: placement(0, 0.0),
+        pose: &stored,
+        page: 7,
+        colour_page: 0,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0; 4],
+    };
+    let key = content_key(&package(1, &first), Some(&live), 0, 0);
+    assert!(key.same_slot(&content_key(&package(1, &first), Some(&live), 0, 0)));
+    assert!(
+        !key.same_slot(&content_key(&package(1, &second), Some(&live), 0, 0)),
+        "another package's bytes are another slot"
+    );
+    assert!(
+        !key.same_slot(&content_key(&package(2, &first), Some(&live), 0, 0)),
+        "another paint ordinal is another slot"
+    );
+    assert!(
+        !key.same_slot(&content_key(&package(1, &first), None, 0, 0)),
+        "a package that stopped being a live placement is another slot"
+    );
+    // A move is exactly what a rewrite is for, so it stays the same slot.
+    let moved = LivePlacement {
+        root: placement(0, 9.0),
+        pose: &stored,
+        page: 8,
+        colour_page: 0,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0; 4],
+    };
+    assert!(key.same_slot(&content_key(&package(1, &first), Some(&moved), 0, 0)));
+    assert_ne!(key, content_key(&package(1, &first), Some(&moved), 0, 0));
+}
+
+/// Assembly records where each package landed, and a splice writes back
+/// over exactly that range. The item splice is skipped when the plan was
+/// reused, because then only the vertices the submissions index moved.
+#[test]
+fn a_rewritten_package_is_spliced_over_the_range_it_already_occupies() -> io::Result<()> {
+    let bytes = [0u8; 8];
+    let packages = [package(0, &bytes), package(1, &bytes), package(2, &bytes)];
+    let builds = vec![build(0, 6, 2, 1), build(1, 4, 1, 0), build(2, 8, 2, 2)];
+    let assembled = assemble(&builds, &packages, &ParticleBuild::default())?;
+    assert_eq!(
+        assembled
+            .offsets
+            .iter()
+            .map(|offset| (offset.vertex_base, offset.item_base, offset.shadow_base))
+            .collect::<Vec<_>>(),
+        vec![(0, 0, 0), (6, 2, 1), (10, 3, 1)],
+        "each package is concatenated after the one before it"
+    );
+    assert_eq!(assembled.positions.len(), 18);
+    assert_eq!(assembled.vertex_bytes.len(), 18 * VERTEX_STRIDE as usize);
+    assert_eq!(assembled.items.len(), 5);
+    assert_eq!(assembled.list.items.len(), 5);
+    assert_eq!(assembled.shadows.len(), 3);
+    assert_eq!(assembled.stats.items, 5);
+    assert_eq!(assembled.receivers, vec![0], "only package 0 is a receiver");
+    // Every item's triangles were rebased by its package's own start.
+    assert_eq!(assembled.items[2].vertex_base, 6);
+    assert_eq!(assembled.items[2].triangles, vec![[6, 7, 8]]);
+    assert_eq!(assembled.items[3].triangles, vec![[10, 11, 12]]);
+
+    let mut positions = assembled.positions.clone();
+    let mut items = assembled.items.clone();
+    let mut list = PaintList {
+        items: assembled.list.items.clone(),
+    };
+    let mut shadows = assembled.shadows.clone();
+    let mut centers = assembled.sphere_centers.clone();
+    let mut replacement = build(9, 4, 1, 0);
+    replacement.positions = vec![[42.0, 0.0, 0.0]; 4];
+    splice_package(
+        &replacement,
+        assembled.offsets[1],
+        false,
+        SceneBuffers {
+            positions: &mut positions,
+            items: &mut items,
+            list: &mut list,
+            shadows: &mut shadows,
+            centers: &mut centers,
+        },
+    )?;
+    assert_eq!(
+        positions[6..10],
+        [[42.0, 0.0, 0.0]; 4],
+        "the moved package's vertices were written in place"
+    );
+    assert_eq!(
+        positions[..6],
+        assembled.positions[..6],
+        "the packages either side of it are untouched"
+    );
+    assert_eq!(positions[10..], assembled.positions[10..]);
+    assert_eq!(
+        items[2].triangles,
+        vec![[6, 7, 8]],
+        "a reused plan keeps its submissions and their triangles"
+    );
+    Ok(())
+}
+
+/// A splice may never write past the range the package holds: that would
+/// draw one placement's vertices through another's indices.
+#[test]
+fn a_splice_refuses_a_package_whose_shape_moved() -> io::Result<()> {
+    let bytes = [0u8; 8];
+    let packages = [package(0, &bytes), package(1, &bytes)];
+    let builds = vec![build(0, 4, 1, 0), build(1, 4, 1, 0)];
+    let assembled = assemble(&builds, &packages, &ParticleBuild::default())?;
+    let mut positions = assembled.positions.clone();
+    let mut items = assembled.items.clone();
+    let mut list = PaintList {
+        items: assembled.list.items.clone(),
+    };
+    let mut shadows = assembled.shadows.clone();
+    let mut centers = assembled.sphere_centers.clone();
+    let grown = build(1, 9, 1, 0);
+    let refusal = splice_package(
+        &grown,
+        assembled.offsets[1],
+        false,
+        SceneBuffers {
+            positions: &mut positions,
+            items: &mut items,
+            list: &mut list,
+            shadows: &mut shadows,
+            centers: &mut centers,
+        },
+    );
+    assert!(
+        refusal.is_err(),
+        "a package that grew cannot keep its offsets; the scene is re-laid out instead"
+    );
+    Ok(())
+}
+
+/// The per-picture line a report quotes is a count of what reached the GPU.
+#[test]
+fn a_rewrite_reports_what_it_skipped_and_what_it_wrote() {
+    let rewrite = ContentRewrite {
+        placements: 9,
+        unchanged: 7,
+        rewritten: 2,
+        replanned: 1,
+        shaded_only: 1,
+        shade_refused: 0,
+        colour_bytes: 4_096,
+        grown: 0,
+        relaid_out: false,
+        vertex_bytes: 150_528,
+        items: 247,
+        diagnostics: 0,
+        unpack_hits: 34,
+        unpack_misses: 0,
+        unpack_bytes: 2_097_152,
+        particle_engines: 0,
+        particle_quads: 0,
+        particles_rewritten: false,
+    };
+    assert_eq!(
+        rewrite.unchanged + rewrite.rewritten,
+        rewrite.placements,
+        "every placement is either skipped or written"
+    );
+    let summary = rewrite.summary();
+    assert!(summary.contains("7 unchanged"), "{summary}");
+    assert!(
+        summary.contains("2 rewritten (1 re-planned, 1 colour-lane only, 0 colour-lane"),
+        "{summary}"
+    );
+    assert!(summary.contains("colour-lane refused)"), "{summary}");
+    assert!(
+        summary.contains("150528 vertex byte(s) (4096 colour byte(s))"),
+        "the colour-lane share of what was written is reported, not inferred: {summary}"
+    );
+    assert!(!summary.contains("re-laid out"), "{summary}");
+    assert!(
+        summary.contains("unpack 34 hit / 0 miss, 2097152 retained byte(s)"),
+        "the retained unpack is reported per picture, not inferred: {summary}"
+    );
+    let grown = ContentRewrite {
+        grown: 1,
+        relaid_out: true,
+        ..rewrite
+    };
+    assert!(grown.summary().contains("1 buffer(s) grown"));
+    assert!(grown.summary().contains("scene re-laid out"));
+}
+
+/// The scene's figures are the sum of its packages'; the two that are not
+/// per-package are set by the pass and never accumulated.
+#[test]
+fn scene_statistics_are_the_sum_of_their_packages() {
+    let mut total = SceneStats::default();
+    total.accumulate(&SceneStats {
+        items: 3,
+        triangles: 30,
+        shadow_items: 1,
+        distinct_pipelines: 99,
+        rejected_triangles: 99,
+        ..SceneStats::default()
+    });
+    total.accumulate(&SceneStats {
+        items: 4,
+        triangles: 40,
+        empty_packages: 1,
+        ..SceneStats::default()
+    });
+    assert_eq!(total.items, 7);
+    assert_eq!(total.triangles, 70);
+    assert_eq!(total.shadow_items, 1);
+    assert_eq!(total.empty_packages, 1);
+    assert_eq!(
+        (total.distinct_pipelines, total.rejected_triangles),
+        (0, 0),
+        "the pipeline count and the rejection count belong to the pass, not a package"
+    );
+}
+
+/// The inspection orbit fits the focus packages; with none it fits the
+/// whole scene, which is what a rewrite has to reproduce every time the
+/// bounds move.
+#[test]
+fn the_fitted_view_follows_the_focus_packages() -> io::Result<()> {
+    let bytes = [0u8; 8];
+    let packages = [package(0, &bytes), package(1, &bytes)];
+    let mut builds = vec![build(0, 4, 1, 0), build(1, 4, 1, 0)];
+    builds[0].bounds = Some(([-100.0; 3], [100.0; 3]));
+    builds[1].bounds = Some(([-1.0; 3], [1.0; 3]));
+    let (scene, focus, receiver) = package_boxes(&builds, &packages);
+    assert_eq!(scene, Some(([-100.0; 3], [100.0; 3])));
+    assert_eq!(focus, Some(([-1.0; 3], [1.0; 3])), "package 1 is the focus");
+    assert_eq!(
+        receiver,
+        Some(([-100.0; 3], [100.0; 3])),
+        "package 0 is the receiver"
+    );
+    let (center, extent) = fitted_view(focus)?;
+    assert_eq!(center, [0.0; 3]);
+    assert!((extent - 2.0).abs() < 1e-6, "{extent}");
+    assert!(
+        fitted_view(None).is_err(),
+        "a scene with no bounds is refused, never fitted to an invented box"
+    );
+    Ok(())
+}

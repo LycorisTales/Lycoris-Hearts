@@ -1,0 +1,463 @@
+//! Title Continue host controller. Native menu state/art; ordinary persistent saves.
+use crate::{
+    save_load_draw::{self, RowMetadata, SaveLoadPage, SaveLoadVisualState},
+    save_load_io::{Operation, Output, SaveLoadIo},
+    save_load_surface::SaveLoadSurface,
+};
+use lycoris_engine::{
+    message::save_load_window::{Mode, Request, SaveLoadWindow, SlotKind, State},
+    normal_save::{SaveGame, SaveStore, SlotStatus},
+    pad::Ps2PadState,
+};
+use lycoris_formats::{
+    font::{Font, Limits},
+    source::{DEFAULT_READ_LIMIT, open_source},
+};
+use std::{io, path::Path};
+
+pub enum Action {
+    Cancel,
+    Loaded(
+        SaveGame,
+        lycoris_engine::message::save_load_window::LoadChoice,
+    ),
+}
+pub struct TitleLoadMenu {
+    model: SaveLoadWindow,
+    page: SaveLoadPage,
+    font: Font,
+    visual: SaveLoadVisualState,
+    rows: Vec<RowMetadata>,
+    io: SaveLoadIo,
+    sequence: u64,
+    pending_close: Option<Action>,
+    closing: Option<(Action, crate::save_load_fade::CloseFade)>,
+    fade_corners: Option<[u32; 4]>,
+    loaded: Option<SaveGame>,
+    pad: Ps2PadState,
+    repeat: lycoris_engine::world::pad::PadState,
+    surface: Option<SaveLoadSurface>,
+    dirty: bool,
+    audio: Option<crate::audio_lane::AudioLane>,
+    audio_tick: u64,
+    captured_bgm_bank: Option<i32>,
+    pause_bgm_pending: bool,
+    display_mode: lycoris_render::view::DisplayMode,
+    pub diagnostics: Vec<String>,
+}
+impl TitleLoadMenu {
+    pub fn open(path: &Path, store: SaveStore) -> io::Result<Self> {
+        let source = open_source(path, DEFAULT_READ_LIMIT)
+            .map_err(|error| io::Error::new(error.kind(), "Invalid game source"))?;
+        let build = lycoris_formats::build::identify(source.as_ref())
+            .map_err(|error| io::Error::new(error.kind(), "Invalid game source"))?
+            .build;
+        if build != lycoris_core::GameBuild::Usa {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Invalid game source",
+            ));
+        }
+        let font = Font::load(source.as_ref(), build, &Limits::default())?;
+        let mut page = SaveLoadPage::load(source.as_ref())?;
+        page.adapt_platform_text(&font)?;
+        let mut io = SaveLoadIo::new(store);
+        io.start(1, Operation::Catalog)?;
+        Ok(Self {
+            model: SaveLoadWindow::new(Mode::Load, 1)?,
+            page,
+            font,
+            visual: SaveLoadVisualState::new(),
+            rows: Vec::new(),
+            io,
+            sequence: 1,
+            pending_close: None,
+            closing: None,
+            fade_corners: None,
+            loaded: None,
+            pad: Ps2PadState::default(),
+            repeat: Default::default(),
+            surface: None,
+            dirty: true,
+            audio: None,
+            audio_tick: 0,
+            captured_bgm_bank: None,
+            pause_bgm_pending: false,
+            display_mode: lycoris_render::view::DisplayMode::FourThree,
+            diagnostics: Vec::new(),
+        })
+    }
+    pub fn attach_audio(
+        &mut self,
+        path: &Path,
+        preview: bool,
+        options: &crate::audio_lane::AudioOptions,
+        output: crate::media_output::MediaOutputClient,
+    ) {
+        self.audio = Some(crate::audio_lane::AudioLane::attach_source_to_output(
+            path, preview, options, 0, output,
+        ));
+    }
+    pub fn attach_retained_audio(
+        &mut self,
+        audio: crate::audio_lane::AudioLane,
+        bank: Option<i32>,
+    ) {
+        self.audio = Some(audio);
+        self.captured_bgm_bank = bank;
+        self.pause_bgm_pending = true;
+    }
+    pub fn take_return_audio(&mut self) -> io::Result<Option<crate::audio_lane::AudioLane>> {
+        let mut audio = self.audio.take();
+        if let Some(lane) = &mut audio {
+            lane.continue_from_local_tick(1)?;
+        }
+        Ok(audio)
+    }
+    pub fn set_paused(&self, paused: bool) {
+        if let Some(control) = self.audio.as_ref().and_then(|lane| lane.seeker()) {
+            if paused {
+                control.pause();
+            } else {
+                control.resume();
+            }
+        }
+    }
+    pub fn queue_pad(&mut self, pad: Ps2PadState) {
+        self.pad.accumulate_sample(pad);
+    }
+    /// Called by the title's 60Hz Run owner, never by redraw.
+    pub fn tick(&mut self) -> io::Result<Option<Action>> {
+        let entry_pause = std::mem::take(&mut self.pause_bgm_pending);
+        let action = self.tick_inner()?;
+        let mut publication = menu_audio_publication(self.audio_tick, self.model.take_sounds());
+        use lycoris_engine::world::audio::{AudioRequestKind, AudioRequestRecord};
+        let control = if entry_pause {
+            self.captured_bgm_bank
+                .map(|bank| AudioRequestKind::BgmPause { bank, fade: 60 })
+        } else if matches!(&action, Some(Action::Cancel)) {
+            self.captured_bgm_bank
+                .map(|bank| AudioRequestKind::BgmPlay { bank })
+        } else {
+            None
+        };
+        if let Some(kind) = control {
+            if entry_pause {
+                publication.requests.insert(
+                    0,
+                    AudioRequestRecord {
+                        tick: self.audio_tick,
+                        generation: 0,
+                        order: 0,
+                        kind,
+                    },
+                );
+                for (order, record) in publication.requests.iter_mut().enumerate() {
+                    record.order = order;
+                }
+            } else {
+                publication.requests.push(AudioRequestRecord {
+                    tick: self.audio_tick,
+                    generation: 0,
+                    order: publication.requests.len(),
+                    kind,
+                });
+            }
+            eprintln!(
+                "title-load.audio control tick={} {:?}",
+                self.audio_tick, kind
+            );
+        }
+        if let Some(sender) = self.audio.as_ref().and_then(|lane| lane.sender()) {
+            // Declare native KEEPSE residency through the existing asset-demand owner.
+            sender.publish_with_map(&publication, None)?;
+            for request in &publication.requests {
+                if let lycoris_engine::world::audio::AudioRequestKind::SePlay { id, .. } =
+                    request.kind
+                {
+                    eprintln!(
+                        "title-load.audio submitted tick={} bank=0 id={} volume=112 pan=64",
+                        self.audio_tick, id
+                    );
+                }
+            }
+        } else if !publication.requests.is_empty() {
+            eprintln!(
+                "title-load.audio unavailable tick={} requests={}",
+                self.audio_tick,
+                publication.requests.len()
+            );
+        }
+        self.audio_tick += 1;
+        if action.is_some()
+            && let Some(lane) = &mut self.audio
+        {
+            if !matches!(&action, Some(Action::Cancel)) {
+                lane.complete();
+            }
+            eprintln!("title-load.audio close {}", lane.counters().summary());
+        }
+        Ok(action)
+    }
+    fn tick_inner(&mut self) -> io::Result<Option<Action>> {
+        if self.closing.as_ref().is_some_and(|(_, fade)| fade.ready()) {
+            return Ok(self.closing.take().map(|(action, _)| action));
+        }
+        if let Some((_, fade)) = &mut self.closing {
+            fade.advance(1.0)?;
+            self.fade_corners = fade.corners();
+            self.dirty = true;
+            return Ok(None);
+        }
+        if let Some(completion) = self.io.poll() {
+            if completion.sequence != self.sequence {
+                return Err(io::Error::other("stale title load IO completion"));
+            }
+            match completion.result {
+                Ok(Output::Catalog(catalog)) => {
+                    let mut kinds = [SlotKind::Empty; 99];
+                    self.rows = (1..=99)
+                        .map(|slot| RowMetadata {
+                            slot,
+                            playtime: 0,
+                            level: 0,
+                            progress: 0,
+                            flags: 0,
+                            party: [0; 5],
+                            kind: SlotKind::Empty,
+                        })
+                        .collect();
+                    for entry in catalog {
+                        match entry {
+                            SlotStatus::Ready(s) if (1..=99).contains(&s.slot) => {
+                                kinds[usize::from(s.slot - 1)] = SlotKind::Ready;
+                                self.rows[usize::from(s.slot - 1)] = RowMetadata {
+                                    slot: s.slot,
+                                    playtime: s.playtime,
+                                    level: s.level,
+                                    progress: s.progress,
+                                    flags: s.flags,
+                                    party: s.party,
+                                    kind: SlotKind::Ready,
+                                };
+                            }
+                            SlotStatus::Damaged { slot, .. } if (1..=99).contains(&slot) => {
+                                kinds[usize::from(slot - 1)] = SlotKind::Damaged;
+                                self.rows[usize::from(slot - 1)].kind = SlotKind::Damaged;
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.model.set_catalog(kinds)?;
+                    self.model.set_completed_slots(std::array::from_fn(|i| {
+                        self.rows[i].flags & 0x80 != 0
+                    }));
+                }
+                Ok(Output::Loaded(save)) => {
+                    self.loaded = Some(save);
+                    self.model.complete(Ok(()))?;
+                }
+                Ok(_) => return Err(io::Error::other("unexpected title load write completion")),
+                Err(error) => {
+                    if self.model.state() == &State::Reading {
+                        self.model.reading_failed(error.to_string())?;
+                    } else {
+                        self.model.complete(Err(error.to_string()))?;
+                    }
+                }
+            }
+        }
+        self.visual.advance(&self.page, &self.model, 1.0)?;
+        let pressed = std::mem::take(&mut self.pad.pressed);
+        self.pad.released = 0;
+
+        let repeated = self.repeat.window_repeat_edges(self.pad.held, pressed);
+        self.visual.note_input(pressed, repeated);
+        let was_reading = self.model.state() == &State::Reading;
+        if let Some(request) =
+            self.model
+                .input(lycoris_engine::message::save_load_window::Input {
+                    pressed,
+                    repeated,
+                    animation_settled: self.visual.settled(),
+                })?
+        {
+            match request {
+                Request::Load { slot } => {
+                    self.sequence += 1;
+                    self.io.start(self.sequence, Operation::Load { slot })?;
+                }
+                Request::Cancel => {
+                    self.pending_close = Some(Action::Cancel);
+                }
+                Request::Save { .. } => {
+                    return Err(io::Error::other("title Load requested a save"));
+                }
+            }
+        }
+        if !was_reading && self.model.state() == &State::Reading {
+            self.sequence += 1;
+            self.io.start(self.sequence, Operation::Catalog)?;
+        }
+        self.visual.advance(&self.page, &self.model, 0.0)?;
+        save_load_draw::trace_tick(
+            "title",
+            self.audio_tick,
+            Some(self.pad.held),
+            Some(pressed),
+            Some(repeated),
+            &self.model,
+            &self.visual,
+        );
+        self.dirty = true;
+        if self.model.state() == &State::Exit
+            && let Some(save) = self.loaded.take()
+        {
+            self.pending_close = Some(Action::Loaded(save, self.model.load_choice()));
+        }
+        // USA388BC4 waits for list frame-out before starting the final fade.
+        if self.visual.settled()
+            && let Some(action) = self.pending_close.take()
+        {
+            self.begin_close(action)?;
+        }
+        Ok(None)
+    }
+    fn begin_close(&mut self, action: Action) -> io::Result<()> {
+        let fade = crate::save_load_fade::CloseFade::new()?;
+        self.fade_corners = fade.corners();
+        self.closing = Some((action, fade));
+        Ok(())
+    }
+    /// Host presentation barrier: synchronous field preparation may retire
+    /// this menu only after its native completed fade was actually painted.
+    pub fn awaiting_close_paint(&self) -> bool {
+        self.closing
+            .as_ref()
+            .is_some_and(|(_, fade)| fade.awaiting_paint())
+    }
+    pub fn acknowledge_painted(&mut self) {
+        if let Some((_, fade)) = &mut self.closing {
+            let was_ready = fade.ready();
+            fade.painted();
+            if !was_ready && fade.ready() {
+                crate::metrics::cadence_probe::record(
+                    "load_close_painted",
+                    &self.audio_tick.to_string(),
+                );
+            }
+        }
+    }
+    pub fn set_display_mode(&mut self, mode: lycoris_render::view::DisplayMode) {
+        if self.display_mode != mode {
+            self.display_mode = mode;
+            self.dirty = true;
+        }
+        self.visual.set_display_mode(mode);
+    }
+    pub fn render(
+        &mut self,
+        render: &egui_wgpu::RenderState,
+        mode: lycoris_render::view::DisplayMode,
+        canvas: [u32; 2],
+    ) -> io::Result<egui::TextureId> {
+        self.set_display_mode(mode);
+        // Source alias offsets and per-primitive wide squeeze are already
+        // applied by compose. Map that native plane to the entire fitted target;
+        // a centered 4:3 plane here would apply a second aspect correction.
+        let placement = lycoris_render::overlay::Placement::draw_target(canvas)?;
+        if self
+            .surface
+            .as_ref()
+            .is_none_or(|surface| surface.placement() != placement)
+        {
+            if let Some(mut old) = self.surface.take() {
+                old.retire(render);
+            }
+            self.surface = Some(SaveLoadSurface::with_placement(render, placement)?);
+            self.dirty = true;
+        }
+        if self.dirty {
+            let mut items = Vec::new();
+            let mut images = Vec::new();
+            self.diagnostics.clear();
+            save_load_draw::compose_with_state(
+                &mut items,
+                &mut images,
+                &self.page,
+                &self.model,
+                &self.rows,
+                &self.font,
+                None,
+                self.display_mode,
+                self.visual.clocks(),
+                &mut self.diagnostics,
+                &self.visual,
+            )?;
+            if let Some(corners) = self.fade_corners {
+                items.push(lycoris_render::overlay::fade_quad(corners, u32::MAX));
+            }
+            lycoris_render::overlay::submission_order(&mut items);
+            self.surface
+                .as_mut()
+                .unwrap()
+                .render(render, &items, &images)?;
+            if let Some((_, fade)) = &mut self.closing {
+                fade.rendered();
+            }
+            self.dirty = false;
+        }
+        self.surface
+            .as_ref()
+            .unwrap()
+            .texture_id()
+            .ok_or_else(|| io::Error::other("load menu surface retired"))
+    }
+    pub fn retire(&mut self, render: &egui_wgpu::RenderState) {
+        if let Some(mut surface) = self.surface.take() {
+            surface.retire(render);
+        }
+    }
+}
+
+/// Publish only native model events, in submission order, on the standalone menu clock.
+fn menu_audio_publication(
+    tick: u64,
+    sounds: Vec<lycoris_engine::message::save_load_window::Sound>,
+) -> lycoris_engine::world::audio::AudioPublication {
+    use lycoris_engine::world::audio::{
+        AudioPublication, AudioRequestKind, AudioRequestRecord, SeParams,
+    };
+    AudioPublication {
+        tick,
+        generation: 0,
+        sync: 1.0,
+        requests: sounds
+            .into_iter()
+            .enumerate()
+            .map(|(order, sound)| AudioRequestRecord {
+                tick,
+                generation: 0,
+                order,
+                kind: AudioRequestKind::SePlay {
+                    bank: 0,
+                    id: sound.id(),
+                    packed: 0,
+                    positional: false,
+                    spatial: None,
+                    params: SeParams {
+                        p5: 0,
+                        p6: 112,
+                        p7: 64,
+                        p8: 0,
+                    },
+                },
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/title_load_menu/tests.rs"]
+mod tests;

@@ -1,0 +1,1619 @@
+//! USA Save/Load source PAF3 (runtime17), texture31/35 in slots17/18.
+//! Geometry comes only from PAF. Storage and animation clocks are caller-owned.
+use crate::{
+    camp_dynamic_draw, item_window_draw,
+    live_message::{GlyphRaster, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_TOKENS},
+};
+use lycoris_engine::message::{
+    MessagePacket,
+    layout::SpacingTable,
+    save_load_window::{LoadChoice, Mode, SaveLoadWindow, SlotKind, State},
+};
+use lycoris_formats::{font::Font, paf, source::AssetSource};
+use lycoris_render::{
+    overlay::{OverlayImage, OverlayItem, TextureKey},
+    paf_draw,
+    view::DisplayMode,
+};
+use lycoris_session_assets::item_window::{FaceIcons, read_message_data, read_texture_page};
+use std::{collections::BTreeMap, io};
+
+#[derive(Debug, Clone)]
+pub struct RowMetadata {
+    pub slot: u8,
+    pub playtime: u32,
+    pub level: u8,
+    pub progress: u16,
+    pub flags: u8,
+    pub party: [u32; 5],
+    pub kind: SlotKind,
+}
+/// Reached source animation clocks; there is no implicit completed-entry clock.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AnimationClocks {
+    pub background: f32,
+    pub list: f32,
+    pub confirmation: f32,
+}
+pub struct SaveLoadPage {
+    members: BTreeMap<u16, paf::Paf>,
+    aliases: BTreeMap<u16, i16>,
+    pages: [paf::TexturePageImage; 3],
+    menu: Vec<u8>,
+    places: Vec<u8>,
+    faces: FaceIcons,
+    prompt_overrides: BTreeMap<u16, Vec<u8>>,
+}
+impl SaveLoadPage {
+    pub fn load(source: &dyn AssetSource) -> io::Result<Self> {
+        let archive = paf::read_archive(source, 3, MAX_PAGE_BYTES)?
+            .ok_or_else(|| io::Error::other("Save/Load PAF3 absent"))?;
+        let table = archive.kods()?;
+        let mut members = BTreeMap::new();
+        let mut aliases = BTreeMap::new();
+        for id in [
+            2u16, 4, 6, 8, 10, 12, 30, 32, 34, 40, 42, 44, 46, 48, 50, 60, 62, 64, 80, 82, 84,
+        ] {
+            members.insert(
+                id,
+                archive
+                    .member(usize::from(id), &paf::Limits::default())?
+                    .ok_or_else(|| io::Error::other(format!("Save/Load PAF3 member{id} absent")))?,
+            );
+            aliases.insert(
+                id,
+                if table.has_second_table {
+                    table.raw(usize::from(id), true)? as i16
+                } else {
+                    0
+                },
+            );
+        }
+        Ok(Self {
+            members,
+            aliases,
+            pages: [
+                read_texture_page(source, 0, 31)?,
+                read_texture_page(source, 0, 35)?,
+                read_texture_page(source, 1, 1)?,
+            ],
+            menu: read_message_data(source, 4)?,
+            places: load_save_places(source)?,
+            faces: FaceIcons::load(source)?,
+            prompt_overrides: BTreeMap::new(),
+        })
+    }
+    /// User-requested card/platform wording edits, supplied as source-font RMF
+    /// packets. Retains the original MessageData4 local glyph tile ownership.
+    pub fn set_prompt_packet(&mut self, id: u16, packet: Vec<u8>) {
+        self.prompt_overrides.insert(id, packet);
+    }
+    /// Requested platform wording changes. Glyphs still come from the native
+    /// font and packets keep their original header, terminator and padding.
+    pub fn adapt_platform_text(&mut self, font: &Font) -> io::Result<()> {
+        let replacements = crate::save_load_text::adapt_prompts(&self.menu, font)?;
+        self.prompt_overrides.extend(replacements);
+        Ok(())
+    }
+    fn plate(&self, id: u16, animation: u16, clock: f32) -> paf::Paf {
+        let mut p = self.members[&id].clone();
+        item_window_draw::replay_paf_animation(&mut p, &self.members[&animation], clock);
+        p
+    }
+    fn offset(&self, id: u16, mode: DisplayMode) -> [i16; 2] {
+        [
+            if mode.overlay_horizontal_scale() != 1.0 {
+                self.aliases[&id]
+            } else {
+                0
+            },
+            0,
+        ]
+    }
+}
+fn load_save_places(source: &dyn AssetSource) -> io::Result<Vec<u8>> {
+    let build = lycoris_formats::build::identify(source)
+        .map_err(|error| io::Error::new(error.kind(), "Invalid game source"))?
+        .build;
+    let location_address: u32 = match build {
+        lycoris_core::GameBuild::Usa => 0x003c_0080,
+        lycoris_core::GameBuild::Japan => 0x003b_fc80,
+        _ => return Err(io::Error::other("Invalid game source")),
+    };
+    let disk = lycoris_core::DiskIndex(28);
+    let size = source.size(disk)?;
+    if size > 16 * 1024 * 1024 {
+        return Err(io::Error::other("Save/Load field overlay exceeds bound"));
+    }
+    let raw = source.read_range(disk, 0, size)?;
+    let decoded = if matches!(raw.get(..3), Some(b"SLZ" | b"SLE")) {
+        lycoris_formats::slz::decode_chain(&raw, 16 * 1024 * 1024, 4)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| io::Error::other("Save/Load field overlay absent"))?
+    } else {
+        raw
+    };
+    let base = u32::from_le_bytes(
+        decoded
+            .get(8..12)
+            .ok_or_else(|| io::Error::other("Save/Load overlay header short"))?
+            .try_into()
+            .unwrap(),
+    );
+    let offset = location_address
+        .checked_sub(base)
+        .ok_or_else(|| io::Error::other("Save/Load location RMF outside overlay"))?
+        as usize;
+    let tail = decoded
+        .get(offset..)
+        .ok_or_else(|| io::Error::other("Save/Load location RMF absent"))?;
+    let rmf = lycoris_formats::slz::decode_chain(tail, 1024 * 1024, 1)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| io::Error::other("Save/Load location RMF empty"))?;
+    if !rmf.starts_with(b"RMF1") {
+        return Err(io::Error::other(
+            "Save/Load embedded location source is not RMF1",
+        ));
+    }
+    Ok(rmf)
+}
+
+fn window_attribute_seed(mode: DisplayMode) -> u32 {
+    paf::ATTRIBUTE_HIDDEN
+        | if mode == DisplayMode::SixteenNine {
+            paf::ATTRIBUTE_WIDE_SCALE
+        } else {
+            0
+        }
+}
+fn widen_window_primitive(
+    items: &mut [OverlayItem],
+    mode: DisplayMode,
+    plate: &paf::Paf,
+    index: usize,
+) {
+    let reached = plate.evaluate(0.0, [0, 0]);
+    if reached
+        .primitives
+        .get(index)
+        .is_some_and(|p| p.attribute(window_attribute_seed(mode)) & paf::ATTRIBUTE_WIDE_SCALE != 0)
+    {
+        camp_dynamic_draw::widen_plane_items(items, mode);
+    }
+}
+fn emit(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &SaveLoadPage,
+    plate: &paf::Paf,
+    id: u16,
+    skip: &[usize],
+    shown: &[usize],
+    mode: DisplayMode,
+    sequence: &mut u32,
+) -> io::Result<()> {
+    let evaluated = plate.evaluate(0.0, [0, 0]);
+    for (index, primitive) in evaluated.primitives.iter().enumerate() {
+        if skip.contains(&(index + 1)) {
+            continue;
+        }
+        let mut over = vec![
+            paf_draw::PrimitiveOverride {
+                hide: true,
+                ..Default::default()
+            };
+            evaluated.primitives.len()
+        ];
+        let mut binding = paf_draw::PrimitiveOverride {
+            show: shown.contains(&(index + 1)),
+            ..Default::default()
+        };
+        if let Some(word) = primitive.page() {
+            let slot = word.texture_slot(0, 18);
+            let source = match slot {
+                1 => &page.pages[2],
+                17 => &page.pages[0],
+                18 => &page.pages[1],
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        format!(
+                            "Save/Load PAF{id} object{} unowned texture slot{slot}",
+                            index + 1
+                        ),
+                    ));
+                }
+            };
+            let b = word.binding(paf::PSMT8H);
+            let key = TextureKey {
+                id: 0xC52A_0000_0000_0000
+                    | (u64::from(slot) << 32)
+                    | (u64::from(b.clut_block) << 16)
+                    | (u64::from(b.psm) << 8)
+                    | u64::from(b.csa),
+                revision: 1,
+            };
+            let dimensions = if let Some(image) = images.iter().find(|i| i.key == key) {
+                image.dimensions
+            } else {
+                let rgba = source.rgba(&b, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
+                let size = rgba.dimensions;
+                images.push(OverlayImage::new(key, &rgba)?);
+                size
+            };
+            binding.page = Some(paf_draw::PageRef { key, dimensions });
+        }
+        over[index] = binding;
+        let draw = paf_draw::SequenceDraw {
+            paf: plate,
+            clock: 0.0,
+            offset: [0, 0],
+            seed: window_attribute_seed(mode),
+            priority: primitive
+                .depth
+                .and_then(|n| u16::try_from(n).ok())
+                .unwrap_or(995),
+            colour: None,
+            scale: None,
+            translate: page.offset(id, mode),
+        };
+        let composed = paf_draw::sequence_items_with(&draw, None, *sequence, &over)?;
+        *sequence = paf_draw::next_sequence(*sequence, &composed);
+        let start = items.len();
+        items.extend(composed.items);
+        widen_window_primitive(&mut items[start..], mode, plate, index);
+    }
+    Ok(())
+}
+fn sjis(font: &Font, bytes: &[u8]) -> io::Result<Vec<u16>> {
+    let mut result = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let first = bytes[i];
+        i += 1;
+        let code = if first >= 0x80 {
+            let second = *bytes
+                .get(i)
+                .ok_or_else(|| io::Error::other("truncated Save/Load SJIS"))?;
+            i += 1;
+            u16::from(first) | (u16::from(second) << 8)
+        } else {
+            u16::from(first)
+        };
+        result.push(if code == 0x4081 {
+            1
+        } else {
+            font.glyph_for_shift_jis(code).ok_or_else(|| {
+                io::Error::other(format!("Save/Load source glyph {code:04x} missing"))
+            })?
+        });
+    }
+    Ok(result)
+}
+fn wide_number(font: &Font, value: u32, width: u8, zero: bool) -> io::Result<Vec<u16>> {
+    let mut words = lycoris_engine::message::talk::proper_number_words(font, value as i32, width)
+        .ok_or_else(|| io::Error::other("Save/Load source digit missing"))?;
+    if zero {
+        let digit = font
+            .glyph_for_shift_jis(0x4f82)
+            .ok_or_else(|| io::Error::other("Save/Load zero glyph missing"))?;
+        for word in &mut words {
+            if *word == 1 {
+                *word = digit;
+            }
+        }
+    }
+    Ok(words)
+}
+// Host upload identity belongs to each text object, not its current packet
+// or glyph subset. build_atlases increments this base per bank/page/half;
+// reserve 65536 IDs so neighboring owners cannot replace one another.
+fn text_atlas_owner(window: u16, object: usize) -> io::Result<u64> {
+    let object = u16::try_from(object)
+        .map_err(|_| io::Error::other("Save/Load text object exceeds atlas namespace"))?;
+    Ok(0xC52B_0000_0000_0000 | (u64::from(window) << 32) | (u64::from(object) << 16))
+}
+#[allow(clippy::too_many_arguments)]
+fn words(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    plate: &paf::Paf,
+    object: usize,
+    offset: [i16; 2],
+    text: &[u16],
+    mode: DisplayMode,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    let primitive = item_window_draw::primitives(plate)
+        .get(object - 1)
+        .cloned()
+        .ok_or_else(|| io::Error::other("Save/Load words object absent"))?;
+    let laid = item_window_draw::lay_words(
+        text,
+        item_window_draw::camp_text_style(primitive.scale),
+        &SpacingTable::new(font),
+    )?;
+    let mut offset = offset;
+    if (16..=20).contains(&object) {
+        use lycoris_engine::message::{
+            camp_windows::first_glyph_sprite,
+            layout::{DrawKind, glyph_box},
+        };
+        if let (Some([first, _]), Some(last)) = (
+            first_glyph_sprite(&laid),
+            laid.lines
+                .iter()
+                .flat_map(|l| &l.glyphs)
+                .filter(|g| g.kind == DrawKind::Glyph)
+                .max_by_key(|g| g.x),
+        ) {
+            let shift = (f32::from(primitive.size[0]) * primitive.scale[0]
+                - (last.x + glyph_box(last.dimensions)[0] - first) as f32)
+                as i32;
+            offset[0] = offset[0]
+                .checked_add(
+                    i16::try_from(shift)
+                        .map_err(|_| io::Error::other("Save/Load right align overflow"))?,
+                )
+                .ok_or_else(|| io::Error::other("Save/Load right align overflow"))?;
+        }
+    }
+    let start = items.len();
+    camp_dynamic_draw::draw_laid(
+        items,
+        images,
+        font,
+        raster,
+        plate,
+        object - 1,
+        offset,
+        laid,
+        text_atlas_owner(40, object)?,
+        sequence,
+        diagnostics,
+    )?;
+    widen_window_primitive(&mut items[start..], mode, plate, object - 1);
+    Ok(())
+}
+#[allow(clippy::too_many_arguments)]
+fn packet(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    plate: &paf::Paf,
+    owner: u16,
+    object: usize,
+    offset: [i16; 2],
+    rmf: &[u8],
+    replacement: Option<&[u8]>,
+    id: u16,
+    pitch: Option<i32>,
+    mode: DisplayMode,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    let asset = lycoris_session_assets::message_asset_from_rmf(rmf, id, font.build())?
+        .ok_or_else(|| io::Error::other(format!("Save/Load RMF packet{id} absent")))?;
+    let primitive = item_window_draw::primitives(plate)
+        .get(object - 1)
+        .cloned()
+        .ok_or_else(|| io::Error::other("Save/Load text object absent"))?;
+    let style = item_window_draw::camp_text_style(primitive.scale);
+    let parsed = MessagePacket::parse(
+        usize::from(id),
+        replacement.unwrap_or(&asset.packet),
+        style,
+        MAX_TOKENS,
+    )?;
+    let mut laid = parsed.simple_page_with_style([0, 0], style, &SpacingTable::new(font));
+    if let Some(pitch) = pitch {
+        lycoris_engine::message::camp_windows::change_lines_pitch(&mut laid, pitch);
+    }
+    let start = items.len();
+    camp_dynamic_draw::draw_laid_with_local(
+        items,
+        images,
+        font,
+        asset.local_tiles.as_deref(),
+        raster,
+        plate,
+        object - 1,
+        offset,
+        laid,
+        text_atlas_owner(owner, object)?,
+        None,
+        2,
+        sequence,
+        diagnostics,
+    )?;
+    widen_window_primitive(&mut items[start..], mode, plate, object - 1);
+    Ok(())
+}
+/// Source plates and row content. Cursor motion, scrollbar and transient row
+/// scroll ownership remain explicit diagnostics until their host controllers are attached.
+#[allow(clippy::too_many_arguments)]
+fn compose_inner(
+    visual: Option<&SaveLoadVisualState>,
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &SaveLoadPage,
+    window: &SaveLoadWindow,
+    rows: &[RowMetadata],
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    mode: DisplayMode,
+    clocks: AnimationClocks,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    let start = items.len();
+    let mut sequence = 0x2a000;
+    let back = page.plate(10, 12, clocks.background);
+    // Native card-number object5 is removed by the requested no-card workflow.
+    emit(
+        items,
+        images,
+        page,
+        &back,
+        10,
+        &[4, 5, 7],
+        &[],
+        mode,
+        &mut sequence,
+    )?;
+    let title = if window.mode() == Mode::Save { 26 } else { 27 };
+    packet(
+        items,
+        images,
+        font,
+        raster,
+        &back,
+        10,
+        4,
+        page.offset(10, mode),
+        &page.menu,
+        page.prompt_overrides.get(&title).map(Vec::as_slice),
+        title,
+        None,
+        mode,
+        &mut sequence,
+        diagnostics,
+    )?;
+    if let Some(prompt) = window.prompt_id() {
+        packet(
+            items,
+            images,
+            font,
+            raster,
+            &back,
+            10,
+            7,
+            page.offset(10, mode),
+            &page.menu,
+            page.prompt_overrides.get(&prompt).map(Vec::as_slice),
+            prompt,
+            Some(28),
+            mode,
+            &mut sequence,
+            diagnostics,
+        )?;
+    }
+    if !matches!(window.state(), State::Reading) {
+        let mut list = page.plate(40, 42, clocks.list);
+        if let Some((member, clock, _)) = visual.and_then(|v| v.scroll.as_ref()) {
+            item_window_draw::replay_paf_animation(&mut list, &page.members[member], *clock);
+        }
+        if let Some(row) = visual.and_then(|v| v.highlight_row) {
+            apply_selected_row_colours(&mut list, row)?;
+        }
+        if let Some(state) = visual.filter(|v| v.phase == Some(5)) {
+            item_window_draw::replay_paf_animation(&mut list, &page.members[&44], state.exit_clock);
+        }
+        let row_slots = visual
+            .and_then(|v| v.scroll.as_ref().map(|(_, _, slots)| *slots))
+            .unwrap_or([
+                Some(window.first_visible_slot()),
+                Some(window.first_visible_slot() + 1),
+                Some(window.first_visible_slot() + 2),
+                Some(window.first_visible_slot() + 3),
+                None,
+            ]);
+        let mut skip: Vec<usize> = (6..=45).chain(51..=55).collect();
+        // USA UpdateMenuData3AFE68..3AFEAC explicitly writes hidden bit31
+        // from the completed flag. Setup inherits a hidden sprite seed; merely
+        // omitting the badge from `skip` cannot make the authored object visible.
+        let mut shown = Vec::new();
+        for row in 0..5 {
+            if rows.iter().any(|r| {
+                Some(r.slot) == row_slots[row] && r.kind == SlotKind::Ready && r.flags & 0x80 != 0
+            }) {
+                shown.push(46 + row);
+            } else {
+                skip.push(46 + row);
+            }
+        }
+        emit(
+            items,
+            images,
+            page,
+            &list,
+            40,
+            &skip,
+            &shown,
+            mode,
+            &mut sequence,
+        )?;
+        for (index, slot) in row_slots.into_iter().enumerate() {
+            let Some(slot) = slot else {
+                continue;
+            };
+            let row = rows
+                .iter()
+                .find(|r| r.slot == slot)
+                .ok_or_else(|| io::Error::other(format!("Save/Load metadata slot{slot} absent")))?;
+            let offset = page.offset(40, mode);
+            let mut number = sjis(font, &[0x82, 0x6d, 0x82, 0x8f, 0x81, 0x44])?;
+            number.extend(wide_number(font, u32::from(slot), 2, false)?);
+            words(
+                items,
+                images,
+                font,
+                raster,
+                &list,
+                6 + index,
+                offset,
+                &number,
+                mode,
+                &mut sequence,
+                diagnostics,
+            )?;
+            if row.kind != SlotKind::Ready {
+                packet(
+                    items,
+                    images,
+                    font,
+                    raster,
+                    &list,
+                    40,
+                    21 + index,
+                    offset,
+                    &page.menu,
+                    None,
+                    if row.kind == SlotKind::Empty { 30 } else { 39 },
+                    None,
+                    mode,
+                    &mut sequence,
+                    diagnostics,
+                )?;
+                continue;
+            }
+            words(
+                items,
+                images,
+                font,
+                raster,
+                &list,
+                11 + index,
+                offset,
+                &sjis(
+                    font,
+                    &[
+                        0x82, 0x6f, 0x82, 0x8c, 0x82, 0x81, 0x82, 0x99, 0x82, 0x89, 0x82, 0x8e,
+                        0x82, 0x87, 0x81, 0x40, 0x82, 0x73, 0x82, 0x89, 0x82, 0x8d, 0x82, 0x85,
+                    ],
+                )?,
+                mode,
+                &mut sequence,
+                diagnostics,
+            )?;
+            let mut level = sjis(font, &[0x82, 0x6b, 0x82, 0x96, 0x82, 0x8c, 0x81, 0x40])?;
+            level.extend(wide_number(font, u32::from(row.level), 2, false)?);
+            words(
+                items,
+                images,
+                font,
+                raster,
+                &list,
+                51 + index,
+                offset,
+                &level,
+                mode,
+                &mut sequence,
+                diagnostics,
+            )?;
+            let colon = sjis(font, &[0x81, 0x46])?;
+            let mut time = wide_number(font, row.playtime / 3600, 3, false)?;
+            time.extend(&colon);
+            time.extend(wide_number(font, (row.playtime / 60) % 60, 2, true)?);
+            time.extend(&colon);
+            time.extend(wide_number(font, row.playtime % 60, 2, true)?);
+            words(
+                items,
+                images,
+                font,
+                raster,
+                &list,
+                16 + index,
+                offset,
+                &time,
+                mode,
+                &mut sequence,
+                diagnostics,
+            )?;
+            packet(
+                items,
+                images,
+                font,
+                raster,
+                &list,
+                40,
+                21 + index,
+                offset,
+                &page.places,
+                None,
+                row.progress,
+                None,
+                mode,
+                &mut sequence,
+                diagnostics,
+            )?;
+            let count = row
+                .party
+                .iter()
+                .take(4)
+                .take_while(|p| **p & 0x00ff_ffff != 0)
+                .count();
+            for (column, packed) in row.party[..count].iter().rev().enumerate() {
+                let character = u16::try_from(packed & 0x00ff_ffff).map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Save/Load portrait character exceeds owned face API",
+                    )
+                })?;
+                let face_index = [26, 31, 36, 41][column] + index - 1;
+                let start = items.len();
+                camp_dynamic_draw::draw_face_icon(
+                    items,
+                    images,
+                    &page.faces,
+                    &list,
+                    face_index,
+                    offset,
+                    character,
+                    (packed >> 24) as u8,
+                    &mut sequence,
+                    diagnostics,
+                )?;
+                widen_window_primitive(&mut items[start..], mode, &list, face_index);
+            }
+        }
+    }
+    if matches!(
+        window.state(),
+        State::Confirm { .. } | State::ConfirmClosing { .. }
+    ) {
+        let mut ask = page.plate(30, 32, clocks.confirmation);
+        if let Some(state) = visual.filter(|v| v.phase == Some(8)) {
+            item_window_draw::replay_paf_animation(
+                &mut ask,
+                &page.members[&34],
+                state.completed_exit_clock,
+            );
+        }
+        emit(
+            items,
+            images,
+            page,
+            &ask,
+            30,
+            &[4, 5],
+            &[],
+            mode,
+            &mut sequence,
+        )?;
+        for (object, id) in [(4, 32), (5, 33)] {
+            packet(
+                items,
+                images,
+                font,
+                raster,
+                &ask,
+                30,
+                object,
+                page.offset(30, mode),
+                &page.menu,
+                page.prompt_overrides.get(&id).map(Vec::as_slice),
+                id,
+                None,
+                mode,
+                &mut sequence,
+                diagnostics,
+            )?;
+        }
+    }
+    if matches!(
+        window.state(),
+        State::CompletedLoad { .. } | State::CompletedLoadClosing { .. }
+    ) {
+        let mut ask = page.plate(80, 82, clocks.confirmation);
+        if let Some(state) = visual.filter(|v| v.phase == Some(7)) {
+            item_window_draw::replay_paf_animation(
+                &mut ask,
+                &page.members[&84],
+                state.completed_exit_clock,
+            );
+        }
+        emit(
+            items,
+            images,
+            page,
+            &ask,
+            80,
+            &[3, 4, 5],
+            &[],
+            mode,
+            &mut sequence,
+        )?;
+        for (object, id) in [(3, 35), (4, 34), (5, 36)] {
+            packet(
+                items,
+                images,
+                font,
+                raster,
+                &ask,
+                80,
+                object,
+                page.offset(80, mode),
+                &page.menu,
+                None,
+                id,
+                None,
+                mode,
+                &mut sequence,
+                diagnostics,
+            )?;
+        }
+    }
+    if let Some(visual) = visual {
+        draw_visuals(
+            items,
+            images,
+            page,
+            window,
+            visual,
+            clocks,
+            mode,
+            &mut sequence,
+        )?;
+        diagnostics.push(
+            "[overlay.save-load-visual-unverified] portrait-cache transition remains unowned"
+                .into(),
+        );
+    } else {
+        diagnostics.push("[overlay.save-load-controllers-absent] use compose_with_state for retained cursor/scrollbar/scroll rows".into());
+    }
+    Ok(items.len() - start)
+}
+
+/// Retained source cursor state. Advance exactly once per admitted engine tick;
+/// compose functions only read it. The caller supplies accepted row-scroll starts
+/// because a clipped page jump can have the same index delta as a row scroll.
+#[derive(Debug, Clone, Default)]
+pub struct SaveLoadVisualState {
+    orbit: lycoris_engine::cursor_orbit::CampOrbit,
+    cursor: Option<[f32; 2]>,
+    cursor_from: [f32; 2],
+    cursor_to: [f32; 2],
+    cursor_elapsed: f32,
+    point: Option<(bool, u8)>,
+    line_clock: f32,
+    highlight_row: Option<u8>,
+    scroll: Option<(u16, f32, [Option<u8>; 5])>,
+    scroll_index: Option<u8>,
+    scroll_current: f32,
+    scroll_target: f32,
+    scroll_rate: f32,
+    scroll_slide: Option<f32>,
+    scroll_anim: u16,
+    scroll_clock: f32,
+    scroll_paused: bool,
+    scroll_changed: bool,
+    clocks: AnimationClocks,
+    phase: Option<u8>,
+    settled: bool,
+    exit_clock: f32,
+    completed_exit_clock: f32,
+    mode: Option<DisplayMode>,
+    previous_first: Option<u8>,
+    accepted_navigation: u16,
+}
+impl SaveLoadVisualState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn note_input(&mut self, pressed: u16, repeated: u16) {
+        self.accepted_navigation = pressed | repeated;
+    }
+    pub fn clocks(&self) -> AnimationClocks {
+        self.clocks
+    }
+    pub fn settled(&self) -> bool {
+        self.settled && !self.cursor_moving() && !self.row_scroll_moving()
+    }
+    pub fn set_display_mode(&mut self, mode: DisplayMode) {
+        self.mode = Some(mode);
+    }
+    pub fn advance(
+        &mut self,
+        page: &SaveLoadPage,
+        window: &SaveLoadWindow,
+        delta_frames: f32,
+    ) -> io::Result<()> {
+        if !delta_frames.is_finite() || delta_frames < 0.0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid Save/Load frame step",
+            ));
+        }
+        if let Some(previous) = self.previous_first {
+            let first = window.first_visible_slot();
+            if self.accepted_navigation & 0x0300 == 0
+                && self.accepted_navigation & 0x0050 != 0
+                && previous.abs_diff(first) == 1
+            {
+                self.begin_row_scroll(previous, first, window.selected_slot())?;
+            }
+        }
+        self.previous_first = Some(window.first_visible_slot());
+        self.accepted_navigation = 0;
+        let phase = match window.state() {
+            State::Reading => 0,
+            State::Select => 1,
+            State::Confirm { .. } => 2,
+            State::ConfirmClosing { .. } => 8,
+            State::CompletedLoad { .. } => 6,
+            State::CompletedLoadClosing { .. } => 7,
+            State::Busy => 3,
+            State::Success | State::Error(_) => 4,
+            State::Exit => 5,
+        };
+        if self.phase.is_none() {
+            self.clocks = AnimationClocks::default();
+        }
+        if self.phase != Some(phase) {
+            if phase == 1 && self.phase == Some(0) {
+                self.clocks.list = 0.0;
+            }
+            if phase == 2 || phase == 6 {
+                self.clocks.confirmation = 0.0;
+            }
+            if phase == 7 || phase == 8 {
+                self.completed_exit_clock = 0.0;
+                self.point = None;
+            }
+            if phase == 5 {
+                self.exit_clock = 0.0;
+                self.point = None;
+                self.scroll = None;
+            }
+            self.phase = Some(phase);
+        }
+        let advance = |id, clock| advance_visual_track(&page.members[&id], clock, delta_frames);
+        let background = advance(12, self.clocks.background);
+        self.clocks.background = background.clock;
+        let list = advance(42, self.clocks.list);
+        if phase != 0 && phase != 5 {
+            self.clocks.list = list.clock;
+        }
+        let ask = advance(
+            if phase == 6 || phase == 7 { 82 } else { 32 },
+            self.clocks.confirmation,
+        );
+        if phase == 2 || phase == 6 {
+            self.clocks.confirmation = ask.clock;
+        }
+        self.settled = if phase == 5 {
+            let exit = advance(44, self.exit_clock);
+            self.exit_clock = exit.clock;
+            exit.finished
+        } else if phase == 7 || phase == 8 {
+            let exit = advance(if phase == 7 { 84 } else { 34 }, self.completed_exit_clock);
+            self.completed_exit_clock = exit.clock;
+            exit.finished
+        } else {
+            background.finished
+                && (phase == 0 || list.finished)
+                && (!(phase == 2 || phase == 6) || ask.finished)
+        };
+        advance_visual_state(
+            self,
+            page,
+            window,
+            self.clocks,
+            self.mode.unwrap_or(DisplayMode::FourThree),
+            delta_frames,
+            self.settled,
+        )
+    }
+
+    pub fn cursor_moving(&self) -> bool {
+        self.point.is_some() && self.cursor_elapsed < 6.0
+    }
+    pub fn row_scroll_moving(&self) -> bool {
+        self.scroll.is_some()
+    }
+    /// Call only after the model accepted native Up/Down at a visible row edge.
+    pub fn begin_row_scroll(
+        &mut self,
+        previous_first: u8,
+        new_first: u8,
+        new_selected: u8,
+    ) -> io::Result<()> {
+        let member = if new_first == previous_first + 1 {
+            48
+        } else if previous_first == new_first + 1 {
+            50
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "row-scroll top delta must be one",
+            ));
+        };
+        if self.scroll.is_some() {
+            return Err(io::Error::other("row-scroll start while scrolling"));
+        }
+        self.scroll = Some((
+            member,
+            0.0,
+            [
+                Some(previous_first),
+                Some(previous_first + 1),
+                Some(previous_first + 2),
+                Some(previous_first + 3),
+                Some(new_selected),
+            ],
+        ));
+        Ok(())
+    }
+}
+
+/// Optional verification journal of actual admitted menu ticks. It does not
+/// drive input or clocks, and is disabled unless a fresh output path is given.
+pub(crate) fn trace_tick(
+    owner: &str,
+    tick: u64,
+    held: Option<u16>,
+    pressed: Option<u16>,
+    repeated: Option<u16>,
+    window: &SaveLoadWindow,
+    state: &SaveLoadVisualState,
+) {
+    use std::{
+        io::Write,
+        sync::{Mutex, OnceLock},
+        time::Instant,
+    };
+    struct Trace {
+        file: std::fs::File,
+        start: Instant,
+        rows: u32,
+    }
+    static TRACE: OnceLock<Option<Mutex<Trace>>> = OnceLock::new();
+    let Some(trace)=TRACE.get_or_init(|| {
+        let path=std::env::var_os("LYCORIS_SAVE_LOAD_PROBE")?;
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file)=>{
+                let _=writeln!(file,"owner,tick,wall_us,held,pressed,repeated,state,slot,first,cursor_x,cursor_y,cursor_moving,row_track,row_clock,marker_position,marker_target,marker_rate,marker_track,marker_clock,marker_slide,line_clock");
+                Some(Mutex::new(Trace {file,start:Instant::now(),rows:0}))
+            },
+            Err(error)=>{eprintln!("save-load.probe unavailable path={path:?}: {error}");None}
+        }
+    }) else {return};
+    let Ok(mut trace) = trace.lock() else { return };
+    if trace.rows >= 65536 {
+        return;
+    }
+    let wall = trace.start.elapsed().as_micros();
+    let mask = |v: Option<u16>| v.map(|v| v.to_string()).unwrap_or_default();
+    let point = state.cursor.unwrap_or([f32::NAN; 2]);
+    let row = state
+        .scroll
+        .as_ref()
+        .map(|(id, clock, _)| (*id, *clock))
+        .unwrap_or((0, 0.));
+    let _ = writeln!(
+        trace.file,
+        "{owner},{tick},{wall},{},{},{},\"{:?}\",{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        mask(held),
+        mask(pressed),
+        mask(repeated),
+        window.state(),
+        window.selected_slot(),
+        window.first_visible_slot(),
+        point[0],
+        point[1],
+        state.cursor_moving(),
+        row.0,
+        row.1,
+        state.scroll_current,
+        state.scroll_target,
+        state.scroll_rate,
+        state.scroll_anim,
+        state.scroll_clock,
+        state.scroll_slide.unwrap_or(f32::NAN),
+        state.line_clock
+    );
+    let _ = trace.file.flush();
+    trace.rows += 1;
+    if trace.rows == 65536 {
+        eprintln!("save-load.probe reached65536 rows; recording stopped");
+    }
+}
+// A zero step is the host's phase-observation operation, not a native Run.
+// Paf::advance intentionally handles a real Run crossing either clock boundary;
+// calling that helper at (0,0) would incorrectly complete a newly started track.
+fn advance_visual_track(track: &paf::Paf, clock: f32, step: f32) -> paf::Advance {
+    let mode = paf::LoopMode::from_flags((track.attribute >> 8) as u8);
+    if step == 0.0 {
+        paf::Advance {
+            clock,
+            reversed: false,
+            finished: matches!(mode, paf::LoopMode::Stop) && clock >= f32::from(track.duration),
+        }
+    } else {
+        track.advance(clock, step, mode)
+    }
+}
+fn selected_target(
+    page: &SaveLoadPage,
+    window: &SaveLoadWindow,
+    clocks: AnimationClocks,
+    mode: DisplayMode,
+) -> io::Result<Option<(bool, u8, paf::Primitive, [i16; 2])>> {
+    let (ask, row, id, animation, clock, object) = match window.state() {
+        State::Confirm { yes, .. } => (
+            true,
+            if *yes { 0 } else { 1 },
+            30,
+            32,
+            clocks.confirmation,
+            if *yes { 6 } else { 7 },
+        ),
+        State::CompletedLoad { choice } => {
+            let row = match choice {
+                LoadChoice::Continue => 0,
+                LoadChoice::StrongFromStart => 1,
+                LoadChoice::Cancel => 2,
+            };
+            (
+                true,
+                row + 2,
+                80,
+                82,
+                clocks.confirmation,
+                6 + usize::from(row),
+            )
+        }
+        State::Select => (
+            false,
+            window.selected_slot() - window.first_visible_slot(),
+            40,
+            42,
+            clocks.list,
+            21 + usize::from(window.selected_slot() - window.first_visible_slot()),
+        ),
+        _ => return Ok(None),
+    };
+    let plate = page.plate(id, animation, clock);
+    let primitive = plate
+        .evaluate(0.0, [0, 0])
+        .primitives
+        .get(object - 1)
+        .cloned()
+        .ok_or_else(|| io::Error::other("Save/Load cursor source target absent"))?;
+    Ok(Some((ask, row, primitive, page.offset(id, mode))))
+}
+fn approach(value: f32, target: f32, step: f32) -> f32 {
+    if value < target {
+        (value + step).min(target)
+    } else {
+        (value - step).max(target)
+    }
+}
+/// Native cursor six-frame zero-tangent Hermite; scrollbar SetNowItemIndex31E480
+/// and Work31DFC0. `window_settled` includes actual PAF/state-transition completion.
+#[allow(clippy::too_many_arguments)]
+pub fn advance_visual_state(
+    state: &mut SaveLoadVisualState,
+    page: &SaveLoadPage,
+    window: &SaveLoadWindow,
+    clocks: AnimationClocks,
+    mode: DisplayMode,
+    step: f32,
+    window_settled: bool,
+) -> io::Result<()> {
+    if !step.is_finite() || step < 0.0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Save/Load visual step must be finite and nonnegative",
+        ));
+    }
+    if let Some((member, clock, _)) = &mut state.scroll {
+        *clock += step;
+        if *clock >= f32::from(page.members[member].duration) {
+            state.scroll = None;
+        }
+    }
+    if let Some((ask, row, p, offset)) = selected_target(page, window, clocks, mode)? {
+        let position = p
+            .position
+            .ok_or_else(|| io::Error::other("Save/Load cursor target has no position"))?;
+        let size = p
+            .size
+            .ok_or_else(|| io::Error::other("Save/Load cursor target has no size"))?;
+        let scale = p.scale.unwrap_or([1.0, 1.0]);
+        let target = [
+            f32::from(position[0]) + f32::from(offset[0]),
+            f32::from(position[1]) + f32::from(offset[1]) + f32::from(size[1]) * scale[1] - 5.0,
+        ];
+        if state.point != Some((ask, row)) {
+            state.cursor_from = state.cursor.unwrap_or(target);
+            state.cursor_to = target;
+            state.cursor_elapsed = if state.cursor.is_some() { 0.0 } else { 6.0 };
+            state.point = Some((ask, row));
+            state.line_clock = 0.0;
+        }
+        if state.cursor_elapsed < 6.0 {
+            state.cursor_elapsed = (state.cursor_elapsed + step).min(6.0);
+            let t = state.cursor_elapsed / 6.0;
+            let h = t * t * (3.0 - 2.0 * t);
+            state.cursor = Some([
+                state.cursor_from[0] + (state.cursor_to[0] - state.cursor_from[0]) * h,
+                state.cursor_from[1] + (state.cursor_to[1] - state.cursor_from[1]) * h,
+            ]);
+        } else {
+            state.cursor = Some(target);
+            let line = &page.members[&8];
+            state.line_clock = advance_visual_track(line, state.line_clock, step).clock;
+        }
+    }
+
+    if step > 0.0 {
+        state.orbit.run(state.cursor, state.point.is_some());
+    }
+    if matches!(window.state(), State::Select) && !state.cursor_moving() {
+        state.highlight_row = Some(window.selected_slot() - window.first_visible_slot());
+    }
+    let list = page.plate(40, 42, clocks.list);
+    let prims = item_window_draw::primitives(&list);
+    let (Some(top), Some(bottom), Some(_anchor)) = (prims.first(), prims.get(23), prims.get(56))
+    else {
+        return Err(io::Error::other("Save/Load scroll anchors absent"));
+    };
+    let range = i32::from(bottom.position[1]) - i32::from(top.position[1]) + 1;
+    let marker = item_window_draw::primitives(&page.members[&64]);
+    let marker = marker
+        .get(1)
+        .ok_or_else(|| io::Error::other("Save/Load scrollbar marker absent"))?;
+    let hidden = -10.0 - f32::from(marker.size[0]);
+    let slide = state.scroll_slide.get_or_insert(hidden);
+    let selected = window.selected_slot();
+    let target = range as f32 / 98.0 * f32::from(selected - 1);
+    if state.scroll_index != Some(selected) || state.scroll_target != target {
+        state.scroll_target = target;
+        state.scroll_rate = state
+            .scroll_rate
+            .max((target - state.scroll_current).abs() / 10.0);
+        if *slide == hidden {
+            state.scroll_current = target;
+        }
+        // USA SetNowItemIndex31E638..31E67C: the first index starts state2;
+        // each accepted selection arms +120 and unpauses the retained track.
+        if state.scroll_index.is_none() {
+            state.scroll_anim = 62;
+            state.scroll_clock = 0.0;
+        }
+        state.scroll_changed = true;
+        state.scroll_paused = false;
+        state.scroll_index = Some(selected);
+    }
+    let shown = matches!(
+        window.state(),
+        State::Select
+            | State::Confirm { .. }
+            | State::ConfirmClosing { .. }
+            | State::CompletedLoad { .. }
+            | State::CompletedLoadClosing { .. }
+    );
+    if !shown || window_settled {
+        *slide = approach(*slide, if shown { 0.0 } else { hidden }, 4.0 * step);
+    }
+    // USA Work31E1D8..E278 selects base60+2 while moving down,
+    // base60+0 while moving up, and base60+4 at a settled end. SetState
+    // 31E420 does not restart a track while its state is unchanged.
+    let animation = if state.scroll_current < state.scroll_target {
+        Some(62)
+    } else if state.scroll_current > state.scroll_target {
+        Some(60)
+    } else if selected == 1 || selected == 99 {
+        Some(64)
+    } else {
+        None
+    };
+    if let Some(animation) = animation
+        && state.scroll_anim != animation
+    {
+        state.scroll_anim = animation;
+        state.scroll_clock = 0.0;
+        state.scroll_paused = false;
+    }
+    if animation == Some(64) {
+        state.scroll_changed = true;
+    }
+    state.scroll_current = approach(
+        state.scroll_current,
+        state.scroll_target,
+        state.scroll_rate * step,
+    );
+    if state.scroll_current == state.scroll_target {
+        state.scroll_rate = 0.0;
+    }
+    // Work31E280..31E2A4 consumes the latch or pauses. Motion of +EC does
+    // not keep the PAF running. A zero-step host observation is not a Run.
+    if step > 0.0 {
+        if !state.scroll_changed {
+            state.scroll_paused = true;
+        }
+        state.scroll_changed = false;
+        if !state.scroll_paused {
+            let track = &page.members[&state.scroll_anim];
+            state.scroll_clock = advance_visual_track(track, state.scroll_clock, step).clock;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compose(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &SaveLoadPage,
+    window: &SaveLoadWindow,
+    rows: &[RowMetadata],
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    mode: DisplayMode,
+    clocks: AnimationClocks,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    compose_inner(
+        None,
+        items,
+        images,
+        page,
+        window,
+        rows,
+        font,
+        raster,
+        mode,
+        clocks,
+        diagnostics,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub fn compose_with_state(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &SaveLoadPage,
+    window: &SaveLoadWindow,
+    rows: &[RowMetadata],
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    mode: DisplayMode,
+    _clocks: AnimationClocks,
+    diagnostics: &mut Vec<String>,
+    state: &SaveLoadVisualState,
+) -> io::Result<usize> {
+    compose_inner(
+        Some(state),
+        items,
+        images,
+        page,
+        window,
+        rows,
+        font,
+        raster,
+        mode,
+        state.clocks,
+        diagnostics,
+    )
+}
+
+fn apply_selected_row_colours(plate: &mut paf::Paf, selected: u8) -> io::Result<()> {
+    if selected >= 5 || plate.primitive_count < 5 {
+        return Err(io::Error::other(
+            "Save/Load selected background outside row pool",
+        ));
+    }
+    let records = (0..5u16)
+        .map(|row| {
+            let colour = if row == u16::from(selected) {
+                0x80dc_beb4u32
+            } else {
+                0x8080_8080
+            };
+            let operand = (0..4).flat_map(|_| colour.to_le_bytes()).collect();
+            paf::Record {
+                offset: 0,
+                primitive: row,
+                unknown: 0,
+                mask: 1 << 20,
+                bytes: 24,
+                commands: vec![paf::Command {
+                    slot: 10,
+                    field: paf::Field::CornerColours,
+                    kind: paf::CommandKind::Absolute,
+                    operand,
+                }],
+            }
+        })
+        .collect();
+    plate.blocks.push(paf::FrameBlock {
+        offset: 0,
+        timestamp: 0,
+        record_count: 5,
+        back_words: 0,
+        forward_words: 0,
+        records,
+        consumed: 132,
+    });
+    Ok(())
+}
+// The native controllers write sprite+14/+16 after the PAF has run;
+// a missing position command is therefore valid source data, not a zero origin.
+fn with_controller_position(
+    plate: &paf::Paf,
+    index: usize,
+    position: [f32; 2],
+) -> io::Result<paf::Paf> {
+    if index >= usize::from(plate.primitive_count) || position.iter().any(|v| !v.is_finite()) {
+        return Err(io::Error::other("Save/Load controller position invalid"));
+    }
+    let mut positioned = plate.clone();
+    // Native cursor31EF90/9C and scrollbar31E2C0/D4 use cvt.w.s,
+    // then store the signed halfword. Truncation shifts moving decorations.
+    let operand = position
+        .into_iter()
+        .flat_map(|v| (v.round_ties_even() as i32 as i16).to_le_bytes())
+        .collect();
+    positioned.blocks.push(paf::FrameBlock {
+        offset: 0,
+        timestamp: 0,
+        record_count: 1,
+        back_words: 0,
+        forward_words: 0,
+        consumed: 24,
+        records: vec![paf::Record {
+            offset: 0,
+            primitive: index as u16,
+            unknown: 0,
+            mask: 1 << 4,
+            bytes: 12,
+            commands: vec![paf::Command {
+                slot: 2,
+                field: paf::Field::Position,
+                kind: paf::CommandKind::Absolute,
+                operand,
+            }],
+        }],
+    });
+    Ok(positioned)
+}
+fn draw_object(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &SaveLoadPage,
+    plate: &paf::Paf,
+    index: usize,
+    position: [f32; 2],
+    scale: Option<[f32; 2]>,
+    priority: Option<u16>,
+    mode: DisplayMode,
+    sequence: &mut u32,
+) -> io::Result<()> {
+    let positioned = with_controller_position(plate, index, position)?;
+    let plate = &positioned;
+    let evaluated = plate.evaluate(0.0, [0, 0]);
+    let p = evaluated
+        .primitives
+        .get(index)
+        .ok_or_else(|| io::Error::other("Save/Load source visual object absent"))?;
+    let word = p
+        .page()
+        .ok_or_else(|| io::Error::other("Save/Load source visual page absent"))?;
+    let slot = word.texture_slot(0, 18);
+    let source = match slot {
+        1 => &page.pages[2],
+        17 => &page.pages[0],
+        18 => &page.pages[1],
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("Save/Load cursor texture{slot} unowned"),
+            ));
+        }
+    };
+    let b = word.binding(paf::PSMT8H);
+    let key = TextureKey {
+        id: 0xC52A_0000_0000_0000
+            | (u64::from(slot) << 32)
+            | (u64::from(b.clut_block) << 16)
+            | (u64::from(b.psm) << 8)
+            | u64::from(b.csa),
+        revision: 1,
+    };
+    let dimensions = if let Some(i) = images.iter().find(|i| i.key == key) {
+        i.dimensions
+    } else {
+        let rgba = source.rgba(&b, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
+        let size = rgba.dimensions;
+        images.push(OverlayImage::new(key, &rgba)?);
+        size
+    };
+    let mut overrides = vec![
+        paf_draw::PrimitiveOverride {
+            hide: true,
+            ..Default::default()
+        };
+        evaluated.primitives.len()
+    ];
+    overrides[index] = paf_draw::PrimitiveOverride {
+        show: true,
+        page: Some(paf_draw::PageRef { key, dimensions }),
+        scale,
+        ..Default::default()
+    };
+    let draw = paf_draw::SequenceDraw {
+        paf: plate,
+        clock: 0.0,
+        offset: [0, 0],
+        seed: window_attribute_seed(mode),
+        priority: priority.unwrap_or(p.depth.unwrap_or(995) as u16),
+        colour: None,
+        scale: None,
+        translate: [0, 0],
+    };
+    let composed = paf_draw::sequence_items_with(&draw, None, *sequence, &overrides)?;
+    *sequence = paf_draw::next_sequence(*sequence, &composed);
+    let start = items.len();
+    items.extend(composed.items);
+    widen_window_primitive(&mut items[start..], mode, plate, index);
+    Ok(())
+}
+fn draw_visuals(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &SaveLoadPage,
+    window: &SaveLoadWindow,
+    state: &SaveLoadVisualState,
+    clocks: AnimationClocks,
+    mode: DisplayMode,
+    sequence: &mut u32,
+) -> io::Result<()> {
+    if let Some((_, _, target, offset)) = selected_target(page, window, clocks, mode)? {
+        let feather_depth = page.members[&2]
+            .evaluate(0.0, [0, 0])
+            .primitives
+            .first()
+            .and_then(|p| p.depth)
+            .ok_or_else(|| io::Error::other("Save/Load feather depth absent"))?;
+        crate::cursor_orbit_draw::draw(
+            items,
+            &state.orbit.orbit,
+            feather_depth.wrapping_add(1) as u16,
+            mode,
+            sequence,
+        );
+        if !state.cursor_moving() {
+            let line = page.plate(4, 8, state.line_clock);
+            let source = line.evaluate(0.0, [0, 0]);
+            let p = source
+                .primitives
+                .first()
+                .ok_or_else(|| io::Error::other("Save/Load line absent"))?;
+            let size = p
+                .size
+                .ok_or_else(|| io::Error::other("Save/Load line size absent"))?;
+            let target_size = target.size.unwrap_or([0, 0]);
+            let target_scale = target.scale.unwrap_or([1.0, 1.0]);
+            let position = target.position.unwrap_or([0, 0]);
+            if size.contains(&0) {
+                return Err(io::Error::other("Save/Load line divisor is zero"));
+            }
+            draw_object(
+                items,
+                images,
+                page,
+                &line,
+                0,
+                [
+                    f32::from(position[0]) + f32::from(offset[0]),
+                    f32::from(position[1]) + f32::from(offset[1]),
+                ],
+                Some([
+                    f32::from(target_size[0]) * target_scale[0] / f32::from(size[0]),
+                    f32::from(target_size[1]) * target_scale[1] / f32::from(size[1]),
+                ]),
+                Some(target.depth.unwrap_or(995).saturating_sub(1) as u16),
+                mode,
+                sequence,
+            )?;
+        }
+        if let Some(position) = state.cursor {
+            draw_object(
+                items,
+                images,
+                page,
+                &page.members[&2],
+                0,
+                position,
+                None,
+                None,
+                mode,
+                sequence,
+            )?;
+        }
+    }
+    if state.scroll_index.is_some() {
+        let list = page.plate(40, 42, clocks.list);
+        let p = item_window_draw::primitives(&list);
+        let top = &p[0];
+        let anchor = &p[56];
+        let marker = page.plate(
+            64,
+            if state.scroll_anim == 0 {
+                64
+            } else {
+                state.scroll_anim
+            },
+            state.scroll_clock,
+        );
+        let m = item_window_draw::primitives(&marker);
+        let hidden = -10.0 - f32::from(m[1].size[0]);
+        let slide = state.scroll_slide.unwrap_or(hidden);
+        if slide != hidden {
+            let offset = page.offset(40, mode);
+            let quarter = (f32::from(top.size[1]) * top.scale[1]) as i32 >> 2;
+            let x = (f32::from(anchor.position[0]) + f32::from(anchor.size[0]) * anchor.scale[0]
+                - 10.0)
+                .round_ties_even() as i32;
+            draw_object(
+                items,
+                images,
+                page,
+                &marker,
+                1,
+                [
+                    x as f32 + slide + f32::from(offset[0]),
+                    f32::from(top.position[1]) - quarter as f32
+                        + state.scroll_current
+                        + f32::from(offset[1]),
+                ],
+                None,
+                Some(anchor.depth.saturating_add(2) as u16),
+                mode,
+                sequence,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/save_load_draw/platform_text_tests.rs"]
+mod platform_text_tests;

@@ -1,0 +1,409 @@
+use super::window::WindowInput;
+use crate::flags::EventFlags;
+
+pub const VISIBLE_ROWS: usize = 10;
+pub const MISSION_MESSAGE_DATA: u16 = 1;
+pub const MISSION_FLAG_BASE: u32 = 7500;
+pub const LIST_TRANSITION: f32 = 9.0;
+pub const MODAL_TRANSITION: f32 = 11.0;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MissionRow {
+    pub mission: u8,
+    pub status: u8,
+}
+#[must_use]
+pub fn rows(flags: &EventFlags) -> Vec<MissionRow> {
+    let mut rows = (1u8..=50)
+        .filter_map(|mission| {
+            let first = MISSION_FLAG_BASE + 2 * u32::from(mission - 1);
+            let status = u8::from(flags.get(first)) | (u8::from(flags.get(first + 1)) << 1);
+            (status != 0).then_some(MissionRow { mission, status })
+        })
+        .collect::<Vec<_>>();
+    // ShellSortUpper0x38CC50 swaps when the later unsigned key is smaller.
+    rows.sort_by_key(|row| (u32::from(row.status) << 16) | u32::from(row.mission - 1));
+    rows
+}
+
+#[must_use]
+pub fn ongoing_count(rows: &[MissionRow]) -> u32 {
+    rows.iter()
+        .filter(|row| row.mission < 50 && row.status == 1)
+        .count() as u32
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissionPhase {
+    Waiting,
+    Entering,
+    Active,
+    Exiting,
+    Finished,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissionFocus {
+    List,
+    TakeAsk,
+    EndAsk,
+    CurrentDetail,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissionSnapshot {
+    pub rows: Vec<MissionRow>,
+    pub cursor: usize,
+    pub first: usize,
+    pub current_mission: u8,
+    pub selected_mission: Option<u8>,
+    pub phase: MissionPhase,
+    pub focus: MissionFocus,
+    pub yes: bool,
+    pub scroll_from: Option<usize>,
+    pub outgoing_focus: Option<MissionFocus>,
+    pub outgoing_mission: Option<u8>,
+    pub outgoing_yes: bool,
+    clock_bits: u32,
+    focus_clock_bits: u32,
+    scroll_clock_bits: u32,
+    outgoing_clock_bits: u32,
+}
+impl MissionSnapshot {
+    #[must_use]
+    pub fn clock(&self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+    #[must_use]
+    pub fn focus_clock(&self) -> f32 {
+        f32::from_bits(self.focus_clock_bits)
+    }
+    #[must_use]
+    pub fn scroll_clock(&self) -> f32 {
+        f32::from_bits(self.scroll_clock_bits)
+    }
+    #[must_use]
+    pub fn outgoing_clock(&self) -> f32 {
+        f32::from_bits(self.outgoing_clock_bits)
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissionWindow {
+    pub rows: Vec<MissionRow>,
+    pub cursor: usize,
+    pub first: usize,
+    pub current_mission: u8,
+    pub phase: MissionPhase,
+    pub focus: MissionFocus,
+    pub yes: bool,
+    pub result: i32,
+    ongoing: u32,
+    clock_bits: u32,
+    focus_clock_bits: u32,
+    detail_dwell_bits: u32,
+    pending_mission: Option<u32>,
+    suspended: bool,
+    visible: bool,
+    scroll_from: Option<usize>,
+    scroll_clock_bits: u32,
+    outgoing_focus: Option<MissionFocus>,
+    outgoing_clock_bits: u32,
+    outgoing_mission: Option<u8>,
+    outgoing_yes: bool,
+    pending_sounds: Vec<u16>,
+}
+impl Default for MissionWindow {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            cursor: 0,
+            first: 0,
+            current_mission: 0,
+            phase: MissionPhase::Waiting,
+            focus: MissionFocus::List,
+            yes: true,
+            result: -1,
+            ongoing: 0,
+            clock_bits: 0,
+            focus_clock_bits: 0,
+            detail_dwell_bits: 0,
+            pending_mission: None,
+            suspended: false,
+            visible: true,
+            scroll_from: None,
+            scroll_clock_bits: 0,
+            outgoing_focus: None,
+            outgoing_clock_bits: 0,
+            outgoing_mission: None,
+            outgoing_yes: true,
+            pending_sounds: Vec::new(),
+        }
+    }
+}
+impl MissionWindow {
+    pub fn set_session(&mut self, rows: &[MissionRow], current_mission: u32) {
+        self.ongoing = ongoing_count(rows);
+        if !matches!(self.phase, MissionPhase::Waiting | MissionPhase::Finished) {
+            return;
+        }
+        self.rows = rows.to_vec();
+        self.current_mission = u8::try_from(current_mission)
+            .ok()
+            .filter(|n| (1..=50).contains(n))
+            .unwrap_or(0);
+    }
+    pub fn send(&mut self, message: i32) -> bool {
+        match message {
+            3 => self.visible = true,
+            4 => self.visible = false,
+            8 => self.suspended = true,
+            9 => self.suspended = false,
+            11 if matches!(self.phase, MissionPhase::Waiting | MissionPhase::Finished) => {
+                self.pending_sounds.push(15);
+                self.phase = MissionPhase::Entering;
+                self.clock_bits = 0;
+                self.focus_clock_bits = 0;
+                self.result = 0;
+                self.cursor = 0;
+                self.first = 0;
+                self.yes = true;
+                self.scroll_from = None;
+                self.outgoing_focus = None;
+                self.focus = if self.current_mission == 0 {
+                    MissionFocus::List
+                } else {
+                    MissionFocus::CurrentDetail
+                };
+                self.detail_dwell_bits = 60.0f32.to_bits();
+            }
+            12 => self.begin_exit(),
+            2 | 5 | 6 | 7 | 10 | 11 | 13 | 1000 | 1001 => {}
+            _ => return false,
+        }
+        true
+    }
+    fn begin_exit(&mut self) {
+        if matches!(self.phase, MissionPhase::Entering | MissionPhase::Active) {
+            self.phase = MissionPhase::Exiting;
+            self.clock_bits = 0;
+        }
+    }
+    fn open_focus(&mut self, focus: MissionFocus) {
+        if focus == MissionFocus::List && self.focus != MissionFocus::List {
+            self.outgoing_focus = Some(self.focus);
+            self.outgoing_clock_bits = 0;
+            self.outgoing_mission = self.rows.get(self.cursor).map(|r| r.mission);
+            self.outgoing_yes = self.yes;
+        }
+        self.focus = focus;
+        self.focus_clock_bits = 0;
+        self.yes = true;
+    }
+    fn keep_visible(&mut self, animate: bool) {
+        let old = self.first;
+        if self.cursor < self.first {
+            self.first = self.cursor;
+        }
+        if self.cursor >= self.first + VISIBLE_ROWS {
+            self.first = self.cursor + 1 - VISIBLE_ROWS;
+        }
+        if animate && old != self.first {
+            self.scroll_from = Some(old);
+            self.scroll_clock_bits = 0;
+        }
+    }
+    pub fn run(&mut self, sync: f32, input: Option<WindowInput>) {
+        if self.suspended {
+            return;
+        }
+        let sync = sync.max(0.0);
+        match self.phase {
+            MissionPhase::Entering | MissionPhase::Exiting => {
+                self.clock_bits = (f32::from_bits(self.clock_bits) + sync).to_bits();
+                let duration = if self.focus == MissionFocus::List {
+                    LIST_TRANSITION
+                } else {
+                    MODAL_TRANSITION
+                };
+                if f32::from_bits(self.clock_bits) >= duration {
+                    self.phase = if self.phase == MissionPhase::Entering {
+                        MissionPhase::Active
+                    } else {
+                        MissionPhase::Finished
+                    };
+                    self.clock_bits = 0;
+                    if self.phase == MissionPhase::Finished {
+                        self.result = -1;
+                    }
+                }
+            }
+            MissionPhase::Active => {
+                if self.result != 0 {
+                    return;
+                }
+                if self.outgoing_focus.is_some() {
+                    self.outgoing_clock_bits =
+                        (f32::from_bits(self.outgoing_clock_bits) + sync).to_bits();
+                    if f32::from_bits(self.outgoing_clock_bits) >= MODAL_TRANSITION {
+                        self.outgoing_focus = None;
+                    }
+                }
+                if self.scroll_from.is_some() {
+                    self.scroll_clock_bits =
+                        (f32::from_bits(self.scroll_clock_bits) + sync).to_bits();
+                    if f32::from_bits(self.scroll_clock_bits) < LIST_TRANSITION {
+                        return;
+                    }
+                    self.scroll_from = None;
+                }
+                self.focus_clock_bits = (f32::from_bits(self.focus_clock_bits) + sync).to_bits();
+                if self.focus == MissionFocus::CurrentDetail {
+                    let dwell = f32::from_bits(self.detail_dwell_bits) - sync;
+                    self.detail_dwell_bits = dwell.to_bits();
+                    // Native0x38F648 tests strictly<0, then the Cross edge.
+                    if dwell < 0.0 && input == Some(WindowInput::Confirm) {
+                        self.begin_exit();
+                    }
+                    return;
+                }
+                if self.focus != MissionFocus::List
+                    && f32::from_bits(self.focus_clock_bits) < MODAL_TRANSITION
+                {
+                    return;
+                }
+                match self.focus {
+                    MissionFocus::List => match input {
+                        Some(WindowInput::Up) => {
+                            let old = self.cursor;
+                            self.cursor = self.cursor.saturating_sub(1);
+                            self.keep_visible(true);
+                            if self.cursor != old {
+                                self.pending_sounds.push(0);
+                            }
+                        }
+                        Some(WindowInput::Down) => {
+                            let old = self.cursor;
+                            self.cursor = (self.cursor + 1).min(self.rows.len().saturating_sub(1));
+                            self.keep_visible(true);
+                            if self.cursor != old {
+                                self.pending_sounds.push(0);
+                            }
+                        }
+                        Some(button @ (WindowInput::PreviousTab | WindowInput::NextTab)) => {
+                            if let Some(cursor) = super::list_navigation::shoulder_cursor(
+                                self.cursor,
+                                self.rows.len(),
+                                VISIBLE_ROWS,
+                                button == WindowInput::NextTab,
+                            ) && cursor != self.cursor
+                            {
+                                self.cursor = cursor;
+                                self.keep_visible(false);
+                                self.pending_sounds.push(0);
+                            }
+                        }
+                        Some(WindowInput::Confirm)
+                            if self
+                                .rows
+                                .get(self.cursor)
+                                .is_some_and(|row| row.status == 1) =>
+                        {
+                            self.pending_sounds.push(1);
+                            self.open_focus(MissionFocus::TakeAsk);
+                        }
+                        Some(WindowInput::Confirm) => self.pending_sounds.push(3),
+                        Some(WindowInput::Cancel) => {
+                            self.pending_sounds.push(2);
+                            self.open_focus(MissionFocus::EndAsk);
+                        }
+                        _ => {}
+                    },
+                    MissionFocus::TakeAsk | MissionFocus::EndAsk => match input {
+                        Some(WindowInput::Up) => {
+                            if !self.yes {
+                                self.yes = true;
+                                self.pending_sounds.push(0);
+                            }
+                        }
+                        Some(WindowInput::Down) => {
+                            if self.yes {
+                                self.yes = false;
+                                self.pending_sounds.push(0);
+                            }
+                        }
+                        Some(choice @ (WindowInput::Confirm | WindowInput::Cancel)) => {
+                            self.pending_sounds.push(if choice == WindowInput::Confirm {
+                                1
+                            } else {
+                                2
+                            });
+                            let accept = if choice == WindowInput::Cancel {
+                                self.focus == MissionFocus::EndAsk
+                            } else {
+                                self.yes
+                            };
+                            if accept {
+                                if self.focus == MissionFocus::TakeAsk {
+                                    if let Some(row) = self.rows.get(self.cursor) {
+                                        self.pending_mission = Some(u32::from(row.mission));
+                                        self.result = 1;
+                                    }
+                                } else {
+                                    self.result = 2;
+                                }
+                            } else {
+                                self.open_focus(MissionFocus::List);
+                            }
+                        }
+                        _ => {}
+                    },
+                    MissionFocus::CurrentDetail => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    pub fn take_mission_change(&mut self) -> Option<u32> {
+        self.pending_mission.take()
+    }
+    /// Drain the native bank-0 KEEPSE ids emitted since the previous drain.
+    pub fn take_sounds(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.pending_sounds)
+    }
+
+    #[must_use]
+    pub const fn window_status(&self) -> i32 {
+        self.visible as i32 | ((self.suspended as i32) << 1)
+    }
+    #[must_use]
+    pub fn index_number(&self) -> u32 {
+        self.ongoing
+    }
+    #[must_use]
+    pub fn accepting_input(&self) -> bool {
+        !self.suspended
+            && self.result == 0
+            && self.phase == MissionPhase::Active
+            && self.scroll_from.is_none()
+            && (self.focus == MissionFocus::List
+                || f32::from_bits(self.focus_clock_bits) >= MODAL_TRANSITION)
+    }
+    #[must_use]
+    pub fn snapshot(&self) -> Option<MissionSnapshot> {
+        (self.visible && !matches!(self.phase, MissionPhase::Waiting | MissionPhase::Finished))
+            .then(|| MissionSnapshot {
+                rows: self.rows.clone(),
+                cursor: self.cursor,
+                first: self.first,
+                current_mission: self.current_mission,
+                selected_mission: self.rows.get(self.cursor).map(|r| r.mission),
+                phase: self.phase,
+                focus: self.focus,
+                yes: self.yes,
+                clock_bits: self.clock_bits,
+                focus_clock_bits: self.focus_clock_bits,
+                scroll_from: self.scroll_from,
+                scroll_clock_bits: self.scroll_clock_bits,
+                outgoing_focus: self.outgoing_focus,
+                outgoing_clock_bits: self.outgoing_clock_bits,
+                outgoing_mission: self.outgoing_mission,
+                outgoing_yes: self.outgoing_yes,
+            })
+    }
+}

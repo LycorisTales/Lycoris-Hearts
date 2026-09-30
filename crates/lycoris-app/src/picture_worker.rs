@@ -1,0 +1,3865 @@
+use crate::{
+    map_view::{EnvironmentControls, PreparedMap},
+    metrics::StageSamples,
+    playback::{
+        CameraPlan, MapPlacement, PacketSlot, PictureSelector, ScenePlacement, SelectionBasis,
+        SnapshotMailbox,
+    },
+};
+use lycoris_core::{DiskIndex, GameBuild, Tick};
+use lycoris_engine::{animation_driver::TRACK_NAME_BYTES, session::TickSnapshot};
+use lycoris_formats::source::{AssetSource, DEFAULT_READ_LIMIT, open_source};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::PathBuf,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+/// The admission/hold transition log.
+///
+/// `LYCORIS_ADMISSION_TRACE=1` makes the three actors of first-picture
+/// admission — [`crate::cutscene_view::PlaybackRuntime::poll`]'s preload arm,
+/// this module's [`LoadingService`] and the picture worker's own held-tick
+/// settle — each announce their transitions on stderr with a millisecond
+/// stamp. It exists because the admission deadlock this module fixes is a
+/// *timing* question ("which arm ran, when the package was requested, when the
+/// cache filled") that no counter in the report can answer after the fact.
+///
+/// Off by default and read once: a disabled trace costs one relaxed atomic
+/// load per call site.
+pub mod admission_trace {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    static ENABLED: AtomicBool = AtomicBool::new(false);
+    static ORIGIN: OnceLock<Option<Instant>> = OnceLock::new();
+
+    fn origin() -> Option<&'static Instant> {
+        ORIGIN
+            .get_or_init(|| {
+                let value = std::env::var_os("LYCORIS_ADMISSION_TRACE")?;
+                if value.is_empty() || value == "0" || value == "off" {
+                    return None;
+                }
+                ENABLED.store(true, Ordering::Release);
+                Some(Instant::now())
+            })
+            .as_ref()
+    }
+
+    /// True once the environment has been read and the trace is on.
+    #[must_use]
+    pub fn enabled() -> bool {
+        origin().is_some()
+    }
+
+    /// One transition row: `admission.trace <ms> <who>: <what>`.
+    pub fn record(who: &str, what: &str) {
+        if let Some(origin) = origin() {
+            eprintln!(
+                "admission.trace {:9.3} {who}: {what}",
+                origin.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+
+    /// Repeated observations are not admission transitions. Preserve their
+    /// occurrence count without making every ready actor wait for stderr.
+    pub(super) fn sample_repetition(count: &mut u64) -> bool {
+        *count = count.saturating_add(1);
+        count.is_power_of_two()
+    }
+}
+
+/// Plan section 3: "Use a 512 MiB unreferenced-evictable asset cache; report
+/// active allocations separately."
+pub const PACKAGE_CACHE_BYTES: usize = 512 * 1024 * 1024;
+/// Read limit for one package. A package needing more is a finding.
+const PACKAGE_LIMIT: usize = 16 * 1024 * 1024;
+/// Read limit for one map archive. `map-scene.md`'s corpus row puts the largest
+/// shipped archive far inside this; an archive needing more is a finding, not a
+/// silently truncated scene.
+const MAP_LIMIT: usize = 32 * 1024 * 1024;
+/// Retained per-tick preparation rows.
+const MAX_PICTURE_ROWS: usize = 32_768;
+/// Retained diagnostic lines.
+const MAX_DIAGNOSTICS: usize = 256;
+/// The longest this worker sleeps when nothing is eligible.
+///
+/// A ceiling, not a period: the wait is normally the time to the next tick
+/// boundary, and this only bounds a clock that has stopped (a paused session,
+/// an endpoint that stopped calling back) so the loop still observes `stop`.
+const MAILBOX_WAIT: Duration = Duration::from_millis(4);
+
+const HELD_PICTURE_SETTLE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Poll interval while a held tick's packages are read.
+const HELD_PICTURE_SETTLE_POLL: Duration = Duration::from_millis(1);
+
+const ACTOR_MODEL_INDEX_BASE: u32 = crate::map_view::MAP_MODEL_INDEX + 1;
+
+struct ParticleSource<'a> {
+    pack: &'a std::sync::Arc<lycoris_engine::world::MapParticlePack>,
+    bindings: Vec<(usize, usize)>,
+    model_index: u32,
+    owner: String,
+    drawn: bool,
+    colour_rate: [f32; 4],
+    object_colour_rates: &'a [[f32; 4]],
+    object_rates_complete: bool,
+    node_visibility: &'a [lycoris_engine::session::NodeVisibilityPresentation],
+}
+
+fn particle_node_visible(
+    values: &[lycoris_engine::session::NodeVisibilityPresentation],
+    node: usize,
+) -> bool {
+    !values.iter().any(|visibility| {
+        usize::try_from(visibility.node).ok() == Some(node)
+            && visibility.value < lycoris_render::pose::VISIBILITY_THRESHOLD
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The bounded loading service
+// ---------------------------------------------------------------------------
+
+/// What the loading service knows about one entity package.
+#[derive(Debug, Clone)]
+pub enum PackageState {
+    /// Queued or being read. The pipeline is in explicit buffering while any
+    /// placement is here, and plan section 3 makes that a gate failure rather
+    /// than an invisible wait.
+    Pending,
+    Ready {
+        address: String,
+        bytes: Arc<Vec<u8>>,
+        prepared_materials: Option<Arc<crate::materials::PreparedMaterials>>,
+    },
+    /// Named, not silently skipped: the reason travels into the packet's
+    /// diagnostics and into the reduced-effects report.
+    Unavailable { reason: String },
+}
+
+/// What the loading service knows about one prepared map scene.
+///
+/// The second job kind, on the **same** bounded service: plan section 3 names
+/// one coordinator, and a map that opened its own would be a second reader over
+/// the same read-only source with its own unbounded queue — the shape
+/// `runtime-modules-audit.md` finding 1 records.
+#[derive(Debug, Clone)]
+pub enum MapState {
+    Pending,
+    Ready(Arc<PreparedMapScene>),
+    /// Named, not silently skipped. A map id the datacenter addresses no
+    /// archive for lands here too: absent is a fact, not an error to swallow.
+    Unavailable {
+        reason: String,
+    },
+}
+
+/// One prepared map scene, ready to be drawn under the actors.
+///
+/// It carries the structural preparation and authored manager light list once
+/// per `(map, revision)`. The picture worker clones that list and applies the
+/// current snapshot's day-frame ambient, rates and pose. `notes` are the
+/// preparation's own disclosures, which travel into packet diagnostics.
+#[derive(Debug)]
+pub struct PreparedMapScene {
+    pub map: u32,
+    /// The preparation revision this entry is keyed by
+    /// ([`EnvironmentControls::revision`]).
+    pub revision: u64,
+    pub prepared: Arc<PreparedMap>,
+    pub prepared_materials: Option<Arc<crate::materials::PreparedMaterials>>,
+    pub lights: Option<crate::materials::LightBindings>,
+    /// The `(tree ordinal, node)` hide list resolved once, so a rebuild does
+    /// not walk the placements again.
+    pub hidden_nodes: Vec<(usize, u32)>,
+    pub notes: Vec<String>,
+    /// What this entry costs the 512 MiB cache.
+    pub bytes: usize,
+}
+
+impl PreparedMapScene {
+    /// One line for the report: what the map contributes to a picture.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        format!(
+            "map {} (disk {}, revision {:#018x}) · {} · receiver {} · {} node(s) hidden by the \
+             entry script · {}",
+            self.map,
+            self.prepared.disk,
+            self.revision,
+            self.prepared.summary(),
+            self.prepared.is_receiver(),
+            self.hidden_nodes.len(),
+            match &self.lights {
+                Some(lights) => format!(
+                    "{} authored light(s), ambient {:?} from {:?}",
+                    lights.lights.len(),
+                    lights.ambient,
+                    lights.ambient_source
+                ),
+                None => "no authored light bound, so every record keeps its stored vertex colour"
+                    .to_owned(),
+            },
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PackageKey {
+    pub disk: u32,
+    pub selector: Option<u8>,
+}
+
+impl PackageKey {
+    /// The selector as a report writes it: the number, or `default` for the
+    /// package's own first non-empty entry.
+    fn model(self) -> String {
+        self.selector
+            .map_or_else(|| "default".to_owned(), |selector| selector.to_string())
+    }
+}
+
+/// The kind-0 entry slot a resolved package address names.
+///
+/// The address form is [`PackageResolver::load`]'s own: `<disk>#0.<entry>/1~0`.
+fn entry_of_address(address: &str) -> Option<u8> {
+    address
+        .split_once("#0.")?
+        .1
+        .split_once('/')?
+        .0
+        .parse::<u8>()
+        .ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MapKey {
+    pub map: u32,
+    pub revision: u64,
+}
+
+/// One queued job. The queue is bounded by what preparation discovered plus the
+/// map the session displays, both of which are finite.
+enum Job {
+    Package {
+        entity: u32,
+        key: PackageKey,
+    },
+    Map {
+        key: MapKey,
+        controls: EnvironmentControls,
+    },
+
+    MapBatch {
+        keys: Vec<MapKey>,
+        controls: EnvironmentControls,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LoadingStats {
+    pub requested: u64,
+    pub loaded: u64,
+    pub failed: u64,
+    pub evicted: u64,
+
+    pub material_bytes: usize,
+    pub material_pixels: usize,
+    pub materials_decoded: usize,
+    pub materials_deferred: usize,
+    /// Map jobs, counted apart from entity packages so a report can say which
+    /// half of the service did what.
+    pub maps_requested: u64,
+    pub maps_loaded: u64,
+    pub maps_failed: u64,
+    pub maps_evicted: u64,
+    /// Maps requested that the `PreparedEvent` dependency list did not name.
+    /// Plan section 3: an unexpected dependency enters explicit buffering, and
+    /// any such buffering fails uninterrupted-playback acceptance.
+    pub maps_undiscovered: u64,
+    /// Bytes currently referenced by a cache entry, entity packages and
+    /// prepared maps together: one 512 MiB budget, as the plan states it.
+    pub active_bytes: usize,
+    pub peak_bytes: usize,
+    /// Jobs still queued, both kinds. The queue is bounded by what preparation
+    /// discovered plus the maps the session displays, so this is a number a
+    /// report states rather than a length that could grow
+    /// (`runtime-modules-audit.md` finding 1).
+    pub queued: usize,
+}
+
+struct LoadingState {
+    packages: BTreeMap<PackageKey, PackageState>,
+    /// A default request (`selector: None`) that resolved to kind-0 entry `e`,
+    /// pointing at `(disk, Some(e))`. It keeps one cache entry, one charge and
+    /// one eviction per model while letting both spellings of the same model
+    /// find it.
+    aliases: BTreeMap<PackageKey, PackageKey>,
+    maps: BTreeMap<MapKey, MapState>,
+    /// Map ids `PreparedEvent`'s dependency list named. A request for anything
+    /// else is counted and reported.
+    discovered_maps: std::collections::BTreeSet<u32>,
+    queue: std::collections::VecDeque<Job>,
+    stats: LoadingStats,
+    /// Bounded diagnostic counters for pending/ready/unavailable/closed/absent
+    /// repeated requests. Cache, readiness and request statistics are separate.
+    traced_known_requests: [u64; 5],
+    closed: bool,
+    /// Why the coordinator could not open the game source, when that is what
+    /// closed it. A source that cannot be opened used to close the service and
+    /// leave every caller with "visual loader stopped before startup
+    /// completed", which named neither the source nor the check that refused
+    /// it; the workspace then sat at "preparing" with nothing to read. This is
+    /// the reason, and it is reported ahead of the generic closed message.
+    source_failure: Option<String>,
+}
+
+impl LoadingState {
+    fn prepared_materials(&self) -> impl Iterator<Item = &crate::materials::PreparedMaterials> {
+        self.packages
+            .values()
+            .filter_map(|entry| match entry {
+                PackageState::Ready {
+                    prepared_materials, ..
+                } => prepared_materials.as_deref(),
+                _ => None,
+            })
+            .chain(self.maps.values().filter_map(|entry| match entry {
+                MapState::Ready(scene) => scene.prepared_materials.as_deref(),
+                _ => None,
+            }))
+    }
+}
+
+/// One source-read coordinator over a read-only source.
+///
+/// Requests are keyed by disk file. The queue is bounded by the number of
+/// distinct entity packages an event can name, which preparation already
+/// discovered, so it cannot grow without limit
+/// (`runtime-modules-audit.md` finding 1).
+pub struct LoadingService {
+    pub preparation: Option<Arc<lycoris_session_assets::preparation_service::Service>>,
+    state: Mutex<LoadingState>,
+    signal: Condvar,
+    stop: AtomicBool,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl LoadingService {
+    /// The service with no thread and no source: the queue, the two caches and
+    /// the byte budget, which is everything but the reading.
+    ///
+    /// [`Self::spawn`] is this plus the coordinator thread. Keeping the two
+    /// apart is what lets the queueing, keying and eviction rules be exercised
+    /// without a game path — the rules are the part plan section 3 fixes.
+    fn idle() -> Arc<Self> {
+        Arc::new(Self {
+            preparation: lycoris_session_assets::preparation_service::Config::from_environment()
+                .map(lycoris_session_assets::preparation_service::Service::new),
+            state: Mutex::new(LoadingState {
+                packages: BTreeMap::new(),
+                aliases: BTreeMap::new(),
+                maps: BTreeMap::new(),
+                discovered_maps: std::collections::BTreeSet::new(),
+                queue: std::collections::VecDeque::new(),
+                stats: LoadingStats::default(),
+                traced_known_requests: [0; 5],
+                closed: false,
+                source_failure: None,
+            }),
+            signal: Condvar::new(),
+            stop: AtomicBool::new(false),
+            thread: Mutex::new(None),
+        })
+    }
+
+    /// `build` is accepted for the caller's symmetry with the session; the
+    /// resolver keys the datacenter by disk file, which needs no build.
+    pub fn spawn(game_path: PathBuf, _build: GameBuild) -> Arc<Self> {
+        let service = Self::idle();
+        let worker = Arc::clone(&service);
+        let handle = std::thread::Builder::new()
+            .name("lycoris-loading".to_owned())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    Arc::clone(&worker).run(game_path)
+                }));
+                if let Some(preparation) = &worker.preparation {
+                    preparation.close(if result.is_err() {
+                        "map preparation worker panicked"
+                    } else {
+                        "map preparation worker stopped"
+                    });
+                }
+                if let Ok(mut state) = worker.state.lock() {
+                    state.closed = true;
+                    if result.is_err() {
+                        state.source_failure = Some("loading worker panicked".to_owned());
+                    }
+                }
+                worker.signal.notify_all();
+            })
+            .ok();
+        if handle.is_none()
+            && let Ok(mut state) = service.state.lock()
+        {
+            state.closed = true;
+            state.source_failure = Some("loading worker could not start".to_owned());
+            if let Some(preparation) = &service.preparation {
+                preparation.close("map preparation worker could not start");
+            }
+        }
+        if let Ok(mut slot) = service.thread.lock() {
+            *slot = handle;
+        }
+        service
+    }
+
+    pub fn request(&self, entity: u32, disk: DiskIndex, selector: Option<u8>) {
+        let key = PackageKey {
+            disk: disk.0,
+            selector,
+        };
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.closed || state.packages.contains_key(&key) || state.aliases.contains_key(&key) {
+            if admission_trace::enabled() {
+                let known = state.aliases.get(&key).copied().unwrap_or(key);
+                let (state_index, state_name) = match state.packages.get(&known) {
+                    Some(PackageState::Pending) => (0, "pending"),
+                    Some(PackageState::Ready { .. }) => (1, "ready"),
+                    Some(PackageState::Unavailable { .. }) => (2, "unavailable"),
+                    None if state.closed => (3, "closed"),
+                    None => (4, "absent"),
+                };
+                let report = admission_trace::sample_repetition(
+                    &mut state.traced_known_requests[state_index],
+                );
+                let count = state.traced_known_requests[state_index];
+                drop(state);
+                if report {
+                    admission_trace::record(
+                        "loading",
+                        &format!(
+                            "repeated {state_name} requests count={count}; latest entity {entity} disk {} selector {:?}; no new admission",
+                            disk.0, key.selector
+                        ),
+                    );
+                }
+            }
+            return;
+        }
+        state.packages.insert(key, PackageState::Pending);
+        state.queue.push_back(Job::Package { entity, key });
+        state.stats.requested = state.stats.requested.saturating_add(1);
+        let requested = state.stats.requested;
+        let queued = state.queue.len();
+        drop(state);
+        admission_trace::record(
+            "loading",
+            &format!(
+                "request entity {entity} disk {} selector {:?} queued (requested {requested}, \
+                 queue {queued})",
+                disk.0, key.selector
+            ),
+        );
+        self.signal.notify_all();
+    }
+
+    pub fn get(&self, disk: DiskIndex, selector: Option<u8>) -> Option<PackageState> {
+        let key = PackageKey {
+            disk: disk.0,
+            selector,
+        };
+        let state = self.state.lock().ok()?;
+        let key = state.aliases.get(&key).copied().unwrap_or(key);
+        state.packages.get(&key).cloned()
+    }
+
+    /// Record the map ids `PreparedEvent`'s dependency list named, before the
+    /// first Run. A later request for a map outside this set is the
+    /// "unexpected dependency" plan section 3 makes an explicit buffering state
+    /// and a gate failure, so it is counted and named rather than served
+    /// silently.
+    pub fn discover_maps(&self, maps: &[u32]) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        for map in maps {
+            state.discovered_maps.insert(*map);
+        }
+    }
+
+    fn preload_maps(&self, maps: &[u32], controls: EnvironmentControls) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.closed {
+            return;
+        }
+        let mut pending = Vec::new();
+        for &map in maps {
+            state.discovered_maps.insert(map);
+            let key = MapKey {
+                map,
+                revision: controls.revision(),
+            };
+            if state.maps.contains_key(&key) {
+                continue;
+            }
+            state.maps.insert(key, MapState::Pending);
+            state.stats.maps_requested = state.stats.maps_requested.saturating_add(1);
+            pending.push(key);
+        }
+        // Retain at most four decoded results until validation, rather than
+        // accumulating a whole dependency graph outside cache accounting.
+        for keys in pending.chunks(4) {
+            state.queue.push_back(Job::MapBatch {
+                keys: keys.to_vec(),
+                controls,
+            });
+        }
+        drop(state);
+        self.signal.notify_all();
+    }
+
+    /// Ask for one map archive, structurally prepared under `controls`.
+    ///
+    /// Returns the cache key **and** whether preparation had named this map, so
+    /// the caller states the undiscovered case in the picture it is building
+    /// rather than only in a counter. Idempotent per key: a second request for
+    /// a `(map, revision)` already known is not a second read. Day-frame
+    /// changes keep this revision and are evaluated from the ready entry.
+    pub fn request_map(&self, map: u32, controls: EnvironmentControls) -> (MapKey, bool) {
+        let key = MapKey {
+            map,
+            revision: controls.revision(),
+        };
+        let Ok(mut state) = self.state.lock() else {
+            return (key, true);
+        };
+        let discovered = state.discovered_maps.contains(&map);
+        if state.closed || state.maps.contains_key(&key) {
+            return (key, discovered);
+        }
+        state.maps.insert(key, MapState::Pending);
+        state.queue.push_back(Job::Map { key, controls });
+        state.stats.maps_requested = state.stats.maps_requested.saturating_add(1);
+        if !discovered {
+            state.stats.maps_undiscovered = state.stats.maps_undiscovered.saturating_add(1);
+        }
+        drop(state);
+        self.signal.notify_all();
+        (key, discovered)
+    }
+
+    pub fn map(&self, key: MapKey) -> Option<MapState> {
+        self.state.lock().ok()?.maps.get(&key).cloned()
+    }
+
+    /// File one finished map job: the cache entry, the counters and the bytes
+    /// it now holds against the one budget.
+    fn complete_map(&self, key: MapKey, outcome: io::Result<PreparedMapScene>) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.closed || self.stop.load(Ordering::Acquire) {
+            return;
+        }
+        match outcome {
+            Ok(scene) => {
+                let bytes = scene.bytes;
+                state.maps.insert(key, MapState::Ready(Arc::new(scene)));
+                state.stats.maps_loaded = state.stats.maps_loaded.saturating_add(1);
+                state.stats.active_bytes = state.stats.active_bytes.saturating_add(bytes);
+                state.stats.peak_bytes = state.stats.peak_bytes.max(state.stats.active_bytes);
+                admission_trace::record("loading", &format!("map {} ready", key.map));
+                crate::metrics::cadence_probe::preparation("map_visual_ready", || {
+                    format!("{},{bytes}", key.map)
+                });
+            }
+            Err(error) => {
+                let reason = format!("map {}: {error}", key.map);
+                state.maps.insert(
+                    key,
+                    MapState::Unavailable {
+                        reason: reason.clone(),
+                    },
+                );
+                state.stats.maps_failed = state.stats.maps_failed.saturating_add(1);
+                admission_trace::record("loading", &format!("map {} error: {reason}", key.map));
+            }
+        }
+    }
+
+    /// Why the coordinator could not open the game source, if that is why it
+    /// stopped. `None` while the source is open.
+    pub fn source_failure(&self) -> Option<String> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.source_failure.clone())
+    }
+
+    pub fn stats(&self) -> LoadingStats {
+        self.state
+            .lock()
+            .map(|state| {
+                let mut stats = LoadingStats {
+                    queued: state.queue.len(),
+                    ..state.stats
+                };
+                for prepared in state.prepared_materials() {
+                    stats.material_bytes = stats
+                        .material_bytes
+                        .saturating_add(prepared.retained_bytes());
+                    stats.material_pixels = stats.material_pixels.saturating_add(prepared.pixels());
+                    stats.materials_decoded = stats
+                        .materials_decoded
+                        .saturating_add(prepared.stats().decoded);
+                    stats.materials_deferred = stats
+                        .materials_deferred
+                        .saturating_add(prepared.stats().deferred);
+                }
+                stats
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn evict_unreferenced(&self, budget: usize) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.stats.active_bytes <= budget {
+            return;
+        }
+        let evictable: Vec<PackageKey> = state
+            .packages
+            .iter()
+            .filter_map(|(key, entry)| match entry {
+                PackageState::Ready {
+                    bytes,
+                    prepared_materials,
+                    ..
+                } if package_unreferenced(bytes, prepared_materials.as_ref()) => Some(*key),
+                _ => None,
+            })
+            .collect();
+        for key in evictable {
+            if state.stats.active_bytes <= budget {
+                break;
+            }
+            if let Some(PackageState::Ready {
+                bytes,
+                prepared_materials,
+                ..
+            }) = state.packages.remove(&key)
+            {
+                let length = bytes.len().saturating_add(
+                    prepared_materials
+                        .as_ref()
+                        .map_or(0, |prepared| prepared.retained_bytes()),
+                );
+                state.stats.active_bytes = state.stats.active_bytes.saturating_sub(length);
+                state.stats.evicted = state.stats.evicted.saturating_add(1);
+                state.aliases.retain(|_, target| *target != key);
+            }
+        }
+        // Prepared maps share the one budget and the one rule: an entry a
+        // packet still references is never evicted, because the packet holds
+        // the only other `Arc`.
+        let evictable: Vec<MapKey> = state
+            .maps
+            .iter()
+            .filter_map(|(key, entry)| match entry {
+                MapState::Ready(scene) if map_unreferenced(scene) => Some(*key),
+                _ => None,
+            })
+            .collect();
+        for key in evictable {
+            if state.stats.active_bytes <= budget {
+                break;
+            }
+            if let Some(MapState::Ready(scene)) = state.maps.remove(&key) {
+                state.stats.active_bytes = state.stats.active_bytes.saturating_sub(scene.bytes);
+                state.stats.maps_evicted = state.stats.maps_evicted.saturating_add(1);
+            }
+        }
+    }
+
+    pub fn close(&self) {
+        if let Some(service) = &self.preparation {
+            service.close("loading coordinator closed");
+        }
+        if let Ok(mut state) = self.state.lock() {
+            // Serialize cancellation with Ready commits. A commit either
+            // completed before close acquired this lock or observes closed.
+            self.stop.store(true, Ordering::Release);
+            state.closed = true;
+            state.queue.clear();
+        } else {
+            self.stop.store(true, Ordering::Release);
+        }
+        self.signal.notify_all();
+        if let Ok(mut slot) = self.thread.lock()
+            && let Some(handle) = slot.take()
+        {
+            let _ = handle.join();
+        }
+    }
+
+    fn run(self: Arc<Self>, game_path: PathBuf) {
+        // A folder and a disc image are opened by the same call; which one this
+        // is, and which check refused it, is what the reason has to say, so the
+        // path is named beside the reader's own error.
+        let source = match open_source(&game_path, DEFAULT_READ_LIMIT) {
+            Ok(source) => source,
+            Err(error) => {
+                if let Some(service) = &self.preparation {
+                    service.close(&error.to_string());
+                }
+                let reason = format!(
+                    "the loading service could not open the game source {}: {error}",
+                    game_path.display()
+                );
+                eprintln!("loading.source-unavailable: {reason}");
+                if let Ok(mut state) = self.state.lock() {
+                    state.closed = true;
+                    state.source_failure = Some(reason.clone());
+                    state.packages.insert(
+                        PackageKey {
+                            disk: u32::MAX,
+                            selector: None,
+                        },
+                        PackageState::Unavailable { reason },
+                    );
+                }
+                return;
+            }
+        };
+        let source_revision = match source.revision() {
+            Ok(revision) => revision,
+            Err(error) => {
+                if let Some(service) = &self.preparation {
+                    service.close(&error.to_string());
+                }
+                return;
+            }
+        };
+        if let Some(service) = &self.preparation {
+            if let Err(error) =
+                service.bind_source(lycoris_session_assets::preparation_service::source_key(
+                    &format!("{source_revision:?}"),
+                ))
+            {
+                service.close(&error.to_string());
+                return;
+            }
+        }
+        let mut resolver = PackageResolver::new();
+        loop {
+            if self.stop.load(Ordering::Acquire) {
+                return;
+            }
+
+            if let Some(service) = &self.preparation {
+                let idle = self.state.lock().is_ok_and(|s| s.queue.is_empty());
+                if let Some(job) = service.take(idle) {
+                    self.prepare_cpu_map(source.as_ref(), &source_revision, job);
+                    continue;
+                }
+            }
+            let next = {
+                let Ok(mut state) = self.state.lock() else {
+                    return;
+                };
+                match state.queue.pop_front() {
+                    Some(next) => Some(next),
+                    None => {
+                        let _ = self.signal.wait_timeout(state, Duration::from_millis(20));
+                        None
+                    }
+                }
+            };
+            let Some(job) = next else {
+                continue;
+            };
+            match job {
+                Job::Package { entity, key } => {
+                    let outcome = resolver
+                        .load(source.as_ref(), entity, DiskIndex(key.disk), key.selector)
+                        .and_then(|(address, bytes)| {
+                            let bytes = Arc::new(bytes);
+                            let prepared = self.prepare_materials(
+                                crate::materials::PreparedMaterialSource::Entity(Arc::clone(
+                                    &bytes,
+                                )),
+                            )?;
+                            Ok((address, bytes, prepared))
+                        });
+                    if self.stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let Ok(mut state) = self.state.lock() else {
+                        return;
+                    };
+                    if state.closed || self.stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match outcome {
+                        Ok((address, bytes, prepared_materials)) => {
+                            let length = bytes.len().saturating_add(
+                                prepared_materials
+                                    .as_ref()
+                                    .map_or(0, |prepared| prepared.retained_bytes()),
+                            );
+
+                            let resolved = match (key.selector, entry_of_address(&address)) {
+                                (None, Some(entry)) => PackageKey {
+                                    disk: key.disk,
+                                    selector: Some(entry),
+                                },
+                                _ => key,
+                            };
+                            if resolved != key {
+                                state.packages.remove(&key);
+                                state.aliases.insert(key, resolved);
+                            }
+                            let fresh = !matches!(
+                                state.packages.get(&resolved),
+                                Some(PackageState::Ready { .. })
+                            );
+                            if fresh {
+                                state.packages.insert(
+                                    resolved,
+                                    PackageState::Ready {
+                                        address,
+                                        bytes,
+                                        prepared_materials,
+                                    },
+                                );
+                                state.stats.active_bytes =
+                                    state.stats.active_bytes.saturating_add(length);
+                                state.stats.peak_bytes =
+                                    state.stats.peak_bytes.max(state.stats.active_bytes);
+                            }
+                            state.stats.loaded = state.stats.loaded.saturating_add(1);
+                            let loaded = state.stats.loaded;
+                            if admission_trace::enabled() {
+                                let alias = if resolved == key {
+                                    String::new()
+                                } else {
+                                    format!(" (alias of selector {:?})", key.selector)
+                                };
+                                admission_trace::record(
+                                    "loading",
+                                    &format!(
+                                        "ready entity {entity} disk {} selector {:?}{alias} \
+                                         (loaded {loaded})",
+                                        resolved.disk, resolved.selector
+                                    ),
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            let disk = key.disk;
+                            admission_trace::record(
+                                "loading",
+                                &format!(
+                                    "unavailable entity {entity} disk {disk} selector {:?}: \
+                                     {error}",
+                                    key.selector
+                                ),
+                            );
+                            state.packages.insert(
+                                key,
+                                PackageState::Unavailable {
+                                    reason: format!(
+                                        "entity {entity} (disk {disk}, model {}): {error}",
+                                        key.model()
+                                    ),
+                                },
+                            );
+                            state.stats.failed = state.stats.failed.saturating_add(1);
+                        }
+                    }
+                }
+                Job::Map { key, controls } => {
+                    if self
+                        .state
+                        .lock()
+                        .is_ok_and(|s| matches!(s.maps.get(&key), Some(MapState::Ready(_))))
+                    {
+                        continue;
+                    }
+                    let outcome =
+                        prepare_map_scene(source.as_ref(), key, &controls).and_then(|mut scene| {
+                            scene.prepared_materials = self.prepare_materials(
+                                crate::materials::PreparedMaterialSource::Map(Arc::clone(
+                                    &scene.prepared,
+                                )),
+                            )?;
+                            scene.bytes = scene.bytes.saturating_add(
+                                scene
+                                    .prepared_materials
+                                    .as_ref()
+                                    .map_or(0, |prepared| prepared.retained_bytes()),
+                            );
+                            Ok(scene)
+                        });
+                    if self.stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    self.complete_map(key, outcome);
+                }
+                Job::MapBatch { keys, controls } => {
+                    // These maps remain private until validation. Charge their
+                    // material pixels against the same budget as ready maps.
+                    let mut unpublished_bytes = 0usize;
+                    let mut unpublished_pixels = 0usize;
+                    let results =
+                        prepare_validated_map_batch(source.as_ref(), &keys, |source, key| {
+                            if self.stop.load(Ordering::Acquire) {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::Interrupted,
+                                    "visual preparation cancelled",
+                                ));
+                            }
+                            let mut scene = prepare_map_scene_with(
+                                source,
+                                key,
+                                &controls,
+                                lycoris_assets::map_archive::PreparedMapArchive::load_in_session,
+                            )?;
+                            scene.prepared_materials = self.prepare_materials_with_pending(
+                                crate::materials::PreparedMaterialSource::Map(Arc::clone(
+                                    &scene.prepared,
+                                )),
+                                unpublished_bytes,
+                                unpublished_pixels,
+                            )?;
+                            if let Some(materials) = &scene.prepared_materials {
+                                unpublished_bytes =
+                                    unpublished_bytes.saturating_add(materials.retained_bytes());
+                                unpublished_pixels =
+                                    unpublished_pixels.saturating_add(materials.pixels());
+                            }
+                            scene.bytes = scene.bytes.saturating_add(
+                                scene
+                                    .prepared_materials
+                                    .as_ref()
+                                    .map_or(0, |materials| materials.retained_bytes()),
+                            );
+                            Ok(scene)
+                        });
+                    if self.stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match results {
+                        Ok(results) => {
+                            for (key, outcome) in keys.into_iter().zip(results) {
+                                self.complete_map(key, outcome);
+                            }
+                        }
+                        Err(error) => {
+                            for key in keys {
+                                self.complete_map(
+                                    key,
+                                    Err(io::Error::new(error.kind(), error.to_string())),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn prepare_materials(
+        &self,
+        source: crate::materials::PreparedMaterialSource,
+    ) -> io::Result<Option<Arc<crate::materials::PreparedMaterials>>> {
+        self.prepare_materials_with_pending(source, 0, 0)
+    }
+
+    fn prepare_cpu_map(
+        &self,
+        source: &dyn AssetSource,
+        revision: &lycoris_formats::revision::SourceRevision,
+        job: lycoris_session_assets::preparation_service::Job,
+    ) {
+        let Some(service) = &self.preparation else {
+            return;
+        };
+        let map = job.map();
+        let outcome = (|| -> io::Result<_> {
+            let validate = || -> io::Result<()> {
+                match revision {
+                    lycoris_formats::revision::SourceRevision::Iso(file) => file.validate(),
+                    lycoris_formats::revision::SourceRevision::Folder { files, .. } => {
+                        for (_, file) in files
+                            .iter()
+                            .filter(|(disk, _)| disk.0 == 5 || disk.0 == map + 206)
+                        {
+                            file.validate()?;
+                        }
+                        Ok(())
+                    }
+                }
+            };
+            validate()?;
+            let archive = lycoris_assets::map_archive::PreparedMapArchive::load_in_session(
+                source, map, MAP_LIMIT,
+            )?;
+            service.trace(
+                "read-done",
+                map,
+                archive.as_ref().map_or(0, |a| a.bytes().len()) as u64,
+            );
+            let (bundle, report) =
+                lycoris_session_assets::map_preparation::PreparedMapBundle::prepare(
+                    map,
+                    archive.as_ref(),
+                    &mut || job.cancelled() || self.stop.load(Ordering::Acquire),
+                )?;
+            bundle.validate(&report)?;
+            service.trace("decode-done", map, bundle.retained_bytes() as u64);
+            validate()?;
+            // Reuse this very archive for visual preparation. Day/time samples
+            // remain picture-owned; only structural controls enter this key.
+            if !job.cancelled()
+                && let Some(archive) = &archive
+            {
+                let controls = playback_map_controls(0);
+                let key = MapKey {
+                    map,
+                    revision: controls.revision(),
+                };
+                let needs = self
+                    .state
+                    .lock()
+                    .is_ok_and(|s| !matches!(s.maps.get(&key), Some(MapState::Ready(_))));
+                if needs {
+                    let scene = prepare_map_scene_from_archive(archive, key, &controls).and_then(
+                        |mut scene| {
+                            scene.prepared_materials = self.prepare_materials(
+                                crate::materials::PreparedMaterialSource::Map(
+                                    scene.prepared.clone(),
+                                ),
+                            )?;
+                            scene.bytes += scene
+                                .prepared_materials
+                                .as_ref()
+                                .map_or(0, |m| m.retained_bytes());
+                            Ok(scene)
+                        },
+                    );
+                    if !job.cancelled() {
+                        match scene {
+                            Ok(scene) => {
+                                self.complete_map(key, Ok(scene));
+                                service.trace("visual-cpu-ready", map, 0);
+                            }
+                            Err(error) => {
+                                service.trace("visual-preparation-failed", map, 0);
+                                // An unused prediction cannot poison startup
+                                // or another map. An existing visual consumer
+                                // still receives its ordinary named failure.
+                                if self.state.lock().is_ok_and(|s| {
+                                    matches!(s.maps.get(&key), Some(MapState::Pending))
+                                }) {
+                                    self.complete_map(key, Err(error));
+                                }
+                            }
+                        }
+                        self.evict_unreferenced(PACKAGE_CACHE_BYTES);
+                    }
+                }
+            }
+            validate()?;
+            Ok(bundle)
+        })();
+        service.finish(job, outcome);
+    }
+
+    fn prepare_materials_with_pending(
+        &self,
+        source: crate::materials::PreparedMaterialSource,
+        unpublished_bytes: usize,
+        unpublished_pixels: usize,
+    ) -> io::Result<Option<Arc<crate::materials::PreparedMaterials>>> {
+        use crate::materials::{PredecodeLimits, PreparedMaterials};
+        let mut limits = PredecodeLimits::default();
+        limits.max_bytes = limits.max_bytes.saturating_sub(unpublished_bytes);
+        limits.max_pixels = limits.max_pixels.saturating_sub(unpublished_pixels);
+        {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| io::Error::other("material preparation: loader lock poisoned"))?;
+            for prepared in state.prepared_materials() {
+                limits.max_bytes = limits.max_bytes.saturating_sub(prepared.retained_bytes());
+                limits.max_pixels = limits.max_pixels.saturating_sub(prepared.pixels());
+            }
+        }
+        if self.stop.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "material preparation cancelled",
+            ));
+        }
+        if limits.max_bytes < PreparedMaterials::empty_retained_bytes() {
+            return Ok(None);
+        }
+        let prepared =
+            PreparedMaterials::prepare(source, limits, || self.stop.load(Ordering::Acquire))?;
+        Ok(Some(Arc::new(prepared)))
+    }
+}
+
+/// The cache itself holds the bytes and, optionally, a second source pin in
+/// PreparedMaterials. Any other byte or preparation owner makes it active.
+fn package_unreferenced(
+    bytes: &Arc<Vec<u8>>,
+    prepared: Option<&Arc<crate::materials::PreparedMaterials>>,
+) -> bool {
+    match prepared {
+        Some(prepared) => Arc::strong_count(bytes) == 2 && Arc::strong_count(prepared) == 1,
+        None => Arc::strong_count(bytes) == 1,
+    }
+}
+
+fn map_unreferenced(scene: &Arc<PreparedMapScene>) -> bool {
+    Arc::strong_count(scene) == 1
+        && match &scene.prepared_materials {
+            Some(prepared) => {
+                Arc::strong_count(prepared) == 1 && Arc::strong_count(&scene.prepared) == 2
+            }
+            None => Arc::strong_count(&scene.prepared) == 1,
+        }
+}
+
+/// Read and prepare one map archive on the loading service's own thread.
+///
+/// `map_view::prepare_map` is the Maps workspace's preparation, unchanged:
+/// terrain groups and their attachments, authored `TGIL` lights, the
+/// engine-state ambient at this day frame, the `RLF2` chain the shadow plane is
+/// queried against, and the slot-2 entry script's resolved hide list. The light
+/// manager and the hide list are built here as well, so an upload on the main
+/// thread does no map work at all.
+///
+/// A map whose scene chain `transform::evaluate_tree` refuses is an
+/// `Unavailable` with the offending node pair named (`map_view`'s
+/// `submission_blocker`), not a panic and not a scene drawn without it.
+fn prepare_map_scene(
+    source: &dyn AssetSource,
+    key: MapKey,
+    controls: &EnvironmentControls,
+) -> io::Result<PreparedMapScene> {
+    prepare_map_scene_with(
+        source,
+        key,
+        controls,
+        lycoris_assets::map_archive::PreparedMapArchive::load,
+    )
+}
+
+fn prepare_validated_map_batch<T>(
+    source: &dyn AssetSource,
+    keys: &[MapKey],
+    mut prepare: impl FnMut(&dyn AssetSource, MapKey) -> io::Result<T>,
+) -> io::Result<Vec<io::Result<T>>> {
+    if keys.len() > 4 {
+        return Err(io::Error::other("visual map batch exceeds four-map bound"));
+    }
+    let revision = source.revision()?;
+    let results = keys.iter().map(|&key| prepare(source, key)).collect();
+    source.validate_revision(&revision)?;
+    Ok(results)
+}
+
+fn prepare_map_scene_with(
+    source: &dyn AssetSource,
+    key: MapKey,
+    controls: &EnvironmentControls,
+    read: fn(
+        &dyn AssetSource,
+        u32,
+        usize,
+    ) -> io::Result<Option<lycoris_assets::map_archive::PreparedMapArchive>>,
+) -> io::Result<PreparedMapScene> {
+    let archive = read(source, key.map, MAP_LIMIT)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "get map file number addresses no archive for map {} (ids below 1000 only, debug)",
+                key.map
+            ),
+        )
+    })?;
+    prepare_map_scene_from_archive(&archive, key, controls)
+}
+
+fn prepare_map_scene_from_archive(
+    archive: &lycoris_assets::map_archive::PreparedMapArchive,
+    key: MapKey,
+    controls: &EnvironmentControls,
+) -> io::Result<PreparedMapScene> {
+    let prepared = crate::map_view::prepare(archive, controls, MAP_LIMIT)?;
+    if let Some(reason) = &prepared.blocked {
+        return Err(io::Error::other(reason.clone()));
+    }
+    let (lights, mut notes) = crate::map_view::map_lights(&prepared, None);
+    let hidden_nodes = prepared.script_hidden_nodes();
+    if !hidden_nodes.is_empty() {
+        notes.push(crate::map_view::hidden_nodes_note(&hidden_nodes));
+    }
+    for row in &prepared.unsupported {
+        notes.push(format!("map {}: {row}", key.map));
+    }
+    let bytes = prepared.retained_bytes();
+    Ok(PreparedMapScene {
+        map: key.map,
+        revision: key.revision,
+        prepared: Arc::new(prepared),
+        prepared_materials: None,
+        lights,
+        hidden_nodes,
+        notes,
+        bytes,
+    })
+}
+
+/// Turns an entity id into the VFS address its model chain lives at.
+///
+/// `catalog::model_index` builds `{disk}#0.{slot}/1~0` from the datacenter's
+/// kind-0 region entries, and this walks the same table for one entity so the
+/// playback path and the Models browser can never address a package
+/// differently.
+struct PackageResolver {
+    centre: Option<lycoris_formats::datacenter::DataCenter>,
+}
+
+impl PackageResolver {
+    fn new() -> Self {
+        Self { centre: None }
+    }
+
+    fn load(
+        &mut self,
+        source: &dyn AssetSource,
+        entity: u32,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<(String, Vec<u8>)> {
+        // The datacenter region walk is keyed by the **global** entity id
+        // (`datacenter::entity_lookup` recovers group and slot from it);
+        // `catalog::classify`'s `id_in_category` names a slot and no group,
+        // so for groups 1..4 it addressed another character's table and the
+        // walk refused with "Kods span outside external region". Starting
+        // from the disk file, `regions_of_disk` derives the right key.
+        let size = source.size(disk)?;
+        let centre = match &mut self.centre {
+            Some(centre) => centre,
+            None => {
+                self.centre = Some(lycoris_formats::datacenter::DataCenter::load(
+                    source,
+                    PACKAGE_LIMIT,
+                )?);
+                self.centre
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("the datacenter index could not be retained"))?
+            }
+        };
+
+        let entries = centre
+            .regions_of_disk(disk, size)?
+            .into_iter()
+            .find(|region| region.kind == 0)
+            .map(|region| region.entries)
+            .unwrap_or_default();
+        let slot = match selector {
+            Some(selector) => entries
+                .into_iter()
+                .find(|entry| entry.slot == usize::from(selector) && entry.bytes != 0)
+                .map(|entry| entry.slot),
+            None => entries
+                .into_iter()
+                .find(|entry| entry.bytes != 0)
+                .map(|entry| entry.slot),
+        }
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                match selector {
+                    Some(selector) => format!(
+                        "character {entity} (disk {}) has no non-empty kind-0 entry {selector}, the model opcode 0x20 selected",
+                        disk.0
+                    ),
+                    None => format!(
+                        "character {entity} (disk {}) has no non-empty kind-0 model region",
+                        disk.0
+                    ),
+                },
+            )
+        })?;
+        let address = format!("{}#0.{slot}/1~0", disk.0);
+        let bytes = lycoris_formats::vfs::Vfs::new(source, PACKAGE_LIMIT)
+            .read(&address.parse().map_err(io::Error::other)?)?;
+        Ok((address, bytes))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Prepared geometry, cached by placement identity
+// ---------------------------------------------------------------------------
+
+/// What one `build_tree_posed` call produced, kept so an unchanged placement is
+/// not re-prepared every tick.
+#[derive(Debug, Clone, Default)]
+struct PreparedPlacement {
+    items: usize,
+    triangles: usize,
+    hidden_at_spawn: usize,
+    diagnostics: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PlacementKey {
+    disk: u32,
+
+    selector: Option<u8>,
+    tree_segment: usize,
+    /// The animation serial the session publishes. It changes on every switch
+    /// that stamped a complement point, which is exactly when a prepared pose
+    /// stops being valid.
+    animation_serial: u64,
+
+    paint: u64,
+}
+
+/// The pose folded into two words in one walk.
+///
+/// `paint` covers the branch outcomes `lycoris_render::scene::build_tree_posed`
+/// uses to form commands, so a prepared paint list is reused while continuous
+/// transforms and colours move within those outcomes. `full` covers
+/// every lane the drawn geometry depends on, which is that plus the node
+/// transforms, and is what the presenter compares before re-uploading.
+///
+/// FNV-1a, floats as bit patterns: `TickSnapshot::digest`'s rule, so a lane
+/// that sampled to `-0.0` is not folded into one that sampled to `0.0`.
+fn pose_words(pose: &lycoris_render::pose::ScenePose) -> (u64, u64) {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    // The paint half is `ScenePose::paint_identity`, which the render crate
+    // owns because it owns what `build_tree_posed` reads. There is one
+    // definition of "the lanes a paint list depends on", and this is the same
+    // one the scene pass's content plan is keyed by.
+    let paint = pose.paint_identity();
+    let mut full = OFFSET;
+    let fold = |hash: &mut u64, value: u32| {
+        for byte in value.to_le_bytes() {
+            *hash ^= u64::from(byte);
+            *hash = hash.wrapping_mul(PRIME);
+        }
+    };
+    fold(&mut full, pose.node_count() as u32);
+    fold(&mut full, pose.frame().to_bits());
+    for index in 0..pose.node_count() {
+        let node = pose.node(index);
+        if node.visibility_gate_enabled {
+            fold(&mut full, 0x20);
+        }
+        match node.visibility {
+            Some(value) => {
+                fold(&mut full, 1);
+                fold(&mut full, value.to_bits());
+            }
+            None => fold(&mut full, 0),
+        }
+        fold(&mut full, u32::from(node.colour_rate_written));
+        for lane in node.colour_rate {
+            fold(&mut full, lane.to_bits());
+        }
+        // The transform half reaches `prepare_posed`, never the paint list.
+        match node.position {
+            Some(value) => {
+                fold(&mut full, 1);
+                for lane in value {
+                    fold(&mut full, lane.to_bits());
+                }
+            }
+            None => fold(&mut full, 0),
+        }
+        match node.rotation {
+            Some(value) => {
+                fold(&mut full, 1);
+                for lane in value {
+                    fold(&mut full, lane.to_bits());
+                }
+            }
+            None => fold(&mut full, 0),
+        }
+        match node.target_roll {
+            Some(value) => {
+                fold(&mut full, 1);
+                fold(&mut full, value.to_bits());
+            }
+            None => fold(&mut full, 0),
+        }
+        match node.scale {
+            Some(value) => {
+                fold(&mut full, 1);
+                for lane in value {
+                    fold(&mut full, lane.to_bits());
+                }
+            }
+            None => fold(&mut full, 0),
+        }
+        for lane in node.position_axis {
+            match lane {
+                Some(value) => {
+                    fold(&mut full, 1);
+                    fold(&mut full, value.to_bits());
+                }
+                None => fold(&mut full, 0),
+            }
+        }
+
+        for lane in node.uv_modifier {
+            match lane {
+                Some(value) => {
+                    fold(&mut full, 1);
+                    fold(&mut full, value.to_bits());
+                }
+                None => fold(&mut full, 0),
+            }
+        }
+        for lane in node.texture_shift {
+            match lane {
+                Some(value) => {
+                    fold(&mut full, 1);
+                    fold(&mut full, value.to_bits());
+                }
+                None => fold(&mut full, 0),
+            }
+        }
+    }
+
+    fold(&mut full, pose.morph_writes().len() as u32);
+    for write in pose.morph_writes() {
+        fold(&mut full, write.node as u32);
+        fold(&mut full, write.target_id);
+        fold(&mut full, write.weight.to_bits());
+    }
+    (paint, full)
+}
+
+// ---------------------------------------------------------------------------
+// Status
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+pub struct PictureStatus {
+    pub prepared: u64,
+
+    pub superseded_after_preparation: u64,
+    /// Times no frame-buffer set was free. Explicit backpressure, counted.
+    pub buffer_stalls: u64,
+    /// Ticks prepared with at least one placement still loading.
+    pub buffering_pictures: u64,
+    pub last_tick: u64,
+    /// Actors the last picture drew — resolved package, visible — and the
+    /// running totals the report averages over.
+    pub actors_drawn: usize,
+    pub actors_published: usize,
+    pub actors_drawn_total: u64,
+    pub actors_published_total: u64,
+    /// Layout generations: how many pictures kept the previous generation and
+    /// how many replaced it. Plan section 3's reuse rule, measured.
+    pub layout_reused: u64,
+    pub layout_replaced: u64,
+    pub layout_generation: u64,
+    /// Share of pictures that kept the previous generation. `None` before the
+    /// first picture, which is not a rate of zero.
+    pub layout_reuse_rate: Option<f64>,
+    /// Published poses this run bound, and the tracks they resolved.
+    pub poses_applied: u64,
+    pub pose_tracks: u64,
+    pub pose_tracks_bound: u64,
+    pub pose_tracks_unbound: u64,
+    /// The distinct published track names that bound to no node of the model
+    /// the actor is wearing, and how many further distinct names the fixed
+    /// roster could not hold. An unbound track is a node left on its authored
+    /// transform, so this names the parts of a skeleton a picture draws at the
+    /// rest pose.
+    pub pose_unbound_names: Vec<String>,
+    pub pose_unbound_names_overflow: u64,
+
+    pub pose_rotation_axis_lanes: u64,
+    pub pose_rotation_axis_applied: u64,
+    pub pose_rotation_axis_unconverted: u64,
+
+    pub pose_uv_shift_lanes: u64,
+    pub pose_uv_shift_tracks: u64,
+    pub pose_morph_weights: u64,
+    pub pose_head_look_joints: u64,
+    pub pose_head_look_without_look_node: u64,
+
+    pub placements_not_yaw_only: u64,
+    /// Prepared paint lists reused across ticks whose pose moved only the
+    /// transform lanes, and the ones a visibility or colour-rate change forced.
+    pub paint_reused: u64,
+    pub paint_built: u64,
+    /// The map scene the last picture carried, as
+    /// [`PreparedMapScene::summary`], and the running counts the report
+    /// averages: pictures that carried a map, its draw items, and pictures that
+    /// entered buffering because a map was not ready.
+    pub map_scene: Option<String>,
+    pub map_pictures: u64,
+    pub map_items: usize,
+    pub map_items_total: u64,
+    pub map_buffering: u64,
+    /// The selected world-clock frame used by the last map picture. This is a
+    /// live value, independent of the structural preparation revision.
+    pub map_day_frame: Option<f32>,
+    /// The last picture's resolved `gpLightManager+0x310`, including the live
+    /// schedule band and ambient channel.
+    pub map_live_ambient: Option<String>,
+    /// The last picture's resolved map-authored fog day channels. The camera
+    /// presentation composes its event colour animation afterward.
+    pub map_live_fog: Option<String>,
+
+    pub map_animation_frame: Option<f32>,
+
+    pub map_live_lights: Option<String>,
+    /// The basis the **last** prepared picture used. On its own it is a poor
+    /// summary of a run: a service that has stopped publishes no position, so
+    /// the last picture or two of an audio-on run fall back to the wall clock
+    /// and a report quoting only this reads `wall-clock` while `audio.master`
+    /// is true. That disagreement was `gate-runs.md` §3 lead 2; the two counts
+    /// below are what a report should quote, and they cannot disagree with each
+    /// other.
+    pub selection: Option<SelectionBasis>,
+    /// Pictures selected on the audio timeline, and on the wall clock.
+    pub selected_by_audio: u64,
+    pub selected_by_wall_clock: u64,
+    pub audio_description: String,
+    pub loading: LoadingStats,
+    pub samples: StageSamples,
+    /// `(tick, milliseconds)` rows the combined gate joins against.
+    pub rows: Vec<(i64, Option<f64>)>,
+    pub diagnostics: Vec<String>,
+}
+
+/// The picture worker's handle. Dropping it stops and joins the thread.
+pub struct PictureWorker {
+    stop: Arc<AtomicBool>,
+    status: Arc<Mutex<PictureStatus>>,
+    loading: Arc<LoadingService>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl PictureWorker {
+    pub fn preparation_service(
+        &self,
+    ) -> Option<&Arc<lycoris_session_assets::preparation_service::Service>> {
+        self.loading.preparation.as_ref()
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn(
+        loading: Arc<LoadingService>,
+        world_clock_start_ticks: i32,
+        mailbox: Arc<SnapshotMailbox>,
+        slot: Arc<PacketSlot>,
+        selector: PictureSelector,
+        audio: crate::playback::SharedTimeline,
+        simulation: Arc<Mutex<crate::simulation_worker::SimulationStatus>>,
+        accuracy_preview: bool,
+        accuracy_faults: crate::simulation_worker::AccuracyFaultSender,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let status = Arc::new(Mutex::new(PictureStatus {
+            audio_description: audio
+                .lock()
+                .map(|audio| audio.describe())
+                .unwrap_or_default(),
+            ..PictureStatus::default()
+        }));
+        let thread = {
+            let stop = Arc::clone(&stop);
+            let status = Arc::clone(&status);
+            let loading = Arc::clone(&loading);
+            std::thread::Builder::new()
+                .name("lycoris-picture".to_owned())
+                .spawn(move || {
+                    let mut worker = Picture {
+                        mailbox,
+                        slot,
+                        selector,
+                        audio,
+                        published_tick: None,
+                        published_epoch: None,
+                        faulted_epoch: None,
+                        catchup_retry: false,
+                        simulation,
+                        accuracy_preview,
+                        accuracy_faults,
+                        loading,
+                        status,
+                        stop,
+                        prepared: BTreeMap::new(),
+                        layouts: crate::playback::LayoutTracker::default(),
+                        layout_key: Vec::new(),
+                        facts: PoseFacts::default(),
+                        map_controls: playback_map_controls(world_clock_start_ticks),
+                        map_facts: MapFacts::default(),
+                        map_announced: None,
+                        map_drawn: None,
+                        discovered_maps: std::collections::BTreeSet::new(),
+                        particles: None,
+                        particle_packs: Vec::new(),
+                        particle_notes: Vec::new(),
+                        tree_lights_absent: std::collections::BTreeSet::new(),
+                        tree_light_notes: Vec::new(),
+                    };
+                    worker.run();
+                })
+                .ok()
+        };
+        Self {
+            stop,
+            status,
+            loading,
+            thread,
+        }
+    }
+
+    pub fn status(&self) -> PictureStatus {
+        let mut status = self
+            .status
+            .lock()
+            .map(|status| status.clone())
+            .unwrap_or_default();
+        status.loading = self.loading.stats();
+        // A source the loading service could not open publishes no picture, so
+        // without this the report has no line saying why the picture stopped.
+        if let Some(reason) = self.loading.source_failure() {
+            let line = format!("loading.source-unavailable: {reason}");
+            if !status.diagnostics.contains(&line) {
+                status.diagnostics.push(line);
+            }
+        }
+        status
+    }
+
+    /// Ask the loading service for the packages preparation already named, so
+    /// the first Play does not discover them mid-playback. Plan section 3:
+    /// "Unexpected dependencies enter explicit buffering. Any such buffering
+    /// fails uninterrupted-playback acceptance."
+    pub fn preload(&self, characters: &[(u32, DiskIndex)]) {
+        for (entity, disk) in characters {
+            self.loading.request(*entity, *disk, None);
+        }
+    }
+
+    /// The same, for the maps `PreparedEvent`'s dependency list named.
+    ///
+    /// Both halves matter: the ids are recorded as **discovered**, so a later
+    /// request for anything else is reported as an unexpected dependency, and
+    /// each is queued now so the first picture that displays one does not wait
+    /// for a read it could have started before the first Run.
+    pub fn preload_maps(&self, maps: &[u32], controls: EnvironmentControls) {
+        self.loading.preload_maps(maps, controls);
+    }
+
+    /// Readiness of every requested visual dependency, including the job that
+    /// the coordinator has removed from the queue and is currently decoding.
+    pub fn preload_status(&self) -> Result<bool, String> {
+        let state = self
+            .loading
+            .state
+            .lock()
+            .map_err(|_| "visual loader lock poisoned")?;
+        // The reason first: a source that could not be opened closes the
+        // service, and answering with the generic closed message hid which
+        // file or check refused, leaving the workspace at "preparing".
+        if let Some(reason) = &state.source_failure {
+            return Err(reason.clone());
+        }
+        if state.closed {
+            return Err("visual loader stopped before startup completed".to_owned());
+        }
+        let mut ready = true;
+        for entry in state.packages.values() {
+            match entry {
+                PackageState::Pending => ready = false,
+                PackageState::Unavailable { reason } => return Err(reason.clone()),
+                PackageState::Ready { .. } => {}
+            }
+        }
+        for entry in state.maps.values() {
+            match entry {
+                MapState::Pending => ready = false,
+                MapState::Unavailable { reason } => return Err(reason.clone()),
+                MapState::Ready(_) => {}
+            }
+        }
+        Ok(ready)
+    }
+
+    /// The environment a playback picture prepares its map under.
+    #[must_use]
+    pub fn map_controls(world_clock_start_ticks: i32) -> EnvironmentControls {
+        playback_map_controls(world_clock_start_ticks)
+    }
+
+    pub fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        self.loading.close();
+    }
+}
+
+impl Drop for PictureWorker {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+struct Picture {
+    mailbox: Arc<SnapshotMailbox>,
+    slot: Arc<PacketSlot>,
+    selector: PictureSelector,
+    audio: crate::playback::SharedTimeline,
+    /// The last tick handed to the presenter. The lookahead is conditioned on
+    /// it: a tick that is already due and has not been handed over is what the
+    /// next picture must be, whatever the clock has moved on to.
+    published_tick: Option<u64>,
+    published_epoch: Option<u64>,
+    /// An unsupported picture blocks only its own host epoch.
+    faulted_epoch: Option<u64>,
+    /// Bounds post-preparation catch-up to one discard. A slow renderer must
+    /// never chase a moving clock indefinitely and show no picture at all.
+    catchup_retry: bool,
+    simulation: Arc<Mutex<crate::simulation_worker::SimulationStatus>>,
+    accuracy_preview: bool,
+    accuracy_faults: crate::simulation_worker::AccuracyFaultSender,
+    loading: Arc<LoadingService>,
+    status: Arc<Mutex<PictureStatus>>,
+    stop: Arc<AtomicBool>,
+    prepared: BTreeMap<PlacementKey, PreparedPlacement>,
+    layouts: crate::playback::LayoutTracker,
+    /// The layout key, kept on the worker so building it allocates nothing per
+    /// picture after the first few.
+    layout_key: Vec<crate::playback::LayoutEntry>,
+    facts: PoseFacts,
+    /// The environment every map of this session is prepared under.
+    map_controls: EnvironmentControls,
+    map_facts: MapFacts,
+    /// The map key whose request-time facts have been stated, and the one whose
+    /// prepared scene has. They differ: a map is asked for on one tick and
+    /// first drawn on a later one.
+    map_announced: Option<MapKey>,
+    map_drawn: Option<MapKey>,
+    /// Map dependencies already forwarded from the simulation's cumulative
+    /// preparation publication into this worker's independent loading service.
+    /// Dynamic mode-1 events can extend that publication at any Run, so this is
+    /// an incremental set rather than a startup-only latch.
+    discovered_maps: std::collections::BTreeSet<u32>,
+
+    particles: Option<crate::scene_pass::SceneParticles>,
+
+    particle_packs: Vec<(String, lycoris_render::particle_draw::PackDraw)>,
+    /// Content digests whose one-off pack disclosures have been stated, so a
+    /// per-tick picture allocates a diagnostic only where there is a new fact.
+    particle_notes: Vec<String>,
+
+    tree_lights_absent: std::collections::BTreeSet<(u32, Option<u8>)>,
+    /// One entry per light row this tick's actor trees contributed, for the
+    /// report. Stated when it changes, not once per picture.
+    tree_light_notes: Vec<String>,
+}
+
+struct TreeLightRequest {
+    key: (u32, Option<u8>),
+    owner: String,
+    package: std::sync::Arc<Vec<u8>>,
+    root: lycoris_assets::transform::NodeMatrices,
+    drives: Vec<lycoris_render::lighting::TreeLightDrive>,
+    pose: Option<usize>,
+}
+
+fn push_tree_light_drive(
+    drives: &mut Vec<lycoris_render::lighting::TreeLightDrive>,
+    next: lycoris_render::lighting::TreeLightDrive,
+) {
+    if let Some(drive) = drives.iter_mut().find(|drive| drive.name == next.name) {
+        if let Some(intensity) = next.intensity {
+            drive.intensity = Some(intensity);
+        }
+        for (target, value) in drive.colour.iter_mut().zip(next.colour) {
+            if let Some(value) = value {
+                *target = Some(value);
+            }
+        }
+    } else {
+        drives.push(next);
+    }
+}
+/// What the map half of the pictures did, accumulated for the report.
+#[derive(Debug, Clone, Default)]
+struct MapFacts {
+    scene: Option<String>,
+    pictures: u64,
+    items: usize,
+    items_total: u64,
+    buffering: u64,
+    day_frame: Option<f32>,
+    live_ambient: Option<lycoris_render::ambient::MapAmbient>,
+    live_fog: Option<lycoris_render::fog::FogState>,
+
+    animation_frame: Option<f32>,
+    /// The last tick's sampled per-light rates, kept so the report can state
+    /// the value each light actually held rather than only the first picture's.
+    /// The sampler allocates this every tick anyway; keeping it moves ownership
+    /// and allocates nothing more.
+    live_rates: Option<lycoris_render::lighting::LiveLightRates>,
+
+    pose_tracks: Option<usize>,
+}
+
+fn map_morph_probe_tick(tick: u64) -> bool {
+    static TICKS: std::sync::LazyLock<Vec<u64>> = std::sync::LazyLock::new(|| {
+        let Ok(value) = std::env::var("LYCORIS_MAP_MORPH_PROBE_TICKS") else {
+            return Vec::new();
+        };
+        match value
+            .split(',')
+            .map(str::parse::<u64>)
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(ticks) => ticks,
+            Err(error) => {
+                eprintln!("map.morph.probe.invalid-ticks: {error}");
+                Vec::new()
+            }
+        }
+    });
+    TICKS.contains(&tick)
+}
+
+fn playback_map_controls(world_clock_start_ticks: i32) -> EnvironmentControls {
+    EnvironmentControls {
+        day_frame: crate::map_view::day_frame_from_world_clock(world_clock_start_ticks),
+        ..EnvironmentControls::default()
+    }
+}
+
+/// What the published poses of one picture did, accumulated for the report.
+///
+/// `lycoris_render::published` answers in counters rather than sentences so the
+/// tick path allocates no `String`; this is where the counters live until a
+/// status update turns them into one line each.
+#[derive(Debug, Clone, Copy, Default)]
+struct PoseFacts {
+    applied: u64,
+    tracks: u64,
+    bound: u64,
+    unbound: u64,
+    rotation_axis_lanes: u64,
+    rotation_axis_applied: u64,
+    rotation_axis_unconverted: u64,
+
+    uv_shift_lanes: u64,
+    uv_shift_tracks: u64,
+
+    morph_weights: u64,
+
+    head_look_joints: u64,
+    head_look_without_look_node: u64,
+    not_yaw_only: u64,
+    paint_reused: u64,
+    paint_built: u64,
+    /// The distinct track names that bound to no node, verbatim. A run poses a
+    /// handful of models, each with one fixed track list, so this roster stops
+    /// changing after the first picture of each model and the array is never
+    /// rewritten again — which is why it is a fixed array rather than a set:
+    /// the tick path allocates nothing for it.
+    ///
+    /// It answers the question a count cannot: an unbound track leaves its node
+    /// on the package's authored transform, so a skeleton whose arm chain does
+    /// not bind draws those limbs at the rest pose while the rest of it
+    /// animates.
+    unbound_roster: [[u8; TRACK_NAME_BYTES]; UNBOUND_ROSTER],
+    unbound_roster_len: usize,
+    /// Distinct names past the roster's end, counted rather than dropped.
+    unbound_roster_overflow: u64,
+}
+
+/// How many distinct unbound track names [`PoseFacts`] names.
+const UNBOUND_ROSTER: usize = 32;
+
+impl PoseFacts {
+    /// Record one pose's unbound names, keeping the roster distinct.
+    fn note_unbound(&mut self, stats: &lycoris_render::published::PublishedPoseStats) {
+        for name in stats.unbound_names.iter().take(stats.unbound_named) {
+            if self
+                .unbound_roster
+                .iter()
+                .take(self.unbound_roster_len)
+                .any(|held| held == name)
+            {
+                continue;
+            }
+            match self.unbound_roster.get_mut(self.unbound_roster_len) {
+                Some(slot) => {
+                    *slot = *name;
+                    self.unbound_roster_len += 1;
+                }
+                None => {
+                    self.unbound_roster_overflow = self.unbound_roster_overflow.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    /// The roster as printable names, for a report line.
+    fn unbound_names(&self) -> Vec<String> {
+        self.unbound_roster
+            .iter()
+            .take(self.unbound_roster_len)
+            .map(|name| {
+                let end = name
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .unwrap_or(name.len());
+                String::from_utf8_lossy(name.get(..end).unwrap_or(&[])).into_owned()
+            })
+            .collect()
+    }
+}
+
+/// Decide whether one prepared packet should be replaced by a newer snapshot
+/// that became eligible while it was being built. `already_retried` is the
+/// liveness bound: at most one consecutive packet may be discarded.
+fn should_catch_up_after_preparation(
+    mailbox: &SnapshotMailbox,
+    prepared: Tick,
+    current: Option<(u64, Tick)>,
+    epoch: u64,
+    already_retried: bool,
+) -> bool {
+    !already_retried
+        && current.is_some_and(|(current_epoch, eligible)| {
+            current_epoch == epoch && mailbox.has_newer_at_or_before(prepared, eligible, epoch)
+        })
+}
+
+fn preparation_horizon(eligible: Tick, published: Option<u64>) -> Tick {
+    let first = eligible.0.saturating_add(1);
+    match published {
+        Some(last) if last == eligible.0 => Tick(first),
+        Some(last) if last == first => Tick(first.saturating_add(1)),
+        _ => eligible,
+    }
+}
+
+impl Picture {
+    /// Forward newly published static and dynamic map dependencies into the
+    /// picture loader before selecting the next snapshot. The simulation lock
+    /// is released before any loading-service request is made.
+    fn sync_map_dependencies(&mut self) {
+        let (maps, preparing) = match self.simulation.lock() {
+            Ok(status) => (
+                status
+                    .preparation
+                    .map_ids
+                    .iter()
+                    .chain(&status.visual_map_ids)
+                    .copied()
+                    .collect::<Vec<_>>(),
+                status.preparation_pending,
+            ),
+            Err(_) => return,
+        };
+        let fresh = maps
+            .into_iter()
+            .filter(|map| self.discovered_maps.insert(*map))
+            .collect::<Vec<_>>();
+        if fresh.is_empty() {
+            return;
+        }
+        // This thread can observe a prepared session before the main thread
+        // queues its preloads. Both startup callers must use the same bounded
+        // validation batches; the winner must not turn them into single reads.
+        if preparing {
+            self.loading.preload_maps(&fresh, self.map_controls);
+            admission_trace::record("picture", &format!("queued startup map batch {fresh:?}"));
+            return;
+        }
+        self.loading.discover_maps(&fresh);
+        for map in fresh {
+            let _ = self.loading.request_map(map, self.map_controls);
+            admission_trace::record("picture", &format!("queued admitted map {map}"));
+        }
+    }
+
+    fn hold_faulted_epoch(&mut self, epoch: u64) -> bool {
+        if self.published_epoch != Some(epoch) {
+            self.published_tick = None;
+            self.published_epoch = Some(epoch);
+            self.faulted_epoch = None;
+            self.catchup_retry = false;
+            self.discovered_maps.clear();
+        }
+        self.faulted_epoch == Some(epoch)
+    }
+
+    fn run(&mut self) {
+        while !self.stop.load(Ordering::Acquire) {
+            let (active_nanos, epoch, held_picture) = match self.simulation.lock() {
+                Ok(status) => (
+                    status.active_nanos,
+                    status.epoch,
+                    crate::playback::held_picture_admission_tick(&status),
+                ),
+                Err(_) => return,
+            };
+            let audio = {
+                let Ok(audio) = self.audio.try_lock() else {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                };
+                audio
+                    .position_frames()
+                    .map(|frames| (frames, audio.sample_rate()))
+            };
+            let (eligible, basis) = self.selector.eligible(audio, active_nanos);
+            if self.hold_faulted_epoch(epoch) {
+                self.mailbox.wait(MAILBOX_WAIT);
+                continue;
+            }
+            self.sync_map_dependencies();
+            // The picture worker prepares the ticks after the eligible one and
+            // hands each over with the instant it falls due
+            // (`PacketSlot::publish`). Ordinary selection is untouched — the
+            // presenter shows nothing the audio clock has not reached. An
+            // explicit current capture hold selects its own tick because the
+            // simulation has stopped there until that exact picture is painted.
+            // Otherwise preparation no longer sits between the tick becoming
+            // eligible and the vsync that wants it. That gap was the residual
+            // defect: the tick boundary and the vsync run at the same nominal
+            // rate, so their phase dwells for seconds at a time, and while it
+            // dwells inside the preparation latency every frame alternates
+            // between a redraw and a doubled tick. Under the wall clock the
+            // newest lease *is* the eligible one, so this reads exactly as it
+            // did before.
+            // Look ahead only after the eligible tick has already been handed
+            // over. If it has not — the boundary passed while the previous
+            // picture was being collected and prepared — then the picture owed
+            // *now* is the eligible one, and reaching past it would skip a tick
+            // and double the swap interval. Once eligible+1 is also published,
+            // a free slot licenses eligible+2: the presenter collected the
+            // predecessor and the second future packet can occupy that freed
+            // third frame set. `preparation_horizon` also refuses a farther
+            // published tick after a clock rollback.
+            let horizon =
+                held_picture.unwrap_or_else(|| preparation_horizon(eligible, self.published_tick));
+            let now = Instant::now();
+            let selector = self.selector;
+            let due_at = move |tick: Tick| {
+                if held_picture == Some(tick) {
+                    now
+                } else {
+                    now + selector.until_tick(tick, audio, active_nanos)
+                }
+            };
+
+            let has_capacity = match held_picture {
+                Some(tick) => self.slot.refresh_for_held_picture(epoch, tick),
+                None => self.slot.refresh_due(epoch, due_at),
+            };
+            if !has_capacity {
+                self.slot.wait_until_capacity(MAILBOX_WAIT);
+                continue;
+            }
+            // Reserve a buffer before taking a lease. If the presenter still
+            // owns the third set, leave the snapshot in its bounded mailbox.
+            let Some(mut packet) = self.slot.sets().acquire() else {
+                if let Ok(mut status) = self.status.lock() {
+                    status.buffer_stalls = status.buffer_stalls.saturating_add(1);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            let taken = if let Some(held) = held_picture {
+                let Ok(status) = self.simulation.lock() else {
+                    self.slot.sets().release(packet);
+                    return;
+                };
+                if status.epoch != epoch
+                    || crate::playback::held_picture_admission_tick(&status) != Some(held)
+                {
+                    self.slot.sets().release(packet);
+                    continue;
+                }
+                // Hold the status boundary until the exact lease is taken.
+                // Expiry and transport changes clear the capture through this
+                // same lock, so they cannot replace it between validation and
+                // mailbox consumption.
+                self.mailbox.take_exact_in_epoch(horizon, epoch)
+            } else {
+                self.mailbox.take_newest_in_epoch(horizon, epoch)
+            };
+            if crate::metrics::cadence_probe::enabled() {
+                crate::metrics::cadence_probe::record(
+                    "sel",
+                    &format!(
+                        "{},{},{},{},{}",
+                        eligible.0,
+                        basis.code(),
+                        audio.map_or(-1i128, |(frames, _)| i128::from(frames)),
+                        self.mailbox.newest_tick().map_or(-1i64, |tick| tick as i64),
+                        taken.as_ref().map_or(-1i64, |lease| lease.tick().0 as i64),
+                    ),
+                );
+            }
+            let Some(lease) = taken else {
+                self.slot.sets().release(packet);
+                // Nothing published yet. Sleeping to the next tick boundary
+                // rather than on a fixed poll is what keeps a picture's
+                // preparation off the critical path when the mailbox is the
+                // thing that is late: `until_next_tick` reads the same clock
+                // `eligible` did and is bounded, so a stopped clock still wakes
+                // this loop.
+                let wait = self
+                    .selector
+                    .until_next_tick(audio, active_nanos)
+                    .min(MAILBOX_WAIT);
+                self.mailbox.wait(wait);
+                continue;
+            };
+            let snapshot = lease.snapshot();
+
+            let settle = self.settle_held_picture(snapshot);
+            let started = Instant::now();
+            packet.tick = snapshot.tick;
+            packet.generation = lease.generation();
+            packet.epoch = epoch;
+            packet.selection = basis;
+            self.fill(snapshot, &mut packet);
+            static PICTURE_TIMING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let picture_timing = *PICTURE_TIMING
+                .get_or_init(|| std::env::var_os("LYCORIS_PICTURE_TIMING").is_some());
+            let filled = picture_timing.then(Instant::now);
+            let accuracy_fault = self.prepare_scene(&mut packet);
+            if let Some(fault) = accuracy_fault {
+                if self.accuracy_preview {
+                    // A typed accuracy refusal rejects this scene output, not
+                    // the next Run or the complete UI. Never expose partially
+                    // prepared geometry or permanently retire this epoch.
+                    packet.prepared_scene = Arc::default();
+                    packet.diagnostics.push(format!(
+                        "preview fallback: omitted unsupported scene output at tick {}: {fault}",
+                        packet.tick.0
+                    ));
+                    let _ = self.accuracy_faults.submit(epoch, fault);
+                } else {
+                    drop(lease);
+                    self.slot.discard(packet);
+                    self.faulted_epoch = Some(epoch);
+                    let _ = self.accuracy_faults.submit(epoch, fault);
+                    continue;
+                }
+            }
+            if let Some(filled) = filled {
+                eprintln!(
+                    "PICTURETIMING tick={} fill_ms={:.4} scene_ms={:.4}",
+                    packet.tick.0,
+                    filled.duration_since(started).as_secs_f64() * 1000.0,
+                    filled.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
+            if let Some(note) = settle {
+                packet.diagnostics.push(note);
+            }
+            packet.preparation_ms = started.elapsed().as_secs_f64() * 1000.0;
+            // The lease is released the moment the packet no longer needs the
+            // snapshot: the history entry becomes recyclable at this point and
+            // not at some later collection.
+            drop(lease);
+            let tick = packet.tick.0;
+            let milliseconds = packet.preparation_ms;
+            let buffering = packet.buffering;
+            let published = packet.placements.len();
+            let drawn = packet
+                .placements
+                .iter()
+                .filter(|placement| placement.package.is_some() && placement.visible)
+                .count();
+            let diagnostics: Vec<String> = packet.diagnostics.clone();
+            self.loading.evict_unreferenced(PACKAGE_CACHE_BYTES);
+            if let Ok(mut status) = self.status.lock() {
+                status.prepared = status.prepared.saturating_add(1);
+                status.last_tick = tick;
+                status.actors_published = published;
+                status.actors_drawn = drawn;
+                status.actors_published_total = status
+                    .actors_published_total
+                    .saturating_add(published as u64);
+                status.actors_drawn_total = status.actors_drawn_total.saturating_add(drawn as u64);
+                status.layout_reused = self.layouts.reused();
+                status.layout_replaced = self.layouts.replaced();
+                status.layout_generation = self.layouts.generation();
+                status.layout_reuse_rate = self.layouts.reuse_rate();
+                status.poses_applied = self.facts.applied;
+                status.pose_tracks = self.facts.tracks;
+                status.pose_tracks_bound = self.facts.bound;
+                status.pose_tracks_unbound = self.facts.unbound;
+                status.pose_unbound_names = self.facts.unbound_names();
+                status.pose_unbound_names_overflow = self.facts.unbound_roster_overflow;
+                status.pose_rotation_axis_lanes = self.facts.rotation_axis_lanes;
+                status.pose_rotation_axis_applied = self.facts.rotation_axis_applied;
+                status.pose_rotation_axis_unconverted = self.facts.rotation_axis_unconverted;
+                status.pose_uv_shift_lanes = self.facts.uv_shift_lanes;
+                status.pose_uv_shift_tracks = self.facts.uv_shift_tracks;
+                status.pose_morph_weights = self.facts.morph_weights;
+                status.pose_head_look_joints = self.facts.head_look_joints;
+                status.pose_head_look_without_look_node = self.facts.head_look_without_look_node;
+                status.placements_not_yaw_only = self.facts.not_yaw_only;
+                status.paint_reused = self.facts.paint_reused;
+                status.paint_built = self.facts.paint_built;
+                status.map_scene = self.map_facts.scene.clone();
+                status.map_pictures = self.map_facts.pictures;
+                status.map_items = self.map_facts.items;
+                status.map_items_total = self.map_facts.items_total;
+                status.map_buffering = self.map_facts.buffering;
+                status.map_day_frame = self.map_facts.day_frame;
+                status.map_live_ambient = self
+                    .map_facts
+                    .live_ambient
+                    .as_ref()
+                    .map(lycoris_render::ambient::MapAmbient::summary);
+                status.map_live_fog = self
+                    .map_facts
+                    .live_fog
+                    .as_ref()
+                    .map(lycoris_render::fog::FogState::summary);
+                status.map_animation_frame = self.map_facts.animation_frame;
+                status.map_live_lights = self
+                    .map_facts
+                    .live_rates
+                    .as_ref()
+                    .map(lycoris_render::lighting::LiveLightRates::summary);
+                status.selection = Some(basis);
+                match basis {
+                    SelectionBasis::AudioTimeline => {
+                        status.selected_by_audio = status.selected_by_audio.saturating_add(1);
+                    }
+                    SelectionBasis::WallClock => {
+                        status.selected_by_wall_clock =
+                            status.selected_by_wall_clock.saturating_add(1);
+                    }
+                }
+                status.samples.record(milliseconds);
+                if status.rows.len() < MAX_PICTURE_ROWS {
+                    status.rows.push((tick as i64, Some(milliseconds)));
+                }
+                if buffering != 0 {
+                    status.buffering_pictures = status.buffering_pictures.saturating_add(1);
+                }
+                for line in diagnostics {
+                    if status.diagnostics.contains(&line) {
+                        continue;
+                    }
+                    if status.diagnostics.len() >= MAX_DIAGNOSTICS {
+                        status.diagnostics.remove(0);
+                    }
+                    status.diagnostics.push(line);
+                }
+            }
+            // Selection is made before `fill` and `prepare_scene`, while the
+            // fixed-step engine continues to execute Runs on its own thread.
+            // Re-read the same audio/wall eligibility after that work. If a
+            // newer due snapshot is already waiting, publishing this packet
+            // would make the GUI display old engine state even though
+            // `PacketSlot` correctly chooses the newest *prepared* packet.
+            // One discard is allowed, then the retry is published regardless:
+            // the correction is bounded and cannot starve presentation on a
+            // machine whose preparation cost exceeds one 60 Hz interval.
+            let current = self.simulation.try_lock().ok().and_then(|status| {
+                let active_nanos = status.active_nanos;
+                let current_epoch = status.epoch;
+                drop(status);
+                // Contention defers the correction. Falling back to the wall
+                // clock here while an audio timeline exists would mix clock
+                // bases and could discard a packet the audio master has not
+                // reached.
+                let audio = self.audio.try_lock().ok()?;
+                let current_audio = audio
+                    .position_frames()
+                    .map(|frames| (frames, audio.sample_rate()));
+                let (current_eligible, _) = self.selector.eligible(current_audio, active_nanos);
+                Some((current_epoch, current_eligible))
+            });
+            let superseded = should_catch_up_after_preparation(
+                &self.mailbox,
+                packet.tick,
+                current,
+                epoch,
+                self.catchup_retry,
+            );
+            if superseded {
+                self.slot.discard(packet);
+                self.catchup_retry = true;
+                if let Ok(mut status) = self.status.lock() {
+                    status.superseded_after_preparation =
+                        status.superseded_after_preparation.saturating_add(1);
+                }
+                continue;
+            }
+            self.catchup_retry = false;
+            let due = due_at(packet.tick);
+            loop {
+                if self.stop.load(Ordering::Acquire)
+                    || self
+                        .simulation
+                        .lock()
+                        .map_or(true, |status| status.epoch != epoch)
+                {
+                    self.slot.discard(packet);
+                    break;
+                }
+                match self.slot.publish(packet, due) {
+                    None => {
+                        self.published_tick = Some(tick);
+                        break;
+                    }
+                    Some(returned) => {
+                        packet = returned;
+                        self.slot.wait_until_capacity(MAILBOX_WAIT);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Why the simulation cannot publish a newer snapshot than this one.
+    ///
+    /// These holds stop **host time** at a tick the host must see painted, and
+    /// are released by the same painted-picture acknowledgement
+    /// (`cutscene_view::PlaybackRuntime::poll_inner`). The distinction is only
+    /// what the report calls the wait.
+    fn hold_on(&self, tick: Tick) -> Option<&'static str> {
+        let status = self.simulation.lock().ok()?;
+        if status.first_picture_pending == Some(tick) {
+            Some("first-picture admission")
+        } else if status.capture_hold_pending == Some(tick) {
+            Some("the capture hold")
+        } else if status
+            .transition_picture_pending
+            .is_some_and(|(pending, _)| pending == tick)
+        {
+            Some("transition picture admission")
+        } else {
+            None
+        }
+    }
+
+    /// Every package and prepared map **this** snapshot's picture will name,
+    /// requested now, with the count that is not yet answered.
+    ///
+    /// The two request sites it mirrors are [`Self::fill_map`]'s
+    /// `request_map` and [`Self::fill`]'s per-actor `request`, and the keys are
+    /// derived here exactly as they are there — the map from
+    /// `MapPresentation::displayed` under the snapshot's own day
+    /// frame, the actor from its published `(character, file, modelling
+    /// selector)`. `Unavailable` counts as answered: it is a fact the picture
+    /// states, not something more waiting can change.
+    fn outstanding_dependencies(&mut self, snapshot: &TickSnapshot) -> usize {
+        // The dependency list first, for the same reason `fill_map` reads it
+        // before asking: a map requested before preparation's list is known
+        // would be counted as an unexpected dependency by the service.
+        self.sync_map_dependencies();
+        let mut outstanding = 0usize;
+
+        let map = snapshot.map.displayed;
+        if let Some(map) = map {
+            let mut controls = self.map_controls;
+            controls.day_frame = f64::from(snapshot.map.day_frame());
+            let (key, _) = self.loading.request_map(map, controls);
+            match self.loading.map(key) {
+                Some(MapState::Ready(_) | MapState::Unavailable { .. }) => {}
+                Some(MapState::Pending) | None => {
+                    outstanding = outstanding.saturating_add(1);
+                    admission_trace::record(
+                        "picture",
+                        &format!("tick {} waits for map {map}", snapshot.tick.0),
+                    );
+                }
+            }
+        }
+        for actor in &snapshot.actors {
+            let Some(disk) = actor.file else {
+                continue;
+            };
+            let selector = actor.modelling_selector;
+            self.loading.request(actor.character, disk, selector);
+            match self.loading.get(disk, selector) {
+                Some(PackageState::Ready { .. } | PackageState::Unavailable { .. }) => {}
+                Some(PackageState::Pending) | None => {
+                    outstanding = outstanding.saturating_add(1);
+                    admission_trace::record(
+                        "picture",
+                        &format!(
+                            "tick {} waits for character {} (disk {}, selector {selector:?})",
+                            snapshot.tick.0, actor.character, disk.0
+                        ),
+                    );
+                }
+            }
+        }
+        outstanding
+    }
+
+    /// Hold a **held** tick's picture back until its own packages are readable.
+    ///
+    /// See [`HELD_PICTURE_SETTLE_TIMEOUT`] for why this exists: a held tick's
+    /// picture is prepared once, and a picture prepared with a package still in
+    /// flight is published as buffering, never uploaded, and therefore never
+    /// painted — which is exactly the acknowledgement the hold is waiting for.
+    /// The wait is the loading service's read, not a Run: the simulation is
+    /// stopped by the hold throughout, so loading does not advance simulation.
+    ///
+    /// Returns the diagnostic the packet carries when the picture waited or
+    /// gave up waiting, and `None` for the ordinary case of a tick that is not
+    /// held or whose packages were already cached.
+    fn settle_held_picture(&mut self, snapshot: &TickSnapshot) -> Option<String> {
+        let tick = snapshot.tick;
+        let hold = self.hold_on(tick)?;
+        let outstanding = self.outstanding_dependencies(snapshot);
+        if outstanding == 0 {
+            return None;
+        }
+        admission_trace::record(
+            "picture",
+            &format!(
+                "tick {} is held by {hold} with {outstanding} dependency(ies) outstanding; \
+                 settling",
+                tick.0
+            ),
+        );
+        let started = Instant::now();
+        loop {
+            if self.stop.load(Ordering::Acquire) {
+                return None;
+            }
+            let elapsed = started.elapsed();
+            let outstanding = self.outstanding_dependencies(snapshot);
+            if outstanding == 0 {
+                let note = format!(
+                    "picture: tick {} is held by {hold}, so its picture waited {:.0} ms for the \
+                     loading service to answer every package it names; the hold stopped the \
+                     simulation throughout, so no Run was spent on it",
+                    tick.0,
+                    elapsed.as_secs_f64() * 1000.0
+                );
+                admission_trace::record("picture", &note);
+                return Some(note);
+            }
+            if elapsed >= HELD_PICTURE_SETTLE_TIMEOUT {
+                let note = format!(
+                    "picture: tick {} is held by {hold} and {outstanding} of the package(s) it \
+                     names were still being read after {:.0} ms; the picture is prepared without \
+                     them and enters explicit buffering",
+                    tick.0,
+                    elapsed.as_secs_f64() * 1000.0
+                );
+                admission_trace::record("picture", &note);
+                return Some(note);
+            }
+            // The hold itself can end while this waits — it expires, or the
+            // transport is stopped or seeked — and then this tick is an
+            // ordinary picture again and must not be delayed further.
+            if self.hold_on(tick).is_none() {
+                admission_trace::record(
+                    "picture",
+                    &format!(
+                        "tick {} is no longer held after {:.0} ms; the picture is prepared as it \
+                         stands",
+                        tick.0,
+                        elapsed.as_secs_f64() * 1000.0
+                    ),
+                );
+                return None;
+            }
+            std::thread::sleep(HELD_PICTURE_SETTLE_POLL);
+        }
+    }
+
+    fn prepare_scene(
+        &self,
+        packet: &mut crate::playback::FramePacket,
+    ) -> Option<lycoris_engine::accuracy::UnsupportedBehavior> {
+        let mut retained = std::mem::take(&mut packet.prepared_scene);
+        if Arc::get_mut(&mut retained).is_none() {
+            // A diagnostic clone may retain the old packet. Never mutate a
+            // held picture; start a new bounded set in that exceptional case.
+            retained = Arc::default();
+        }
+        if let Some(content) = Arc::get_mut(&mut retained) {
+            // Map lights shade actors too. A different prepared map must
+            // invalidate every package even when an actor's pose page stayed
+            // identical across the transition.
+            let previous_map = content.map_pin.as_ref().map(|map| (map.map, map.revision));
+            let selected_map = packet.map.as_ref().map(|map| (map.map, map.revision));
+            if previous_map != selected_map {
+                content.invalidate();
+            }
+            let resolved: Vec<_> = packet
+                .placements
+                .iter()
+                .filter(|placement| placement.package.is_some() && placement.visible)
+                .collect();
+            let (packages, live) = crate::presentation::compose_scene(packet, &resolved);
+
+            let lights = packet
+                .map
+                .as_ref()
+                .and_then(crate::playback::MapPlacement::lights);
+            let fog_camera = crate::presentation::published_game_camera(packet);
+            let options = crate::scene_pass::SceneOptions {
+                fog: packet.map.as_ref().and_then(|map| map.fog),
+                accuracy_tick: (!self.accuracy_preview).then_some(packet.tick.0),
+                ..Default::default()
+            };
+            let result = content.prepare_picture(
+                &packages,
+                &live,
+                lights,
+                self.particles.as_ref(),
+                options,
+                fog_camera.as_ref(),
+            );
+            // Pin every address used by the retained content keys until the
+            // next successful or failed preparation has stopped reading it.
+            content.pins.clone_from(&packet.placements);
+            content.map_pin.clone_from(&packet.map);
+            if let Err(error) = result {
+                if let Some(fault) = error.get_ref().and_then(|source| {
+                    source.downcast_ref::<lycoris_engine::accuracy::UnsupportedBehavior>()
+                }) {
+                    return Some(fault.clone());
+                }
+                packet
+                    .diagnostics
+                    .push(format!("picture geometry preparation failed: {error}"));
+            }
+
+            let facing_fade = crate::presentation::map_facing_fade(packet).map(|fade| {
+                format!(
+                    "map.facing_fade: tick {} {}",
+                    packet.tick.0,
+                    fade.nodes
+                        .iter()
+                        .map(|(tree, node, alpha)| format!("tree {tree} node {node} = {alpha}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            });
+            if let Some(line) = facing_fade {
+                packet.diagnostics.push(line);
+            }
+            // The particle lane's own lines from the content build, which is
+            // where the light manager and the engine draws meet
+            // (`scene_pass::apply_particle_colour_rates`). Only the
+            // `particles.` prefix is forwarded: the rest of the content
+            // diagnostics belong to the GPU owner's report, and this path runs
+            // headless too, where that report does not exist.
+            for line in &content.diagnostics {
+                if line.starts_with("particles.") && !packet.diagnostics.contains(line) {
+                    packet.diagnostics.push(line.clone());
+                }
+            }
+            if map_morph_probe_tick(packet.tick.0)
+                && let Some(map) = &packet.map
+                && let Some(pose) = &map.pose
+            {
+                // The map is package0 in compose_scene. Read this packet's
+                // completed upload bytes, not a freshly evaluated test pose.
+                for morph in pose.pose.morph_writes() {
+                    eprintln!(
+                        "map.morph.play tick={} map={} frame={:?} node={} target={} weight={} pose={:016x} content={:016x} {}",
+                        packet.tick.0,
+                        map.map,
+                        map.animation_frame,
+                        morph.node,
+                        morph.target_id,
+                        morph.weight,
+                        map.pose_digest,
+                        packet.content,
+                        content
+                            .morph_vertex_probe(0, morph.node)
+                            .unwrap_or_else(|| "upload=absent-or-invalid".to_owned())
+                    );
+                }
+            }
+        }
+        packet.prepared_scene = retained;
+        None
+    }
+
+    fn fill_map(&mut self, snapshot: &TickSnapshot, packet: &mut crate::playback::FramePacket) {
+        let Some(map) = snapshot.map.displayed else {
+            return;
+        };
+        let transition = snapshot.map.transition;
+        // The dependency list, from the session's own published preparation
+        // facts, before anything is asked for. A snapshot exists only after the
+        // event was prepared, so this read is not a race with the main thread's
+        // preload — it is the same list, read where the decision is made.
+        self.sync_map_dependencies();
+
+        let mut controls = self.map_controls;
+        let day_frame = f64::from(snapshot.map.day_frame());
+        controls.day_frame = day_frame;
+        if let Some(transition) = transition
+            && transition.map != map
+        {
+            // Stage the incoming scene during the outgoing fade, without
+            // admitting it as a visible dependency of this picture.
+            let _ = self.loading.request_map(transition.map, controls);
+        }
+        let (key, discovered) = self.loading.request_map(map, controls);
+        // The map's own disclosures are the same every tick, so they are stated
+        // when the map changes and not once per picture: the tick path
+        // allocates a diagnostic only where there is a new fact.
+        let announce = self.map_announced != Some(key);
+        self.map_announced = Some(key);
+        if announce && !discovered {
+            packet.diagnostics.push(format!(
+                "picture: map {map} was not named by the PreparedEvent dependency list, so its \
+                 archive is being read during play; plan section 3 makes an unexpected dependency \
+                 an explicit buffering state and any such buffering fails uninterrupted-playback \
+                 acceptance"
+            ));
+        }
+        let map_state = self.loading.map(key);
+        if announce {
+            let state = match &map_state {
+                Some(MapState::Ready(_)) => "ready",
+                Some(MapState::Pending) => "pending",
+                Some(MapState::Unavailable { .. }) => "error",
+                None => "missing",
+            };
+            admission_trace::record(
+                "picture",
+                &format!("tick {} first displays map {map}: {state}", snapshot.tick.0),
+            );
+        }
+        match map_state {
+            Some(MapState::Ready(scene)) => {
+                let items: usize = scene
+                    .prepared
+                    .placements
+                    .iter()
+                    .map(|placement| placement.items)
+                    .sum();
+                // The scene's own disclosures belong to the first picture that
+                // draws it, which is not the picture that first asked for it.
+                let announce = self.map_drawn != Some(key);
+                self.map_drawn = Some(key);
+                if announce {
+                    if let Some(transition) = transition {
+                        packet.diagnostics.push(format!(
+                            "picture: a map transition to {} (slot {} → {}, started at tick {}, \
+                             {} fade frames) is under way; the picture draws displayed map {map}",
+                            transition.map,
+                            transition.from_slot,
+                            transition.to_slot,
+                            transition.started_tick,
+                            transition.fade_frames,
+                        ));
+                    }
+                    for note in &scene.notes {
+                        packet.diagnostics.push(format!("picture: {note}"));
+                    }
+                }
+
+                let animation_frame = snapshot.map.animation_frame();
+                let mut light_notes = Vec::new();
+                let live_ambient = match scene.prepared.live_ambient_at(day_frame) {
+                    Ok(ambient) => ambient,
+                    Err(error) => {
+                        light_notes.push(format!(
+                            "picture: map ambient could not be sampled at live day frame \
+                             {day_frame} ({error}); the structurally prepared ambient remains"
+                        ));
+                        None
+                    }
+                };
+                let mut live_fog = match scene.prepared.live_fog_at(day_frame) {
+                    Ok(fog) => fog,
+                    Err(error) => {
+                        light_notes.push(format!(
+                            "picture: map fog could not be sampled at live day frame {day_frame} \
+                             ({error}); the map-authored fog day channels remain unavailable"
+                        ));
+                        None
+                    }
+                };
+                let day_only = std::env::var_os("LYCORIS_LIGHT_RATE")
+                    .is_some_and(|value| value.to_string_lossy().eq_ignore_ascii_case("day"));
+                let rate_animation_frame = if day_only { None } else { animation_frame };
+
+                let live_rates = match scene.prepared.live_light_rates_with_objects_for_day(
+                    day_frame,
+                    rate_animation_frame,
+                    &snapshot.map.object_animation.frames,
+                ) {
+                    Ok(rates) => {
+                        self.map_facts.live_rates = Some(rates.clone());
+                        Some(rates)
+                    }
+                    Err(error) => {
+                        light_notes.push(format!(
+                            "picture: map light rates could not be sampled at live day frame \
+                             {day_frame} and map frame {} ({error}); structurally prepared rates \
+                             remain",
+                            rate_animation_frame
+                                .map_or_else(|| "none".to_owned(), |frame| frame.to_string())
+                        ));
+                        None
+                    }
+                };
+                let mut lights = scene.lights.as_ref().map(|base| {
+                    let (bindings, notes) = crate::map_view::tick_map_lighting(
+                        base,
+                        live_ambient.as_ref(),
+                        live_rates.as_ref(),
+                    );
+                    light_notes.extend(notes);
+                    bindings
+                });
+
+                let (pose, pose_notes) = match scene.prepared.map_pose_with_objects_for_day(
+                    day_frame,
+                    animation_frame,
+                    &snapshot.map.object_animation.frames,
+                ) {
+                    Ok(Some(pose)) => {
+                        let note = pose.summary();
+                        (
+                            Some(std::sync::Arc::new(pose)),
+                            vec![format!("picture: {note}")],
+                        )
+                    }
+                    Ok(None) => (None, Vec::new()),
+                    Err(error) => (
+                        None,
+                        vec![format!(
+                            "picture: the map animation pose could not be sampled at frame {} ({error}), so the map tree composes from create tree's authored channels",
+                            animation_frame
+                                .map_or_else(|| "none".to_owned(), |frame| format!("{frame}")),
+                        )],
+                    ),
+                };
+                let pose_digest = pose
+                    .as_ref()
+                    .map_or(0, |pose| lycoris_render::map_pose::pose_digest(&pose.pose));
+                let pose_parts = pose
+                    .as_ref()
+                    .map_or_else(lycoris_render::map_pose::PoseDigestParts::default, |pose| {
+                        lycoris_render::map_pose::pose_digest_parts(&pose.pose)
+                    });
+                let hidden_nodes = scene.prepared.live_hidden_nodes(
+                    &snapshot.map.visibility,
+                    &snapshot.map.landscape_visibility,
+                );
+                let display_visible = snapshot.map.visibility.display(0).unwrap_or(true);
+
+                let colour_rate = snapshot.map.colour_rate;
+
+                let mut environment_colour = snapshot.map.environment_colour;
+
+                if let Some(fog) = &mut live_fog {
+                    fog.apply_event_colour(
+                        environment_colour,
+                        snapshot.map.environment_colour_animation_active,
+                    );
+                    environment_colour = Some(fog.environment_colour);
+                }
+                let fog = match live_fog
+                    .as_ref()
+                    .map(crate::scene_pass::SceneFog::from_state)
+                    .transpose()
+                {
+                    Ok(fog) => fog,
+                    Err(error) => {
+                        light_notes.push(format!(
+                            "picture: live map fog could not be reduced for rendering ({error}); \
+                             this picture is drawn without fog"
+                        ));
+                        None
+                    }
+                };
+
+                if let Some(pose) = &pose {
+                    if lights.is_none() {
+                        lights = scene.lights.clone();
+                    }
+                    if let Some(bindings) = &mut lights
+                        && let Err(error) = bindings.apply_map_pose(pose)
+                    {
+                        light_notes
+                            .push(format!("lighting: animated light matrix refused ({error})"));
+                    }
+                }
+                self.map_facts.pose_tracks = pose.as_ref().map(|pose| pose.animated_tracks());
+                self.map_facts.day_frame = Some(snapshot.map.day_frame());
+                self.map_facts.live_ambient = live_ambient;
+                self.map_facts.live_fog = live_fog;
+                // The rates are the same every tick in shape and differ only in
+                // value, so the notes are stated when the map changes and not
+                // once per picture, exactly as the scene's own are.
+                if announce {
+                    for note in light_notes.into_iter().chain(pose_notes) {
+                        packet.diagnostics.push(note);
+                    }
+                }
+                self.map_facts.pictures = self.map_facts.pictures.saturating_add(1);
+                self.map_facts.items = items;
+                self.map_facts.items_total =
+                    self.map_facts.items_total.saturating_add(items as u64);
+                self.map_facts.scene = Some(scene.summary());
+                self.map_facts.animation_frame = animation_frame;
+                packet.map = Some(MapPlacement {
+                    object_alphas: snapshot.map.object_display.clone(),
+                    lights,
+                    animation_frame,
+                    pose,
+                    pose_digest,
+                    pose_parts,
+                    map,
+                    revision: key.revision,
+                    disk: scene.prepared.disk,
+                    address: scene.prepared.address.clone(),
+                    receiver: scene.prepared.is_receiver(),
+                    items,
+                    hidden_by_script: scene.hidden_nodes.len(),
+                    hidden_nodes,
+                    display_visible,
+                    colour_rate,
+                    environment_colour,
+                    fog,
+                    transition: transition.map(|transition| transition.map),
+                    scene,
+                });
+            }
+            Some(MapState::Pending) | None => {
+                packet.buffering = packet.buffering.saturating_add(1);
+                self.map_facts.buffering = self.map_facts.buffering.saturating_add(1);
+                // Announced once per map; the counter carries how many pictures
+                // it cost, and `packet.buffering` is what the presenter turns
+                // into the explicit `Buffering` state on every one of them.
+                if announce {
+                    packet.diagnostics.push(match transition {
+                        Some(transition) => format!(
+                            "picture: displayed map {map} during the transition to {} started at \
+                             tick {} is buffering: its archive is still being prepared",
+                            transition.map, transition.started_tick
+                        ),
+                        None => format!(
+                            "picture: map {map} is still being prepared, so this picture draws no \
+                             map"
+                        ),
+                    });
+                }
+            }
+            Some(MapState::Unavailable { reason }) => {
+                if announce {
+                    packet
+                        .diagnostics
+                        .push(format!("picture: map unavailable: {reason}"));
+                }
+            }
+        }
+    }
+
+    fn fill_particles(
+        &mut self,
+        snapshot: &TickSnapshot,
+        packet: &mut crate::playback::FramePacket,
+    ) {
+        self.particles = None;
+        // No particle content until this tick prepares one: a packet that draws
+        // no particle contributes nothing to the presenter's content word.
+        packet.particle_content = 0;
+        // `LYCORIS_PARTICLE_DRAW=off` is this pass's measurement switch, so a
+        // before/after pair comes out of **one** build, the same way
+        // `LYCORIS_SHADOW_ABLATE` works for the shadow pass. It is off only when
+        // the variable says so, and the picture says which it ran under.
+        if std::env::var_os("LYCORIS_PARTICLE_DRAW").is_some_and(|value| value == "off") {
+            if !snapshot.sprites.is_empty() {
+                packet.diagnostics.push(format!(
+                    "particles.ablated: LYCORIS_PARTICLE_DRAW=off, so this picture's {} live \
+                     element(s) are prepared and not drawn. A measurement switch, never an \
+                     acceptance configuration",
+                    snapshot.sprites.len()
+                ));
+            }
+            return;
+        }
+
+        let mut candidates: Vec<ParticleSource<'_>> = Vec::new();
+        if let Some(map) = snapshot.particle_map.as_ref() {
+            candidates.push(ParticleSource {
+                pack: &map.pack,
+                bindings: map
+                    .bindings
+                    .iter()
+                    .map(|binding| (binding.engine, binding.material))
+                    .collect(),
+                model_index: crate::map_view::MAP_MODEL_INDEX,
+                owner: format!("map {}", map.pack.map),
+                drawn: true,
+                colour_rate: [1.0; 4],
+                object_colour_rates: &[],
+                object_rates_complete: false,
+                node_visibility: &[],
+            });
+        }
+        for actor in &snapshot.particle_actors {
+            candidates.push(ParticleSource {
+                pack: &actor.pack,
+                bindings: actor
+                    .bindings
+                    .iter()
+                    .map(|binding| (binding.engine, binding.material))
+                    .collect(),
+                model_index: u32::from(actor.actor.index).saturating_add(ACTOR_MODEL_INDEX_BASE),
+                owner: format!("actor slot {} disk {}", actor.actor.index, actor.disk.0),
+                drawn: actor.drawn,
+                colour_rate: actor.colour_rate,
+                object_colour_rates: &actor.object_colour_rates,
+                object_rates_complete: true,
+                node_visibility: &actor.node_visibility,
+            });
+        }
+        if candidates.is_empty() {
+            if !snapshot.sprites.is_empty() {
+                packet.diagnostics.push(format!(
+                    "particles.unbound-engines: {} live element(s) are published with no particle presentation, so no material owner names their image (make tag debug); they are counted and not drawn",
+                    snapshot.sprites.len()
+                ));
+            }
+            return;
+        }
+
+        let mut sources: Vec<crate::scene_pass::ParticleSourceDraws> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        let mut live_total = 0usize;
+        let mut used: Vec<String> = Vec::new();
+        for source in &candidates {
+            let digest = source.pack.content_digest.clone();
+            if !source.drawn {
+                used.push(digest);
+                continue;
+            }
+            if !self.particle_packs.iter().any(|(held, _)| *held == digest) {
+                match lycoris_render::particle_draw::prepare_pack(source.pack) {
+                    Ok(prepared) => self.particle_packs.push((digest.clone(), prepared)),
+                    Err(error) => {
+                        packet.diagnostics.push(format!(
+                            "particles.pack-refused: {} ({error}); no particle is drawn from it,                              and the tick's other sources are unaffected",
+                            source.pack.source_address
+                        ));
+                        continue;
+                    }
+                }
+            }
+            used.push(digest.clone());
+            let Some((_, prepared)) = self.particle_packs.iter().find(|(held, _)| *held == digest)
+            else {
+                continue;
+            };
+            let mut source_notes = Vec::new();
+            // The unbound note is the **picture's**, not this pack's: every
+            // other owner's engines are in the same published sprite page and
+            // would each be named unbound by every pack but their own.
+            let visible_bindings: Vec<(usize, usize)> = source
+                .bindings
+                .iter()
+                .copied()
+                .filter(|(_, material)| {
+                    let Some(node) = source.pack.tree.get(*material) else {
+                        return true;
+                    };
+                    particle_node_visible(source.node_visibility, node.node_index)
+                })
+                .collect();
+            let mut draws = match lycoris_render::particle_draw::map_draws_of(
+                source.pack,
+                prepared,
+                &visible_bindings,
+                &snapshot.sprites,
+                source.model_index,
+                &mut source_notes,
+                false,
+            ) {
+                Ok(draws) => draws,
+                Err(error) => {
+                    packet.diagnostics.push(format!(
+                        "particles.draw-refused: {} ({error}); this picture draws no particle from                          {}",
+                        source.pack.source_address, source.owner
+                    ));
+                    continue;
+                }
+            };
+            for draw in &mut draws {
+                let object_rate = source
+                    .bindings
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, (_, material))| {
+                        (source.pack.tree.get(*material)?.node_index == draw.node_index as usize)
+                            .then(|| source.object_colour_rates.get(index).copied())
+                            .flatten()
+                    })
+                    .unwrap_or([1.0; 4]);
+                draw.set_programmable_colour_rate(if source.object_rates_complete {
+                    object_rate
+                } else {
+                    std::array::from_fn(|lane| source.colour_rate[lane] * object_rate[lane])
+                });
+            }
+
+            let live: usize = draws.iter().map(|draw| draw.elements.len()).sum();
+            live_total += live;
+            if live != 0 && !self.particle_notes.contains(&digest) {
+                self.particle_notes.push(digest.clone());
+                source_notes.extend(prepared.notes.iter().cloned());
+                let submitting = draws
+                    .iter()
+                    .filter(|draw| !draw.elements.is_empty())
+                    .count();
+                let nodes: Vec<u32> = draws.iter().map(|draw| draw.node_index).collect();
+                let buckets: std::collections::BTreeSet<u8> =
+                    draws.iter().map(|draw| draw.bucket).collect();
+                let blends: std::collections::BTreeSet<&str> =
+                    draws.iter().map(|draw| draw.blend.name()).collect();
+                let spheres: Vec<String> = draws
+                    .iter()
+                    .map(|draw| {
+                        format!(
+                            "node {} centre ({:.4}, {:.4}, {:.4}) radius {:.4}",
+                            draw.node_index,
+                            draw.sphere.center[0],
+                            draw.sphere.center[1],
+                            draw.sphere.center[2],
+                            draw.sphere.radius
+                        )
+                    })
+                    .collect();
+                source_notes.push(format!(
+                    "particles.ordered-draw: {} {}: {} engine(s) from {} tree node(s) {nodes:?}, {submitting} submitting a chain at tick {} with {live} live element(s); bucket(s) {buckets:?}, blend(s) {blends:?}; get bounding sphere {spheres:?}. One chain per engine (make tag debug); together emitters contribute none",
+                    source.pack.source_address,
+                    source.owner,
+                    draws.len(),
+                    source.pack.tree.len(),
+                    snapshot.tick.0,
+                ));
+            }
+            notes.append(&mut source_notes);
+            sources.push(crate::scene_pass::ParticleSourceDraws {
+                pack: std::sync::Arc::clone(source.pack),
+                draws,
+            });
+        }
+        // Drop the draw facts of any owner this tick no longer names, so the
+        // cache stays bounded by the live owners rather than by the session.
+        self.particle_packs
+            .retain(|(digest, _)| used.contains(digest));
+        self.particle_notes.retain(|digest| used.contains(digest));
+        // Elements whose engine no owner published a binding for: the union,
+        // once, rather than once per source.
+        let owned: usize = snapshot
+            .sprites
+            .iter()
+            .filter(|element| {
+                candidates.iter().any(|source| {
+                    source
+                        .bindings
+                        .iter()
+                        .any(|(engine, _)| *engine == element.engine)
+                })
+            })
+            .count();
+        if owned < snapshot.sprites.len() {
+            notes.push(format!(
+                "particles.unbound-engines: {} of {} published live element(s) belong to engines with no published material owner (a together emitter's partner, or a tree whose owner published no binding; search particle debug); they are counted and not drawn",
+                snapshot.sprites.len() - owned,
+                snapshot.sprites.len()
+            ));
+        }
+        if sources.len() > 1 && live_total != 0 {
+            notes.push(format!(
+                "particles.multi-source-draw: {} particle source(s) submit chains in this picture ({live_total} live element(s) in total); make tag builds one chain per engine whatever package owns it, and SceneParticles now carries the source per draw",
+                sources.len()
+            ));
+        }
+        if sources.is_empty() {
+            return;
+        }
+        // Every particle fact is a **picture** fact, so it reaches the run
+        // report's notes rather than only the scene's own diagnostics. The
+        // status walk drops a line it has already recorded, so a per-tick note
+        // is stated once.
+        packet.diagnostics.extend(notes.iter().cloned());
+        let particles = crate::scene_pass::SceneParticles {
+            tick: snapshot.tick.0,
+            // One immutable page per tick, pinned for the life of the content
+            // prepared from it. Its **address** is not the identity: see
+            // `SceneParticles::digest`.
+            page: Some(std::sync::Arc::new(snapshot.sprites.clone())),
+            sources,
+            notes,
+        };
+        // What the presenter compares. A picture's particles are part of what
+        // it draws, so they belong in its content word: without them a tick in
+        // which only the fire moved is an unchanged content word, the presenter
+        // skips `ScenePass::rewrite_content` for that picture, and it keeps the
+        // previous tick's quads and colours.
+        packet.particle_content = particles.digest();
+        if crate::scene_pass::particle_probe() {
+            eprintln!(
+                "particles.probe published tick={} page={:#018x} digest={:016x} elements={} \
+                 sources={}",
+                snapshot.tick.0,
+                particles
+                    .page
+                    .as_ref()
+                    .map_or(0, |page| std::sync::Arc::as_ptr(page) as usize),
+                particles.digest(),
+                snapshot.sprites.len(),
+                particles.sources.len(),
+            );
+        }
+        self.particles = Some(particles);
+    }
+
+    fn fill(&mut self, snapshot: &TickSnapshot, packet: &mut crate::playback::FramePacket) {
+        self.fill_particles(snapshot, packet);
+        // The camera. `playback-session.md` open item 5 records that the camera
+        // family is decoded and counted but unowned, so a snapshot that
+        // published nothing is reported as "no script camera" and the view
+        // falls back to the free camera. An all-zero camera is not treated as a
+        // real one.
+        let camera = snapshot.camera;
+        packet.camera = CameraPlan {
+            position: [camera.position.x, camera.position.y, camera.position.z],
+            target: [camera.target.x, camera.target.y, camera.target.z],
+            fov: camera.fov,
+            widescreen: camera.widescreen,
+            // A `CameraFrame` is the whole projection `CameraSystem::run`
+            // produced. Without one there is no script camera: the
+            // position/target/fov triple alone carries no viewport, angle or
+            // near, so it is **not** promoted into one.
+            frame: snapshot.camera_frame,
+            script_camera: snapshot.camera_frame.is_some(),
+            selected: camera.selected,
+
+            focus: snapshot.map.focus,
+        };
+        packet.overlay.fade = snapshot.fade;
+        packet.dissolve = snapshot.dissolve;
+        packet
+            .overlay
+            .script_sprites
+            .clone_from(&snapshot.script_sprites);
+        packet
+            .overlay
+            .open_windows
+            .extend_from_slice(&snapshot.messages.open_windows);
+        packet.overlay.unresolved_message_commands = snapshot.messages.unresolved_commands;
+        packet.overlay.message = Some(snapshot.message.clone());
+        packet.overlay.camp_menu = snapshot.camp_menu.clone();
+        packet.overlay.camp_presentation = snapshot.camp_presentation.clone();
+        packet.overlay.debug_text = snapshot.debug_text.clone();
+
+        // The map the actors stand on, before them in the packet exactly as it
+        // is before them in the paint order.
+        self.fill_map(snapshot, packet);
+
+        // The placements, in the snapshot's own order, which is
+        // character-slot index order and therefore the console's
+        // object-registration order — the paint-order tie-break key
+        // (`render-evidence-decisions.md` section 4, row 1).
+        let mut poses = PoseCursor::new(&snapshot.poses);
+        let mut tree_lights: Vec<TreeLightRequest> = Vec::new();
+        for actor in &snapshot.actors {
+            let model_index = u32::from(actor.id.index).saturating_add(ACTOR_MODEL_INDEX_BASE);
+
+            let yaw_only = lycoris_render::published::posture_is_yaw_only(actor.placement.posture);
+            if !yaw_only {
+                self.facts.not_yaw_only = self.facts.not_yaw_only.saturating_add(1);
+            }
+            let root = match lycoris_render::published::placement_matrix(actor.placement) {
+                Ok(root) => root,
+                Err(error) => {
+                    packet.diagnostics.push(format!(
+                        "picture: character {} publishes a placement that does not compose \
+                         ({error}); its translated position is used and its posture is not",
+                        actor.character
+                    ));
+                    lycoris_assets::transform::translated_root([
+                        actor.placement.position.x,
+                        actor.placement.position.y,
+                        actor.placement.position.z,
+                    ])
+                    .unwrap_or(lycoris_assets::transform::NodeMatrices {
+                        base: IDENTITY_ROWS,
+                        world: IDENTITY_ROWS,
+                    })
+                }
+            };
+            let mut placement = ScenePlacement {
+                actor: actor.id,
+                character: actor.character,
+                variant: actor.variant,
+                disk: actor.file,
+                selector: actor.modelling_selector,
+                address: None,
+                package: None,
+                prepared_materials: None,
+                tree_segment: 0,
+                tree_offset: 0,
+                root,
+                pose: None,
+                pose_word: 0,
+                page: None,
+                pose_tracks: 0,
+                pose_bound: 0,
+                pose_unbound: 0,
+                yaw_only,
+                model_index,
+                position: [
+                    actor.placement.position.x,
+                    actor.placement.position.y,
+                    actor.placement.position.z,
+                ],
+                yaw: actor.placement.posture.yaw,
+                visible: actor.visible,
+                items: 0,
+                triangles: 0,
+                hidden_at_spawn: 0,
+                unresolved: None,
+
+                palette_morph: actor.palette_morph,
+
+                colour_rate: actor.colour_rate,
+                node_colour_rates: actor.node_colour_rates.clone(),
+                node_palette_morphs: actor.node_palette_morphs.clone(),
+                texture_modifiers: actor.texture_modifiers.clone(),
+                shadow_colour_rate: {
+                    let mut rate = actor.colour_rate;
+                    rate[3] = actor.camera_alpha;
+                    rate
+                },
+
+                bustup: actor.bustup_camera.and_then(|slot| {
+                    let published = snapshot
+                        .message
+                        .bustup
+                        .slots
+                        .get(usize::from(slot))
+                        .copied()
+                        .flatten()?;
+                    Some(crate::scene_pass::BustupDraw {
+                        slot,
+                        offset: published.offset,
+                        rotation: published.offset_rotation,
+                        nudge: published.camera_nudge,
+                        widescreen: snapshot
+                            .message
+                            .bustup
+                            .camera
+                            .is_some_and(|camera| camera.widescreen),
+                        scissor: actor.scissor,
+                    })
+                }),
+            };
+            let Some(disk) = actor.file else {
+                placement.unresolved = Some(format!(
+                    "character {} has no disk file: entity file lookup accepts no band for it",
+                    actor.character
+                ));
+                packet.placements.push(placement);
+                continue;
+            };
+            let selector = actor.modelling_selector;
+            self.loading.request(actor.character, disk, selector);
+            match self.loading.get(disk, selector) {
+                Some(PackageState::Ready {
+                    address,
+                    bytes,
+                    prepared_materials,
+                }) => {
+                    let published = poses.next(actor.id);
+                    // The published page is carried by `Arc`, not copied: the
+                    // session republishes the same page for as long as this
+                    // actor's rows do not move, so the presenter can decide in
+                    // one pointer comparison whether its uploaded content for
+                    // this placement is still the tick's.
+                    placement.page = published.map(|published| Arc::clone(&published.tracks));
+
+                    let light_request_start = tree_lights.len();
+                    if actor.data_attached && !self.tree_lights_absent.contains(&(disk.0, selector))
+                    {
+                        let mut drives: Vec<lycoris_render::lighting::TreeLightDrive> = Vec::new();
+                        if let Some(published) = published {
+                            for track in published.tracks.tracks() {
+                                let pose = track.pose;
+                                if pose.light_intensity.is_none()
+                                    && pose.light_colour.iter().all(Option::is_none)
+                                {
+                                    continue;
+                                }
+                                push_tree_light_drive(
+                                    &mut drives,
+                                    lycoris_render::lighting::TreeLightDrive {
+                                        name: String::from_utf8_lossy(track.name()).into_owned(),
+                                        intensity: pose.light_intensity,
+                                        colour: pose.light_colour,
+                                    },
+                                );
+                            }
+                        }
+                        tree_lights.push(TreeLightRequest {
+                            key: (disk.0, selector),
+                            owner: format!(
+                                "actor slot {} character {} disk {} model {}",
+                                actor.id.index,
+                                actor.character,
+                                disk.0,
+                                PackageKey {
+                                    disk: disk.0,
+                                    selector
+                                }
+                                .model()
+                            ),
+                            package: Arc::clone(&bytes),
+                            root,
+                            drives,
+                            pose: None,
+                        });
+                    }
+
+                    let face = snapshot
+                        .face
+                        .actors
+                        .iter()
+                        .find(|row| row.actor == actor.id);
+                    let posed = match apply_pose(
+                        &bytes,
+                        published,
+                        Some(&actor.head_look),
+                        actor.eye_uv.as_ref(),
+                        face,
+                        actor.camera_alpha,
+                        &actor.node_colour_rates,
+                        &actor.node_scales,
+                        &actor.node_visibility,
+                        &actor.texture_modifiers,
+                        &mut packet.poses,
+                    ) {
+                        Ok(posed) => posed,
+                        Err(error) => {
+                            placement.unresolved = Some(format!("{address}: {error}"));
+                            packet.diagnostics.push(format!(
+                                "picture: {address} carries no poseable hierarchy: {error}"
+                            ));
+                            packet.placements.push(placement);
+                            continue;
+                        }
+                    };
+                    placement.tree_segment = posed.tree_segment;
+                    placement.tree_offset = posed.tree_offset;
+                    placement.pose = Some(posed.pose);
+                    if let Some(request) = tree_lights.get_mut(light_request_start) {
+                        request.pose = Some(posed.pose);
+                    }
+                    placement.pose_word = posed.word;
+                    if let Some(stats) = posed.stats {
+                        placement.pose_tracks = stats.tracks;
+                        placement.pose_bound = stats.bound;
+                        placement.pose_unbound = stats.unbound;
+                        self.facts.applied = self.facts.applied.saturating_add(1);
+                        self.facts.tracks = self.facts.tracks.saturating_add(stats.tracks as u64);
+                        self.facts.bound = self.facts.bound.saturating_add(stats.bound as u64);
+                        self.facts.unbound =
+                            self.facts.unbound.saturating_add(stats.unbound as u64);
+                        self.facts.rotation_axis_lanes = self
+                            .facts
+                            .rotation_axis_lanes
+                            .saturating_add(stats.rotation_axis_lanes as u64);
+                        self.facts.rotation_axis_applied = self
+                            .facts
+                            .rotation_axis_applied
+                            .saturating_add(stats.rotation_axis_applied as u64);
+                        self.facts.rotation_axis_unconverted = self
+                            .facts
+                            .rotation_axis_unconverted
+                            .saturating_add(stats.rotation_axis_unconverted as u64);
+                        self.facts.uv_shift_lanes = self
+                            .facts
+                            .uv_shift_lanes
+                            .saturating_add(stats.uv_shift_lanes as u64);
+                        self.facts.uv_shift_tracks = self
+                            .facts
+                            .uv_shift_tracks
+                            .saturating_add(stats.uv_shift_tracks as u64);
+                        self.facts.morph_weights = self
+                            .facts
+                            .morph_weights
+                            .saturating_add(stats.morph_weights as u64);
+                        self.facts.head_look_joints = self
+                            .facts
+                            .head_look_joints
+                            .saturating_add(stats.head_look_joints as u64);
+                        self.facts.head_look_without_look_node = self
+                            .facts
+                            .head_look_without_look_node
+                            .saturating_add(stats.head_look_without_look_node as u64);
+                        self.facts.note_unbound(&stats);
+                    }
+                    let key = PlacementKey {
+                        disk: disk.0,
+                        selector,
+                        tree_segment: posed.tree_segment,
+                        animation_serial: actor.animation_serial,
+                        paint: posed.paint,
+                    };
+                    let prepared = match self.prepared.get(&key) {
+                        Some(prepared) => {
+                            self.facts.paint_reused = self.facts.paint_reused.saturating_add(1);
+                            prepared.clone()
+                        }
+                        None => {
+                            let pose = packet.poses.get(posed.pose);
+                            let prepared =
+                                prepare_placement(&bytes, posed.tree_segment, model_index, pose);
+                            self.facts.paint_built = self.facts.paint_built.saturating_add(1);
+                            match prepared {
+                                Ok(prepared) => {
+                                    self.prepared.insert(key, prepared.clone());
+                                    prepared
+                                }
+                                Err(error) => {
+                                    placement.unresolved = Some(format!("{address}: {error}"));
+                                    packet.diagnostics.push(format!(
+                                        "picture: {address} produced no paint items: {error}"
+                                    ));
+                                    packet.placements.push(placement);
+                                    continue;
+                                }
+                            }
+                        }
+                    };
+                    placement.address = Some(address);
+                    placement.package = Some(bytes);
+                    placement.prepared_materials = prepared_materials;
+                    placement.items = prepared.items;
+                    placement.triangles = prepared.triangles;
+                    placement.hidden_at_spawn = prepared.hidden_at_spawn;
+                    if prepared.diagnostics != 0 {
+                        packet.diagnostics.push(format!(
+                            "picture: {} scene-preparation diagnostic(s) for character {}",
+                            prepared.diagnostics, actor.character
+                        ));
+                    }
+                }
+                Some(PackageState::Pending) | None => {
+                    packet.buffering = packet.buffering.saturating_add(1);
+                    let reason = format!(
+                        "picture tick {}: character {} variant {} actor {:?} package (disk {}, \
+                         model {}) is still loading",
+                        snapshot.tick.0,
+                        actor.character,
+                        actor.variant,
+                        actor.id,
+                        disk.0,
+                        PackageKey {
+                            disk: disk.0,
+                            selector
+                        }
+                        .model()
+                    );
+                    packet.diagnostics.push(reason.clone());
+                    placement.unresolved = Some(reason);
+                }
+                Some(PackageState::Unavailable { reason }) => {
+                    placement.unresolved = Some(reason.clone());
+                    packet
+                        .diagnostics
+                        .push(format!("picture: package unavailable: {reason}"));
+                }
+            }
+            packet.placements.push(placement);
+        }
+        self.apply_tree_lights(tree_lights, packet);
+        // The layout generation is topology only: `layout_key` is the ordered
+        // `(model index, disk, tree segment)` of every placement that resolved,
+        // so a picture whose actors only moved or changed pose keeps it, and
+        // one that gained, lost or reordered an actor replaces it.
+        packet.write_layout_key(&mut self.layout_key);
+        let (generation, reused) = self.layouts.observe(&self.layout_key);
+        packet.layout = generation;
+        packet.layout_reused = reused;
+        // What changed *inside* the layout: the composed roots and the poses.
+        // The presenter compares this against what it last uploaded.
+        packet.content = packet.content_word();
+    }
+
+    fn apply_tree_lights(
+        &mut self,
+        requests: Vec<TreeLightRequest>,
+        packet: &mut crate::playback::FramePacket,
+    ) {
+        if requests.is_empty() {
+            return;
+        }
+        // `LYCORIS_TREE_LIGHTS=off` measures the picture this port drew before
+        // this rule — the map's own manager rows alone — from the **same**
+        // binary, so a before/after pair needs no revert build. A measurement
+        // switch, never a policy.
+        if std::env::var_os("LYCORIS_TREE_LIGHTS")
+            .is_some_and(|value| value.to_string_lossy().eq_ignore_ascii_case("off"))
+        {
+            return;
+        }
+        let Some(map) = packet.map.as_mut() else {
+            return;
+        };
+        let mut identities: Vec<String> = Vec::new();
+        let mut notes = Vec::new();
+        for request in requests {
+            // Probe before creating anything. A package with no FSS light node
+            // must leave `MapPlacement::lights` exactly as `fill_map` left it —
+            // including `None`, which is what makes a map with no authored
+            // `TGIL` keep every record's stored vertex colour.
+            match crate::materials::LightBindings::light_node_count(&request.package) {
+                Ok(0) => {
+                    self.tree_lights_absent.insert(request.key);
+                    continue;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.tree_lights_absent.insert(request.key);
+                    identities.push(format!("refused:{}", request.owner));
+                    notes.push(format!(
+                        "lighting: {} light nodes could not be read ({error}); the manager list \
+                         keeps the map's rows alone",
+                        request.owner
+                    ));
+                    continue;
+                }
+            }
+            // The manager list this picture shades with. `MapPlacement::lights`
+            // falls back to the preparation's own list, so it is copied before
+            // the first append rather than the shared one being mutated.
+            let address = map.address.clone();
+            let scene_lights = map.scene.lights.clone();
+            let bindings = map.lights.get_or_insert_with(|| {
+                scene_lights.unwrap_or_else(|| crate::materials::LightBindings::empty(address))
+            });
+            let pose = request.pose.and_then(|index| packet.poses.get(index));
+            match bindings.extend_from_tree_posed(
+                &request.owner,
+                &request.package,
+                request.root,
+                &request.drives,
+                pose,
+            ) {
+                Ok(rows) if rows.is_empty() => {
+                    self.tree_lights_absent.insert(request.key);
+                }
+                Ok(rows) => {
+                    for (identity, note) in rows {
+                        identities.push(identity);
+                        notes.push(format!("tick {}: {note}", packet.tick.0));
+                    }
+                }
+                Err(error) => {
+                    // A package whose light node cannot be resolved is named
+                    // once and then left alone, exactly as an unposeable
+                    // hierarchy is: the picture keeps the map's own lights.
+                    self.tree_lights_absent.insert(request.key);
+                    identities.push(format!("refused:{}", request.owner));
+                    notes.push(format!(
+                        "lighting: {} light nodes refused ({error}); the manager list keeps the \
+                         map's rows alone",
+                        request.owner
+                    ));
+                }
+            }
+        }
+
+        let trace = std::env::var_os("LYCORIS_TREE_LIGHTS")
+            .is_some_and(|value| value.to_string_lossy().eq_ignore_ascii_case("trace"));
+        if !identities.is_empty() && (trace || identities != self.tree_light_notes) {
+            self.tree_light_notes = identities;
+            packet.diagnostics.extend(notes);
+        }
+    }
+}
+
+/// A 4x4 identity, for the one placement fallback that needs one.
+const IDENTITY_ROWS: lycoris_assets::skin::MatrixRows = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+/// Walks the snapshot's `poses` beside its `actors`.
+///
+/// Both are published in character-slot index order and an actor the animation
+/// stage sampled nothing for simply has no row (`playback-session.md` §8), so
+/// one forward cursor answers every actor in one pass rather than searching the
+/// list per actor.
+struct PoseCursor<'a> {
+    poses: &'a [lycoris_engine::session::ActorPosePresentation],
+    at: usize,
+}
+
+impl<'a> PoseCursor<'a> {
+    fn new(poses: &'a [lycoris_engine::session::ActorPosePresentation]) -> Self {
+        Self { poses, at: 0 }
+    }
+
+    /// The published pose for `actor`, or `None` when the stage sampled none.
+    fn next(
+        &mut self,
+        actor: lycoris_engine::actors::ActorId,
+    ) -> Option<&'a lycoris_engine::session::ActorPosePresentation> {
+        while let Some(pose) = self.poses.get(self.at) {
+            if pose.actor == actor {
+                self.at += 1;
+                return Some(pose);
+            }
+            // The rows are a subsequence of the actors, so a row that names a
+            // slot **before** this actor belongs to an actor already passed and
+            // is skipped; one that names a later slot is left for it.
+            if pose.actor.index <= actor.index {
+                self.at += 1;
+                continue;
+            }
+            return None;
+        }
+        None
+    }
+}
+
+/// What [`apply_pose`] resolved for one placement.
+struct PosedPlacement {
+    tree_segment: usize,
+    tree_offset: usize,
+    pose: usize,
+    paint: u64,
+    word: u64,
+    stats: Option<lycoris_render::published::PublishedPoseStats>,
+}
+
+fn apply_actor_node_alpha(
+    poses: &mut lycoris_render::published::PublishedPoses,
+    pose: usize,
+    nodes: usize,
+    fallback: f32,
+    rates: &[lycoris_engine::session::NodeColourRatePresentation],
+) -> io::Result<()> {
+    if rates.is_empty() {
+        return poses.apply_alpha(pose, nodes, fallback);
+    }
+    let alphas: Vec<_> = (0..nodes)
+        .map(|node| {
+            let alpha = rates
+                .iter()
+                .find(|rate| rate.node as usize == node)
+                .map_or(fallback, |rate| rate.value[3]);
+            (node, alpha)
+        })
+        .collect();
+    poses.apply_node_alphas(pose, nodes, &alphas)
+}
+
+fn apply_pose(
+    bytes: &[u8],
+    published: Option<&lycoris_engine::session::ActorPosePresentation>,
+    head_look: Option<&lycoris_engine::session::HeadLookPresentation>,
+    eye_uv: Option<&lycoris_engine::head_look::eye::EyeUvOutput>,
+    face: Option<&lycoris_engine::face::FacePresentation>,
+    camera_alpha: f32,
+    node_colour_rates: &[lycoris_engine::session::NodeColourRatePresentation],
+    node_scales: &[lycoris_engine::session::NodeScalePresentation],
+    node_visibility: &[lycoris_engine::session::NodeVisibilityPresentation],
+    texture_modifiers: &[lycoris_engine::session::NodeTextureModifierPresentation],
+    poses: &mut lycoris_render::published::PublishedPoses,
+) -> io::Result<PosedPlacement> {
+    let segments = lycoris_formats::chain::segments(bytes, 65536)?;
+    let (tree_segment, segment) = segments
+        .iter()
+        .enumerate()
+        .find(|(_, segment)| segment.magic == *b"FSS\0")
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the package carries no FSS hierarchy",
+            )
+        })?;
+    let tree_offset = segment.offset;
+    let tree = lycoris_formats::ssf::parse(segment, 65536, 65536)?;
+    let mut uv_modifiers = Vec::new();
+    let mut seen_uv = std::collections::BTreeSet::new();
+    for row in texture_modifiers {
+        if row.mesh.tree_offset != tree_offset {
+            continue;
+        }
+        if let lycoris_engine::animation_texture_modifier::TextureModifierValue::UvShift { lanes } =
+            row.value
+        {
+            if seen_uv.insert(row.mesh.node) {
+                uv_modifiers.push((row.mesh.node, lanes.map(f32::from_bits)));
+            }
+        }
+    }
+    let Some(published) = published else {
+        let pose = poses.push_stored()?;
+        poses.apply_visibility(
+            pose,
+            tree.nodes.len(),
+            node_visibility.iter().map(|row| (row.node, row.value)),
+        )?;
+        apply_actor_node_alpha(
+            poses,
+            pose,
+            tree.nodes.len(),
+            camera_alpha,
+            node_colour_rates,
+        )?;
+        poses.apply_node_scales(
+            pose,
+            tree_offset,
+            tree.nodes.len(),
+            node_scales.iter().map(|row| (row.node, row.value)),
+        )?;
+        poses.apply_uv_modifiers(pose, tree_offset, tree.nodes.len(), &uv_modifiers)?;
+        if let Some(output) = eye_uv {
+            poses.apply_eye_uv(pose, &tree, tree_offset, output)?;
+        }
+        let (paint, word) = poses.get(pose).map_or((0, 0), pose_words);
+        return Ok(PosedPlacement {
+            tree_segment,
+            tree_offset,
+            pose,
+            paint,
+            word,
+            stats: None,
+        });
+    };
+    let actor = lycoris_render::published::PublishedActor {
+        pose: published,
+        head_look,
+        eye_uv,
+        face,
+    };
+    let (pose, stats) = poses.push_published(&tree, tree_offset, &actor)?;
+    poses.apply_visibility(
+        pose,
+        tree.nodes.len(),
+        node_visibility.iter().map(|row| (row.node, row.value)),
+    )?;
+    apply_actor_node_alpha(
+        poses,
+        pose,
+        tree.nodes.len(),
+        camera_alpha,
+        node_colour_rates,
+    )?;
+    poses.apply_node_scales(
+        pose,
+        tree_offset,
+        tree.nodes.len(),
+        node_scales.iter().map(|row| (row.node, row.value)),
+    )?;
+    poses.apply_uv_modifiers(pose, tree_offset, tree.nodes.len(), &uv_modifiers)?;
+    if let Some(output) = eye_uv {
+        poses.apply_eye_uv(pose, &tree, tree_offset, output)?;
+    }
+    let (paint, word) = poses.get(pose).map_or((0, 0), pose_words);
+    Ok(PosedPlacement {
+        tree_segment,
+        tree_offset,
+        pose,
+        paint,
+        word,
+        stats: Some(stats),
+    })
+}
+
+fn prepare_placement(
+    bytes: &[u8],
+    tree: usize,
+    model_index: u32,
+    pose: Option<&lycoris_render::pose::ScenePose>,
+) -> io::Result<PreparedPlacement> {
+    let segments = lycoris_formats::chain::segments(bytes, 65536)?;
+    let options = lycoris_render::scene::BuildOptions {
+        model_index,
+        ..Default::default()
+    };
+    let stored = lycoris_render::pose::ScenePose::stored();
+    let preparation = lycoris_render::scene::build_tree_posed(
+        bytes,
+        &segments,
+        tree,
+        &options,
+        pose.unwrap_or(&stored),
+    )?;
+    Ok(PreparedPlacement {
+        items: preparation.list.items.len(),
+        triangles: preparation
+            .list
+            .items
+            .iter()
+            .map(|item| item.triangles as usize)
+            .sum(),
+        hidden_at_spawn: preparation.hidden_at_spawn.len(),
+        diagnostics: preparation.diagnostics.len(),
+    })
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/picture_worker/tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/picture_worker/admission_trace_tests.rs"]
+mod admission_trace_tests;
+
+#[cfg(test)]
+include!("../tests/unit/picture_worker/helpers.rs");

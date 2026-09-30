@@ -1,0 +1,37 @@
+[package]
+# Integration modules share suite executables; tests/suite.rs checks registration.
+autotests = false
+name = "lycoris-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cpal = { version = "=0.18.2", default-features = false }
+lycoris-core.workspace = true
+# The direction of the tick publication, the same edge `lycoris-render`
+# already has: the engine session publishes typed audio requests
+# (`world::audio`) and this crate's playback service consumes them.
+# `lycoris-engine` depends on neither, so no cycle exists.
+lycoris-engine.workspace = true
+lycoris-formats.workspace = true
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+[[test]]
+name = "playback_service"
+path = "tests/playback_service.rs"
+
+[[test]]
+name = "robustness"
+path = "tests/robustness.rs"
+
+[[test]]
+name = "transport"
+path = "tests/transport.rs"

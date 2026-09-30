@@ -1,0 +1,804 @@
+//! Native Friend Dictionary22 artwork, archive5 and texture slots36..38.
+use crate::item_window_draw::{
+    CardRun, camp_text_bank, camp_text_style, primitives, replay_paf_animation, select_packet_run,
+};
+use crate::live_message::{
+    GlyphRaster, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_TOKENS, build_atlases, page_slots,
+};
+use lycoris_core::GameBuild;
+use lycoris_engine::message::friend_dictionary_window::{
+    DictionaryPhase, FriendDictionarySnapshot,
+};
+use lycoris_formats::{font::Font, paf, source::AssetSource};
+use lycoris_render::{
+    overlay::{self, OverlayImage, OverlayItem, TextureKey, TextureRef},
+    sprites, text_layout,
+};
+use lycoris_session_assets::item_window::{CharaNameWords, read_message_data, read_texture_page};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+};
+
+const KEY: u64 = 0x4644_4900_0000_0000;
+type TextureResult = Result<Arc<paf::TexturePageImage>, String>;
+struct Portraits {
+    request: mpsc::SyncSender<usize>,
+    results: Mutex<mpsc::Receiver<(usize, TextureResult)>>,
+    cache: Mutex<BTreeMap<usize, Option<TextureResult>>>,
+}
+impl Portraits {
+    fn new(path: PathBuf) -> Self {
+        let (request, receive) = mpsc::sync_channel(8);
+        let (send, results) = mpsc::sync_channel(8);
+        std::thread::spawn(move || {
+            let source = lycoris_formats::source::open_source(
+                &path,
+                lycoris_formats::source::DEFAULT_READ_LIMIT,
+            )
+            .map_err(|e| e.to_string());
+            while let Ok(member) = receive.recv() {
+                let result = source.as_ref().map_err(Clone::clone).and_then(|source| {
+                    read_texture_page(source.as_ref(), 3, member)
+                        .map(Arc::new)
+                        .map_err(|e| e.to_string())
+                });
+                if send.send((member, result)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            request,
+            results: Mutex::new(results),
+            cache: Mutex::new(BTreeMap::new()),
+        }
+    }
+    fn get(&self, member: usize) -> io::Result<Option<Arc<paf::TexturePageImage>>> {
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| io::Error::other("dictionary portrait cache poisoned"))?;
+        let results = self
+            .results
+            .lock()
+            .map_err(|_| io::Error::other("dictionary portrait results poisoned"))?;
+        while let Ok((key, result)) = results.try_recv() {
+            cache.insert(key, Some(result));
+        }
+        if !cache.contains_key(&member) {
+            if cache.len() >= 8 {
+                cache.retain(|_, value| value.is_none());
+            }
+            if self.request.try_send(member).is_ok() {
+                cache.insert(member, None);
+            }
+        }
+        match cache.get(&member) {
+            Some(Some(Ok(page))) => Ok(Some(page.clone())),
+            Some(Some(Err(error))) => Err(io::Error::other(error.clone())),
+            _ => Ok(None),
+        }
+    }
+}
+
+pub struct FriendDictionaryPage {
+    cursor_layout: lycoris_engine::world::camp_cursor_layout::CampCursorLayout,
+    members: BTreeMap<u16, paf::Paf>,
+    aliases: Vec<i16>,
+    sheets: [paf::TexturePageImage; 2],
+    tops: [paf::TexturePageImage; 2],
+    completion: [paf::TexturePageImage; 3],
+    names: CharaNameWords,
+    labels: BTreeMap<u16, Vec<u8>>,
+    profiles: Vec<Vec<u8>>,
+    portraits: Portraits,
+
+    change_icons: [(paf::Paf, paf::Paf); 4],
+    icon_page: paf::TexturePageImage,
+}
+impl FriendDictionaryPage {
+    pub fn load(source: &dyn AssetSource, build: GameBuild, path: PathBuf) -> io::Result<Self> {
+        let archive = paf::read_archive(source, 5, MAX_PAGE_BYTES)?
+            .ok_or_else(|| io::Error::other("dictionary archive5 absent"))?;
+        let kods = archive.kods()?;
+        let aliases = (0..kods.count)
+            .map(|id| {
+                if kods.has_second_table {
+                    kods.raw(id, true).map(|v| v as i16)
+                } else {
+                    Ok(0)
+                }
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let mut members = BTreeMap::new();
+        for id in 700..=727 {
+            if let Some(member) = archive.member(id, &paf::Limits::default())? {
+                members.insert(id as u16, member);
+            }
+        }
+        let icon = |id: usize| {
+            archive
+                .member(id, &paf::Limits::default())?
+                .ok_or_else(|| io::Error::other(format!("dictionary change icon PAF{id} absent")))
+        };
+        let change_icons = [
+            (icon(516)?, icon(520)?),
+            (icon(518)?, icon(522)?),
+            (icon(682)?, icon(684)?),
+            (icon(686)?, icon(688)?),
+        ];
+        // Provider vtables: labels talkslot1/data5; profiles talkslot2/data60.
+        let labels = parse_packets(&read_message_data(source, 5)?, build)?
+            .into_iter()
+            .enumerate()
+            .filter(|(id, packet)| (46..=53).contains(id) && !packet.is_empty())
+            .map(|(id, packet)| (id as u16, packet))
+            .collect();
+        let profiles = parse_packets(&read_message_data(source, 60)?, build)?;
+        Ok(Self {
+            cursor_layout: lycoris_engine::world::camp_cursor_layout::CampCursorLayout::load(
+                &archive,
+            )?,
+            members,
+            aliases,
+            sheets: [
+                read_texture_page(source, 0, 46)?,
+                read_texture_page(source, 0, 47)?,
+            ],
+            tops: [
+                read_texture_page(source, 3, 1003)?,
+                read_texture_page(source, 3, 1004)?,
+            ],
+            completion: [
+                read_texture_page(source, 3, 1000)?,
+                read_texture_page(source, 3, 1001)?,
+                read_texture_page(source, 3, 1002)?,
+            ],
+            names: CharaNameWords::load(source, build)?,
+            labels,
+            profiles,
+            portraits: Portraits::new(path),
+            change_icons,
+            icon_page: read_texture_page(source, 1, 1)?,
+        })
+    }
+    fn posed(&self, id: u16, clock: f32, exiting: bool, wide: bool) -> Option<paf::Paf> {
+        let revise = |id| {
+            if wide
+                && self
+                    .members
+                    .get(&(id + 1))
+                    .is_some_and(|m| m.duration != u16::MAX)
+            {
+                id + 1
+            } else {
+                id
+            }
+        };
+        let mut result = self.members.get(&revise(id))?.clone();
+        if let Some(entry) = self.members.get(&revise(id + 2)) {
+            replay_paf_animation(&mut result, entry, if exiting { f32::MAX } else { clock });
+        }
+        if exiting && let Some(exit) = self.members.get(&revise(id + 4)) {
+            replay_paf_animation(&mut result, exit, clock);
+        }
+        Some(result)
+    }
+    fn offset(&self, id: u16, wide: bool) -> [i16; 2] {
+        [
+            if wide {
+                self.aliases.get(usize::from(id)).copied().unwrap_or(0)
+            } else {
+                0
+            },
+            0,
+        ]
+    }
+
+    fn entry_frames(&self, id: u16, wide: bool) -> f32 {
+        let entry = if wide
+            && self
+                .members
+                .get(&(id + 3))
+                .is_some_and(|m| m.duration != u16::MAX)
+        {
+            id + 3
+        } else {
+            id + 2
+        };
+        self.members
+            .get(&entry)
+            .map_or(0.0, |member| f32::from(member.duration))
+    }
+    fn packet(&self, id: u16) -> Option<&[u8]> {
+        self.labels.get(&id).map(Vec::as_slice)
+    }
+}
+
+fn parse_packets(bytes: &[u8], build: GameBuild) -> io::Result<Vec<Vec<u8>>> {
+    use lycoris_formats::rmf::{GlyphTable, Limits, Options, PacketEnd, Rmf, TableBase};
+    let layouts = if build == GameBuild::Japan {
+        [TableBase::Japanese, TableBase::English]
+    } else {
+        [TableBase::English, TableBase::Japanese]
+    };
+    for table_base in layouts {
+        if let Ok(rmf) = Rmf::parse(
+            bytes,
+            Options {
+                table_base,
+                packet_end: PacketEnd::LocalGlyphBlock,
+            },
+            Limits::default(),
+            &GlyphTable::empty(),
+        ) && rmf.diagnostics.is_empty()
+            && rmf
+                .packets
+                .iter()
+                .all(|p| p.offset.is_none() || p.body.is_some())
+        {
+            return Ok(rmf.packets.iter().map(|p| p.raw.to_vec()).collect());
+        }
+    }
+    Err(io::Error::other("dictionary RMF has no valid packet table"))
+}
+
+fn image_ref(
+    images: &mut Vec<OverlayImage>,
+    page: &paf::TexturePageImage,
+    identity: u32,
+    word: paf::TexturePage,
+) -> io::Result<(TextureKey, [u32; 2])> {
+    let binding = word.binding(paf::PSMT8H);
+    let key = TextureKey {
+        id: KEY
+            + (u64::from(identity) << 24)
+            + (u64::from(binding.clut_block) << 12)
+            + (u64::from(binding.psm) << 4)
+            + u64::from(binding.csa),
+        revision: 1,
+    };
+    if let Some(image) = images.iter().find(|image| image.key == key) {
+        return Ok((key, image.dimensions));
+    }
+    let rgba = page.rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
+    let dimensions = rgba.dimensions;
+    images.push(OverlayImage::new(key, &rgba)?);
+    Ok((key, dimensions))
+}
+fn sprite(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &paf::TexturePageImage,
+    identity: u32,
+    primitive: &paf::Primitive,
+    offset: [i16; 2],
+    sequence: &mut u32,
+) -> io::Result<()> {
+    let Some(word) = primitive.page() else {
+        return Ok(());
+    };
+    let (key, dimensions) = image_ref(images, page, identity, word)?;
+    let (Some(uv), Some(size)) = (primitive.source_uv, primitive.size) else {
+        return Ok(());
+    };
+    let mut p = *primitive;
+    p.masked_word &= !paf::ATTRIBUTE_HIDDEN;
+    p.attribute_mask |= paf::ATTRIBUTE_HIDDEN;
+    if let Some(position) = p.position.as_mut() {
+        position[0] += offset[0];
+        position[1] += offset[1];
+    }
+    let priority = p.depth.unwrap_or(990).saturating_sub(950) as u16;
+
+    if let Some(item) = sprites::paf_item(
+        &p,
+        0,
+        Some(TextureRef {
+            key,
+            uv: sprites::page_uv(uv, size, dimensions)?,
+        }),
+        priority,
+        *sequence,
+    )? {
+        items.push(item);
+        *sequence += 1;
+    }
+    Ok(())
+}
+
+fn art(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &FriendDictionaryPage,
+    setup: &paf::Paf,
+    objects: &[usize],
+    offset: [i16; 2],
+    sequence: &mut u32,
+) -> io::Result<()> {
+    let values = setup.evaluate(0.0, [0, 0]);
+    for object in objects {
+        if let Some(p) = values.primitives.get(object - 1) {
+            let slot = p.page().map_or(37, |word| word.texture_slot(0, 37));
+            if let Some(sheet) = slot
+                .checked_sub(36)
+                .and_then(|index| page.sheets.get(usize::from(index)))
+            {
+                sprite(items, images, sheet, u32::from(slot), p, offset, sequence)?;
+            }
+        }
+    }
+    Ok(())
+}
+fn words_run(
+    runs: &mut Vec<CardRun>,
+    font: &Font,
+    setup: &paf::Paf,
+    object: usize,
+    words: &[u16],
+    offset: [i16; 2],
+) -> io::Result<()> {
+    let p = primitives(setup);
+    let Some(p) = p.get(object - 1) else {
+        return Ok(());
+    };
+    let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let tokens = lycoris_engine::message::tokens::walk_tokens(&bytes, 0, MAX_TOKENS)?;
+    let mut laid = lycoris_engine::message::layout::layout_page(
+        &tokens,
+        camp_text_style(p.scale),
+        [0, 0],
+        &lycoris_engine::message::layout::SpacingTable::new(font),
+    );
+    let delta = lycoris_engine::message::camp_windows::reflect_sprite_shift(
+        &laid,
+        [i32::from(p.position[0]), i32::from(p.position[1])],
+        lycoris_engine::message::camp_windows::MSG_ALIGN_OFFSET_X,
+    );
+    lycoris_engine::message::window::translate_page(
+        &mut laid,
+        [
+            delta[0] + i32::from(offset[0]),
+            delta[1] + i32::from(offset[1]),
+        ],
+    );
+    runs.push(CardRun {
+        priority: crate::item_window_draw::select_priority(p),
+        object: object as u8,
+        width: laid.extent[0],
+        page: laid,
+        colour: p.colour,
+    });
+    Ok(())
+}
+
+fn fraction(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &FriendDictionaryPage,
+    setup: &paf::Paf,
+    object: usize,
+    numerator: usize,
+    denominator: usize,
+    offset: [i16; 2],
+    sequence: &mut u32,
+) -> io::Result<()> {
+    let values = setup.evaluate(0.0, [0, 0]);
+    let Some(template) = values.primitives.get(object - 1) else {
+        return Ok(());
+    };
+    let scale = template.scale.unwrap_or([1.0, 1.0]);
+    for digit in lycoris_engine::message::camp_windows::number_fraction(
+        numerator as i64,
+        denominator as i64,
+        3,
+        scale[1],
+    ) {
+        if digit.hidden {
+            continue;
+        }
+        let mut p = *template;
+        p.size = Some([20, 31]);
+        p.source_uv = Some([256 + digit.u, 128]);
+        if let Some(position) = p.position.as_mut() {
+            position[0] += digit.x as i16;
+        }
+        sprite(items, images, &page.sheets[1], 37, &p, offset, sequence)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn change_icon(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &FriendDictionaryPage,
+    kind: usize,
+    anchor: Option<[i16; 2]>,
+    offset: [i16; 2],
+    clock: f32,
+    sequence: &mut u32,
+) -> io::Result<()> {
+    let (Some((setup, loop_anim)), Some(anchor)) = (page.change_icons.get(kind), anchor) else {
+        return Ok(());
+    };
+    let mut icon = setup.clone();
+    let period = f32::from(loop_anim.duration.max(1));
+    replay_paf_animation(&mut icon, loop_anim, clock.rem_euclid(period));
+    for p in icon.evaluate(0.0, [0, 0]).primitives {
+        sprite(
+            items,
+            images,
+            &page.icon_page,
+            1,
+            &p,
+            [anchor[0] + offset[0], anchor[1] + offset[1]],
+            sequence,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_cursor(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &FriendDictionaryPage,
+    camp: &crate::camp_menu_draw::CampMenuPage,
+    state: &FriendDictionarySnapshot,
+    mode: lycoris_render::view::DisplayMode,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    if state.phase != DictionaryPhase::List || state.cursor >= state.rows.len() {
+        return Ok(());
+    }
+    let widescreen = mode == lycoris_render::view::DisplayMode::SixteenNine;
+    let clock = state.entry_clock();
+    if clock < page.entry_frames(714, widescreen) {
+        return Ok(());
+    }
+    let Some(to) = page.cursor_layout.dictionary_object(
+        state.cursor.saturating_sub(state.first).min(9),
+        clock,
+        widescreen,
+    ) else {
+        return Ok(());
+    };
+    let start = items.len();
+    crate::camp_cursor_draw::draw_retained(
+        items,
+        images,
+        camp,
+        &state.native_cursor,
+        to,
+        true,
+        mode,
+        diagnostics,
+    )?;
+    // `Camp - Friends - Extra` holds the feather at depth 869 and the line at
+    // 989 in the dictionary's own group, beside the book's 990..1000; this
+    // module maps that group's depths with `sprite`'s `depth - 950`, and the
+    // cursor submits after the book art at equal numbers.
+    for item in &mut items[start..] {
+        item.priority = item.priority.saturating_sub(950);
+        item.sequence += 0x00E0_0000;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_friend_dictionary(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &FriendDictionaryPage,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    state: &FriendDictionarySnapshot,
+    widescreen: bool,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    if matches!(
+        state.phase,
+        DictionaryPhase::WaitingFrame | DictionaryPhase::Loading | DictionaryPhase::Finished
+    ) {
+        return Ok(0);
+    }
+    let start = items.len();
+    let mut seq = 0x000d_0000;
+    let mut runs = Vec::new();
+    let complete = state.rows.iter().any(|row| row.state == 0xfe);
+    let total = state.rows.iter().filter(|row| row.state != 0xfe).count();
+    let known = state
+        .rows
+        .iter()
+        .filter(|row| row.state != 0 && row.state != 0xfe)
+        .count();
+    if state.phase == DictionaryPhase::Complete {
+        if let Some(setup) = page.members.get(&726) {
+            for p in setup.evaluate(0.0, [0, 0]).primitives {
+                let slot = p.page().map_or(37, |word| word.texture_slot(0, 37));
+                let index = match slot {
+                    37 => 0,
+                    36 => 1,
+                    38 => 2,
+                    _ => continue,
+                };
+                sprite(
+                    items,
+                    images,
+                    &page.completion[index],
+                    1000 + index as u32,
+                    &p,
+                    page.offset(726, widescreen),
+                    &mut seq,
+                )?;
+            }
+        }
+        return Ok(items.len() - start);
+    }
+    if let Some(base) = page.members.get(&700) {
+        let objects: Vec<_> = (1..=usize::from(base.primitive_count)).collect();
+        art(
+            items,
+            images,
+            page,
+            base,
+            &objects,
+            page.offset(700, widescreen),
+            &mut seq,
+        )?;
+    }
+    let views = [
+        (state.phase != DictionaryPhase::Exiting).then_some((
+            state.phase,
+            state.entry_clock(),
+            false,
+            state.selected_character,
+        )),
+        state.outgoing_phase.map(|phase| {
+            (
+                phase,
+                state.outgoing_clock(),
+                true,
+                state.outgoing_character,
+            )
+        }),
+    ];
+    for (phase, clock, exiting, character) in views.into_iter().flatten() {
+        let detail = phase == DictionaryPhase::Detail;
+        if !matches!(
+            phase,
+            DictionaryPhase::Entering | DictionaryPhase::List | DictionaryPhase::Detail
+        ) {
+            continue;
+        }
+        if !detail {
+            if let Some(top) = page.posed(702, clock, exiting, widescreen) {
+                let offset = page.offset(702, widescreen);
+                if let Some(p) = top.evaluate(0.0, [0, 0]).primitives.first() {
+                    sprite(
+                        items,
+                        images,
+                        &page.tops[usize::from(complete)],
+                        1003 + u32::from(complete),
+                        p,
+                        offset,
+                        &mut seq,
+                    )?;
+                }
+                select_packet_run(
+                    &mut runs,
+                    font,
+                    &primitives(&top),
+                    3,
+                    page.packet(46),
+                    offset,
+                    None,
+                )?;
+                fraction(items, images, page, &top, 2, known, total, offset, &mut seq)?;
+            }
+            if let Some(list) = page.posed(714, clock, exiting, widescreen) {
+                let offset = page.offset(714, widescreen);
+                art(items, images, page, &list, &[1, 2, 3], offset, &mut seq)?;
+                let settle = page.entry_frames(714, widescreen);
+                if !exiting && clock >= settle {
+                    let anchors = list.evaluate(0.0, [0, 0]).primitives;
+                    for (kind, object) in [(0, 5), (1, 6)] {
+                        change_icon(
+                            items,
+                            images,
+                            page,
+                            kind,
+                            anchors.get(object).and_then(|p| p.position),
+                            offset,
+                            clock - settle,
+                            &mut seq,
+                        )?;
+                    }
+                }
+                let p = primitives(&list);
+                select_packet_run(&mut runs, font, &p, 4, page.packet(47), offset, None)?;
+                select_packet_run(
+                    &mut runs,
+                    font,
+                    &p,
+                    5,
+                    page.packet(if state.sort_mode == 0 { 51 } else { 52 }),
+                    offset,
+                    None,
+                )?;
+                for (visible, row) in state.rows.iter().skip(state.first).take(10).enumerate() {
+                    if row.state == 0xfe {
+                        select_packet_run(
+                            &mut runs,
+                            font,
+                            &p,
+                            8 + visible,
+                            page.packet(53),
+                            offset,
+                            None,
+                        )?;
+                    } else {
+                        let mut words = page.names.words(row.character);
+
+                        if row.state == 0
+                            && let Some(question) = font.glyph_for_shift_jis(0x4881)
+                        {
+                            let count = words.iter().take_while(|word| **word != 0).count().min(20);
+                            words = vec![question; count];
+                        }
+                        words_run(&mut runs, font, &list, 8 + visible, &words, offset)?;
+                    }
+                    if row.state == 1 {
+                        art(
+                            items,
+                            images,
+                            page,
+                            &list,
+                            &[19 + visible],
+                            offset,
+                            &mut seq,
+                        )?;
+                    }
+                }
+            }
+        } else if let Some(detail) = page.posed(708, clock, exiting, widescreen) {
+            let offset = page.offset(708, widescreen);
+            let p = primitives(&detail);
+            for (object, packet) in [(1, 48), (2, 49), (3, 50)] {
+                select_packet_run(
+                    &mut runs,
+                    font,
+                    &p,
+                    object,
+                    page.packet(packet),
+                    offset,
+                    None,
+                )?;
+            }
+            if let Some(character) = character {
+                words_run(
+                    &mut runs,
+                    font,
+                    &detail,
+                    4,
+                    &page.names.words(character),
+                    offset,
+                )?;
+                for field in 0..3 {
+                    let bytes = page
+                        .profiles
+                        .get(usize::from(character) * 3 + field)
+                        .map(Vec::as_slice);
+                    select_packet_run(&mut runs, font, &p, 5 + field, bytes, offset, Some(28))?;
+                }
+                match page.portraits.get(usize::from(character)) {
+                    Ok(Some(portrait)) => {
+                        if let Some(p) = detail.evaluate(0.0, [0, 0]).primitives.get(12) {
+                            let alpha = if exiting {
+                                0x80
+                            } else {
+                                (16.0 * (state.clock() - 1.0).floor()).clamp(0.0, 128.0) as u32
+                            };
+                            let mut p = *p;
+                            p.colours = Some([alpha << 24 | 0x0080_8080; 4]);
+                            sprite(
+                                items,
+                                images,
+                                &portrait,
+                                0x10000 + u32::from(character),
+                                &p,
+                                offset,
+                                &mut seq,
+                            )?;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => diagnostics.push(format!(
+                        "[overlay.friend-dictionary] portrait{character}: {error}"
+                    )),
+                }
+            }
+
+            let new = state
+                .rows
+                .get(state.cursor)
+                .is_some_and(|row| row.state == 1);
+            let shown: &[usize] = if new { &[10, 12, 14] } else { &[12, 14] };
+            art(items, images, page, &detail, shown, offset, &mut seq)?;
+            let settle = page.entry_frames(708, widescreen);
+            if !exiting && clock >= settle && known >= 2 {
+                let anchors = detail.evaluate(0.0, [0, 0]).primitives;
+                for (kind, object) in [(2, 7), (3, 8)] {
+                    change_icon(
+                        items,
+                        images,
+                        page,
+                        kind,
+                        anchors.get(object).and_then(|p| p.position),
+                        offset,
+                        clock - settle,
+                        &mut seq,
+                    )?;
+                }
+            }
+            fraction(
+                items,
+                images,
+                page,
+                &detail,
+                11,
+                state.cursor + 1,
+                total,
+                offset,
+                &mut seq,
+            )?;
+        }
+    }
+    let bank = camp_text_bank();
+    let slots: Vec<_> = runs
+        .iter()
+        .flat_map(|run| page_slots(&run.page, run.page.drawn, bank))
+        .collect();
+    if !slots.is_empty() {
+        let (atlases, textures) = build_atlases(font, None, &slots, KEY + 0x00f0_0000, raster)?;
+        for texture in textures {
+            if !images.iter().any(|held| held.key == texture.key) {
+                images.push(texture);
+            }
+        }
+        for run in runs {
+            for quad in text_layout::page_quads_in_bank(
+                &run.page,
+                &atlases,
+                run.page.drawn,
+                bank,
+                &mut Vec::new(),
+            )? {
+                items.push(overlay::glyph_quad_at(
+                    quad.rect,
+                    run.colour,
+                    quad.texture,
+                    35,
+                    seq,
+                ));
+                seq += 1;
+            }
+        }
+    }
+    diagnostics.push(format!(
+        "[overlay.friend-dictionary] {:?} rows{} first{} cursor{}",
+        state.phase,
+        state.rows.len(),
+        state.first,
+        state.cursor
+    ));
+    Ok(items.len() - start)
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/friend_dictionary_draw/tests.rs"]
+mod tests;

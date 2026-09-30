@@ -1,0 +1,30 @@
+[package]
+# Integration modules share suite executables; tests/suite.rs checks registration.
+autotests = false
+name = "lycoris-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+[dependencies]
+# `font_glyphs`, the optional high-quality message raster. Outline rasterising
+# only: no layout, no shaping, no metric — every pen position and advance stays
+# the engine's own SpacingTable arithmetic.
+ab_glyph = "0.2.32"
+lycoris-core.workspace = true
+lycoris-formats.workspace = true
+lycoris-assets.workspace = true
+# `text_layout` consumes the engine's published message model (the laid-out
+# page and its integer metrics). The edge is render -> engine, the same
+# direction as the tick publication; engine never depends on render.
+lycoris-engine.workspace = true
+serde.workspace = true
+[dev-dependencies]
+lycoris-session-assets.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"

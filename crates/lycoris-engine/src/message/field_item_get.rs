@@ -1,0 +1,240 @@
+use super::window::{WindowInput, WindowParam};
+use crate::inventory::{PersonalInventory, special_bank};
+use lycoris_formats::item_parameters::ItemParameters;
+use std::io;
+
+pub const TRANSITION_FRAMES: f32 = 11.0; // shared PAF182/184
+pub const DWELL_FRAMES: f32 = 600.0;
+pub const FAILURE_MESSAGE_DATA: u16 = 7;
+pub const FAILURE_PACKET: u16 = 24;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Grant {
+    pub abstraction: u8,
+    pub item: u32,
+}
+
+/// ItemAdd0x393230. The host invokes this once, synchronously with parameter7.
+/// Money is personal+5C; item banks are the same PersonalInventory Command19 owns.
+pub fn grant(
+    request: Grant,
+    inventory: &mut PersonalInventory,
+    money: &mut i64,
+    table: &ItemParameters<'_>,
+) -> io::Result<bool> {
+    if request.abstraction == 1 {
+        *money = money
+            .saturating_add(i64::from(request.item as i32))
+            .clamp(0, 99_999_999);
+        return Ok(true);
+    }
+    let record = table.record(request.item)?;
+    if record.bytes()[0x16] & 0x10 != 0 {
+        let special = special_bank(table, request.item)?;
+        let mut left = if special { 10i32 } else { 100i32 };
+        for entry in inventory.entries() {
+            if special_bank(table, u32::from(entry.item()))? == special {
+                left -= 1;
+            }
+        }
+
+        if left < 0 {
+            return Ok(false);
+        }
+    } else if inventory
+        .search(request.item, 0)
+        .is_some_and(|(_, row)| row.quantity() >= 99)
+    {
+        return Ok(false);
+    }
+    Ok(inventory.set_possession_item(table, request.item, 1)? >= 0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemGetPhase {
+    WaitingParameter,
+    Entering,
+    Active,
+    Exiting,
+    FailureTalk,
+    Finished,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemGetSnapshot {
+    pub abstraction: u8,
+    pub item: u32,
+    pub result: i32,
+    pub phase: ItemGetPhase,
+    clock_bits: u32,
+    dwell_bits: u32,
+}
+impl ItemGetSnapshot {
+    #[must_use]
+    pub fn clock(&self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+    #[must_use]
+    pub fn dwell(&self) -> f32 {
+        f32::from_bits(self.dwell_bits)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemGetWindow {
+    pub abstraction: u8,
+    pub item: u32,
+    pub result: i32,
+    pub phase: ItemGetPhase,
+    clock_bits: u32,
+    dwell_bits: u32,
+    pending_grant: Option<Grant>,
+    pending_failure_talk: bool,
+    opened: bool,
+    suspended: bool,
+    visible: bool,
+    pending_sounds: Vec<u16>,
+}
+impl Default for ItemGetWindow {
+    fn default() -> Self {
+        Self {
+            abstraction: 0,
+            item: 0,
+            result: -1,
+            phase: ItemGetPhase::WaitingParameter,
+            clock_bits: 0,
+            dwell_bits: 0,
+            pending_grant: None,
+            pending_failure_talk: false,
+            opened: false,
+            suspended: false,
+            visible: true,
+            pending_sounds: Vec::new(),
+        }
+    }
+}
+impl ItemGetWindow {
+    pub fn set_parameter(&mut self, parameter: Option<&WindowParam>) {
+        let Some(WindowParam::ItemGet { abstraction, item }) = parameter else {
+            return;
+        };
+        self.abstraction = *abstraction;
+        self.item = *item;
+        self.pending_grant = Some(Grant {
+            abstraction: *abstraction,
+            item: *item,
+        });
+        self.result = -1;
+    }
+    pub fn take_grant(&mut self) -> Option<Grant> {
+        self.pending_grant.take()
+    }
+    /// OnSetParameter0x3940D8 publishes1 on grant,2 on capacity refusal.
+    pub fn resolve_grant(&mut self, granted: bool) {
+        self.result = if granted { 1 } else { 2 };
+        if self.opened {
+            self.begin_entering();
+        }
+    }
+    pub fn send(&mut self, message: i32) -> bool {
+        match message {
+            3 => self.visible = true,
+            4 => self.visible = false,
+            8 => self.suspended = true,
+            9 => self.suspended = false,
+            11 => {
+                self.opened = true;
+                if self.result >= 1 {
+                    self.begin_entering();
+                }
+            }
+            12 => {
+                self.phase = ItemGetPhase::Exiting;
+                self.clock_bits = 0;
+            }
+            2 | 5 | 6 | 7 | 10 | 13 | 1000 | 1001 => {}
+            _ => return false,
+        }
+        true
+    }
+    fn begin_entering(&mut self) {
+        if self.phase == ItemGetPhase::Entering {
+            return;
+        }
+        self.phase = ItemGetPhase::Entering;
+        self.clock_bits = 0;
+        self.dwell_bits = 0;
+
+        self.pending_sounds.push(6);
+    }
+    /// Drain the native bank-0 KEEPSE ids emitted since the previous drain.
+    pub fn take_sounds(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.pending_sounds)
+    }
+
+    #[must_use]
+    pub const fn window_status(&self) -> i32 {
+        self.visible as i32 | ((self.suspended as i32) << 1)
+    }
+    pub fn run(&mut self, sync: f32, input: Option<WindowInput>) {
+        if self.suspended {
+            return;
+        }
+        match self.phase {
+            ItemGetPhase::Entering | ItemGetPhase::Exiting => {
+                self.clock_bits = (f32::from_bits(self.clock_bits) + sync.max(0.0)).to_bits();
+                if f32::from_bits(self.clock_bits) >= TRANSITION_FRAMES {
+                    self.phase = match self.phase {
+                        ItemGetPhase::Entering => ItemGetPhase::Active,
+                        _ if self.result == 2 => {
+                            self.pending_failure_talk = true;
+                            ItemGetPhase::FailureTalk
+                        }
+                        _ => ItemGetPhase::Finished,
+                    };
+                    self.clock_bits = 0;
+                }
+            }
+            ItemGetPhase::Active => {
+                if input == Some(WindowInput::Confirm)
+                    || f32::from_bits(self.dwell_bits) >= DWELL_FRAMES
+                {
+                    self.phase = ItemGetPhase::Exiting;
+                    self.clock_bits = 0;
+                } else {
+                    self.dwell_bits = (f32::from_bits(self.dwell_bits) + sync.max(0.0)).to_bits();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn take_failure_talk(&mut self) -> bool {
+        std::mem::take(&mut self.pending_failure_talk)
+    }
+    pub fn failure_talk_finished(&mut self) {
+        if self.phase == ItemGetPhase::FailureTalk {
+            self.phase = ItemGetPhase::Finished;
+        }
+    }
+    #[must_use]
+    pub fn accepting_input(&self) -> bool {
+        !self.suspended && self.phase == ItemGetPhase::Active
+    }
+    #[must_use]
+    pub fn snapshot(&self) -> Option<ItemGetSnapshot> {
+        (self.visible
+            && matches!(
+                self.phase,
+                ItemGetPhase::Entering | ItemGetPhase::Active | ItemGetPhase::Exiting
+            ))
+        .then_some(ItemGetSnapshot {
+            abstraction: self.abstraction,
+            item: self.item,
+            result: self.result,
+            phase: self.phase,
+            clock_bits: self.clock_bits,
+            dwell_bits: self.dwell_bits,
+        })
+    }
+}

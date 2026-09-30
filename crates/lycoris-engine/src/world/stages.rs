@@ -1,0 +1,1329 @@
+use super::{EventAssets, World, ground::AssetGround};
+use crate::{
+    actors::{ACTOR_SLOTS, Actor, ActorId},
+    animation_driver::AnimationDiagnostic,
+    head_look::{
+        CaptureResolution, ChainJoint, HeadLookDiagnostic, LookAttributes, LookLimits, LookTarget,
+        MAX_JOINTS, StepInput, capture, flags as look_flags,
+    },
+    movement::{FloorInput, LAND_EVENT_SCRIPT_MODE, character_run_field, check_land_event},
+    placement::{Posture, Vector3},
+};
+use std::io;
+
+fn head_look_turning(head_look: &crate::head_look::HeadLook) -> bool {
+    head_look.current != [0., 0.] || head_look.target != [0., 0.] || head_look.previous != [0., 0.]
+}
+
+const NO_LOOK_RECORD: LookAttributes = LookAttributes {
+    joints: 0,
+    weights: [0.0; MAX_JOINTS],
+    axis_z: false,
+    limits: LookLimits {
+        pitch_min: 0.0,
+        pitch_max: 0.0,
+        yaw: 0.0,
+    },
+};
+
+impl World {
+    pub(super) fn equipment_loadcheck_stage(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<()> {
+        self.equipment_loadcheck_stage_with_scripts(assets, None)
+    }
+    pub(super) fn equipment_loadcheck_stage_with_scripts(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
+        self.equipment_loadcheck_stage_timed(assets, interpreter, 1. / 60.)
+    }
+    pub(super) fn equipment_loadcheck_stage_timed(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+        seconds: f32,
+    ) -> io::Result<()> {
+        self.actors.begin_manager_run()?;
+        let result = (|| {
+            while let Some(id) = self.actors.next_manager_actor()? {
+                let actor = self.actors.get(id).unwrap();
+                let equipment_admitted =
+                    actor.data_attached && !actor.render.no_render && actor.halt_mask == 0;
+                // LoadCheck priority00001000 requires none of the admission bits.
+                self.shared_model_load_check_actor_with_scripts(
+                    assets,
+                    interpreter.as_deref_mut(),
+                    id,
+                )?;
+                if self.actors.get(id).is_none() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "current character deleted or replaced during load-check callback",
+                    ));
+                }
+                // USA286120/298110 returns1 after Dead; main Run283720 then
+                // advances without invoking any later manager for this actor.
+                if equipment_admitted {
+                    if self.character_life_run_timed(
+                        assets,
+                        interpreter.as_deref_mut(),
+                        id,
+                        seconds,
+                    )? {
+                        if self.actors.get(id).is_some() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::Unsupported,
+                                "life controller stopped a surviving actor; later stage suppression is unowned",
+                            ));
+                        }
+                        continue;
+                    }
+                    self.run_equipment_list_with_scripts(assets, interpreter.as_deref_mut(), id)?;
+                }
+                if self.actors.get(id).is_none() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "current character deleted or replaced during equipment callback",
+                    ));
+                }
+            }
+            Ok(())
+        })();
+        if result.is_ok() {
+            self.actors.finish_manager_run();
+        } else {
+            // Partial callbacks may already have released resources; retain
+            // their active list/cursor and refuse an accidental retry.
+            self.actors.fail_manager_run();
+        }
+        result
+    }
+
+    pub(super) fn rotate_stage(&mut self, sync: f32) {
+        self.collect_unhalted_slot_order();
+        let ids = std::mem::take(&mut self.stage_ids);
+        for id in &ids {
+            let resolved = self.resolve_rotate_target(*id);
+
+            let movement_angle_limit = self.actors.get(*id).and_then(|actor| {
+                let source = match actor.clone_of {
+                    Some(master) => self.actors.get(master)?,
+                    None => actor,
+                };
+                source.movement_angle_limit
+            });
+            if let Some(actor) = self.actors.get_mut(*id) {
+                let root_rotation = actor.animation.take_root_rotation_delta();
+                if let Some(differ) = root_rotation {
+                    let object_posture = actor.local_posture();
+                    actor.rotate.absorb_root_rotation(object_posture, differ);
+                }
+
+                if !actor.rotate.active {
+                    actor.rotate.run(sync);
+
+                    actor.rotate.set_chara_posture(actor.local_posture());
+                } else {
+                    if let Some(target) = resolved {
+                        actor.rotate.set_resolved_target(target);
+                        actor.rotate_target = Some(actor.rotate.target);
+                    }
+                    let posture = actor.rotate.run(sync);
+                    actor.set_local_posture(posture);
+                }
+
+                if movement_angle_limit.is_some_and(|limit| !actor.rotate.movement_allowed(limit)) {
+                    actor.animation.root_delta = [0.0; 3];
+                }
+            }
+        }
+        self.stage_ids = ids;
+        self.animation
+            .note_stage(crate::animation_driver::AnimationStage::Rotate);
+    }
+
+    pub(super) fn resolve_rotate_target(&self, id: ActorId) -> Option<Posture> {
+        let actor = self.actors.get(id)?;
+        if !actor.rotate.capture_running() {
+            return None;
+        }
+        match actor.rotate.capture.as_ref()? {
+            crate::movement::RotateCapture::Vector(target) => {
+                let (pitch, yaw) =
+                    crate::movement::look_at(actor.placement.position.as_array(), *target);
+                Some(Posture {
+                    pitch,
+                    yaw,
+                    roll: 0.0,
+                })
+            }
+            crate::movement::RotateCapture::Character {
+                character,
+                variant,
+                offset,
+                copy_posture,
+            } => {
+                let target = self.actors.find(*character, *variant)?;
+                let target = self.actors.get(target)?;
+                if *copy_posture {
+                    Some(target.placement.posture)
+                } else {
+                    let point = target.placement.position.as_array();
+                    let point = [
+                        point[0] + offset[0],
+                        point[1] + offset[1],
+                        point[2] + offset[2],
+                    ];
+                    let (pitch, yaw) =
+                        crate::movement::look_at(actor.placement.position.as_array(), point);
+                    Some(Posture {
+                        pitch,
+                        yaw,
+                        roll: 0.0,
+                    })
+                }
+            }
+            crate::movement::RotateCapture::Posture(posture) => Some(*posture),
+        }
+    }
+
+    pub(super) fn collect_slot_order(&mut self) {
+        self.stage_ids.clear();
+        for index in 0..ACTOR_SLOTS {
+            if let Some(id) = self.actors.id_at_index(index) {
+                self.stage_ids.push(id);
+            }
+        }
+    }
+
+    pub(super) fn collect_unhalted_slot_order(&mut self) {
+        self.stage_ids.clear();
+        for index in 0..ACTOR_SLOTS {
+            if let Some(id) = self.actors.id_at_index(index)
+                && self.actors.get(id).is_some_and(|actor| {
+                    actor.data_attached && !actor.render.no_render && actor.halt_mask == 0
+                })
+            {
+                self.stage_ids.push(id);
+            }
+        }
+    }
+
+    pub(super) fn move_stage(&mut self, assets: &mut dyn EventAssets, sync: f32) -> io::Result<()> {
+        let _ = sync;
+        self.collect_unhalted_slot_order();
+        let ids = std::mem::take(&mut self.stage_ids);
+        self.pending_motions.clear();
+        self.pending_move_arrivals.clear();
+        for id in &ids {
+            let id = *id;
+            let running = self.actors.get(id).is_some_and(|actor| {
+                actor.movement.running() || actor.movement.catch_camera().is_some()
+            });
+            if !running {
+                continue;
+            }
+            if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+                if let Some(actor) = self.actors.get(id) {
+                    let state = actor.movement.state();
+                    if actor
+                        .movement
+                        .catch_camera()
+                        .is_some_and(|params| params.field_40 != 0.0)
+                        && actor.movement.flags() & crate::movement::move_flags::PAUSED == 0
+                        && self.camera_system.frame.is_none()
+                    {
+                        let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                            "AM01",
+                            format!(
+                                "actor slot {} camera catch has no published camera frame (movement state {state})",
+                                id.index
+                            ),
+                            self.tick,
+                        );
+                        fault.opcode = Some(0x2a);
+                        return Err(fault.into_error());
+                    }
+                }
+            }
+            let input = self.move_tick_input(id);
+            let mut vibration_seed = self.faces.fast_random_state().seed();
+            let Some(actor) = self.actors.get_mut(id) else {
+                continue;
+            };
+            let previous = actor.movement.clone();
+            let mut query_error = None;
+            let map = self.map.data_map();
+            let mut height = |point| match assets.ground_height(map, point) {
+                Ok(Some(hit)) => Some(hit.height),
+                Ok(None) => Some(point[1]),
+                Err(error) => {
+                    query_error = Some(error);
+                    None
+                }
+            };
+            let root_local = actor.local_position().as_array();
+            let outcome = actor.movement.run_with_special_root(
+                &input,
+                root_local,
+                Some(&mut height),
+                Some(&mut vibration_seed),
+                self.camera_system.frame.as_ref(),
+            );
+            if let Some(error) = query_error {
+                actor.movement = previous;
+                return Err(error);
+            }
+            self.camera_system.system.set_noise_seed(vibration_seed);
+            let fast = crate::particles::random::FastRandom::from_seed(vibration_seed);
+            self.faces.set_fast_random_state(fast);
+            self.particles.random_mut().set_fast_state(fast);
+            if let Some(actor) = self.actors.get_mut(id) {
+                if let Some(differ) = outcome.direct_differ {
+                    actor.animation.root_delta = differ;
+                    actor.animation.root_delta_world_space = false;
+                }
+                if let Some(world) = outcome.world_position {
+                    let current = actor.placement.position.as_array();
+                    actor.animation.root_delta =
+                        std::array::from_fn(|lane| world[lane] - current[lane]);
+                    actor.animation.root_delta_world_space = true;
+                }
+                if let Some(posture) = outcome.posture {
+                    actor.rotate.set_chara_posture_smooth(Posture {
+                        pitch: posture[0],
+                        yaw: posture[1],
+                        roll: posture[2],
+                    });
+                }
+            }
+            if outcome.motion_data_arrival {
+                self.animation.move_end_differ_bits(&mut self.actors, id);
+            }
+            if let Some(motion) = outcome.motion
+                && self.pending_motions.len() < ACTOR_SLOTS
+            {
+                self.pending_motions.push((id, motion));
+            }
+            if outcome.motion_data_arrival
+                && outcome.motion.is_none()
+                && self.pending_move_arrivals.len() < ACTOR_SLOTS
+            {
+                self.pending_move_arrivals.push(id);
+            }
+            for diagnostic in outcome.diagnostics.iter() {
+                self.note_movement(diagnostic, 0x2a);
+            }
+        }
+        self.stage_ids = ids;
+        let motions = std::mem::take(&mut self.pending_motions);
+        for (id, motion) in &motions {
+            self.request_ez_motion(assets, *id, *motion)?;
+        }
+        self.pending_motions = motions;
+        self.pending_motions.clear();
+        let arrivals = std::mem::take(&mut self.pending_move_arrivals);
+        for id in &arrivals {
+            self.animation
+                .field_move_arrival(&mut self.actors, assets, *id)?;
+        }
+        self.pending_move_arrivals = arrivals;
+        self.pending_move_arrivals.clear();
+        Ok(())
+    }
+
+    pub(super) fn head_look_stage(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+    ) -> io::Result<()> {
+        let resolve = crate::world::look_resolve_mode();
+        if resolve != crate::world::LookResolve::Off {
+            // One Run poses each graph once, whichever stage reaches it first.
+            self.refresh_node_graphs();
+        }
+        self.collect_unhalted_slot_order();
+        let ids = std::mem::take(&mut self.stage_ids);
+        let mut errors = 0usize;
+        let mut reported: Vec<(ActorId, HeadLookDiagnostic)> = Vec::new();
+        let mut chain_storage = [ChainJoint {
+            node: 0,
+            rotation: [0., 0., 0., 1.],
+        }; MAX_JOINTS];
+        for id in &ids {
+            let Some(actor) = self.actors.get(*id) else {
+                continue;
+            };
+
+            if actor.clone_of.is_some() {
+                continue;
+            }
+            if actor.head_look.flags == 0 && !actor.animation.head_look_requested {
+                continue;
+            }
+            let attributes = actor.look_attributes.unwrap_or(NO_LOOK_RECORD);
+            let ik = actor.head_look.flags & look_flags::IK_ENABLED != 0;
+            let turning = head_look_turning(&actor.head_look);
+            let capture = if resolve == crate::world::LookResolve::Off {
+                if actor.head_look.flags & look_flags::CAPTURE != 0 {
+                    CaptureResolution::MatricesUnavailable
+                } else {
+                    CaptureResolution::NoCapture
+                }
+            } else {
+                let answer = self.resolve_look_capture(assets, *id)?;
+                // Host diagnostics only, like `LYCORIS_ATTACH_PROBE`: read once
+                // per process, never part of a Run's state, a report or a
+                // digest, and never emitted for an option with no capture.
+                static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                if *PROBE.get_or_init(|| std::env::var_os("LYCORIS_LOOK_PROBE").is_some())
+                    && answer != CaptureResolution::NoCapture
+                {
+                    eprintln!("LOOKPROBE tick={} slot={} {answer:?}", self.tick, id.index);
+                }
+                answer
+            };
+
+            let chain_length = if resolve == crate::world::LookResolve::Full && ik && turning {
+                self.actor_look_chain(assets, *id, attributes.joints, &mut chain_storage)?
+            } else {
+                0
+            };
+            let Some(actor) = self.actors.get_mut(*id) else {
+                continue;
+            };
+            let Actor {
+                head_look,
+                head_look_output,
+                ..
+            } = actor;
+            let input = StepInput {
+                sync,
+                attached_clone: false,
+                attributes: &attributes,
+                capture,
+                chain: chain_storage.get(..chain_length).unwrap_or(&[]),
+            };
+            if head_look.step(&input, head_look_output).is_err() {
+                errors += 1;
+                continue;
+            }
+            for diagnostic in head_look_output.diagnostics() {
+                if reported.len() < ACTOR_SLOTS {
+                    reported.push((*id, diagnostic));
+                }
+            }
+        }
+
+        for id in &ids {
+            let Some(clone) = self.actors.get(*id) else {
+                continue;
+            };
+            let Some(master_id) = clone.clone_of else {
+                continue;
+            };
+            let Some(master) = self.actors.get(master_id) else {
+                continue;
+            };
+            let master_flags = master.head_look.flags;
+            let master_attributes = master.look_attributes.unwrap_or(NO_LOOK_RECORD);
+            let master_solved = master.head_look_output.clone();
+            let clone_attributes = clone.look_attributes.unwrap_or(NO_LOOK_RECORD);
+            let mut master_chain = [ChainJoint {
+                node: 0,
+                rotation: [0., 0., 0., 1.],
+            }; MAX_JOINTS];
+            let mut clone_chain = master_chain;
+            let copy_enabled = resolve == crate::world::LookResolve::Full
+                && master_flags & look_flags::IK_ENABLED != 0
+                && master_attributes.joints != 0;
+            let master_length = if copy_enabled {
+                self.actor_look_chain(
+                    assets,
+                    master_id,
+                    master_attributes.joints,
+                    &mut master_chain,
+                )?
+            } else {
+                0
+            };
+            let clone_length = if master_length != 0 {
+                self.actor_look_chain(assets, *id, master_attributes.joints, &mut clone_chain)?
+            } else {
+                0
+            };
+            let Some(clone) = self.actors.get_mut(*id) else {
+                continue;
+            };
+            clone.head_look.step(
+                &StepInput {
+                    sync,
+                    attached_clone: true,
+                    attributes: &clone_attributes,
+                    capture: CaptureResolution::NoCapture,
+                    chain: &[],
+                },
+                &mut clone.head_look_output,
+            )?;
+            if master_length != 0 {
+                let copy = clone.head_look_output.copy_master_chain(
+                    &master_chain[..master_length],
+                    &master_solved,
+                    &clone_chain[..clone_length],
+                );
+                if let Err(error) = copy {
+                    let fault = crate::accuracy::UnsupportedBehavior::new(
+                        "AM08",
+                        format!("actor slot {} clone LOOK correspondence: {error}", id.index),
+                        self.tick,
+                    );
+                    return Err(fault.into_error());
+                }
+            }
+        }
+        self.stage_ids = ids;
+        for (id, diagnostic) in reported {
+            match diagnostic {
+                HeadLookDiagnostic::AwaitingLookMatrices => {
+                    self.animation
+                        .note(AnimationDiagnostic::HeadLookCaptureUnavailable { actor: id });
+                }
+                other => self.note_once_dynamic(
+                    format!("session.head_look.diagnostic:{other:?}"),
+                    "session.head_look.diagnostic",
+                    format!(
+                        "charactor option process on actor slot {} reports {other:?}; head_look.rs states it rather than guessing",
+                        id.index
+                    ),
+                    Some(0x2d),
+                ),
+            }
+        }
+        if errors != 0 {
+            self.note_once(
+                "session.head_look.step_refused",
+                format!(
+                    "{errors} head-look solves were refused this Run: from matrix's largest-diagonal branch is not transcribed and returns Unsupported (head-look.md open item 2)"
+                ),
+                Some(0x2d),
+            );
+        }
+        Ok(())
+    }
+
+    fn resolve_look_capture(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+    ) -> io::Result<CaptureResolution> {
+        let Some(actor) = self.actors.get(id) else {
+            return Ok(CaptureResolution::NoCapture);
+        };
+        if actor.head_look.flags & look_flags::CAPTURE == 0 {
+            return Ok(CaptureResolution::NoCapture);
+        }
+
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        if !(actor.head_look.duration > 0.) {
+            return Ok(CaptureResolution::NoCapture);
+        }
+        let Some(selection) = actor.head_look.target_selection.clone() else {
+            return Ok(CaptureResolution::Failed);
+        };
+
+        let root_yaw = actor.placement.posture.yaw;
+        let name = crate::world::look_bone_name();
+        let matrix = match &selection {
+            LookTarget::Vector(vector) => {
+                let mut stored = crate::dynamics::IDENTITY;
+                stored[0][3] = vector[0];
+                stored[1][3] = vector[1];
+                stored[2][3] = vector[2];
+                Some(stored)
+            }
+            LookTarget::Character {
+                character, variant, ..
+            } => {
+                if *character == 0 {
+                    None
+                } else {
+                    match self.actors.find(u32::from(*character), u32::from(*variant)) {
+                        None => None,
+                        Some(target) => match self.actor_node_matrix(assets, target, &name)? {
+                            Some(matrix) => Some(matrix),
+
+                            None => self
+                                .actors
+                                .get(target)
+                                .map(|entry| entry.placement.matrix()),
+                        },
+                    }
+                }
+            }
+            LookTarget::MapObject { .. } | LookTarget::Camera => {
+                return Ok(CaptureResolution::MatricesUnavailable);
+            }
+        };
+        let Some(matrix) = matrix else {
+            return Ok(CaptureResolution::Failed);
+        };
+        let offset = match &selection {
+            LookTarget::Character { offset, .. } | LookTarget::MapObject { offset } => *offset,
+            _ => crate::head_look::CaptureOffset::default(),
+        };
+
+        let target = capture::calculate_position(
+            &matrix,
+            [offset.vector[0], offset.vector[1], offset.vector[2], 0.],
+            offset.local,
+            [true, true, true],
+        );
+        let Some(look) = self.actor_node_matrix(assets, id, &name)? else {
+            return Ok(CaptureResolution::ResolvedWithoutLookNode);
+        };
+        let look_origin = [look[0][3], look[1][3], look[2][3]];
+        Ok(CaptureResolution::Resolved {
+            look_origin,
+            target,
+            root_yaw,
+        })
+    }
+
+    /// `NodeOverrides::apply_head_look` before hierarchy evaluation.
+    ///
+    /// **D007**: `HeadLookOutput` carries rotations only, so a per-axis position
+    /// lane the animation sampled cannot be reached from here — the property
+    /// `a_head_look_tick_preserves_every_per_axis_position_lane` pins bit for
+    /// bit.
+    pub(super) fn head_look_apply_stage(&mut self) {
+        for actor in self.actors.iter_mut() {
+            actor.overrides.reset();
+            actor.overrides.apply_head_look(&actor.head_look_output);
+        }
+    }
+
+    pub(super) fn floor_stage(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+    ) -> io::Result<()> {
+        if self.field_active
+            && let Some(map) = self.map.data_map()
+        {
+            self.bind_field_landscape(assets)?;
+            assets.update_field_landscape(
+                map,
+                self.map.animation.evaluated_frame(),
+                self.map.world_clock.day_frame(),
+                &self.map.object_animation.frames,
+                &self.map.visibility,
+                &self.map.landscape_visibility,
+            )?;
+            self.capture_field_landscape(assets)?;
+        }
+        self.collect_unhalted_slot_order();
+        let ids = std::mem::take(&mut self.stage_ids);
+        let map = self.map.data_map();
+        let mut query = AssetGround::new(assets, map);
+
+        let landscape_owned = query.landscape();
+        let mut outcomes: Vec<(ActorId, crate::movement::Diagnostics)> = Vec::new();
+
+        let candidates: Vec<crate::movement::CollisionCandidate> = self
+            .actors
+            .iter()
+            .filter(|actor| {
+                actor.render.drawn(actor.data_attached) && actor.floor.attribute & 1 != 0
+            })
+            .filter_map(|actor| {
+                let volume = actor.camera_walk?.volume();
+                let yaw = actor.placement.posture.yaw;
+                Some(crate::movement::CollisionCandidate {
+                    slot: usize::from(actor.id.index),
+                    yaw,
+                    centre: crate::movement::move_collision_position(
+                        actor.placement.position.as_array(),
+                        volume,
+                        yaw,
+                    ),
+                    volume,
+                })
+            })
+            .collect();
+        let mut casts = 0u64;
+        let mut hits = 0u64;
+        let mut regrounded = 0u64;
+        let mut changes = 0u64;
+
+        let mut land_events: Vec<super::PendingScriptStart> = Vec::new();
+        for id in &ids {
+            let id = *id;
+            let Some(actor) = self.actors.get_mut(id) else {
+                continue;
+            };
+            let input = FloorInput {
+                sync_count: sync,
+
+                world_position: actor.placement.position.as_array(),
+
+                differ: if self.field_active {
+                    actor.animation.world_root_delta()
+                } else {
+                    actor.animation.root_delta
+                },
+                yaw: actor.placement.posture.yaw,
+            };
+            let collision = crate::movement::CharacterCollision {
+                slot: usize::from(id.index),
+                volume: actor
+                    .camera_walk
+                    .map(crate::character_display::CharacterWalk::volume),
+                candidates: &candidates,
+
+                resolve: actor.floor.attribute & 0x100 != 0,
+            };
+            let follow = actor.floor.landscape_follow;
+            let landscape_selector = (actor.floor.attribute >> 12) & 0xf;
+            if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+                && self.field_active
+                && landscape_owned
+                && follow
+                && landscape_selector != 0
+            {
+                let fault = crate::accuracy::UnsupportedBehavior::new(
+                    "AM09",
+                    format!(
+                        "actor slot {} landscape selector {landscape_selector}",
+                        id.index
+                    ),
+                    self.tick,
+                );
+                return Err(fault.into_error());
+            }
+            let outcome = character_run_field(&mut actor.floor, &input, &collision, &mut query)?;
+            let moved = outcome.differ[1].to_bits() != input.differ[1].to_bits();
+            // Re-grounded: the follow is armed, a landscape exists and the cast
+            // answered, so this actor's Y **is** the surface's this Run —
+            // `movement.md` §4's "a following character is re-grounded every
+            // frame". Whether the Y lane also *moved* is a separate fact: once
+            // the actor sits on the surface the differ is zero and it is still
+            // grounded.
+            let grounded = follow && landscape_owned && outcome.hit;
+            actor.floor_hit = outcome.hit;
+            actor.floor_regrounded = grounded;
+            casts = casts.saturating_add(1);
+            hits = hits.saturating_add(u64::from(outcome.hit));
+            regrounded = regrounded.saturating_add(u64::from(grounded));
+            changes = changes.saturating_add(u64::from(grounded && moved));
+            actor.animation.root_delta = outcome.differ;
+
+            if self.field_active {
+                actor.animation.root_delta_world_space = true;
+            }
+
+            let character = actor.number as u16;
+            let variant = actor.packed as u16;
+            for start in check_land_event(actor.floor.attribute, outcome.land_event)
+                .into_iter()
+                .flatten()
+            {
+                land_events.push(super::PendingScriptStart {
+                    mode: LAND_EVENT_SCRIPT_MODE,
+                    script: start,
+                    character,
+                    variant,
+                });
+            }
+            if outcomes.len() < ACTOR_SLOTS {
+                outcomes.push((id, outcome.diagnostics));
+            }
+        }
+        for start in land_events {
+            self.pending_script_starts.push(start);
+        }
+        let landscape = query.landscape();
+        let height_misses = query.height_misses;
+        self.stage_ids = ids;
+        self.subsystems.ground_casts = self.subsystems.ground_casts.saturating_add(casts);
+        self.subsystems.ground_hits = self.subsystems.ground_hits.saturating_add(hits);
+        self.subsystems.ground_regroundings = self
+            .subsystems
+            .ground_regroundings
+            .saturating_add(regrounded);
+        self.subsystems.ground_height_changes = self
+            .subsystems
+            .ground_height_changes
+            .saturating_add(changes);
+        for (id, diagnostics) in outcomes {
+            let _ = id;
+            for diagnostic in diagnostics.iter() {
+                self.note_movement(diagnostic, 0x2f);
+            }
+        }
+        if !landscape {
+            self.note_once(
+                "session.movement.no_landscape",
+                "the displayed zone carries no landscape for this session (BGDATINFO+0x14): get cross vector answers out = *to and the floor follow re-grounds nobody. This is the engine's own behaviour in that state; supplying EventAssets::ground_height and ground_cross_line over the map's RLF2 closes it"
+                    .to_owned(),
+                Some(0x2f),
+            );
+        } else if height_misses != 0 {
+            self.note_once(
+                "session.movement.ground_miss",
+                format!(
+                    "{height_misses} get height queries found no triangle under the point this Run; the character keeps its own y and the cast reports blocked"
+                ),
+                Some(0x2f),
+            );
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn root_delta(&self, id: ActorId) -> Option<Vector3> {
+        self.actors.get(id).map(|actor| {
+            Vector3::new(
+                actor.animation.root_delta[0],
+                actor.animation.root_delta[1],
+                actor.animation.root_delta[2],
+            )
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dynamics and particles
+// ---------------------------------------------------------------------------
+
+impl World {
+    pub(super) fn dynamics_stage(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+    ) -> io::Result<()> {
+        self.collect_slot_order();
+        let ids = std::mem::take(&mut self.stage_ids);
+        let tick = self.tick();
+        let mut unresolved = 0usize;
+        let mut refused: Vec<(ActorId, crate::dynamics::Diagnostic)> = Vec::new();
+        for id in &ids {
+            let id = *id;
+            // One ask per actor. `EventAssets::dynamics_rig` reads the entity
+            // package's FSS tree and its `NDNC` nodes; a package that carries
+            // neither answers nothing, which is a fact about the package.
+            let ask = self
+                .actors
+                .get(id)
+                .is_some_and(|actor| !actor.dynamics_asked && actor.data_attached);
+            if ask {
+                let model = self
+                    .actors
+                    .get(id)
+                    .map(|actor| (actor.file.map(|file| file.disk), actor.modelling_selector));
+                let answer = match model {
+                    Some((Some(disk), selector)) => assets.dynamics_rig_for(id, disk, selector)?,
+                    _ => None,
+                };
+                if let Some(actor) = self.actors.get_mut(id) {
+                    actor.dynamics_asked = true;
+                    match answer {
+                        Some(rig) => actor.dynamics = Some(Box::new(rig)),
+                        None => unresolved += 1,
+                    }
+                }
+            }
+            let Some(actor) = self.actors.get_mut(id) else {
+                continue;
+            };
+            let Actor {
+                dynamics,
+                animation,
+                auto_rate,
+                placement,
+                overrides,
+                dynamics_overrides,
+                dynamics_applied,
+                dynamics_blend_serial,
+                dynamics_blend_frames,
+                ..
+            } = actor;
+            let Some(rig) = dynamics.as_mut() else {
+                continue;
+            };
+            if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+                let missing = rig.rig.specs().iter().find_map(|spec| {
+                    if spec.collisions.is_empty()
+                        || !(0..rig.rig.active_managers())
+                            .any(|index| rig.rig.manager_node(index) == Some(spec.node))
+                    {
+                        return None;
+                    }
+                    spec.links.iter().enumerate().find_map(|(link, entry)| {
+                        (entry.kind <= 1 && entry.flags & 0x09 == 0x09).then_some((spec.node, link))
+                    })
+                });
+                if let Some((manager, link)) = missing {
+                    let fault = crate::accuracy::UnsupportedBehavior::new(
+                        "AM14",
+                        format!(
+                            "actor slot {} dynamics manager {manager} local collision link {link}",
+                            id.index
+                        ),
+                        self.tick,
+                    );
+                    return Err(fault.into_error());
+                }
+            }
+            rig.bind(&animation.pose, animation.clip);
+
+            rig.apply_blend_controls(&animation.pose);
+            rig.apply_friction_controls(&animation.pose);
+            let root = crate::dynamics::root_matrix(
+                [
+                    placement.posture.pitch,
+                    placement.posture.yaw,
+                    placement.posture.roll,
+                ],
+                placement.position.as_array(),
+            );
+
+            let locked = rig.locked_root_for_track(animation.root_track());
+            {
+                let skeleton = rig.rig.skeleton_mut();
+                skeleton.begin_input(root);
+                for (track, node) in rig.track_nodes.iter().enumerate() {
+                    let Some(node) = *node else {
+                        continue;
+                    };
+                    let Some(row) = animation.pose.row(track) else {
+                        continue;
+                    };
+                    if animation.is_motion_proxy_track(track) {
+                        continue;
+                    }
+                    let node = node as usize;
+                    if let Some(position) = row.position {
+                        skeleton.input_position(node, position, locked);
+                    }
+                    for (axis, lane) in row.position_axis.iter().enumerate() {
+                        if let Some(value) = *lane {
+                            skeleton.input_position_axis(node, axis, value, locked);
+                        }
+                    }
+                    if let Some(rotation) = row.rotation {
+                        skeleton.input_rotation(node, rotation);
+                    }
+                    if let Some(scale) = row.scale {
+                        skeleton.input_scale(node, scale);
+                    }
+                }
+
+                for row in auto_rate.node_scales() {
+                    let value = animation.node_scale(row.node).unwrap_or(row.value);
+                    skeleton.input_scale(row.node as usize, value);
+                }
+                skeleton.commit_input();
+
+                if crate::dynamics::pre_fold_override_rule_enabled() {
+                    for (node, rotation) in &overrides.rotation {
+                        skeleton.set_rotation(*node as usize, *rotation);
+                    }
+                }
+            }
+            let produced = rig
+                .rig
+                .advance_with_world_wind(
+                    crate::dynamics::Tick {
+                        tick,
+                        sync,
+                        root,
+                        command_serial: *dynamics_blend_serial,
+                        strong_frames: *dynamics_blend_frames,
+                        // `+0x6C & 0x59` is the owning object's halt word. This
+                        // session owns no such object, so nothing halts and the
+                        // solver's halt arm is unreachable rather than guessed at.
+                        halted: false,
+                    },
+                    &self.map_wind.winds,
+                    self.particles.random_mut(),
+                )
+                .len();
+            *dynamics_overrides = produced;
+            let mut applied = 0usize;
+            for index in 0..produced {
+                let Some(output) = rig.rig.outputs().get(index).copied() else {
+                    continue;
+                };
+
+                animation.applied.apply_dynamics_node(
+                    output.node,
+                    output.position,
+                    output.rotation,
+                );
+                let Some(track) = rig
+                    .track_nodes
+                    .iter()
+                    .position(|node| *node == Some(output.node))
+                else {
+                    continue;
+                };
+                let Some(row) = animation.pose.row_mut(track) else {
+                    continue;
+                };
+                row.position = Some(output.position);
+                row.rotation = Some(output.rotation);
+                applied += 1;
+            }
+            *dynamics_applied = applied;
+            for diagnostic in rig.rig.diagnostics() {
+                if refused.len() < ACTOR_SLOTS {
+                    refused.push((id, *diagnostic));
+                }
+            }
+            self.subsystems.dynamics_ticks = self.subsystems.dynamics_ticks.saturating_add(1);
+            self.subsystems.dynamics_joints = self
+                .subsystems
+                .dynamics_joints
+                .saturating_add(produced as u64);
+            self.subsystems.dynamics_pose_writes = self
+                .subsystems
+                .dynamics_pose_writes
+                .saturating_add(applied as u64);
+            self.subsystems.dynamics_pose_misses = self
+                .subsystems
+                .dynamics_pose_misses
+                .saturating_add(produced.saturating_sub(applied) as u64);
+        }
+        self.stage_ids = ids;
+        self.subsystems.dynamics_rigs = self
+            .actors
+            .iter()
+            .filter(|actor| actor.dynamics.is_some())
+            .count() as u64;
+        if unresolved != 0 {
+            self.subsystems.dynamics_rigs_unresolved = self
+                .subsystems
+                .dynamics_rigs_unresolved
+                .saturating_add(unresolved as u64);
+            self.note_once(
+                "session.dynamics.rig_unresolved",
+                format!(
+                    "{unresolved} actor package(s) resolved no connect dynamics manager: create tree builds one per FSS node whose type byte is 0x17 and binds its NDNC tables, and these packages carry no such node. Their nodes keep whatever the animation produced"
+                ),
+                Some(0x23),
+            );
+        }
+        for (id, diagnostic) in refused {
+            self.note_once_dynamic(
+                format!("session.dynamics.diagnostic:{diagnostic:?}"),
+                "session.dynamics.diagnostic",
+                format!(
+                    "the connect-dynamics rig on actor slot {} reports {diagnostic:?}; \
+                     dynamics.md's established-versus-diagnostic split states it rather than \
+                     substituting behaviour, and an affected manager keeps its animation",
+                    id.index
+                ),
+                Some(0x23),
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn map_particles_stage(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        let displayed = self.map.displayed;
+        if self
+            .map
+            .slots
+            .slots()
+            .iter()
+            .skip(1)
+            .any(|slot| slot.status & 0x40 != 0)
+        {
+            self.note_once("session.particles.staged_tree_unowned",
+                "attach data main/create tree can attach staged map trees; this particle owner follows the displayed slot only. Hidden staged-tree simulation timing is untranscribed; births before promotion are not claimed".to_owned(), None);
+        }
+        if displayed == self.particle_observed_map {
+            return Ok(());
+        }
+        // Resolve before retiring anything; an I/O failure does not remove the
+        // old scene or mark an unanswered map as observed.
+        let pack = match displayed
+            .map(|map| assets.map_particle_pack(map))
+            .transpose()
+        {
+            Ok(pack) => pack.flatten(),
+            Err(error) => {
+                if error
+                    .get_ref()
+                    .and_then(|error| error.downcast_ref::<super::MapParticleRefusal>())
+                    .is_none()
+                {
+                    return Err(error);
+                }
+                self.note_once_dynamic(
+                    format!("session.particles.unsupported_tree:{displayed:?}:{}", self.policy.particle_unsupported_tree_skip),
+                    "session.particles.unsupported_tree",
+                    format!("map {displayed:?}: PlaybackPolicy::particle_unsupported_tree_skip={} (default true): {error}; {}. No substitute renderer or partial tree is installed; source and malformed-data errors always propagate",
+                        self.policy.particle_unsupported_tree_skip,
+                        if self.policy.particle_unsupported_tree_skip { "continuing session with this entire tree refused" } else { "returning the typed refusal" }),
+                    None,
+                );
+                if !self.policy.particle_unsupported_tree_skip {
+                    return Err(error);
+                }
+                None
+            }
+        };
+        let mut particles = self.particles.clone();
+        let mut actor_owners = self.particle_owners.clone();
+
+        let mut actor_trees = self.actor_particle_owners.clone();
+        let mut map_owner = None;
+        if let Some(owner) = self.map_particle_owner.as_ref() {
+            let mapping = particles.remove_tree(&owner.emitters)?;
+            let remap =
+                |index: usize| -> io::Result<usize> {
+                    mapping.get(index).copied().flatten().ok_or_else(|| {
+                        io::Error::other("map particle teardown lost an emitter owner")
+                    })
+                };
+            for owner in &mut actor_owners {
+                owner.emitter = remap(owner.emitter)?;
+            }
+            for tree in &mut actor_trees {
+                for emitter in &mut tree.emitters {
+                    *emitter = remap(*emitter)?;
+                }
+            }
+        }
+        if let Some(pack) = pack {
+            self.note_once("session.particles.authored_map_frames",
+                format!("PlaybackPolicy::particle_authored_map_frames={} (default true): create tree supplies initial attachment matrices, now updated by map SAF set values; particle emitter run camera-relative frame writers remain unowned. {}",
+                    self.policy.particle_authored_map_frames,
+                    if self.policy.particle_authored_map_frames { "Using live SAF attachment frames with the authored camera-relative fallback." } else { "Refusing map particle installation; no identity matrix is substituted." }), None);
+            if !self.policy.particle_authored_map_frames {
+                self.particles = particles;
+                self.particle_owners = actor_owners;
+                self.actor_particle_owners = actor_trees;
+                self.map_particle_owner = None;
+                self.particle_observed_map = displayed;
+                return Ok(());
+            }
+            if particles.emitters.len().saturating_add(pack.tree.len())
+                > self.limits.particle_emitters
+            {
+                return Err(io::Error::other(
+                    "CreateTree 0x00250AA0 exceeds WorldLimits::particle_emitters",
+                ));
+            }
+            let pool_slots = particles
+                .engines
+                .iter()
+                .map(|engine| engine.pool.capacity())
+                .sum::<usize>()
+                .saturating_add(
+                    pack.tree
+                        .iter()
+                        .filter(|entry| !entry.parameters.together)
+                        .map(|entry| entry.parameters.pool_size.max(1) as usize)
+                        .sum::<usize>(),
+                );
+            if pool_slots > self.limits.particle_sprites {
+                return Err(io::Error::other(
+                    "create particles exceeds WorldLimits::particle_sprites pool budget; no truncation performed",
+                ));
+            }
+            let emitters = particles.add_tree(&pack.tree)?;
+            self.subsystems.particle_emitters = self
+                .subsystems
+                .particle_emitters
+                .saturating_add(emitters.len() as u64);
+            for note in &pack.diagnostics {
+                self.note_once_dynamic(
+                    format!("session.particles.map:{}:{note}", pack.map),
+                    "session.particles.map",
+                    note.clone(),
+                    None,
+                );
+            }
+            let hidden = vec![false; pack.tree.len()];
+            map_owner = Some(super::MapParticleOwner {
+                pack,
+                emitters,
+                locals: Vec::new(),
+                euler: [0.0; 3],
+                hidden,
+            });
+        }
+        self.particles = particles;
+        self.particle_owners = actor_owners;
+        self.actor_particle_owners = actor_trees;
+        self.map_particle_owner = map_owner;
+        self.particle_observed_map = displayed;
+        Ok(())
+    }
+
+    pub(super) fn particles_stage(
+        &mut self,
+        sync: f32,
+        random: Option<&mut crate::rng::EngineRandom>,
+    ) {
+        self.actor_particle_frames();
+        let (births, deaths, drops, draws) = {
+            let report = match random {
+                Some(random) => self.particles.tick_with_random(sync / 60.0, random),
+                None => self.particles.tick(sync / 60.0),
+            };
+            let mut births = 0u64;
+            let mut deaths = 0u64;
+            let mut drops = 0u64;
+            for event in &report.events {
+                match event {
+                    crate::particles::ParticleEvent::Born { .. } => births += 1,
+                    crate::particles::ParticleEvent::Died { .. } => deaths += 1,
+                    crate::particles::ParticleEvent::Dropped { .. } => drops += 1,
+                }
+            }
+            (births, deaths, drops, report.draws)
+        };
+        self.subsystems.particle_births = self.subsystems.particle_births.saturating_add(births);
+        self.subsystems.particle_deaths = self.subsystems.particle_deaths.saturating_add(deaths);
+        self.subsystems.particle_drops = self.subsystems.particle_drops.saturating_add(drops);
+        self.subsystems.particle_fast_draws = self
+            .subsystems
+            .particle_fast_draws
+            .saturating_add(draws.fast as u64);
+        self.subsystems.particle_knuth_draws = self
+            .subsystems
+            .particle_knuth_draws
+            .saturating_add(draws.knuth as u64);
+        let diagnostics = self.particles.take_diagnostics();
+        for diagnostic in diagnostics {
+            if matches!(
+                diagnostic,
+                crate::particles::Diagnostic::AngleRadiusBlockUnported
+                    | crate::particles::Diagnostic::LaunchNormalUnported
+                    | crate::particles::Diagnostic::PositionBasedColourUnported
+            ) {
+                self.refuse_accuracy("PA02", format!("particle birth used {diagnostic:?}"));
+            }
+            self.note_once_dynamic(
+                format!("session.particles.diagnostic:{diagnostic:?}"),
+                "session.particles.diagnostic",
+                format!(
+                    "the particle world reports {diagnostic:?}; particles.md section 7 names each \
+                     of these rather than defaulting it, and the affected spawn or mode is not \
+                     reproduced"
+                ),
+                Some(0x38),
+            );
+        }
+        if let Some((finding, form)) = self.active_particle_gap() {
+            self.refuse_accuracy(finding, form);
+        }
+    }
+
+    // A dormant tree does not activate its draw or life consumer. Native
+    // callback life with no installed callback is a valid no-op.
+    fn active_particle_gap(&self) -> Option<(&'static str, String)> {
+        for (index, engine) in self.particles.engines.iter().enumerate() {
+            if engine.life == crate::particles::parameters::Life::Plane
+                && engine.pool.live_slots().next().is_some()
+            {
+                return Some((
+                    "PA03",
+                    format!(
+                        "particle engine {index} has live plane-life particles; native plane death test is unowned"
+                    ),
+                ));
+            }
+        }
+        let gap_in_pack = |pack: &super::MapParticlePack, emitters: &[usize]| {
+            pack.tree
+                .iter()
+                .zip(emitters)
+                .enumerate()
+                .find_map(|(slot, (node, &emitter))| {
+                    let entry = self.particles.emitters.get(emitter)?;
+                    let engine = self.particles.engines.get(entry.engine)?;
+
+                    if entry.alive && node.camera_frame_flags & 0x384 != 0 {
+                        return Some((
+                            "PA04",
+                            format!(
+                                "{} node {} camera-frame flags {:#05x} reach unowned frame writers",
+                                pack.source_address, node.node_index, node.camera_frame_flags
+                            ),
+                        ));
+                    }
+                    if matches!(node.parameters.renderer, 0 | 1 | 2 | 5)
+                        && !node.parameters.together
+                        && !pack.materials.get(slot).is_some_and(Option::is_some)
+                        && engine.draw_flags & 0x41 == 0
+                        && engine.pool.live_slots().next().is_some()
+                    {
+                        return Some((
+                            "PA01",
+                            format!(
+                                "{} node {} renderer {} has live visible particles but no draw consumer",
+                                pack.source_address, node.node_index, node.parameters.renderer
+                            ),
+                        ));
+                    }
+                    None
+                })
+        };
+        if let Some(owner) = &self.map_particle_owner {
+            if let Some(gap) = gap_in_pack(&owner.pack, &owner.emitters) {
+                return Some(gap);
+            }
+        }
+        for owner in &self.actor_particle_owners {
+            if let Some(pack) = &owner.pack {
+                if let Some(gap) = gap_in_pack(pack, &owner.emitters) {
+                    return Some(gap);
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn particle_control(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        name: Option<[u8; crate::animation_driver::TRACK_NAME_BYTES]>,
+        id: u16,
+        position: Option<crate::placement::Vector3>,
+        random: Option<&mut crate::rng::EngineRandom>,
+    ) -> io::Result<bool> {
+        let _ = assets;
+        self.particle_emit_request(actor, name, id, position, random)
+    }
+
+    /// An effect-family request (`0x60`-`0x6F`) that reached no emitter.
+    ///
+    /// `particles.md` §7: "`EffectCommand` (`0x60`-`0x6F`) is reported unrouted
+    /// — no opcode there is established as reaching an emitter." Nothing here
+    /// creates one on an effect opcode; the counter says how many arrived.
+    pub(super) fn note_effect_unrouted(&mut self, opcode: u8) {
+        self.subsystems.particle_requests = self.subsystems.particle_requests.saturating_add(1);
+        self.subsystems.particle_requests_unrouted =
+            self.subsystems.particle_requests_unrouted.saturating_add(1);
+        self.note_once_dynamic(
+            format!("session.particles.effect_unrouted:{opcode:#04x}"),
+            "session.particles.effect_unrouted",
+            format!(
+                "effect opcode {opcode:#04x} is decoded and counted; no opcode of the 0x60-0x6F family is established as reaching a particle emitter (particles.md §7), so it creates none"
+            ),
+            None,
+        );
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/stages/tests.rs"]
+mod tests;

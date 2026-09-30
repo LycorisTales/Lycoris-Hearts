@@ -1,0 +1,1778 @@
+//! World-side application task events. Source bytes are prepared at the host
+//! boundary; readiness is published only after the Rust task starts.
+
+use super::{
+    EventAssets, World,
+    application::TaskArtifact,
+    game_mode::{CampEnvironment, CampPage, CampRequest, ModeEffect, ModeInputs},
+};
+use crate::{
+    fade::ColorFade,
+    interpreter::Interpreter,
+    message::window::{self, Overlay},
+    pad::Ps2PadState,
+};
+use std::io;
+
+const TOP_CURSOR_MOVE_FRAMES: f32 = 6.0;
+
+impl World {
+    pub(crate) fn play_camp_sound(&mut self, sound: super::game_mode::CampSound) {
+        self.push_audio_request(super::audio::AudioRequestKind::SePlay {
+            bank: 0,
+            id: sound.id(),
+            packed: 0,
+            positional: false,
+            spatial: None,
+            params: super::audio::SeParams {
+                p5: 0,
+                p6: window::WINDOW_SE_P6,
+                p7: window::WINDOW_SE_P7,
+                p8: 0,
+            },
+        });
+    }
+
+    fn prepare_camp_items_child(&self) -> io::Result<crate::message::window_items::CampItemsChild> {
+        let seed = self
+            .session_seed
+            .as_ref()
+            .ok_or_else(|| io::Error::other("camp Items has no session seed"))?;
+        let number =
+            self.resolve_inventory_character(u32::from(seed.state.config.current_character()))?;
+        let person = seed
+            .state
+            .people
+            .get(number)
+            .ok_or_else(|| io::Error::other("camp Items character has no personal record"))?;
+        let table = lycoris_formats::item_parameters::ItemParameters::parse(
+            &seed.resources.item_parameters,
+            1024,
+        )?;
+        crate::message::window_items::CampItemsChild::start(&person.inventory, &table)
+    }
+
+    /// Live Items rows are republished from the personal inventory, so grants
+    /// and equipment changes by their own native owners are reflected.
+    pub fn camp_items_rows(
+        &self,
+        flags: Option<&crate::flags::EventFlags>,
+    ) -> io::Result<Option<Vec<crate::message::window_items::CampItemRow>>> {
+        let Some(child) = self.game_mode.menu.items.as_ref() else {
+            return Ok(None);
+        };
+        let seed = self
+            .session_seed
+            .as_ref()
+            .ok_or_else(|| io::Error::other("camp Items has no session seed"))?;
+        let number =
+            self.resolve_inventory_character(u32::from(seed.state.config.current_character()))?;
+        let person = seed
+            .state
+            .people
+            .get(number)
+            .ok_or_else(|| io::Error::other("camp Items character has no personal record"))?;
+        let table = lycoris_formats::item_parameters::ItemParameters::parse(
+            &seed.resources.item_parameters,
+            1024,
+        )?;
+        let mut rows = child.visible_rows(&person.inventory, &table)?;
+        let config = seed.state.config.bytes();
+        let restricted =
+            u32::from_le_bytes([config[0x520], config[0x521], config[0x522], config[0x523]]);
+        let battle = flags.unwrap_or(&seed.state.flags).get(220);
+        for row in &mut rows {
+            let entry = person
+                .inventory
+                .get(u32::from(row.inventory_index))
+                .copied()
+                .ok_or_else(|| io::Error::other("camp Items row lost its inventory entry"))?;
+            let actions = super::camp_item_actions::CampItemActions::project(
+                row.inventory_index,
+                entry,
+                table.record(u32::from(row.item))?,
+                battle,
+                restricted,
+            );
+            row.can_discard = actions.can_discard;
+            row.can_use = actions.can_use;
+        }
+        Ok(Some(rows))
+    }
+    fn camp_items_normal_usage(&self) -> io::Result<Option<(u16, u16)>> {
+        if self.game_mode.menu.items.is_none() {
+            return Ok(None);
+        }
+        let seed = self
+            .session_seed
+            .as_ref()
+            .ok_or_else(|| io::Error::other("camp Items has no session seed"))?;
+        let number =
+            self.resolve_inventory_character(u32::from(seed.state.config.current_character()))?;
+        let person = seed
+            .state
+            .people
+            .get(number)
+            .ok_or_else(|| io::Error::other("camp Items character has no personal record"))?;
+        let count = person
+            .inventory
+            .second
+            .iter()
+            .take_while(|item| item.item() != 0)
+            .count();
+        Ok(Some((
+            count as u16,
+            crate::inventory::NORMAL_BANK_CAPACITY as u16,
+        )))
+    }
+    /// Fallible presentation refresh at the Publish boundary. Scripts or
+    /// inventory actions may mutate persistent state after Mode Sync, so this
+    /// runs before each packet instead of projecting from a pure snapshot.
+    pub fn refresh_camp_presentations(
+        &mut self,
+        flags: Option<&crate::flags::EventFlags>,
+    ) -> io::Result<()> {
+        let rows = self.camp_items_rows(flags)?;
+        let usage = self.camp_items_normal_usage()?;
+        self.normalize_camp_accessories()?;
+        let personal = self.camp_personal_presentation()?;
+        if let (Some(items), Some(rows)) = (self.game_mode.menu.items.as_mut(), rows.as_ref()) {
+            items.refresh_selection(rows.len());
+        }
+        self.game_mode.menu.items_rows = rows;
+        self.game_mode.menu.items_normal_usage = usage;
+        self.game_mode.menu.personal_facts = personal;
+        Ok(())
+    }
+
+    fn run_camp_items_browse(
+        &mut self,
+        pad: Ps2PadState,
+        directions: u16,
+        fresh_directions: u16,
+        flags: &crate::flags::EventFlags,
+    ) -> io::Result<()> {
+        use super::game_mode::CampItemsFocus;
+        use crate::message::window_items::ItemTab;
+        let Some(focus) = self.game_mode.menu.items_focus else {
+            return Err(io::Error::other("camp Items has no focus owner"));
+        };
+        if self.game_mode.menu.items.is_none() {
+            return Err(io::Error::other("camp Items has no child"));
+        }
+        use super::game_mode::CampSound;
+        let bank = pad.pressed & (crate::pad::L1 | crate::pad::R1) != 0;
+        match focus {
+            CampItemsFocus::Tabs => {
+                let tab = self.game_mode.menu.items.as_ref().unwrap().tab.index();
+                let back = if pad.pressed & crate::pad::CROSS != 0 {
+                    Some(CampSound::Ok)
+                } else if fresh_directions & crate::pad::RIGHT != 0 {
+                    Some(CampSound::Cursor)
+                } else {
+                    None
+                };
+                if let Some(sound) = back {
+                    self.game_mode.menu.items_focus = Some(CampItemsFocus::List);
+                    self.game_mode.menu.items_view.play_tab(tab, 124);
+                    self.game_mode.menu.items_view.icons_armed = true;
+                    self.play_camp_sound(sound);
+                } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                    let items = self.game_mode.menu.items.as_mut().unwrap();
+                    items.begin_return();
+                    self.game_mode.menu.items_view.play_tab(tab, 124);
+                    self.play_camp_sound(CampSound::Cancel);
+                } else if directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
+                    let step = if directions & crate::pad::DOWN != 0 {
+                        1
+                    } else {
+                        3
+                    };
+                    let next = (usize::from(tab) + step) % 4;
+                    let items = self.game_mode.menu.items.as_mut().unwrap();
+                    items.select_tab(ItemTab::ALL[next]);
+                    self.game_mode.menu.items_view.play_tab(tab, 122);
+                    self.game_mode.menu.items_view.play_tab(next as u8, 120);
+                    self.play_camp_sound(CampSound::Cursor);
+                }
+            }
+            CampItemsFocus::List => {
+                if self.game_mode.menu.items_list_moving()
+                    || self
+                        .game_mode
+                        .menu
+                        .items_view
+                        .list_anim()
+                        .is_some_and(|(_, clock)| clock < super::game_mode::ITEMS_LIST_ANIM_FRAMES)
+                {
+                    return Ok(());
+                }
+                if self.game_mode.menu.items_detail.is_some() {
+                    if pad.pressed & !0x0004 != 0 {
+                        self.game_mode.menu.finish_items_detail();
+                        if pad.pressed & 0xEF0F != 0 {
+                            self.play_camp_sound(CampSound::Ok);
+                        }
+                    }
+                    return Ok(());
+                }
+                let special = self.game_mode.menu.items.as_ref().unwrap().special_bank;
+                if fresh_directions & crate::pad::LEFT != 0 {
+                    if !special {
+                        let tab = self.game_mode.menu.items.as_ref().unwrap().tab.index();
+                        self.game_mode.menu.items_focus = Some(CampItemsFocus::Tabs);
+                        self.game_mode.menu.items_view.delete_icons();
+                        self.game_mode.menu.items_view.play_tab(tab, 120);
+                        self.play_camp_sound(CampSound::Cursor);
+                    }
+                } else if pad.pressed & crate::pad::SQUARE != 0 {
+                    let item = self
+                        .game_mode
+                        .menu
+                        .items
+                        .as_ref()
+                        .and_then(|items| {
+                            self.game_mode
+                                .menu
+                                .items_rows
+                                .as_ref()
+                                .and_then(|rows| items.selected(rows))
+                        })
+                        .map_or(0, |row| row.item);
+
+                    if self.game_mode.menu.start_items_detail(item) {
+                        self.play_camp_sound(CampSound::Ok);
+                    } else {
+                        self.play_camp_sound(CampSound::Warning);
+                    }
+                } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                    self.game_mode.menu.items.as_mut().unwrap().begin_return();
+                    self.game_mode.menu.items_view.delete_icons();
+                    self.play_camp_sound(CampSound::Cancel);
+                } else if pad.pressed & crate::pad::CROSS != 0 {
+                    let items = self.game_mode.menu.items.as_ref().unwrap();
+                    let row = self
+                        .game_mode
+                        .menu
+                        .items_rows
+                        .as_ref()
+                        .and_then(|rows| items.selected(rows))
+                        .copied();
+                    let mut opened = false;
+                    if let Some(row) = row
+                        && !row.equipped
+                    {
+                        let facts = self.camp_item_actions(row.inventory_index, flags).map_err(
+                            |error| {
+                                crate::accuracy::UnsupportedBehavior::new(
+                                    "FL02",
+                                    format!("camp Items action source is unavailable: {error}"),
+                                    self.tick,
+                                )
+                                .into_error()
+                            },
+                        )?;
+                        if facts.can_use || facts.can_discard {
+                            opened = self.game_mode.menu.start_items_action(facts);
+                        }
+                    }
+
+                    if opened {
+                        self.game_mode.menu.items_view.delete_icons();
+                        self.play_camp_sound(CampSound::Ok);
+                    } else {
+                        self.play_camp_sound(CampSound::Warning);
+                    }
+                } else if bank {
+                    let items = self.game_mode.menu.items.as_mut().unwrap();
+                    items.select_bank(!special);
+                    self.game_mode.menu.items_view.switch_bank(!special);
+                    self.play_camp_sound(CampSound::WinMove);
+                } else if directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
+                    let count = self.game_mode.menu.items_rows.as_ref().map_or(0, Vec::len);
+                    let items = self.game_mode.menu.items.as_mut().unwrap();
+                    if items.move_row(directions & crate::pad::DOWN != 0, count) {
+                        self.play_camp_sound(CampSound::Cursor);
+                    }
+                }
+            }
+            CampItemsFocus::Action => {
+                if pad.pressed & crate::pad::CIRCLE != 0 {
+                    self.game_mode.menu.cancel_items_action();
+                } else if directions & crate::pad::UP != 0 {
+                    self.game_mode
+                        .menu
+                        .items_action
+                        .as_mut()
+                        .unwrap()
+                        .select_action(false);
+                } else if directions & crate::pad::DOWN != 0 {
+                    self.game_mode
+                        .menu
+                        .items_action
+                        .as_mut()
+                        .unwrap()
+                        .select_action(true);
+                } else if pad.pressed & crate::pad::CROSS != 0 {
+                    let action = self.game_mode.menu.items_action.unwrap();
+                    if action.selected == 2 {
+                        self.game_mode.menu.start_items_count();
+                    } else if action.facts.can_use {
+                        // This boundary precedes target admission, effect execution
+                        // and inventory mutation. Preview may refuse the operation
+                        // while retaining the working action menu; Strict must stop.
+                        self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new(
+                            "FL02",
+                            format!("camp item Use item={} effect={} requires an unimplemented special-effect executor",
+                                action.facts.item, action.facts.effect),
+                            self.tick,
+                        ), "decline item Use before target/effect admission; retain the action menu and inventory unchanged")?;
+                    }
+                }
+            }
+            CampItemsFocus::Count => {
+                let moving = self
+                    .game_mode
+                    .menu
+                    .items_action
+                    .as_ref()
+                    .is_some_and(|action| action.count_moving());
+                if pad.pressed & crate::pad::CIRCLE != 0 {
+                    self.game_mode.menu.cancel_items_count();
+                } else if pad.pressed & crate::pad::CROSS != 0 {
+                    self.game_mode.menu.start_items_last_ask();
+                } else if !moving && directions & crate::pad::LEFT != 0 {
+                    self.game_mode
+                        .menu
+                        .items_action
+                        .as_mut()
+                        .unwrap()
+                        .select_digit(true);
+                } else if !moving && directions & crate::pad::RIGHT != 0 {
+                    self.game_mode
+                        .menu
+                        .items_action
+                        .as_mut()
+                        .unwrap()
+                        .select_digit(false);
+                } else if !moving && directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
+                    let increment = directions & crate::pad::UP != 0;
+                    let edge = if increment {
+                        crate::pad::UP
+                    } else {
+                        crate::pad::DOWN
+                    };
+                    self.game_mode
+                        .menu
+                        .items_action
+                        .as_mut()
+                        .unwrap()
+                        .adjust_count(increment, fresh_directions & edge != 0);
+                }
+            }
+            CampItemsFocus::LastAsk => {
+                // OnPush skips every button while entry PAF92 is moving.
+                // Yes/No cursor movement has no separate PAF in this path.
+                if self
+                    .game_mode
+                    .menu
+                    .items_action
+                    .as_ref()
+                    .is_some_and(|action| action.ask_moving())
+                {
+                    return Ok(());
+                }
+                if pad.pressed & crate::pad::CIRCLE != 0 {
+                    self.game_mode.menu.finish_items_last_ask(false);
+                } else if directions & crate::pad::UP != 0 {
+                    self.game_mode.menu.items_action.as_mut().unwrap().ask_yes = true;
+                } else if directions & crate::pad::DOWN != 0 {
+                    self.game_mode.menu.items_action.as_mut().unwrap().ask_yes = false;
+                } else if pad.pressed & crate::pad::CROSS != 0 {
+                    let yes = self.game_mode.menu.items_action.unwrap().ask_yes;
+                    self.game_mode.menu.finish_items_last_ask(yes);
+                }
+            }
+            CampItemsFocus::AskResult
+            | CampItemsFocus::CountResult
+            | CampItemsFocus::ActionResult => {
+                // advance_camp_items_parent consumes these before input.
+            }
+        }
+        Ok(())
+    }
+
+    fn run_map_camp(&mut self, pad: Ps2PadState, sync: f32) -> io::Result<()> {
+        let fade_running = self.fade.get(0).is_some_and(|fade| fade.working() == 1);
+        let axis = pad.native_stick_position().map(|axis| axis as i16);
+        let region = self.game_mode.menu.map_region.clone();
+        let flags = self.session_seed.as_ref().map(|seed| &seed.state.flags);
+        let Some(map) = self.game_mode.menu.map.as_mut() else {
+            return Ok(());
+        };
+        let mut cancelled = false;
+        if map.working {
+            match map.cursor() {
+                Some(_) => {
+                    if map.run_cursor(axis, sync) && pad.connected {
+                        if pad.pressed & (crate::pad::CIRCLE | crate::pad::R1) != 0 {
+                            map.working = false;
+                            cancelled = true;
+                        } else if pad.pressed & crate::pad::L1 != 0 {
+                            map.shortcut_move();
+                        }
+                    }
+                    if let Some(region) = region.as_ref() {
+                        map.work(&region.points, |flag| {
+                            flags.as_ref().is_some_and(|flags| flags.get(flag))
+                        });
+                    }
+                }
+                None if axis != [0; 2] => {
+                    return Err(crate::accuracy::UnsupportedBehavior::new(
+                        "FL02",
+                        "map camp OtherData 8 point records are unavailable to place the cursor",
+                        self.tick,
+                    )
+                    .into_error());
+                }
+                None => {
+                    if pad.connected && pad.pressed & (crate::pad::CIRCLE | crate::pad::R1) != 0 {
+                        map.working = false;
+                        cancelled = true;
+                    }
+                }
+            }
+        } else if !fade_running && self.game_mode.menu.request.is_none() {
+            self.game_mode.menu.request = Some(CampRequest::Exit);
+        }
+        if let Some(map) = self.game_mode.menu.map.as_mut() {
+            map.cursor_orbit
+                .run(map.cursor_draw_position(), map.home.is_some());
+        }
+        if cancelled {
+            self.play_camp_sound(super::game_mode::CampSound::Cancel);
+        }
+        Ok(())
+    }
+
+    fn open_camp_tec_edit(&mut self) -> io::Result<()> {
+        let Some(facts) = self.game_mode.menu.personal_facts.clone() else {
+            return Ok(());
+        };
+        if !facts.current_hero {
+            return Ok(());
+        }
+        let (Some(slots), Some(_), Some(_)) = (
+            facts.technique_rows()?,
+            facts.technique_costs,
+            facts.technique_requirements,
+        ) else {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "FL02",
+                "Tec editing needs the source technique record and hero skill table",
+                self.tick,
+            )
+            .into_error());
+        };
+        if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
+            personal.open_tec(super::camp_personal::TecEdit::open(
+                slots,
+                facts.attacks.capacity,
+            ));
+        }
+        Ok(())
+    }
+
+    fn run_camp_tec_list(
+        &mut self,
+        interpreter: &mut Interpreter,
+        pressed: u16,
+        directions: u16,
+    ) -> io::Result<()> {
+        let Some(facts) = self.game_mode.menu.personal_facts.clone() else {
+            return Ok(());
+        };
+        let (Some(costs), Some(requirements)) =
+            (facts.technique_costs, facts.technique_requirements)
+        else {
+            return Ok(());
+        };
+        let Some(tec) = self
+            .game_mode
+            .menu
+            .status_personal
+            .as_mut()
+            .and_then(|personal| personal.tec.as_mut())
+        else {
+            return Ok(());
+        };
+        let mut commit = None;
+        if pressed & crate::pad::CROSS != 0 {
+            if tec.row == 10 {
+                if let Some(slots) = tec.edit.decide(&costs) {
+                    commit = Some(slots);
+                    tec.list_working = false;
+                }
+            } else if tec
+                .edit
+                .add(tec.row, &costs, &requirements, facts.weapon_level)
+            {
+                tec.after_add();
+            }
+        } else if pressed & crate::pad::CIRCLE != 0 {
+            let (kept, restored) = tec.edit.sub(&costs);
+            commit = restored;
+            if !kept {
+                tec.list_working = false;
+            }
+        } else if directions & crate::pad::DOWN != 0 {
+            tec.move_row(true);
+        } else if directions & crate::pad::UP != 0 {
+            tec.move_row(false);
+        }
+        if let Some(slots) = commit {
+            if let Some(bases) =
+                facts.attacks.weapon_class.checked_sub(1).and_then(|row| {
+                    super::camp_personal::TECHNIQUE_FLAG_BASES.get(usize::from(row))
+                })
+            {
+                for (slot, base) in slots.iter().zip(bases) {
+                    for bit in 0..4 {
+                        interpreter.flags.set(base + bit, slot & (1 << bit) != 0);
+                    }
+                }
+                if let Some(seed) = self.session_seed.as_mut() {
+                    let values = seed.state.global_values;
+                    seed.state.update_script_domains(&interpreter.flags, values);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Session-owned OtherData 8 read for the map camp display's Init.
+    pub fn fill_map_camp_points(&mut self, assets: &mut dyn super::EventAssets) -> io::Result<()> {
+        let Some(map) = self.game_mode.menu.map else {
+            return Ok(());
+        };
+        if map.cursor().is_some() {
+            return Ok(());
+        }
+        let Some(region) = map.region else {
+            return Ok(());
+        };
+        let Some(points) = assets.warp_region(region)? else {
+            return Ok(());
+        };
+        let hero_yaw = self.session_seed.as_ref().and_then(|seed| {
+            let hero = seed.state.config.current_character();
+            self.actors
+                .find_any_variant(u32::from(hero))
+                .and_then(|id| self.actors.get(id))
+                .map(|actor| actor.placement.posture.yaw)
+        });
+        let targets = self
+            .session_seed
+            .as_ref()
+            .map_or([0; 4], |seed| seed.state.config.map_icon_targets());
+        let flags = self.session_seed.as_ref().map(|seed| &seed.state.flags);
+        if let Some(map) = self.game_mode.menu.map.as_mut() {
+            map.attach_source(
+                &points,
+                self.messages.windows.session_map,
+                hero_yaw,
+                targets,
+                |id| flags.is_some_and(|flags| flags.get(id)),
+            );
+        }
+        self.game_mode.menu.map_region = Some(std::sync::Arc::new(points));
+        Ok(())
+    }
+
+    fn run_camp_personal_focus(&mut self, pressed: u16, directions: u16) -> io::Result<()> {
+        use crate::pad::{DOWN, L1, LEFT, R1, RIGHT, UP};
+        let Some(child) = self.game_mode.menu.status_personal else {
+            return Ok(());
+        };
+        if child.returning || child.focus_move() > 0.0 {
+            return Ok(());
+        }
+        let Some(facts) = self.game_mode.menu.personal_facts.clone() else {
+            return Ok(());
+        };
+        if pressed & (L1 | R1) != 0 && facts.party_count >= 2 {
+            let count = facts.party_count;
+            let index = if pressed & L1 != 0 {
+                if child.party_index == 0 {
+                    count - 1
+                } else {
+                    child.party_index - 1
+                }
+            } else if child.party_index + 1 >= count {
+                0
+            } else {
+                child.party_index + 1
+            };
+            let character = self
+                .session_seed
+                .as_ref()
+                .and_then(|seed| seed.state.config.party().get(usize::from(index)).copied())
+                .unwrap_or(0);
+            let next = self
+                .prepare_camp_personal_presentation(
+                    index,
+                    character,
+                    child.command_page,
+                    child.command_scroll,
+                )
+                .map_err(|error| {
+                    crate::accuracy::UnsupportedBehavior::new(
+                        "FL02",
+                        format!("Status personal party change source is unavailable: {error}"),
+                        self.tick,
+                    )
+                    .into_error()
+                })?;
+            let points = super::camp_personal::personal_focus_points(&next)?;
+            if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
+                personal.change_character(index, character);
+
+                if !points
+                    .as_ref()
+                    .is_some_and(|points| points.contains(&personal.focus))
+                {
+                    personal.focus = 1;
+                }
+            }
+            self.game_mode.menu.personal_facts = Some(next);
+
+            self.play_camp_sound(super::game_mode::CampSound::WinMove);
+            return Ok(());
+        }
+        let direction = [UP, DOWN, LEFT, RIGHT]
+            .into_iter()
+            .find(|mask| directions & mask != 0);
+        let Some(direction) = direction else {
+            return Ok(());
+        };
+        let Some(points) = super::camp_personal::personal_focus_points(&facts)? else {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "FL02",
+                "personal Status cursor graph needs the source Tec record",
+                self.tick,
+            )
+            .into_error());
+        };
+        let Some(personal) = self.game_mode.menu.status_personal.as_mut() else {
+            return Ok(());
+        };
+        if direction == LEFT {
+            match personal.focus {
+                3..=6 => personal.remembered_right[0] = Some(personal.focus),
+                7..=13 => personal.remembered_right[1] = Some(personal.focus),
+                _ => {}
+            }
+        }
+        if let Some(next) = super::camp_personal::personal_focus_step(
+            &points,
+            personal.remembered_right,
+            personal.focus,
+            direction,
+        ) && next != personal.focus
+        {
+            personal.move_focus(next);
+            self.play_camp_sound(super::game_mode::CampSound::Cursor);
+        }
+        Ok(())
+    }
+
+    fn run_camp_friends_dictionary(&mut self) -> io::Result<()> {
+        use crate::message::window::message;
+        const DICTIONARY: u32 = 22;
+        let fade = self.fade.get(0).map_or(0, |fade| fade.working());
+        let Some(mut wrapper) = self.game_mode.menu.dictionary else {
+            return Ok(());
+        };
+        if !wrapper.constructed {
+            if fade & 2 != 0 {
+                wrapper.constructed = true;
+                // Clear(true) deletes the camp windows, the cursor and any
+                // CtrlInfo bar with them.
+                self.game_mode.menu.ctrl_info = None;
+                self.game_mode.menu.ctrl_info_exit = None;
+                wrapper.state = 0;
+            }
+            self.game_mode.menu.dictionary = Some(wrapper);
+            return Ok(());
+        }
+        if self.messages.windows.take_friend_dictionary_fade_in() {
+            self.fade
+                .replace(0, ColorFade::new(0x8000_0000, 0, 20.0, 16, 0)?)?;
+        }
+        let windows = &mut self.messages.windows;
+        match wrapper.state {
+            0 => {
+                windows.send(self.tick, DICTIONARY, message::START, None);
+                wrapper.state = 1;
+            }
+            1 => {
+                windows.send(self.tick, DICTIONARY, message::PUBLISH_RESULT, None);
+                if windows.result == 0 {
+                    windows.send(self.tick, DICTIONARY, message::OPEN, None);
+                    wrapper.state = 2;
+                }
+            }
+            2 => {
+                windows.send(self.tick, DICTIONARY, message::PUBLISH_RESULT, None);
+                if windows.result == 2 {
+                    self.fade
+                        .replace(0, ColorFade::new(0, 0x8000_0000, 20.0, 17, 0)?)?;
+                    wrapper.state = 3;
+                }
+            }
+            3 => {
+                if fade != 1 {
+                    windows.send(self.tick, DICTIONARY, message::CLOSE, None);
+                    windows.send(self.tick, DICTIONARY, message::STOP, None);
+                    wrapper.state = -1;
+                }
+            }
+            _ => {}
+        }
+        self.game_mode.menu.dictionary = Some(wrapper);
+
+        if self.game_mode.menu.finish_dictionary() {
+            self.fade
+                .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
+        }
+        Ok(())
+    }
+
+    /// Native Camp Load40F940..FD0C delegates IO and input to Window19.
+    fn run_camp_load(&mut self, sync: f32) -> io::Result<()> {
+        use crate::message::window::{WindowParam, message};
+        if self.game_mode.menu.request != Some(CampRequest::Load) {
+            return Ok(());
+        }
+        if !self.game_mode.menu.load_started {
+            if self.fade.get(0).is_some_and(|fade| fade.working() == 1) {
+                return Ok(());
+            }
+            if !self
+                .messages
+                .windows
+                .send(self.tick, 19, message::START, None)
+                || !self.messages.windows.send(
+                    self.tick,
+                    19,
+                    message::SET_PARAMETER,
+                    Some(&WindowParam::MemoryCard { load: true }),
+                )
+            {
+                return Err(io::Error::other(
+                    "Camp Load could not create/configure native Window19",
+                ));
+            }
+            self.messages.windows.set_save_load_caller_ready(false)?;
+            self.game_mode.menu.load_started = true;
+            self.game_mode.menu.load_wait_bits = 0.0f32.to_bits();
+            // The Save/Load surface owns its entry/exit fade while active.
+            self.fade.replace(0, ColorFade::new(0, 0, 0.0, 16, 0)?)?;
+            return Ok(());
+        }
+        let result = self
+            .messages
+            .windows
+            .save_load_snapshot()
+            .ok_or_else(|| io::Error::other("Camp Load lost Window19 before result"))?
+            .result;
+        if result == 1 {
+            self.messages
+                .windows
+                .send(self.tick, 19, message::STOP, None);
+            self.game_mode.menu.request = None;
+            self.game_mode.menu.load_started = false;
+            self.game_mode.menu.reset_top_row_points();
+            self.fade
+                .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
+        } else if matches!(result, 2 | 3) {
+            // USA40FBD8..FC38 waits60 sync frames for either loaded result.
+            let elapsed =
+                (f32::from_bits(self.game_mode.menu.load_wait_bits) + sync.max(0.0)).min(60.0);
+            self.game_mode.menu.load_wait_bits = elapsed.to_bits();
+            if elapsed >= 60.0 {
+                self.messages.windows.set_save_load_caller_ready(true)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn advance_camp_items_parent(&mut self, interpreter: &mut Interpreter) -> io::Result<bool> {
+        use super::game_mode::CampItemsFocus;
+        match self.game_mode.menu.items_focus {
+            Some(CampItemsFocus::AskResult) => {
+                self.game_mode.menu.items_focus = Some(CampItemsFocus::CountResult);
+                Ok(true)
+            }
+            Some(CampItemsFocus::CountResult) => {
+                let result = self
+                    .game_mode
+                    .menu
+                    .items_action
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("camp Count result lost Action child"))?
+                    .result;
+                self.game_mode.menu.items_focus = Some(if result == 2 {
+                    CampItemsFocus::ActionResult
+                } else {
+                    CampItemsFocus::Action
+                });
+                Ok(true)
+            }
+            Some(CampItemsFocus::ActionResult) => {
+                let action = self
+                    .game_mode
+                    .menu
+                    .items_action
+                    .ok_or_else(|| io::Error::other("camp Action result lost selected row"))?;
+                if action.result != 2
+                    || !self.commit_camp_item_discard(
+                        action.facts,
+                        action.count,
+                        &mut interpreter.flags,
+                    )?
+                {
+                    return Err(crate::accuracy::UnsupportedBehavior::new(
+                        "FL02",
+                        "camp Items discard row changed before List Work commit",
+                        self.tick,
+                    )
+                    .into_error());
+                }
+                self.game_mode.menu.items_action = None;
+                self.game_mode.menu.items_focus = Some(CampItemsFocus::List);
+                self.refresh_camp_presentations(Some(&interpreter.flags))?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    #[must_use]
+    pub fn background_mode_low6(&self) -> Option<u8> {
+        if self.map.displayed.is_none() && self.map.transition.is_none() {
+            return None;
+        }
+        Some(
+            self.map
+                .transition
+                .map_or(0, |transition| transition.state & 0x3f),
+        )
+    }
+
+    pub fn install_title_application_task(&mut self, artifact: TaskArtifact) -> bool {
+        if artifact.number != 1 || self.field_active {
+            return false;
+        }
+        if self
+            .application
+            .records
+            .iter()
+            .all(|record| record.status == 0)
+            && !self.application.register_title_preloads()
+        {
+            return false;
+        }
+        if !self.application.publish_artifact(artifact) || !self.application.publish_started(1) {
+            return false;
+        }
+        self.application.installed = true;
+        self.messages
+            .windows
+            .set_overlay_running(Overlay::Title, true);
+        true
+    }
+
+    pub fn release_title_application_task(&mut self) -> bool {
+        self.application.publish_releasing(1)
+    }
+    /// Call only after enter_native_field/enter_native_script_field succeeds.
+    /// The source image is a prerequisite; it does not by itself make a task.
+    pub fn install_field_application_task(&mut self, artifact: TaskArtifact) -> bool {
+        if artifact.number != 2 || !self.field_active {
+            return false;
+        }
+        if self
+            .application
+            .records
+            .iter()
+            .all(|record| record.status == 0)
+        {
+            if !self.application.register_title_preloads() {
+                return false;
+            }
+        }
+        if self.application.task_readiness(2) == 0
+            && self.application.set_process_task(2, 0).is_none()
+        {
+            return false;
+        }
+        if !self.application.publish_artifact(artifact) || !self.application.publish_started(2) {
+            return false;
+        }
+        if self.application.records[0].number == 1 {
+            self.application.retire_title_at_field_transition();
+        }
+        self.application.installed = true;
+        self.application.flags_176 |= 0x20;
+        if self.map.displayed.is_some() {
+            self.application.flags_176 |= 0x08;
+        }
+        self.application.request_talk_primitive();
+        self.messages
+            .windows
+            .set_overlay_running(Overlay::Field, true);
+        true
+    }
+
+    /// Native Step3 state4 requests task4/flags3 after its background/flag99
+    /// gate. This is registration only; Actors cannot perform source I/O.
+    /// The PS2 free-heap safety threshold is replaced by modern host capacity.
+    pub fn request_battle_preload_application_task(&mut self) -> bool {
+        if !self.field_active
+            || !self.application.installed
+            || self.application.task_readiness(2) != 4
+            || self.application.task_readiness(4) != 0
+        {
+            return false;
+        }
+        self.application.set_process_task(4, 3).is_some()
+    }
+
+    /// Pre-Run source completion (or settled bootstrap construction) for an
+    /// already requested task4 row. Native loaded status3 is readiness2;
+    /// this does not start battle or publish readiness4.
+    pub fn publish_battle_preload_application_artifact(&mut self, artifact: TaskArtifact) -> bool {
+        if artifact.number != 4 || artifact.disk != 29 || artifact.overlay_index != 4 {
+            return false;
+        }
+        let Some(row) = self
+            .application
+            .records
+            .iter()
+            .find(|row| row.number == 4 && row.status != 0)
+        else {
+            return false;
+        };
+        if row.status != 1 || row.flags != 3 {
+            return false;
+        }
+        self.application.publish_artifact(artifact) && self.application.publish_source_loaded(4)
+    }
+
+    /// The direct settled-field bootstrap reconstructs the late Step3 state4
+    /// request and completes its actual source read before its first Run.
+    pub fn prepare_battle_preload_application_task(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<bool> {
+        if !self.request_battle_preload_application_task() {
+            return Ok(false);
+        }
+        let artifact = assets.prepare_process_task(4)?.ok_or_else(|| {
+            crate::accuracy::UnsupportedBehavior::new(
+                "FL02",
+                "Step3 task4 battle preload source is unavailable",
+                self.tick,
+            )
+            .into_error()
+        })?;
+        if !self.publish_battle_preload_application_artifact(artifact) {
+            return Err(io::Error::other(
+                "Step3 task4 source prepared but row0 publication refused",
+            ));
+        }
+        Ok(true)
+    }
+    /// The host prepares the task3 image after stage1 registered its row and
+    /// before a later watcher Run. This retains exact bytes for restore.
+    pub fn publish_camp_application_artifact(&mut self, artifact: TaskArtifact) -> bool {
+        artifact.number == 3
+            && self.application.publish_artifact(artifact)
+            && self.application.publish_preloaded(3)
+    }
+
+    pub(crate) fn apply_camp_mode_request(
+        &mut self,
+        command: &crate::commands::DecodedCommand,
+    ) -> bool {
+        if command.opcode != 0x0a || !matches!(command.argument & 0x3f, 3 | 4) {
+            return false;
+        }
+        if !self.application.installed {
+            self.refuse_accuracy(
+                "FL02",
+                "camp mode request has no installed application task".to_owned(),
+            );
+            return true;
+        }
+        if self.map.time_transition.is_some() {
+            self.executed();
+            return true;
+        }
+        let mode = command.argument & 0x3f;
+        let background_mode = self.background_mode_low6();
+        match self
+            .game_mode
+            .request(mode, &mut self.application, background_mode)
+        {
+            super::game_mode::ModeRequest::Accepted => {
+                self.field_transition_flags.push((0, true));
+                self.field_transition_flags.push((99, true));
+            }
+            super::game_mode::ModeRequest::BackgroundUnknown => {
+                self.refuse_accuracy(
+                    "FL02",
+                    "camp mode request has no qualified background task state".to_owned(),
+                );
+                return true;
+            }
+            _ => {}
+        }
+        self.executed();
+        true
+    }
+    /// Run after the native pause watcher decrement and task status events.
+    /// The caller applies the emitted environment/audio/script/window effects
+    /// in this order. World owns task registration/residency and menu lifetime.
+    pub fn advance_application_mode(&mut self, fade_running: bool) -> Vec<ModeEffect> {
+        let mut prelude = Vec::new();
+        if self.game_mode.stage == 3 {
+            if self.game_mode.menu.request == Some(CampRequest::Exit) {
+                if self.game_mode.menu.exit_stage == 0 {
+                    self.game_mode.menu.exit_stage = 1;
+                    prelude.push(ModeEffect::BeginExitFade);
+                } else if self.game_mode.menu.exit_stage == 1
+                    && !fade_running
+                    && !self.game_mode.equipment_return_pending
+                {
+                    // Exit2 first clears CampAttachment::working; the watcher
+                    // then maps status7 to status8/readiness6.
+                    self.game_mode.menu.exit_stage = 2;
+                    self.application.publish_releasing(3);
+                }
+            }
+            if !self.game_mode.menu.active
+                && self
+                    .application
+                    .records
+                    .iter()
+                    .any(|row| row.number == 3 && row.status != 0)
+                && self
+                    .application
+                    .artifacts
+                    .iter()
+                    .any(|artifact| artifact.as_ref().is_some_and(|a| a.number == 3))
+            {
+                let started = if self.game_mode.pending == 4 {
+                    let location = self
+                        .session_seed
+                        .as_ref()
+                        .map_or(0, |seed| seed.state.config.warp_location_code());
+                    self.game_mode.menu.start_map(location)
+                } else {
+                    self.game_mode.menu.start(self.game_mode.pending)
+                };
+                if started {
+                    self.game_mode.menu.refresh_tag_states(
+                        self.session_seed.as_ref().map(|seed| &seed.state.flags),
+                    );
+                    self.application.publish_started(3);
+                    self.messages
+                        .windows
+                        .set_overlay_running(Overlay::Camp, true);
+                    prelude.push(ModeEffect::CampFadeIn);
+                }
+            }
+        }
+        let mut effects = self.game_mode.advance(ModeInputs {
+            task_2_ready: self.application.task_readiness(2),
+            task_3_ready: self.application.task_readiness(3),
+            fade_running,
+        });
+        prelude.append(&mut effects);
+        let effects = prelude;
+        for effect in &effects {
+            match effect {
+                ModeEffect::BeginCamp => {
+                    if self.application.task_readiness(3) == 0 {
+                        self.application.set_process_task(3, 2);
+                    }
+                }
+                ModeEffect::RestoreField => {
+                    self.messages
+                        .windows
+                        .set_overlay_running(Overlay::Camp, false);
+                    if let Some(index) = self
+                        .application
+                        .records
+                        .iter()
+                        .position(|row| row.number == 3)
+                    {
+                        self.application.records[index] = Default::default();
+                        self.application.artifacts[index] = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        effects
+    }
+
+    pub fn run_application_mode(
+        &mut self,
+        interpreter: &mut Interpreter,
+        pad: Ps2PadState,
+        sync: f32,
+    ) -> io::Result<Vec<ModeEffect>> {
+        self.run_application_mode_with_repeat(
+            interpreter,
+            pad,
+            pad.pressed & 0x00f0,
+            pad.pressed & 0x00f0,
+            sync,
+        )
+    }
+
+    pub fn run_application_mode_with_repeat(
+        &mut self,
+        interpreter: &mut Interpreter,
+        pad: Ps2PadState,
+        directions: u16,
+        fresh_directions: u16,
+        sync: f32,
+    ) -> io::Result<Vec<ModeEffect>> {
+        self.game_mode.menu.advance_window_primitives(sync);
+        if self.game_mode.menu.active {
+            self.game_mode
+                .menu
+                .refresh_tag_states(Some(&interpreter.flags));
+        }
+        if let Some(link) = self.game_mode.menu.link.as_mut() {
+            link.refresh_equipped(&interpreter.flags);
+        }
+        let status_returned = self.game_mode.menu.finish_status_return();
+        let personal_started = self.game_mode.menu.finish_status_personal_start();
+        let personal_returned = self.game_mode.menu.finish_status_personal_return();
+        let link_returned = self.game_mode.menu.finish_link_return();
+        let items_returned = self.game_mode.menu.finish_items_return();
+        let child = self.game_mode.menu.page;
+
+        let mut pad = pad;
+        let (mut directions, mut fresh_directions) = (directions, fresh_directions);
+        let camp_cursor_locked = self.game_mode.menu.active
+            && self.game_mode.menu.kind == 3
+            && (self.game_mode.menu.request == Some(CampRequest::Load)
+                || self.fade.get(0).is_some_and(|fade| fade.working() == 1));
+        let exit_shortcut = !camp_cursor_locked
+            && pad.connected
+            && pad.pressed & crate::pad::TRIANGLE != 0
+            && self.game_mode.menu.exit_shortcut();
+        if exit_shortcut {
+            self.play_camp_sound(super::game_mode::CampSound::Cancel);
+        }
+        if camp_cursor_locked || exit_shortcut {
+            pad.pressed = 0;
+            directions = 0;
+            fresh_directions = 0;
+        }
+        let items_parent_advanced = if child == CampPage::Items {
+            self.advance_camp_items_parent(interpreter)?
+        } else {
+            false
+        };
+        let link_parent_advanced = if child == CampPage::Link {
+            self.game_mode
+                .menu
+                .link
+                .as_mut()
+                .is_some_and(|link| link.advance_parent(&mut interpreter.flags))
+        } else {
+            false
+        };
+        let top_confirm = self.game_mode.menu.active
+            && !self.game_mode.menu.native_cursor.moving()
+            && child == CampPage::Top
+            && self.game_mode.menu.request.is_none()
+            && pad.connected
+            && pad.pressed & crate::pad::CIRCLE == 0
+            && pad.pressed & crate::pad::CROSS != 0
+            && self.game_mode.menu.selected_tag_state() != Some(2)
+            && self
+                .game_mode
+                .menu
+                .tag_visible(self.game_mode.menu.selection)
+                != Some(false);
+        if top_confirm && self.game_mode.menu.selection == 5 {
+            self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new(
+                "FL02",
+                "Camp Settings requires the unimplemented native initial setting child",
+                self.tick,
+            ), "decline Camp Settings before child admission; retain the working top menu and configuration unchanged")?;
+            pad.pressed &= !crate::pad::CROSS;
+        }
+        if (child == CampPage::Dictionary && self.game_mode.menu.dictionary.is_none())
+            || (child == CampPage::Items && self.game_mode.menu.items.is_none())
+            || (child == CampPage::Status && self.game_mode.menu.status_party.is_none())
+            || (child == CampPage::PersonalStatus && self.game_mode.menu.status_personal.is_none())
+            || (child == CampPage::Link && self.game_mode.menu.link.is_none())
+        {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "FL02",
+                "camp visible child owner for Items or Friends is unavailable",
+                self.tick,
+            )
+            .into_error());
+        }
+
+        // Personal Cross goes to the focused section's OnPush. The ones whose
+        // native branch opens a nested editor that is not modelled stop here;
+        // every other branch (warnings, Tec, Volty) is handled below.
+        if child == CampPage::PersonalStatus
+            && !self.game_mode.menu.native_cursor.moving()
+            && pad.connected
+            && pad.pressed & crate::pad::CROSS != 0
+            && let Some(personal) = self.game_mode.menu.status_personal
+            && personal.volty.is_none()
+            && personal.tec.is_none()
+            && personal.equipment.is_none()
+            && personal.focus_move() <= 0.0
+            && !personal.returning
+        {
+            let hero = self
+                .game_mode
+                .menu
+                .personal_facts
+                .as_ref()
+                .is_some_and(|facts| facts.current_hero);
+            let editor = match personal.focus {
+                2 if hero => Some("equipped-skill list (camp skill list window)"),
+
+                12 => Some("Commands order list (camp order list window)"),
+                _ => None,
+            };
+            if let Some(editor) = editor {
+                self.accuracy_limitation(
+                    crate::accuracy::UnsupportedBehavior::new(
+                        "FL02",
+                        format!("personal Status {editor} is not modelled"),
+                        self.tick,
+                    ),
+                    "decline unimplemented Personal editor before child admission; retain the current page and character data",
+                )?;
+                // No editor owns state yet. Preview refuses this one action;
+                // the ordinary parent update, animation and cancel path run.
+                // Strict returns above without weakening its refusal.
+                pad.pressed &= !crate::pad::CROSS;
+            }
+        }
+        let personal_source = if child == CampPage::Status
+            && pad.connected
+            && pad.pressed & crate::pad::CIRCLE == 0
+            && pad.pressed & crate::pad::CROSS != 0
+            && !self
+                .game_mode
+                .menu
+                .status_party
+                .is_some_and(|cursor| cursor.returning)
+        {
+            let selected = self.game_mode.menu.status_party.unwrap().selected;
+            let character = self
+                .session_seed
+                .as_ref()
+                .and_then(|seed| {
+                    seed.state
+                        .config
+                        .party()
+                        .get(usize::from(selected))
+                        .copied()
+                })
+                .unwrap_or(0);
+            let facts = self
+                .prepare_camp_personal_presentation(selected, character, 0, 0)
+                .map_err(|error| {
+                    crate::accuracy::UnsupportedBehavior::new(
+                        "FL02",
+                        format!("Status personal-detail source is unavailable: {error}"),
+                        self.tick,
+                    )
+                    .into_error()
+                })?;
+            Some((character, facts))
+        } else {
+            None
+        };
+        let items_source = if top_confirm
+            && self.game_mode.menu.selection == 2
+            && self.game_mode.menu.items.is_none()
+        {
+            Some(self.prepare_camp_items_child().map_err(|error| {
+                crate::accuracy::UnsupportedBehavior::new(
+                    "FL02",
+                    format!("camp Items child source is unavailable: {error}"),
+                    self.tick,
+                )
+                .into_error()
+            })?)
+        } else {
+            None
+        };
+        let status_source = if top_confirm && self.game_mode.menu.selection == 1 {
+            let facts = self.camp_presentation().ok_or_else(|| {
+                crate::accuracy::UnsupportedBehavior::new(
+                    "FL02",
+                    "Status party provider has no session data",
+                    self.tick,
+                )
+                .into_error()
+            })?;
+            let count = facts.party.iter().take_while(|card| card.is_some()).count();
+            if count == 0 {
+                return Err(crate::accuracy::UnsupportedBehavior::new(
+                    "FL02",
+                    "Status party provider has no first cursor point",
+                    self.tick,
+                )
+                .into_error());
+            }
+            // USA40BD00 reactivates the retained list's +10C selection.
+            // A newly constructed list reads provider camp+28 at40C2A8;
+            // constructor zero is only the first entry, not every Top return.
+            Some((count as u8, self.game_mode.menu.party_card_selection))
+        } else {
+            None
+        };
+        if self.application.installed {
+            self.script_pause.watcher_tick(sync);
+        }
+        self.game_mode.menu.tick_animation(sync);
+        self.game_mode.menu.run_idle(pad.held, sync);
+
+        if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
+            personal.run_equipment_work();
+            if personal.run_tec_work() && interpreter.flags.get(220) {
+                return Err(crate::accuracy::UnsupportedBehavior::new(
+                    "FL02",
+                    "battle-camp technique refresh (flag 220) needs the P27 battle owner",
+                    self.tick,
+                )
+                .into_error());
+            }
+            personal.run_rebuild();
+        }
+        if self.game_mode.menu.kind == 4 {
+            self.run_map_camp(pad, sync)?;
+        }
+        if self.game_mode.menu.active
+            && self.game_mode.menu.kind == 3
+            && !self.game_mode.menu.native_cursor.moving()
+            && pad.connected
+            && !status_returned
+            && !personal_started
+            && !personal_returned
+            && !link_returned
+            && !items_returned
+            && !items_parent_advanced
+            && !link_parent_advanced
+        {
+            use super::game_mode::CampSound;
+            if child == CampPage::Status
+                && self
+                    .game_mode
+                    .menu
+                    .status_party
+                    .is_some_and(|cursor| cursor.selection_clock() < TOP_CURSOR_MOVE_FRAMES)
+            {
+            } else if child == CampPage::Status {
+                if pad.pressed & crate::pad::CIRCLE != 0 {
+                    if self.game_mode.menu.begin_status_return() {
+                        self.play_camp_sound(CampSound::Cancel);
+                    }
+                } else if directions & crate::pad::UP != 0 {
+                    if self.game_mode.menu.move_status_party(false) {
+                        self.play_camp_sound(CampSound::Cursor);
+                    }
+                } else if directions & crate::pad::DOWN != 0 {
+                    if self.game_mode.menu.move_status_party(true) {
+                        self.play_camp_sound(CampSound::Cursor);
+                    }
+                } else if let Some((character, facts)) = personal_source {
+                    if self.game_mode.menu.begin_status_personal(character) {
+                        self.game_mode.menu.personal_facts = Some(facts);
+                        self.play_camp_sound(CampSound::Ok);
+                    }
+                }
+            } else if child == CampPage::PersonalStatus {
+                let volty = self
+                    .game_mode
+                    .menu
+                    .status_personal
+                    .and_then(|personal| personal.volty);
+                let tec = self
+                    .game_mode
+                    .menu
+                    .status_personal
+                    .and_then(|personal| personal.tec);
+                if self
+                    .game_mode
+                    .menu
+                    .status_personal
+                    .is_some_and(|p| p.equipment.is_some())
+                {
+                    self.run_camp_equipment(pad.pressed, directions, fresh_directions)?;
+                } else if let Some(tec) = tec {
+                    if tec.accepts_input() {
+                        self.run_camp_tec_list(interpreter, pad.pressed, directions)?;
+                    }
+                } else if let Some(volty) = volty {
+                    // The nested view owns the cursor; its OnPush runs only
+                    // after PAF216 settles, and nothing reaches the parent.
+                    if volty.accepts_input() {
+                        let second = self
+                            .game_mode
+                            .menu
+                            .personal_facts
+                            .as_ref()
+                            .is_some_and(|facts| facts.current_hero);
+                        if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
+                            if pad.pressed & crate::pad::CIRCLE != 0 {
+                                personal.close_volty();
+                            } else if directions & crate::pad::DOWN != 0 {
+                                personal.move_volty_row(true, second);
+                            } else if directions & crate::pad::UP != 0 {
+                                personal.move_volty_row(false, second);
+                            }
+                        }
+                    }
+                } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                    if self.game_mode.menu.begin_status_personal_return() {
+                        self.play_camp_sound(CampSound::Cancel);
+                    }
+                } else if pad.pressed & crate::pad::CROSS != 0
+                    && self.game_mode.menu.status_personal.is_some_and(|personal| {
+                        personal.focus_move() <= 0.0
+                            && (personal.focus == 1
+                                || matches!(personal.focus, 2..=6 | 7..=11)
+                                    && !self
+                                        .game_mode
+                                        .menu
+                                        .personal_facts
+                                        .as_ref()
+                                        .is_some_and(|facts| facts.current_hero)
+                                || matches!(personal.focus, 3..=6) && interpreter.flags.get(530))
+                    })
+                {
+                    self.play_camp_sound(CampSound::Warning);
+                } else if pad.pressed & crate::pad::CROSS != 0
+                    && self.game_mode.menu.status_personal.is_some_and(|personal| {
+                        personal.focus == 13 && personal.focus_move() <= 0.0
+                    })
+                {
+                    if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
+                        personal.open_volty();
+                    }
+                } else if pad.pressed & crate::pad::CROSS != 0
+                    && self.game_mode.menu.status_personal.is_some_and(|personal| {
+                        matches!(personal.focus, 7..=11) && personal.focus_move() <= 0.0
+                    })
+                {
+                    self.open_camp_tec_edit()?;
+                } else if pad.pressed & crate::pad::CROSS != 0
+                    && self
+                        .game_mode
+                        .menu
+                        .status_personal
+                        .is_some_and(|p| matches!(p.focus, 3..=6) && p.focus_move() <= 0.0)
+                {
+                    self.open_camp_equipment()?;
+                } else {
+                    self.run_camp_personal_focus(pad.pressed, directions)?;
+                }
+            } else if child == CampPage::Link {
+                let Some(link) = self.game_mode.menu.link.as_mut() else {
+                    unreachable!("Link child was checked before input")
+                };
+                link.run_input(pad.pressed, &mut interpreter.flags)
+                    .map_err(|gap| {
+                        crate::accuracy::UnsupportedBehavior::new(
+                            "FL02",
+                            format!("camp Link child reached unowned branch: {gap:?}"),
+                            self.tick,
+                        )
+                        .into_error()
+                    })?;
+            } else if child == CampPage::Items {
+                self.run_camp_items_browse(pad, directions, fresh_directions, &interpreter.flags)?;
+            } else if child == CampPage::Dictionary {
+            } else if self.game_mode.menu.selection_clock() < TOP_CURSOR_MOVE_FRAMES {
+            } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                if self.game_mode.menu.cancel() {
+                    self.play_camp_sound(CampSound::Cancel);
+                }
+            } else if self.game_mode.menu.request.is_none() {
+                if pad.pressed & crate::pad::CROSS != 0 {
+                    let tag = self.game_mode.menu.selection;
+                    let denied = self.game_mode.menu.selected_tag_state() == Some(2);
+                    if denied {
+                        self.play_camp_sound(CampSound::Warning);
+                    } else if self.game_mode.menu.confirm() {
+                        self.play_camp_sound(if tag <= 3 {
+                            CampSound::Cursor
+                        } else {
+                            CampSound::Ok
+                        });
+                        if let Some(link) = self.game_mode.menu.link.as_mut() {
+                            link.refresh_equipped(&interpreter.flags);
+                        }
+                        if let Some((count, selected)) = status_source {
+                            self.game_mode.menu.start_status_party(count, selected);
+                        }
+                        if let Some(items) = items_source {
+                            self.game_mode.menu.start_items_child(items);
+                        }
+                        if self.game_mode.menu.page == CampPage::Dictionary
+                            || self.game_mode.menu.request == Some(CampRequest::Load)
+                        {
+                            self.fade
+                                .replace(0, ColorFade::new(0, 0x8000_0000, 20.0, 17, 0)?)?;
+                        }
+                    }
+                } else if directions & crate::pad::UP != 0 {
+                    if self.game_mode.menu.move_selection(false) {
+                        self.play_camp_sound(CampSound::Cursor);
+                    }
+                } else if directions & crate::pad::DOWN != 0 {
+                    if self.game_mode.menu.move_selection(true) {
+                        self.play_camp_sound(CampSound::Cursor);
+                    }
+                }
+            }
+        }
+        if child == CampPage::Dictionary {
+            self.run_camp_friends_dictionary()?;
+        }
+        self.run_camp_load(sync)?;
+        if let Some(layout) = &self.camp_cursor_layout
+            && !layout.run_top_rows(&mut self.game_mode.menu, sync)
+        {
+            self.refuse_accuracy("CB10c", "Camp row animation has no admitted finite PAF5 owner; preview retains the last admitted row geometry");
+        }
+        let card_count = self.session_seed.as_ref().map_or(0, |seed| {
+            seed.state
+                .config
+                .party()
+                .iter()
+                .take(4)
+                .take_while(|character| **character != 0)
+                .count()
+        });
+        if let Some(layout) = &self.camp_cursor_layout
+            && !layout.run_party_cards(&mut self.game_mode.menu, card_count, sync)
+        {
+            self.refuse_accuracy("CB10c", "Camp party-card animation has no admitted finite PAF5 owner; preview retains the last admitted card geometry");
+        }
+        self.game_mode.menu.track_cursor(sync);
+        if let Some(layout) = &self.camp_cursor_layout
+            && !self.game_mode.menu.run_native_cursor(
+                layout,
+                self.camera_system.display_option.widescreen(),
+                sync,
+            )
+        {
+            self.refuse_accuracy("CB10c", "Camp cursor stop has no admitted PAF5 geometry; preview retains the last admitted cursor position");
+        }
+        let fade_running = self.fade.get(0).is_some_and(|fade| fade.working() == 1);
+        let effects = self.advance_application_mode(fade_running);
+        if self.game_mode.menu.active {
+            self.game_mode
+                .menu
+                .refresh_tag_states(Some(&interpreter.flags));
+        }
+        for effect in &effects {
+            match effect {
+                ModeEffect::SaveAndHalt => {
+                    if self.game_mode.environment.is_none() {
+                        let clock = &self.map.world_clock;
+                        let environment = CampEnvironment {
+                            clock: super::clock::ClockEnvironment {
+                                counters: clock.counters,
+                                selected: clock.selected,
+                                running: clock.running,
+                                enabled: clock.enabled,
+                            },
+                            map_halt: self.map.animation.halt_byte(),
+                            actor_halts: std::array::from_fn(|index| {
+                                self.actors
+                                    .id_at_index(index)
+                                    .and_then(|id| self.actors.get(id))
+                                    .map_or(0, |actor| actor.halt_mask)
+                            }),
+                            camera_halted: self.clock_environment.camera_halted,
+                            scripts_halted: self.clock_environment.scripts_halted,
+                            display: None,
+                            windows: None,
+                            camera: None,
+                            audio_pushed: false,
+                        };
+                        self.game_mode.environment = Some(environment);
+                        self.map.world_clock.selected = 0;
+                        self.map.animation.set_halt(
+                            super::map_animation::HALT_SCENE_ENVIRONMENT,
+                            super::map_animation::HALT_SCENE_ENVIRONMENT,
+                        );
+                        for actor in self.actors.iter_mut() {
+                            actor.halt_mask |= 8;
+                        }
+                        self.clock_environment.camera_halted = true;
+                        self.clock_environment.scripts_halted = true;
+                    }
+                }
+                ModeEffect::BeginCamp => {
+                    self.fade
+                        .replace(0, ColorFade::new(0, 0x8000_0000, 30.0, 17, 0)?)?;
+                    for index in 0..interpreter.slots().len() {
+                        if let Some(slot) = interpreter.slot_mut(index) {
+                            if slot.defaults.status & 0x0f == 3 {
+                                slot.pause_mask |= 8;
+                            }
+                        }
+                    }
+                }
+                ModeEffect::StopMapNameAndLoadCampAssets => {
+                    // USA2C3230..2C32C0 saves the live hero before camp assets
+                    // load. Exit2 consumes cfg+810 after an armor reattachment.
+                    if let Some(seed) = self.session_seed.as_mut()
+                        && let Some(hero) = self
+                            .actors
+                            .find(u32::from(seed.state.config.current_character()), 0)
+                            .and_then(|id| self.actors.get(id))
+                    {
+                        let p = hero.local_position();
+                        seed.state.config.set_hero_position([p.x, p.y, p.z, 1.0]);
+                        let r = hero.rotate.target_euler_for_save();
+                        seed.state.config.set_hero_posture([r[0], r[1], r[2], 0.0]);
+                    }
+                    self.messages
+                        .windows
+                        .send(self.tick, 5, window::message::STOP, None);
+                }
+                ModeEffect::RunCampTask => {
+                    if self
+                        .game_mode
+                        .environment
+                        .as_ref()
+                        .is_some_and(|environment| environment.display.is_none())
+                    {
+                        let display = super::camp_display::CampDisplay::push(self);
+                        self.game_mode.environment.as_mut().unwrap().display = Some(display);
+                    }
+
+                    if let Some(environment) = self.game_mode.environment.as_mut()
+                        && environment.camera.is_none()
+                    {
+                        environment.camera = Some(super::camp_camera::CampCameraSnapshot::push(
+                            &mut self.camera_system,
+                        ));
+                    }
+                    if self
+                        .game_mode
+                        .environment
+                        .as_ref()
+                        .is_some_and(|environment| environment.windows.is_none())
+                    {
+                        let windows = super::camp_window_status::CampWindowStatus::push(self);
+                        self.game_mode.environment.as_mut().unwrap().windows = Some(windows);
+                    }
+                    if let Some(environment) = self.game_mode.environment.as_mut()
+                        && !environment.audio_pushed
+                    {
+                        environment.audio_pushed = true;
+                        self.push_audio_request(super::audio::AudioRequestKind::SeStack {
+                            pushed: true,
+                            fade: 12,
+                        });
+                    }
+                }
+                ModeEffect::CampFadeIn => {
+                    self.fade
+                        .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
+                }
+                ModeEffect::BeginExitFade => {
+                    let frames = if self.game_mode.menu.kind == 4 {
+                        20.0
+                    } else {
+                        15.0
+                    };
+                    self.fade
+                        .replace(0, ColorFade::new(0, 0x8000_0000, frames, 17, 0)?)?;
+                }
+                ModeEffect::RestoreField => {
+                    self.application.flags_176 |= 0x20;
+                    self.fade
+                        .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
+                    interpreter.flags.set(0, false);
+                    for index in 0..interpreter.slots().len() {
+                        if let Some(slot) = interpreter.slot_mut(index) {
+                            if slot.defaults.status & 0x0f == 3 {
+                                slot.pause_mask &= !8;
+                            }
+                        }
+                    }
+                    if let Some(mut environment) = self.game_mode.environment.take() {
+                        if environment.audio_pushed {
+                            self.push_audio_request(super::audio::AudioRequestKind::SeStack {
+                                pushed: false,
+                                fade: 12,
+                            });
+                        }
+                        let clock = &mut self.map.world_clock;
+                        clock.counters = environment.clock.counters;
+                        clock.selected = environment.clock.selected;
+                        clock.running = environment.clock.running;
+                        clock.enabled = environment.clock.enabled;
+                        self.map.animation.set_halt(environment.map_halt, 0xff);
+                        for (index, halt) in environment.actor_halts.into_iter().enumerate() {
+                            if let Some(id) = self.actors.id_at_index(index)
+                                && let Some(actor) = self.actors.get_mut(id)
+                            {
+                                actor.halt_mask = halt;
+                            }
+                        }
+                        if let Some(display) = environment.display.take() {
+                            display.restore(self);
+                        }
+
+                        if let Some(camera) = environment.camera.take() {
+                            camera.pop(&mut self.camera_system);
+                        }
+                        self.clock_environment.camera_halted = environment.camera_halted;
+                        self.clock_environment.scripts_halted = environment.scripts_halted;
+                        if let Some(windows) = environment.windows.take() {
+                            windows.restore(self);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(effects)
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/application_runtime/tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/application_runtime/helpers.rs"]
+mod test_helpers;

@@ -1,0 +1,1057 @@
+use super::{World, game_mode::CampSound};
+use lycoris_formats::item_parameters::ItemParameters;
+use std::io;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EquipRow {
+    pub item: u16,
+    pub index: u8,
+    pub subslot: u8,
+    pub equipped: bool,
+    /// HP maximum, attack, defense, evasion, luck. None is an unresolved
+    /// P24 effect preview; it must not be presented as an unchanged result.
+    pub delta: Option<[i32; 5]>,
+}
+
+/// USA31DFC0/31E480. Dimensions are the USA equipment PAF140 anchors:
+/// rows5..12 span224, plus the native inclusive endpoint; PAF364 hand width32.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EquipmentScrollHand {
+    pub x_bits: u32,
+    pub y_bits: u32,
+    target_bits: u32,
+    speed_bits: u32,
+    selected: u8,
+    pub animation: u8,
+    pub clock_bits: u32,
+    paused: bool,
+    changed: bool,
+}
+impl Default for EquipmentScrollHand {
+    fn default() -> Self {
+        Self {
+            x_bits: (-42.0f32).to_bits(),
+            y_bits: 0,
+            target_bits: 0,
+            speed_bits: 0,
+            selected: u8::MAX,
+            animation: 4,
+            clock_bits: 0,
+            paused: false,
+            changed: true,
+        }
+    }
+}
+impl EquipmentScrollHand {
+    fn play(&mut self, animation: u8) {
+        if self.animation != animation {
+            self.animation = animation;
+            self.clock_bits = 0;
+            self.paused = false;
+        }
+    }
+    fn tick(&mut self, count: u8, selected: u8, moving: bool, working: bool, delta: f32) {
+        let mut x = f32::from_bits(self.x_bits);
+        let mut y = f32::from_bits(self.y_bits);
+        if self.selected != selected {
+            // R5900 uses finite saturation for division by zero. At the
+            // sole/empty stop its multiplied index is zero, hence y=0.
+            let target = if count > 1 {
+                225.0 / f32::from(count - 1) * f32::from(selected)
+            } else {
+                0.0
+            };
+            self.target_bits = target.to_bits();
+            self.speed_bits = f32::from_bits(self.speed_bits)
+                .max((target - y).abs() / 10.0)
+                .to_bits();
+            if x == -42.0 {
+                y = target;
+            }
+            // 31E638 branches over Play unless the previous index is -1.
+            if self.selected == u8::MAX && count != 0 {
+                self.play(2);
+            }
+            self.selected = selected;
+            self.changed = true;
+            self.paused = false;
+        }
+        if working {
+            if !moving {
+                x = (x + 4.0 * delta).min(0.0);
+            }
+        } else {
+            x = (x - 4.0 * delta).max(-42.0);
+        }
+        let target = f32::from_bits(self.target_bits);
+        let step = f32::from_bits(self.speed_bits) * delta;
+        if y < target {
+            self.play(2);
+            y = (y + step).min(target);
+        } else if y > target {
+            self.play(0);
+            y = (y - step).max(target);
+        } else if selected == 0 || selected + 1 == count {
+            self.play(4);
+            self.changed = true;
+        }
+        if y == target {
+            self.speed_bits = 0;
+        }
+        if !self.changed {
+            self.paused = true;
+        }
+        self.changed = false;
+        if !self.paused {
+            self.clock_bits = (f32::from_bits(self.clock_bits) + delta).to_bits();
+        }
+        self.x_bits = x.to_bits();
+        self.y_bits = y.to_bits();
+    }
+    fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        for value in [
+            self.x_bits,
+            self.y_bits,
+            self.target_bits,
+            self.speed_bits,
+            u32::from(self.selected),
+            u32::from(self.animation),
+            self.clock_bits,
+            u32::from(self.paused),
+            u32::from(self.changed),
+        ] {
+            fold(value);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PersonalEquipment {
+    pub rows: [EquipRow; 110],
+    pub count: u8,
+    pub selected: u8,
+    pub top: u8,
+    pub slot: u8,
+    pub kind: u8,
+    pub old_item: u16,
+    pub working: bool,
+    pub commit_pending: bool,
+    pub clock_bits: u32,
+    pub exit_bits: Option<u32>,
+    pub move_bits: u32,
+    pub detail_bits: Option<u32>,
+    pub detail_exit_bits: Option<u32>,
+    pub scroll: Option<(u8, bool, u32)>,
+    pub hand: EquipmentScrollHand,
+}
+impl PersonalEquipment {
+    pub fn open(
+        inventory: &crate::inventory::PersonalInventory,
+        table: &ItemParameters<'_>,
+        slot: u8,
+        old_item: u16,
+    ) -> io::Result<Self> {
+        let kind = if old_item == 0 {
+            *[1, 2, 3, 3]
+                .get(usize::from(slot))
+                .ok_or_else(|| io::Error::other("invalid equipment slot"))?
+        } else {
+            table.record(u32::from(old_item))?.kind()
+        };
+        let mut list = Self {
+            rows: [EquipRow::default(); 110],
+            count: 0,
+            selected: 0,
+            top: 0,
+            slot,
+            kind,
+            old_item,
+            working: true,
+            commit_pending: false,
+            clock_bits: 0,
+            exit_bits: None,
+            move_bits: 6.0f32.to_bits(),
+            detail_bits: None,
+            detail_exit_bits: None,
+            scroll: None,
+            hand: EquipmentScrollHand::default(),
+        };
+        for index in 0..110 {
+            if let Some(item) = inventory.get(index) {
+                if table.record(u32::from(item.item()))?.kind() == kind {
+                    list.rows[usize::from(list.count)] = EquipRow {
+                        item: item.item(),
+                        index: index as u8,
+                        subslot: item.0[3] >> 7,
+                        equipped: item.equipped(),
+                        delta: item.equipped().then_some([0; 5]),
+                    };
+                    list.count += 1;
+                }
+            }
+        }
+        Ok(list)
+    }
+    pub fn selected(&self) -> Option<EquipRow> {
+        (self.selected < self.count).then(|| self.rows[usize::from(self.selected)])
+    }
+    pub fn row(&self) -> u8 {
+        self.selected - self.top
+    }
+    pub fn clock(&self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+    pub fn exit_clock(&self) -> Option<f32> {
+        self.exit_bits.map(f32::from_bits)
+    }
+    pub fn accepts_input(&self) -> bool {
+        self.working
+            && !self.commit_pending
+            && self.scroll.is_none()
+            && f32::from_bits(self.move_bits) <= 0.0
+    }
+    pub fn tick(&mut self, delta: f32) {
+        self.hand.tick(
+            self.count,
+            self.selected,
+            self.clock() < 9.0 || self.scroll.is_some(),
+            self.working,
+            delta,
+        );
+        self.clock_bits = (self.clock() + delta).to_bits();
+        self.move_bits = (f32::from_bits(self.move_bits) - delta).max(0.0).to_bits();
+        if let Some((top, down, clock)) = self.scroll {
+            let clock = f32::from_bits(clock) + delta;
+            self.scroll = (clock < 8.0).then_some((top, down, clock.to_bits()));
+        }
+        for clock in [
+            &mut self.exit_bits,
+            &mut self.detail_bits,
+            &mut self.detail_exit_bits,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *clock = (f32::from_bits(*clock) + delta).to_bits();
+        }
+        if self
+            .detail_exit_bits
+            .is_some_and(|clock| f32::from_bits(clock) >= 9.0)
+        {
+            self.detail_exit_bits = None;
+        }
+    }
+    pub fn move_row(&mut self, down: bool, fresh: bool) -> bool {
+        if self.count < 2 {
+            return false;
+        }
+        let old = self.selected;
+        let old_top = self.top;
+        if self.count < 8 {
+            self.selected = if down {
+                (old + 1) % self.count
+            } else {
+                (old + self.count - 1) % self.count
+            };
+        } else {
+            // USA31D664/31D7E4: wrapping at a scroll boundary requires a
+            // fresh direction edge, not the cursor's held repeat.
+            self.selected = if down {
+                if old + 1 == self.count && fresh {
+                    0
+                } else {
+                    (old + 1).min(self.count - 1)
+                }
+            } else if old == 0 && fresh {
+                self.count - 1
+            } else {
+                old.saturating_sub(1)
+            };
+        }
+        self.top = self
+            .top
+            .min(self.selected)
+            .max(self.selected.saturating_sub(7));
+        if old.abs_diff(self.selected) == 1 && old_top != self.top {
+            self.scroll = Some((old_top, down, 0));
+        }
+        if old != self.selected {
+            self.move_bits = 6.0f32.to_bits();
+        }
+        old != self.selected
+    }
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        self.hand.fold_digest(fold);
+        fold(u32::from(self.scroll.is_some()));
+        if let Some((top, down, clock)) = self.scroll {
+            fold(u32::from(top));
+            fold(u32::from(down));
+            fold(clock);
+        }
+        for value in [
+            u32::from(self.count),
+            u32::from(self.selected),
+            u32::from(self.top),
+            u32::from(self.slot),
+            u32::from(self.kind),
+            u32::from(self.old_item),
+            u32::from(self.working),
+            u32::from(self.commit_pending),
+            self.clock_bits,
+            self.exit_bits.unwrap_or(u32::MAX),
+            self.move_bits,
+            self.detail_bits.unwrap_or(u32::MAX),
+            self.detail_exit_bits.unwrap_or(u32::MAX),
+        ] {
+            fold(value);
+        }
+        for row in &self.rows[..usize::from(self.count)] {
+            fold(u32::from(row.item));
+            fold(u32::from(row.index));
+            fold(u32::from(row.subslot));
+            fold(u32::from(row.equipped));
+            fold(u32::from(row.delta.is_some()));
+            if let Some(delta) = row.delta {
+                for value in delta {
+                    fold(value as u32);
+                }
+            }
+        }
+    }
+    /// USA31D0B0/31D3A0: page advance preserves the visible cursor row;
+    /// at the last/first page it first moves to the end/start, then wraps.
+    pub fn page(&mut self, next: bool, fresh: bool) -> bool {
+        if self.count == 0 {
+            return false;
+        }
+        let before = (self.top, self.selected);
+        let last_top = self.count.saturating_sub(8);
+        let row = self.row();
+        if next {
+            if self.top < last_top {
+                self.top = (self.top + 8).min(last_top);
+                self.selected = (self.top + row).min(self.count - 1);
+            } else if self.selected + 1 != self.count {
+                self.selected = self.count - 1;
+            } else if fresh {
+                self.top = 0;
+                self.selected = 0;
+            }
+        } else if self.top > 0 {
+            self.top = self.top.saturating_sub(8);
+            self.selected = self.top + row;
+        } else if self.selected != 0 {
+            self.selected = 0;
+        } else if fresh {
+            self.top = last_top;
+            self.selected = self.count - 1;
+        }
+        if before != (self.top, self.selected) {
+            self.move_bits = 6.0f32.to_bits();
+        }
+        before != (self.top, self.selected)
+    }
+}
+
+impl World {
+    pub(super) fn normalize_camp_accessories(&mut self) -> io::Result<()> {
+        let Some(child) = self.game_mode.menu.status_personal else {
+            return Ok(());
+        };
+        let Some(seed) = self.session_seed.as_mut() else {
+            return Ok(());
+        };
+        if child.character != seed.state.config.current_character() {
+            return Ok(());
+        }
+        let table = ItemParameters::parse(&seed.resources.item_parameters, 1024)?;
+        let Some(person) = seed.state.people.get_mut(u32::from(child.character)) else {
+            return Ok(());
+        };
+        let mut indices = Vec::new();
+        for (index, item) in person.inventory.entries().enumerate() {
+            if item.equipped() && table.record(u32::from(item.item()))?.kind() == 3 {
+                indices.push((index as u32, item.0[3] >> 7));
+                if indices.len() == 2 {
+                    break;
+                }
+            }
+        }
+        match indices.as_slice() {
+            [(first, bit)] if *bit != 0 => person.inventory.get_mut(*first).unwrap().0[3] &= !0x80,
+            [(first, a), (second, b)] if a == b => {
+                if *a == 1 {
+                    person.inventory.get_mut(*first).unwrap().0[3] &= !0x80;
+                } else {
+                    person.inventory.get_mut(*second).unwrap().0[3] |= 0x80;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    pub(super) fn open_camp_equipment(&mut self) -> io::Result<()> {
+        self.require_field_effect_context()?;
+        let Some(personal) = self.game_mode.menu.status_personal else {
+            return Ok(());
+        };
+        let Some(facts) = self.game_mode.menu.personal_facts.as_ref() else {
+            return Ok(());
+        };
+        let seed = self
+            .session_seed
+            .as_ref()
+            .ok_or_else(|| io::Error::other("equipment needs session inventory"))?;
+        let person = seed
+            .state
+            .people
+            .get(u32::from(personal.character))
+            .ok_or_else(|| io::Error::other("equipment person absent"))?;
+        let table = ItemParameters::parse(&seed.resources.item_parameters, 1024)?;
+        let slot = personal.focus - 3;
+        let mut list = PersonalEquipment::open(
+            &person.inventory,
+            &table,
+            slot,
+            facts.equipment[usize::from(slot)].unwrap_or(0),
+        )?;
+        let old_index = list.rows[..usize::from(list.count)]
+            .iter()
+            .find(|old| {
+                old.equipped
+                    && old.item == list.old_item
+                    && (list.kind != 3 || old.subslot + 2 == list.slot)
+            })
+            .map(|old| u32::from(old.index));
+        let old_parameter = table.record(u32::from(list.old_item))?;
+        let stats = |person: &crate::personal::PersonalData| -> io::Result<[i32; 5]> {
+            let value = super::party_roster_entry(
+                personal.character,
+                person,
+                &table,
+                None,
+                None,
+                true,
+                false,
+            )?
+            .info;
+            Ok([
+                value.max_hp as i32,
+                value.strength as i32,
+                value.defense as i32,
+                value.evasion as i32,
+                value.luck as i32,
+            ])
+        };
+        let before = stats(person)?;
+        for row in &mut list.rows[..usize::from(list.count)] {
+            if row.equipped {
+                continue;
+            }
+            let new_parameter = table.record(u32::from(row.item))?;
+            let mut preview_state = seed.state.clone();
+            preview_state.config.set_world_clock(self.map.world_clock);
+            if old_parameter.special_effect() != 0 || new_parameter.special_effect() != 0 {
+                let Some(mut effects) = self.special_effects.clone().filter(|e| e.equipment_owned)
+                else {
+                    continue;
+                };
+                // USA GetItemStatusDiff31A6EC..31A700 temporarily removes the
+                // old effect and installs the candidate. Isolate this preview
+                // so even HP clamping/element-list churn cannot leak to play.
+                if effects
+                    .abort_equipment_effect(
+                        &mut preview_state,
+                        u32::from(personal.character),
+                        u32::from(old_parameter.special_effect()),
+                        old_parameter.effect_parameter(),
+                    )
+                    .is_err()
+                    || effects
+                        .execute_equipment_effect(
+                            &mut preview_state,
+                            u32::from(personal.character),
+                            u32::from(new_parameter.special_effect()),
+                            new_parameter.effect_parameter(),
+                        )
+                        .is_err()
+                {
+                    continue;
+                }
+            }
+            let preview = preview_state
+                .people
+                .get_mut(u32::from(personal.character))
+                .unwrap();
+            if let Some(index) = old_index {
+                preview.inventory.get_mut(index).unwrap().0[3] &= !1;
+            }
+            preview.inventory.get_mut(u32::from(row.index)).unwrap().0[3] |= 1;
+            let after = stats(preview)?;
+            row.delta = Some(std::array::from_fn(|i| after[i] - before[i]));
+        }
+        self.game_mode
+            .menu
+            .status_personal
+            .as_mut()
+            .unwrap()
+            .open_equipment(list);
+
+        self.play_camp_sound(CampSound::Ok);
+        Ok(())
+    }
+    pub(super) fn run_camp_equipment(
+        &mut self,
+        pressed: u16,
+        directions: u16,
+        fresh: u16,
+    ) -> io::Result<()> {
+        use crate::pad::*;
+        let Some(list) = self
+            .game_mode
+            .menu
+            .status_personal
+            .as_mut()
+            .and_then(|p| p.equipment.as_mut())
+        else {
+            return Ok(());
+        };
+        if !list.accepts_input() {
+            return Ok(());
+        }
+        let mut sound = None;
+        if list.detail_bits.is_some() {
+            if pressed & !4 != 0 {
+                list.detail_bits = None;
+                list.detail_exit_bits = Some(0);
+                if pressed & 0xef0f != 0 {
+                    sound = Some(CampSound::Ok);
+                }
+            }
+        } else if pressed & CROSS != 0 {
+            if list.selected().is_none_or(|row| row.equipped) {
+                sound = Some(CampSound::Warning);
+            } else {
+                list.commit_pending = true;
+            }
+        } else if pressed & CIRCLE != 0 {
+            list.working = false;
+            sound = Some(CampSound::Cancel);
+        } else if pressed & SQUARE != 0 {
+            if list.selected().is_some_and(|row| row.item != 0) {
+                if list.detail_exit_bits.is_none() {
+                    list.detail_bits = Some(0);
+                    sound = Some(CampSound::Ok);
+                }
+            } else {
+                sound = Some(CampSound::Warning);
+            }
+        } else if pressed & (L2 | R2) != 0 && list.page(pressed & R2 != 0, true) {
+            sound = Some(CampSound::WinMove);
+        } else if directions & (UP | DOWN) != 0
+            && list.move_row(directions & DOWN != 0, fresh & (UP | DOWN) != 0)
+        {
+            sound = Some(CampSound::Cursor);
+        }
+        if let Some(sound) = sound {
+            self.play_camp_sound(sound);
+        }
+        Ok(())
+    }
+    /// Asset-aware continuation in the same scene Run, before any inventory
+    /// mutation. A missing P24 effect/model owner remains an explicit stop.
+    fn camp_effect_aliases_from_interpreter(
+        &mut self,
+        interpreter: Option<&crate::interpreter::Interpreter>,
+    ) {
+        if let (Some(interpreter), Some(seed)) = (interpreter, self.session_seed.as_mut()) {
+            seed.state
+                .set_hero_speed_setting(interpreter.values.global[52] as i32);
+            seed.state
+                .set_config_event_flag(914, interpreter.flags.get(914));
+        }
+    }
+
+    fn camp_effect_aliases_to_interpreter(
+        &self,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) {
+        if let (Some(interpreter), Some(seed)) = (interpreter, self.session_seed.as_ref()) {
+            interpreter.values.global[52] = seed.state.global_values[52];
+            interpreter.flags.set(914, seed.state.flags.get(914));
+        }
+    }
+
+    fn camp_equipment_transaction(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+        operation: impl FnOnce(
+            &mut World,
+            &mut dyn super::EventAssets,
+            Option<&mut crate::interpreter::Interpreter>,
+        ) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let snapshot = interpreter.as_deref().map(|interpreter| {
+            (
+                interpreter.transaction_snapshot(),
+                interpreter.trace().len(),
+            )
+        });
+        let mut staged = self.clone();
+        staged.camp_effect_aliases_from_interpreter(interpreter.as_deref());
+        let defaults = staged.slot_defaults;
+        let family = staged.current_family;
+        match operation(&mut staged, assets, interpreter.as_deref_mut()) {
+            Ok(()) => {
+                staged.camp_effect_aliases_from_interpreter(interpreter.as_deref());
+                staged.slot_defaults = defaults;
+                staged.current_family = family;
+                *self = staged;
+                Ok(())
+            }
+            Err(error) => {
+                if let (Some(interpreter), Some((saved, trace_len))) = (interpreter, snapshot) {
+                    interpreter.rollback(saved, trace_len);
+                }
+                assets.set_packing_files(&self.packing_files);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn commit_camp_equipment(&mut self, assets: &mut dyn super::EventAssets) -> io::Result<()> {
+        self.commit_camp_equipment_with_scripts(assets, None)
+    }
+
+    pub fn commit_camp_equipment_with_scripts(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
+        if !self
+            .game_mode
+            .menu
+            .status_personal
+            .and_then(|p| p.equipment)
+            .is_some_and(|list| list.commit_pending)
+        {
+            return Ok(());
+        }
+        // USA OnPush performs inventory, effect and model work in one call.
+        // Resource errors are host failures, not native successful selections.
+        // Publish the complete world only after that call succeeds; source
+        // asset caches may warm, but no inventory/actor/event escapes on error.
+        self.camp_equipment_transaction(assets, interpreter, |staged, assets, interpreter| {
+            staged.commit_camp_equipment_inner(assets, interpreter)
+        })
+    }
+
+    fn commit_camp_equipment_inner(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
+        self.require_field_effect_context()?;
+        let Some(personal) = self.game_mode.menu.status_personal else {
+            return Ok(());
+        };
+        let Some(list) = personal.equipment.filter(|list| list.commit_pending) else {
+            return Ok(());
+        };
+        let row = list
+            .selected()
+            .ok_or_else(|| io::Error::other("equipment selection absent"))?;
+        let seed = self
+            .session_seed
+            .as_ref()
+            .ok_or_else(|| io::Error::other("equipment seed absent"))?;
+        let table = ItemParameters::parse(&seed.resources.item_parameters, 1024)?;
+        let person = seed
+            .state
+            .people
+            .get(u32::from(personal.character))
+            .ok_or_else(|| io::Error::other("equipment person absent"))?;
+        let old_index = list.rows[..usize::from(list.count)]
+            .iter()
+            .find(|old| {
+                old.equipped
+                    && old.item == list.old_item
+                    && (list.kind != 3 || old.subslot + 2 == list.slot)
+            })
+            .map(|old| u32::from(old.index));
+        let new_parameter = table.record(u32::from(row.item))?;
+        let old_parameter = table.record(u32::from(list.old_item))?;
+        let effect_supported = |id: u16| {
+            id == 0
+                || (self
+                    .special_effects
+                    .as_ref()
+                    .is_some_and(|e| e.equipment_owned)
+                    && super::equipment_effects::supported(u32::from(id)))
+        };
+        let gap = if !effect_supported(new_parameter.special_effect())
+            || !effect_supported(old_parameter.special_effect())
+        {
+            Some("P24 equipment special-effect abort/install")
+        } else if seed.state.flags.get(220) {
+            Some("P27 battle-camp equipment refresh")
+        } else {
+            None
+        };
+        if let Some(gap) = gap {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "FL02",
+                format!("equipment commit requires {gap}; inventory unchanged"),
+                self.tick,
+            )
+            .into_error());
+        }
+        let armor = (personal.character == 1
+            && list.kind == 2
+            && new_parameter.modeling_value() != u16::from(person.armor_model()))
+        .then_some(new_parameter.modeling_value());
+        let old_effect = (
+            u32::from(old_parameter.special_effect()),
+            old_parameter.effect_parameter(),
+        );
+        let new_effect = (
+            u32::from(new_parameter.special_effect()),
+            new_parameter.effect_parameter(),
+        );
+        // Stage compact-index changes on a clone. Never use item-ID search to
+        // replace one of two identically numbered accessory copies.
+        let mut inventory = person.inventory.clone();
+        if let Some(index) = old_index {
+            crate::equipment::set_equipped_index(
+                Some(&mut inventory),
+                &table,
+                u32::from(personal.character),
+                index,
+                0,
+                false,
+                |_| Ok(()),
+            )?;
+        }
+        let result = crate::equipment::set_equipped_index(
+            Some(&mut inventory),
+            &table,
+            u32::from(personal.character),
+            u32::from(row.index),
+            2,
+            false,
+            |_| Ok(()),
+        )?;
+        if result < 0 {
+            return Err(io::Error::other(format!(
+                "native equipment selection refused: {result}"
+            )));
+        }
+        if list.kind == 3 {
+            let item = inventory.get_mut(u32::from(row.index)).unwrap();
+            item.0[3] = (item.0[3] & !0x80) | ((list.slot.saturating_sub(2) & 1) << 7);
+        }
+        self.session_seed
+            .as_mut()
+            .unwrap()
+            .state
+            .people
+            .get_mut(u32::from(personal.character))
+            .unwrap()
+            .inventory = inventory;
+        if old_effect.0 != 0 || new_effect.0 != 0 {
+            let state = &mut self.session_seed.as_mut().unwrap().state;
+            state.config.set_world_clock(self.map.world_clock);
+            let effects = self.special_effects.as_mut().unwrap();
+            effects.abort_equipment_effect(
+                state,
+                u32::from(personal.character),
+                old_effect.0,
+                old_effect.1,
+            )?;
+            effects.execute_equipment_effect(
+                state,
+                u32::from(personal.character),
+                new_effect.0,
+                new_effect.1,
+            )?;
+        }
+        // Effects precede native model callbacks, so expose their aliases now.
+        self.camp_effect_aliases_to_interpreter(interpreter.as_deref_mut());
+        self.apply_equipment_with_scripts(
+            assets,
+            interpreter.as_deref_mut(),
+            crate::equipment::EquipmentRequest {
+                character: personal.character,
+                variant: 0,
+                item: row.item,
+                update_inventory_equipment: false,
+                equipment_flags: 0,
+                display_type: list.kind,
+                display_operation: 2,
+            },
+        )?;
+        if let Some(model) = armor {
+            self.reload_camp_armor(assets, interpreter.as_deref_mut(), model)?;
+        }
+        self.camp_effect_aliases_from_interpreter(interpreter.as_deref());
+        let list = self
+            .game_mode
+            .menu
+            .status_personal
+            .as_mut()
+            .unwrap()
+            .equipment
+            .as_mut()
+            .unwrap();
+        list.commit_pending = false;
+        list.working = false;
+        self.play_camp_sound(CampSound::Ok);
+        Ok(())
+    }
+
+    fn camp_actor_call(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+        call: crate::commands::actor_semantics::Call,
+    ) -> io::Result<()> {
+        let origin = super::RequestOrigin {
+            tick: self.tick,
+            slot: 0,
+            mode: 0,
+            script: 0,
+        };
+        let defaults = self.slot_defaults;
+        let family = self.current_family;
+        let result =
+            self.apply_call_with_scripts(assets, origin, 0x20, call, &mut None, None, interpreter);
+        self.slot_defaults = defaults;
+        self.current_family = family;
+        if !result? {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "FL02",
+                "camp equipment character call has no live owner",
+                self.tick,
+            )
+            .into_error());
+        }
+        Ok(())
+    }
+
+    /// USA3FED18..3FEEF8. Kept inside the staged World commit above.
+    fn reload_camp_armor(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+        model: u16,
+    ) -> io::Result<()> {
+        use crate::commands::actor_semantics::{ActorRef, Call, ModellingSelector};
+        let Some(id) = self.actors.find(1, 0) else {
+            return Ok(());
+        };
+        let live = self.actors.get(id).unwrap();
+        let file = live
+            .file
+            .ok_or_else(|| io::Error::other("camp armor has no character file"))?;
+        let selector = u8::try_from(model).map_err(io::Error::other)?;
+        let animation = if model == 3 {
+            3
+        } else {
+            live.animation_slot(1).map_or(1, |set| set & 0x3ff)
+        };
+        let admitted = |assets: &mut dyn super::EventAssets, selector| -> io::Result<bool> {
+            assets
+                .model_selection_exists(file.disk, selector)?
+                .ok_or_else(|| {
+                    crate::accuracy::UnsupportedBehavior::new(
+                        "FL02",
+                        "camp armor model admission is unowned",
+                        self.tick,
+                    )
+                    .into_error()
+                })
+        };
+        // Native failure retries selector1 through the load-return code. The
+        // source provider does not yet model that return code/cache contract.
+        // Do not turn host I/O failures or missing packages into a fake retry.
+        if !admitted(assets, selector)? {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "FL02",
+                "camp armor load-failure fallback requires native residency return codes",
+                self.tick,
+            )
+            .into_error());
+        }
+        // Warm the actual model bytes inside the staged transaction. Native
+        // pending-load completion still occurs at the next character stage.
+        if assets.model_read_complete(file.disk, selector)? != Some(true) {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "FL02",
+                "camp armor source read has no completed receipt",
+                self.tick,
+            )
+            .into_error());
+        }
+        let actor = ActorRef {
+            index: u16::MAX,
+            number: 1,
+            variant: 0,
+        };
+        self.session_seed
+            .as_mut()
+            .unwrap()
+            .state
+            .people
+            .get_mut(1)
+            .unwrap()
+            .set_armor_model(selector);
+        self.camp_actor_call(
+            assets,
+            interpreter.as_deref_mut(),
+            Call::DetachData {
+                actor,
+                mode: u32::MAX,
+            },
+        )?;
+        self.camp_actor_call(
+            assets,
+            interpreter.as_deref_mut(),
+            Call::LoadModelingData {
+                actor,
+                modelling: ModellingSelector::Literal(selector),
+                second: 1,
+                attach: false,
+            },
+        )?;
+        self.camp_actor_call(
+            assets,
+            interpreter.as_deref_mut(),
+            Call::LoadAnimationData {
+                actor,
+                slot: 1,
+                set: (0x800 | animation) as u16,
+            },
+        )?;
+        self.game_mode.equipment_return_pending = true;
+        Ok(())
+    }
+
+    /// USA410864..41093C, before the camp task publishes its release.
+    pub fn prepare_camp_equipment_return(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+    ) -> io::Result<()> {
+        self.prepare_camp_equipment_return_with_scripts(assets, None)
+    }
+
+    pub fn prepare_camp_equipment_return_with_scripts(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
+        if !self.game_mode.equipment_return_pending
+            || self.game_mode.menu.exit_stage != 1
+            || self.fade.get(0).is_some_and(|fade| fade.working() == 1)
+        {
+            return Ok(());
+        }
+        self.camp_equipment_transaction(assets, interpreter, |staged, assets, interpreter| {
+            staged.prepare_camp_equipment_return_inner(assets, interpreter)
+        })
+    }
+
+    fn prepare_camp_equipment_return_inner(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
+        use crate::commands::actor_semantics::{ActorRef, Call};
+        if !self.game_mode.equipment_return_pending
+            || self.game_mode.menu.exit_stage != 1
+            || self.fade.get(0).is_some_and(|fade| fade.working() == 1)
+        {
+            return Ok(());
+        }
+        // All character reads gate Exit2, including newly equipped children.
+        if self.actors.iter().any(|actor| {
+            actor
+                .shared_model_load
+                .is_some_and(|mask| mask & 0x3ff != 0)
+                || actor.model_load != crate::actors::ModelLoadState::Idle
+                || self
+                    .action_bindings
+                    .get(&actor.id)
+                    .is_some_and(|binding| binding.pending)
+        }) {
+            return Ok(());
+        }
+        let current = self
+            .session_seed
+            .as_ref()
+            .unwrap()
+            .state
+            .config
+            .current_character();
+        let Some(id) = self.actors.find(u32::from(current), 0) else {
+            self.game_mode.equipment_return_pending = false;
+            return Ok(());
+        };
+        if !self.actors.get(id).unwrap().data_attached {
+            let actor = ActorRef {
+                index: u16::MAX,
+                number: u32::from(current),
+                variant: 0,
+            };
+            self.camp_actor_call(
+                assets,
+                interpreter.as_deref_mut(),
+                Call::AttachData {
+                    actor,
+                    no_render: false,
+                },
+            )?;
+            let position = self
+                .session_seed
+                .as_ref()
+                .unwrap()
+                .state
+                .config
+                .hero_position()
+                .map(f32::from_bits);
+            self.actors
+                .get_mut(id)
+                .unwrap()
+                .set_local_position(crate::placement::Vector3 {
+                    x: position[0],
+                    y: position[1],
+                    z: position[2],
+                });
+            // The retained character quaternion survives model detachment.
+            self.precreate_animation_with_scripts(assets, interpreter.as_deref_mut(), id, 0, 1)?;
+            if self.actors.get(id).is_none() {
+                return Err(crate::accuracy::UnsupportedBehavior::new(
+                    "FL02",
+                    "camp return character deleted or replaced during animation precreation cleanup",
+                    self.tick,
+                )
+                .into_error());
+            }
+            self.request_ez_motion(
+                assets,
+                id,
+                crate::movement::EzMotionRequest {
+                    request: 1,
+                    play_speed: 0.0,
+                    flags: 1,
+                },
+            )?;
+        }
+        self.game_mode.equipment_return_pending = false;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/camp_equipment/tests.rs"]
+mod tests;

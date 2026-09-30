@@ -1,0 +1,24 @@
+//! Prepared asset operations shared by rendering and tools, without devices.
+pub mod animation;
+pub mod assembly;
+pub mod camera;
+pub mod camera_store;
+pub mod complement;
+pub mod item_parameters;
+pub mod landscape;
+pub mod lights;
+pub mod map_archive;
+pub mod map_scene;
+pub mod material_animation;
+pub mod morph;
+pub mod motion;
+pub mod renderer_colour;
+pub mod secondary_shadow;
+pub mod shadow;
+pub mod skin;
+pub mod terrain_scene;
+pub mod terrain_shadow;
+pub mod texture_animation;
+pub mod transform;
+pub mod trig;
+pub mod visibility;

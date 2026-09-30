@@ -1,0 +1,2335 @@
+//! Offscreen target ownership and the capture path around [`crate::scene_pass`].
+//!
+//! This type used to be the renderer: it concatenated every stored FPS record
+//! into one buffer and drew it with one pipeline. It is now the *target* half
+//! only — MSAA colour, depth/stencil, resolve, readback, PNG export and the
+//! shadow-volume plumbing — and the scene itself is built and submitted by
+//! [`crate::scene_pass::ScenePass`] in engine paint order. The public surface is
+//! unchanged so the capture path, the GPU checks and the viewport keep working.
+use egui_wgpu::wgpu;
+use std::io;
+
+#[cfg(test)]
+#[path = "../tests/unit/scene_bundle_gpu_tests.rs"]
+mod bundle_tests;
+
+/// Sample count every pipeline on this offscreen path declares, including the
+/// shadow prime and resolve passes. A different count is refused, never
+/// substituted: plan M2 forbids reaching a picture by reducing the sample count.
+pub const SAMPLE_COUNT: u32 = 4;
+/// The inspection projection's fixed aspect, as `inspection_camera` builds it.
+const ASPECT: (u32, u32) = (1280, 720);
+
+pub const CONSOLE_DRAW_TARGET: (u32, u32) = (576, 416);
+/// Sample count the console draw target is rendered at.
+///
+/// **One, and it is not a reduction of the gate configuration.** The GS has no
+/// multisampling at all: it rasterises one sample per pixel and the game's own
+/// anti-aliasing, such as it is, happens in the copy to the display buffer.
+/// Rendering this target at 4x and resolving would put edge coverage in the
+/// picture that the console cannot produce, so a comparison against a console
+/// frame is run at 1x. A capture taken this way is deliberately **not**
+/// gate-eligible — `capture-gate` requires 1280x720 at 4x — and the console
+/// comparison reports say so rather than letting the number pass for a gate
+/// result.
+pub const CONSOLE_SAMPLE_COUNT: u32 = 1;
+
+/// The viewer's own backdrop for a scene shown under the inspection orbit. Not
+/// an engine clear colour, and every earlier capture was taken against it.
+pub const INSPECTION_BACKGROUND: wgpu::Color = wgpu::Color {
+    r: 0.035,
+    g: 0.04,
+    b: 0.05,
+    a: 1.0,
+};
+
+/// One colour pass, fully stated: the world-to-clip transform, the world-to-view
+/// transform the paint order and near-plane stage read, the presentation
+/// viewport and the clear colour.
+pub struct FrameRequest<'a> {
+    pub clip: lycoris_assets::skin::MatrixRows,
+    pub view: lycoris_assets::skin::MatrixRows,
+    /// `[x, y, width, height]` inside the render target, or `None` for the
+    /// whole of it. Letterboxing restricts this; it never scales `clip`.
+    pub viewport: Option<[u32; 4]>,
+    pub background: wgpu::Color,
+    pub shadows: &'a [crate::shadow_pass::SceneBatch<'a>],
+    /// The game camera `clip`/`view` came from, when the frame is drawn through
+    /// the engine's projection. It selects `ScenePass::prepare`'s near-plane
+    /// policy and depth-key eye; `None` keeps the inspection path.
+    pub camera: Option<&'a lycoris_render::view::GameCamera>,
+
+    pub focus: Option<lycoris_engine::depth_of_field::FocusDepthState>,
+    /// The transform `shadows` were uploaded with, when it is not `clip`.
+    ///
+    /// Only [`GeometryView::render_scene_shadows_frame`] sets it: the counter
+    /// pass has no viewport of its own, so a letterboxed frame folds the
+    /// viewport transform into the volumes' clip rows
+    /// (`scene_pass::letterbox_clip`). `None` requires the volumes to match
+    /// `clip` exactly.
+    pub shadow_clip: Option<lycoris_assets::skin::MatrixRows>,
+}
+
+/// Explicit offscreen capture configuration. The default is the M2 exit
+/// configuration; any other request must still be one this path can honour
+/// exactly, so it is validated rather than clamped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureTarget {
+    pub width: u32,
+    pub height: u32,
+    pub sample_count: u32,
+}
+impl Default for CaptureTarget {
+    fn default() -> Self {
+        Self {
+            width: ASPECT.0,
+            height: ASPECT.1,
+            sample_count: SAMPLE_COUNT,
+        }
+    }
+}
+impl CaptureTarget {
+    #[must_use]
+    pub fn console_draw_target() -> Self {
+        Self {
+            width: CONSOLE_DRAW_TARGET.0,
+            height: CONSOLE_DRAW_TARGET.1,
+            sample_count: CONSOLE_SAMPLE_COUNT,
+        }
+    }
+
+    /// True when this is the console draw-target configuration rather than the
+    /// M2 gate one. A capture report that says so is not gate-eligible.
+    #[must_use]
+    pub fn is_console_draw_target(&self) -> bool {
+        (self.width, self.height) == CONSOLE_DRAW_TARGET
+            && self.sample_count == CONSOLE_SAMPLE_COUNT
+    }
+
+    /// Refuse by name anything this path cannot render or read back exactly.
+    ///
+    /// Two configurations are accepted and no others: the M2 gate's 1280:720 at
+    /// 4x MSAA, and the console draw target at 1x. Every other size, aspect or
+    /// sample count is a named failure rather than something quietly clamped.
+    pub fn validate(&self) -> io::Result<()> {
+        if self.is_console_draw_target() {
+            return Ok(());
+        }
+        if self.sample_count != SAMPLE_COUNT {
+            return Err(io::Error::other(format!(
+                "capture_sample_count_unsupported: this offscreen path is built for {SAMPLE_COUNT}x MSAA and will not render at {}x; reducing the sample count is not an accepted way to obtain a picture",
+                self.sample_count
+            )));
+        }
+        if self.width == 0 || self.height == 0 || self.width > 16384 || self.height > 16384 {
+            return Err(io::Error::other(format!(
+                "capture_size_out_of_range: {}x{}",
+                self.width, self.height
+            )));
+        }
+        if u64::from(self.width) * u64::from(ASPECT.1)
+            != u64::from(self.height) * u64::from(ASPECT.0)
+        {
+            return Err(io::Error::other(format!(
+                "capture_aspect_mismatch: {}x{} does not share the inspection projection's fixed {}:{} aspect, so the framing would differ from the gate configuration",
+                self.width, self.height, ASPECT.0, ASPECT.1
+            )));
+        }
+        if !self.width.is_multiple_of(64) {
+            return Err(io::Error::other(format!(
+                "capture_width_unaligned: {} pixels is not a multiple of 64, so the readback row pitch would need padding this path does not apply",
+                self.width
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/geometry_view/target_tests.rs"]
+mod target_tests;
+
+/// What `LYCORIS_SHADOW_TIMING` selects.
+///
+/// The default `egui_wgpu::WgpuConfiguration` requests no device features,
+/// so `wgpu::Features::TIMESTAMP_QUERY` is not enabled and a timestamp write is
+/// a validation error rather than a measurement. GPU cost is therefore taken by
+/// **ablation**: `Gpu` waits for the device after the frame's one submission, so
+/// the wait is the frame's GPU wall time, and `shadow_pass::Probe` removes one
+/// component at a time so the difference names it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShadowTimingMode {
+    #[default]
+    Off,
+
+    Cpu,
+    /// The same, plus a device wait after submission for the frame's GPU time.
+    Gpu,
+}
+
+impl ShadowTimingMode {
+    /// `LYCORIS_SHADOW_TIMING`, read once.
+    #[must_use]
+    pub fn selected() -> Self {
+        static MODE: std::sync::OnceLock<ShadowTimingMode> = std::sync::OnceLock::new();
+        *MODE.get_or_init(|| match std::env::var("LYCORIS_SHADOW_TIMING") {
+            Ok(value) if value.eq_ignore_ascii_case("gpu") => Self::Gpu,
+            Ok(value) if value.eq_ignore_ascii_case("on") || value.eq_ignore_ascii_case("cpu") => {
+                Self::Cpu
+            }
+            _ => Self::Off,
+        })
+    }
+}
+
+/// One prepared volume as the encoded frame saw it.
+///
+/// `rect` is the counter pass's own scissor in pixels — `None` is a volume with
+/// no representable projected extent, which keeps the whole target — and a
+/// zero-area rectangle is a volume the counter pass skips entirely, which is
+/// how a wholly clipped volume states itself. `batch` is the index
+/// `shadow_pass::group_volumes` placed it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShadowBatchRow {
+    pub rect: Option<[u32; 4]>,
+    pub rgb: [u8; 3],
+    pub alpha: u8,
+    pub batch: usize,
+}
+
+impl std::fmt::Display for ShadowBatchRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.batch {
+            usize::MAX => write!(f, "no batch")?,
+            batch => write!(f, "batch {batch}")?,
+        }
+        match self.rect {
+            None => write!(f, " scissor whole-target")?,
+            Some([x, y, _, _]) if self.rect.is_some_and(crate::shadow_pass::empty_rect) => write!(
+                f,
+                " scissor empty at [{x}, {y}] — the counter pass draws nothing for this volume"
+            )?,
+            Some([x, y, w, h]) => write!(f, " scissor [{x}, {y}, {w}, {h}]")?,
+        }
+        write!(f, ", rgb {:?}, alpha {}", self.rgb, self.alpha)
+    }
+}
+
+/// One shadow frame's costs, in milliseconds.
+#[derive(Clone, Copy, Debug, Default)]
+struct ShadowFrameCost {
+    retain: f64,
+    group: f64,
+    encode: f64,
+    submit: f64,
+    gpu: f64,
+    batches: f64,
+    volumes: f64,
+    /// Volumes whose projected extent is not a rectangle, so their counter draw
+    /// keeps the whole target and every batch they join resolves over it.
+    unbounded: f64,
+    changed: f64,
+    vertex_writes: f64,
+    vertex_initializations: f64,
+    uploaded_bytes: f64,
+    raster_draws: f64,
+    empty_scissors: f64,
+    pipeline_sets: f64,
+    transform_sets: f64,
+    vertex_sets: f64,
+    scissor_sets: f64,
+}
+
+/// Per-component shadow-pass samples, summarised to stderr as the run proceeds.
+#[derive(Default)]
+struct ShadowTimingLog {
+    pending: ShadowFrameCost,
+    samples: Vec<ShadowFrameCost>,
+    frames: u64,
+}
+
+/// Preparation calls need not coincide with rendered frames (a held picture may
+/// reuse its plan), so this is a separate bounded window rather than a frame lane.
+struct ShadowPreparationTiming {
+    samples: [f64; 120],
+    count: usize,
+    failures: usize,
+    windows: u64,
+}
+
+impl ShadowPreparationTiming {
+    const fn new() -> Self {
+        Self {
+            samples: [0.0; 120],
+            count: 0,
+            failures: 0,
+            windows: 0,
+        }
+    }
+
+    fn record(&mut self, milliseconds: f64, failed: bool) -> Option<(f64, f64, f64, usize)> {
+        self.samples[self.count] = milliseconds;
+        self.count += 1;
+        self.failures += usize::from(failed);
+        if self.count < self.samples.len() {
+            return None;
+        }
+        let p50 = ShadowTimingLog::percentile(&mut self.samples, 0.5);
+        let p95 = ShadowTimingLog::percentile(&mut self.samples, 0.95);
+        let maximum = self.samples[self.samples.len() - 1];
+        let failures = self.failures;
+        self.count = 0;
+        self.failures = 0;
+        self.windows = self.windows.saturating_add(1);
+        Some((p50, p95, maximum, failures))
+    }
+}
+
+pub(crate) fn record_shadow_preparation(milliseconds: f64, failed: bool) {
+    thread_local! {
+        static LOG: std::cell::RefCell<ShadowPreparationTiming> =
+            const { std::cell::RefCell::new(ShadowPreparationTiming::new()) };
+    }
+    LOG.with_borrow_mut(|log| {
+        if let Some((p50, p95, maximum, failures)) = log.record(milliseconds, failed) {
+            eprintln!(
+                "SHADOWTIMING prepare-shadows window {} n 120 failures {failures} | total p50 {p50:.3} p95 {p95:.3} max {maximum:.3} ms",
+                log.windows,
+            );
+        }
+    });
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SceneFrameCost {
+    prepare: f64,
+    record: f64,
+    finish: f64,
+    submit: f64,
+    preparation: crate::scene_pass::ScenePreparationCost,
+    draws: crate::scene_pass::SceneDrawStats,
+    bundles: crate::scene_pass::BundleStats,
+}
+
+#[derive(Default)]
+struct SceneTimingLog {
+    samples: Vec<SceneFrameCost>,
+    windows: u64,
+}
+
+fn scene_timing_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("LYCORIS_SCENE_TIMING").is_some())
+}
+
+impl SceneTimingLog {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "scene item/index counts are bounded far below 2^53"
+    )]
+    fn record(&mut self, cost: SceneFrameCost) {
+        if self.samples.try_reserve(1).is_err() {
+            return;
+        }
+        self.samples.push(cost);
+        if self.samples.len() < 120 {
+            return;
+        }
+        self.windows = self.windows.saturating_add(1);
+        let lane = |name: &str, pick: fn(&SceneFrameCost) -> f64| {
+            let mut values: Vec<f64> = self.samples.iter().map(pick).collect();
+            let p50 = ShadowTimingLog::percentile(&mut values, 0.5);
+            let p95 = ShadowTimingLog::percentile(&mut values, 0.95);
+            format!("{name} p50 {p50:.6} p95 {p95:.6}")
+        };
+        let phases = [
+            lane("prepare", |c| c.prepare),
+            lane("record", |c| c.record),
+            lane("finish", |c| c.finish),
+            lane("queue-submit", |c| c.submit),
+            lane("total", |c| c.prepare + c.record + c.finish + c.submit),
+            lane("prepare.uniform", |c| c.preparation.uniform),
+            lane("prepare.order", |c| c.preparation.order),
+            lane("prepare.assemble", |c| c.preparation.assemble),
+            lane("prepare.clip", |c| c.preparation.clip),
+            lane("prepare.compact", |c| c.preparation.compact),
+            lane("prepare.pack-upload", |c| c.preparation.upload),
+            lane("prepare.bundles", |c| c.preparation.bundles),
+            lane("items", |c| c.preparation.items as f64),
+            lane("input-indices", |c| c.preparation.input_indices as f64),
+            lane("output-indices", |c| c.preparation.output_indices as f64),
+            lane("index-writes", |c| c.preparation.index_writes as f64),
+            lane("logical-draws", |c| c.draws.logical_draws as f64),
+            lane("draw-calls", |c| c.draws.draw_calls as f64),
+            lane("pipeline-sets", |c| c.draws.pipeline_sets as f64),
+            lane("material-sets", |c| c.draws.material_sets as f64),
+            lane("bundle-hits", |c| c.bundles.hits as f64),
+            lane("bundle-builds", |c| c.bundles.built as f64),
+            lane("bundle-fallbacks", |c| c.bundles.fallback as f64),
+            lane("bundle-resident", |c| c.bundles.resident as f64),
+            lane("bundle-plan-bytes", |c| c.bundles.plan_bytes as f64),
+        ];
+        eprintln!(
+            "SCENETIMING window {} n {} CPU ms | {}",
+            self.windows,
+            self.samples.len(),
+            phases.join(" | "),
+        );
+        self.samples.clear();
+    }
+}
+
+fn record_scene_timing(cost: SceneFrameCost) {
+    thread_local! {
+        static LOG: std::cell::RefCell<SceneTimingLog> =
+            std::cell::RefCell::new(SceneTimingLog::default());
+    }
+    LOG.with_borrow_mut(|log| log.record(cost));
+}
+
+impl ShadowTimingLog {
+    /// Nearest-rank percentile, the rule `metrics::percentile` states.
+    fn percentile(values: &mut [f64], fraction: f64) -> f64 {
+        if values.is_empty() {
+            return 0.0;
+        }
+        values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        #[expect(
+            clippy::cast_sign_loss,
+            clippy::cast_possible_truncation,
+            reason = "a nearest-rank index over a non-empty slice, clamped below"
+        )]
+        let rank = ((values.len() as f64) * fraction).ceil().max(1.0) as usize;
+        values
+            .get(rank.min(values.len()) - 1)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    fn flush(&mut self, mode: ShadowTimingMode) {
+        if mode == ShadowTimingMode::Off {
+            return;
+        }
+        let cost = std::mem::take(&mut self.pending);
+        if self.samples.try_reserve(1).is_err() {
+            return;
+        }
+        self.samples.push(cost);
+        self.frames = self.frames.saturating_add(1);
+        if !self.frames.is_multiple_of(120) {
+            return;
+        }
+        // Each line is its own **window** of 120 shadow frames, not a running
+        // total: a session moves between scenes with very different volume
+        // counts, and a cumulative percentile would mix them into a figure that
+        // describes no frame anyone drew.
+        let lane = |pick: fn(&ShadowFrameCost) -> f64| {
+            let mut values: Vec<f64> = self.samples.iter().map(pick).collect();
+            let p50 = Self::percentile(&mut values, 0.5);
+            let p95 = Self::percentile(&mut values, 0.95);
+            (p50, p95)
+        };
+        let retain = lane(|c| c.retain);
+        let group = lane(|c| c.group);
+        let encode = lane(|c| c.encode);
+        let submit = lane(|c| c.submit);
+        let gpu = lane(|c| c.gpu);
+        let batches = lane(|c| c.batches);
+        let volumes = lane(|c| c.volumes);
+        let unbounded = lane(|c| c.unbounded);
+        let changed = lane(|c| c.changed);
+        let vertex_writes = lane(|c| c.vertex_writes);
+        let vertex_initializations = lane(|c| c.vertex_initializations);
+        let uploaded_bytes = lane(|c| c.uploaded_bytes);
+        let raster_draws = lane(|c| c.raster_draws);
+        let empty_scissors = lane(|c| c.empty_scissors);
+        let pipeline_sets = lane(|c| c.pipeline_sets);
+        let transform_sets = lane(|c| c.transform_sets);
+        let vertex_sets = lane(|c| c.vertex_sets);
+        let scissor_sets = lane(|c| c.scissor_sets);
+        eprintln!(
+            "SHADOWTIMING window {} n {} probe {} volumes p50 {:.0} unbounded p50 {:.0} batches p50 {:.0} | retain p50 {:.3} \
+             p95 {:.3} | group p50 {:.3} p95 {:.3} | encode p50 {:.3} p95 {:.3} | submit p50 \
+             {:.3} p95 {:.3} | gpu-wait p50 {:.3} p95 {:.3} ms | changed-volumes p50 {:.0} p95 {:.0} | vertex-writes p50 {:.0} p95 {:.0} | mapped-inits p50 {:.0} p95 {:.0} | vertex-upload-bytes p50 {:.0} p95 {:.0} | raster-draws p50 {:.0} p95 {:.0} | empty-scissors p50 {:.0} p95 {:.0} | pipeline-sets p50 {:.0} p95 {:.0} | transform-sets p50 {:.0} p95 {:.0} | vertex-sets p50 {:.0} p95 {:.0} | scissor-sets p50 {:.0} p95 {:.0}",
+            self.frames / 120,
+            self.samples.len(),
+            crate::shadow_pass::probe().name(),
+            volumes.0,
+            unbounded.0,
+            batches.0,
+            retain.0,
+            retain.1,
+            group.0,
+            group.1,
+            encode.0,
+            encode.1,
+            submit.0,
+            submit.1,
+            gpu.0,
+            gpu.1,
+            changed.0,
+            changed.1,
+            vertex_writes.0,
+            vertex_writes.1,
+            vertex_initializations.0,
+            vertex_initializations.1,
+            uploaded_bytes.0,
+            uploaded_bytes.1,
+            raster_draws.0,
+            raster_draws.1,
+            empty_scissors.0,
+            empty_scissors.1,
+            pipeline_sets.0,
+            pipeline_sets.1,
+            transform_sets.0,
+            transform_sets.1,
+            vertex_sets.0,
+            vertex_sets.1,
+            scissor_sets.0,
+            scissor_sets.1,
+        );
+        self.samples.clear();
+    }
+}
+
+pub struct GeometryView {
+    /// Size and sample count this view's offscreen targets were created with.
+    pub target: CaptureTarget,
+    pub texture: wgpu::Texture,
+    /// Triangles in every first-pass submission the paint list carries.
+    pub triangles: usize,
+    scene: crate::scene_pass::ScenePass,
+    /// The four attachment views every frame binds, created once.
+    ///
+    /// They used to be minted per frame, which is cheap on its own but makes a
+    /// bind group that names one valid for exactly one frame. Holding them is
+    /// what lets `shadow_bindings` keep the batches' immutable source bindings
+    /// across frames instead of minting a uniform buffer and a bind group per
+    /// batch per frame.
+    views: TargetViews,
+    shadow_colour: crate::shadow_resolve::ShadowResolve,
+    shadow_volume: crate::shadow_volume::ShadowVolume,
+    /// Source-colour bindings kept for as long as `views` are these views.
+    shadow_bindings: std::cell::RefCell<crate::shadow_pass::SceneBindCache>,
+    /// Per-component shadow-pass timing, off unless `LYCORIS_SHADOW_TIMING` is.
+    shadow_timing: std::cell::RefCell<ShadowTimingLog>,
+    /// What the last encoded frame's volumes were scissored to and which batch
+    /// each landed in. Written by [`GeometryView::batch_volumes`] and read back
+    /// by the callers that report the pass, so a shadow that prepares a volume
+    /// and then draws nothing says which of the two it was instead of leaving
+    /// the difference to a pixel diff.
+    shadow_batch_rows: std::cell::RefCell<Vec<ShadowBatchRow>>,
+    /// Per-caster volume buffers retained for as long as this scene is
+    /// uploaded. Keyed by the caster's placement identity in
+    /// `ScenePass::shadows`, which is this scene's own order, so replacing the
+    /// scene replaces the set. `RefCell` because a frame is drawn through
+    /// `&self` and retaining a buffer is the only mutation it performs.
+    shadow_volumes: std::cell::RefCell<crate::shadow_volume::RetainedVolumes>,
+    wave_filter: std::cell::RefCell<Option<crate::wave_filter_pass::WaveFilterPass>>,
+    /// The depth-of-field post pass, prepared before playback admission and
+    /// retained while camera focus is inactive (`crate::dof_pass`).
+    dof: std::cell::RefCell<Option<crate::dof_pass::DofPass>>,
+    display_alpha: std::cell::RefCell<Option<crate::display_alpha::DisplayAlpha>>,
+    pub decoded_assets: usize,
+    pub unresolved_assets: usize,
+}
+
+/// The attachment views one [`GeometryView`]'s passes bind, minted once.
+///
+/// A `wgpu::TextureView` owns a handle to the texture it was created from, so
+/// these four are what keeps the MSAA colour, the shadow slot and the
+/// depth/stencil attachment alive; the view holds no separate texture field for
+/// them. `resolved` names the same texture as [`GeometryView::texture`], which
+/// stays public because readback and the overlay pass copy out of it.
+struct TargetViews {
+    /// The single-sample target every readback and the overlay pass use.
+    resolved: wgpu::TextureView,
+    /// Colour slot zero: the scene's own multisampled attachment.
+    msaa: wgpu::TextureView,
+    /// Colour slot one: the shadow batches' other ping-pong slot.
+    shadow: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    /// The same attachment with only its depth aspect, which is what a bind
+    /// group can sample: `DEPTH_FORMAT` is `Depth24PlusStencil8` and a view
+    /// carrying both aspects is not bindable.
+    depth_sample: wgpu::TextureView,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camera {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub zoom: f32,
+}
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            yaw: 30.0,
+            pitch: 0.0,
+            zoom: 1.0,
+        }
+    }
+}
+
+/// Describe an exact RGBA readback mismatch without weakening the check.
+///
+/// The GPU validation paths deliberately require byte identity.  When that
+/// fails, retaining the count, bounds and channel maxima makes an intermittent
+/// failure actionable instead of reducing it to a boolean.
+pub(crate) fn pixel_diff_summary(before: &[u8], after: &[u8], width: u32) -> String {
+    if before.len() != after.len() || width == 0 {
+        return format!(
+            "different readback shapes: before {} bytes, after {} bytes, width {width}",
+            before.len(),
+            after.len()
+        );
+    }
+    let mut changed = 0usize;
+    let mut rgb_changed = 0usize;
+    let mut alpha_changed = 0usize;
+    let mut maximum = [0u8; 4];
+    let mut bounds: Option<[u32; 4]> = None;
+    let mut examples = Vec::new();
+    for (index, (a, b)) in before
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(after.as_chunks::<4>().0)
+        .enumerate()
+    {
+        if a == b {
+            continue;
+        }
+        changed += 1;
+        rgb_changed += usize::from(a[..3] != b[..3]);
+        alpha_changed += usize::from(a[3] != b[3]);
+        for channel in 0..4 {
+            maximum[channel] = maximum[channel].max(a[channel].abs_diff(b[channel]));
+        }
+        let index = index as u32;
+        let point = [index % width, index / width];
+        if examples.len() < 8 {
+            examples.push(format!("({}, {}) {a:?}->{b:?}", point[0], point[1]));
+        }
+        match &mut bounds {
+            Some([left, top, right, bottom]) => {
+                *left = (*left).min(point[0]);
+                *top = (*top).min(point[1]);
+                *right = (*right).max(point[0]);
+                *bottom = (*bottom).max(point[1]);
+            }
+            slot @ None => *slot = Some([point[0], point[1], point[0], point[1]]),
+        }
+    }
+    format!(
+        "{changed} pixels differ ({rgb_changed} RGB, {alpha_changed} alpha), max RGBA delta {maximum:?}, bounds {bounds:?}, first [{}]",
+        examples.join(", ")
+    )
+}
+
+impl GeometryView {
+    pub(crate) fn resolved_view(&self) -> &wgpu::TextureView {
+        &self.views.resolved
+    }
+
+    pub fn copy_resolved_to(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        destination: &wgpu::Texture,
+    ) {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("copy resolved picture to display snapshot"),
+        });
+        encoder.copy_texture_to_texture(
+            self.texture.as_image_copy(),
+            destination.as_image_copy(),
+            wgpu::Extent3d {
+                width: self.target.width,
+                height: self.target.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+    }
+
+    pub fn read_pixels(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("geometry readback"),
+            size: u64::from(self.target.width) * u64::from(self.target.height) * 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            self.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.target.width * 4),
+                    rows_per_image: None,
+                },
+            },
+            self.texture.size(),
+        );
+        queue.submit([encoder.finish()]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        device.poll(wgpu::PollType::wait_indefinitely())?;
+        receiver.recv()??;
+        let pixels = buffer.slice(..).get_mapped_range()?;
+        let mut output = Vec::new();
+        output.try_reserve_exact(pixels.len())?;
+        output.extend_from_slice(&pixels);
+        drop(pixels);
+        buffer.unmap();
+        Ok(output)
+    }
+    pub fn export_png(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        path: &std::path::Path,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pixels = self.read_pixels(device, queue)?;
+        if crate::scene_pass::particle_probe() {
+            // Which tick's particles the written picture carries. The probe's
+            // drawn/rewrite lines say what the scene held frame by frame; this
+            // says what the capture froze.
+            let (tick, digest, quads) = self.scene.particle_probe_state();
+            eprintln!(
+                "particles.probe capture path={} particle_tick={tick} digest={digest:016x} \
+                 quads={quads} {} {} {}",
+                path.display(),
+                self.scene.particle_probe_gpu(device, queue),
+                self.scene.particle_probe_order(),
+                self.scene.particle_probe_draws()
+            );
+        }
+        let file = std::fs::File::create_new(path)?;
+        let mut encoder = png::Encoder::new(
+            std::io::BufWriter::new(file),
+            self.target.width,
+            self.target.height,
+        );
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&pixels)?;
+        writer.finish()?;
+        Ok(())
+    }
+    pub fn check_pixels(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<usize, Box<dyn std::error::Error>> {
+        let pixels = self.read_pixels(device, queue)?;
+        // Distinguish shaded or textured output (including black) from the clear.
+        let covered = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|rgba| {
+                rgba[..3]
+                    .iter()
+                    .zip([9u8, 10, 13])
+                    .any(|(&a, b)| a.abs_diff(b) > 2)
+            })
+            .count();
+        if covered == 0 {
+            return Err("geometry pass produced no visible pixels".into());
+        }
+        Ok(covered)
+    }
+    /// Caster triangles the paint list carries and that the ordinary RGB/depth
+    /// pass excludes. The reduced-effects report states this count so a dropped
+    /// shadow is never invisible to the user.
+    pub fn retained_shadow_triangles(&self) -> usize {
+        self.scene.stats.shadow_triangles
+    }
+
+    /// The prepared scene, for reports and diagnostics.
+    pub fn scene(&self) -> &crate::scene_pass::ScenePass {
+        &self.scene
+    }
+
+    /// Replace the camera fog sampled for the picture about to be drawn.
+    ///
+    /// Fog coefficients and FOGCOL live in the camera uniform, so changing
+    /// them does not replace scene content. Callers separately include the
+    /// enabled/always classification in their content identity because those
+    /// bits decide which package vertices carry `FLAG_FOGGED`.
+    pub fn set_fog(&mut self, fog: Option<crate::scene_pass::SceneFog>) {
+        self.scene.options.fog = fog;
+    }
+
+    /// Facts the reduced-effects report reads. Every one is derived from the
+    /// scene that was actually built, never asserted by the caller.
+    pub fn scene_facts(
+        &self,
+        kind: crate::effects_report::SceneKind,
+        address: String,
+    ) -> crate::effects_report::SceneFacts {
+        self.scene_facts_with_shadows(kind, address, 0, self.scene.shadows.len())
+    }
+
+    /// The same facts with the shadow pass's own measured result: how many
+    /// volume/resolve batches were submitted for this scene and how many
+    /// retained casters selected no light. Both are counted by the caller that
+    /// ran the pass, never assumed here.
+    pub fn scene_facts_with_shadows(
+        &self,
+        kind: crate::effects_report::SceneKind,
+        address: String,
+        shadow_volumes: usize,
+        shadow_casters_unselected: usize,
+    ) -> crate::effects_report::SceneFacts {
+        let stats = &self.scene.stats;
+        crate::effects_report::SceneFacts {
+            kind,
+            address,
+            triangles: self.triangles,
+            decoded_textures: self.decoded_assets,
+            unresolved_textures: self.unresolved_assets,
+            retained_shadow_triangles: self.retained_shadow_triangles(),
+            volume_preview_submitted: false,
+            ordered_submission: true,
+            all_texture_slots_bound: self.unresolved_assets == 0,
+            inherited_state_records: stats.inherited_state,
+            unknown_zmsk_records: stats.unknown_zmsk,
+            second_passes: stats.second_passes,
+            shaded_records: stats.shaded_records,
+            unshaded_records: stats.unshaded_records,
+            lit_records: stats.lit_records,
+            lighting_source: self.scene.lighting.clone(),
+            ambient_substituted: self.scene.lighting_ambient_source
+                == lycoris_render::ambient::AmbientSource::Substituted,
+            ambient_engine_derived: self.scene.lighting_ambient_source.engine_derived(),
+            ambient_note: format!(
+                "gpLightManager+0x310 = {:?} ({})",
+                self.scene.lighting_ambient,
+                self.scene.lighting_ambient_source.name()
+            ),
+            script_hidden_nodes: stats.hidden_by_script_nodes,
+            shadow_receiver: !self.scene.receivers.is_empty(),
+            shadow_volumes,
+            shadow_casters_unselected,
+            // Set by whoever resolved the camera: this type renders with the
+            // inspection orbit unless `render_frame` was handed a game one.
+            game_projection: false,
+            game_near_plane: false,
+            particle_engines: stats.particle_engines,
+            particle_quads: stats.particle_quads,
+            particle_partial_spheres: stats.particle_partial_spheres,
+            particle_unresolved: self.scene.particle_unresolved().to_vec(),
+        }
+    }
+
+    pub fn new_with_scene(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        packages: &[crate::scene_pass::ScenePackage<'_>],
+        target: CaptureTarget,
+        options: crate::scene_pass::SceneOptions,
+        lights: Option<&crate::materials::LightBindings>,
+    ) -> io::Result<Self> {
+        Self::new_with_live_scene(device, queue, packages, &[], target, options, lights)
+    }
+
+    /// Bring the uploaded scene's content to a new tick without replacing it.
+    ///
+    /// The scene keeps its offscreen targets, its shadow bindings and its
+    /// retained volume set — none of them depends on where a placement stands —
+    /// while [`crate::scene_pass::ScenePass::rewrite_content`] writes the posed
+    /// vertex data of the placements that moved back into the buffers they
+    /// already occupy. `triangles` is refreshed because a pose whose visibility
+    /// lanes moved can change which records the paint list carries.
+    ///
+    /// An `Err` is a refusal, not a failure: the composed package list is not
+    /// the uploaded one, and the caller rebuilds.
+    pub fn rewrite_scene_content(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        packages: &[crate::scene_pass::ScenePackage<'_>],
+        live: &[Option<crate::scene_pass::LivePlacement<'_>>],
+        lights: Option<&crate::materials::LightBindings>,
+        prepared: Option<&crate::scene_pass::PreparedSceneContent>,
+    ) -> io::Result<crate::scene_pass::ContentRewrite> {
+        let stats = self
+            .scene
+            .rewrite_content(device, queue, packages, live, lights, prepared)?;
+        self.triangles = self.scene.stats.triangles;
+        Ok(stats)
+    }
+
+    /// [`Self::new_with_scene`] with a live placement and pose per package.
+    ///
+    /// `live` is parallel to `packages` and an empty slice is exactly
+    /// [`Self::new_with_scene`]; see [`crate::scene_pass::LivePlacement`].
+    pub fn new_with_live_scene(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        packages: &[crate::scene_pass::ScenePackage<'_>],
+        live: &[Option<crate::scene_pass::LivePlacement<'_>>],
+        target: CaptureTarget,
+        options: crate::scene_pass::SceneOptions,
+        lights: Option<&crate::materials::LightBindings>,
+    ) -> io::Result<Self> {
+        Self::new_with_scene_content(device, queue, packages, live, target, options, lights, None)
+    }
+
+    /// Replace topology while retaining targets, shadow pipelines, source
+    /// bindings and the registered egui texture. Caster ordinals belong to the
+    /// layout, so only their retained volume buffers are reset on success.
+    pub fn replace_scene_content(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        packages: &[crate::scene_pass::ScenePackage<'_>],
+        live: &[Option<crate::scene_pass::LivePlacement<'_>>],
+        lights: Option<&crate::materials::LightBindings>,
+        prepared: &crate::scene_pass::PreparedSceneContent,
+    ) -> io::Result<()> {
+        self.scene
+            .replace_scene_content(device, queue, packages, live, lights, prepared)?;
+        *self.shadow_volumes.get_mut() = self.shadow_volume.retained(device);
+        self.triangles = self.scene.stats.triangles;
+        self.decoded_assets = self.scene.decoded_materials();
+        self.unresolved_assets = self.scene.unresolved_materials().len();
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_scene_content(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        packages: &[crate::scene_pass::ScenePackage<'_>],
+        live: &[Option<crate::scene_pass::LivePlacement<'_>>],
+        target: CaptureTarget,
+        options: crate::scene_pass::SceneOptions,
+        lights: Option<&crate::materials::LightBindings>,
+        prepared: Option<&crate::scene_pass::PreparedSceneContent>,
+    ) -> io::Result<Self> {
+        target.validate()?;
+        // With no live actor the plain entry point is taken, so a scene that
+        // has always been built this way still goes through exactly the call
+        // it did before.
+        let scene = if let Some(prepared) = prepared {
+            crate::scene_pass::ScenePass::build_scene_content(
+                device,
+                queue,
+                packages,
+                live,
+                target.sample_count,
+                options,
+                lights,
+                Some(prepared),
+            )?
+        } else if live.iter().all(Option::is_none) {
+            crate::scene_pass::ScenePass::build_scene(
+                device,
+                queue,
+                packages,
+                target.sample_count,
+                options,
+                lights,
+            )?
+        } else {
+            crate::scene_pass::ScenePass::build_scene_live(
+                device,
+                queue,
+                packages,
+                live,
+                target.sample_count,
+                options,
+                lights,
+            )?
+        };
+        for diagnostic in &scene.diagnostics {
+            eprintln!("scene: {diagnostic}");
+        }
+        for reference in scene.unresolved_materials() {
+            eprintln!("unresolved material: {}", reference.summary());
+        }
+        for shadow in &scene.shadows {
+            eprintln!(
+                "Pending shadow pass: FPS segment {}, flags {:#x}, {} retained source triangles, parameters {:?}; light/plane unavailable",
+                shadow.mesh_segment,
+                shadow.flags,
+                shadow.vertices.len() / 3,
+                shadow.parameters
+            );
+        }
+        let size = wgpu::Extent3d {
+            width: target.width,
+            height: target.height,
+            depth_or_array_layers: 1,
+        };
+        let make_texture = |label, format, samples, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size,
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let texture = make_texture(
+            "geometry view",
+            crate::scene_pass::COLOUR_FORMAT,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                // `dof_pass` composites into its own target and copies the
+                // answer back over the resolved frame, the way the console's
+                // filter writes the frame buffer it read.
+                | wgpu::TextureUsages::COPY_DST,
+        );
+        let msaa = make_texture(
+            "geometry MSAA",
+            crate::scene_pass::COLOUR_FORMAT,
+            target.sample_count,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let shadow_msaa = make_texture(
+            "scene shadow MSAA",
+            crate::scene_pass::COLOUR_FORMAT,
+            target.sample_count,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+
+        let depth = make_texture(
+            "geometry depth",
+            crate::scene_pass::DEPTH_FORMAT,
+            target.sample_count,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let shadow_volume = crate::shadow_volume::ShadowVolume::new(device, target.sample_count);
+        let shadow_volumes = std::cell::RefCell::new(shadow_volume.retained(device));
+        let views = TargetViews {
+            resolved: texture.create_view(&Default::default()),
+            msaa: msaa.create_view(&Default::default()),
+            shadow: shadow_msaa.create_view(&Default::default()),
+            depth: depth.create_view(&Default::default()),
+            depth_sample: depth.create_view(&wgpu::TextureViewDescriptor {
+                aspect: wgpu::TextureAspect::DepthOnly,
+                ..Default::default()
+            }),
+        };
+        let result = Self {
+            target,
+            texture,
+            triangles: scene.stats.triangles,
+            decoded_assets: scene.decoded_materials(),
+            unresolved_assets: scene.unresolved_materials().len(),
+            scene,
+            views,
+            shadow_colour: crate::shadow_resolve::ShadowResolve::new(device, target.sample_count),
+            shadow_volume,
+            shadow_bindings: std::cell::RefCell::default(),
+            shadow_timing: std::cell::RefCell::default(),
+            shadow_batch_rows: std::cell::RefCell::default(),
+            shadow_volumes,
+            wave_filter: std::cell::RefCell::new(None),
+            dof: std::cell::RefCell::new(None),
+            display_alpha: std::cell::RefCell::new(None),
+        };
+        // Playback immediately submits its own selected camera. The inspection
+        // draw would never be shown and must not add a second full pass at
+        // each layout change; standalone viewers still receive their preview.
+        if prepared.is_none() {
+            result.render(device, queue, Camera::default())?;
+        }
+        Ok(result)
+    }
+    pub fn render(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        camera: Camera,
+    ) -> io::Result<()> {
+        self.render_with_shadows(device, queue, camera, &[])
+    }
+
+    /// Submissions must use the same inspection world-to-clip transform as the
+    /// receiver geometry. Scene loading supplies resolved lighting and volumes.
+    pub fn render_with_shadows(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        camera: Camera,
+        shadows: &[crate::shadow_pass::SceneBatch<'_>],
+    ) -> io::Result<()> {
+        if !(-180.0..=180.0).contains(&camera.yaw)
+            || !(-89.0..=89.0).contains(&camera.pitch)
+            || !(0.1..=8.0).contains(&camera.zoom)
+        {
+            return Err(io::Error::other("invalid inspection camera"));
+        }
+        let (clip, view_matrix) =
+            crate::inspection_camera::matrices(camera, self.scene.center(), self.scene.extent())?;
+        self.render_frame(
+            device,
+            queue,
+            &FrameRequest {
+                clip,
+                view: view_matrix,
+                viewport: None,
+                background: INSPECTION_BACKGROUND,
+                shadows,
+                camera: None,
+                focus: None,
+                shadow_clip: None,
+            },
+        )
+    }
+
+    /// The same colour pass, with the world-to-clip transform, the presentation
+    /// viewport and the clear colour all stated by the caller.
+    ///
+    /// [`Self::render_with_shadows`] is this with the inspection orbit's
+    /// matrices, no viewport restriction and the inspection background, so the
+    /// two cannot drift. A caller drawing through
+    /// `lycoris_render::view::GameCamera` supplies `wgpu_clip()` and `view()`
+    /// here and letterboxes by **restricting the viewport**
+    /// (`view::letterbox_viewport`), never by scaling the projection.
+    pub fn render_frame(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: &FrameRequest<'_>,
+    ) -> io::Result<()> {
+        let (clip, view_matrix, shadows) = (request.clip, request.view, request.shadows);
+        if let Some([x, y, width, height]) = request.viewport
+            && (width == 0
+                || height == 0
+                || x.saturating_add(width) > self.target.width
+                || y.saturating_add(height) > self.target.height)
+        {
+            return Err(io::Error::other(
+                "presentation viewport is outside the render target",
+            ));
+        }
+        let shadow_clip = request.shadow_clip.unwrap_or(clip);
+        if shadows
+            .iter()
+            .flat_map(|batch| batch.volumes)
+            .any(|submission| !submission.matches_transform(&shadow_clip))
+        {
+            return Err(io::Error::other(
+                "shadow submission uses a stale receiver transform",
+            ));
+        }
+        let restrict = |pass: &mut wgpu::RenderPass<'_>| {
+            if let Some([x, y, width, height]) = request.viewport {
+                pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+                pass.set_scissor_rect(x, y, width, height);
+            }
+        };
+        let timing = ShadowTimingMode::selected();
+        let started = (timing != ShadowTimingMode::Off).then(std::time::Instant::now);
+        let scene_started = scene_timing_enabled().then(std::time::Instant::now);
+        let mut scene_cost = SceneFrameCost::default();
+        let view = &self.views.resolved;
+        let msaa_view = &self.views.msaa;
+        let depth_view = &self.views.depth;
+        // At one sample there is nothing to resolve: the colour pass draws
+        // straight into the single-sample target, which is what the GS does.
+        // A resolve target on a single-sample attachment is invalid, so this is
+        // a branch rather than a no-op resolve.
+        let multisampled = self.target.sample_count > 1;
+        // DX12 can change stored MSAA samples when blended submissions share
+        // a pass. Rebinding attachments between draws stabilizes the retained
+        // synthetic differential; this backend emits no resource barrier for
+        // a Store/Load pair alone. Actual-model validation remains separate.
+        // Keep the native draw states, sample count and resolve points intact.
+        let ordered_blends = multisampled && device.adapter_info().backend == wgpu::Backend::Dx12;
+        self.scene.set_pass_partition_viewport(
+            [self.target.width, self.target.height],
+            request.viewport,
+        )?;
+        // The order, the near-plane rejection and the index upload happen once
+        // for this camera; the resolve point comes back with them.
+        self.scene.render_multipass(device, queue)?;
+        let resolve_at = if scene_started.is_some() {
+            self.scene.prepare_profiled(
+                queue,
+                &clip,
+                &view_matrix,
+                request.camera,
+                Some(&mut scene_cost.preparation),
+            )?
+        } else {
+            self.scene
+                .prepare(queue, &clip, &view_matrix, request.camera)?
+        };
+
+        if std::env::var_os("LYCORIS_BUSTUP_PROBE").is_some() {
+            eprintln!(
+                "BUSTUPPROBE packages {} with a bust-up {} items {}",
+                self.scene.package_count(),
+                self.scene.bustup_package_count(),
+                self.scene.bustup_item_count(),
+            );
+        }
+        let bustup = match self.scene.bustup_camera()? {
+            Some((camera, draw)) => {
+                // The same rule as the scene's own camera: this path
+                // letterboxes by **restricting the viewport**, never by
+                // scaling the projection, so the clip rows are the camera's
+                // own.
+                let clip = camera.wgpu_clip()?;
+                let drawn = self
+                    .scene
+                    .prepare_bustup(queue, &clip, camera.view(), &camera)?;
+                if std::env::var_os("LYCORIS_BUSTUP_PROBE").is_some() {
+                    eprintln!(
+                        "BUSTUPPROBE camera world {:?} nudge {:?} offset {:?} drawn {drawn}",
+                        camera.world()[1],
+                        draw.nudge,
+                        draw.offset
+                    );
+                }
+                drawn.then_some(draw)
+            }
+            None => None,
+        };
+        let split = resolve_at.is_some() && !shadows.is_empty();
+        let filters = self.scene.frame_filters();
+        let mut wave_filter = self.wave_filter.borrow_mut();
+        let filter_order = if !filters.is_empty() {
+            let capture_mode = self.scene.filter_capture_mode()?;
+            if wave_filter
+                .as_ref()
+                .is_none_or(|pass| pass.mode() != capture_mode)
+            {
+                *wave_filter = Some(crate::wave_filter_pass::WaveFilterPass::new(
+                    device,
+                    view,
+                    self.target.sample_count,
+                    capture_mode,
+                )?);
+            }
+            let pass = wave_filter
+                .as_mut()
+                .ok_or_else(|| io::Error::other("wave-filter pass absent"))?;
+            pass.prepare(
+                device,
+                queue,
+                &filters,
+                crate::wave_filter_pass::Frame {
+                    clip: &clip,
+                    camera: request.camera,
+                    viewport: request.viewport.unwrap_or([
+                        0,
+                        0,
+                        self.target.width,
+                        self.target.height,
+                    ]),
+                    target: [self.target.width, self.target.height],
+                },
+            )?;
+            Some(self.scene.filter_order(&filters)?)
+        } else {
+            None
+        };
+        #[cfg(test)]
+        {
+            let bundle_started = scene_started.map(|_| std::time::Instant::now());
+            self.scene.prepare_bundles(device, split);
+            if let Some(start) = bundle_started {
+                scene_cost.preparation.bundles = start.elapsed().as_secs_f64() * 1000.0;
+            }
+        }
+        let record_started = scene_started.map(|start| {
+            let now = std::time::Instant::now();
+            scene_cost.prepare = now.duration_since(start).as_secs_f64() * 1000.0;
+            now
+        });
+        // The colour pass is split only when there is both a resolve point and
+        // something to resolve. Without a receiver `shadow_resolve_index` is
+        // `None` and the whole list is painted in one span, which is what the
+        // console does when nothing is drawn before the volume.
+        // A single-sample frame with shadow batches paints the scene into slot
+        // zero, so the batches have a source to read; the last batch then
+        // writes the finished colour into `view` itself, because a one-sample
+        // attachment has no resolve target. With no batch at all it draws
+        // straight into `view`, which is what the GS does.
+        let colour_view = if multisampled || !shadows.is_empty() {
+            msaa_view
+        } else {
+            view
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let submissions = self.scene.resolve_point().1;
+        let first_end = if let Some(order) = &filter_order {
+            if split {
+                resolve_at.unwrap_or(order.capture_at).min(order.capture_at)
+            } else {
+                order.capture_at
+            }
+        } else if split {
+            resolve_at.unwrap_or(submissions)
+        } else {
+            submissions
+        };
+        let first_ranges = if ordered_blends {
+            self.scene.ordered_pass_ranges(0..first_end)?
+        } else {
+            vec![(0..first_end).into()]
+        };
+        for (index, range) in first_ranges.iter().enumerate() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene colour pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: colour_view,
+                    depth_slice: None,
+                    resolve_target: (multisampled && !split && index + 1 == first_ranges.len())
+                        .then_some(view),
+                    ops: wgpu::Operations {
+                        // The inspection background unless the caller named a
+                        // clear colour: no engine clear colour is claimed for
+                        // this path, and a map's is `RS_BACKGROUND`, which
+                        // `map_scene.md` records as a pixel-stage condition.
+                        load: if index == 0 {
+                            wgpu::LoadOp::Clear(request.background)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: if index == 0 {
+                            wgpu::LoadOp::Clear(1.0)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            restrict(&mut pass);
+            if !ordered_blends && filter_order.is_none() {
+                self.scene.encode_span(
+                    &mut pass,
+                    if split {
+                        crate::scene_pass::SceneSpan::BeforeResolve
+                    } else {
+                        crate::scene_pass::SceneSpan::All
+                    },
+                )?;
+            } else {
+                self.scene.encode_pass_range(&mut pass, range)?;
+            }
+        }
+        let shadow_view = &self.views.shadow;
+        let slot = crate::shadow_pass::encode_scene_slots(
+            device,
+            &mut encoder,
+            &self.shadow_colour,
+            &self.shadow_volume,
+            crate::shadow_pass::SceneTargets {
+                colour: [msaa_view, shadow_view],
+                resolved: view,
+                depth: depth_view,
+                viewport: Some([self.target.width, self.target.height]),
+                samples: self.target.sample_count,
+                bindings: Some(&mut self.shadow_bindings.borrow_mut()),
+                whole_target_copy: crate::shadow_pass::probe().legacy_copy,
+            },
+            shadows,
+            4096,
+        )?;
+        if split {
+            // The casters, after the resolve, into whichever slot the batches
+            // ended in. Depth is loaded, so they still occlude. At one sample
+            // the last batch already wrote `view`, so that is the slot.
+            let target = if !multisampled {
+                view
+            } else if slot == 0 {
+                msaa_view
+            } else {
+                shadow_view
+            };
+            let after_range = if let Some(order) = &filter_order {
+                resolve_at.unwrap_or(0).min(order.capture_at)..order.capture_at
+            } else {
+                resolve_at.unwrap_or(0)..submissions
+            };
+            let after_ranges = if ordered_blends {
+                self.scene.ordered_pass_ranges(after_range)?
+            } else {
+                vec![after_range.into()]
+            };
+            for (index, range) in after_ranges.iter().enumerate() {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("scene colour pass after the shadow resolve"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: (multisampled && index + 1 == after_ranges.len())
+                            .then_some(view),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                restrict(&mut pass);
+                if !ordered_blends && filter_order.is_none() {
+                    self.scene
+                        .encode_span(&mut pass, crate::scene_pass::SceneSpan::AfterResolve)?;
+                } else {
+                    self.scene.encode_pass_range(&mut pass, range)?;
+                }
+            }
+        }
+        if let Some(order) = &filter_order {
+            let filter = wave_filter
+                .as_ref()
+                .ok_or_else(|| io::Error::other("wave-filter pass absent"))?;
+
+            filter.capture(&mut encoder);
+            let target = if !multisampled {
+                view
+            } else if slot == 0 {
+                msaa_view
+            } else {
+                shadow_view
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bucket8 filters and following scene objects"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: multisampled.then_some(view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            restrict(&mut pass);
+            for command in &order.after {
+                match command {
+                    crate::wave_filter_pass::Command::Scene(range) => {
+                        self.scene.encode_range(&mut pass, range.clone())?
+                    }
+                    crate::wave_filter_pass::Command::Filter(index) => {
+                        filter.encode(&mut pass, *index)?
+                    }
+                }
+            }
+        }
+
+        let filter_before_bustup = bustup.is_some()
+            && request
+                .focus
+                .as_ref()
+                .is_some_and(lycoris_engine::depth_of_field::FocusDepthState::active);
+        if filter_before_bustup {
+            let continuation =
+                multisampled.then_some(if slot == 0 { msaa_view } else { shadow_view });
+            let world = encoder.finish();
+            if crate::dof_pass::coalesce_submit_by_environment() {
+                // Finish and submit world + DoF before portrait preparation:
+                // later portrait writes must not replace scene resources that
+                // either recorded command buffer observes.
+                self.run_depth_of_field(device, queue, request, continuation, Some(world))?;
+            } else {
+                queue.submit([world]);
+                self.run_depth_of_field(device, queue, request, continuation, None)?;
+            }
+            encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("portrait after world depth of field"),
+            });
+        }
+
+        if let Some(draw) = bustup {
+            let target = if !multisampled {
+                view
+            } else if slot == 0 {
+                msaa_view
+            } else {
+                shadow_view
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bust-up multipass context"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: multisampled.then_some(view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            restrict(&mut pass);
+
+            if let Some(rect) = draw.scissor
+                && let Some([vx, vy, vw, vh]) =
+                    request
+                        .viewport
+                        .or(Some([0, 0, self.target.width, self.target.height]))
+            {
+                let scale_x = f32::from(vw as u16) / 576.0;
+                let scale_y = f32::from(vh as u16) / 416.0;
+                #[expect(
+                    clippy::cast_sign_loss,
+                    clippy::cast_possible_truncation,
+                    reason = "SetScissor's four values are non-negative target pixels"
+                )]
+                let map = |value: i32, offset: u32, scale: f32, span: u32| -> u32 {
+                    (offset + ((value.max(0) as f32) * scale) as u32).min(offset + span)
+                };
+                let x0 = map(rect[0], vx, scale_x, vw);
+                let y0 = map(rect[1], vy, scale_y, vh);
+                let x1 = map(rect[2], vx, scale_x, vw);
+                let y1 = map(rect[3], vy, scale_y, vh);
+                if x1 > x0 && y1 > y0 {
+                    pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                }
+            }
+            self.scene.encode_bustup(&mut pass)?;
+        }
+        let recorded = started.map(|start| start.elapsed().as_secs_f64() * 1000.0);
+        let finish_started = record_started.map(|start| {
+            let now = std::time::Instant::now();
+            scene_cost.record = now.duration_since(start).as_secs_f64() * 1000.0;
+            now
+        });
+        let command = encoder.finish();
+        let submit_started = finish_started.map(|start| {
+            let now = std::time::Instant::now();
+            scene_cost.finish = now.duration_since(start).as_secs_f64() * 1000.0;
+            now
+        });
+        let coalesce_dof =
+            !filter_before_bustup && crate::dof_pass::coalesce_submit_by_environment();
+        if coalesce_dof {
+            self.run_depth_of_field(device, queue, request, None, Some(command))?;
+        } else {
+            queue.submit([command]);
+        }
+        if let Some(start) = submit_started {
+            scene_cost.submit = start.elapsed().as_secs_f64() * 1000.0;
+        }
+        if let (Some(start), Some(encode)) = (started, recorded) {
+            let submitted = start.elapsed().as_secs_f64() * 1000.0;
+
+            let gpu = if timing == ShadowTimingMode::Gpu {
+                let waited = std::time::Instant::now();
+                device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .map_err(io::Error::other)?;
+                waited.elapsed().as_secs_f64() * 1000.0
+            } else {
+                0.0
+            };
+            if !shadows.is_empty() {
+                let mut log = self.shadow_timing.borrow_mut();
+                log.pending.encode = encode;
+                log.pending.submit = submitted - encode;
+                log.pending.gpu = gpu;
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "a batch count this run never brings near 2^53"
+                )]
+                {
+                    log.pending.batches = shadows.len() as f64;
+                    let stats = self.shadow_volume.draw_stats();
+                    log.pending.raster_draws = stats.draw_calls as f64;
+                    log.pending.empty_scissors = stats.empty_scissors as f64;
+                    log.pending.pipeline_sets = stats.pipeline_sets as f64;
+                    log.pending.transform_sets = stats.transform_sets as f64;
+                    log.pending.vertex_sets = stats.vertex_sets as f64;
+                    log.pending.scissor_sets = stats.scissor_sets as f64;
+                }
+            }
+        }
+        // With a portrait, the world filter already ran before bucket10.
+        // Otherwise this is the end of the world colour pass. The inactive
+        // call still releases a cached DoF pass when the camera disables it.
+        if !filter_before_bustup && !coalesce_dof {
+            self.run_depth_of_field(device, queue, request, None, None)?;
+        }
+        // Summarization is outside both the scene phases and historical shadow
+        // timers. The outer caller still observes this diagnostic overhead.
+        if scene_started.is_some() {
+            scene_cost.draws = self.scene.draw_stats();
+            scene_cost.bundles = self.scene.bundle_stats();
+            record_scene_timing(scene_cost);
+        }
+        Ok(())
+    }
+
+    /// Prepare target-bound focus resources during first-picture admission.
+    /// Pipeline compilation must finish before the playback clock advances.
+    /// Camera focus controls execution, not the lifetime of these resources.
+    pub(crate) fn prepare_depth_of_field(&self, device: &wgpu::Device) -> io::Result<()> {
+        let mut slot = self.dof.borrow_mut();
+        if !slot.as_ref().is_some_and(|pass| {
+            pass.matches(
+                crate::scene_pass::COLOUR_FORMAT,
+                self.target.width,
+                self.target.height,
+                self.target.sample_count,
+            )
+        }) {
+            *slot = Some(crate::dof_pass::DofPass::new(
+                device,
+                crate::scene_pass::COLOUR_FORMAT,
+                self.target.width,
+                self.target.height,
+                self.target.sample_count,
+                &self.views.resolved,
+                &self.views.depth_sample,
+            )?);
+        }
+        Ok(())
+    }
+
+    fn run_depth_of_field(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: &FrameRequest<'_>,
+        continuation: Option<&wgpu::TextureView>,
+        preceding: Option<wgpu::CommandBuffer>,
+    ) -> io::Result<()> {
+        let Some(state) = request.focus.as_ref().filter(|state| state.active()) else {
+            if let Some(command) = preceding {
+                queue.submit([command]);
+            }
+            return Ok(());
+        };
+        let rect = request
+            .viewport
+            .unwrap_or([0, 0, self.target.width, self.target.height]);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a draw target width this run never brings near 2^24"
+        )]
+        let width = rect[2] as f32;
+        let Some(focus) = crate::dof_pass::FrameFocus::resolve(state, width, &request.clip) else {
+            if std::env::var("LYCORIS_DOF_TRACE").is_ok() {
+                eprintln!("dof: FrameFocus::resolve refused this frame ({state:?})");
+            }
+            if let Some(command) = preceding {
+                queue.submit([command]);
+            }
+            return Ok(());
+        };
+        if let Err(error) = self.prepare_depth_of_field(device) {
+            if let Some(command) = preceding {
+                queue.submit([command]);
+            }
+            return Err(error);
+        }
+        let slot = self.dof.borrow();
+        match slot.as_ref() {
+            Some(pass) => pass.run(
+                device,
+                queue,
+                &self.texture,
+                rect,
+                &focus,
+                continuation,
+                preceding,
+            ),
+            None => {
+                if let Some(command) = preceding {
+                    queue.submit([command]);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Retain this frame's volume buffers and say which key each draw took.
+    ///
+    /// One entry per prepared draw that produced a submission, in draw order.
+    /// The buffers themselves live in [`Self::shadow_volumes`] for as long as
+    /// this scene is uploaded: a draw whose identity word is unchanged writes
+    /// nothing at all, one whose bytes still fit rewrites in place, and only a
+    /// volume that grew takes a new buffer.
+    fn retain_volumes(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        clip: &lycoris_assets::skin::MatrixRows,
+        plan: &crate::shadow_pass::SceneShadowPlan,
+    ) -> io::Result<Vec<(crate::shadow_volume::VolumeKey, [u8; 3], u8)>> {
+        let mut retained = Vec::new();
+        retained
+            .try_reserve_exact(plan.draws.len())
+            .map_err(io::Error::other)?;
+        // `SceneShadowDraw::caster` is stated by whoever prepared the plan, and
+        // a caller that prepares one caster at a time — `map_view` does — states
+        // 0 for every draw, so the (caster, light) pair alone is not an identity
+        // and forty-one volumes would share one buffer. `repeat` is the draw's
+        // ordinal among the ones sharing its pair; a plan whose pairs are
+        // already distinct is keyed exactly as it was before.
+        let legacy = crate::shadow_pass::probe().legacy_keys;
+        let mut pairs = Vec::new();
+        pairs
+            .try_reserve_exact(plan.draws.len())
+            .map_err(io::Error::other)?;
+        pairs.extend(plan.draws.iter().map(|d| (d.caster, d.light_index)));
+        let keys = crate::shadow_volume::volume_keys(&pairs, legacy)?;
+        let mut volumes = self.shadow_volumes.borrow_mut();
+        volumes.begin(queue, clip)?;
+        let mut inputs = Vec::new();
+        inputs
+            .try_reserve_exact(plan.draws.len())
+            .map_err(io::Error::other)?;
+        for (draw, key) in plan.draws.iter().zip(&keys) {
+            lycoris_assets::shadow::resolve_rgb(draw.rgb, [0; 3], draw.alpha)?;
+            // A volume whose projected extent has no area is scissored to
+            // nothing: `draw_batch` already skipped its draw, and dropping it
+            // here keeps its vertices out of the arena, its bytes out of the
+            // frame's one upload and its key out of the batching. `get` answers
+            // only for this epoch, so an entry the frame did not retain is not
+            // drawn and `end` evicts it.
+            if !crate::shadow_pass::probe().legacy_empty
+                && crate::shadow_volume::draws_nothing(
+                    &draw.vertices,
+                    clip,
+                    self.target.width,
+                    self.target.height,
+                )
+            {
+                continue;
+            }
+            inputs.push(crate::shadow_volume::VolumeInput {
+                key: *key,
+                identity: draw.identity,
+                vertices: &draw.vertices,
+                max_vertices: draw.vertices.len().max(1),
+            });
+        }
+        volumes.retain_many(device, queue, &inputs)?;
+        for (draw, key) in plan.draws.iter().zip(keys) {
+            if volumes.get(key).is_some() {
+                retained.push((key, draw.rgb, draw.alpha));
+            }
+        }
+        volumes.end();
+        Ok(retained)
+    }
+
+    /// The batches this frame's retained volumes fall into, and how many.
+    ///
+    /// `shadow_pass::group_volumes` packs volumes whose counter scissors are
+    /// disjoint into one counter/stencil/resolve batch, which draws exactly
+    /// what one batch per volume draws; overlapping volumes stay in separate
+    /// batches, because a shared stencil would darken their overlap once
+    /// instead of twice.
+    fn batch_volumes(
+        &self,
+        retained: &[(crate::shadow_volume::VolumeKey, [u8; 3], u8)],
+        volumes: &crate::shadow_volume::RetainedVolumes,
+    ) -> io::Result<Vec<Vec<usize>>> {
+        let mut candidates = Vec::new();
+        candidates
+            .try_reserve_exact(retained.len())
+            .map_err(io::Error::other)?;
+        for (key, rgb, alpha) in retained {
+            let submission = volumes
+                .get(*key)
+                .ok_or_else(|| io::Error::other("a retained shadow volume went missing"))?;
+            candidates.push(crate::shadow_pass::BatchCandidate {
+                rect: submission.scissor(self.target.width, self.target.height),
+                rgb: *rgb,
+                alpha: *alpha,
+            });
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a volume count this run never brings near 2^53"
+        )]
+        let unbounded = candidates.iter().filter(|c| c.rect.is_none()).count() as f64;
+        if ShadowTimingMode::selected() != ShadowTimingMode::Off {
+            self.shadow_timing.borrow_mut().pending.unbounded = unbounded;
+        }
+        let groups = crate::shadow_pass::group_volumes(&candidates)?;
+        let groups = crate::shadow_pass::drop_empty_volumes(groups, &candidates);
+        let mut rows = self.shadow_batch_rows.borrow_mut();
+        rows.clear();
+        rows.try_reserve(candidates.len())
+            .map_err(io::Error::other)?;
+        rows.extend(candidates.iter().enumerate().map(|(index, candidate)| {
+            ShadowBatchRow {
+                rect: candidate.rect,
+                rgb: candidate.rgb,
+                alpha: candidate.alpha,
+                batch: groups
+                    .iter()
+                    .position(|group| group.contains(&index))
+                    .unwrap_or(usize::MAX),
+            }
+        }));
+        drop(rows);
+        Ok(groups)
+    }
+
+    /// What the last encoded frame's volumes were scissored to, in draw order.
+    ///
+    /// One row per prepared draw that produced a retained volume. Empty until a
+    /// frame with shadow batches has been encoded.
+    #[must_use]
+    pub fn shadow_batch_rows(&self) -> Vec<ShadowBatchRow> {
+        self.shadow_batch_rows.borrow().clone()
+    }
+
+    /// The counter pass's own draw counters for the last frame encoded: how
+    /// many volume draws were issued and how many were skipped for an empty
+    /// scissor. A draw call is not a covered sample; this separates "no volume
+    /// was drawn" from "a volume was drawn and counted nothing".
+    #[must_use]
+    pub fn shadow_draw_stats(&self) -> crate::shadow_volume::VolumeDrawStats {
+        self.shadow_volume.draw_stats()
+    }
+
+    /// Prepare, upload and draw the scene's own retained casters.
+    ///
+    /// Volume geometry is drawn with this camera's exact clip rows and the
+    /// counter/stencil/resolve batches sit between the receivers and the
+    /// casters in the split colour pass. Each batch carries one colour and
+    /// alpha and one set of mutually disjoint volumes.
+    pub fn render_scene_shadows(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        camera: Camera,
+        plan: &crate::shadow_pass::SceneShadowPlan,
+        setup: lycoris_assets::shadow::CounterSetup,
+    ) -> io::Result<usize> {
+        let (clip, _) =
+            crate::inspection_camera::matrices(camera, self.scene.center(), self.scene.extent())?;
+        let retained = self.retain_volumes(device, queue, &clip, plan)?;
+        let volumes = self.shadow_volumes.borrow();
+        let groups = self.batch_volumes(&retained, &volumes)?;
+        let references = collect_batch_volumes(&groups, &retained, &volumes)?;
+        let batches = collect_batches(&groups, &retained, &references, setup)?;
+        self.render_with_shadows(device, queue, camera, &batches)?;
+        let count = batches.len();
+        drop(batches);
+        drop(references);
+        drop(volumes);
+        self.shadow_volumes.borrow_mut().stats.batches = count as u64;
+        Ok(retained.len())
+    }
+
+    /// What the retained volume set did for the last frame drawn.
+    #[must_use]
+    pub fn shadow_volume_stats(&self) -> crate::shadow_volume::VolumeCacheStats {
+        self.shadow_volumes.borrow().stats
+    }
+
+    /// [`Self::render_scene_shadows`] with the frame stated by the caller, so a
+    /// scene drawn through `lycoris_render::view::GameCamera` gets the same
+    /// counter/stencil/resolve pass at the same insertion point.
+    ///
+    /// `request.shadows` must be empty: the batches are built here, one per
+    /// prepared draw, so each keeps its own colour and alpha. Volume geometry
+    /// is uploaded with the frame's clip rows after
+    /// `scene_pass::letterbox_clip` folds a restricted presentation viewport
+    /// into them — the counter pass sets a scissor but no viewport, so without
+    /// that a letterboxed frame would stretch every volume across the whole
+    /// target while its receivers stayed inside the bars.
+    pub fn render_scene_shadows_frame(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: &FrameRequest<'_>,
+        plan: &crate::shadow_pass::SceneShadowPlan,
+        setup: lycoris_assets::shadow::CounterSetup,
+    ) -> io::Result<usize> {
+        if !request.shadows.is_empty() {
+            return Err(io::Error::other(
+                "scene shadow batches are built here, not supplied",
+            ));
+        }
+        let clip = crate::scene_pass::letterbox_clip(
+            &request.clip,
+            request.viewport,
+            [self.target.width, self.target.height],
+        )?;
+        let timing = ShadowTimingMode::selected();
+        let started = (timing != ShadowTimingMode::Off).then(std::time::Instant::now);
+        let retained = self.retain_volumes(device, queue, &clip, plan)?;
+        let retain_ms = started.map(|start| start.elapsed().as_secs_f64() * 1000.0);
+        let volumes = self.shadow_volumes.borrow();
+        let groups = self.batch_volumes(&retained, &volumes)?;
+        let references = collect_batch_volumes(&groups, &retained, &volumes)?;
+        let batches = collect_batches(&groups, &retained, &references, setup)?;
+        if let (Some(start), Some(retain)) = (started, retain_ms) {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a volume count this run never brings near 2^53"
+            )]
+            let volumes = retained.len() as f64;
+            let mut log = self.shadow_timing.borrow_mut();
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "bounded per-frame volume/write counts and byte sizes"
+            )]
+            let (changed, vertex_writes, vertex_initializations, uploaded_bytes) = (
+                self.shadow_volumes.borrow().stats.frame_changed as f64,
+                self.shadow_volumes.borrow().stats.frame_write_calls as f64,
+                self.shadow_volumes.borrow().stats.frame_initializations as f64,
+                self.shadow_volumes.borrow().stats.frame_uploaded_bytes as f64,
+            );
+            log.pending = ShadowFrameCost {
+                retain,
+                group: start.elapsed().as_secs_f64() * 1000.0 - retain,
+                volumes,
+                unbounded: log.pending.unbounded,
+                changed,
+                vertex_writes,
+                vertex_initializations,
+                uploaded_bytes,
+                ..ShadowFrameCost::default()
+            };
+        }
+        self.render_frame(
+            device,
+            queue,
+            &FrameRequest {
+                clip: request.clip,
+                view: request.view,
+                viewport: request.viewport,
+                background: request.background,
+                shadows: &batches,
+                camera: request.camera,
+                focus: request.focus,
+                shadow_clip: Some(clip),
+            },
+        )?;
+        let count = batches.len();
+        drop(batches);
+        drop(references);
+        drop(volumes);
+        self.shadow_volumes.borrow_mut().stats.batches = count as u64;
+        self.shadow_timing.borrow_mut().flush(timing);
+        Ok(count)
+    }
+
+    pub fn composite_overlay(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        overlay: &mut crate::overlay_pass::OverlayPass,
+        placement: &lycoris_render::overlay::Placement,
+        items: &[lycoris_render::overlay::OverlayItem],
+        images: &[lycoris_render::overlay::OverlayImage],
+    ) -> io::Result<crate::overlay_pass::OverlayFrame> {
+        let view = self.texture.create_view(&Default::default());
+        overlay.composite(
+            device,
+            queue,
+            crate::overlay_pass::OverlayDraw {
+                target: &view,
+                canvas: [self.target.width, self.target.height],
+                placement,
+                items,
+                images,
+            },
+        )
+    }
+
+    /// Final GUI boundary only; retain GS alpha until all compositing is done.
+    pub fn seal_display_alpha(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        // Same-binary measurement control for the previously displayed defect.
+        if std::env::var_os("LYCORIS_DISPLAY_ALPHA").is_some_and(|value| value == "raw") {
+            return;
+        }
+        let mut held = self.display_alpha.borrow_mut();
+        let seal = held.get_or_insert_with(|| crate::display_alpha::DisplayAlpha::new(device));
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("finished GUI picture"),
+        });
+        seal.encode(&mut encoder, &self.views.resolved);
+        queue.submit([encoder.finish()]);
+    }
+
+    /// Upload a prepared world-space volume with the receiver's exact clip rows.
+    pub fn upload_shadow(
+        &self,
+        device: &wgpu::Device,
+        camera: Camera,
+        geometry: &lycoris_assets::terrain_shadow::SelectedVolumeGeometry,
+        max_vertices: usize,
+    ) -> io::Result<Option<crate::shadow_volume::VolumeSubmission>> {
+        let (clip, _) =
+            crate::inspection_camera::matrices(camera, self.scene.center(), self.scene.extent())?;
+        self.shadow_volume
+            .upload(device, &geometry.vertices, &clip, max_vertices)
+    }
+
+    /// Upload immutable light-row packets for this camera and draw in row order.
+    /// Per-frame upload prevents reuse of a previous orbit's transform.
+    pub fn render_volume_draws(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        camera: Camera,
+        draws: &[lycoris_assets::terrain_shadow::PreparedVolumeDraw],
+        setup: lycoris_assets::shadow::CounterSetup,
+    ) -> io::Result<()> {
+        if draws.len() > 4096 {
+            return Err(io::Error::other("volume draw budget"));
+        }
+        let mut uploaded = Vec::new();
+        uploaded
+            .try_reserve_exact(draws.len())
+            .map_err(io::Error::other)?;
+        let mut remaining = 4 * 1024 * 1024usize;
+        for draw in draws {
+            lycoris_assets::shadow::resolve_rgb(draw.rgb, [0; 3], draw.alpha)?;
+            remaining = remaining
+                .checked_sub(draw.geometry.vertices.len())
+                .ok_or_else(|| io::Error::other("volume vertex budget"))?;
+            if let Some(volume) =
+                self.upload_shadow(device, camera, &draw.geometry, draw.geometry.vertices.len())?
+            {
+                uploaded.push((volume, draw));
+            }
+        }
+        let mut references = Vec::new();
+        references
+            .try_reserve_exact(uploaded.len())
+            .map_err(io::Error::other)?;
+        references.extend(uploaded.iter().map(|(volume, _)| volume));
+        let mut batches = Vec::new();
+        batches
+            .try_reserve_exact(uploaded.len())
+            .map_err(io::Error::other)?;
+        batches.extend(uploaded.iter().enumerate().map(|(i, (_, draw))| {
+            crate::shadow_pass::SceneBatch {
+                volumes: std::slice::from_ref(&references[i]),
+                rgb: draw.rgb,
+                alpha: draw.alpha,
+                setup,
+            }
+        }));
+        self.render_with_shadows(device, queue, camera, &batches)
+    }
+
+    /// Submissions retained but excluded from ordinary RGB/depth drawing while
+    /// the shadow volume pass is unimplemented. A capture must declare them as a
+    /// reduction rather than present the picture as complete.
+    pub fn excluded_shadow_draws(&self) -> usize {
+        self.scene.stats.shadow_items
+    }
+
+    pub fn check_shadow(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let camera = Camera {
+            yaw: 0.,
+            pitch: 0.,
+            zoom: 1.,
+        };
+        self.render(device, queue, camera)?;
+        let original = self.read_pixels(device, queue)?;
+        let [x, y, z] = self.scene.center();
+        let e = self.scene.extent();
+        // The synthetic probe spans the whole fitted view depth, so any surface
+        // the camera can see is between the two caps. A narrower probe only
+        // shadows whatever happens to sit at that depth, and with a background
+        // receiver the near-plane stage leaves the front-most fragment right at
+        // the front of the box, where a 0.49-extent cap never reaches it.
+        let near = 0.999 * e;
+        let plane = [0., 0., 1., -(z + near)];
+        let flatten = lycoris_assets::shadow::flatten_matrix(
+            lycoris_assets::shadow::Light::Directional([0., 0., 1.]),
+            plane,
+        )?;
+        let vertices = lycoris_assets::shadow::volume_vertices(
+            &[
+                [x - 4. * e, y - 4. * e, z - near],
+                [x + 4. * e, y - 4. * e, z - near],
+                [x, y + 4. * e, z - near],
+            ],
+            &[[0, 1, 2]],
+            &flatten,
+            1,
+        )?;
+        let geometry = lycoris_assets::terrain_shadow::SelectedVolumeGeometry {
+            vertices,
+            projection: lycoris_assets::terrain_shadow::SelectedProjection {
+                manager_light_index: 0,
+                prepared: lycoris_assets::shadow::PreparedProjection {
+                    plane,
+                    colour_rate: lycoris_assets::shadow::ColourRateUpdate::Set(1.),
+                    projection: Some(flatten),
+                },
+            },
+        };
+        let submission = self
+            .upload_shadow(device, camera, &geometry, 24)?
+            .ok_or("missing synthetic shadow")?;
+        self.render_with_shadows(
+            device,
+            queue,
+            camera,
+            &[crate::shadow_pass::SceneBatch {
+                volumes: &[&submission],
+                rgb: [19, 51, 43],
+                alpha: 128,
+                setup: lycoris_assets::shadow::CounterSetup {
+                    destination_alpha_test: false,
+                    prime_seven: true,
+                },
+            }],
+        )?;
+        let shaded = self.read_pixels(device, queue)?;
+        let changed = original
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(shaded.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        // A z-pass volume counts only fragments that pass the depth test, so a
+        // scene whose every record masks depth (`ZBUF_1.ZMSK = 1`) has no
+        // receiver and cancels its own entries and exits. `paint.rs`'s
+        // `shadow_resolve_index` records that as a legitimate empty result, not
+        // a bug; it becomes a failure only when a receiver actually exists.
+        let receivers = self.scene.stats.depth_writing;
+        if changed == 0 && receivers != 0 {
+            return Err("synthetic scene shadow changed no pixels".into());
+        }
+        if changed == 0 {
+            println!(
+                "Synthetic scene shadow changed no pixels: every submission masks depth writes (ZMSK = 1), so this scene has no receiver — the empty result the engine also produces"
+            );
+        }
+        if self
+            .render_with_shadows(
+                device,
+                queue,
+                Camera { yaw: 10., ..camera },
+                &[crate::shadow_pass::SceneBatch {
+                    volumes: &[&submission],
+                    rgb: [19, 51, 43],
+                    alpha: 128,
+                    setup: lycoris_assets::shadow::CounterSetup {
+                        destination_alpha_test: false,
+                        prime_seven: true,
+                    },
+                }],
+            )
+            .is_ok()
+        {
+            return Err("stale camera volume accepted".into());
+        }
+        if self.read_pixels(device, queue)? != shaded {
+            return Err("rejected camera volume changed frame".into());
+        }
+        for instance in &self.scene.shadows {
+            let positions = &instance.vertices;
+            if positions.is_empty() {
+                continue;
+            }
+            let mut triangles = Vec::new();
+            let count = positions.len() / 3;
+            triangles.try_reserve_exact(count)?;
+            for i in 0..count {
+                let base = u32::try_from(i.checked_mul(3).ok_or("shadow index overflow")?)?;
+                triangles.push([base, base + 1, base + 2]);
+            }
+            let real_geometry = lycoris_assets::terrain_shadow::SelectedVolumeGeometry {
+                vertices: lycoris_assets::shadow::volume_vertices(
+                    positions, &triangles, &flatten, count,
+                )?,
+                projection: lycoris_assets::terrain_shadow::SelectedProjection {
+                    manager_light_index: 0,
+                    prepared: lycoris_assets::shadow::PreparedProjection {
+                        plane,
+                        colour_rate: lycoris_assets::shadow::ColourRateUpdate::Set(1.),
+                        projection: Some(flatten),
+                    },
+                },
+            };
+            let volume_count = real_geometry.vertices.len();
+            self.render_volume_draws(
+                device,
+                queue,
+                camera,
+                &[lycoris_assets::terrain_shadow::PreparedVolumeDraw {
+                    geometry: real_geometry,
+                    rgb: [19, 51, 43],
+                    alpha: 128,
+                }],
+                lycoris_assets::shadow::CounterSetup {
+                    destination_alpha_test: false,
+                    prime_seven: true,
+                },
+            )?;
+            let pixels = self.read_pixels(device, queue)?;
+            let authored_changed = original
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(pixels.as_chunks::<4>().0)
+                .filter(|(a, b)| a != b)
+                .count();
+            println!(
+                "Authored shadow {:?}, FPS {}, flags {:#x}, caster {:?}: {count} source triangles, {} volume vertices, {authored_changed} changed pixels; explicit test plane/light, class unresolved",
+                instance.attachment,
+                instance.mesh_segment,
+                instance.flags,
+                instance.parameters.map(|p| p.caster_node),
+                volume_count
+            );
+        }
+        self.render(device, queue, camera)?;
+        let reset = self.read_pixels(device, queue)?;
+        if reset != original {
+            return Err(format!(
+                "scene shadow reset mismatch: {}",
+                pixel_diff_summary(&original, &reset, self.target.width)
+            )
+            .into());
+        }
+        self.render(device, queue, Camera::default())?;
+        println!(
+            "Synthetic volume on real receiver: {changed} changed pixels; reset exact; scene lighting not inferred"
+        );
+        Ok(())
+    }
+}
+
+/// The retained submissions each batch draws, in batch order.
+///
+/// `groups` are index lists into `retained` from
+/// [`crate::shadow_pass::group_volumes`]; every referenced key must still be
+/// held by `volumes`, which [`GeometryView::retain_volumes`] guarantees for
+/// the frame that produced them.
+fn collect_batch_volumes<'a>(
+    groups: &[Vec<usize>],
+    retained: &[(crate::shadow_volume::VolumeKey, [u8; 3], u8)],
+    volumes: &'a crate::shadow_volume::RetainedVolumes,
+) -> io::Result<Vec<Vec<&'a crate::shadow_volume::VolumeSubmission>>> {
+    let mut references = Vec::new();
+    references
+        .try_reserve_exact(groups.len())
+        .map_err(io::Error::other)?;
+    for group in groups {
+        let mut members = Vec::new();
+        members
+            .try_reserve_exact(group.len())
+            .map_err(io::Error::other)?;
+        for index in group {
+            let (key, _, _) = retained.get(*index).ok_or_else(|| {
+                io::Error::other("a shadow batch names a volume that was not retained")
+            })?;
+            let submission = volumes
+                .get(*key)
+                .ok_or_else(|| io::Error::other("a retained shadow volume went missing"))?;
+            members.push(submission);
+        }
+        references.push(members);
+    }
+    Ok(references)
+}
+
+/// One [`crate::shadow_pass::SceneBatch`] per group, carrying the colour and
+/// alpha its members share (`group_volumes` never mixes colours in a batch).
+fn collect_batches<'a>(
+    groups: &[Vec<usize>],
+    retained: &[(crate::shadow_volume::VolumeKey, [u8; 3], u8)],
+    references: &'a [Vec<&'a crate::shadow_volume::VolumeSubmission>],
+    setup: lycoris_assets::shadow::CounterSetup,
+) -> io::Result<Vec<crate::shadow_pass::SceneBatch<'a>>> {
+    let mut batches = Vec::new();
+    batches
+        .try_reserve_exact(groups.len())
+        .map_err(io::Error::other)?;
+    for (group, members) in groups.iter().zip(references) {
+        let first = group
+            .first()
+            .and_then(|index| retained.get(*index))
+            .ok_or_else(|| io::Error::other("a shadow batch has no volumes"))?;
+        if group.iter().any(|index| {
+            retained
+                .get(*index)
+                .is_none_or(|(_, rgb, alpha)| *rgb != first.1 || *alpha != first.2)
+        }) {
+            return Err(io::Error::other(
+                "a shadow batch mixes colours; group_volumes must keep one colour per batch",
+            ));
+        }
+        batches.push(crate::shadow_pass::SceneBatch {
+            volumes: members.as_slice(),
+            rgb: first.1,
+            alpha: first.2,
+            setup,
+        });
+    }
+    Ok(batches)
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/geometry_view/shadow_timing_tests.rs"]
+mod shadow_timing_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/geometry_view/retention_tests.rs"]
+mod retention_tests;
+
+#[cfg(test)]
+include!("../tests/unit/geometry_view/helpers.rs");

@@ -1,0 +1,28 @@
+[package]
+# Integration modules share suite executables; tests/suite.rs checks registration.
+autotests = false
+name = "lycoris-session-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# The one implementation of `lycoris_engine::world::EventAssets`.
+#
+# Both binaries drive the same `PlaybackSession`, so both must answer its asset
+# hook identically or a published digest depends on which binary produced it.
+# This crate is that answer and nothing else: it opens no device, renders
+# nothing, starts no thread, and reads the source read-only.
+[dependencies]
+lycoris-core.workspace = true
+lycoris-formats.workspace = true
+lycoris-assets.workspace = true
+lycoris-engine.workspace = true
+lycoris-audio.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"

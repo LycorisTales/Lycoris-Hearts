@@ -1,0 +1,664 @@
+use super::*;
+
+#[test]
+fn after_seek_capture_rejects_its_origin_epoch_and_accepts_the_target_epoch() {
+    assert!(
+        capture_epoch_admitted(None, 7),
+        "ordinary captures keep their epoch behavior"
+    );
+    assert!(!capture_epoch_admitted(Some(7), 6));
+    assert!(!capture_epoch_admitted(Some(7), 7));
+    assert!(capture_epoch_admitted(Some(7), 8));
+}
+
+#[test]
+fn the_overlay_is_composited_by_default_and_starts_with_nothing_attached() {
+    let presenter = Presenter::default();
+    assert!(
+        presenter.overlay_enabled,
+        "the console draws its primitive group over every finished frame, so the \
+         viewer does too unless a measurement asks it not to"
+    );
+    assert!(!presenter.overlay_ready(), "no source is attached yet");
+    assert_eq!(presenter.overlay_counters(), (0, 0, 0, 0));
+    assert_eq!(presenter.last_overlay(), None);
+    let spans = presenter.overlay_spans();
+    assert!(spans.open_windows.is_empty() && spans.published_pages.is_empty());
+}
+
+#[test]
+fn open_window_ticks_merge_into_contiguous_spans_and_stay_bounded() {
+    let mut spans = Vec::new();
+    for tick in [4, 5, 6, 9, 10, 10, 20] {
+        push_span(&mut spans, tick);
+    }
+    assert_eq!(spans, vec![(4, 6), (9, 10), (20, 20)]);
+    // A run that opens more windows than the cap keeps the first spans and
+    // the counters still state how many pictures there were.
+    let mut spans = Vec::new();
+    for tick in 0..(MAX_SPANS as u64 * 4) {
+        push_span(&mut spans, tick * 2);
+    }
+    assert_eq!(spans.len(), MAX_SPANS);
+}
+
+#[test]
+fn a_new_runtime_clears_the_overlay_report_but_keeps_the_policy() {
+    let mut presenter = Presenter {
+        overlay_pictures: 7,
+        overlay_items: 41,
+        overlay_open_windows: 3,
+        overlay_pages_drawn: 2,
+        last_overlay: Some("tick 9".to_owned()),
+        noted_codes: vec!["overlay.assets-absent".to_owned()],
+        ..Presenter::default()
+    };
+    push_span(&mut presenter.overlay_window_spans, 9);
+    presenter.reset_measurements();
+    assert_eq!(presenter.overlay_counters(), (0, 0, 0, 0));
+    assert_eq!(presenter.last_overlay(), None);
+    assert!(presenter.overlay_spans().open_windows.is_empty());
+    assert!(presenter.noted_codes.is_empty());
+    assert!(
+        presenter.overlay_enabled,
+        "the policy is an inspection setting and survives a new runtime"
+    );
+}
+
+#[test]
+fn a_code_keyed_note_states_itself_once_however_many_ticks_raise_it() {
+    let mut presenter = Presenter::default();
+    for tick in 0..64 {
+        presenter.note_once(
+            "overlay.talk-cursor-page-unresolved",
+            format!("[overlay.talk-cursor-page-unresolved] cursor clock {tick}"),
+        );
+    }
+    assert_eq!(
+        presenter.notes().len(),
+        1,
+        "a per-tick producer names itself once, not once per Run: {:?}",
+        presenter.notes()
+    );
+    assert!(presenter.notes()[0].ends_with("cursor clock 0"));
+}
+
+#[test]
+fn hidden_submissions_never_count_as_painted_and_held_images_keep_their_tick() {
+    let mut presenter = Presenter {
+        texture: Some(egui::TextureId::User(7)),
+        uploaded_tick: Some(10),
+        pending_picture: Some(PendingPicture {
+            tick: 10,
+            preparation_ms: 1.0,
+            submission_ms: Some(2.0),
+        }),
+        ..Default::default()
+    };
+    assert!(presenter.picture_pending_paint());
+    assert_eq!(presenter.mark_painted(false), None);
+    assert!(
+        presenter.picture_pending_paint(),
+        "an unavailable/hidden surface retains the exact uploaded packet for retry"
+    );
+    assert_eq!(presenter.counters.last_tick(), None);
+    assert!(presenter.joined_window().0.is_empty());
+    // Another offscreen picture supersedes the hidden one. Only the
+    // picture whose texture was actually painted can enter the gate rows.
+    presenter.uploaded_tick = Some(11);
+    presenter.pending_picture = Some(PendingPicture {
+        tick: 11,
+        preparation_ms: 1.1,
+        submission_ms: Some(2.1),
+    });
+    assert_eq!(presenter.mark_painted(true), Some(11));
+    assert!(!presenter.picture_pending_paint());
+    assert_eq!(presenter.counters.swaps, 1);
+    assert_eq!(presenter.joined_window().0, &[11]);
+    assert_eq!(presenter.joined_window().2, &[Some(1.1)]);
+    assert_eq!(presenter.joined_submission_ms(), &[Some(2.1)]);
+    assert_eq!(presenter.mark_painted(true), Some(11));
+    assert_eq!(presenter.counters.swaps, 1);
+    assert_eq!(presenter.counters.redraws, 2);
+    presenter.uploaded_tick = Some(12);
+    presenter.pending_picture = Some(PendingPicture {
+        tick: 12,
+        preparation_ms: 1.2,
+        submission_ms: Some(2.2),
+    });
+    presenter.retire(None);
+    assert!(!presenter.picture_pending_paint());
+    assert_eq!(presenter.mark_painted(true), None);
+    assert_eq!(
+        presenter.counters.last_tick(),
+        Some(11),
+        "retirement never acknowledges the unseen final tick"
+    );
+    assert!(presenter.pending_picture.is_none());
+}
+
+#[test]
+fn a_renderer_reset_does_not_retain_an_invisible_pending_picture() {
+    let mut presenter = Presenter {
+        texture: Some(egui::TextureId::User(7)),
+        uploaded_tick: Some(10),
+        pending_picture: Some(PendingPicture {
+            tick: 10,
+            preparation_ms: 1.0,
+            submission_ms: Some(2.0),
+        }),
+        runtime_reset_pending: true,
+        ..Default::default()
+    };
+    assert!(
+        !presenter.picture_pending_paint(),
+        "sync must enter the reset path rather than retry an unavailable texture forever"
+    );
+    assert_eq!(presenter.texture(), None);
+    assert_eq!(presenter.mark_painted(true), None);
+    assert_eq!(presenter.counters.swaps, 0);
+}
+
+#[test]
+fn valid_empty_picture_is_distinct_from_pending_assets() {
+    let mut packet = FramePacket::default();
+    assert!(!empty_picture_is_pending(&packet));
+    packet.buffering = 1; // Also covers a requested map with no actor.
+    assert!(empty_picture_is_pending(&packet));
+    packet.buffering = 0;
+    let mut pending = actor(1);
+    pending.package = None;
+    pending.visible = true;
+    packet.placements.push(pending);
+    assert!(empty_picture_is_pending(&packet));
+    packet.placements[0].visible = false;
+    assert!(!empty_picture_is_pending(&packet));
+}
+
+/// The counters must separate the four tick-tagged figures from redraws.
+/// This is `validation-tools-audit.md` finding 2 expressed as a test: a
+/// redraw-only swap must not become a duplicate.
+#[test]
+fn redraws_are_never_counted_as_duplicate_presentations() {
+    let mut presenter = Presenter::default();
+    presenter.counters.swapped(1);
+    presenter.redraw();
+    presenter.redraw();
+    presenter.counters.swapped(2);
+    assert_eq!(
+        (
+            presenter.counters.swaps,
+            presenter.counters.duplicates,
+            presenter.counters.skipped,
+            presenter.counters.regressions,
+            presenter.counters.redraws,
+        ),
+        (2, 0, 0, 0, 2)
+    );
+}
+
+#[test]
+fn a_repeated_tick_is_a_duplicate_and_a_gap_is_a_skip() {
+    let mut presenter = Presenter::default();
+    for tick in [1, 1, 5, 4] {
+        presenter.counters.swapped(tick);
+    }
+    assert_eq!(presenter.counters.swaps, 4);
+    assert_eq!(presenter.counters.duplicates, 1);
+    assert_eq!(presenter.counters.skipped, 3);
+    assert_eq!(presenter.counters.regressions, 1);
+    assert_eq!(presenter.counters.redraws, 0);
+}
+
+/// A published position/target/fov triple is **not** a script camera: only
+/// a `CameraFrame` carries the viewport, angle and near the projection
+/// needs, so a packet without one is drawn from the free camera and says so.
+#[test]
+fn a_camera_without_a_frame_is_not_a_script_camera() {
+    let mut presenter = Presenter {
+        camera_mode: CameraMode::Script,
+        ..Presenter::default()
+    };
+    let packet = FramePacket {
+        camera: crate::playback::CameraPlan {
+            position: [1.0, 2.0, 3.0],
+            fov: 0.7,
+            script_camera: false,
+            ..FramePacket::default().camera
+        },
+        ..FramePacket::default()
+    };
+    presenter.observe(&packet);
+    let camera = presenter.last_camera().unwrap_or_default();
+    assert!(camera.contains("free camera"), "{camera}");
+    assert!(camera.contains("no CameraFrame"), "{camera}");
+    assert!(
+        presenter.last_message().is_none(),
+        "an unfilled packet publishes no message state"
+    );
+}
+
+/// One resolved actor placement, with only the fields the composition
+/// reads.
+fn actor(model_index: u32) -> crate::playback::ScenePlacement {
+    crate::playback::ScenePlacement {
+        actor: lycoris_engine::actors::ActorId {
+            index: model_index as u16,
+            generation: 1,
+        },
+        character: 1000 + model_index,
+        variant: 0,
+        disk: Some(lycoris_core::DiskIndex(1200 + model_index)),
+        selector: Some(1),
+        address: Some(format!("{}#0.1/1~0", 1200 + model_index)),
+        package: Some(std::sync::Arc::new(vec![0u8; 16])),
+        prepared_materials: None,
+        tree_segment: 0,
+        tree_offset: 0,
+        root: lycoris_assets::transform::NodeMatrices {
+            base: [[0.0; 4]; 4],
+            world: [[0.0; 4]; 4],
+        },
+        pose: None,
+        pose_word: 0,
+        page: None,
+        pose_tracks: 0,
+        pose_bound: 0,
+        pose_unbound: 0,
+        yaw_only: true,
+        model_index,
+        position: [0.0; 3],
+        yaw: 0.0,
+        visible: true,
+        items: 1,
+        triangles: 1,
+        hidden_at_spawn: 0,
+        unresolved: None,
+        palette_morph: lycoris_formats::palette_morph::LiveParameters::default(),
+        colour_rate: [1.0; 4],
+        node_colour_rates: Vec::new(),
+        node_palette_morphs: Vec::new(),
+        texture_modifiers: Vec::new(),
+        shadow_colour_rate: [1.0; 4],
+        bustup: None,
+    }
+}
+
+/// The paint order of a picture with a map: the map is one package at
+/// `model_index` 0, `receiver` from its own terrain and no live placement,
+/// and every actor follows at its own offset slot ordinal. This is the
+/// order `PaintList::shadow_resolve_index` needs — receivers, resolve,
+/// casters — and the tie-break `render-evidence-decisions.md` §4 row 1
+/// states.
+#[test]
+fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> {
+    let scene = std::sync::Arc::new(crate::picture_worker::map_scene_fixture(
+        303, 0x1234, 4096, true,
+    ));
+    let packet = FramePacket {
+        map: Some(crate::playback::MapPlacement {
+            object_alphas: Vec::new(),
+            lights: None,
+            animation_frame: None,
+            pose: None,
+            pose_digest: 0,
+            pose_parts: lycoris_render::map_pose::PoseDigestParts::default(),
+            map: 303,
+            disk: 509,
+            revision: 0x1234,
+            address: "509/3~0".to_owned(),
+            receiver: true,
+            items: 365,
+            hidden_by_script: 3,
+            hidden_nodes: Vec::new(),
+            display_visible: true,
+
+            colour_rate: [0.5, 0.5, 0.5, 1.0],
+            environment_colour: None,
+            fog: None,
+            transition: None,
+            scene,
+        }),
+        placements: vec![actor(1), actor(4)],
+        ..FramePacket::default()
+    };
+    let resolved: Vec<&crate::playback::ScenePlacement> = packet.placements.iter().collect();
+    let (packages, live) = compose_scene(&packet, &resolved);
+    assert_eq!(packages.len(), 3, "one map and two actors");
+    assert_eq!(live.len(), packages.len(), "the two lists stay parallel");
+    assert_eq!(packages[0].model_index, crate::map_view::MAP_MODEL_INDEX);
+    assert!(packages[0].receiver, "the map's terrain bound to its scene");
+    assert!(!packages[0].focus, "the orbit is fitted to the actors");
+    assert!(
+        live[0].is_none(),
+        "the map is not a live actor: it composes from its authored channels"
+    );
+    let ordinals: Vec<u32> = packages[1..]
+        .iter()
+        .map(|package| package.model_index)
+        .collect();
+    assert_eq!(ordinals, vec![1, 4], "actors keep their slot order");
+    assert!(
+        ordinals
+            .iter()
+            .all(|index| *index > crate::map_view::MAP_MODEL_INDEX),
+        "every actor paints after the map"
+    );
+    assert!(
+        packages[1..].iter().all(|package| !package.receiver),
+        "a character is a caster, never a receiver"
+    );
+
+    assert_eq!(packages[0].colour_rate, [0.5, 0.5, 0.5, 1.0]);
+    assert!(
+        packages[1..]
+            .iter()
+            .all(|package| package.colour_rate == [1.0; 4]),
+        "the map's colour rate must not reach an actor"
+    );
+    assert!(live[1..].iter().all(Option::is_some));
+    // The same picture with no map is exactly the actor-only scene the
+    // previous wave built: nothing is inserted where a map is absent.
+    let mapless = FramePacket {
+        placements: vec![actor(1), actor(4)],
+        ..FramePacket::default()
+    };
+    let resolved: Vec<&crate::playback::ScenePlacement> = mapless.placements.iter().collect();
+    let (packages, live) = compose_scene(&mapless, &resolved);
+    assert_eq!(packages.len(), 2);
+    assert_eq!(packages[0].model_index, 1);
+    assert!(live[0].is_some());
+    Ok(())
+}
+
+#[test]
+fn the_upload_stage_budget_is_the_plan_table() {
+    let mut presenter = Presenter::default();
+    presenter.timings.record(Stage::UploadSubmit, 1.0);
+    assert_eq!(
+        presenter.timings.within_budget(Stage::UploadSubmit),
+        Some(true)
+    );
+    presenter.timings.record(Stage::UploadSubmit, 40.0);
+    assert_eq!(
+        presenter.timings.within_budget(Stage::UploadSubmit),
+        Some(false)
+    );
+}
+
+/// The policy default is the gate-relevant one: a picture must be a pure
+/// function of its tick, which `PerLayout` is not.
+#[test]
+fn the_default_upload_policy_is_per_tick() {
+    assert_eq!(PoseUploadPolicy::default(), PoseUploadPolicy::PerTick);
+    assert_eq!(Presenter::default().pose_upload, PoseUploadPolicy::PerTick);
+    assert_eq!(PoseUploadPolicy::PerLayout.label(), "per-layout");
+    assert_eq!(PoseUploadPolicy::PerTick.label(), "per-tick");
+}
+
+/// The run totals are the sum of the per-picture rewrites, and the report
+/// line quotes both them and the last picture's own figures — counts of
+/// what reached the GPU, never an estimate.
+#[test]
+fn the_rewrite_totals_are_the_sum_of_the_pictures() {
+    let mut presenter = Presenter::default();
+    assert!(
+        presenter.rewrite_summary().contains("no rewrite ran"),
+        "a run with no rewrite says so rather than reporting zeros as a result"
+    );
+    presenter.record_rewrite(crate::scene_pass::ContentRewrite {
+        placements: 9,
+        unchanged: 9,
+        vertex_bytes: 0,
+        unpack_bytes: 802_216,
+        ..Default::default()
+    });
+    presenter.record_rewrite(crate::scene_pass::ContentRewrite {
+        placements: 9,
+        unchanged: 7,
+        rewritten: 2,
+        replanned: 1,
+        vertex_bytes: 150_528,
+        items: 247,
+        unpack_hits: 7,
+        unpack_misses: 1,
+        unpack_bytes: 802_216,
+        ..Default::default()
+    });
+    assert_eq!(presenter.rewrite.pictures, 2);
+    assert_eq!(presenter.rewrite.placements, 18);
+    assert_eq!(presenter.rewrite.unchanged, 16);
+    assert_eq!(presenter.rewrite.rewritten, 2);
+    assert_eq!(presenter.rewrite.vertex_bytes, 150_528);
+    assert_eq!(presenter.rewrite.unpack_hits, 7);
+    assert_eq!(presenter.rewrite.unpack_misses, 1);
+    assert_eq!(
+        presenter.rewrite.unpack_bytes, 802_216,
+        "the retained bytes are a level, not a total, so the last value stands"
+    );
+    let summary = presenter.rewrite_summary();
+    assert!(
+        summary.contains("2 picture(s) rewrote content"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("16 unchanged (wrote nothing)"),
+        "{summary}"
+    );
+    assert!(summary.contains("1.00 placement(s) rewritten"), "{summary}");
+    assert!(summary.contains("75264.00 vertex byte(s)"), "{summary}");
+    assert!(
+        summary.contains("Retained unpack: 7 attachment(s)")
+            && summary.contains("1 unpacked, 802216 byte(s) retained"),
+        "the retained unpack is reported beside what it saved: {summary}"
+    );
+    assert!(
+        summary.contains("Last picture: 9 placement(s)"),
+        "{summary}"
+    );
+}
+
+/// The scene pass compares page **addresses**, so every page whose content
+/// is uploaded must still be allocated: a freed page's address could
+/// otherwise be handed to a different page and read as "unchanged". The
+/// presenter holds one `Arc` per uploaded placement for exactly as long as
+/// the content built from it is on the GPU, and lets go at `retire`.
+#[test]
+fn the_uploaded_pages_are_pinned_until_the_scene_is_retired() {
+    use lycoris_engine::{animation_driver::TrackPose, session::PosePage};
+    let page = PosePage::shared(vec![lycoris_engine::session::PublishedTrack {
+        name: *b"root\0\0\0\0\0\0\0\0\0\0\0\0",
+        pose: TrackPose::default(),
+    }]);
+    let mut posed = actor(1);
+    posed.page = Some(std::sync::Arc::clone(&page));
+    let unposed = actor(2);
+    let placements = [&posed, &unposed];
+    let mut presenter = Presenter::default();
+    presenter.pin_pages(&placements);
+    assert_eq!(
+        presenter.uploaded_pages.len(),
+        1,
+        "only the placement that was posed from a published page pins one"
+    );
+    assert_eq!(
+        std::sync::Arc::strong_count(&page),
+        3,
+        "the placement, this test and the presenter each hold one"
+    );
+    presenter.retire(None);
+    assert!(presenter.uploaded_pages.is_empty());
+    assert_eq!(std::sync::Arc::strong_count(&page), 2);
+}
+
+#[test]
+fn uploaded_package_identity_stays_pinned_until_retirement() {
+    let bytes = std::sync::Arc::new(vec![1, 2, 3]);
+    let mut placement = actor(1);
+    placement.package = Some(std::sync::Arc::clone(&bytes));
+    let mut presenter = Presenter::default();
+    presenter.pin_pages(&[&placement]);
+    assert_eq!(std::sync::Arc::strong_count(&bytes), 3);
+    presenter.retire(None);
+    assert_eq!(std::sync::Arc::strong_count(&bytes), 2);
+    assert!(presenter.uploaded_packages.is_empty());
+}
+
+#[test]
+fn a_new_runtime_hides_and_retires_the_old_picture_and_starts_fresh_reports() {
+    let package = std::sync::Arc::new(vec![1, 2, 3]);
+    let mut presenter = Presenter {
+        epoch: 11,
+        texture: Some(egui::TextureId::User(17)),
+        layout: Some(8),
+        content: Some(9),
+        map: Some("old map".to_owned()),
+        last_camera: Some("old camera".to_owned()),
+        last_message: Some("old message".to_owned()),
+        refused_layout: Some(8),
+        uploads: 3,
+        map_pictures: 4,
+        pictures: 5,
+        rewrite: RewriteTotals {
+            pictures: 2,
+            ..Default::default()
+        },
+        ticks: vec![180],
+        gui_seconds: vec![3.0],
+        picture_ms: vec![Some(2.0)],
+        submission_ms: vec![Some(4.0)],
+        notes: vec!["old diagnostic".to_owned()],
+        uploaded_packages: vec![std::sync::Arc::clone(&package)],
+        pose_upload: PoseUploadPolicy::PerLayout,
+        camera_mode: CameraMode::Script,
+        map_shadows_enabled: false,
+        ..Default::default()
+    };
+    presenter.counters.swapped(180);
+    presenter.timings.record(Stage::UploadSubmit, 42.0);
+    presenter.reset_measurements();
+    assert!(
+        presenter.texture().is_none(),
+        "old native texture must not enter the new UI mesh"
+    );
+    assert!(presenter.counters.last_tick().is_none());
+    assert!(presenter.joined_window().0.is_empty());
+    assert_eq!(presenter.timings.within_budget(Stage::UploadSubmit), None);
+    assert_eq!(
+        std::sync::Arc::strong_count(&package),
+        2,
+        "ownership remains until the safe retirement point"
+    );
+
+    let slot = PacketSlot::new(std::sync::Arc::new(crate::playback::FrameBufferSets::new(
+        3,
+    )));
+    assert!(
+        slot.publish(
+            FramePacket {
+                epoch: 11,
+                tick: lycoris_core::Tick(180),
+                ..Default::default()
+            },
+            Instant::now(),
+        )
+        .is_none()
+    );
+    assert_eq!(presenter.present_headless(&slot, 12), None);
+    assert_eq!(presenter.stale_packets(), 1);
+    assert_eq!(std::sync::Arc::strong_count(&package), 1);
+    assert!(presenter.layout.is_none());
+    assert!(presenter.content.is_none());
+    assert!(presenter.last_map().is_none());
+    assert!(presenter.last_camera().is_none());
+    assert!(presenter.last_message().is_none());
+    assert!(presenter.refused_layout.is_none());
+    assert!(presenter.notes().is_empty());
+    assert_eq!(presenter.uploads(), 0);
+    assert_eq!(presenter.rewrite.pictures, 0);
+    assert_eq!(presenter.pose_upload, PoseUploadPolicy::PerLayout);
+    assert_eq!(presenter.camera_mode, CameraMode::Script);
+    assert!(!presenter.map_shadows_enabled);
+
+    assert!(
+        slot.publish(
+            FramePacket {
+                epoch: 12,
+                tick: lycoris_core::Tick(1),
+                ..Default::default()
+            },
+            Instant::now(),
+        )
+        .is_none()
+    );
+    assert_eq!(presenter.present_headless(&slot, 12), Some(1));
+    assert_eq!(presenter.counters.last_tick(), Some(1));
+    assert_eq!(presenter.counters.regressions, 0);
+    assert_eq!(presenter.joined_window().0, &[1]);
+    assert!(presenter.timings.presentation_interval.samples().is_empty());
+}
+
+#[test]
+fn a_new_layout_keeps_the_full_presentation_gap() -> Result<(), String> {
+    let previous = Instant::now()
+        .checked_sub(std::time::Duration::from_millis(150))
+        .ok_or("test clock cannot represent the previous swap")?;
+    let mut presenter = Presenter {
+        epoch: 1,
+        last_swap: Some(previous),
+        layout: Some(1),
+        ..Default::default()
+    };
+    presenter.retire(None);
+    assert_eq!(presenter.last_swap, Some(previous));
+    let slot = PacketSlot::new(std::sync::Arc::new(crate::playback::FrameBufferSets::new(
+        3,
+    )));
+    assert!(
+        slot.publish(
+            FramePacket {
+                epoch: 1,
+                layout: 2,
+                tick: lycoris_core::Tick(2),
+                ..Default::default()
+            },
+            Instant::now(),
+        )
+        .is_none()
+    );
+    assert_eq!(presenter.present_headless(&slot, 1), Some(2));
+    let interval = presenter
+        .timings
+        .presentation_interval
+        .samples()
+        .last()
+        .copied()
+        .ok_or("layout interval was omitted")?;
+    assert!(
+        interval >= 150.0,
+        "the full layout gap must remain: {interval}"
+    );
+    assert!(
+        slot.publish(
+            FramePacket {
+                epoch: 2,
+                ..Default::default()
+            },
+            Instant::now(),
+        )
+        .is_none()
+    );
+    let count = presenter.timings.presentation_interval.samples().len();
+    assert!(presenter.present_headless(&slot, 2).is_some());
+    assert_eq!(
+        presenter.timings.presentation_interval.samples().len(),
+        count,
+        "a new epoch has no previous swap"
+    );
+    assert_eq!(
+        presenter.joined_window().0,
+        &[2, 0],
+        "a seek preserves the same runtime's earlier evidence"
+    );
+    Ok(())
+}

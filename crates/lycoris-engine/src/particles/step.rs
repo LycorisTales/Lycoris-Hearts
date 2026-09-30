@@ -1,0 +1,133 @@
+use super::parameters::Life;
+use super::pool::Pool;
+use lycoris_formats::fisp::{LoopMode, SpriteRecord};
+
+pub const COLOUR_CEILING: f32 = f32::from_bits(0x437f_0000);
+
+pub const FRAME_DT: f32 = f32::from_bits(0x3c88_8889);
+
+/// Why a particle died, in the order the tests are dispatched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeathCause {
+    TextureLoop,
+
+    Age,
+
+    Distance,
+
+    Alpha,
+}
+
+/// The frame walk's own bound. The engine's loop is unbounded; a sequence of
+/// zero-length records would spin the console too, and hanging is not a
+/// faithful reproduction, so the walk is capped at the same `count * 4 + 4`
+/// the owned C++ reference used and a violation is reported by the caller.
+pub fn frame_walk_budget(count: usize) -> usize {
+    count * 4 + 4
+}
+
+/// One particle's texture pass.
+///
+/// Returns `true` when the loop counter advanced past the life parameter and
+/// life mode 4 therefore kills it. `sequence` is the element's records for the
+/// emitter's render pass; an empty sequence steps nothing.
+pub fn step_texture(
+    pool: &mut Pool,
+    slot: usize,
+    dt: f32,
+    sequence: &[SpriteRecord],
+    loop_mode: LoopMode,
+    life: Life,
+    life_param: f32,
+) -> bool {
+    let count = sequence.len();
+    if count == 0 {
+        return false;
+    }
+
+    pool.frame_time[slot] -= dt;
+    let budget = frame_walk_budget(count);
+    for _ in 0..budget {
+        if pool.frame_time[slot] > 0.0 {
+            break;
+        }
+        let current = pool.frame[slot];
+        let mut index = current + if pool.frame_reversed[slot] { -1 } else { 1 };
+        if index >= count as i32 {
+            match loop_mode {
+                LoopMode::Restart => index = 0,
+                LoopMode::PingPong => {
+                    pool.frame_reversed[slot] = true;
+                    index -= 1;
+                }
+                LoopMode::Hold => index -= 1,
+                LoopMode::Unknown(_) => index = current,
+            }
+            pool.loop_count[slot] += 1;
+        } else if index < 0 {
+            pool.frame_reversed[slot] = false;
+            index = 0;
+            pool.loop_count[slot] += 1;
+        }
+        let clamped = index.clamp(0, count as i32 - 1);
+        pool.frame[slot] = clamped;
+
+        let seconds = sequence
+            .get(clamped as usize)
+            .map(SpriteRecord::duration_seconds)
+            .unwrap_or(0.0);
+        pool.frame_time[slot] = (f64::from(pool.frame_time[slot]) + f64::from(seconds)) as f32;
+    }
+    life == Life::TextureLoop && pool.loop_count[slot] > life_param as i32
+}
+
+/// One particle's movement pass and its death test.
+///
+/// `has_colour` follows the element class: only the colour classes carry the
+/// `+0x60`/`+0x70` pair, and only they run the colour step.
+pub fn step_motion(
+    pool: &mut Pool,
+    slot: usize,
+    dt: f32,
+    has_colour: bool,
+    life: Life,
+    life_param: f32,
+) -> Option<DeathCause> {
+    for lane in 0..3 {
+        pool.rotation[slot][lane] += pool.rotation_speed[slot][lane] * dt;
+    }
+
+    pool.previous[slot] = pool.position[slot];
+
+    pool.previous_colour[slot] = pool.colour[slot];
+
+    let velocity = pool.velocity[slot];
+    for (lane, component) in velocity.iter().take(3).enumerate() {
+        let step = component * dt;
+        pool.position[slot][lane] += step;
+        pool.travel[slot][lane] += step;
+        pool.velocity[slot][lane] += pool.acceleration[slot][lane] * dt;
+    }
+    pool.velocity[slot][3] -= dt;
+    pool.travel[slot][3] += dt;
+    if has_colour {
+        for lane in 0..4 {
+            let value = pool.colour[slot][lane] + pool.colour_speed[slot][lane] * dt;
+            pool.colour[slot][lane] = value.clamp(0.0, COLOUR_CEILING);
+            pool.colour_speed[slot][lane] += pool.colour_accel[slot][lane] * dt;
+        }
+    }
+    match life {
+        Life::Age => (pool.travel[slot][3] >= life_param).then_some(DeathCause::Age),
+
+        Life::Distance => {
+            let travel = pool.travel[slot];
+            let squared = travel[0] * travel[0] + travel[1] * travel[1] + travel[2] * travel[2];
+            (squared >= life_param).then_some(DeathCause::Distance)
+        }
+
+        Life::Alpha => (pool.colour[slot][3] < 1.0).then_some(DeathCause::Alpha),
+
+        _ => None,
+    }
+}

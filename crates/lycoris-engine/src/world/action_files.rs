@@ -1,0 +1,401 @@
+//! Native action selector and load-check bindings, separate from shared file nodes.
+use super::*;
+use crate::character_files::{CharacterFileKey, LoadResult};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionBinding {
+    pub key: CharacterFileKey,
+    pub pending: bool,
+}
+
+impl World {
+    /// USA281394 then290D40: global character scripts precede movement/main
+    /// retirement, independently of the animation-slot detach mask.
+    pub(super) fn stop_character_for_detach_with_scripts(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+        id: ActorId,
+    ) -> io::Result<()> {
+        let Some(actor) = self.actors.get(id) else {
+            return Ok(());
+        };
+        if actor.clone_of.is_some() {
+            return Ok(());
+        }
+        let character = actor.number as u16;
+        let variant = (actor.packed & 255) as u16;
+        let interpreter = interpreter.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "character script detach requires the global-script interpreter",
+            )
+        })?;
+        let query = crate::interpreter::SlotQuery {
+            character,
+            variant,
+            mode: None,
+            script: None,
+        };
+        let mut previous = -1;
+        while let Some(index) =
+            crate::interpreter::search_script_slot(interpreter.slots(), query, previous)
+        {
+            if matches!(interpreter.slots()[index].mode(), 2 | 4 | 12 | 13) {
+                interpreter.stop_script_slot(
+                    &mut WorldHost {
+                        world: self,
+                        assets,
+                    },
+                    index,
+                )?;
+            }
+            // Native searches the mutated array AFTER this slot, never a
+            // snapshot; newly authored later slots can be visited this call.
+            previous = index as i32;
+        }
+        if self.actors.get(id).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "current character deleted or replaced during global script detach cleanup",
+            ));
+        }
+        if self.stats.family_seen[super::family_index(CommandFamily::Vibration)] != 0 {
+            self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new(
+                "MA01",
+                format!("character {character} variant {variant} detach cannot resolve pad-vibration sequence ownership after a vibration request"),
+                self.tick,
+            ), "vibration producers were not applied in preview; omit unowned motor cleanup and continue script/talk/movement/animation detach")?;
+        }
+
+        let talk_identity = (u32::from(variant) << 16) | u32::from(character);
+        if self.talk_resources.slot(0).is_some_and(|slot| {
+            matches!(slot.source, super::talk_resources::SlotSource::Attached { identity }
+                if identity == talk_identity)
+        }) {
+            let released = self.talk_resources.release(0);
+            if released.closed_window {
+                self.release_talk_window(assets);
+            }
+        }
+
+        let input = self.move_tick_input(id);
+        let outcome = self
+            .actors
+            .get_mut(id)
+            .unwrap()
+            .movement
+            .move_pause(2, &input);
+        self.drain_move_pause(assets, id, outcome)?;
+        crate::animation_script::stop_current(self, assets, interpreter, id)?;
+        if self.actors.get(id).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "current character deleted or replaced during StopCharacter cleanup",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn admit_character_file(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        key: CharacterFileKey,
+        count: u32,
+    ) -> io::Result<LoadResult> {
+        // Existing nodes are joined before native metadata lookup.
+        let (span, packed) = if self.character_files.contains(key) {
+            (None, None)
+        } else {
+            let span = assets.character_file_span(key.character, key.kind, key.list)?;
+            let packed = if span.is_some() {
+                self.packing_files
+                    .character_member(key.character, key.kind, key.list as u8)?
+            } else {
+                None
+            };
+            (span, packed)
+        };
+        let result = self.character_files.load_count(key, span, packed, count);
+        if let Some(incarnation) = result.incarnation() {
+            if let Some(bytes) = self
+                .character_files
+                .pending_file(key, incarnation)
+                .and_then(|p| p.source.packed_bytes())
+            {
+                self.character_files
+                    .complete_loaded(key, incarnation, bytes)?;
+            }
+        }
+        Ok(result)
+    }
+
+    pub(super) fn load_actor_action(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        list: u16,
+    ) -> io::Result<bool> {
+        let Some(actor) = self.actors.get(id) else {
+            return Ok(false);
+        };
+        if actor.action.unwrap_or(0) == list {
+            return Ok(true);
+        }
+        let character = actor.number as u16;
+        self.detach_actor_action(id);
+        if list == 0 {
+            return Ok(true);
+        }
+        if !assets.character_file_source_owned() {
+            if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+                return Err(crate::accuracy::UnsupportedBehavior::new(
+                    "WG13",
+                    "character action-file source admission has no owner",
+                    self.tick,
+                )
+                .into_error());
+            }
+            // Explicit Preview continuation for providers without file ownership.
+            self.actors.get_mut(id).unwrap().action = Some(list);
+            return Ok(true);
+        }
+        let key = CharacterFileKey::action(character, list);
+        let Some(_) = self.admit_character_file(assets, key, 1)?.incarnation() else {
+            return Ok(false);
+        };
+        self.actors.get_mut(id).unwrap().action = Some(list);
+        self.action_bindings
+            .insert(id, ActionBinding { key, pending: true });
+        Ok(true)
+    }
+
+    pub(super) fn detach_actor_action(&mut self, id: ActorId) {
+        if let Some(binding) = self.action_bindings.remove(&id) {
+            // Native DettachData releases by current character/list selector,
+            // even if an earlier forced release replaced that node.
+            if let Some(incarnation) = self.character_files.incarnation(binding.key) {
+                self.character_files.release(binding.key, incarnation);
+            }
+        }
+        if let Some(actor) = self.actors.get_mut(id) {
+            actor.action = None;
+        }
+    }
+
+    /// Character::DetachData2A2360; actor slots and animation links are not
+    /// destroyed by this model-only routine. Manager callbacks are separate.
+    pub(super) fn detach_actor_model(&mut self, id: ActorId) -> bool {
+        if self.actors.get(id).is_none() {
+            return false;
+        }
+
+        let mut detached = vec![id];
+        detached.extend(
+            self.actors
+                .iter()
+                .filter_map(|actor| match actor.attachment {
+                    Some(crate::placement::Attachment::CharacterBone { parent, .. })
+                        if parent == id =>
+                    {
+                        Some(actor.id)
+                    }
+                    _ => None,
+                }),
+        );
+        for target in detached {
+            let mut changed = false;
+            if let Some(actor) = self.actors.get_mut(target) {
+                if actor.attachment.is_some() {
+                    let local = crate::placement::Placement {
+                        position: actor.local_position(),
+                        posture: actor.local_posture(),
+                    };
+                    actor.attachment = None;
+                    actor.placement = local;
+                    actor.display_world = None;
+                    changed = true;
+                }
+            }
+            if changed {
+                self.event_leave_parent_changed(target, false);
+            }
+        }
+        let actor = self.actors.get(id).unwrap();
+        if !actor.data_attached {
+            return false;
+        } // native handler-null return
+        if let Some(source) = actor.clone_of {
+            let next = actor.clone_next;
+            if let Some(origin) = self.actors.get_mut(source) {
+                origin.clone_next = next;
+            }
+            let actor = self.actors.get_mut(id).unwrap();
+            actor.clone_of = None;
+            actor.clone_next = None;
+        } else {
+            // Native repeatedly re-reads the head; successful child detach pops it.
+            for _ in 0..crate::actors::ACTOR_SLOTS {
+                let Some(clone) = self.actors.get(id).and_then(|actor| actor.clone_next) else {
+                    break;
+                };
+                if !self.detach_actor_model(clone) {
+                    break;
+                }
+            }
+        }
+        let actor = self.actors.get_mut(id).unwrap();
+        actor.data_attached = false;
+        actor.invalidate_model_facts();
+        self.faces.detach_model(id);
+        true
+    }
+
+    pub(crate) fn remove_actor(&mut self, id: ActorId) -> io::Result<bool> {
+        self.remove_actor_with_scripts(&mut NoAssets, None, id)
+    }
+    pub(crate) fn remove_actor_with_scripts(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+        id: ActorId,
+    ) -> io::Result<bool> {
+        if self.actors.get(id).is_none() {
+            return Ok(false);
+        }
+
+        for target in self.actors.clone_deletion_order(id) {
+            self.stop_character_for_detach_with_scripts(
+                assets,
+                interpreter.as_deref_mut(),
+                target,
+            )?;
+            self.detach_animation_data_with_scripts(
+                assets,
+                interpreter.as_deref_mut(),
+                target,
+                0xff,
+                true,
+            )?;
+            self.detach_shared_actor_model_resource(target);
+            self.detach_actor_model(target);
+            // Dedicated loadcheck detach callback2808F0 precedes the other
+            // submanager callbacks and has no character-clone guard.
+            self.detach_actor_action(target);
+
+            self.equipment_character_released_with_scripts(
+                assets,
+                interpreter.as_deref_mut(),
+                target,
+            )?;
+            self.faces.detach_model(target);
+            self.actors.remove(target);
+        }
+        Ok(true)
+    }
+
+    pub(super) fn action_load_check_stage(&mut self) -> io::Result<()> {
+        let ids: Vec<_> = self.action_bindings.keys().copied().collect();
+        for id in ids {
+            self.action_load_check_actor(id)?;
+        }
+        Ok(())
+    }
+
+    /// USA280770..2807CC, called between model and animation pending checks.
+    pub(super) fn action_load_check_actor(&mut self, id: ActorId) -> io::Result<()> {
+        let Some(binding) = self.action_bindings.get_mut(&id) else {
+            return Ok(());
+        };
+        if !binding.pending {
+            return Ok(());
+        }
+        let Some(incarnation) = self.character_files.incarnation(binding.key) else {
+            binding.pending = false;
+            return Ok(());
+        };
+        if self
+            .character_files
+            .pending_file(binding.key, incarnation)
+            .is_some()
+        {
+            return Ok(());
+        }
+        self.character_files.develop(binding.key, incarnation)?;
+        binding.pending = false;
+        Ok(())
+    }
+
+    pub(super) fn action_files_loading(&self) -> bool {
+        self.action_bindings.values().any(|binding| binding.pending)
+            || self
+                .character_files
+                .pending()
+                .any(|pending| pending.key.kind == crate::character_files::ACTION_KIND)
+    }
+
+    pub(super) fn resident_action_member(
+        &mut self,
+        id: ActorId,
+        member: usize,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        let Some(binding) = self.action_bindings.get(&id) else {
+            return Ok(None);
+        };
+        let key = binding.key;
+        let Some(incarnation) = self.character_files.incarnation(key) else {
+            return Ok(None);
+        };
+        self.character_files.develop(key, incarnation)?;
+        Ok(self.character_files.ready_member(key, incarnation, member))
+    }
+
+    pub(crate) fn action_script_for_selection(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        character: u16,
+        variant: u16,
+        action: u16,
+        member: u8,
+        nested: Option<u32>,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        if assets.character_file_source_owned() {
+            match self.actors.find(u32::from(character), u32::from(variant)) {
+                Some(id) => self.resident_action_script(id, member, nested),
+                None => Ok(None),
+            }
+        } else {
+            assets.person_act_script_for_action(character, variant, action, member, nested)
+        }
+    }
+
+    pub(super) fn resident_action_script(
+        &mut self,
+        id: ActorId,
+        member: u8,
+        nested: Option<u32>,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        let Some(bytes) = self.resident_action_member(id, usize::from(member))? else {
+            return Ok(None);
+        };
+        let bytes = if let Some(index) = nested {
+            let kods = lycoris_formats::kods::Kods::parse(&bytes, 0)?;
+            let Some(slice) = kods
+                .internal_slices()?
+                .into_iter()
+                .find(|slice| slice.slot == index as usize)
+            else {
+                return Ok(None);
+            };
+            Arc::from(&bytes[slice.offset..slice.offset + slice.bytes])
+        } else {
+            bytes
+        };
+        Ok((bytes.get(..4) == Some(b"EVD\x01")).then_some(bytes))
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/action_files/tests.rs"]
+mod tests;

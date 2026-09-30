@@ -1,0 +1,388 @@
+//! Person commands from debug r_scrcmd_person.cpp / r_fieldnpc.cpp.
+use super::{EventAssets, World};
+use crate::{commands::DecodedCommand, interpreter::ScriptValueAccess, person::Selection};
+use std::io;
+impl World {
+    pub(crate) fn initialize_person_records(&mut self) {
+        if self.persons.initialized {
+            return;
+        }
+        if let Some(seed) = &mut self.session_seed {
+            for person in &mut self.persons.people {
+                let Some(record) = seed.state.people.get_mut(u32::from(person.number)) else {
+                    continue;
+                };
+                let bytes = record.prefix_mut();
+                person.list = u16::from_le_bytes([bytes[0x70], bytes[0x71]]);
+                person.previous_list = u16::from_le_bytes([bytes[0x72], bytes[0x73]]);
+                person.list_owner = u16::from_le_bytes([bytes[0x74], bytes[0x75]]);
+                person.priority = bytes[0x76];
+                person.model = bytes[0x77];
+                person.map = u16::from_le_bytes([bytes[0x78], bytes[0x79]]);
+                if person.list != 0 {
+                    person.flags[2] |= 1;
+                    person.attributes |= 64;
+                    person.current_time = 0;
+                    person.last_clock = 0;
+
+                    bytes[0x68..0x6e].fill(0);
+                }
+            }
+        }
+        self.persons.initialized = true;
+    }
+    pub(crate) fn detach_person_actor_for_refresh(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: &mut crate::interpreter::Interpreter,
+        id: crate::actors::ActorId,
+    ) -> io::Result<()> {
+        let Some(actor) = self.actors.get(id) else {
+            return Ok(());
+        };
+        self.person_actor_calls_with_scripts(
+            assets,
+            Some(interpreter),
+            vec![crate::commands::actor_semantics::Call::DetachData {
+                actor: crate::commands::actor_semantics::ActorRef {
+                    index: id.index,
+                    number: actor.number,
+                    variant: actor.packed & 255,
+                },
+                mode: 2,
+            }],
+        )
+    }
+
+    pub(crate) fn release_person_assets(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        number: u16,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+        detach_actor: bool,
+    ) -> io::Result<()> {
+        use crate::commands::actor_semantics::{ActorRef, Call};
+        let Some(person) = self.persons.get(number) else {
+            return Ok(());
+        };
+        let includes = person.includes;
+        let mut calls = Vec::new();
+        for old in includes {
+            if old != 0 {
+                if let Some(id) = self.actors.find(old & 0xffff, (old >> 16) & 255) {
+                    calls.push(Call::DeleteCharacter {
+                        actor: ActorRef {
+                            index: id.index,
+                            number: old & 0xffff,
+                            variant: (old >> 16) & 255,
+                        },
+                        flags: 0,
+                    });
+                }
+            }
+        }
+        if let Some(id) = self.actors.find(number as u32, 0).filter(|_| detach_actor) {
+            calls.push(Call::DetachData {
+                actor: ActorRef {
+                    index: id.index,
+                    number: number as u32,
+                    variant: 0,
+                },
+                mode: 2,
+            });
+        }
+        self.person_actor_calls_with_scripts(assets, interpreter, calls)
+    }
+    pub(crate) fn finish_person_selection(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: &mut crate::interpreter::Interpreter,
+        number: u16,
+    ) -> io::Result<()> {
+        let p = self.persons.get(number).unwrap();
+        if p.previous_list != 0 && p.list == 0 {
+            if let Some(id) = self.actors.find(number as u32, 0) {
+                self.person_actor_calls_with_scripts(
+                    assets,
+                    Some(interpreter),
+                    vec![crate::commands::actor_semantics::Call::DeleteCharacter {
+                        actor: crate::commands::actor_semantics::ActorRef {
+                            index: id.index,
+                            number: number as u32,
+                            variant: 0,
+                        },
+                        flags: 1,
+                    }],
+                )?;
+                self.persons.get_mut(number).unwrap().map = 0;
+                self.sync_person_record(number);
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn sync_person_record(&mut self, number: u16) {
+        let Some(p) = self.persons.get(number) else {
+            return;
+        };
+        let Some(record) = self
+            .session_seed
+            .as_mut()
+            .and_then(|s| s.state.people.get_mut(number as u32))
+        else {
+            return;
+        };
+        let bytes = record.prefix_mut();
+        bytes[0x64..0x68].copy_from_slice(&p.current_time.to_le_bytes());
+        for (offset, value) in [
+            (0x70, p.list),
+            (0x72, p.previous_list),
+            (0x74, p.list_owner),
+            (0x78, p.map),
+        ] {
+            bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[0x76] = p.priority;
+        bytes[0x77] = p.model;
+    }
+    pub(crate) fn person_command(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: crate::commands::request::RequestOrigin,
+        c: &DecodedCommand,
+        values: Option<&mut ScriptValueAccess<'_>>,
+    ) -> io::Result<()> {
+        self.person_command_preaccepted(assets, origin, c, values, false, None)
+    }
+    pub(crate) fn person_command_preaccepted(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: crate::commands::request::RequestOrigin,
+        c: &DecodedCommand,
+        mut values: Option<&mut ScriptValueAccess<'_>>,
+        preaccepted: bool,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
+        self.initialize_person_records();
+        let explicit = c.argument & 1 != 0;
+        let raw = if explicit {
+            c.word(0)?
+        } else {
+            self.slot_defaults.0 as u32 | ((self.slot_defaults.1 as u32) << 16)
+        };
+        let number = self.resolve_inventory_character(if raw & 0xffff == 0 {
+            self.slot_defaults.0 as u32
+        } else {
+            raw & 0xffff
+        })? as u16;
+        let variant = (raw >> 16) & 255;
+        let offset = usize::from(explicit);
+        if self.persons.get(number).is_none() {
+            self.executed();
+            return Ok(());
+        }
+        match c.opcode {
+            0xc0 => {
+                let word = c.word(offset)?;
+                let list = word as u16;
+                let priority = (word >> 16) as u8;
+                let old = self.persons.get(number).unwrap();
+                let transition = self.map.time_transition.is_some();
+                if !preaccepted
+                    && (priority < old.priority || (transition && priority == old.priority))
+                {
+                    self.executed();
+                    return Ok(());
+                }
+                let previous_owner = old.list_owner;
+                if transition
+                    && previous_owner != 0
+                    && previous_owner != number
+                    && self.persons.selection.len() < 512
+                {
+                    self.persons.selection.push(Selection {
+                        person: previous_owner,
+                        slot: None,
+                    });
+                }
+                if self.persons.assets.is_none() {
+                    self.persons.assets = assets.person_schedule_assets()?;
+                }
+                let available = list == 0
+                    || self
+                        .persons
+                        .assets
+                        .as_ref()
+                        .is_some_and(|a| a.lists.contains_key(&(number, list)));
+                self.release_person_assets(assets, number, interpreter, true)?;
+                let p = self.persons.get_mut(number).unwrap();
+                p.list = 0;
+                p.list_owner = 0;
+                p.priority = 0;
+                p.schedule = None;
+                p.includes = [0; 2];
+                p.include_animations = [0; 2];
+                p.follow = 0;
+                p.flags[2] &= !1;
+                if available && list != 0 {
+                    p.list = list;
+                    p.list_owner = self.slot_defaults.0;
+                    p.priority = priority;
+                    p.flags[2] |= 1;
+                }
+                p.revision = p.revision.wrapping_add(1);
+                p.attributes &= !64;
+                if let Some(record) = self
+                    .session_seed
+                    .as_mut()
+                    .and_then(|s| s.state.people.get_mut(number as u32))
+                {
+                    record.prefix_mut()[0x68..0x6e].fill(0);
+                }
+                for p in &mut self.persons.people {
+                    if p.follow == number {
+                        p.follow = 0;
+                    }
+                }
+            }
+            0xc1 => {
+                let mut map = if c.argument & 2 != 0 {
+                    c.word(offset)? & 0xffff
+                } else {
+                    0
+                };
+                if c.argument & 6 == 6 {
+                    map = values
+                        .as_deref_mut()
+                        .ok_or_else(|| io::Error::other("person map requires script values"))?
+                        .get(map as i32)?;
+                }
+                if c.argument & 0x80 != 0 {
+                    if number != self.policy.current_character {
+                        map = 9999;
+                    } else if self.map.displayed != Some(map) {
+                        self.background_load(
+                            assets,
+                            origin,
+                            crate::background::BackgroundLoad {
+                                slot: 1,
+                                map,
+                                option: false,
+                            },
+                        )?;
+                        super::map_change::change_map(self, 1, 0x7f);
+                        self.pending_map_wait = Some(crate::wait::TriggerRecord {
+                            loading: Default::default(),
+                            kind: 9,
+                            argument: 0,
+                            flags: 0,
+                            payload: 0,
+                        });
+                    }
+                }
+                let p = self.persons.get_mut(number).unwrap();
+                if map == 9999 {
+                    p.flags[2] |= 16;
+                } else {
+                    p.flags[2] &= !16;
+                    p.map = map as u16;
+                }
+                self.persons.map_requests.push((number, 3));
+            }
+            0xc3 => self.persons.get_mut(number).unwrap().set_allow(
+                (c.argument >> 6) as i32,
+                ((c.argument >> 2) & 3) as i32 - 1,
+                ((c.argument >> 4) & 3) as i32 - 1,
+            ),
+            0xc4 => {
+                if variant != 0 {
+                    self.executed();
+                    return Ok(());
+                }
+                let a = c.word(offset)?;
+                let b = c.word(offset + 1)?;
+                let p = self.persons.get_mut(number).unwrap();
+                for (i, v) in [a as u16, (a >> 16) as u16, b as u16]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if v != 0xffff {
+                        p.animation_sets[i] = v as i16;
+                    }
+                }
+                let model = (b >> 16) as u8;
+                if model != 0 {
+                    p.model = model;
+                }
+                p.flags[2] = (p.flags[2] & !32) | ((c.argument >> 7) << 5);
+            }
+            0xc6 => {
+                if c.argument == 0 || number == 0 {
+                    return Ok(());
+                }
+                let follow = if c.argument & 4 != 0 {
+                    0
+                } else {
+                    let raw = if c.argument & 2 != 0 {
+                        c.word(offset)? & 0xffff
+                    } else {
+                        self.slot_defaults.0 as u32
+                    };
+                    self.resolve_inventory_character(if raw == 0 {
+                        self.slot_defaults.0 as u32
+                    } else {
+                        raw
+                    })? as u16
+                };
+                if c.argument & 4 == 0 && (follow == 0 || follow >= 305 || follow == number) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "native person follow error 10019",
+                    ));
+                }
+                self.persons.get_mut(number).unwrap().follow = follow;
+            }
+            0xc7 => {
+                let index = (c.argument >> 6) as usize;
+                if index < 2 {
+                    let (include, animation) = if c.argument & 2 != 0 {
+                        let character =
+                            self.resolve_inventory_character(c.word(offset)? & 0xffff)?;
+                        let attributes = c.word(offset + 1)?;
+                        (
+                            (character & 0xffff) | ((attributes & 255) << 24),
+                            (attributes >> 16) as u16,
+                        )
+                    } else {
+                        (0, 0)
+                    };
+                    let old = self.persons.get(number).unwrap().includes[index];
+                    if old != 0 {
+                        if let Some(id) = self.actors.find(old & 0xffff, (old >> 16) & 255) {
+                            self.person_actor_calls(
+                                assets,
+                                vec![crate::commands::actor_semantics::Call::DeleteCharacter {
+                                    actor: crate::commands::actor_semantics::ActorRef {
+                                        index: id.index,
+                                        number: old & 0xffff,
+                                        variant: (old >> 16) & 255,
+                                    },
+                                    flags: 0,
+                                }],
+                            )?;
+                        }
+                    }
+                    let p = self.persons.get_mut(number).unwrap();
+                    p.includes[index] = include;
+                    p.include_animations[index] = animation;
+                }
+            }
+            _ => {
+                self.unowned_family("person", c);
+                return Ok(());
+            }
+        }
+        self.sync_person_record(number);
+        self.executed();
+        Ok(())
+    }
+}

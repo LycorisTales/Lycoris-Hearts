@@ -1,0 +1,553 @@
+use crate::message::{
+    AttachMode, FontMetrics, MessageAsset, MessageDiagnostic, MessageEvent, MessagePacket,
+    MessageSnapshot, NameSource, PadInput, PageStyle, SpeakerEntry, TalkConfig, TalkRmfRequest,
+    TalkRuntime,
+    layout::{FixedPitch, SpacingTable},
+    talk::{NoVoiceSink, VoiceSink},
+};
+use std::{io, sync::Arc};
+
+/// Tokens one packet may carry before the walk refuses it. A shipped event-500
+/// packet is a few hundred; the bound exists so a corrupt stream cannot make
+/// the runtime allocate without limit.
+pub const MAX_PACKET_TOKENS: usize = 16_384;
+
+/// Counters a report prints beside the message results.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MessageStats {
+    pub windows_opened: u64,
+
+    pub packets_unresolved: u64,
+
+    pub pages_shown: u64,
+    /// Runs whose message phase stepped a live window.
+    pub ticks_stepped: u64,
+    /// Typed events drained to other subsystems.
+    pub events_raised: u64,
+
+    pub sounds_requested: u64,
+
+    pub face_requests: u64,
+    /// Message-family requests applied and reported.
+    pub requests_applied: u64,
+    pub requests_reported: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct TalkState {
+    pub runtime: TalkRuntime,
+    pub packet_bytes: Option<Arc<[u8]>>,
+    /// The selected packet's same-RMF name packets and local glyph tiles.
+    /// Every owned byte is behind an `Arc`, so world checkpoints retain one
+    /// attachment rather than copying it per tick.
+    pub message_asset: Option<MessageAsset>,
+    pub packet_index: u16,
+
+    pub stream_packet_index: u16,
+    pub attach_mode: AttachMode,
+    /// Script number that supplied a live slot-2 RMF attachment.
+    pub origin_script: Option<u32>,
+    /// The packet's own speaker table (`packet+0x08`), so a drained
+    /// `MessageEvent`'s 1-based speaker index resolves to a character without
+    /// re-walking the stream.
+    pub speakers: Vec<SpeakerEntry>,
+
+    pub pad: PadInput,
+    pub stats: MessageStats,
+    /// The last published snapshot, which is also what trigger type 4 reads.
+    pub snapshot: MessageSnapshot,
+    /// Events drained this Run, for the session's own routing.
+    pub events: Vec<MessageEvent>,
+    /// Diagnostics the runtime raised, drained per Run.
+    pub diagnostics: Vec<MessageDiagnostic>,
+
+    pub metrics: Option<FontMetrics>,
+}
+
+impl Default for TalkState {
+    fn default() -> Self {
+        let runtime = TalkRuntime::new(TalkConfig::default());
+        let snapshot = runtime.snapshot(0);
+        Self {
+            runtime,
+            packet_bytes: None,
+            message_asset: None,
+            packet_index: 0,
+            stream_packet_index: 0,
+            attach_mode: AttachMode::None,
+            origin_script: None,
+            speakers: Vec::new(),
+            pad: PadInput::none(),
+            stats: MessageStats::default(),
+            snapshot,
+            events: Vec::new(),
+            diagnostics: Vec::new(),
+            metrics: None,
+        }
+    }
+}
+
+impl TalkState {
+    pub fn attach_font(&mut self, assets: &mut dyn crate::world::EventAssets) -> Option<String> {
+        if self.metrics.is_some() {
+            return None;
+        }
+        let answer = assets.glyph_metrics().unwrap_or_else(|error| {
+            FontMetrics::Unavailable(format!(
+                "the provider could not read the basic font (disc file 26): {error}"
+            ))
+        });
+        let reason = answer.reason().map(str::to_owned);
+        self.metrics = Some(answer);
+        reason
+    }
+
+    /// The metrics this state lays pages with, or `None` while the provider
+    /// has not been asked or answered no font.
+    #[must_use]
+    pub fn font(&self) -> Option<&lycoris_formats::font::Font> {
+        self.metrics.as_ref().and_then(FontMetrics::font)
+    }
+
+    pub fn start_asset(
+        &mut self,
+        request: &TalkRmfRequest,
+        asset: MessageAsset,
+        tick: u64,
+        current_character: u16,
+    ) -> io::Result<bool> {
+        if self.runtime.window_open() {
+            return Ok(false);
+        }
+        let bytes = Arc::clone(&asset.packet);
+        self.runtime.config.file_slot = request.attach_mode.file_slot();
+        self.runtime.config.default_character = request.character;
+        self.runtime.config.raise_obi = request.raise_obi;
+
+        self.runtime.config.suppress_obi = !request.argument5;
+        self.attach_mode = request.attach_mode;
+        self.packet_index = request.packet;
+        self.stream_packet_index = request.packet;
+        let packet = MessagePacket::parse(
+            usize::from(request.packet),
+            &bytes,
+            self.runtime.config.initial_style,
+            MAX_PACKET_TOKENS,
+        )?;
+        self.diagnostics.extend(packet.diagnostics.iter().cloned());
+        self.speakers.clear();
+        self.speakers.extend(packet.speakers.iter().copied());
+
+        for speaker in &mut self.speakers {
+            if speaker.character == 0 {
+                *speaker = request.character;
+            } else if speaker.character == 0x26AC {
+                speaker.character = current_character;
+            }
+        }
+        let opened = self.runtime.start(&packet);
+        self.packet_bytes = opened.then(|| Arc::clone(&bytes));
+        self.message_asset = opened.then_some(asset);
+
+        for entry in &self.speakers {
+            self.events
+                .push(MessageEvent::RmfSpeakerInitialised { entry: *entry });
+        }
+        if opened {
+            self.stats.windows_opened = self.stats.windows_opened.saturating_add(1);
+        }
+        self.drain(tick);
+        self.resolve_snapshot_speaker();
+        self.validate_name_window(tick);
+        Ok(opened)
+    }
+
+    /// Backward-compatible single-packet start for providers and focused
+    /// runtimes that have no same-RMF name resources.
+    pub fn start(
+        &mut self,
+        request: &TalkRmfRequest,
+        bytes: Arc<[u8]>,
+        tick: u64,
+        current_character: u16,
+    ) -> io::Result<bool> {
+        self.start_asset(
+            request,
+            MessageAsset::packet_only(bytes),
+            tick,
+            current_character,
+        )
+    }
+
+    /// One message phase against the world's shared Knuth stream. The
+    /// balloon copies it for the duration of this phase, then returns every
+    /// jitter draw before any later world consumer can use the generator.
+    pub fn step_with_random(
+        &mut self,
+        sync: f32,
+        tick: u64,
+        auto_advance: bool,
+        session_confirm: bool,
+        voice: &mut dyn VoiceSink,
+        random: &mut crate::rng::EngineRandom,
+    ) -> io::Result<()> {
+        self.runtime.balloon.set_random_state(random);
+        let result = self.step_with(sync, tick, auto_advance, session_confirm, voice);
+        self.runtime.balloon.copy_random_state_to(random);
+        result
+    }
+
+    /// One Run's message phase with no audio owner and no session button.
+    pub fn step(&mut self, sync: f32, tick: u64, auto_advance: bool) -> io::Result<()> {
+        self.step_with(sync, tick, auto_advance, false, &mut NoVoiceSink)
+    }
+
+    pub fn step_with(
+        &mut self,
+        sync: f32,
+        tick: u64,
+        auto_advance: bool,
+        session_confirm: bool,
+        voice: &mut dyn VoiceSink,
+    ) -> io::Result<()> {
+        self.events.clear();
+        self.diagnostics.clear();
+        let Some(bytes) = self.packet_bytes.clone() else {
+            self.snapshot = self.runtime.snapshot(tick);
+            self.resolve_snapshot_speaker();
+            return Ok(());
+        };
+        if !self.runtime.window_open() {
+            self.packet_bytes = None;
+            self.snapshot = self.runtime.snapshot(tick);
+            self.resolve_snapshot_speaker();
+            return Ok(());
+        }
+        self.runtime.config.sync = sync;
+        let packet = MessagePacket::parse(
+            usize::from(self.stream_packet_index),
+            &bytes,
+            self.runtime.config.initial_style,
+            MAX_PACKET_TOKENS,
+        )?;
+
+        self.pad = if session_confirm || (auto_advance && self.runtime.waits_forever()) {
+            PadInput::press()
+        } else {
+            PadInput::none()
+        };
+
+        let font = match self.metrics.as_ref() {
+            Some(FontMetrics::Attached(font)) => Some(Arc::clone(font)),
+            Some(FontMetrics::Unavailable(_)) | None => None,
+        };
+        match font.as_deref() {
+            Some(font) => {
+                self.runtime
+                    .step_with(&packet, &SpacingTable::new(font), self.pad, voice)?;
+            }
+            None => {
+                self.runtime
+                    .step_with(&packet, &FixedPitch, self.pad, voice)?;
+            }
+        }
+        self.stats.ticks_stepped = self.stats.ticks_stepped.saturating_add(1);
+        self.drain(tick);
+        self.resolve_snapshot_speaker();
+        self.validate_name_window(tick);
+        if !self.runtime.window_open() {
+            self.packet_bytes = None;
+            self.message_asset = None;
+        }
+        Ok(())
+    }
+
+    /// Select the RMF packet and token pointed to by a taken Jump before
+    /// the world resolves its Proper records for this same Run.
+    pub fn retarget_jump(&mut self, target: u32) -> io::Result<()> {
+        let asset = self.message_asset.as_ref().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "WG05: Jump has no attached RMF")
+        })?;
+        let resource = asset.resource_bytes.as_deref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "WG05: Jump has no RMF resource bytes",
+            )
+        })?;
+        let base = lycoris_formats::rmf::find_magic(resource).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "WG05: attached RMF has no RMF1 header",
+            )
+        })?;
+        let payload = &resource[base..];
+        let table_base = asset
+            .table_base
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "WG05: attached RMF has no table layout",
+                )
+            })?
+            .offset();
+        let read32 = |offset: usize| -> io::Result<u32> {
+            let bytes: [u8; 4] = payload
+                .get(offset..offset + 4)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "WG05: truncated RMF table")
+                })?
+                .try_into()
+                .unwrap();
+            Ok(u32::from_le_bytes(bytes))
+        };
+        let count = usize::try_from(read32(0x10)?).map_err(io::Error::other)?;
+        if count > 65_536
+            || table_base
+                .checked_add(count.saturating_mul(4))
+                .is_none_or(|end| end > payload.len())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "WG05: invalid RMF packet count",
+            ));
+        }
+        let target = usize::try_from(target).map_err(io::Error::other)?;
+        let mut selected: Option<(usize, usize)> = None;
+        let mut end = payload.len();
+        for index in 0..count {
+            let offset =
+                usize::try_from(read32(table_base + index * 4)?).map_err(io::Error::other)?;
+            if offset == u32::MAX as usize || offset > payload.len() {
+                continue;
+            }
+            if offset <= target && selected.is_none_or(|(_, before)| offset > before) {
+                selected = Some((index, offset));
+            }
+            if offset > target {
+                end = end.min(offset);
+            }
+        }
+        let (index, start) = selected.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "WG05: Jump target is before all packets",
+            )
+        })?;
+        let raw = payload.get(start..end).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "WG05: Jump target packet is truncated",
+            )
+        })?;
+        let original = MessagePacket::parse(
+            usize::from(self.packet_index),
+            &asset.packet,
+            self.runtime.config.initial_style,
+            MAX_PACKET_TOKENS,
+        )?;
+        let destination = MessagePacket::parse(
+            index,
+            raw,
+            self.runtime.config.initial_style,
+            MAX_PACKET_TOKENS,
+        )?;
+        if original.speakers != destination.speakers {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "WG05: Jump target packet speaker table differs from source",
+            ));
+        }
+        let relative = target - start;
+        let cursor = destination
+            .tokens
+            .iter()
+            .position(|token| token.offset == relative)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "WG05: Jump target is not a reachable record boundary",
+                )
+            })?;
+        self.stream_packet_index = u16::try_from(index).map_err(io::Error::other)?;
+        self.packet_bytes = Some(Arc::from(raw));
+        self.runtime.set_jump_cursor(cursor);
+        Ok(())
+    }
+
+    pub fn resume_jump(
+        &mut self,
+        target: Option<u32>,
+        tick: u64,
+        voice: &mut dyn VoiceSink,
+    ) -> io::Result<()> {
+        self.events.clear();
+        self.diagnostics.clear();
+        if let Some(target) = target {
+            self.retarget_jump(target)?;
+        }
+        let bytes = self.packet_bytes.clone().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "WG05: Jump lost the active packet",
+            )
+        })?;
+        let packet = MessagePacket::parse(
+            usize::from(self.stream_packet_index),
+            &bytes,
+            self.runtime.config.initial_style,
+            MAX_PACKET_TOKENS,
+        )?;
+        let font = match self.metrics.as_ref() {
+            Some(FontMetrics::Attached(font)) => Some(Arc::clone(font)),
+            Some(FontMetrics::Unavailable(_)) | None => None,
+        };
+        match font.as_deref() {
+            Some(font) => {
+                self.runtime
+                    .resume_after_jump(&packet, &SpacingTable::new(font), voice)?
+            }
+            None => self
+                .runtime
+                .resume_after_jump(&packet, &FixedPitch, voice)?,
+        }
+        self.drain(tick);
+        self.resolve_snapshot_speaker();
+        self.validate_name_window(tick);
+        if !self.runtime.window_open() {
+            self.packet_bytes = None;
+            self.message_asset = None;
+        }
+        Ok(())
+    }
+
+    pub fn release_resource(&mut self, tick: u64, voice: &mut dyn VoiceSink) {
+        self.runtime.rmf_exit(voice);
+        self.packet_bytes = None;
+        self.message_asset = None;
+        self.origin_script = None;
+        self.drain(tick);
+    }
+
+    fn drain(&mut self, tick: u64) {
+        let before = self.events.len();
+        self.runtime.take_events(&mut self.events);
+        for event in self.events.get(before..).unwrap_or_default() {
+            self.stats.events_raised = self.stats.events_raised.saturating_add(1);
+            match event {
+                MessageEvent::PageStarted { .. } => {
+                    self.stats.pages_shown = self.stats.pages_shown.saturating_add(1);
+                }
+                MessageEvent::PlaySound { .. } => {
+                    self.stats.sounds_requested = self.stats.sounds_requested.saturating_add(1);
+                }
+                MessageEvent::Face { .. }
+                | MessageEvent::Speak { .. }
+                | MessageEvent::SpeakingCycle { .. }
+                | MessageEvent::EyeNumber { .. }
+                | MessageEvent::EyeMove { .. }
+                | MessageEvent::Emotion { .. } => {
+                    self.stats.face_requests = self.stats.face_requests.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+        self.diagnostics
+            .extend(self.runtime.diagnostics().iter().cloned());
+        self.snapshot = self.runtime.snapshot(tick);
+    }
+
+    fn resolve_snapshot_speaker(&mut self) {
+        let Some((index, _)) = self.snapshot.speaker else {
+            return;
+        };
+        if let Some(entry) = self.speakers.get(index).copied() {
+            self.snapshot.speaker = Some((index, entry));
+        }
+    }
+
+    fn validate_name_window(&mut self, tick: u64) {
+        let Some(window) = self.snapshot.name_window else {
+            return;
+        };
+        if window.source() != NameSource::RmfPacket {
+            return;
+        }
+        let resolved = self
+            .message_asset
+            .as_ref()
+            .and_then(|asset| asset.simple_packet(window.message));
+        if resolved.is_some() {
+            return;
+        }
+        self.runtime.clear_name_window();
+        self.snapshot = self.runtime.snapshot(tick);
+        self.resolve_snapshot_speaker();
+        self.diagnostics
+            .push(MessageDiagnostic::NamePacketUnresolved {
+                code: "message.name.packet_unresolved",
+                packet: window.message,
+            });
+    }
+
+    /// The same-RMF packet selected by the live name request.
+    #[must_use]
+    pub fn name_packet(&self) -> Option<Arc<[u8]>> {
+        let window = self.snapshot.name_window?;
+        if window.source() != NameSource::RmfPacket {
+            return None;
+        }
+        self.message_asset
+            .as_ref()?
+            .simple_packet(window.message)
+            .cloned()
+    }
+
+    /// The RMF-local tile block installed for the live attachment.
+    #[must_use]
+    pub fn local_name_tiles(&self) -> Option<Arc<lycoris_formats::font::TilePage>> {
+        self.message_asset
+            .as_ref()
+            .and_then(|asset| asset.local_tiles.clone())
+    }
+
+    #[must_use]
+    pub fn blocking(&self, flags: u16) -> bool {
+        self.snapshot.blocking(flags)
+    }
+
+    /// The heap this state retains, on top of `size_of::<Self>()`.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        self.runtime.retained_proper_bytes()
+            + self.packet_bytes.as_ref().map_or(0, |bytes| bytes.len())
+            + self.message_asset.as_ref().map_or(0, |asset| {
+                asset
+                    .simple_packets
+                    .values()
+                    .map(|bytes| bytes.len())
+                    .sum::<usize>()
+                    + asset.resource_bytes.as_ref().map_or(0, |bytes| bytes.len())
+                    + asset.local_tiles.as_ref().map_or(0, |tiles| {
+                        tiles.tile_count() * lycoris_formats::font::TILE_BYTES
+                            + tiles.trailing().len()
+                    })
+            })
+            + self.events.capacity() * std::mem::size_of::<MessageEvent>()
+            + self.snapshot.portraits.capacity()
+                * std::mem::size_of::<crate::message::PortraitState>()
+            + self.speakers.capacity() * std::mem::size_of::<SpeakerEntry>()
+    }
+}
+
+#[must_use]
+pub fn slot_speaker(defaults: (u16, u16)) -> SpeakerEntry {
+    SpeakerEntry {
+        character: defaults.0,
+        variant: defaults.1,
+    }
+}
+
+#[must_use]
+pub fn initial_style() -> PageStyle {
+    PageStyle::default()
+}

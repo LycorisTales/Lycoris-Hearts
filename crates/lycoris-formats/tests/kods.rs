@@ -1,0 +1,118 @@
+use lycoris_formats::kods::{Kods, Slice};
+fn table(control: u32, entries: &[u32]) -> Vec<u8> {
+    let mut bytes = b"Kods".to_vec();
+    bytes.extend_from_slice(&control.to_le_bytes());
+    for entry in entries {
+        if (control >> 20) & 3 == 1 {
+            bytes.extend_from_slice(&(*entry as u16).to_le_bytes());
+        } else {
+            bytes.extend_from_slice(&entry.to_le_bytes());
+        }
+    }
+    bytes
+}
+#[test]
+fn internal_sparse_aliases_and_second_table() -> std::io::Result<()> {
+    let mut bytes = vec![0; 3];
+    bytes.extend(table(0x2011_0004, &[0, 0xffff, 0, 2, 7, 8, 9, 10]));
+    bytes.extend_from_slice(b"abcdef");
+    let k = Kods::parse(&bytes, 3)?;
+    assert_eq!(k.payload_offset, 27);
+    assert_eq!(k.internal_address(0)?, Some(27));
+    assert_eq!(k.internal_address(1)?, None);
+    assert_eq!(k.internal_address(2)?, Some(27));
+    assert_eq!(k.internal_address(3)?, Some(31));
+    assert_eq!(k.raw(3, true)?, 10);
+    assert!(k.internal_address(4).is_err());
+    Ok(())
+}
+#[test]
+fn external_immediate_end_zero_alias_and_terminator() -> std::io::Result<()> {
+    let bytes = table(0x000b_0004, &[0, 2, 2, 3]);
+    let k = Kods::parse(&bytes, 0)?;
+    assert_eq!(k.external_span(0, 6144)?, Some(0..4096));
+    assert_eq!(k.external_span(1, 6144)?, Some(4096..4096));
+    assert_eq!(k.external_span(2, 6144)?, Some(4096..6144));
+    assert!(k.external_span(3, 6144).is_err());
+    assert!(k.external_span(2, 6143).is_err());
+    assert!(k.internal_address(0).is_err());
+    let bytes = table(4, &[0, u32::MAX, 3, 2]);
+    let k = Kods::parse(&bytes, 0)?;
+    assert!(k.external_span(0, 100).is_err());
+    assert_eq!(k.external_span(1, 100)?, None);
+    assert!(k.external_span(2, 100).is_err());
+    Ok(())
+}
+#[test]
+fn rejects_truncation_ram_width_and_large_offsets() -> std::io::Result<()> {
+    for control in [0x8000_0001, 0x0020_0001, 0x0030_0001, 0x2000_0002] {
+        assert!(Kods::parse(&table(control, &[0]), 0).is_err());
+    }
+    assert!(Kods::parse(b"Kods", 0).is_err());
+    assert!(Kods::parse(b"", usize::MAX).is_err());
+    let bytes = table(0x000f_0002, &[0xffff_fffe, 0xffff_fffe]);
+    let k = Kods::parse(&bytes, 0)?;
+    assert!(k.internal_address(0).is_err());
+    let offset = 0xffff_fffeu64 << 15;
+    assert_eq!(k.external_span(0, offset)?, Some(offset..offset));
+    assert!(k.raw(0, true).is_err());
+    Ok(())
+}
+fn slices(control: u32, entries: &[u32], payload: usize) -> std::io::Result<Vec<Slice>> {
+    let mut bytes = table(control, entries);
+    bytes.resize(bytes.len() + payload, 0);
+    Kods::parse(&bytes, 0)?.internal_slices()
+}
+fn expect(slices: &[Slice]) -> Vec<(usize, usize, usize, usize)> {
+    slices
+        .iter()
+        .map(|slice| (slice.slot, slice.offset, slice.bytes, slice.canonical))
+        .collect()
+}
+#[test]
+fn aliased_runs_share_one_payload_and_name_their_highest_slot() -> std::io::Result<()> {
+    // Two runs of two. Sizing in slot order would give slots 0 and 2 zero bytes
+    // and every `if size` caller would drop them (audit finding 2).
+    let two = slices(4, &[0, 0, 4, 4], 8)?;
+    assert_eq!(
+        expect(&two),
+        [(0, 24, 4, 1), (1, 24, 4, 1), (2, 28, 4, 3), (3, 28, 4, 3)]
+    );
+    // Person 232's shape: four numbers answered by one payload, canonical 4.
+    let four = slices(6, &[0, 4, 4, 4, 4, 12], 16)?;
+    assert_eq!(
+        expect(&four),
+        [
+            (0, 32, 4, 0),
+            (1, 36, 8, 4),
+            (2, 36, 8, 4),
+            (3, 36, 8, 4),
+            (4, 36, 8, 4),
+            (5, 44, 4, 5)
+        ]
+    );
+    Ok(())
+}
+#[test]
+fn empty_and_out_of_order_slots_are_never_renumbered() -> std::io::Result<()> {
+    // Slot 1 is a sentinel and slot 2 points behind slot 0; the run {0, 3} is
+    // still canonical 3, and slot 3 keeps its number rather than becoming 2.
+    let mixed = slices(4, &[4, u32::MAX, 0, 4], 8)?;
+    assert_eq!(
+        expect(&mixed),
+        [(0, 28, 4, 3), (2, 24, 4, 2), (3, 28, 4, 3)]
+    );
+    // A table whose slots all alias one offset answers every number with it.
+    let single = slices(3, &[0, 0, 0], 6)?;
+    assert_eq!(
+        expect(&single),
+        [(0, 20, 6, 2), (1, 20, 6, 2), (2, 20, 6, 2)]
+    );
+    // The external side keeps empty spans addressable at their own slot, which
+    // is the distinction "no such entry" versus "empty span" the engine makes.
+    let bytes = table(4, &[0, 1, 1, 2]);
+    let k = Kods::parse(&bytes, 0)?;
+    assert_eq!(k.external_span(1, 2)?, Some(1..1));
+    assert_eq!(k.external_span(2, 2)?, Some(1..2));
+    Ok(())
+}

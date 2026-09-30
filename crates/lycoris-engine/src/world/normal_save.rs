@@ -1,0 +1,114 @@
+use super::World;
+use crate::normal_save::SaveGame;
+use std::io;
+
+impl World {
+    /// Build an ordinary save from the running field. The caller must stop the
+    /// worker at a completed Run boundary, after sync_session_seed publishes
+    /// the interpreter flags/values and world clock.
+    pub fn capture_normal_save(&self) -> io::Result<SaveGame> {
+        if !self.field_active || self.map.transition.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "normal save requires a settled field",
+            ));
+        }
+        if self.application.task_readiness(2) != 4 {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "normal save requires ready field task 2",
+            ));
+        }
+        let map = self.map.displayed.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "normal save has no displayed field map",
+            )
+        })?;
+        let map = u16::try_from(map)
+            .ok()
+            .filter(|map| *map <= 0x03ff)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "normal save map exceeds packed field range",
+                )
+            })?;
+        let seed = self.session_seed.as_ref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "normal save has no persistent game state",
+            )
+        })?;
+        if seed.state.config.flags() != seed.state.flags
+            || seed.state.config.global_values() != seed.state.global_values
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "normal save was requested before script state publication",
+            ));
+        }
+        let playtime = self
+            .playtime
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "normal save has no ps task playtime",
+                )
+            })?
+            .seconds();
+        let character = u32::from(seed.state.config.current_character());
+        let hero = self
+            .actors
+            .find(character, 0)
+            .and_then(|id| self.actors.get(id))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "normal save has no live hero actor",
+                )
+            })?;
+        let mut state = seed.state.clone();
+        state.normalize_normal_save();
+        state.config.set_world_clock(self.map.world_clock);
+        // Native cfg+84A names the current field map and entry stand. Host
+        // saving resumes the live hero pose through stand zero, which reads
+        // cfg+810/+820 on field entry rather than a stale entrance stand.
+        state.config.set_field_map_and_stand(map, 0);
+
+        let position = hero.local_position();
+        state
+            .config
+            .set_hero_position([position.x, position.y, position.z, 1.0]);
+
+        let posture = hero.rotate.target_euler_for_save();
+        state
+            .config
+            .set_hero_posture([posture[0], posture[1], posture[2], 0.0]);
+        Ok(SaveGame {
+            native_header_crc: None,
+            build: self.build,
+            playtime,
+            state,
+        })
+    }
+
+    pub fn prepare_normal_save(&mut self) -> io::Result<SaveGame> {
+        let saved = self.capture_normal_save()?;
+        let config = &saved.state.config;
+        let (map, stand) = config.field_map_and_stand();
+        let position = config.hero_position().map(f32::from_bits);
+        let posture = config.hero_posture().map(f32::from_bits);
+        // EntryContext is the runtime mirror of cfg+84A/+810/+820. Keep it
+        // coherent with the native config writes before the next script Run.
+        let seed = self.session_seed.as_mut().expect("capture checked seed");
+
+        seed.state.config.set_field_map_and_stand(map, stand);
+        seed.state.config.set_hero_position(position);
+        seed.state.config.set_hero_posture(posture);
+        self.entry_context.set_map(map);
+        self.entry_context.set_stand(u32::from(stand));
+        self.entry_context.set_saved(Some(position), Some(posture));
+        Ok(saved)
+    }
+}

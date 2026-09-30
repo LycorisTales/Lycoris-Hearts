@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.md text eol=lf
+*.wgsl text eol=lf
+*.json text eol=lf
+*.cmd text eol=crlf
+*.png binary
+*.bin binary

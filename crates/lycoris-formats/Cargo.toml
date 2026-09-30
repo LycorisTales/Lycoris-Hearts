@@ -1,0 +1,22 @@
+[package]
+# Integration modules share suite executables; tests/suite.rs checks registration.
+autotests = false
+name = "lycoris-formats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+# BSD-2-Clause applies to the Play! adaptation. See third-party notices.
+[dependencies]
+lycoris-core.workspace = true
+serde.workspace = true
+[lints]
+workspace = true
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+[[test]]
+name = "robustness"
+path = "tests/robustness.rs"

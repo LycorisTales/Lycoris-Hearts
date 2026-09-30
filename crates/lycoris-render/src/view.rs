@@ -1,0 +1,647 @@
+use lycoris_assets::{
+    camera::{CameraProjectionState, FrustumPlanes},
+    shadow::CameraProjectionFields,
+    skin::MatrixRows,
+};
+use std::io;
+
+pub const CLIP_WINDOW_SPAN: f32 = f32::from_bits(0x457f_a000);
+
+pub const CLIP_WINDOW_CENTRE: f32 = f32::from_bits(0x4500_0000);
+
+pub const DEFAULT_FOV: f32 = f32::from_bits(0x3f32_b8c2);
+
+pub const SCAN_CORRECTION: f32 = f32::from_bits(0x3f89_2492);
+
+pub const ASPECT_FOUR_THIRDS: f32 = f32::from_bits(0x3faa_aaab);
+
+pub const WIDESCREEN_ASPECT_GAIN: f32 = f32::from_bits(0x3faa_aaaa);
+
+pub const WIDESCREEN_ANGLE_GAIN: f32 = f32::from_bits(0x3fe3_8e39);
+
+pub const OVERLAY_WIDE_HORIZONTAL_SCALE: f32 = f32::from_bits(0x3f3f_d9a1);
+
+pub const OVERLAY_WIDE_ATTRIBUTE: u32 = 0x0800_0000;
+
+pub const SCREEN_CENTRE: f32 = f32::from_bits(0x4500_0000);
+
+pub const GS_DEPTH_AT_FAR: f32 = 0.0;
+
+pub const GS_DEPTH_AT_NEAR: f32 = 15_728_639.0;
+
+fn unsupported(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, message)
+}
+
+fn finite(values: impl IntoIterator<Item = f32>, message: &'static str) -> io::Result<()> {
+    if values.into_iter().all(f32::is_finite) {
+        Ok(())
+    } else {
+        Err(unsupported(message))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenPlacement {
+    pub centre_284: f32,
+
+    pub centre_288: f32,
+
+    pub shake_3f0: f32,
+
+    pub shake_3f4: f32,
+
+    pub depth_3cc: f32,
+
+    pub depth_3d0: f32,
+}
+
+impl Default for ScreenPlacement {
+    fn default() -> Self {
+        Self {
+            centre_284: SCREEN_CENTRE,
+            centre_288: SCREEN_CENTRE,
+            shake_3f0: 0.,
+            shake_3f4: 0.,
+            depth_3cc: GS_DEPTH_AT_FAR,
+            depth_3d0: GS_DEPTH_AT_NEAR,
+        }
+    }
+}
+
+impl ScreenPlacement {
+    #[must_use]
+    pub fn offsets(&self) -> [f32; 2] {
+        [
+            self.centre_284 - self.shake_3f0,
+            self.centre_288 - self.shake_3f4,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayMode {
+    /// Bit clear: preserve the authored cut aspect.
+    FourThree,
+    /// Bit set: the half-angle widens to `(2/3)*fov` and the picture is
+    /// squeezed anamorphically.
+    SixteenNine,
+}
+
+impl DisplayMode {
+    #[must_use]
+    pub fn display_aspect(self) -> f32 {
+        match self {
+            Self::FourThree => 4.0 / 3.0,
+            Self::SixteenNine => 16.0 / 9.0,
+        }
+    }
+
+    #[must_use]
+    pub fn from_config_byte(byte: u8) -> Self {
+        match lycoris_engine::camera_runtime::DisplayMode::from_config_byte(byte) {
+            lycoris_engine::camera_runtime::DisplayMode::SixteenNine => Self::SixteenNine,
+            lycoris_engine::camera_runtime::DisplayMode::FourThree => Self::FourThree,
+        }
+    }
+
+    #[must_use]
+    pub fn overlay_horizontal_scale(self) -> f32 {
+        match self {
+            Self::FourThree => 1.0,
+            Self::SixteenNine => OVERLAY_WIDE_HORIZONTAL_SCALE,
+        }
+    }
+}
+
+#[must_use]
+pub fn overlay_wide_plane_rect(mode: DisplayMode, rect: [f64; 4]) -> [f64; 4] {
+    let scale = f64::from(mode.overlay_horizontal_scale());
+    [rect[0] * scale, rect[1], rect[2] * scale, rect[3]]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewerPolicy {
+    /// The console's own presentation: the whole 448-line display buffer is
+    /// scanned out and a 16:9 picture is anamorphic.
+    #[default]
+    Anamorphic,
+    /// A viewer-only 16:9 letterbox: `336 = 448 * 3 / 4` centred rows, which
+    /// scans to canvas rows 60..419. Measured from console screenshots before
+    /// the copy packet was located, and **contradicted** by it; selecting this
+    /// is a departure a report must declare.
+    Letterbox,
+}
+
+impl ViewerPolicy {
+    /// `(first_row, rows)` of the 448-line display buffer the framebuffer
+    /// occupies under this policy.
+    ///
+    /// [`Self::Anamorphic`] is `[0, 448]` in both display modes — what the
+    /// copy primitive does. Only `Letterbox` + [`DisplayMode::SixteenNine`]
+    /// produces the historical `[56, 336]`.
+    #[must_use]
+    pub fn display_buffer_rows(self, mode: DisplayMode) -> [u32; 2] {
+        match (self, mode) {
+            (Self::Anamorphic, _) | (Self::Letterbox, DisplayMode::FourThree) => [0, 448],
+            (Self::Letterbox, DisplayMode::SixteenNine) => [56, 336],
+        }
+    }
+}
+
+pub fn apply_system_zoom(
+    state: &mut CameraProjectionState,
+    mode: DisplayMode,
+    zoom_base: f32,
+) -> io::Result<()> {
+    finite(
+        [zoom_base, state.ratio_27c, state.angle_260],
+        "nonfinite system zoom input",
+    )?;
+    if mode == DisplayMode::FourThree {
+        state.scale_258 = zoom_base;
+        return Ok(());
+    }
+
+    let half = state.angle_260 / 2.0;
+    let wide_half = lycoris_engine::camera_runtime::widescreen_half_angle(half);
+
+    let wide_tangent = lycoris_engine::camera_runtime::libm::tanf(wide_half);
+    let tangent = lycoris_engine::camera_runtime::libm::tanf(half);
+    if wide_tangent == 0. {
+        return Err(unsupported("singular widescreen zoom half-angle"));
+    }
+
+    let zoom = zoom_base * (tangent / wide_tangent);
+
+    let ratio = lycoris_engine::camera_runtime::widescreen_aspect(state.ratio_27c);
+    finite([half, wide_half, zoom, ratio], "widescreen zoom overflow")?;
+    state.scale_258 = zoom;
+    state.ratio_27c = ratio;
+    Ok(())
+}
+
+pub fn system_zoom_base(state: &CameraProjectionState, mode: DisplayMode) -> io::Result<f32> {
+    finite(
+        [state.scale_258, state.angle_260],
+        "nonfinite system zoom state",
+    )?;
+    if mode == DisplayMode::FourThree {
+        return Ok(state.scale_258);
+    }
+    Ok(lycoris_engine::camera_runtime::WIDESCREEN_ZOOM_BASE)
+}
+
+#[must_use]
+pub fn system_aspect(width: f32, height: f32) -> f32 {
+    use lycoris_engine::camera_runtime::r5900;
+    r5900::div(
+        r5900::mul(ASPECT_FOUR_THIRDS, r5900::mul(SCAN_CORRECTION, height)),
+        width,
+    )
+}
+
+#[must_use]
+pub fn resolve_near(state: &CameraProjectionState, scale_x: f32) -> f32 {
+    if state.flag_3dd != 0 {
+        crate::near_clip::auto_near_plane(scale_x)
+    } else {
+        state.viewport_290[2]
+    }
+}
+
+/// One camera resolved for a frame: the view matrix, the screen scales, the
+/// near plane the `+0x3DD` rule selected, and every matrix built from them.
+#[derive(Debug, Clone, Copy)]
+pub struct GameCamera {
+    projection: CameraProjectionState,
+    placement: ScreenPlacement,
+    world: MatrixRows,
+    view: MatrixRows,
+    scale_x: f32,
+    scale_y: f32,
+}
+
+impl GameCamera {
+    pub fn new(
+        state: &CameraProjectionState,
+        placement: ScreenPlacement,
+        world: &MatrixRows,
+    ) -> io::Result<Self> {
+        finite(
+            world.iter().flatten().copied(),
+            "nonfinite camera world matrix",
+        )?;
+        finite(
+            [
+                placement.centre_284,
+                placement.centre_288,
+                placement.shake_3f0,
+                placement.shake_3f4,
+                placement.depth_3cc,
+                placement.depth_3d0,
+            ],
+            "nonfinite screen placement",
+        )?;
+        let scale_x = CameraProjectionFields {
+            field_254: state.scale_254,
+            field_258: state.scale_258,
+            angle_260: state.angle_260,
+            viewport_290: state.viewport_290[0],
+            viewport_2a0: state.viewport_2a0[0],
+        }
+        .scale_278()?;
+
+        let scale_y = state.ratio_27c * scale_x;
+        finite([scale_x, scale_y], "camera screen scale overflow")?;
+        let mut projection = *state;
+        projection.viewport_290[2] = resolve_near(state, scale_x);
+        let near = projection.viewport_290[2];
+        let far = projection.viewport_2a0[2];
+        finite([near, far], "nonfinite camera depth window")?;
+        // Both are already known finite, so the negated comparisons are total.
+        if near <= 0. || far <= near {
+            return Err(unsupported("camera depth window is not near < far"));
+        }
+        Ok(Self {
+            projection,
+            placement,
+            world: *world,
+            view: lycoris_assets::skin::inverse_rotate_matrix(world),
+            scale_x,
+            scale_y,
+        })
+    }
+
+    /// The camera's evaluated world matrix, as supplied.
+    #[must_use]
+    pub fn world(&self) -> &MatrixRows {
+        &self.world
+    }
+
+    #[must_use]
+    pub fn view(&self) -> &MatrixRows {
+        &self.view
+    }
+
+    /// The projection state with `+0x298` already resolved. Feed *this* to
+    /// [`CameraProjectionState::prepare_frustum`] or
+    /// [`CameraProjectionState::frustum_planes`]; the stored state still holds
+    /// the authored placeholder when `+0x3DD` is set.
+    #[must_use]
+    pub fn projection_state(&self) -> &CameraProjectionState {
+        &self.projection
+    }
+
+    /// The screen placement this camera was built with.
+    #[must_use]
+    pub fn placement(&self) -> &ScreenPlacement {
+        &self.placement
+    }
+
+    #[must_use]
+    pub fn screen_scales(&self) -> [f32; 2] {
+        [self.scale_x, self.scale_y]
+    }
+
+    #[must_use]
+    pub fn near(&self) -> f32 {
+        self.projection.viewport_290[2]
+    }
+
+    #[must_use]
+    pub fn far(&self) -> f32 {
+        self.projection.viewport_2a0[2]
+    }
+
+    /// The visible GS window `[x0, y0, x1, y1]` — `+0x290`/`+0x2A0` xy.
+    #[must_use]
+    pub fn window(&self) -> [f32; 4] {
+        [
+            self.projection.viewport_290[0],
+            self.projection.viewport_290[1],
+            self.projection.viewport_2a0[0],
+            self.projection.viewport_2a0[1],
+        ]
+    }
+
+    /// The render target size the window implies, in GS pixels.
+    #[must_use]
+    pub fn framebuffer_size(&self) -> [f32; 2] {
+        let [x0, y0, x1, y1] = self.window();
+        [x1 - x0, y1 - y0]
+    }
+
+    /// XYOFFSET window minimum. The 576x416 target uses (1760.0, 1840.0), matching the viewport origin.
+    #[must_use]
+    pub fn gs_offset(&self) -> [f32; 2] {
+        [
+            self.projection.viewport_290[0],
+            self.projection.viewport_290[1],
+        ]
+    }
+
+    /// `SCISSOR` as `[x0, x1, y0, y1]` inclusive framebuffer pixels — the same
+    /// savestate reads `0..575 x 0..415`, i.e. the window span less one.
+    /// Errors rather than truncating a non-integral or empty window.
+    pub fn gs_scissor(&self) -> io::Result<[u16; 4]> {
+        let [width, height] = self.framebuffer_size();
+        let edge = |span: f32| -> io::Result<u16> {
+            if !span.is_finite() || !(1. ..=4096.).contains(&span) || span.fract() != 0. {
+                return Err(unsupported(
+                    "GS scissor span is not a whole 1..=4096 window",
+                ));
+            }
+            Ok(span as u16 - 1)
+        };
+        Ok([0, edge(width)?, 0, edge(height)?])
+    }
+
+    /// The `EngineFrustum` policy for this camera: the resolved near plane and
+    /// both side bands, with no legacy guard band.
+    #[must_use]
+    pub fn clip_policy(&self) -> crate::near_clip::ClipPolicy {
+        crate::near_clip::ClipPolicy::EngineFrustum {
+            near_z: self.near(),
+            screen_scales: Some(self.screen_scales()),
+            guard: None,
+        }
+    }
+
+    /// `view * model`, with row 2 negated, as [`crate::near_clip::ClipRecord`]
+    /// wants it: that module's `view_depth` negates row 2 because its rows come
+    /// from a GL-style view. Row 1's sign is immaterial — the band test takes
+    /// an absolute value.
+    #[must_use]
+    pub fn clip_rows(&self, model: &MatrixRows) -> [[f32; 4]; 3] {
+        let product = lycoris_assets::transform::multiply_rows(&self.view, model);
+        [product[0], product[1], product[2].map(|v| -v)]
+    }
+
+    /// The ten VU0 object-culling planes, from the *resolved* state.
+    pub fn frustum_planes(&self) -> io::Result<FrustumPlanes> {
+        self.projection.frustum_planes(&self.world)
+    }
+
+    pub fn screen_matrix(&self) -> io::Result<MatrixRows> {
+        let [dx, dy] = self.placement.offsets();
+        let (near, far) = (self.near(), self.far());
+        let span = far - near;
+        if span == 0. {
+            return Err(unsupported("degenerate camera depth window"));
+        }
+        let (ox, oy) = (self.placement.depth_3cc, self.placement.depth_3d0);
+
+        let depth_numerator = (ox * far) - (oy * near);
+        let offset_numerator = (far * near) * (oy - ox);
+        let matrix = [
+            [self.scale_x, 0., dx, 0.],
+            [0., self.scale_y, dy, 0.],
+            [0., 0., depth_numerator / span, offset_numerator / span],
+            [0., 0., 1., 0.],
+        ];
+        finite(matrix.iter().flatten().copied(), "screen matrix overflow")?;
+        Ok(matrix)
+    }
+
+    pub fn clip_matrix(&self) -> io::Result<MatrixRows> {
+        let [band_x, band_y] = self.clip_bands()?;
+        let (near, far) = (self.near(), self.far());
+        let span = far - near;
+        if span == 0. || band_x == 0. || band_y == 0. {
+            return Err(unsupported("degenerate clip window"));
+        }
+
+        let two_x = 2.0 * self.scale_x;
+        let two_y = two_x * self.projection.ratio_27c;
+
+        let product = far * near;
+        let matrix = [
+            [two_x / band_x, 0., 0., 0.],
+            [0., two_y / band_y, 0., 0.],
+            [0., 0., (far + near) / span, (-2.0 * product) / span],
+            [0., 0., 1., 0.],
+        ];
+        finite(matrix.iter().flatten().copied(), "clip matrix overflow")?;
+        Ok(matrix)
+    }
+
+    pub fn clip_to_screen_matrix(&self) -> io::Result<MatrixRows> {
+        let [band_x, band_y] = self.clip_bands()?;
+        let [dx, dy] = self.placement.offsets();
+        let (ox, oy) = (self.placement.depth_3cc, self.placement.depth_3d0);
+
+        let matrix = [
+            [band_x / 2.0, 0., 0., dx],
+            [0., band_y / 2.0, 0., dy],
+            [0., 0., (ox - oy) / 2.0, (ox + oy) / 2.0],
+            [0., 0., 0., 1.],
+        ];
+        finite(
+            matrix.iter().flatten().copied(),
+            "clip-to-screen matrix overflow",
+        )?;
+        Ok(matrix)
+    }
+
+    pub fn clip_bands(&self) -> io::Result<[f32; 2]> {
+        let [x0, y0, x1, y1] = self.window();
+        let band = |low: f32, high: f32| {
+            let centre = low + (high - low) / 2.0;
+            CLIP_WINDOW_SPAN - (centre.abs() - CLIP_WINDOW_CENTRE)
+        };
+        let bands = [band(x0, x1), band(y0, y1)];
+        finite(bands, "nonfinite clip band")?;
+        Ok(bands)
+    }
+
+    /// The **visible window** as an OpenGL-convention projection: the box
+    /// `+0x290..+0x2A0` maps to NDC `[-1, 1]`, depth to `[-1, 1]`, `w = z_view`,
+    /// GS y still down.
+    ///
+    /// This is the matrix a renderer draws with. It is not an engine matrix —
+    /// the engine rasterises in GS pixels and never forms it — but every term
+    /// is: `x_ndc = 2*(x_view/z * sx + dx - x0)/(x1 - x0) - 1`, from
+    /// [`Self::screen_matrix`].
+    pub fn window_projection(&self) -> io::Result<MatrixRows> {
+        let [x0, y0, x1, y1] = self.window();
+        let [dx, dy] = self.placement.offsets();
+        let (width, height) = (x1 - x0, y1 - y0);
+        if width <= 0. || height <= 0. {
+            return Err(unsupported("empty camera window"));
+        }
+        let clip = self.clip_matrix()?;
+        let matrix = [
+            [
+                (2.0 * self.scale_x) / width,
+                0.,
+                (2.0 * dx - (x0 + x1)) / width,
+                0.,
+            ],
+            [
+                0.,
+                (2.0 * self.scale_y) / height,
+                (2.0 * dy - (y0 + y1)) / height,
+                0.,
+            ],
+            clip[2],
+            [0., 0., 1., 0.],
+        ];
+        finite(
+            matrix.iter().flatten().copied(),
+            "window projection overflow",
+        )?;
+        Ok(matrix)
+    }
+
+    pub fn wgpu_projection(&self) -> io::Result<MatrixRows> {
+        let window = self.window_projection()?;
+        let matrix = [
+            window[0],
+            window[1].map(|v| -v),
+            [
+                0.,
+                0.,
+                (window[2][2] + 1.0) / 2.0,
+                (window[2][3] + 0.0) / 2.0,
+            ],
+            [0., 0., 1., 0.],
+        ];
+        finite(matrix.iter().flatten().copied(), "wgpu projection overflow")?;
+        Ok(matrix)
+    }
+
+    /// wgpu_projection * view, in the clip_rows multiplied by position order used by
+    /// geometry_view.wgsl.
+    pub fn wgpu_clip(&self) -> io::Result<MatrixRows> {
+        let clip = lycoris_assets::transform::multiply_rows(&self.wgpu_projection()?, &self.view);
+        finite(clip.iter().flatten().copied(), "wgpu clip overflow")?;
+        Ok(clip)
+    }
+
+    /// A world point through [`Self::screen_matrix`]: `[x_gs, y_gs, z_view]`.
+    ///
+    /// `None` when `z_view` is not positive — the engine divides by it and VU1
+    /// would have rejected the primitive long before.
+    pub fn project_to_window(&self, point: [f32; 3]) -> io::Result<Option<[f32; 3]>> {
+        finite(point, "nonfinite projected point")?;
+        let dot =
+            |row: &[f32; 4]| ((row[0] * point[0] + row[1] * point[1]) + row[2] * point[2]) + row[3];
+        let view = [dot(&self.view[0]), dot(&self.view[1]), dot(&self.view[2])];
+        finite(view, "projected point overflow")?;
+        // `view` is already known finite, so this comparison is total.
+        if view[2] <= 0. {
+            return Ok(None);
+        }
+        let [dx, dy] = self.placement.offsets();
+        let inverse = 1. / view[2];
+        let window = [
+            view[0] * inverse * self.scale_x + dx,
+            view[1] * inverse * self.scale_y + dy,
+            view[2],
+        ];
+        finite(window, "projected window coordinate overflow")?;
+        Ok(Some(window))
+    }
+}
+
+/// How a viewer presents the anamorphic framebuffer.
+///
+/// Only [`Self::Display`] has engine standing, and even that is screenshot
+/// evidence rather than instructions (see [`DisplayMode::display_aspect`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presentation {
+    /// The picture as it reaches the output canvas: 4:3 or 16:9.
+    Display,
+    /// The raw framebuffer at its own `width:height`, pre-stretch.
+    ///
+    /// **Viewer departure** (`lycoris_camera.frame_aspect("framebuffer")`).
+    /// Correct only for comparing against savestate VRAM or a framebuffer dump;
+    /// it is not what the console shows.
+    Framebuffer,
+}
+
+/// Width-to-height ratio of the presented frame.
+#[must_use]
+pub fn frame_aspect(mode: DisplayMode, presentation: Presentation, framebuffer: [f32; 2]) -> f32 {
+    match presentation {
+        Presentation::Display => mode.display_aspect(),
+        Presentation::Framebuffer => framebuffer[0] / framebuffer[1],
+    }
+}
+
+/// Return [x, y, width, height] for the largest centered box with the requested aspect. Letterbox
+/// by restricting the viewport; changing the projection to fill a wider window would change the
+/// field of view.
+pub fn letterbox_viewport(width: u32, height: u32, aspect: f32) -> io::Result<[u32; 4]> {
+    if !aspect.is_finite() || aspect <= 0. || width == 0 || height == 0 {
+        return Err(unsupported("invalid letterbox request"));
+    }
+    let (w, h) = (f64::from(width), f64::from(height));
+    let aspect = f64::from(aspect);
+    // f64 here is arithmetic on integer pixel counts, not engine arithmetic:
+    // it decides a viewport rectangle and touches no rendered coordinate.
+    let (mut fit_w, mut fit_h) = (w, (w / aspect).round());
+    if fit_h > h {
+        fit_h = h;
+        fit_w = (h * aspect).round();
+    }
+    let fit_w = (fit_w.max(1.).min(w)) as u32;
+    let fit_h = (fit_h.max(1.).min(h)) as u32;
+    Ok([(width - fit_w) / 2, (height - fit_h) / 2, fit_w, fit_h])
+}
+
+// Runtime camera output for each tick.
+
+// The engine's camera runtime transcribes the same constants from the same
+// instructions; a divergence would mean one of the two was edited without the
+// other, so it is a compile error rather than a runtime surprise.
+const _: () = assert!(
+    ASPECT_FOUR_THIRDS.to_bits() == lycoris_engine::camera_runtime::ASPECT_FOUR_THIRDS.to_bits()
+);
+const _: () = assert!(
+    WIDESCREEN_ASPECT_GAIN.to_bits()
+        == lycoris_engine::camera_runtime::WIDESCREEN_ASPECT_GAIN.to_bits()
+);
+const _: () = assert!(
+    WIDESCREEN_ANGLE_GAIN.to_bits()
+        == lycoris_engine::camera_runtime::WIDESCREEN_ANGLE_GAIN.to_bits()
+);
+const _: () = assert!(
+    OVERLAY_WIDE_HORIZONTAL_SCALE.to_bits()
+        == lycoris_engine::camera_runtime::OVERLAY_WIDE_SCALE.to_bits()
+);
+const _: () =
+    assert!(OVERLAY_WIDE_ATTRIBUTE == lycoris_engine::camera_runtime::OVERLAY_WIDE_ATTRIBUTE);
+const _: () =
+    assert!(SCAN_CORRECTION.to_bits() == lycoris_engine::camera_runtime::SCAN_CORRECTION.to_bits());
+
+pub fn apply_camera_frame(
+    basis: &CameraProjectionState,
+    frame: &lycoris_engine::camera_runtime::CameraFrame,
+) -> (CameraProjectionState, ScreenPlacement, MatrixRows) {
+    let mut state = *basis;
+    state.ratio_27c = frame.ratio_27c;
+    state.viewport_290 = frame.viewport_290;
+    state.viewport_2a0 = frame.viewport_2a0;
+    state.scale_254 = frame.scale_254;
+    state.scale_258 = frame.scale_258;
+    state.angle_260 = frame.angle_260;
+    state.field_274 = frame.field_274;
+    state.flag_3dd = frame.flag_3dd;
+    let placement = ScreenPlacement {
+        shake_3f0: frame.shake_3f0,
+        shake_3f4: frame.shake_3f4,
+        ..ScreenPlacement::default()
+    };
+    (state, placement, frame.world)
+}
+
+/// [`apply_camera_frame`] followed by [`GameCamera::new`].
+pub fn camera_from_frame(
+    basis: &CameraProjectionState,
+    frame: &lycoris_engine::camera_runtime::CameraFrame,
+) -> io::Result<GameCamera> {
+    let (state, placement, world) = apply_camera_frame(basis, frame);
+    GameCamera::new(&state, placement, &world)
+}

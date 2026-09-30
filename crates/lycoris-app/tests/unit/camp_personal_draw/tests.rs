@@ -1,0 +1,269 @@
+use super::*;
+use lycoris_engine::message::camp_windows::PartyCharacterInfo;
+
+fn original_usa_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("LYCORIS_GAME_SOURCE")
+        .or_else(|| std::env::var_os("LYCORIS_GAME_PATH"))
+        .or_else(|| std::env::var_os("LYCORIS_USA_ISO"))
+        .map(std::path::PathBuf::from)
+}
+
+#[test]
+fn technique_rows_preserve_native_holes_and_running_capacity_clip() -> io::Result<()> {
+    let costs = [1, 1, 2, 2, 3, 3, 3, 4, 4, 4, 0, 0];
+    let (holes, total) = admitted_attack_slots(Some([0, 15, 3, 15, 0]), &costs, 9)?;
+    assert_eq!(holes, [0, 15, 3, 15, 0]);
+    assert_eq!(total, 4);
+    let (clipped, total) = admitted_attack_slots(Some([0, 3, 0, 3, 15]), &costs, 2)?;
+    assert_eq!(clipped, [0, 15, 15, 15, 15]);
+    assert_eq!(
+        total, 6,
+        "native running cost increments before slot clipping"
+    );
+    Ok(())
+}
+
+#[test]
+fn original_usa_personal_status_uses_source_panels_and_live_facts() -> io::Result<()> {
+    use crate::overlay_pass::{COLOUR_FORMAT, OverlayDraw, OverlayPass, read_texture};
+    use egui_wgpu::wgpu;
+    use lycoris_render::overlay::{Placement, submission_order};
+    let Some(path) = original_usa_path() else {
+        eprintln!("skipped: set LYCORIS_GAME_SOURCE, LYCORIS_GAME_PATH or LYCORIS_USA_ISO");
+        return Ok(());
+    };
+    let source =
+        lycoris_formats::source::open_source(&path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
+    let page = CampPersonalPage::load(source.as_ref(), GameBuild::Usa)?;
+    let font = Font::load(
+        source.as_ref(),
+        GameBuild::Usa,
+        &lycoris_formats::font::Limits::default(),
+    )?;
+    let mut menu = CampMenu::default();
+    assert!(menu.start(3));
+    assert!(menu.select_tag(1));
+    assert!(menu.confirm());
+    assert!(menu.start_status_party(4, 0));
+    assert!(menu.start_status_personal(1));
+    menu.tick_animation(9.0);
+    let mut facts = CampPersonalPresentation {
+        character: 1,
+        // Frozen Main Camp cfg+0x834 words 0x10001/0xF7/0xDA/0x2: Jack leads.
+        leader: true,
+        party_count: 4,
+        technique_costs: None,
+        // Main Camp shows Commands: Jack is cfg+0x830 with flag 319.
+        commands_available: true,
+        current_hero: true,
+        volty_second_row: None,
+        weapon_level: 0,
+        technique_requirements: None,
+        name_words: [108, 125, 127, 135, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        total_experience: 548444,
+        experience_group: 1,
+        equipment: [Some(165), Some(331), Some(628), Some(583)],
+        attacks: lycoris_engine::world::camp_personal::CampAttackFacts {
+            style: 17,
+            weapon_class: 1,
+            capacity: 9,
+            configured: Some([0, 3, 0, 3, 15]),
+        },
+        commands: lycoris_engine::world::camp_personal::CampCommandFacts {
+            page: 0,
+            scroll: 0,
+            ids: [
+                1, 2, 3, 4, 5, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0,
+            ],
+            count: 6,
+        },
+        stats: PartyCharacterInfo {
+            character: 1,
+            level: 52,
+            experience_left: -1,
+            hp: 1032,
+            max_hp: 1398,
+            strength: 321,
+            defense: 301,
+            evasion: 222,
+            luck: 228,
+            skill: 39,
+            skill_rank: 5,
+            skill_known: true,
+        },
+    };
+    assert_eq!(page.next_experience(&facts), 16536);
+    let render =
+        |facts: &CampPersonalPresentation| -> io::Result<(Vec<OverlayItem>, Vec<OverlayImage>, Vec<String>)> {
+            let (mut items, mut images, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+            let count = draw(
+                &mut items,
+                &mut images,
+                &page,
+                &menu,
+                facts,
+                DisplayMode::SixteenNine,
+                &font,
+                None,
+                &mut notes,
+            )?;
+            assert!(
+                count > 20,
+                "personal PAF512 and PAF170 should compose source panels and facts"
+            );
+            assert!(!images.is_empty());
+            assert!(
+                !notes
+                    .iter()
+                    .any(|note| note.contains("page-missing") || note.contains("dynamic-slot")),
+                "source panels must resolve native texture pages: {notes:?}"
+            );
+            for item in &items { if let Some(reference) = &item.texture { assert!(images.iter().any(|image| image.key == reference.key), "unpublished {:?} object {:?} key {:?}", item.kind, item.sequence, reference.key); } }
+            Ok((items, images, notes))
+        };
+    let (base, base_images, _) = render(&facts)?;
+    for item in [165, 331, 628, 583] {
+        let icon = page
+            .item_icons
+            .icon(item)
+            .ok_or_else(|| io::Error::other("frozen Jack equipment icon absent"))?;
+        let key = TextureKey {
+            id: FIRST_KEY + 0x0500_0000 + u64::from(icon.palette),
+            revision: 1,
+        };
+        assert!(base_images.iter().any(|image| image.key == key));
+        assert!(
+            base.iter()
+                .any(|quad| quad.texture.as_ref().is_some_and(|tex| tex.key == key)),
+            "source icon for equipped item {item} must be drawn"
+        );
+    }
+    let sword_icons = base
+        .iter()
+        .filter(|quad| {
+            quad.texture
+                .as_ref()
+                .is_some_and(|texture| texture.key.id & 0xff00_0000 == 0x0800_0000)
+        })
+        .count();
+    assert_eq!(
+        sword_icons, 4,
+        "Jack has four configured native technique icons"
+    );
+    facts.attacks.configured = Some([3, 0, 3, 0, 15]);
+    let (reordered_attacks, _, _) = render(&facts)?;
+    assert_ne!(
+        base, reordered_attacks,
+        "technique source names and costs follow live configured order"
+    );
+    facts.attacks.configured = Some([0, 3, 0, 3, 15]);
+    facts.commands.page = 1;
+    facts.commands.ids = [
+        9, 13, 15, 16, 18, 20, 21, 22, 25, 27, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0,
+    ];
+    facts.commands.count = 11;
+    let (other_commands, _, _) = render(&facts)?;
+    assert_ne!(
+        base, other_commands,
+        "Commands names and page heading follow source flag list"
+    );
+    facts.commands.page = 0;
+    facts.commands.ids = [
+        1, 2, 3, 4, 5, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    facts.commands.count = 6;
+    facts.stats.hp = 777;
+    facts.stats.strength = 333;
+    facts.equipment[0] = None;
+    let (changed, changed_images, _) = render(&facts)?;
+    assert_ne!(
+        base, changed,
+        "live stats and gear rows must change authored quads"
+    );
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::PRIMARY,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        eprintln!("skipped: no GPU adapter for Personal Status capture");
+        return Ok(());
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+        .map_err(io::Error::other)?;
+    let mut pass = OverlayPass::new(&device, &queue)?;
+    let (width, height) = (1280, 720);
+    let placement = Placement::draw_target([width, height])?;
+    let mut captures = Vec::new();
+    for (label, mut items, images) in [
+        ("native", base, base_images),
+        ("changed", changed, changed_images),
+    ] {
+        submission_order(&mut items);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("P26 original-USA Personal Status source capture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOUR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("P26 Personal Status neutral backdrop"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.45,
+                            g: 0.37,
+                            b: 0.25,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
+        queue.submit([encoder.finish()]);
+        pass.composite(
+            &device,
+            &queue,
+            OverlayDraw {
+                target: &view,
+                canvas: [width, height],
+                placement: &placement,
+                items: &items,
+                images: &images,
+            },
+        )?;
+        let pixels = read_texture(&device, &queue, &target, width, height)?;
+        if let Some(dir) = std::env::var_os("LYCORIS_P26_CAPTURE_DIR") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir)?;
+            let file = std::fs::File::create(dir.join(format!("personal-status-{label}.png")))?;
+            let mut encoder = png::Encoder::new(file, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header()?.write_image_data(&pixels)?;
+        }
+        captures.push(pixels);
+    }
+    assert_ne!(captures[0], captures[1], "live facts must alter GPU pixels");
+    Ok(())
+}

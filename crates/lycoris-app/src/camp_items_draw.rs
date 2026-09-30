@@ -1,0 +1,1263 @@
+//! Source-authored camp Items browse plate and live inventory content.
+use std::{collections::BTreeMap, io};
+
+use lycoris_core::GameBuild;
+use lycoris_engine::{
+    message::{MessagePacket, layout::SpacingTable},
+    world::game_mode::{CampItemsFocus, CampMenu, CampPage},
+};
+use lycoris_formats::{font::Font, paf, source::AssetSource};
+use lycoris_render::{
+    overlay::{self, OverlayImage, OverlayItem, TextureKey, TextureRef},
+    sprites,
+    view::DisplayMode,
+};
+use lycoris_session_assets::item_window::{ItemDescriptions, ItemIcons, ItemNameWords};
+
+use crate::{
+    camp_dynamic_draw,
+    camp_menu_draw::{self, CampMenuPage},
+    item_window_draw::{self, CampCardPage},
+    live_message::{GlyphRaster, MAX_TOKENS},
+};
+
+pub struct CampItemsPage {
+    members: BTreeMap<u16, paf::Paf>,
+    aliases: Vec<i16>,
+    names: ItemNameWords,
+    descriptions: ItemDescriptions,
+
+    details: ItemDescriptions,
+
+    pictures: BTreeMap<u16, u16>,
+    picture_pages: BTreeMap<u16, paf::TexturePageImage>,
+    icons: ItemIcons,
+    labels: BTreeMap<u16, Vec<u8>>,
+    label_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
+
+    ctrl_info_text: Vec<u8>,
+    ctrl_info_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
+}
+
+impl CampItemsPage {
+    pub fn load(source: &dyn AssetSource, build: GameBuild) -> io::Result<Self> {
+        let archive = paf::read_archive(source, 5, crate::live_message::MAX_PAGE_BYTES)?
+            .ok_or_else(|| io::Error::other("camp Items PAF archive 5 absent"))?;
+        let limits = paf::Limits::default();
+        let kods = archive.kods()?;
+        let aliases = (0..kods.count)
+            .map(|id| {
+                if kods.has_second_table {
+                    kods.raw(id, true).map(|v| v as i16)
+                } else {
+                    Ok(0)
+                }
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let mut members = BTreeMap::new();
+        for id in (70..=141).chain(370..=381).chain([
+            4, 5, 6, 8, 350, 352, 516, 518, 520, 522, 524, 758, 759, 760, 761,
+        ]) {
+            if let Some(member) = archive.member(id, &limits)? {
+                members.insert(id as u16, member);
+            }
+        }
+        for required in [
+            4, 6, 8, 70, 350, 352, 72, 82, 84, 86, 88, 92, 104, 106, 108, 110, 112, 116, 118, 120,
+            122, 124, 126, 128, 132, 134, 136, 370, 516, 518, 520, 522, 524, 758, 760,
+        ] {
+            if !members.contains_key(&required) {
+                return Err(io::Error::other(format!(
+                    "camp Items PAF member {required} absent"
+                )));
+            }
+        }
+
+        let generic = lycoris_session_assets::item_window::read_message_data(source, 5)?;
+        let mut labels = BTreeMap::new();
+        let mut label_tiles = None;
+
+        for packet in (20..=26u16).chain(28..=31).chain(44..=45) {
+            let asset = lycoris_session_assets::message_asset_from_rmf(&generic, packet, build)?
+                .ok_or_else(|| {
+                    io::Error::other(format!("camp Items message 5 packet {packet} absent"))
+                })?;
+            if label_tiles.is_none() {
+                label_tiles = asset.local_tiles.clone();
+            }
+            labels.insert(packet, asset.packet.to_vec());
+        }
+        let ctrl_info = lycoris_session_assets::message_asset_from_rmf(&generic, 27, build)?
+            .ok_or_else(|| io::Error::other("camp message 5 packet 27 absent"))?;
+        let parameters = lycoris_assets::item_parameters::PreparedItemParameters::load(
+            source,
+            2 * 1024 * 1024,
+            2 * 1024 * 1024,
+            1024,
+        )?;
+        let table = parameters.table()?;
+        let mut pictures = BTreeMap::new();
+        let mut picture_pages = BTreeMap::new();
+        for item in 0..1024u16 {
+            let Ok(record) = table.record(u32::from(item)) else {
+                continue;
+            };
+            let picture = u16::from_le_bytes([record.bytes()[2], record.bytes()[3]]);
+            if picture == 0 {
+                continue;
+            }
+            pictures.insert(item, picture);
+            if let std::collections::btree_map::Entry::Vacant(entry) = picture_pages.entry(picture)
+            {
+                entry.insert(lycoris_session_assets::item_window::read_texture_page(
+                    source,
+                    2,
+                    usize::from(picture),
+                )?);
+            }
+        }
+        Ok(Self {
+            members,
+            aliases,
+            names: ItemNameWords::load(source, build)?,
+            descriptions: ItemDescriptions::load(source, build)?,
+            details: ItemDescriptions::load_member(source, build, 1, 10)?,
+            pictures,
+            picture_pages,
+            icons: ItemIcons::load(source)?,
+            labels,
+            label_tiles,
+            ctrl_info_text: ctrl_info.packet.to_vec(),
+            ctrl_info_tiles: ctrl_info.local_tiles.clone(),
+        })
+    }
+
+    fn label(&self, packet: u16) -> Option<&[u8]> {
+        self.labels.get(&packet).map(Vec::as_slice)
+    }
+    fn label_tiles(&self) -> Option<&lycoris_formats::font::TilePage> {
+        self.label_tiles.as_deref()
+    }
+
+    fn member(&self, id: u16) -> io::Result<&paf::Paf> {
+        self.members
+            .get(&id)
+            .ok_or_else(|| io::Error::other(format!("camp Items PAF member {id} absent")))
+    }
+
+    fn member_for(&self, id: u16, mode: DisplayMode) -> io::Result<(u16, &paf::Paf)> {
+        if mode == DisplayMode::SixteenNine {
+            let revised = id.saturating_add(1);
+            if let Some(member) = self.members.get(&revised)
+                && member.duration != u16::MAX
+            {
+                return Ok((revised, member));
+            }
+        }
+        Ok((id, self.member(id)?))
+    }
+    fn offset(&self, id: u16, mode: DisplayMode) -> [i16; 2] {
+        [
+            if mode == DisplayMode::SixteenNine {
+                self.aliases.get(usize::from(id)).copied().unwrap_or(0)
+            } else {
+                0
+            },
+            0,
+        ]
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_ctrl_info(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    menu: &CampMenu,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    let before = items.len();
+    let base = source.member(350)?;
+    let exit = source.member(352)?;
+    let mut sequence = 0x001C_0000;
+    for window in [menu.ctrl_info, menu.ctrl_info_exit].into_iter().flatten() {
+        if window
+            .exit_clock()
+            .is_some_and(|clock| clock >= f32::from(exit.duration))
+        {
+            continue;
+        }
+        // PAF350 interpolates its own two keys; PAF352's relative 0 -> -60
+        // lift (the same on all four objects) lies over the running ticker.
+        let clock = window.clock().min(f32::from(base.duration));
+        let lift = window
+            .exit_clock()
+            .and_then(|clock| {
+                exit.evaluate(clock, [0, 0])
+                    .primitives
+                    .first()
+                    .and_then(|primitive| primitive.position)
+            })
+            .unwrap_or([0, 0]);
+        camp_menu_draw::emit_source_member_at(
+            items,
+            images,
+            textures,
+            base,
+            350,
+            &mut sequence,
+            40,
+            lift,
+            mode,
+            &[],
+            &[3],
+            clock,
+            diagnostics,
+        )?;
+        // draw_packet lays object 4 from its authored pose; shift it by the
+        // ticker's travel since then and the exit lift.
+        let object4 = |clock: f32| {
+            base.evaluate(clock, [0, 0])
+                .primitives
+                .get(3)
+                .and_then(|primitive| primitive.position)
+                .unwrap_or([0, 0])
+        };
+        let [from, to] = [object4(0.0), object4(clock)];
+        let offset = source.offset(350, mode);
+        let anchor = [
+            offset[0] + (to[0] - from[0]) + lift[0],
+            offset[1] + (to[1] - from[1]) + lift[1],
+        ];
+
+        let text_start = items.len();
+
+        draw_packet_coloured(
+            items,
+            images,
+            font,
+            raster,
+            base,
+            4,
+            Some(&source.ctrl_info_text),
+            source.ctrl_info_tiles.as_deref(),
+            anchor,
+            0xC51A_0027,
+            mode,
+            None,
+            Some(0x8080_8080),
+            &mut sequence,
+            diagnostics,
+        )
+        .map_err(|error| io::Error::other(format!("CtrlInfo packet27: {error}")))?;
+        camp_dynamic_draw::widen_plane_items(&mut items[text_start..], mode);
+    }
+    Ok(items.len() - before)
+}
+
+const DIMMED_TEXT: u32 = 0x8028_2828;
+
+#[allow(clippy::too_many_arguments)]
+fn draw_packet(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    plate: &paf::Paf,
+    object: usize,
+    bytes: Option<&[u8]>,
+    local_tiles: Option<&lycoris_formats::font::TilePage>,
+    anchor: [i16; 2],
+    key: u64,
+    mode: DisplayMode,
+    pitch: Option<i32>,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    draw_packet_coloured(
+        items,
+        images,
+        font,
+        raster,
+        plate,
+        object,
+        bytes,
+        local_tiles,
+        anchor,
+        key,
+        mode,
+        pitch,
+        None,
+        sequence,
+        diagnostics,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_packet_coloured(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    plate: &paf::Paf,
+    object: usize,
+    bytes: Option<&[u8]>,
+    local_tiles: Option<&lycoris_formats::font::TilePage>,
+    anchor: [i16; 2],
+    key: u64,
+    mode: DisplayMode,
+    pitch: Option<i32>,
+    message_colour: Option<u32>,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    let Some(bytes) = bytes else {
+        return Ok(0);
+    };
+    let prims = item_window_draw::primitives(plate);
+    let Some(primitive) = prims.get(object - 1) else {
+        return Ok(0);
+    };
+    let style = item_window_draw::camp_text_style(primitive.scale);
+    let packet = MessagePacket::parse(0, bytes, style, MAX_TOKENS)?;
+    let mut laid = packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font));
+    if let Some(pitch) = pitch {
+        lycoris_engine::message::camp_windows::change_lines_pitch(&mut laid, pitch);
+    }
+    let start = items.len();
+    let drawn = camp_dynamic_draw::draw_laid_with_local(
+        items,
+        images,
+        font,
+        local_tiles,
+        raster,
+        plate,
+        object - 1,
+        anchor,
+        laid,
+        key,
+        message_colour,
+        item_window_draw::camp_text_bank(),
+        sequence,
+        diagnostics,
+    )?;
+    camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, plate, object - 1);
+    Ok(drawn)
+}
+
+fn draw_icon(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    sheet: &paf::TexturePageImage,
+    source: &CampItemsPage,
+    primitive: &item_window_draw::CardPrimitive,
+    anchor: [i16; 2],
+    item: u16,
+    sequence: &mut u32,
+) -> io::Result<()> {
+    let Some(icon) = source.icons.icon(item) else {
+        return Ok(());
+    };
+    let binding = paf::PageBinding {
+        psm: sheet
+            .image(crate::live_message::MAX_PAGE_BYTES)
+            .map(|image| u8::try_from(image.psm).unwrap_or(paf::PSMT4HL))
+            .unwrap_or(paf::PSMT4HL),
+        tcc: 1,
+        tfx: 0,
+        four_bit: true,
+        clut_block: 0,
+        csa: icon.palette,
+        nibble: None,
+    };
+    let rgba = sheet.rgba(
+        &binding,
+        crate::live_message::MAX_PAGE_BYTES,
+        crate::live_message::MAX_PAGE_TEXELS,
+        crate::live_message::MAX_PAGE_BYTES,
+    )?;
+    let key = TextureKey {
+        id: 0xC51A_3000 + u64::from(icon.palette),
+        revision: 1,
+    };
+    if !images.iter().any(|held| held.key == key) {
+        images.push(OverlayImage::new(key, &rgba)?);
+    }
+    let uv = sprites::page_uv(icon.source_uv, icon.size, rgba.dimensions)?;
+    let rect = sprites::plane_sprite(
+        [
+            primitive.position[0].saturating_add(anchor[0]),
+            primitive.position[1].saturating_add(anchor[1]),
+        ],
+        [0, 0],
+        icon.size,
+        [1.0, 1.0],
+    )
+    .rect;
+    let mut quad = overlay::plane_quad(
+        rect,
+        [primitive.colour; 4],
+        Some(TextureRef { key, uv }),
+        u16::try_from(primitive.depth).unwrap_or(924),
+        *sequence,
+    );
+    quad.alpha = overlay::fade_alpha();
+    quad.blend = lycoris_render::blend::BlendMode::Alpha;
+    items.push(quad);
+    *sequence = sequence.saturating_add(1);
+    Ok(())
+}
+
+fn detail_picture_alpha(entry_clock: f32) -> Option<u32> {
+    (entry_clock >= 3.0).then(|| ((entry_clock - 2.0) * 16.0).clamp(0.0, 128.0) as u32)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_detail_picture(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    plate: &paf::Paf,
+    index: usize,
+    page: &paf::TexturePageImage,
+    picture: u16,
+    alpha: u32,
+    translate: [i16; 2],
+    mode: DisplayMode,
+    sequence: &mut u32,
+) -> io::Result<()> {
+    let evaluated = plate.evaluate(0.0, [0, 0]);
+    if index >= evaluated.primitives.len() {
+        return Ok(());
+    }
+    let image = page.image(crate::live_message::MAX_PAGE_BYTES)?;
+    let psm = u8::try_from(image.psm).unwrap_or(paf::PSMT8H);
+    let binding = paf::PageBinding {
+        psm,
+        tcc: 1,
+        tfx: 0,
+        four_bit: matches!(psm, 0x14 | 0x24 | 0x2C),
+        clut_block: 0,
+        csa: 0,
+        nibble: None,
+    };
+    let key = TextureKey {
+        id: 0xC51A_7000_0000 + u64::from(picture),
+        revision: 1,
+    };
+    let dimensions = if let Some(held) = images.iter().find(|held| held.key == key) {
+        held.dimensions
+    } else {
+        let rgba = page.rgba(
+            &binding,
+            crate::live_message::MAX_PAGE_BYTES,
+            crate::live_message::MAX_PAGE_TEXELS,
+            crate::live_message::MAX_PAGE_BYTES,
+        )?;
+        let dimensions = rgba.dimensions;
+        images.push(OverlayImage::new(key, &rgba)?);
+        dimensions
+    };
+    let mut overrides = vec![
+        lycoris_render::paf_draw::PrimitiveOverride {
+            hide: true,
+            ..Default::default()
+        };
+        evaluated.primitives.len()
+    ];
+    overrides[index] = lycoris_render::paf_draw::PrimitiveOverride {
+        show: true,
+        page: Some(lycoris_render::paf_draw::PageRef { key, dimensions }),
+        corner_colours: Some([(alpha << 24) | 0x0080_8080; 4]),
+        ..Default::default()
+    };
+    let draw = lycoris_render::paf_draw::SequenceDraw {
+        paf: plate,
+        clock: 0.0,
+        offset: [0, 0],
+        seed: 0,
+        priority: evaluated.primitives[index]
+            .depth
+            .and_then(|depth| u16::try_from(depth).ok())
+            .unwrap_or(864),
+        colour: None,
+        scale: None,
+        translate,
+    };
+    let composed =
+        lycoris_render::paf_draw::sequence_items_with(&draw, None, *sequence, &overrides)?;
+    *sequence = lycoris_render::paf_draw::next_sequence(*sequence, &composed);
+    let start = items.len();
+    items.extend(composed.items);
+    camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, plate, index);
+    Ok(())
+}
+
+/// Draw native source plates and the current eight-row viewport. Row names
+/// come from parameter kind 6, quantities from the live personal inventory,
+/// and a conditionally admitted detail child from OtherData 3's item-description RMF.
+#[allow(clippy::too_many_arguments)]
+
+fn list_plate(source: &CampItemsPage, menu: &CampMenu, mode: DisplayMode) -> io::Result<paf::Paf> {
+    let mut list = source.member_for(70, mode)?.1.clone();
+    item_window_draw::replay_paf_animation(&mut list, source.member(72)?, menu.items_list_clock());
+    // Both are additive: PAF84 undoes PAF82, so its own replay needs the
+    // special bank's end state beneath it.
+    if let Some((id, clock)) = menu.items_view.list_anim() {
+        if id == 84 {
+            item_window_draw::replay_paf_animation(&mut list, source.member(82)?, f32::MAX);
+        }
+        item_window_draw::replay_paf_animation(&mut list, source.member(id)?, clock);
+    }
+    Ok(list)
+}
+
+fn tab_plate(
+    source: &CampItemsPage,
+    menu: &CampMenu,
+    tab: u8,
+    mode: DisplayMode,
+) -> io::Result<(u16, paf::Paf)> {
+    let base = 104 + 2 * u16::from(tab);
+    let mut plate = source.member_for(base, mode)?.1.clone();
+    item_window_draw::replay_paf_animation(
+        &mut plate,
+        source.member(112)?,
+        menu.items_list_clock(),
+    );
+    if menu
+        .items
+        .as_ref()
+        .is_some_and(|items| items.tab.index() == tab)
+    {
+        item_window_draw::replay_paf_animation(&mut plate, source.member(126)?, f32::MAX);
+    }
+    let view = menu.items_view.tabs[usize::from(tab)];
+    if view.hidden {
+        item_window_draw::replay_paf_animation(&mut plate, source.member(118)?, f32::MAX);
+    }
+    if view.caught {
+        item_window_draw::replay_paf_animation(&mut plate, source.member(120)?, f32::MAX);
+    }
+    if let Some((id, clock)) = view.anim() {
+        item_window_draw::replay_paf_animation(&mut plate, source.member(id)?, clock);
+    }
+    Ok((base, plate))
+}
+
+pub(crate) fn point_object(
+    source: &CampItemsPage,
+    menu: &CampMenu,
+    point: lycoris_engine::world::game_mode::CampCursorPoint,
+    mode: DisplayMode,
+) -> Option<crate::camp_cursor_draw::CursorObject> {
+    use lycoris_engine::world::game_mode::CampCursorPoint;
+    menu.items.as_ref()?;
+    let (plate, object, alias) = match point {
+        CampCursorPoint::ItemsRow(slot) => (
+            list_plate(source, menu, mode).ok()?,
+            29 + usize::from(slot),
+            source.offset(70, mode)[0],
+        ),
+        CampCursorPoint::ItemsTab(tab) => {
+            let (base, plate) = tab_plate(source, menu, tab, mode).ok()?;
+            (plate, 1, source.offset(base, mode)[0])
+        }
+        _ => return None,
+    };
+    let primitive = plate
+        .evaluate(0.0, [0, 0])
+        .primitives
+        .get(object)
+        .cloned()?;
+    crate::camp_cursor_draw::CursorObject::from_primitive(&primitive, [alias, 0])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_change_icons(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    list: &paf::Paf,
+    list_shift: [i16; 2],
+    clock: f32,
+    mode: DisplayMode,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    let anchors = item_window_draw::primitives(list);
+    for (object, (setup, looped)) in [(49usize, (516u16, 520u16)), (50, (518, 522))] {
+        let Some(anchor) = anchors.get(object) else {
+            continue;
+        };
+        let mut icon = source.member(setup)?.clone();
+        let loop_anim = source.member(looped)?;
+        let period = f32::from(loop_anim.duration.max(1));
+        item_window_draw::replay_paf_animation(&mut icon, loop_anim, clock.rem_euclid(period));
+        camp_menu_draw::emit_source_member(
+            items,
+            images,
+            textures,
+            &icon,
+            setup,
+            sequence,
+            911,
+            [
+                anchor.position[0].saturating_add(list_shift[0]),
+                anchor.position[1].saturating_add(list_shift[1]),
+            ],
+            mode,
+            &[],
+            &[],
+            diagnostics,
+        )?;
+    }
+    Ok(())
+}
+
+pub fn draw(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    card: Option<&CampCardPage>,
+    menu: &CampMenu,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    if menu.active && menu.page == CampPage::PersonalStatus {
+        if let Some(list) = menu.status_personal.and_then(|p| p.equipment) {
+            return draw_equipment_info(
+                items,
+                images,
+                source,
+                textures,
+                &list,
+                mode,
+                font,
+                raster,
+                diagnostics,
+            );
+        }
+    }
+
+    if !menu.active || menu.page != CampPage::Items {
+        return Ok(0);
+    }
+    let (Some(child), Some(rows), Some(usage)) = (
+        menu.items.as_ref(),
+        menu.items_rows.as_deref(),
+        menu.items_normal_usage,
+    ) else {
+        diagnostics.push(
+            "[overlay.camp-items-facts-missing] native child rows/usage not published".to_owned(),
+        );
+        return Ok(0);
+    };
+    let before = items.len();
+    let mut sequence = 0x1A000;
+    let member = |id| source.member_for(id, mode).map(|(_, plate)| plate);
+    let mut parent = member(134)?.clone();
+    let parent_shift = source.offset(134, mode);
+    item_window_draw::replay_paf_animation(&mut parent, member(128)?, menu.items_list_clock());
+
+    let special = child.special_bank;
+    camp_menu_draw::emit_source_member(
+        items,
+        images,
+        textures,
+        &parent,
+        134,
+        &mut sequence,
+        51,
+        [0, 0],
+        mode,
+        &[],
+        if special { &[0, 1, 2] } else { &[0, 1] },
+        diagnostics,
+    )?;
+    if !special {
+        draw_packet(
+            items,
+            images,
+            font,
+            raster,
+            &parent,
+            1,
+            source.label(20),
+            source.label_tiles(),
+            parent_shift,
+            0xC51A_0020,
+            mode,
+            None,
+            &mut sequence,
+            diagnostics,
+        )
+        .map_err(|error| io::Error::other(format!("Items packet20 label: {error}")))?;
+        if let Some(page11) = textures.page(11) {
+            let prims = item_window_draw::primitives(&parent);
+            if let Some(number) = prims.get(1) {
+                let start = items.len();
+                camp_dynamic_draw::draw_number(
+                    items,
+                    images,
+                    page11,
+                    number,
+                    parent_shift,
+                    i64::from(usage.0),
+                    3,
+                    Some(i64::from(usage.1)),
+                    &mut sequence,
+                )?;
+                camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &parent, 1);
+            }
+        }
+    }
+
+    let list = list_plate(source, menu, mode)?;
+    let list_shift = source.offset(70, mode);
+    let window = child.visible_window(rows.len());
+
+    let suppressed: Vec<usize> = (2..47)
+        .filter(|&index| {
+            !(38..47).contains(&index)
+                || rows[window.clone()]
+                    .get(index - 38)
+                    .is_none_or(|row| !row.equipped)
+        })
+        .chain(std::iter::once(48))
+        // Objects 50/51 are the change icons' anchors, created hidden.
+        .chain([49, 50])
+        .chain(child.special_bank.then_some(51))
+        .collect();
+    camp_menu_draw::emit_source_member(
+        items,
+        images,
+        textures,
+        &list,
+        70,
+        &mut sequence,
+        52,
+        [0, 0],
+        mode,
+        &[],
+        &suppressed,
+        diagnostics,
+    )?;
+    draw_packet(
+        items,
+        images,
+        font,
+        raster,
+        &list,
+        49,
+        source.label(if child.special_bank { 45 } else { 44 }),
+        source.label_tiles(),
+        list_shift,
+        0xC51A_0044,
+        mode,
+        None,
+        &mut sequence,
+        diagnostics,
+    )
+    .map_err(|error| io::Error::other(format!("Items bank title: {error}")))?;
+    let prims = item_window_draw::primitives(&list);
+    for (slot, row) in rows[window.clone()].iter().enumerate() {
+        let dimmed = row.equipped || !(row.can_use || row.can_discard);
+        let start = items.len();
+        camp_dynamic_draw::draw_words(
+            items,
+            images,
+            font,
+            raster,
+            &list,
+            slot + 2,
+            list_shift,
+            &source.names.words(row.item),
+            0xC51A_1000 + u64::from(row.item),
+            &mut sequence,
+            diagnostics,
+        )
+        .map_err(|error| io::Error::other(format!("Items item {} name: {error}", row.item)))?;
+        camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &list, slot + 2);
+        if dimmed {
+            for glyph in &mut items[start..] {
+                glyph.corners = [DIMMED_TEXT; 4];
+            }
+        }
+        if let (Some(icon), Some(sheet)) = (prims.get(slot + 20), textures.page(12)) {
+            let start = items.len();
+            draw_icon(
+                items,
+                images,
+                sheet,
+                source,
+                icon,
+                list_shift,
+                row.item,
+                &mut sequence,
+            )?;
+            camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &list, slot + 20);
+        }
+        if let (Some(number), Some(page11)) = (prims.get(slot + 11), textures.page(11)) {
+            let start = items.len();
+            camp_dynamic_draw::draw_number(
+                items,
+                images,
+                page11,
+                number,
+                list_shift,
+                i64::from(row.quantity),
+                2,
+                None,
+                &mut sequence,
+            )?;
+            camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &list, slot + 11);
+            if dimmed {
+                for digit in &mut items[start..] {
+                    digit.corners = [DIMMED_TEXT; 4];
+                }
+            }
+        }
+    }
+    if let Some(clock) = menu.items_view.icons_clock() {
+        draw_change_icons(
+            items,
+            images,
+            source,
+            textures,
+            &list,
+            list_shift,
+            clock,
+            mode,
+            &mut sequence,
+            diagnostics,
+        )?;
+    }
+    for index in 0..4usize {
+        let (base, tab) = tab_plate(source, menu, index as u8, mode)?;
+        camp_menu_draw::emit_source_member(
+            items,
+            images,
+            textures,
+            &tab,
+            base,
+            &mut sequence,
+            53,
+            [0, 0],
+            mode,
+            &[],
+            &[],
+            diagnostics,
+        )?;
+    }
+
+    let mut info = member(132)?.clone();
+    let info_shift = source.offset(132, mode);
+    item_window_draw::replay_paf_animation(&mut info, member(100)?, menu.items_list_clock());
+    camp_menu_draw::emit_source_member(
+        items,
+        images,
+        textures,
+        &info,
+        132,
+        &mut sequence,
+        53,
+        [0, 0],
+        mode,
+        &[],
+        &[1, 2],
+        diagnostics,
+    )?;
+    if menu.items_focus == Some(CampItemsFocus::Tabs) {
+        let packet = 28 + u16::from(child.tab.index());
+        draw_packet(
+            items,
+            images,
+            font,
+            raster,
+            &info,
+            3,
+            source.label(packet),
+            source.label_tiles(),
+            info_shift,
+            0xC51A_0900 + u64::from(packet),
+            mode,
+            Some(28),
+            &mut sequence,
+            diagnostics,
+        )?;
+    } else if let Some(row) = rows.get(child.selected_row)
+        && row.item != 0
+    {
+        draw_packet(
+            items,
+            images,
+            font,
+            raster,
+            &info,
+            3,
+            source.descriptions.packet(row.item),
+            source.descriptions.local_tiles(),
+            info_shift,
+            0xC51A_5000 + u64::from(row.item),
+            mode,
+            Some(28),
+            &mut sequence,
+            diagnostics,
+        )?;
+    }
+
+    let detail_state = menu
+        .items_detail
+        .as_ref()
+        .map(|detail| (detail.item, detail.entry_clock(), None))
+        .or_else(|| {
+            menu.items_view
+                .detail_exit()
+                .map(|(item, clock)| (item, f32::MAX, Some(clock)))
+        });
+    draw_item_detail(
+        items,
+        images,
+        source,
+        textures,
+        detail_state,
+        mode,
+        font,
+        raster,
+        &mut sequence,
+        diagnostics,
+    )?;
+    // The action and its nested children are separate native camp windows.
+    // Keep the parent browse surface visible beneath their source PAF plates.
+    if let (Some(focus), Some(action), Some(_card)) = (menu.items_focus, menu.items_action, card)
+        && matches!(
+            focus,
+            CampItemsFocus::Action
+                | CampItemsFocus::Count
+                | CampItemsFocus::LastAsk
+                | CampItemsFocus::AskResult
+                | CampItemsFocus::CountResult
+                | CampItemsFocus::ActionResult
+        )
+    {
+        let mut panel = member(86)?.clone();
+        let action_shift = source.offset(86, mode);
+        item_window_draw::replay_paf_animation(&mut panel, member(88)?, action.action_clock());
+        camp_menu_draw::emit_source_member(
+            items,
+            images,
+            textures,
+            &panel,
+            86,
+            &mut sequence,
+            55,
+            [0, 0],
+            mode,
+            &[],
+            &[2, 4],
+            diagnostics,
+        )?;
+        for (object, packet, allowed) in [
+            (
+                3usize,
+                if action.facts.kind == 4 { 23 } else { 21 },
+                action.facts.can_use,
+            ),
+            (5usize, 22, action.facts.can_discard),
+        ] {
+            let start = items.len();
+            draw_packet(
+                items,
+                images,
+                font,
+                raster,
+                &panel,
+                object,
+                source.label(packet),
+                source.label_tiles(),
+                action_shift,
+                0xC51A_4000 + u64::from(packet),
+                mode,
+                None,
+                &mut sequence,
+                diagnostics,
+            )?;
+            if !allowed {
+                for glyph in &mut items[start..] {
+                    glyph.corners = [0x8028_2828; 4];
+                }
+            }
+        }
+        if matches!(focus, CampItemsFocus::Count | CampItemsFocus::CountResult) {
+            let mut count = member(370)?.clone();
+            // USA406AD0/407CC0/31B31C retain the selected quantity-row Y
+            // in the nested Count setup; its X is the authored PAF370 value.
+            let row_y = prims
+                .get(11 + child.selected_row.saturating_sub(window.start))
+                .ok_or_else(|| io::Error::other("Camp count parent quantity object absent"))?
+                .position[1]
+                .wrapping_add(list_shift[1]);
+            let mut count_shift = source.offset(370, mode);
+            count_shift[1] = count_shift[1].wrapping_add(row_y);
+            if action.count_paf == 370 {
+                let entry = member(370)?.clone();
+                item_window_draw::replay_paf_animation(&mut count, &entry, action.count_clock());
+            } else {
+                let entry = member(370)?.clone();
+                item_window_draw::replay_paf_animation(&mut count, &entry, f32::MAX);
+                item_window_draw::replay_paf_animation(
+                    &mut count,
+                    member(action.count_paf)?,
+                    action.count_clock(),
+                );
+            }
+            camp_menu_draw::emit_source_member(
+                items,
+                images,
+                textures,
+                &count,
+                370,
+                &mut sequence,
+                56,
+                [0, row_y],
+                mode,
+                &[],
+                &[2],
+                diagnostics,
+            )?;
+            if let (Some(number), Some(page11)) = (
+                item_window_draw::primitives(&count).get(2),
+                textures.page(11),
+            ) {
+                let start = items.len();
+                camp_dynamic_draw::draw_number(
+                    items,
+                    images,
+                    page11,
+                    number,
+                    count_shift,
+                    i64::from(action.count),
+                    2,
+                    None,
+                    &mut sequence,
+                )?;
+                camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &count, 2);
+            }
+        }
+        if matches!(focus, CampItemsFocus::LastAsk | CampItemsFocus::AskResult) {
+            let mut ask = member(136)?.clone();
+            let ask_shift = source.offset(136, mode);
+            item_window_draw::replay_paf_animation(&mut ask, member(92)?, action.ask_clock());
+            camp_menu_draw::emit_source_member(
+                items,
+                images,
+                textures,
+                &ask,
+                136,
+                &mut sequence,
+                57,
+                [0, 0],
+                mode,
+                &[],
+                &[3, 4, 6],
+                diagnostics,
+            )?;
+            for (object, packet) in [(4usize, 24u16), (5, 25), (7, 26)] {
+                draw_packet(
+                    items,
+                    images,
+                    font,
+                    raster,
+                    &ask,
+                    object,
+                    source.label(packet),
+                    source.label_tiles(),
+                    ask_shift,
+                    0xC51A_5000 + u64::from(packet),
+                    mode,
+                    None,
+                    &mut sequence,
+                    diagnostics,
+                )?;
+            }
+        }
+    }
+    diagnostics.push(format!("[overlay.camp-items-source] tab {:?}, rows {}, viewport {:?}, selected {}, usage {}/{}, {} quads",
+        child.tab, rows.len(), window, child.selected_row, usage.0, usage.1, items.len() - before));
+    Ok(items.len() - before)
+}
+#[cfg(test)]
+#[path = "../tests/unit/camp_items_draw/tests.rs"]
+mod tests;
+
+fn draw_item_detail(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    detail_state: Option<(u16, f32, Option<f32>)>,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    let member = |id| source.member_for(id, mode).map(|(_, plate)| plate);
+    if let Some((detail_item, detail_entry, detail_exit)) = detail_state {
+        diagnostics.push(format!("[overlay.equipment-shared-detail] item={detail_item} entry={detail_entry} exit={detail_exit:?}"));
+        let mut detail = member(524)?.clone();
+        let detail_shift = source.offset(524, mode);
+        item_window_draw::replay_paf_animation(&mut detail, member(6)?, detail_entry);
+        if let Some(clock) = detail_exit {
+            item_window_draw::replay_paf_animation(&mut detail, member(8)?, clock);
+        }
+        camp_menu_draw::emit_source_member(
+            items,
+            images,
+            textures,
+            &detail,
+            524,
+            sequence,
+            54,
+            [0, 0],
+            mode,
+            &[],
+            // Objects 3/5 become text. Object 6 is the picture bound by Run;
+            // the preserved Item Description EE state keeps object 7 hidden.
+            &[2, 4, 5, 6],
+            diagnostics,
+        )?;
+        if let (Some(picture), Some(alpha)) = (
+            source.pictures.get(&detail_item),
+            detail_picture_alpha(detail_entry),
+        ) && let Some(page) = source.picture_pages.get(picture)
+        {
+            draw_detail_picture(
+                items,
+                images,
+                &detail,
+                5,
+                page,
+                *picture,
+                alpha,
+                detail_shift,
+                mode,
+                sequence,
+            )?;
+        }
+        let start = items.len();
+        camp_dynamic_draw::draw_words(
+            items,
+            images,
+            font,
+            raster,
+            &detail,
+            2,
+            detail_shift,
+            &source.names.words(detail_item),
+            0xC51A_6000 + u64::from(detail_item),
+            sequence,
+            diagnostics,
+        )?;
+        camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &detail, 2);
+        draw_packet(
+            items,
+            images,
+            font,
+            raster,
+            &detail,
+            5,
+            source.details.packet(detail_item),
+            source.details.local_tiles(),
+            detail_shift,
+            0xC51A_6100 + u64::from(detail_item),
+            mode,
+            Some(32),
+            sequence,
+            diagnostics,
+        )?;
+    }
+    Ok(())
+}
+
+fn draw_equipment_info(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    list: &lycoris_engine::world::camp_equipment::PersonalEquipment,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    let before = items.len();
+    let mut sequence = 0x1C000;
+    let member = |id| source.member_for(id, mode).map(|(_, plate)| plate);
+    let mut info = member(132)?.clone();
+    item_window_draw::replay_paf_animation(&mut info, member(100)?, list.clock());
+    if let Some(clock) = list.exit_clock() {
+        item_window_draw::replay_paf_animation(&mut info, member(102)?, clock);
+    }
+    let shift = source.offset(132, mode);
+    camp_menu_draw::emit_source_member(
+        items,
+        images,
+        textures,
+        &info,
+        132,
+        &mut sequence,
+        53,
+        [0, 0],
+        mode,
+        &[],
+        &[1, 2],
+        diagnostics,
+    )?;
+    if let Some(row) = list.selected().filter(|row| row.item != 0) {
+        draw_packet(
+            items,
+            images,
+            font,
+            raster,
+            &info,
+            3,
+            source.descriptions.packet(row.item),
+            source.descriptions.local_tiles(),
+            shift,
+            0xC51A_5000 + u64::from(row.item),
+            mode,
+            Some(28),
+            &mut sequence,
+            diagnostics,
+        )?;
+        let detail = list
+            .detail_bits
+            .map(|clock| (row.item, f32::from_bits(clock), None))
+            .or_else(|| {
+                list.detail_exit_bits
+                    .map(|clock| (row.item, f32::MAX, Some(f32::from_bits(clock))))
+            });
+        draw_item_detail(
+            items,
+            images,
+            source,
+            textures,
+            detail,
+            mode,
+            font,
+            raster,
+            &mut sequence,
+            diagnostics,
+        )?;
+    }
+    Ok(items.len() - before)
+}

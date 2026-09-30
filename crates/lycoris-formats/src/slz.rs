@@ -1,0 +1,195 @@
+use crate::reader::Reader;
+use std::io;
+const KEY: [u8; 16] = [
+    0x66, 0x66, 0x54, 0x42, 0xb3, 0x79, 0xf0, 0xc7, 0xe7, 0xd5, 0x1e, 0x4b, 0x7b, 0xa4, 0x1c, 0x7d,
+];
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+#[derive(Debug, Clone, Copy)]
+pub struct Header {
+    pub encrypted: bool,
+    pub mode: u8,
+    pub compressed_size: u32,
+    pub raw_size: u32,
+    pub next_delta: u32,
+}
+impl Header {
+    pub fn parse(data: &[u8]) -> io::Result<Self> {
+        let r = Reader::new(data);
+        let bytes = r.bytes(0, 16).map_err(|e| invalid(e.to_string()))?;
+        let encrypted = match bytes.get(..3) {
+            Some(b"SLZ") => false,
+            Some(b"SLE") => true,
+            _ => return Err(invalid("missing SLZ/SLE magic")),
+        };
+        let mode = *bytes.get(3).ok_or_else(|| invalid("missing SLZ mode"))?;
+        if mode > 3 {
+            return Err(invalid(format!("unsupported SLZ mode {mode}")));
+        }
+        Ok(Self {
+            encrypted,
+            mode,
+            compressed_size: r.u32(4).map_err(|e| invalid(e.to_string()))?,
+            raw_size: r.u32(8).map_err(|e| invalid(e.to_string()))?,
+            next_delta: r.u32(12).map_err(|e| invalid(e.to_string()))?,
+        })
+    }
+}
+pub fn decrypt(payload: &mut [u8]) {
+    let mut modifier = 3u8;
+    for (byte, key) in payload.iter_mut().zip(KEY.iter().cycle()) {
+        *byte = byte.wrapping_sub(modifier) ^ key;
+        modifier = modifier.wrapping_add(3);
+    }
+}
+pub fn encrypt(payload: &mut [u8]) {
+    let mut modifier = 3u8;
+    for (byte, key) in payload.iter_mut().zip(KEY.iter().cycle()) {
+        *byte = (*byte ^ key).wrapping_add(modifier);
+        modifier = modifier.wrapping_add(3);
+    }
+}
+fn take(input: &mut std::slice::Iter<'_, u8>) -> io::Result<u8> {
+    input
+        .next()
+        .copied()
+        .ok_or_else(|| invalid("truncated SLZ token"))
+}
+fn reserve(length: usize) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(length).map_err(io::Error::other)?;
+    Ok(out)
+}
+pub fn decode_payload(
+    payload: &[u8],
+    mode: u8,
+    raw_size: usize,
+    limit: usize,
+) -> io::Result<Vec<u8>> {
+    if raw_size > limit {
+        return Err(invalid("SLZ output exceeds allocation budget"));
+    }
+    if mode > 3 {
+        return Err(invalid("unsupported SLZ mode"));
+    }
+    let mut out = reserve(raw_size)?;
+    if mode == 0 {
+        let bytes = payload
+            .get(..raw_size)
+            .ok_or_else(|| invalid("truncated stored SLZ payload"))?;
+        out.extend_from_slice(bytes);
+        return Ok(out);
+    }
+    let mut input = payload.iter();
+    while out.len() < raw_size {
+        let mut flags = u16::from(take(&mut input)?);
+        if mode == 3 {
+            flags |= u16::from(take(&mut input)?) << 8;
+        }
+        for _ in 0..if mode == 3 { 16 } else { 8 } {
+            if out.len() == raw_size {
+                return Ok(out);
+            }
+            if flags & 1 != 0 {
+                out.push(take(&mut input)?);
+                if mode == 3 && out.len() < raw_size {
+                    out.push(take(&mut input)?);
+                }
+            } else {
+                let lo = take(&mut input)?;
+                let hi = take(&mut input)?;
+                if mode == 2 && hi >= 0xf0 {
+                    let (length, value) = if hi == 0xf0 {
+                        (usize::from(lo) + 19, take(&mut input)?)
+                    } else {
+                        (usize::from(hi & 15) + 3, lo)
+                    };
+                    out.resize(out.len() + length.min(raw_size - out.len()), value);
+                } else {
+                    let distance = ((usize::from(hi & 15) << 8) | usize::from(lo))
+                        * if mode == 3 { 2 } else { 1 };
+                    let length = if mode == 3 {
+                        (usize::from(hi >> 4) + 2) * 2
+                    } else {
+                        usize::from(hi >> 4) + 3
+                    };
+                    if distance == 0 {
+                        return Err(invalid("SLZ terminates before declared output size"));
+                    }
+                    for _ in 0..length.min(raw_size - out.len()) {
+                        // References before the beginning read initialized zero history.
+                        let value = match out.len().checked_sub(distance) {
+                            None => 0,
+                            Some(index) => *out
+                                .get(index)
+                                .ok_or_else(|| invalid("invalid SLZ back-reference"))?,
+                        };
+                        out.push(value);
+                    }
+                }
+            }
+            flags >>= 1;
+        }
+    }
+    Ok(out)
+}
+pub fn decode_chain(
+    data: &[u8],
+    output_limit: usize,
+    max_blocks: usize,
+) -> io::Result<Vec<Vec<u8>>> {
+    if data.len() > 128 * 1024 * 1024 {
+        return Err(invalid("SLZ encoded chain exceeds input budget"));
+    }
+    let mut blocks = Vec::new();
+    let mut offset = 0usize;
+    let mut remaining = output_limit;
+    loop {
+        if blocks.len() >= max_blocks {
+            return Err(invalid("SLZ chain exceeds block budget"));
+        }
+        let tail = data
+            .get(offset..)
+            .ok_or_else(|| invalid("SLZ chain offset out of bounds"))?;
+        let header = Header::parse(tail)?;
+        let compressed = usize::try_from(header.compressed_size)
+            .map_err(|_| invalid("SLZ input length overflow"))?;
+        let raw_size =
+            usize::try_from(header.raw_size).map_err(|_| invalid("SLZ output length overflow"))?;
+        if raw_size > remaining {
+            return Err(invalid("SLZ chain exceeds output budget"));
+        }
+        let encoded = Reader::new(tail)
+            .bytes(16, compressed)
+            .map_err(|e| invalid(e.to_string()))?;
+        // Encrypted scratch is bounded by the supplied input slice; no decompressed
+        // allocation occurs until the declared aggregate output has passed its cap.
+        let mut decrypted;
+        let payload = if header.encrypted {
+            decrypted = reserve(encoded.len())?;
+            decrypted.extend_from_slice(encoded);
+            decrypt(&mut decrypted);
+            &decrypted[..]
+        } else {
+            encoded
+        };
+        blocks.push(decode_payload(payload, header.mode, raw_size, remaining)?);
+        remaining -= raw_size;
+        if header.next_delta == 0 {
+            return Ok(blocks);
+        }
+        let delta =
+            usize::try_from(header.next_delta).map_err(|_| invalid("SLZ chain delta overflow"))?;
+        if delta
+            < 16usize
+                .checked_add(compressed)
+                .ok_or_else(|| invalid("SLZ length overflow"))?
+        {
+            return Err(invalid("SLZ next block overlaps current payload"));
+        }
+        offset = offset
+            .checked_add(delta)
+            .ok_or_else(|| invalid("SLZ chain offset overflow"))?;
+    }
+}

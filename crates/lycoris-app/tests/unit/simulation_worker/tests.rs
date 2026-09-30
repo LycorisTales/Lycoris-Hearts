@@ -1,0 +1,1425 @@
+use super::*;
+
+#[test]
+fn pending_normal_save_gets_terminal_stop_and_seek_replies() -> std::io::Result<()> {
+    let mut stopped = preparing_worker(21)?;
+    stopped
+        .session
+        .as_mut()
+        .unwrap()
+        .request_prepare_normal_save()?;
+    let (reply, receiver) = sync_channel(1);
+    stopped.pending_normal_save_reply = Some(reply);
+    stopped.release();
+    assert!(
+        receiver
+            .recv()
+            .unwrap()
+            .unwrap_err()
+            .contains("session stopped")
+    );
+    assert!(stopped.session.is_none());
+
+    let mut seeking = preparing_worker(22)?;
+    seeking
+        .session
+        .as_mut()
+        .unwrap()
+        .request_prepare_normal_save()?;
+    let (reply, receiver) = sync_channel(1);
+    seeking.pending_normal_save_reply = Some(reply);
+    seeking.seek(Tick(0));
+    assert!(
+        receiver
+            .recv()
+            .unwrap()
+            .unwrap_err()
+            .contains("session seeked")
+    );
+    seeking
+        .session
+        .as_mut()
+        .unwrap()
+        .request_prepare_normal_save()?;
+
+    let mut paused = preparing_worker(23)?;
+    paused
+        .session
+        .as_mut()
+        .unwrap()
+        .request_prepare_normal_save()?;
+    let (reply, receiver) = sync_channel(1);
+    paused.pending_normal_save_reply = Some(reply);
+    paused.apply(TransportCommand::Pause);
+    assert!(
+        receiver
+            .recv()
+            .unwrap()
+            .unwrap_err()
+            .contains("session paused")
+    );
+    paused
+        .session
+        .as_mut()
+        .unwrap()
+        .request_prepare_normal_save()?;
+    Ok(())
+}
+
+#[test]
+fn native_save_requests_get_terminal_transport_replies() -> io::Result<()> {
+    use lycoris_engine::normal_save_native::{NativeSaveRequest, NativeSaveTimestamp};
+    let request = NativeSaveRequest {
+        slot: 99,
+        timestamp: NativeSaveTimestamp {
+            year: 2026,
+            month: 9,
+            day: 27,
+            hour: 12,
+            minute: 34,
+            second: 56,
+        },
+        encoding: lycoris_formats::save::SaveEncoding::Native,
+        bgm_state: 2,
+    };
+    for action in 0..3 {
+        let mut worker = preparing_worker(30 + action)?;
+        worker
+            .session
+            .as_mut()
+            .unwrap()
+            .request_native_save(request)?;
+        let (reply, receiver) = sync_channel(1);
+        worker.pending_native_save_reply = Some(reply);
+        let expected = match action {
+            0 => {
+                worker.release();
+                "stopped"
+            }
+            1 => {
+                worker.seek(Tick(0));
+                "seeked"
+            }
+            _ => {
+                worker.apply(TransportCommand::Pause);
+                "paused"
+            }
+        };
+        assert!(receiver.recv().unwrap().unwrap_err().contains(expected));
+        assert!(worker.pending_native_save_reply.is_none());
+        if let Some(session) = worker.session.as_mut() {
+            session.request_native_save(request)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn queued_steps_rebase_after_a_transport_discontinuity() {
+    let mut status = SimulationStatus {
+        runs_executed: 0,
+        step_target_runs: None,
+        step_runs_pending: 5,
+        ..SimulationStatus::default()
+    };
+    acknowledge_step_application(&mut status, 2, 2);
+    assert_eq!(status.step_runs_pending, 3);
+    assert_eq!(status.step_target_runs, Some(5));
+
+    acknowledge_step_application(&mut status, 5, 3);
+    assert_eq!(status.step_runs_pending, 0);
+    assert_eq!(status.step_target_runs, Some(5));
+}
+
+fn clock() -> FixedStepClock {
+    FixedStepClock::new(TickRate::default())
+}
+
+/// Host-machinery fixture: no disc, loader, GPU, or wall-clock sleeps.
+fn preparing_worker(epoch: u64) -> std::io::Result<Worker> {
+    preparing_worker_with_end(epoch, false)
+}
+
+fn preparing_worker_with_end(epoch: u64, terminal_script: bool) -> std::io::Result<Worker> {
+    preparing_worker_with_policy(epoch, terminal_script, false)
+}
+
+fn preparing_worker_with_policy(
+    epoch: u64,
+    terminal_script: bool,
+    preview: bool,
+) -> std::io::Result<Worker> {
+    use lycoris_core::GameBuild;
+    use lycoris_engine::{
+        flags::EventFlags,
+        rng::EngineRandom,
+        session::{EventEntry, LAYOUT_VERSION, PreparedEvent, PreparedIdentity, SessionOptions},
+        world::EventAssets,
+    };
+    struct EmptyAssets;
+    impl EventAssets for EmptyAssets {}
+    let payload: Vec<u8> = [0x0144_5645u32, 0, 0]
+        .into_iter()
+        .chain(std::iter::repeat_n(0x0f, 20))
+        .chain(terminal_script.then_some(0x00))
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let prepared = PreparedEvent {
+        identity: PreparedIdentity {
+            source_revision: "loading-test".to_owned(),
+            build: GameBuild::Debug,
+            semantic_version: "test",
+            layout_version: LAYOUT_VERSION,
+        },
+        entry: EventEntry {
+            file: 0,
+            script: 1,
+            mode: 1,
+            schedule_percent: 0.0,
+        },
+        payload: Arc::from(payload),
+        dependencies: Default::default(),
+        discovery: Default::default(),
+        diagnostics: Vec::new(),
+    };
+    let mut options =
+        SessionOptions::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(7));
+    if preview {
+        options.policy.accuracy = lycoris_engine::accuracy::AccuracyPolicy::Preview;
+    }
+    let session = PlaybackSession::start(prepared, Box::new(EmptyAssets), options)?;
+    let playback_policy = Arc::new(session.world().policy.clone());
+    Ok(Worker {
+        fast_forward: None,
+        capture_hold: None,
+        window_capture_holds: VecDeque::new(),
+        window_capture_fast_forward_lead: None,
+        awaiting_capture: None,
+        capture_hold_started: None,
+        capture_holds_released: 0,
+        capture_holds_expired: 0,
+        displayed_map: None,
+        awaiting_transition_picture: None,
+        transition_picture_started: None,
+        previous_opaque_fade: false,
+        fast_forward_runs: 0,
+        live_state_tick: 0,
+        request: PlayRequest {
+            accuracy_preview: preview,
+            // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
+            voice_source_2: None,
+            dual_voice_wait: false,
+            game_path: std::path::PathBuf::new(),
+            file: 0,
+            script: 1,
+            mode: 1,
+            seed: 7,
+            fast_seed: Some(0),
+            current_character: crate::playback::DEFAULT_CURRENT_CHARACTER,
+            widescreen: false,
+            world_clock_start_ticks: crate::playback::DEFAULT_WORLD_CLOCK_TICKS,
+            ticks: None,
+            witness: Some(1),
+            fast_forward: None,
+            capture_hold: None,
+            window_capture_holds: Vec::new(),
+            window_capture_fast_forward_lead: None,
+            session_seed: None,
+            field_entry: None,
+            normal_playtime: None,
+            title_save_available: None,
+            title_resume_flags: None,
+            preload_trigger_map: true,
+            starting_map: None,
+            debug_block: false,
+            // Foreign in-flight field (`PlayRequest::player_attached`,
+            // landed by the window owner during this task): this test
+            // harness has no window and no keyboard, which is `false`.
+            player_attached: false,
+            window_auto_confirm: None,
+            message_auto_advance: false,
+        },
+        mailbox: Arc::new(SnapshotMailbox::new(3)),
+        audio: AudioAttachment::default(),
+        audio_lifecycle_fault: None,
+        finish_audio_on_completion: false,
+        movie: MovieBridge::default(),
+        overlay: None,
+        status: Arc::new(Mutex::new(SimulationStatus {
+            phase: PlaybackPhase::Preparing,
+            preparation_pending: true,
+            playback_policy: Some(playback_policy),
+            epoch,
+            ..SimulationStatus::default()
+        })),
+        cancel_seek: Arc::new(AtomicBool::new(false)),
+        freeze_for_capture: Arc::new(AtomicBool::new(false)),
+        epoch: Arc::new(AtomicU64::new(epoch)),
+        session: Some(session),
+        pending_normal_save_reply: None,
+        pending_native_save_reply: None,
+        clock: clock(),
+        playing: true,
+        strict_paused: false,
+        awaiting_preparation: Some(epoch),
+        first_picture_policy: FirstPicturePolicy::Unobserved,
+        first_picture_armed: false,
+        awaiting_first_picture: None,
+        first_picture_started: None,
+        first_picture_timeout: FIRST_PICTURE_TIMEOUT,
+        deferred_seek: None,
+        initial_picture_requested: false,
+        step_budget: 0,
+        resync: true,
+        measuring: std::cell::Cell::new(false),
+        interrupted_runs: std::cell::Cell::new(0),
+        seeks: 0,
+        silent_replays: 0,
+        runs_measured: 0,
+        restore_transcript: None,
+        restore_audio_holds: Vec::new(),
+        preparation: None,
+    })
+}
+
+#[test]
+fn tick_zero_accuracy_stop_captures_and_restores_without_advancing() -> std::io::Result<()> {
+    let mut source = preparing_worker(1)?;
+    let mut initial = source
+        .session
+        .as_ref()
+        .expect("source session")
+        .export_replay_transcript();
+    initial.accuracy_stop = Some(lycoris_engine::accuracy::UnsupportedBehavior::new(
+        "SC17",
+        "unowned loading manager bit 0x0040",
+        1,
+    ));
+    source
+        .session
+        .as_mut()
+        .expect("source session")
+        .install_replay_transcript(initial)?;
+    let (reply, receiver) = sync_channel(1);
+    source.capture_lycostate(reply);
+    let saved = receiver
+        .recv()
+        .map_err(std::io::Error::other)?
+        .map_err(std::io::Error::other)?;
+    assert_eq!(saved.target_tick, 0);
+    assert!(!saved.target_digest.is_empty());
+    assert_eq!(
+        saved
+            .accuracy_stop
+            .as_ref()
+            .map(|stop| stop.finding.as_str()),
+        Some("SC17")
+    );
+
+    let mut restored = preparing_worker(2)?;
+    restored
+        .session
+        .as_mut()
+        .expect("restored session")
+        .install_replay_transcript(saved.clone())?;
+    restored.restore_transcript = Some(saved);
+    let generation = restored
+        .session
+        .as_ref()
+        .expect("restored session")
+        .generation();
+    restored.mailbox.retire(generation, 2);
+    restored.restore_lycostate();
+    assert!(restored.strict_paused);
+    let status = restored
+        .status
+        .lock()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    assert_eq!(status.tick, Tick(0));
+    assert!(
+        matches!(status.phase, PlaybackPhase::Paused),
+        "phase={:?} diagnostics={:?}",
+        status.phase,
+        status.diagnostics
+    );
+    assert!(
+        status
+            .unsupported_pause
+            .as_deref()
+            .is_some_and(|message| message.contains("SC17"))
+    );
+    Ok(())
+}
+
+#[test]
+fn nonzero_external_audio_stop_restores_for_inspection() -> std::io::Result<()> {
+    let mut source = preparing_worker(1)?;
+    source.awaiting_preparation = None;
+    source.playing = false;
+    source.session.as_mut().expect("source session").run()?;
+    let tick = source.session.as_ref().expect("source session").tick();
+    assert!(tick.0 > 0);
+    source
+        .session
+        .as_mut()
+        .expect("source session")
+        .halt_for_accuracy(lycoris_engine::accuracy::UnsupportedBehavior::new(
+            "MA06",
+            "reached sequence LFO",
+            tick.0,
+        ));
+    let saved = source
+        .session
+        .as_ref()
+        .expect("source session")
+        .export_replay_transcript();
+    assert_eq!(saved.target_tick, tick.0);
+
+    let mut restored = preparing_worker(2)?;
+    restored
+        .session
+        .as_mut()
+        .expect("restored session")
+        .install_replay_transcript(saved.clone())?;
+    restored.restore_transcript = Some(saved);
+    let generation = restored
+        .session
+        .as_ref()
+        .expect("restored session")
+        .generation();
+    restored.mailbox.retire(generation, 2);
+    restored.restore_lycostate();
+    assert!(restored.strict_paused);
+    assert_eq!(
+        restored.session.as_ref().expect("restored session").tick(),
+        tick
+    );
+    assert_eq!(
+        restored
+            .session
+            .as_ref()
+            .expect("restored session")
+            .accuracy_stop()
+            .map(|fault| fault.finding.as_str()),
+        Some("MA06")
+    );
+    let status = restored
+        .status
+        .lock()
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    assert!(
+        matches!(status.phase, PlaybackPhase::Paused),
+        "phase={:?} diagnostics={:?}",
+        status.phase,
+        status.diagnostics
+    );
+    Ok(())
+}
+
+#[test]
+fn stale_render_fault_cannot_pause_a_new_epoch() -> std::io::Result<()> {
+    let mut worker = preparing_worker(7)?;
+    let stale = lycoris_engine::accuracy::UnsupportedBehavior::new(
+        "RP01",
+        "draw from retired picture epoch",
+        3,
+    );
+    worker.apply_accuracy_fault(6, stale);
+    assert!(!worker.strict_paused);
+    assert!(
+        worker
+            .session
+            .as_ref()
+            .expect("new session")
+            .accuracy_stop()
+            .is_none()
+    );
+    let status = worker
+        .status
+        .lock()
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    assert!(status.unsupported_pause.is_none());
+    drop(status);
+    worker.apply_accuracy_fault(
+        7,
+        lycoris_engine::accuracy::UnsupportedBehavior::new("RP01", "current picture draw", 4),
+    );
+    assert!(worker.strict_paused);
+    assert!(matches!(
+        worker.status.lock().expect("status").phase,
+        PlaybackPhase::Paused
+    ));
+    assert_eq!(
+        worker
+            .session
+            .as_ref()
+            .expect("new session")
+            .accuracy_stop()
+            .map(|fault| fault.finding.as_str()),
+        Some("RP01"),
+    );
+    Ok(())
+}
+
+#[test]
+fn preview_output_limitations_log_and_leave_future_runs_available() -> std::io::Result<()> {
+    let mut worker = preparing_worker_with_policy(9, false, true)?;
+    worker.awaiting_preparation = None;
+    for _ in 0..32 {
+        worker.apply_accuracy_fault(
+            9,
+            lycoris_engine::accuracy::UnsupportedBehavior::new(
+                "RP01",
+                "test unsupported output",
+                0,
+            ),
+        );
+    }
+    assert!(!worker.strict_paused);
+    assert!(worker.playing);
+    assert!(worker.session.as_ref().unwrap().accuracy_stop().is_none());
+    assert_eq!(
+        worker
+            .session
+            .as_ref()
+            .unwrap()
+            .world()
+            .preview_limitations
+            .counts()
+            .values()
+            .sum::<u64>(),
+        32
+    );
+    worker.apply_audio_accuracy_fault(lycoris_audio::timeline::UnsupportedAudioEffect {
+        finding: "MA06",
+        tick: 0,
+        detail: "test stopped audio consumer".into(),
+    });
+    assert!(!worker.strict_paused);
+    assert!(worker.playing);
+    assert!(worker.audio_lifecycle_fault.is_none());
+    assert!(worker.status.lock().unwrap().unsupported_pause.is_none());
+    let session = worker.session.as_mut().unwrap();
+    let before = session.tick();
+    session.run_once()?;
+    assert!(session.tick() > before);
+    Ok(())
+}
+
+#[test]
+fn strict_audio_limitation_keeps_the_completed_boundary_stopped() -> std::io::Result<()> {
+    let mut worker = preparing_worker(9)?;
+    let before = worker.session.as_ref().unwrap().tick();
+    worker.apply_audio_accuracy_fault(lycoris_audio::timeline::UnsupportedAudioEffect {
+        finding: "MA06",
+        tick: 0,
+        detail: "test stopped audio consumer".into(),
+    });
+    assert!(worker.strict_paused);
+    assert!(!worker.playing);
+    assert!(worker.session.as_mut().unwrap().run_once().is_err());
+    assert_eq!(worker.session.as_ref().unwrap().tick(), before);
+    Ok(())
+}
+
+#[test]
+fn strict_accuracy_pause_blocks_advancement_but_keeps_stop_available() -> std::io::Result<()> {
+    let mut worker = preparing_worker(1)?;
+    worker.awaiting_preparation = None;
+    worker.playing = false;
+    worker.strict_paused = true;
+    worker.update(|status| {
+        status.phase = PlaybackPhase::Paused;
+        status.unsupported_pause = Some("accuracy stop [SC17] tick 1".to_owned());
+        status.step_runs_pending = 2;
+    });
+    assert!(worker.apply(TransportCommand::Play));
+    assert!(!worker.playing);
+    assert!(worker.session.is_some());
+    assert!(worker.apply(TransportCommand::Step(2)));
+    assert_eq!(worker.step_budget, 0);
+    let status = worker
+        .status
+        .lock()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    assert!(matches!(status.phase, PlaybackPhase::Paused));
+    assert_eq!(status.step_runs_pending, 0);
+    drop(status);
+    assert!(worker.apply(TransportCommand::Stop));
+    assert!(worker.session.is_none());
+    Ok(())
+}
+
+#[test]
+fn dead_audio_service_cannot_be_reused_by_direct_restart_or_stop_then_play() -> std::io::Result<()>
+{
+    let mut worker = preparing_worker(1)?;
+    worker.awaiting_preparation = None;
+    worker.playing = false;
+    worker.strict_paused = true;
+    worker.audio_lifecycle_fault = Some(lycoris_audio::timeline::UnsupportedAudioEffect {
+        finding: "MA06",
+        tick: 3,
+        detail: "active sequence modulation".to_owned(),
+    });
+    let original_epoch = worker.epoch.load(Ordering::Acquire);
+    let original_tick = worker.session.as_ref().expect("inspectable World").tick();
+    assert!(worker.apply(TransportCommand::Restart));
+    assert!(
+        worker.session.is_some(),
+        "direct restart must preserve the stopped World"
+    );
+    assert_eq!(worker.epoch.load(Ordering::Acquire), original_epoch);
+    assert_eq!(
+        worker.session.as_ref().expect("World").tick(),
+        original_tick
+    );
+    assert!(worker.strict_paused);
+    assert!(matches!(
+        worker.status.lock().expect("status").phase,
+        PlaybackPhase::Paused
+    ));
+
+    assert!(worker.apply(TransportCommand::Stop));
+    assert!(worker.session.is_none());
+    assert!(worker.apply(TransportCommand::Play));
+    assert!(
+        worker.session.is_none(),
+        "Stop then Play must not build a World against a dead audio service"
+    );
+    assert!(!worker.playing);
+    let status = worker.status.lock().expect("status");
+    assert!(matches!(status.phase, PlaybackPhase::Failed { .. }));
+    assert!(
+        status
+            .diagnostics
+            .iter()
+            .any(|note| note.contains("fresh playback runtime"))
+    );
+    Ok(())
+}
+
+#[test]
+fn stopped_policy_is_retained_but_a_failed_new_start_cannot_reuse_it() -> std::io::Result<()> {
+    let mut worker = preparing_worker(1)?;
+    let policy = worker
+        .session
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("fixture session missing"))?
+        .world()
+        .policy
+        .clone();
+    assert!(worker.apply(TransportCommand::Stop));
+    assert!(worker.session.is_none());
+    {
+        let status = worker
+            .status
+            .lock()
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        assert_eq!(status.playback_policy.as_deref(), Some(&policy));
+    }
+    // A Rust source file cannot be opened as a valid game source. This
+    // exercises failure after the old session's report policy was retained.
+    worker.request.game_path = std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/simulation_worker.rs"
+    ));
+    worker.start();
+    let status = worker
+        .status
+        .lock()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    assert!(matches!(status.phase, PlaybackPhase::Failed { .. }));
+    assert!(status.playback_policy.is_none());
+    Ok(())
+}
+
+#[test]
+fn title_flags_publish_without_a_field_seed() -> std::io::Result<()> {
+    use lycoris_engine::{boot::TitleScriptFlags, game_state::SeedSource, pad};
+    let mut worker = preparing_worker(1)?;
+    worker.finish_preparation(1, Ok(()));
+    for (progress, selection) in [(1u8, 0u8), (1, 1), (2, 1), (3, 0)] {
+        let session = worker
+            .session
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("fixture session missing"))?;
+        assert!(session.session_seed().is_none());
+        for (index, value) in [
+            (930, progress & 1 != 0),
+            (931, progress & 2 != 0),
+            (928, selection & 1 != 0),
+            (929, selection & 2 != 0),
+        ] {
+            assert!(session.set_config_event_flag(index, value));
+        }
+        assert!(worker.execute_one());
+        let status = worker
+            .status
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        assert!(status.live_state.is_none());
+        assert_eq!(
+            status.title_flags,
+            TitleScriptFlags {
+                progress,
+                selection
+            }
+        );
+        for (held, entry) in [
+            (pad::R1, SeedSource::FreshR1),
+            (pad::R2, SeedSource::DebugR2),
+            (pad::R1 | pad::R2, SeedSource::FreshR1),
+        ] {
+            assert_eq!(
+                status.title_flags.development_entry(held),
+                (progress == 1).then_some(entry)
+            );
+        }
+        assert_eq!(status.title_flags.development_entry(0), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn terminal_audio_opt_in_closes_only_after_final_publication() -> std::io::Result<()> {
+    use lycoris_audio::playback_service::{AudioRequestSource, session_publication_channel};
+    for terminal in [false, true] {
+        let mut worker = preparing_worker_with_end(1, true)?;
+        let (sender, mut source, link) = session_publication_channel(1);
+        worker.audio.sender = Some(sender);
+        if terminal {
+            assert!(worker.apply(TransportCommand::FinishAudioOnCompletion));
+        }
+        worker.finish_preparation(1, Ok(()));
+        for _ in 0..100 {
+            if !worker.execute_one() {
+                break;
+            }
+            assert!(!link.stats().closed);
+        }
+        let status = worker
+            .status
+            .lock()
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        assert!(matches!(status.phase, PlaybackPhase::Completed));
+        assert_eq!(link.stats().closed, terminal);
+        let mut last_tick = None;
+        while let Some(batch) = source.next_tick() {
+            last_tick = Some(batch.tick);
+        }
+        assert_eq!(last_tick, Some(status.tick.0));
+        assert_eq!(source.finished(), terminal);
+    }
+    Ok(())
+}
+
+#[test]
+fn visual_preparation_never_executes_runs_or_changes_the_first_digest() -> std::io::Result<()> {
+    let mut delayed = preparing_worker(1)?;
+    let mut immediate = preparing_worker(1)?;
+    // Arbitrarily many pending checks cannot mutate scripts/RNG/publication.
+    for _ in 0..100 {
+        assert!(!delayed.execute_one());
+    }
+    assert_eq!(
+        delayed.session.as_ref().map(PlaybackSession::tick),
+        Some(Tick(0))
+    );
+    assert_eq!(delayed.clock.active_nanos(), 0);
+    assert_eq!(delayed.runs_measured, 0);
+    delayed.finish_preparation(1, Ok(()));
+    immediate.finish_preparation(1, Ok(()));
+    assert!(delayed.execute_one());
+    assert!(immediate.execute_one());
+    let delayed_status = delayed
+        .status
+        .lock()
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let immediate_status = immediate
+        .status
+        .lock()
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    assert_eq!(delayed_status.last_digest, immediate_status.last_digest);
+    assert_eq!(delayed_status.runs_executed, 1);
+    Ok(())
+}
+
+#[test]
+fn first_picture_wait_preserves_tick_digest_and_rejects_stale_acknowledgements()
+-> std::io::Result<()> {
+    let mut worker = preparing_worker(4)?;
+    worker.first_picture_policy = FirstPicturePolicy::WaitForPresenter;
+    worker.first_picture_armed = true;
+    worker.finish_preparation(4, Ok(()));
+    assert!(worker.execute_one());
+    let tick = worker
+        .session
+        .as_ref()
+        .map(PlaybackSession::tick)
+        .ok_or_else(|| std::io::Error::other("session missing"))?;
+    assert_eq!(worker.awaiting_first_picture, Some((4, tick)));
+    let active = worker.clock.active_nanos();
+    for _ in 0..100 {
+        assert!(!worker.execute_one());
+    }
+    assert_eq!(worker.clock.executed(), 1);
+    assert_eq!(worker.clock.active_nanos(), active);
+    worker.finish_first_picture(3, tick, Ok(()));
+    worker.finish_first_picture(4, Tick(tick.0 + 1), Ok(()));
+    assert!(worker.awaiting_first_picture.is_some());
+    worker.finish_first_picture(4, tick, Ok(()));
+    assert!(worker.awaiting_first_picture.is_none());
+    assert!(worker.resync);
+    assert!(worker.execute_one());
+    let mut baseline = preparing_worker(4)?;
+    baseline.finish_preparation(4, Ok(()));
+    assert!(baseline.execute_one());
+    assert!(baseline.execute_one());
+    let held = worker
+        .status
+        .lock()
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let direct = baseline
+        .status
+        .lock()
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    assert_eq!(held.last_digest, direct.last_digest);
+    assert_eq!(held.runs_executed, direct.runs_executed);
+    Ok(())
+}
+
+#[test]
+fn first_picture_failure_and_stop_release_the_wait_without_resuming() -> std::io::Result<()> {
+    for failed in [false, true] {
+        let mut worker = preparing_worker(1)?;
+        worker.first_picture_armed = true;
+        worker.finish_preparation(1, Ok(()));
+        assert!(worker.execute_one());
+        let (_, tick) = worker
+            .awaiting_first_picture
+            .ok_or_else(|| std::io::Error::other("first picture missing"))?;
+        if failed {
+            worker.finish_first_picture(1, tick, Err("GPU preparation refused".to_owned()));
+        } else {
+            assert!(worker.apply(TransportCommand::Stop));
+            worker.finish_first_picture(1, tick, Ok(()));
+        }
+        assert!(worker.session.is_none());
+        assert!(worker.awaiting_first_picture.is_none());
+        assert!(!worker.playing);
+    }
+    Ok(())
+}
+
+#[test]
+fn host_epoch_mint_is_checked_and_old_workers_cannot_admit_new_pictures() -> std::io::Result<()> {
+    let counter = AtomicU64::new(0);
+    let old_epoch = mint_epoch_from(&counter, 0).map_err(std::io::Error::other)?;
+    let new_epoch = mint_epoch_from(&counter, 0).map_err(std::io::Error::other)?;
+    assert!(new_epoch > old_epoch);
+    let mut worker = preparing_worker(new_epoch)?;
+    worker.first_picture_armed = true;
+    worker.finish_preparation(new_epoch, Ok(()));
+    assert!(worker.execute_one());
+    let (_, tick) = worker
+        .awaiting_first_picture
+        .ok_or_else(|| std::io::Error::other("first picture missing"))?;
+    worker.finish_first_picture(old_epoch, tick, Ok(()));
+    assert_eq!(worker.awaiting_first_picture, Some((new_epoch, tick)));
+    worker.finish_first_picture(new_epoch, tick, Ok(()));
+    assert!(worker.awaiting_first_picture.is_none());
+    let exhausted = AtomicU64::new(u64::MAX);
+    assert!(mint_epoch_from(&exhausted, 0).is_err());
+    assert_eq!(exhausted.load(Ordering::Acquire), u64::MAX);
+    Ok(())
+}
+
+#[test]
+fn restored_picture_has_a_separate_finite_deadline_and_does_not_spend_runs() -> std::io::Result<()>
+{
+    let mut worker = preparing_worker(1)?;
+    worker.first_picture_armed = true;
+    worker.finish_preparation(1, Ok(()));
+    assert!(worker.execute_one());
+    worker.first_picture_timeout = RESTORED_PICTURE_TIMEOUT;
+    let started = worker.first_picture_started.unwrap();
+    worker.expire_first_picture(started + FIRST_PICTURE_TIMEOUT);
+    assert!(worker.session.is_some());
+    assert_eq!(worker.status.lock().unwrap().runs_executed, 1);
+    worker.expire_first_picture(started + RESTORED_PICTURE_TIMEOUT);
+    assert!(worker.session.is_none());
+    assert_eq!(worker.status.lock().unwrap().runs_executed, 1);
+    assert_eq!(worker.first_picture_timeout, FIRST_PICTURE_TIMEOUT);
+    Ok(())
+}
+
+#[test]
+fn an_unpainted_first_picture_fails_at_the_named_host_deadline() -> std::io::Result<()> {
+    let mut worker = preparing_worker(1)?;
+    worker.first_picture_armed = true;
+    worker.finish_preparation(1, Ok(()));
+    assert!(worker.execute_one());
+    let started = worker
+        .first_picture_started
+        .ok_or_else(|| std::io::Error::other("missing start"))?;
+    worker.expire_first_picture(started + FIRST_PICTURE_TIMEOUT - Duration::from_nanos(1));
+    assert!(worker.awaiting_first_picture.is_some());
+    worker.expire_first_picture(started + FIRST_PICTURE_TIMEOUT);
+    assert!(worker.session.is_none());
+    let status = worker
+        .status
+        .lock()
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    assert!(
+        matches!(&status.phase, PlaybackPhase::Failed { message } if message.contains("timed out after 10 seconds"))
+    );
+    assert_eq!(status.runs_executed, 1);
+    Ok(())
+}
+
+#[test]
+fn paused_seek_publishes_and_holds_the_exact_target_in_the_new_epoch() -> std::io::Result<()> {
+    let mut worker = preparing_worker(1)?;
+    worker.first_picture_policy = FirstPicturePolicy::WaitForPresenter;
+    worker.first_picture_armed = true;
+    worker.finish_preparation(1, Ok(()));
+    assert!(worker.execute_one());
+    let old = worker
+        .awaiting_first_picture
+        .ok_or_else(|| std::io::Error::other("no first picture"))?;
+    assert!(worker.apply(TransportCommand::Pause));
+    worker.finish_first_picture(old.0, old.1, Ok(()));
+    assert!(!worker.playing);
+    worker.seek(Tick(3));
+    let epoch = worker.epoch.load(Ordering::Acquire);
+    assert!(epoch > 1);
+    assert!(!worker.first_picture_armed);
+    let new = worker
+        .awaiting_first_picture
+        .ok_or_else(|| std::io::Error::other("no exact post-seek first picture"))?;
+    assert_eq!(new, (epoch, Tick(3)));
+    assert_eq!(worker.awaiting_capture, None);
+    assert_eq!(worker.clock.executed(), 3);
+    let lease = worker
+        .mailbox
+        .take_exact_in_epoch(Tick(3), epoch)
+        .ok_or_else(|| std::io::Error::other("exact seek target was not published"))?;
+    assert_eq!(lease.tick(), Tick(3));
+    worker.finish_first_picture(old.0, old.1, Ok(()));
+    assert_eq!(worker.awaiting_first_picture, Some(new));
+    worker.finish_first_picture(new.0, new.1, Ok(()));
+    assert!(worker.awaiting_first_picture.is_none());
+    assert!(worker.awaiting_capture.is_none());
+    assert!(
+        !worker.playing,
+        "a paused seek stays paused after its picture"
+    );
+    assert_eq!(
+        worker.session.as_ref().map(PlaybackSession::tick),
+        Some(Tick(3))
+    );
+    Ok(())
+}
+
+#[test]
+fn initial_gpu_picture_prepares_without_run_audio_seek_or_epoch_change() -> std::io::Result<()> {
+    let mut worker = preparing_worker(4)?;
+    let mut baseline = preparing_worker(4)?;
+    worker.playing = false;
+    // Real Worker::start initializes mailbox identity before admission;
+    // this fixture supplies the already-created session directly.
+    worker.mailbox.retire(
+        worker
+            .session
+            .as_ref()
+            .ok_or_else(|| io::Error::other("prepared GPU fixture session missing"))?
+            .generation(),
+        4,
+    );
+    baseline.mailbox.retire(
+        baseline
+            .session
+            .as_ref()
+            .ok_or_else(|| io::Error::other("baseline fixture session missing"))?
+            .generation(),
+        4,
+    );
+    let audio_before = worker
+        .session
+        .as_ref()
+        .ok_or_else(|| io::Error::other("prepared GPU fixture session missing"))?
+        .world()
+        .audio_requests
+        .clone();
+    assert!(worker.apply(TransportCommand::PrepareInitialPicture));
+    assert!(worker.initial_picture_requested);
+    assert!(worker.mailbox.take_exact_in_epoch(Tick(0), 4).is_none());
+    worker.finish_preparation(4, Ok(()));
+    assert_eq!(worker.epoch.load(Ordering::Acquire), 4);
+    assert_eq!(worker.clock.executed(), 0);
+    assert_eq!(
+        worker
+            .session
+            .as_ref()
+            .ok_or_else(|| io::Error::other("prepared GPU fixture session missing"))?
+            .tick(),
+        Tick(0)
+    );
+    assert!(!worker.playing);
+    assert_eq!(worker.seeks, 0);
+    assert_eq!(worker.awaiting_first_picture, Some((4, Tick(0))));
+    assert_eq!(
+        worker
+            .session
+            .as_ref()
+            .ok_or_else(|| io::Error::other("prepared GPU fixture session missing"))?
+            .world()
+            .audio_requests,
+        audio_before
+    );
+    let lease = worker
+        .mailbox
+        .take_exact_in_epoch(Tick(0), 4)
+        .ok_or_else(|| std::io::Error::other("initial GPU picture missing"))?;
+    assert_eq!(lease.tick(), Tick(0));
+    drop(lease);
+    assert!(!worker.execute_one());
+    worker.finish_first_picture(3, Tick(0), Ok(()));
+    assert_eq!(worker.awaiting_first_picture, Some((4, Tick(0))));
+    worker.finish_first_picture(4, Tick(0), Ok(()));
+    assert!(worker.execute_one());
+    baseline.finish_preparation(4, Ok(()));
+    assert!(baseline.execute_one());
+    assert_eq!(
+        worker
+            .status
+            .lock()
+            .map_err(|error| io::Error::other(format!("GPU fixture status poisoned: {error}")))?
+            .last_digest,
+        baseline
+            .status
+            .lock()
+            .map_err(|error| io::Error::other(format!("baseline status poisoned: {error}")))?
+            .last_digest
+    );
+    Ok(())
+}
+#[test]
+fn seek_zero_publishes_the_explicit_initial_picture_without_advancing() -> std::io::Result<()> {
+    let mut worker = preparing_worker(1)?;
+    worker.first_picture_policy = FirstPicturePolicy::WaitForPresenter;
+    worker.first_picture_armed = true;
+    worker.capture_hold = Some(0);
+    worker.finish_preparation(1, Ok(()));
+    assert!(worker.apply(TransportCommand::Pause));
+    worker.seek(Tick(0));
+    let epoch = worker.epoch.load(Ordering::Acquire);
+    let lease = worker
+        .mailbox
+        .take_exact_in_epoch(Tick(0), epoch)
+        .ok_or_else(|| std::io::Error::other("initial seek picture was not published"))?;
+    assert_eq!(lease.tick(), Tick(0));
+    assert_eq!(worker.awaiting_first_picture, Some((epoch, Tick(0))));
+    assert_eq!(worker.awaiting_capture, Some((epoch, Tick(0))));
+    assert_eq!(worker.clock.executed(), 0);
+    assert!(!worker.playing);
+    Ok(())
+}
+
+#[test]
+fn window_capture_schedule_holds_each_tick_and_reenters_the_next_unpaced_gap() -> std::io::Result<()>
+{
+    let mut worker = preparing_worker(1)?;
+    worker.window_capture_holds = VecDeque::from([2, 5]);
+    worker.window_capture_fast_forward_lead = Some(1);
+    worker.finish_preparation(1, Ok(()));
+
+    assert_eq!(worker.fast_forward_remaining(), 1);
+    assert!(worker.execute_one());
+    assert_eq!(worker.clock.executed(), 1);
+    assert_eq!(worker.fast_forward_remaining(), 0);
+    assert!(worker.execute_one());
+    assert_eq!(worker.awaiting_capture, Some((1, Tick(2))));
+    assert_eq!(worker.window_capture_holds.front().copied(), Some(2));
+
+    worker.release_capture_hold(1, Tick(2), true);
+    assert_eq!(worker.window_capture_holds.front().copied(), Some(5));
+    assert_eq!(worker.fast_forward_remaining(), 2);
+    assert!(worker.execute_one());
+    assert!(worker.execute_one());
+    assert_eq!(worker.clock.executed(), 4);
+    assert_eq!(worker.fast_forward_remaining(), 0);
+    assert!(worker.execute_one());
+    assert_eq!(worker.awaiting_capture, Some((1, Tick(5))));
+    assert_eq!(worker.window_capture_holds.front().copied(), Some(5));
+
+    worker.release_capture_hold(1, Tick(5), true);
+    assert!(worker.window_capture_holds.is_empty());
+    assert_eq!(worker.capture_holds_released, 2);
+    Ok(())
+}
+
+/// Run the actual command/debt loop, including a Step budget interrupted by
+/// GPU admission. The bounded sleep models a host that has not painted yet.
+#[test]
+fn step_budget_survives_first_picture_wait_without_clock_debt() -> std::io::Result<()> {
+    let status = Arc::new(Mutex::new(SimulationStatus::default()));
+    let worker_status = Arc::clone(&status);
+    let (sender, receiver) = sync_channel(COMMAND_CAPACITY);
+    let thread = std::thread::spawn(move || -> std::io::Result<()> {
+        let mut worker = preparing_worker(1)?;
+        worker.status = worker_status;
+        worker.first_picture_policy = FirstPicturePolicy::WaitForPresenter;
+        worker.first_picture_armed = true;
+        worker.run(&receiver);
+        Ok(())
+    });
+    let result = (|| -> std::io::Result<()> {
+        let send = |command| {
+            sender
+                .send(command)
+                .map_err(|e| std::io::Error::other(e.to_string()))
+        };
+        send(WorkerCommand::Transport(TransportCommand::Step(3)))?;
+        send(WorkerCommand::Prepared {
+            epoch: 1,
+            result: Ok(()),
+        })?;
+        let wait_runs = |minimum| -> std::io::Result<SimulationStatus> {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                let observed = status
+                    .lock()
+                    .map_err(|e| std::io::Error::other(e.to_string()))?
+                    .clone();
+                if observed.runs_executed >= minimum {
+                    return Ok(observed);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(std::io::Error::other(
+                "worker did not reach its expected Run",
+            ))
+        };
+        let first = wait_runs(1)?;
+        std::thread::sleep(Duration::from_millis(50));
+        let held = status
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?
+            .clone();
+        assert_eq!(held.runs_executed, 1);
+        assert_eq!(held.active_nanos, first.active_nanos);
+        assert!(held.debt_ticks.abs() < 0.000001);
+        send(WorkerCommand::FirstPicture {
+            epoch: 1,
+            tick: first.tick,
+            result: Ok(()),
+        })?;
+        assert_eq!(wait_runs(3)?.runs_executed, 3);
+        Ok(())
+    })();
+    let _ = sender.send(WorkerCommand::Transport(TransportCommand::Shutdown));
+    thread
+        .join()
+        .map_err(|_| std::io::Error::other("worker panicked"))??;
+    result
+}
+
+#[test]
+fn map_picture_hold_stops_runs_and_debt_until_exact_acknowledgement() -> std::io::Result<()> {
+    assert_transition_picture_hold(TransitionPicture::DisplayedMap(548))
+}
+
+#[test]
+fn opaque_fade_hold_stops_runs_and_debt_until_exact_acknowledgement() -> std::io::Result<()> {
+    assert_transition_picture_hold(TransitionPicture::OpaqueFade)
+}
+
+fn assert_transition_picture_hold(boundary: TransitionPicture) -> std::io::Result<()> {
+    let status = Arc::new(Mutex::new(SimulationStatus {
+        transition_picture_pending: Some((Tick(0), boundary)),
+        ..SimulationStatus::default()
+    }));
+    let worker_status = Arc::clone(&status);
+    let (sender, receiver) = sync_channel(COMMAND_CAPACITY);
+    let thread = std::thread::spawn(move || -> std::io::Result<()> {
+        let mut worker = preparing_worker(1)?;
+        worker.status = worker_status;
+        worker.awaiting_transition_picture = Some((1, Tick(0), boundary));
+        worker.transition_picture_started = Some(Instant::now());
+        worker.run(&receiver);
+        Ok(())
+    });
+    let result = (|| -> std::io::Result<()> {
+        let send = |command| {
+            sender
+                .send(command)
+                .map_err(|error| std::io::Error::other(error.to_string()))
+        };
+        send(WorkerCommand::Transport(TransportCommand::Step(2)))?;
+        send(WorkerCommand::Prepared {
+            epoch: 1,
+            result: Ok(()),
+        })?;
+        send(WorkerCommand::TransitionPicture {
+            epoch: 0,
+            tick: Tick(0),
+            result: Ok(()),
+        })?;
+        send(WorkerCommand::TransitionPicture {
+            epoch: 1,
+            tick: Tick(1),
+            result: Ok(()),
+        })?;
+        std::thread::sleep(Duration::from_millis(40));
+        let held = status
+            .lock()
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .clone();
+        assert_eq!(held.runs_executed, 0);
+        assert_eq!(held.active_nanos, 0);
+        assert!(held.debt_ticks.abs() < 0.000001);
+
+        send(WorkerCommand::TransitionPicture {
+            epoch: 1,
+            tick: Tick(0),
+            result: Ok(()),
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let observed = status
+                .lock()
+                .map_err(|error| std::io::Error::other(error.to_string()))?
+                .clone();
+            if observed.runs_executed >= 2 {
+                assert!(observed.transition_picture_pending.is_none());
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Err(std::io::Error::other(
+            "worker did not resume after exact transition-picture acknowledgement",
+        ))
+    })();
+    let _ = sender.send(WorkerCommand::Transport(TransportCommand::Shutdown));
+    thread
+        .join()
+        .map_err(|_| std::io::Error::other("worker panicked"))??;
+    result
+}
+
+#[test]
+fn stale_or_cancelled_preparation_cannot_unlock_an_epoch() -> std::io::Result<()> {
+    let mut worker = preparing_worker(2)?;
+    worker.finish_preparation(1, Ok(()));
+    assert_eq!(worker.awaiting_preparation, Some(2));
+    assert!(worker.apply(TransportCommand::Stop));
+    worker.finish_preparation(2, Ok(()));
+    assert!(worker.session.is_none());
+    assert!(!worker.playing);
+    assert!(!worker.execute_one());
+    Ok(())
+}
+
+#[test]
+fn failed_preparation_releases_the_session_and_reports_the_asset() -> std::io::Result<()> {
+    let mut worker = preparing_worker(1)?;
+    worker.finish_preparation(1, Err("map 312: missing archive".to_owned()));
+    assert!(worker.session.is_none());
+    assert!(!worker.playing);
+    let status = worker
+        .status
+        .lock()
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    assert!(!status.preparation_pending);
+    assert!(
+        matches!(&status.phase, PlaybackPhase::Failed { message } if message.contains("map 312"))
+    );
+    Ok(())
+}
+
+#[test]
+fn pause_step_and_cancelled_seek_respect_preparation() -> std::io::Result<()> {
+    let mut worker = preparing_worker(1)?;
+    assert!(worker.apply(TransportCommand::Step(2)));
+    assert!(!worker.execute_one());
+    assert_eq!(worker.step_budget, 2);
+    worker.seek(Tick(8));
+    assert_eq!(worker.deferred_seek, Some(Tick(8)));
+    assert_eq!(worker.seeks, 0);
+    assert!(worker.apply(TransportCommand::CancelSeek));
+    assert!(worker.apply(TransportCommand::Pause));
+    worker.finish_preparation(1, Ok(()));
+    assert!(!worker.playing);
+    assert_eq!(worker.seeks, 0);
+    assert_eq!(worker.step_budget, 2);
+    assert!(worker.execute_one());
+    Ok(())
+}
+
+#[test]
+fn the_clock_never_drops_a_run_under_a_stalled_consumer() {
+    let mut clock = clock();
+    // One second of active time is exactly 60 Runs at the established rate.
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(clock.due(), 60);
+    // A consumer that stalls for another second does not remove any of
+    // them: the outstanding count is the *sum*, never the newest window.
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(clock.due(), 120);
+    for _ in 0..120 {
+        clock.completed();
+    }
+    assert_eq!(clock.due(), 0);
+    assert_eq!(clock.executed(), 120);
+    assert!(clock.debt_ticks().abs() < 1e-6);
+}
+
+#[test]
+fn steady_state_debt_stays_within_one_tick() {
+    let mut clock = clock();
+    // One tick of active time, rounded the way the engine's own deadline
+    // is: `ceil(N * 1e9 / 60)`. A floored 16,666,666 ns step would fall one
+    // whole tick short over 600 steps, which is a measurement artefact
+    // rather than a pacing fault.
+    let step = Duration::from_nanos(16_666_667);
+    for _ in 0..600 {
+        clock.advance(step);
+        for _ in 0..clock.due() {
+            clock.completed();
+        }
+        assert!(
+            clock.debt_ticks() < 1.0,
+            "steady-state debt {} exceeded one tick",
+            clock.debt_ticks()
+        );
+    }
+    assert_eq!(clock.executed(), 600);
+}
+
+#[test]
+fn debt_is_bounded_and_saturation_is_explicit() {
+    let mut clock = clock();
+    clock.advance(Duration::from_secs(60));
+    assert!(clock.saturated());
+    // Even saturated, the count offered is a real backlog to execute, and
+    // executing it reduces the backlog rather than discarding it.
+    assert_eq!(clock.due(), FixedStepClock::MAX_DEBT_TICKS);
+    for _ in 0..FixedStepClock::MAX_DEBT_TICKS {
+        clock.completed();
+    }
+    assert_eq!(clock.executed(), FixedStepClock::MAX_DEBT_TICKS);
+    assert!(clock.saturated(), "the rest of the backlog is still owed");
+}
+
+#[test]
+fn a_pause_accrues_no_active_time() {
+    let mut clock = clock();
+    clock.advance(Duration::from_millis(500));
+    let executed = clock.due();
+    for _ in 0..executed {
+        clock.completed();
+    }
+    // A pause simply never calls advance; nothing becomes due.
+    assert_eq!(clock.due(), 0);
+    assert!(clock.until_next() > Duration::ZERO);
+}
+
+#[test]
+fn rebasing_after_a_seek_puts_the_clock_at_the_destination() {
+    let mut clock = clock();
+    clock.advance(Duration::from_secs(1));
+    clock.rebase(1800);
+    assert_eq!(clock.executed(), 1800);
+    assert_eq!(clock.due(), 0);
+    assert!(clock.debt_ticks().abs() < 1.0);
+}
+
+#[test]
+fn the_deadline_is_the_exact_rational_the_engine_states() {
+    let rate = TickRate::default();
+    // ceil(N * 1e9 / 60), the docs/fixed_step_runtime.md formula.
+    assert_eq!(rate.deadline_nanos(1), 16_666_667);
+    assert_eq!(rate.deadline_nanos(60), 1_000_000_000);
+    let mut clock = FixedStepClock::new(rate);
+    clock.advance(Duration::from_nanos(16_666_666));
+    assert_eq!(clock.due(), 0, "a tick is not due one nanosecond early");
+    clock.advance(Duration::from_nanos(1));
+    assert_eq!(clock.due(), 1);
+}
+
+fn status_with_rows(count: usize, calibration: SimulationCalibration) -> SimulationStatus {
+    SimulationStatus {
+        stage_rows: (1..=count as i64)
+            .map(|tick| RunStageRow {
+                tick,
+                script_world_ms: 0.20,
+                animation_dynamics_ms: 0.30,
+                publication_ms: 0.04,
+                epilogue_ms: 0.01,
+                total_ms: 0.55,
+            })
+            .collect(),
+        calibration,
+        ..SimulationStatus::default()
+    }
+}
+
+#[test]
+fn a_status_with_no_stage_rows_keeps_the_upper_bound_note() {
+    let mut timings = crate::metrics::StageTimings::default();
+    assert!(!record_run_stages(
+        &mut timings,
+        &SimulationStatus::default()
+    ));
+    assert_eq!(timings.note_of(Stage::ScriptWorld), Some(RUN_STAGE_NOTE));
+    assert!(timings.note_of(Stage::AnimationDynamics).is_some());
+    assert!(timings.note_of(Stage::Publication).is_some());
+    // A noted row is not exclusive, so it must not be read against a
+    // budget; the JSON says so through `exclusive: false`.
+    assert_eq!(timings.cpu_proxy(), None);
+}
+
+#[test]
+fn stage_rows_make_the_three_per_run_rows_exclusive_and_state_their_basis() {
+    let mut timings = crate::metrics::StageTimings::default();
+    // The fallback note first, so the clear is doing real work.
+    annotate_run_stages(&mut timings);
+    let status = status_with_rows(
+        10,
+        SimulationCalibration {
+            runs_measured: 10,
+            ..SimulationCalibration::default()
+        },
+    );
+    assert!(record_run_stages(&mut timings, &status));
+    for stage in [
+        Stage::ScriptWorld,
+        Stage::AnimationDynamics,
+        Stage::Publication,
+    ] {
+        assert_eq!(timings.note_of(stage), None, "{stage:?} is exclusive now");
+        assert_eq!(timings.stage(stage).map(StageSamples::count), Some(10));
+    }
+    assert_eq!(timings.cpu_proxy(), Some(crate::metrics::CPU_PROXY));
+    assert_eq!(timings.calibrated(), Some(true));
+    assert_eq!(timings.within_budget(Stage::Publication), Some(true));
+}
+
+#[test]
+fn an_interrupted_or_seeking_window_is_reported_uncalibrated() {
+    let mut timings = crate::metrics::StageTimings::default();
+    let status = status_with_rows(
+        4,
+        SimulationCalibration {
+            runs_measured: 4,
+            interrupted_runs: 1,
+            seeks: 0,
+            silent_replays: 0,
+        },
+    );
+    assert!(record_run_stages(&mut timings, &status));
+    assert_eq!(timings.calibrated(), Some(false));
+    assert!(status.calibration.statement().contains("NOT calibrated"));
+}

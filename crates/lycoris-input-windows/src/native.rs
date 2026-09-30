@@ -1,0 +1,587 @@
+use super::*;
+use std::{
+    ffi::c_void,
+    mem::{offset_of, size_of},
+};
+use windows::{
+    Win32::{
+        Devices::HumanInterfaceDevice::*,
+        Foundation::{HINSTANCE, HWND},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::Input::XboxController::{XINPUT_STATE, XInputGetState},
+        UI::Input::{
+            GetRawInputDeviceInfoW, GetRawInputDeviceList, RAWINPUTDEVICELIST, RIDI_DEVICENAME,
+        },
+    },
+    core::{BOOL, GUID, IUnknown, Interface},
+};
+
+fn error(e: windows::core::Error) -> InputError {
+    InputError(e.to_string())
+}
+struct Entry {
+    info: DeviceInfo,
+    guid: Option<GUID>,
+    slot: Option<u32>,
+}
+
+pub struct InputManager {
+    direct: IDirectInput8W,
+    window: HWND,
+    entries: Vec<Entry>,
+    selected: Option<String>,
+    active: Option<IDirectInputDevice8W>,
+    discovery: crate::discovery::Discovery<Entry>,
+}
+impl InputManager {
+    /// `window_handle` is a live HWND owned by the caller. Invalid HWNDs produce
+    /// Windows errors; ownership is never transferred or dereferenced by Rust.
+    pub fn new(window_handle: usize) -> Result<Self, InputError> {
+        let direct = create_direct()?;
+        let discovery = crate::discovery::Discovery::spawn(create_direct, discover_devices)?;
+        let mut result = Self {
+            direct,
+            window: HWND(window_handle as *mut c_void),
+            entries: Vec::new(),
+            selected: None,
+            active: None,
+            discovery,
+        };
+        result.refresh_devices()?;
+        Ok(result)
+    }
+    pub fn selected_device(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+    pub fn refresh_devices(&mut self) -> Result<Vec<DeviceInfo>, InputError> {
+        if let Some(entries) = self.discovery.refresh()? {
+            self.entries = entries;
+        }
+        // Metadata refresh never invokes a device method. Poll releases a
+        // removed active controller, while preserving the explicit selected ID.
+        Ok(self.entries.iter().map(|e| e.info.clone()).collect())
+    }
+    pub fn select_device(&mut self, id: Option<String>) -> Result<(), InputError> {
+        // A saved/disconnected ID is a valid explicit selection. Clear the old
+        // device first, retain this ID, and wait for discovery to reconnect it.
+        if let Some(previous) = replace_selection(&mut self.selected, &mut self.active, id) {
+            let _ = unsafe { previous.Unacquire() };
+        }
+        self.open_selected()
+    }
+    fn create(&self, guid: &GUID) -> Result<IDirectInputDevice8W, InputError> {
+        create_device(&self.direct, guid)
+    }
+    fn release(&mut self) {
+        if let Some(device) = self.active.take() {
+            let _ = unsafe { device.Unacquire() };
+        }
+    }
+    fn open_selected(&mut self) -> Result<(), InputError> {
+        let guid = self
+            .entries
+            .iter()
+            .find(|e| Some(e.info.id.as_str()) == self.selected.as_deref())
+            .and_then(|e| e.guid);
+        let Some(guid) = guid else {
+            return Ok(());
+        };
+        let device = self.create(&guid)?;
+        configure(&device, self.window)?;
+        self.active = Some(device);
+        Ok(())
+    }
+    pub fn poll(&mut self) -> RawInputState {
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| Some(e.info.id.as_str()) == self.selected.as_deref());
+        let Some(entry) = entry else {
+            self.release();
+            return RawInputState::default();
+        };
+        let available_axes =
+            std::array::from_fn::<_, 8, _>(|i| entry.info.available_axes.contains(&i));
+        let available_buttons =
+            std::array::from_fn::<_, 128, _>(|i| entry.info.available_buttons.contains(&i));
+        let available_hats =
+            std::array::from_fn::<_, 4, _>(|i| entry.info.available_hats.contains(&i));
+        if let Some(slot) = entry.slot {
+            return xbox(slot);
+        }
+        if self.active.is_none() && self.open_selected().is_err() {
+            return RawInputState::default();
+        }
+        let Some(device) = self.active.as_ref() else {
+            return RawInputState::default();
+        };
+        let mut raw = DIJOYSTATE2 {
+            rgdwPOV: [u32::MAX; 4],
+            ..Default::default()
+        };
+        let ok = unsafe {
+            // Poll may report NOTACQUIRED after focus changes / USB reconnect.
+            // Retry acquisition once; failure yields fully neutral input.
+            let _ = device.Poll();
+            let first = device.GetDeviceState(
+                size_of::<DIJOYSTATE2>() as u32,
+                (&mut raw as *mut DIJOYSTATE2).cast(),
+            );
+            if first.is_ok() {
+                true
+            } else if device.Acquire().is_ok() {
+                let _ = device.Poll();
+                device
+                    .GetDeviceState(
+                        size_of::<DIJOYSTATE2>() as u32,
+                        (&mut raw as *mut DIJOYSTATE2).cast(),
+                    )
+                    .is_ok()
+            } else {
+                false
+            }
+        };
+        if !ok {
+            self.release();
+            return RawInputState::default();
+        }
+        let values = [
+            raw.lX,
+            raw.lY,
+            raw.lZ,
+            raw.lRx,
+            raw.lRy,
+            raw.lRz,
+            raw.rglSlider[0],
+            raw.rglSlider[1],
+        ];
+        let mut result = RawInputState {
+            connected: true,
+            ..Default::default()
+        };
+        for (index, present) in available_axes.into_iter().enumerate() {
+            if present {
+                result.axes[index] = normalize_signed(values[index], 0, 65535);
+            }
+        }
+        result.buttons =
+            std::array::from_fn(|i| available_buttons[i] && raw.rgbButtons[i] & 0x80 != 0);
+        result.hats = std::array::from_fn(|i| {
+            if available_hats[i] {
+                normalize_hat(raw.rgdwPOV[i])
+            } else {
+                None
+            }
+        });
+        result
+    }
+}
+impl Drop for InputManager {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+fn create_direct() -> Result<IDirectInput8W, InputError> {
+    unsafe {
+        let module = GetModuleHandleW(None).map_err(error)?;
+        let mut raw = std::ptr::null_mut();
+        DirectInput8Create(
+            HINSTANCE(module.0),
+            DIRECTINPUT_VERSION,
+            &IDirectInput8W::IID,
+            &mut raw,
+            None::<&IUnknown>,
+        )
+        .map_err(error)?;
+        Ok(IDirectInput8W::from_raw(raw))
+    }
+}
+
+fn create_device(direct: &IDirectInput8W, guid: &GUID) -> Result<IDirectInputDevice8W, InputError> {
+    let mut device = None;
+    unsafe {
+        direct
+            .CreateDevice(guid, &mut device, None::<&IUnknown>)
+            .map_err(error)?;
+    }
+    device.ok_or_else(|| InputError("DirectInput returned no device".into()))
+}
+
+// Called exclusively by the discovery worker with its independently created
+// DirectInput object. Only Entry's owned strings, capabilities and GUID values
+// leave this function; none of its temporary device interfaces are transferred.
+fn discover_devices(direct: &mut IDirectInput8W) -> Result<Vec<Entry>, InputError> {
+    let mut instances = Vec::<DIDEVICEINSTANCEW>::new();
+    unsafe {
+        // EnumDevices calls the callback synchronously and cannot retain it.
+        direct
+            .EnumDevices(
+                DI8DEVCLASS_GAMECTRL,
+                Some(enumerate),
+                (&mut instances as *mut Vec<DIDEVICEINSTANCEW>).cast(),
+                DIEDFL_ATTACHEDONLY,
+            )
+            .map_err(error)?;
+    }
+    let excluded = xinput_products();
+    let mut entries = Vec::new();
+    for slot in 0..4 {
+        let mut state = XINPUT_STATE::default();
+        if unsafe { XInputGetState(slot, &mut state) } == 0 {
+            entries.push(Entry {
+                info: DeviceInfo {
+                    id: format!("xinput:{slot}"),
+                    name: format!("Xbox controller {}", slot + 1),
+                    kind: DeviceKind::Xbox,
+                    vendor_id: None,
+                    product_id: None,
+                    axis_count: 6,
+                    button_count: 10,
+                    hat_count: 1,
+                    available_axes: (0..6).collect(),
+                    available_buttons: (0..10).collect(),
+                    available_hats: vec![0],
+                },
+                guid: None,
+                slot: Some(slot),
+            });
+        }
+    }
+    for instance in instances {
+        let vid = (instance.guidProduct.data1 & 0xffff) as u16;
+        let pid = (instance.guidProduct.data1 >> 16) as u16;
+        let Ok(device) = create_device(direct, &instance.guidInstance) else {
+            continue;
+        };
+        // Prefer the exact device interface path. The raw-input product
+        // fallback covers drivers without DIPROP_GUIDANDPATH support.
+        let mut path = DIPROPGUIDANDPATH {
+            diph: DIPROPHEADER {
+                dwSize: size_of::<DIPROPGUIDANDPATH>() as u32,
+                dwHeaderSize: size_of::<DIPROPHEADER>() as u32,
+                dwObj: 0,
+                dwHow: DIPH_DEVICE,
+            },
+            ..Default::default()
+        };
+        let known_path =
+            unsafe { device.GetProperty(12usize as *const GUID, &mut path.diph) }.is_ok();
+        let interface_path = known_path.then(|| String::from_utf16_lossy(&path.wszPath));
+        let is_shadow = is_xinput_duplicate(interface_path.as_deref(), vid, pid, &excluded);
+        if is_shadow {
+            continue;
+        }
+        let mut caps = DIDEVCAPS {
+            dwSize: size_of::<DIDEVCAPS>() as u32,
+            ..Default::default()
+        };
+        if unsafe { device.GetCapabilities(&mut caps) }.is_err() {
+            continue;
+        }
+        let mut controls = Controls::default();
+        if unsafe {
+            device.EnumObjects(
+                Some(enumerate_objects),
+                (&mut controls as *mut Controls).cast(),
+                DIDFT_ALL,
+            )
+        }
+        .is_err()
+        {
+            continue;
+        }
+        controls.sort();
+        let len = instance
+            .tszInstanceName
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(instance.tszInstanceName.len());
+        let axes = controls.axes.len();
+        let buttons = controls.buttons.len();
+        let hats = controls.hats.len();
+        let sony_layout = (0..6).all(|i| controls.axes.contains(&i))
+            && (0..12).all(|i| controls.buttons.contains(&i))
+            && controls.hats.contains(&0);
+        entries.push(Entry {
+            info: DeviceInfo {
+                id: format!("directinput:{:?}", instance.guidInstance),
+                name: String::from_utf16_lossy(&instance.tszInstanceName[..len]),
+                kind: if sony_layout {
+                    classify_device(vid, pid, axes, buttons, hats)
+                } else {
+                    DeviceKind::Generic
+                },
+                vendor_id: Some(vid),
+                product_id: Some(pid),
+                axis_count: axes.min(8),
+                button_count: buttons.min(128),
+                hat_count: hats.min(4),
+                available_axes: controls.axes,
+                available_buttons: controls.buttons,
+                available_hats: controls.hats,
+            },
+            guid: Some(instance.guidInstance),
+            slot: None,
+        });
+    }
+    Ok(entries)
+}
+
+unsafe extern "system" fn enumerate(
+    instance: *mut DIDEVICEINSTANCEW,
+    context: *mut c_void,
+) -> BOOL {
+    // Both pointers are supplied by EnumDevices for this synchronous call.
+    if !instance.is_null() && !context.is_null() {
+        unsafe {
+            (&mut *context.cast::<Vec<DIDEVICEINSTANCEW>>()).push(*instance);
+        }
+    }
+    BOOL(1)
+}
+
+#[derive(Default)]
+struct Controls {
+    axes: Vec<usize>,
+    buttons: Vec<usize>,
+    hats: Vec<usize>,
+}
+impl Controls {
+    fn sort(&mut self) {
+        self.axes.sort_unstable();
+        self.axes.dedup();
+        self.buttons.sort_unstable();
+        self.buttons.dedup();
+        self.hats.sort_unstable();
+        self.hats.dedup();
+    }
+    fn record(&mut self, object: &DIDEVICEOBJECTINSTANCEW) {
+        if object.dwType & (DIDFT_NODATA | DIDFT_OUTPUT) != 0 {
+            return;
+        }
+        let instance = ((object.dwType & DIDFT_INSTANCEMASK) >> 8) as usize;
+        if object.dwType & DIDFT_ABSAXIS != 0 {
+            let guid = object.guidType;
+            let axes = [
+                GUID_XAxis,
+                GUID_YAxis,
+                GUID_ZAxis,
+                GUID_RxAxis,
+                GUID_RyAxis,
+                GUID_RzAxis,
+            ];
+            if let Some(index) = axes.iter().position(|g| *g == guid) {
+                self.axes.push(index);
+            } else if guid == GUID_Slider {
+                if !self.axes.contains(&6) {
+                    self.axes.push(6);
+                } else if !self.axes.contains(&7) {
+                    self.axes.push(7);
+                }
+            }
+        } else if object.dwType & DIDFT_BUTTON != 0 && instance < 128 {
+            self.buttons.push(instance);
+        } else if object.dwType & DIDFT_POV != 0 && instance < 4 {
+            self.hats.push(instance);
+        }
+    }
+}
+unsafe extern "system" fn enumerate_objects(
+    object: *mut DIDEVICEOBJECTINSTANCEW,
+    context: *mut c_void,
+) -> BOOL {
+    // EnumObjects supplies live pointers and invokes this only synchronously.
+    if !object.is_null() && !context.is_null() {
+        unsafe {
+            (&mut *context.cast::<Controls>()).record(&*object);
+        }
+    }
+    BOOL(1)
+}
+
+fn configure(device: &IDirectInputDevice8W, window: HWND) -> Result<(), InputError> {
+    let guids = [
+        GUID_XAxis,
+        GUID_YAxis,
+        GUID_ZAxis,
+        GUID_RxAxis,
+        GUID_RyAxis,
+        GUID_RzAxis,
+        GUID_Slider,
+        GUID_Slider,
+    ];
+    let offsets = [
+        offset_of!(DIJOYSTATE2, lX),
+        offset_of!(DIJOYSTATE2, lY),
+        offset_of!(DIJOYSTATE2, lZ),
+        offset_of!(DIJOYSTATE2, lRx),
+        offset_of!(DIJOYSTATE2, lRy),
+        offset_of!(DIJOYSTATE2, lRz),
+        offset_of!(DIJOYSTATE2, rglSlider),
+        offset_of!(DIJOYSTATE2, rglSlider) + 4,
+    ];
+    let mut objects = Vec::<DIOBJECTDATAFORMAT>::new();
+    // DIDFT_OPTIONAL (SDK macro) permits generic pads with fewer controls.
+    const OPTIONAL: u32 = 0x8000_0000;
+    for i in 0..8 {
+        objects.push(DIOBJECTDATAFORMAT {
+            pguid: &guids[i],
+            dwOfs: offsets[i] as u32,
+            dwType: DIDFT_AXIS | DIDFT_ANYINSTANCE | OPTIONAL,
+            dwFlags: DIDOI_ASPECTPOSITION,
+        });
+    }
+    for i in 0..4 {
+        objects.push(DIOBJECTDATAFORMAT {
+            pguid: &GUID_POV,
+            dwOfs: (offset_of!(DIJOYSTATE2, rgdwPOV) + i * 4) as u32,
+            dwType: DIDFT_POV | ((i as u32) << 8) | OPTIONAL,
+            dwFlags: 0,
+        });
+    }
+    for i in 0..128 {
+        objects.push(DIOBJECTDATAFORMAT {
+            pguid: &GUID_Button,
+            dwOfs: (offset_of!(DIJOYSTATE2, rgbButtons) + i) as u32,
+            dwType: DIDFT_BUTTON | ((i as u32) << 8) | OPTIONAL,
+            dwFlags: 0,
+        });
+    }
+    let mut format = DIDATAFORMAT {
+        dwSize: size_of::<DIDATAFORMAT>() as u32,
+        dwObjSize: size_of::<DIOBJECTDATAFORMAT>() as u32,
+        dwFlags: DIDF_ABSAXIS,
+        dwDataSize: size_of::<DIJOYSTATE2>() as u32,
+        dwNumObjs: objects.len() as u32,
+        rgodf: objects.as_mut_ptr(),
+    };
+    unsafe {
+        // DirectInput copies the format before returning; local buffers live
+        // through this call. The device receives only a borrowed HWND value.
+        device.SetDataFormat(&mut format).map_err(error)?;
+        device
+            .SetCooperativeLevel(window, DISCL_BACKGROUND | DISCL_NONEXCLUSIVE)
+            .map_err(error)?;
+        // Set one range for every axis. Reject failures rather than interpreting
+        // an unknown hardware range as the standard normalization range.
+        let mut range = DIPROPRANGE {
+            diph: DIPROPHEADER {
+                dwSize: size_of::<DIPROPRANGE>() as u32,
+                dwHeaderSize: size_of::<DIPROPHEADER>() as u32,
+                dwObj: 0,
+                dwHow: DIPH_DEVICE,
+            },
+            lMin: 0,
+            lMax: 65535,
+        };
+        // DIPROP_* uses MAKE_DIPROP small pointer identifiers, not an ordinary
+        // GUID address (the generated constant is a GUID value, not a pointer).
+        // DirectInput interprets address 4 as DIPROP_RANGE and never dereferences
+        // it. A generic dangling GUID pointer would encode the wrong property.
+        #[allow(clippy::manual_dangling_ptr)]
+        let range_property = 4usize as *const GUID;
+        device
+            .SetProperty(range_property, &mut range.diph)
+            .map_err(error)?;
+        device.Acquire().map_err(error)?;
+    }
+    Ok(())
+}
+
+fn xbox(slot: u32) -> RawInputState {
+    let mut state = XINPUT_STATE::default();
+    if unsafe { XInputGetState(slot, &mut state) } != 0 {
+        return RawInputState::default();
+    }
+    let pad = state.Gamepad;
+    let mut result = RawInputState {
+        connected: true,
+        ..Default::default()
+    };
+    for (index, mask) in [
+        0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200, 0x0020, 0x0010, 0x0040, 0x0080,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        result.buttons[index] = pad.wButtons.0 & mask != 0;
+    }
+    result.axes = [
+        normalize_thumb(pad.sThumbLX),
+        -normalize_thumb(pad.sThumbLY),
+        normalize_thumb(pad.sThumbRX),
+        -normalize_thumb(pad.sThumbRY),
+        normalize_signed(i32::from(pad.bLeftTrigger), 0, 255),
+        normalize_signed(i32::from(pad.bRightTrigger), 0, 255),
+        0.0,
+        0.0,
+    ];
+    let (x, y) = (
+        (i32::from(pad.wButtons.0 & 8 != 0) - i32::from(pad.wButtons.0 & 4 != 0)),
+        (i32::from(pad.wButtons.0 & 2 != 0) - i32::from(pad.wButtons.0 & 1 != 0)),
+    );
+    result.hats[0] = match (x, y) {
+        (0, -1) => Some(0),
+        (1, -1) => Some(4500),
+        (1, 0) => Some(9000),
+        (1, 1) => Some(13500),
+        (0, 1) => Some(18000),
+        (-1, 1) => Some(22500),
+        (-1, 0) => Some(27000),
+        (-1, -1) => Some(31500),
+        _ => None,
+    };
+    result
+}
+
+fn xinput_products() -> Vec<(u16, u16)> {
+    unsafe {
+        let mut count = 0;
+        let size = size_of::<RAWINPUTDEVICELIST>() as u32;
+        if GetRawInputDeviceList(None, &mut count, size) == u32::MAX {
+            return Vec::new();
+        }
+        let mut list = vec![RAWINPUTDEVICELIST::default(); count as usize];
+        let received = GetRawInputDeviceList(Some(list.as_mut_ptr()), &mut count, size);
+        if received == u32::MAX {
+            return Vec::new();
+        }
+        let mut products = Vec::new();
+        for device in list.iter().take(received as usize) {
+            let mut len = 0;
+            if GetRawInputDeviceInfoW(Some(device.hDevice), RIDI_DEVICENAME, None, &mut len)
+                == u32::MAX
+                || len == 0
+            {
+                continue;
+            }
+            let mut name = vec![0u16; len as usize];
+            if GetRawInputDeviceInfoW(
+                Some(device.hDevice),
+                RIDI_DEVICENAME,
+                Some(name.as_mut_ptr().cast()),
+                &mut len,
+            ) == u32::MAX
+            {
+                continue;
+            }
+            let name = String::from_utf16_lossy(&name).to_ascii_uppercase();
+            if !name.contains("IG_") {
+                continue;
+            }
+            if let (Some(vid), Some(pid)) = (hex_field(&name, "VID_"), hex_field(&name, "PID_")) {
+                products.push((vid, pid));
+            }
+        }
+        products
+    }
+}
+fn hex_field(name: &str, prefix: &str) -> Option<u16> {
+    let start = name.find(prefix)? + prefix.len();
+    u16::from_str_radix(name.get(start..start + 4)?, 16).ok()
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/native/tests.rs"]
+mod tests;

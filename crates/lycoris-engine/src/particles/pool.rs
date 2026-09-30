@@ -1,0 +1,156 @@
+use super::Vector;
+use std::io;
+
+const BITS_PER_WORD: usize = 64;
+
+/// The engine's own cap on `Alloc`. A pool larger than this is a finding, not a
+/// silent success: nothing on the disc authors one and the DMA packet the
+/// engine builds per pass is bounded.
+pub const MAX_CAPACITY: usize = 1 << 16;
+
+/// Why a spawn produced no particle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropReason {
+    PoolFull,
+
+    VolumeUnavailable,
+}
+
+/// Contiguous, reusable element storage plus the used-flag bit array.
+#[derive(Debug, Clone)]
+pub struct Pool {
+    capacity: usize,
+
+    alive: Vec<u64>,
+    /// `engine+0xAB8`, the round-robin cursor.
+    cursor: usize,
+    live: usize,
+    pub position: Vec<Vector>,
+
+    pub previous: Vec<Vector>,
+    pub colour: Vec<Vector>,
+
+    pub previous_colour: Vec<Vector>,
+    pub velocity: Vec<Vector>,
+    pub acceleration: Vec<Vector>,
+    pub travel: Vec<Vector>,
+    pub colour_speed: Vec<Vector>,
+    pub colour_accel: Vec<Vector>,
+
+    pub rotation: Vec<[f32; 4]>,
+    pub rotation_speed: Vec<[f32; 4]>,
+
+    pub frame_reversed: Vec<bool>,
+
+    pub frame: Vec<i32>,
+
+    pub frame_time: Vec<f32>,
+
+    pub loop_count: Vec<i32>,
+    /// Which emitter of the engine's attached set produced this particle. Not
+    /// an engine field; carried so a birth/death trace can attribute a shared
+    /// pool without a second lookup.
+    pub owner: Vec<u16>,
+}
+
+impl Pool {
+    pub fn new(capacity: usize) -> io::Result<Self> {
+        if capacity == 0 || capacity > MAX_CAPACITY {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("particle pool capacity {capacity} is outside 1..={MAX_CAPACITY}"),
+            ));
+        }
+        let words = capacity.div_ceil(BITS_PER_WORD);
+        let vector = || -> io::Result<Vec<Vector>> {
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(capacity)
+                .map_err(io::Error::other)?;
+            values.resize(capacity, [0.0; 4]);
+            Ok(values)
+        };
+        let mut alive = Vec::new();
+        alive.try_reserve_exact(words).map_err(io::Error::other)?;
+        alive.resize(words, 0);
+        Ok(Self {
+            capacity,
+            alive,
+            cursor: 0,
+            live: 0,
+            position: vector()?,
+            previous: vector()?,
+            colour: vector()?,
+            previous_colour: vector()?,
+            velocity: vector()?,
+            acceleration: vector()?,
+            travel: vector()?,
+            colour_speed: vector()?,
+            colour_accel: vector()?,
+            rotation: vec![[0.0; 4]; capacity],
+            rotation_speed: vec![[0.0; 4]; capacity],
+            frame_reversed: vec![false; capacity],
+            frame: vec![0; capacity],
+            frame_time: vec![0.0; capacity],
+            loop_count: vec![0; capacity],
+            owner: vec![0; capacity],
+        })
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+    pub fn live(&self) -> usize {
+        self.live
+    }
+    pub fn is_alive(&self, slot: usize) -> bool {
+        self.alive
+            .get(slot / BITS_PER_WORD)
+            .is_some_and(|word| word >> (slot % BITS_PER_WORD) & 1 != 0)
+    }
+
+    fn set_alive(&mut self, slot: usize, value: bool) {
+        let (word, bit) = (slot / BITS_PER_WORD, slot % BITS_PER_WORD);
+        if let Some(target) = self.alive.get_mut(word) {
+            if value {
+                *target |= 1u64 << bit;
+            } else {
+                *target &= !(1u64 << bit);
+            }
+        }
+    }
+
+    pub fn allocate(&mut self) -> Option<usize> {
+        for _ in 0..self.capacity {
+            let slot = self.cursor;
+            self.cursor = (self.cursor + 1) % self.capacity;
+            if !self.is_alive(slot) {
+                self.set_alive(slot, true);
+                self.live += 1;
+                return Some(slot);
+            }
+        }
+        None
+    }
+
+    pub fn kill(&mut self, slot: usize) {
+        if self.is_alive(slot) {
+            self.set_alive(slot, false);
+            self.live -= 1;
+        }
+    }
+
+    pub fn live_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.capacity).filter(|slot| self.is_alive(*slot))
+    }
+
+    /// Reset to an empty pool without reallocating.
+    pub fn clear(&mut self) {
+        self.alive.fill(0);
+        self.cursor = 0;
+        self.live = 0;
+    }
+}

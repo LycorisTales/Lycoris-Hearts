@@ -1,0 +1,13445 @@
+#[cfg(test)]
+#[path = "../tests/unit/world/accuracy_reaudit_tests.rs"]
+mod accuracy_reaudit_tests;
+pub(crate) mod action_files;
+mod actor_interaction;
+mod animation_detach;
+pub mod application;
+mod application_runtime;
+pub mod audio;
+mod auto_rate_colour;
+mod auto_rate_scale;
+pub mod battle_transition;
+pub mod camera;
+pub mod camp_camera;
+pub mod camp_cursor_layout;
+pub mod camp_display;
+pub mod camp_equipment;
+pub mod camp_item_actions;
+pub mod camp_paf_window;
+pub mod camp_personal;
+pub mod camp_personal_info;
+pub mod camp_presentation;
+pub mod camp_window_status;
+pub mod card_cursor_layout;
+pub mod chara_put_groups;
+pub mod clock;
+mod conditions;
+mod equipment_effects;
+pub(crate) mod equipment_fade;
+mod equipment_lookup;
+mod equipment_run;
+mod equipment_runtime;
+#[cfg(test)]
+#[path = "../tests/unit/world/equipment_runtime_tests.rs"]
+mod equipment_runtime_tests;
+mod field_control_runtime;
+pub mod field_entry;
+pub mod field_landscape;
+pub mod field_transition_runtime;
+mod field_windows;
+pub mod game_mode;
+pub mod ground;
+mod ground_effect_audio;
+pub mod item_parameters;
+mod kick_runtime;
+pub mod line_of_sight;
+#[cfg(test)]
+#[path = "../tests/unit/world/loadcheck_script_tests.rs"]
+mod loadcheck_script_tests;
+pub mod loading;
+pub mod map_animation;
+pub mod map_change;
+pub mod map_display;
+pub mod map_object_animation;
+pub mod map_particles;
+mod model_files;
+mod native_save;
+mod normal_save;
+mod p10_digest;
+#[cfg(test)]
+#[path = "../tests/unit/world/p10_eye_rng_tests.rs"]
+mod p10_eye_rng_tests;
+pub mod packing_files;
+pub mod pad;
+pub mod party;
+mod person_actors;
+mod person_form;
+mod person_reaction;
+mod person_runtime;
+mod precreation_runtime;
+mod proper_name;
+#[cfg(test)]
+#[path = "../tests/unit/world/scale_digest_tests.rs"]
+mod scale_digest_tests;
+pub mod script_files;
+pub mod script_pause;
+pub mod semantics;
+pub mod spatial_audio;
+pub mod special_effects;
+pub mod stages;
+mod stand_routes;
+mod status_effects;
+pub mod system_parameters;
+pub mod talk;
+pub mod talk_resources;
+pub mod triggers;
+pub mod world_wind;
+
+use crate::{
+    actors::{ActorId, ActorStore, AttributeFacts, CreateOutcome},
+    animation_driver::{
+        ActorPose, AnimationDriver, AnimationLimits, AnimationStage, ClipAddress, EzResolution,
+        PoseOutcome, PoseRequest, ResolvedClip,
+    },
+    background::{self, BackgroundLoad, BackgroundSlot, BackgroundSlots, LoadStart},
+    camera_runtime::{CameraDiagnostic, PosePair, decode_camera_command},
+    commands::{
+        DecodedCommand, actor_semantics,
+        request::{EngineRequest, RequestOrigin},
+        table::{self, CommandFamily},
+    },
+    complement::ClipFacts,
+    condition::BaseResult,
+    equipment::EquipmentRequest,
+    fade::{ColorFade, FadeManager, FadeRequest},
+    head_look::LookAttributes,
+    interpreter::{ConditionSlots, ScriptHost},
+    message::TalkRmfRequest,
+    movement::{CrossSegment, GroundHit, MovementDiagnostic},
+    movie::{FeedbackOutcome, MovieFeedback, MovieInput, MovieManager, MoviePublication},
+    placement::{self, Vector3},
+    wait::TriggerRecord,
+};
+use camera::{CameraOutcome, SceneCameraName, SessionCamera};
+use lycoris_core::{DiagnosticEvent, DiskIndex, EventId, GameBuild, ScriptId, Severity, Tick};
+use std::{cell::RefCell, io, sync::Arc};
+use talk::TalkState;
+
+// ---------------------------------------------------------------------------
+// Policy
+// ---------------------------------------------------------------------------
+
+/// One tunable that is **playback policy, not engine behaviour**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PolicyKnob {
+    pub name: &'static str,
+    /// Why the knob exists at all: which engine behaviour this session does not
+    /// own, or which save-state value it stands in for.
+    pub reason: &'static str,
+    pub default: &'static str,
+}
+
+/// The `PlayerConfig` successor, kept deliberately separate from every engine
+/// structure.
+///
+/// `event-playback-audit.md` finding 5 records that the legacy player mixed
+/// these into its runtime and that the source labels each as policy rather than
+/// engine behaviour. A correctness gate pins this struct; changing a field
+/// changes what the simulation does, so a report that quotes simulation results
+/// must quote the policy that produced them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaybackPolicy {
+    /// Strict stops known unsupported work; Preview explicitly permits continuation.
+    pub accuracy: crate::accuracy::AccuracyPolicy,
+
+    pub current_character: u16,
+
+    pub unowned_condition_handler_result: bool,
+
+    pub unowned_loading_bits_hold: bool,
+
+    pub loading_wait_runs: u32,
+    /// Retain a wait record when its host has no readiness answer. False keeps
+    /// the previous reported continuation behavior; true leaves it pending.
+    pub unresolved_host_triggers_hold: bool,
+    /// Press the pad confirm bit on a page whose `0F 20` dwell is `0xFFFF`.
+    pub message_auto_advance: bool,
+
+    pub window_auto_confirm: Option<u32>,
+
+    pub balloon_auto_row: Option<u32>,
+
+    pub debug_pad_auto_press: Option<u32>,
+
+    pub debug_pad_row: Option<u32>,
+
+    pub time_transition_frames: u32,
+    /// Engine behaviour that a replay may switch off: `change_map`/
+    /// `setting_map` start the map's own mode-3 script 0 and wait for it.
+    pub change_map_runs_map_script: bool,
+
+    pub slot_zero_load_enters_settled: bool,
+    /// Start an event the map's own trigger launches **on that map**, settled,
+    /// with the player standing where the entrance put him.
+    ///
+    /// A map/NPC field script can launch an event after the console has already
+    /// attached, settled and populated that map. With this set, an event named by
+    /// `crates/lycoris-session-assets/data/trigger_maps.tsv` enters its
+    /// launching map before tick 1 through the same
+    /// [`map_change::setting_map`] the port already uses, at the **field**
+    /// argument [`map_change::FIELD_ENTRY_SETTING_MAP_ARGUMENT`] rather than
+    /// the battle-return argument [`map_change::ENTRY_SETTING_MAP_ARGUMENT`],
+    /// and the row's stand pose, launch-gate flags and — where the chain fixes
+    /// one — world clock are applied.
+    ///
+    /// It is a **session-entry** stand-in: the state it reproduces predates the
+    /// event body, exactly like [`Self::slot_zero_load_enters_settled`]. A body
+    /// may then load another map. Clearing it restores the cold start.
+    pub preload_trigger_map: bool,
+    /// Optional user-selected map for a direct map/NPC-triggered event.
+    ///
+    /// Values outside the maps observed launching/authoring the event, or
+    /// values with no matching selected-map context, are rejected. `None`
+    /// chooses the first sorted source-valid candidate, the preview policy
+    /// documented by [`crate::trigger_entry::entry_map`].
+    pub starting_map_override: Option<u32>,
+
+    pub hero_loaded_at_entry: bool,
+
+    pub default_armour_modeling_type: u8,
+    /// Items every character starts equipped with, as if saved.
+    pub starting_equipment: Vec<u16>,
+
+    pub widescreen: bool,
+    /// Engine-time scale. Always `1.0` in live playback.
+    pub frame_scale: f32,
+    /// Hold a dialogue page for the length of its voice clip.
+    pub voice_timing: bool,
+
+    pub dual_voice_wait: bool,
+
+    pub voice_slot_release_runs: u64,
+    /// A headless session owns no loading service. With this set, a background
+    /// slot that has started a load reports itself complete on the next Run so
+    /// a map wait can release; with it clear the application must call
+    /// [`World::complete_map_load`]. Neither is engine behaviour: the console
+    /// always has a loader.
+    pub map_load_completes_immediately: bool,
+
+    pub face_lip_envelope: bool,
+
+    pub world_clock_start_ticks: Option<i32>,
+
+    pub world_clock_running: bool,
+
+    pub particle_fast_seed: u32,
+    /// Retain the authored camera-relative fallback; map SAF has a live owner.
+    /// Camera-relative emitter frame writers remain untranscribed. False
+    /// refuses installation with a diagnostic; it never substitutes identity.
+    pub particle_authored_map_frames: bool,
+    /// Continue the session after explicitly refusing an entire map particle
+    /// tree containing a known renderer with no runtime owner. False returns
+    /// the typed refusal. Source and malformed-data errors are never skipped.
+    pub particle_unsupported_tree_skip: bool,
+
+    pub map_particle_visibility: bool,
+}
+
+impl Default for PlaybackPolicy {
+    /// Strict is the normal execution policy. Historical continuation knobs
+    /// below apply only to an explicitly selected Preview.
+    fn default() -> Self {
+        Self {
+            accuracy: crate::accuracy::AccuracyPolicy::Strict,
+            current_character: 1,
+            unowned_condition_handler_result: crate::condition::DEFAULT_UNOWNED_HANDLER_RESULT,
+            unowned_loading_bits_hold: false,
+            loading_wait_runs: 0,
+            unresolved_host_triggers_hold: crate::wait::DEFAULT_UNRESOLVED_HOST_TRIGGERS_HOLD,
+            message_auto_advance: false,
+            window_auto_confirm: Some(0),
+            balloon_auto_row: None,
+            debug_pad_auto_press: None,
+            debug_pad_row: None,
+            time_transition_frames: 0,
+            change_map_runs_map_script: true,
+            slot_zero_load_enters_settled: true,
+            preload_trigger_map: true,
+            starting_map_override: None,
+            hero_loaded_at_entry: true,
+            default_armour_modeling_type: 1,
+            starting_equipment: Vec::new(),
+            widescreen: false,
+            frame_scale: 1.0,
+            voice_timing: true,
+            dual_voice_wait: false,
+            voice_slot_release_runs: 12,
+            map_load_completes_immediately: true,
+            face_lip_envelope: true,
+            world_clock_start_ticks: None,
+            world_clock_running: false,
+            particle_fast_seed: 0,
+            particle_authored_map_frames: true,
+            particle_unsupported_tree_skip: true,
+            map_particle_visibility: true,
+        }
+    }
+}
+
+impl PlaybackPolicy {
+    /// Every knob, with the reason it is policy. A report prints this next to
+    /// its results so a result can never be read as an engine claim.
+    pub fn knobs() -> &'static [PolicyKnob] {
+        &[
+            PolicyKnob {
+                name: "accuracy",
+                reason: "Strict stops unsupported semantic consumers; Preview explicitly permits historical continuation and is not native acceptance",
+                default: "Strict",
+            },
+            PolicyKnob {
+                name: "current_character",
+                reason: "[cfg+0x830], read by get abstraction character number for 0x26AC; saved-world input seeded to Jack (1) by reset parameter",
+                default: "1 (Jack)",
+            },
+            PolicyKnob {
+                name: "unowned_condition_handler_result",
+                reason: "zero/nonzero predicate v0 assumed before the invert fold when a condition handler's engine state is unavailable; not a recovered console answer",
+                default: "false (v0 = 0)",
+            },
+            PolicyKnob {
+                name: "unowned_loading_bits_hold",
+                reason: "false clears non-background check loading bits for continuation and true holds them; manager inputs are unavailable, while reserved bits 0x0800..0x4000 are known engine holds explicitly overridden by false; visual readiness proves neither",
+                default: "false",
+            },
+            PolicyKnob {
+                name: "loading_wait_runs",
+                reason: "Runs an unowned script/storage-file readiness question is held before it reads idle. Every arm of check loading (table) asks whether an optical read finished — get load status, is loading data, is mod loading, is anm loading, is act loading, is loading scd list data, is empty — and change map process state 9 asks script runtime's selected file row. Unlike the type-1 countdown these waits have no authored length, so their duration is a session input. 0 is a host reading a local file; 757/2's savestate counters (background+0x718 470.0 against clips started at script tick 110 reading 10.0) put about 198 Runs inside the console's own two waits. unowned_loading_bits_hold supersedes type-2 waits",
+                default: "0",
+            },
+            PolicyKnob {
+                name: "unresolved_host_triggers_hold",
+                reason: "an unowned trigger handler has no engine readiness answer; false settles its record and true retains it pending",
+                default: "false",
+            },
+            PolicyKnob {
+                name: "message_auto_advance",
+                reason: "presses the pad confirm bit the console's player would press, and only on a page that would otherwise never end (a 0F 20 duration word of 0xFFFF, FLT_MAX); every other dwell finishes on its own and a press there takes +0x11C bit 0's early-out on the dwell's first tick",
+                default: "false",
+            },
+            PolicyKnob {
+                name: "window_auto_confirm",
+                reason: "message box window run stage 3 waits on controller forever and the console's player is not part of the engine; Some(n) supplies the confirm bit n Runs after the window's own stage machine reaches that stage, None waits for a real session input",
+                default: "Some(0)",
+            },
+            PolicyKnob {
+                name: "balloon_auto_row",
+                reason: "the row window_auto_confirm lands on when it answers a choice balloon choice. A run that only presses cross always answers row 0, so every script takes the same branch; Some(n) walks the cursor there first with the same selection cursor move presses a player would make. None is row 0",
+                default: "None",
+            },
+            PolicyKnob {
+                name: "debug_pad_auto_press",
+                reason: "condition 03 reads the raw controller words and a headless session has no pad, so a flag-8000 debug menu loops on that base forever; Some(n) supplies one press after n consecutive Runs with an empty input queue, None waits for a real session input",
+                default: "None",
+            },
+            PolicyKnob {
+                name: "debug_pad_row",
+                reason: "which row debug_pad_auto_press walks to before it commits. Event 516/1's \
+                         armour menu steps its cursor on any direction (0x00F0 on the edge word) \
+                         and commits on circle (0x2000); None commits on row 0, the menu's own \
+                         leave-it-alone entry",
+                default: "None",
+            },
+            PolicyKnob {
+                name: "time_transition_frames",
+                reason: "extra ticks step4 state 5 holds for the two file object load waits (the schedule-selection script and script file 800); the thirteen Step4 arms, both fifteen-frame fades and the set world time + one-day clock law are transcribed and run, so only that untimed wait is policy",
+                default: "0",
+            },
+            PolicyKnob {
+                name: "change_map_runs_map_script",
+                reason: "engine behaviour a replay may disable; not a support decision",
+                default: "true",
+            },
+            PolicyKnob {
+                name: "slot_zero_load_enters_settled",
+                reason: "opcode 0x40 into slot 0 takes load data's own early-out and leaves the record alone, so the console reached it with the map already attached (0x40) and settled (0x1000); no script command calls setting map on slot 0, so the state the session entered on is reproduced here. The counter restarts at zero: detach data zeroed it before the session began",
+                default: "true",
+            },
+            PolicyKnob {
+                name: "preload_trigger_map",
+                reason: "a retained map/NPC field origin proves that the console had already entered and settled its source map before the event body; change map had already settled that map and placed the player before the event's first command — change map process state 7 calls setting map(flags >> 4) with the field flags 0x33, whose bit 0 places the player at stand [cfg+0x84A]>>10 (, get stand position) and whose bit 1 starts the map script that launches the event. No script command reaches that state, so the session entry reproduces it for the events crates/lycoris-session-assets/data/trigger_maps.tsv names. A later map command in the event body does not erase this earlier source state",
+                default: "true",
+            },
+            PolicyKnob {
+                name: "starting_map_override",
+                reason: "optional user selection for a direct-origin or authored-preview event; values outside the source candidate set or without a selected-map context are rejected",
+                default: "none (first sorted source-valid candidate)",
+            },
+            PolicyKnob {
+                name: "hero_loaded_at_entry",
+                reason: "no script command creates the current character: hero loading (debug, overlay 0028 - step1_01) does, from step0 at boot and from step3 states 2 and 3 at every map change (, change map being state 1), and change map process state 3 keeps id<1000 variant 0 alive across maps. So the console reached every event with [cfg+0x830] already created, its modelling data loaded from character data+0x77, animation slot 0 holding kind 1 | that selector, the package attached and character+0x0A bits 1 and 2 set. The session entry reproduces that state; clearing it restores the cold start",
+                default: "true",
+            },
+            PolicyKnob {
+                name: "default_armour_modeling_type",
+                reason: "character data+0x77 save state, not engine behaviour",
+                default: "1",
+            },
+            PolicyKnob {
+                name: "starting_equipment",
+                reason: "saved equipped-item state this session has no save file for",
+                default: "empty",
+            },
+            PolicyKnob {
+                name: "world_clock_start_ticks",
+                reason: "[cfg+0x08] as a session enters; no writer of the power-on value lives in                          step0_00, so the starting counter is an input and unstated means zero",
+                default: "none (0 ticks, day frame 0.0)",
+            },
+            PolicyKnob {
+                name: "world_clock_running",
+                reason: "[cfg+0x00] bit 30; world clock enable check's other six gates are application state this session does not hold, and eight of the eleven savestates were captured with the bit clear",
+                default: "false",
+            },
+            PolicyKnob {
+                name: "particle_fast_seed",
+                reason: "random seed at the tick this session starts from; nothing on the particle path seeds it, so it is an input (D009)",
+                default: "0",
+            },
+            PolicyKnob {
+                name: "particle_authored_map_frames",
+                reason: "map SAF updates live attachment matrices (set values); retain the authored fallback for particle emitter run camera-relative frame writers, which remain unowned; false refuses map particle installation",
+                default: "true",
+            },
+            PolicyKnob {
+                name: "particle_unsupported_tree_skip",
+                reason: "continue the session while explicitly refusing the entire map particle tree when create particles selects a known renderer with no runtime owner; no substitute renderer or partial tree is installed; false returns the typed refusal, and source/malformed-data errors always propagate",
+                default: "true",
+            },
+            PolicyKnob {
+                name: "map_particle_visibility",
+                reason: "Apply set visibility and set no render flag to non-together particle engines (debug / USA); paint admission tests engine flags (debug / USA), hiding existing particles immediately while rates, matrices, pools and RNG continue. False explicitly ignores map visibility writes",
+                default: "true",
+            },
+            PolicyKnob {
+                name: "widescreen",
+                reason: "user config bit [0x003B2664] & 2; both savestates are 4:3",
+                default: "false",
+            },
+            PolicyKnob {
+                name: "frame_scale",
+                reason: "engine-time scale; always 1.0 in live playback",
+                default: "1.0",
+            },
+            PolicyKnob {
+                name: "voice_timing",
+                reason: "dialogue page held for its voice clip",
+                default: "true",
+            },
+            PolicyKnob {
+                name: "dual_voice_wait",
+                reason: "dual-language recording: a second voice lane is armed from a second asset source and a voiced page holds until both clips have ended. No console address: page wait asks is playing se once about one SPU2. Off restores the console's single-lane predicate exactly",
+                default: "false",
+            },
+            PolicyKnob {
+                name: "voice_slot_release_runs",
+                reason: "Runs the prepared playback slot remains allocated after its body; se is checking frees the console record from an IOP reply, while this port has the whole voice prepared before Play and starts audio at the request, so no disc-read pre-roll separates audio from get lip sync. The measured total surplus is retained as the release tail; 0 restores the body-only hold",
+                default: "12",
+            },
+            PolicyKnob {
+                name: "map_load_completes_immediately",
+                reason: "a headless session owns no loading service; the console always has one",
+                default: "true",
+            },
+            PolicyKnob {
+                name: "face_lip_envelope",
+                reason: "get lip sync(handle, 6.0f) reads a step function out of the voice clip's own LIP/VSC table; true evaluates that table at the checkpointed logical voice position, false leaves the mouth on random speaking's free-running arm only",
+                default: "true",
+            },
+        ]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Assets
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LookFacts {
+    pub attributes: LookAttributes,
+
+    pub eye_enabled: bool,
+
+    pub default_rotation_speed: Option<f32>,
+
+    pub movement_angle_limit: Option<f32>,
+    /// `RCAD+0x92..+0x9A`, the signed talk radius/Y/local-offset lanes.
+    pub interaction_bounds: Option<crate::actors::InteractionBounds>,
+
+    pub landscape_follow: bool,
+    /// `RCAD+0x60` → `[col+0x04]`, the live collision attribute.
+    pub collision_attribute: u32,
+
+    pub bustup: Option<crate::message::bustup::BustupOffsets>,
+}
+
+/// A character package's facts, as the session needs them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PackageFacts {
+    pub attributes: AttributeFacts,
+    pub present: bool,
+}
+
+/// Additional owned parsed-clip storage, separate from raw source bytes and
+/// all other provider caches. This does not claim total provider memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedClipCacheStats {
+    pub retained_bytes: u64,
+    pub clips: u64,
+    pub fallbacks: u64,
+    pub allocation_refusals: u64,
+    pub budget_bytes: u64,
+}
+
+/// Map particle packs retained by the source cache. Shared active packs cannot
+/// be evicted. World/history/checkpoint byte charges may include the same Arc;
+/// these categories are conservative ownership charges, not additive RSS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParticleCacheStats {
+    /// Cached map lookups, including absent-pack results.
+    pub maps: u64,
+    pub active_bytes: u64,
+    pub evictable_bytes: u64,
+}
+
+/// Everything the session must read from outside a Run.
+///
+/// Every method returns `Ok(None)` by default: "this provider does not own
+/// that". The world turns each such answer into a typed diagnostic and never
+/// substitutes a plausible value. A provider that reads a disc must do its
+/// reads at preparation time or through the application's loading service; the
+/// simulation calls these only for the small, bounded lookups a nested start
+/// and a character creation need.
+pub trait EventAssets {
+    fn packing_file_size(&mut self, _file: u16) -> io::Result<Option<u64>> {
+        Ok(None)
+    }
+    fn prepare_packing_file(&mut self, _file: u16) -> io::Result<Option<std::sync::Arc<[u8]>>> {
+        Ok(None)
+    }
+    fn set_packing_files(&mut self, _files: &packing_files::PackingFiles) {}
+    fn prepare_script_resource_metadata(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    /// Native category-7/8 metadata is prepared before Run; bytes complete at the host boundary.
+    fn character_file_source_owned(&self) -> bool {
+        false
+    }
+    fn character_file_span(
+        &mut self,
+        _character: u16,
+        _kind: u8,
+        _list: u16,
+    ) -> io::Result<Option<crate::character_files::SourceSpan>> {
+        Ok(None)
+    }
+    fn prepare_character_file(
+        &mut self,
+        _span: crate::character_files::SourceSpan,
+    ) -> io::Result<Option<std::sync::Arc<[u8]>>> {
+        Ok(None)
+    }
+    fn fixed_message_source_owned(&self) -> bool {
+        false
+    }
+    fn fixed_message_span(
+        &mut self,
+        _number: u16,
+    ) -> io::Result<Option<talk_resources::SourceSpan>> {
+        Ok(None)
+    }
+    fn prepare_fixed_message_data(
+        &mut self,
+        _number: u16,
+    ) -> io::Result<Option<std::sync::Arc<[u8]>>> {
+        Ok(None)
+    }
+    fn fixed_message_asset_from_bytes(
+        &mut self,
+        _bytes: &[u8],
+        _packet: u16,
+    ) -> io::Result<Option<crate::message::MessageAsset>> {
+        Ok(None)
+    }
+
+    fn camp_technique_costs(
+        &mut self,
+        _character: u16,
+        _style: u8,
+        _weapon_class: u8,
+    ) -> io::Result<Option<[u8; 12]>> {
+        Ok(None)
+    }
+
+    fn equipment_skill_effects(&mut self) -> io::Result<Option<Vec<[u32; 6]>>> {
+        Ok(None)
+    }
+
+    fn camp_hero_skill_requirements(&mut self) -> io::Result<Option<[[u16; 11]; 4]>> {
+        Ok(None)
+    }
+
+    fn camp_technique_selector(
+        &mut self,
+        _character: u16,
+        _style: u8,
+        _weapon_class: u8,
+    ) -> io::Result<Option<u8>> {
+        Ok(None)
+    }
+
+    /// OtherData 8 region members for the warp map (disc 206).
+    fn warp_region(&mut self, _region: u8) -> io::Result<Option<crate::message::warp::WarpRegion>> {
+        Ok(None)
+    }
+
+    /// Source-qualified encoded roster/item names for RMF Proper records.
+    /// None retains an explicit missing-provider boundary.
+    fn proper_name_words(&mut self, _kind: u8, _id: u16) -> io::Result<Option<Vec<u16>>> {
+        Ok(None)
+    }
+    /// Immutable kind-5 metadata. None leaves the script query unowned.
+    fn item_parameter_table(&mut self) -> io::Result<Option<std::sync::Arc<[u8]>>> {
+        Ok(None)
+    }
+
+    /// Provider-wide gameplay I/O receipt. None means the queue is unowned.
+    /// Engine requests queued after this receipt are checked separately.
+    fn storage_queue_idle(&self) -> Option<bool> {
+        None
+    }
+
+    fn model_reads_idle(&self) -> Option<bool> {
+        None
+    }
+
+    /// Does the source contain this selected modelling chain? None means the
+    /// provider cannot answer; it must not be confused with an absent model.
+    fn model_selection_exists(
+        &mut self,
+        _disk: DiskIndex,
+        _selector: u8,
+    ) -> io::Result<Option<bool>> {
+        Ok(None)
+    }
+
+    fn model_read_complete(&mut self, _disk: DiskIndex, _selector: u8) -> io::Result<Option<bool>> {
+        Ok(None)
+    }
+
+    /// Actual selected-file readiness; None means no owner. No synthetic load ticks.
+    fn script_file_ready(&mut self, _file: i32) -> io::Result<Option<bool>> {
+        Ok(None)
+    }
+    /// Actual decoded process overlay, prepared at the host boundary.
+    /// Artifact availability is not task-start or window readiness.
+    fn prepare_process_task(
+        &mut self,
+        _number: u8,
+    ) -> io::Result<Option<application::TaskArtifact>> {
+        Ok(None)
+    }
+    /// Script primitive assets. Immutable decoded data is retained by checkpoints.
+    fn script_texture(
+        &mut self,
+        index: u8,
+        id: i16,
+    ) -> io::Result<Option<std::sync::Arc<lycoris_formats::paf::TexturePageImage>>> {
+        let _ = (index, id);
+        Ok(None)
+    }
+    fn script_paf(
+        &mut self,
+        id: i16,
+    ) -> io::Result<Option<std::sync::Arc<lycoris_formats::paf::PafArchive>>> {
+        let _ = id;
+        Ok(None)
+    }
+
+    /// Map archives named by event entries admitted after session startup.
+    ///
+    /// The source provider discovers these while resolving a dynamic mode-1
+    /// script, before that script can issue its map load. Presentation owns a
+    /// separate read/cache service, so the session drains the new ids and
+    /// publishes them as host preparation hints. They are not simulation
+    /// state, and the default keeps fixture providers allocation-free.
+    fn take_visual_map_dependencies(&mut self) -> Vec<u32> {
+        Vec::new()
+    }
+
+    /// Prepare every source-backed resource owned by `map` at the host's map
+    /// loading boundary. This is deliberately separate from the bounded asset
+    /// lookups below: implementations may open and decode the map archive here,
+    /// but [`PlaybackSession`](crate::session::PlaybackSession) calls it only
+    /// between Runs, never from a simulation phase.
+    ///
+    /// `true` means the provider owns the request and the map may be reported
+    /// complete. The default keeps lightweight/test providers on the world's
+    /// existing readiness policy.
+    fn prepare_map_load(&mut self, map: u32) -> io::Result<bool> {
+        let _ = map;
+        Ok(false)
+    }
+
+    /// Host preparation has three distinct answers. Pending owns the request
+    /// and must never take the fixture provider's immediate-completion policy.
+    /// `wait` rehydrates an already-ready owner or a recorded replay boundary;
+    /// it may hold host time, never execute an extra Run.
+    fn poll_map_preparation(
+        &mut self,
+        resource: MapResource,
+        _wait: bool,
+    ) -> io::Result<MapPreparation> {
+        Ok(if self.prepare_map_load(resource.map)? {
+            MapPreparation::Ready
+        } else {
+            MapPreparation::Unowned
+        })
+    }
+    /// Declare ownership before the first script can create a load. Otherwise
+    /// that same Run's background phase could use a fixture completion policy.
+    fn owns_map_readiness(&self) -> bool {
+        false
+    }
+    fn reconcile_map_preparation(
+        &mut self,
+        _resources: &[MapResource],
+        _displayed: Option<u32>,
+    ) -> io::Result<()> {
+        Ok(())
+    }
+    fn reset_map_preparation(&mut self) {}
+    /// Host-only cold replay/restore wait, consumed by pacing after the Run.
+    fn take_map_preparation_hold(&mut self) -> bool {
+        false
+    }
+    fn hint_map_preparation(&mut self, _map: Option<u32>, _tick: u64) -> io::Result<()> {
+        Ok(())
+    }
+    fn map_preparation_admitted(&mut self, _resource: MapResource, _tick: u64) {}
+
+    fn camera_walk_for(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<crate::character_display::CharacterWalk>> {
+        let _ = (disk, selector);
+        Ok(None)
+    }
+
+    fn field_motion_presence(
+        &mut self,
+        disk: DiskIndex,
+        set: u32,
+        group: u8,
+    ) -> io::Result<Option<u8>> {
+        let _ = (disk, set, group);
+        Ok(None)
+    }
+
+    fn field_action_present(
+        &mut self,
+        _disk: DiskIndex,
+        _set: u32,
+        _motion: u8,
+    ) -> io::Result<Option<bool>> {
+        Ok(None)
+    }
+
+    /// Host preparation diagnostics only; never part of a Run, snapshot or
+    /// checkpoint. None means this provider does not report this cache.
+    fn parsed_clip_cache_stats(&self) -> Option<ParsedClipCacheStats> {
+        None
+    }
+
+    fn particle_cache_stats(&self) -> Option<ParticleCacheStats> {
+        None
+    }
+
+    fn party_experience_threshold(&mut self, group: u8, level: u8) -> io::Result<Option<i32>> {
+        let _ = (group, level);
+        Ok(None)
+    }
+
+    /// OtherData6: 350 characters, 99 levels, five growth bytes per row.
+    fn experience_growth(&mut self, character: u16, level: u8) -> io::Result<Option<[u8; 5]>> {
+        let _ = (character, level);
+        Ok(None)
+    }
+
+    fn party_name_sort(&mut self, character: u16) -> io::Result<Option<u16>> {
+        let _ = character;
+        Ok(None)
+    }
+
+    fn event_script(&mut self, file: i32, script: u32) -> io::Result<Option<Arc<[u8]>>> {
+        let _ = (file, script);
+        Ok(None)
+    }
+
+    fn map_script(&mut self, map: u32, script: u32) -> io::Result<Option<Arc<[u8]>>> {
+        let _ = (map, script);
+        Ok(None)
+    }
+
+    /// Which map's own trigger launches this event, and the field state that
+    /// trigger implies.
+    ///
+    /// This is a **static reading of the shipped scripts**, not an engine
+    /// call: the provider answers from
+    /// `crates/lycoris-session-assets/data/trigger_maps.tsv`, generated from
+    /// `docs/event_chain` by `scripts/build-trigger-map-table.py`. The rule the
+    /// answer feeds is [`crate::trigger_entry`]'s and is general; only the
+    /// launching map is per-event. `Ok(None)` is "no row", which is every
+    /// event whose own script loads a map.
+    fn trigger_map_entry(
+        &mut self,
+        file: i32,
+        script: u32,
+    ) -> io::Result<Option<crate::trigger_entry::TriggerMapEntry>> {
+        let _ = (file, script);
+        Ok(None)
+    }
+
+    fn preload_field_weapon(&mut self, entity: u16) -> io::Result<bool> {
+        let _ = entity;
+        Ok(false)
+    }
+
+    fn select_field_landscape(
+        &mut self,
+        resource: MapResource,
+        runtime: Option<&field_landscape::Runtime>,
+    ) -> io::Result<()> {
+        let _ = (resource, runtime);
+        Ok(())
+    }
+
+    /// Copy bounded query outputs and halted animation history, without evaluating a new frame.
+    fn capture_field_landscape(
+        &mut self,
+        runtime: &mut field_landscape::Runtime,
+    ) -> io::Result<bool> {
+        let _ = runtime;
+        Ok(false)
+    }
+
+    fn update_field_landscape(
+        &mut self,
+        map: u32,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[map_object_animation::Frame],
+        visibility: &background::BackgroundVisibility,
+        landscape_visibility: &background::LandscapeVisibility,
+    ) -> io::Result<()> {
+        let _ = (map, frame, day, objects, visibility, landscape_visibility);
+        Ok(())
+    }
+
+    /// Authored RBAD walked-exit records, in file order.
+    fn map_exit_records(
+        &mut self,
+        map: u32,
+    ) -> io::Result<Vec<crate::field_transition::ExitRecord>> {
+        let _ = map;
+        Ok(Vec::new())
+    }
+
+    fn map_stand_position(
+        &mut self,
+        map: u32,
+        index: u32,
+    ) -> io::Result<Option<crate::trigger_entry::StandPose>> {
+        let _ = (map, index);
+        Ok(None)
+    }
+
+    fn chara_put_groups(&mut self) -> io::Result<Option<Arc<[u8]>>> {
+        Ok(None)
+    }
+    fn person_schedule_assets(&mut self) -> io::Result<Option<Arc<crate::person::ScheduleAssets>>> {
+        Ok(None)
+    }
+    fn person_act_script(
+        &mut self,
+        character: u16,
+        variant: u16,
+        member: u8,
+        script: Option<u32>,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        let _ = (character, variant, member, script);
+        Ok(None)
+    }
+
+    /// The same `_get_act_data` lookup after the caller has recovered the
+    /// live character record's action-data id (`[index+0x26]`).
+    ///
+    /// Existing fixture providers implement [`Self::person_act_script`] and
+    /// need not model the live load record: the default preserves that answer.
+    /// The source provider overrides this method because the id is the missing
+    /// input needed to address datacenter kind 7 exactly.
+    fn person_act_script_for_action(
+        &mut self,
+        character: u16,
+        variant: u16,
+        _action: u16,
+        member: u8,
+        script: Option<u32>,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        self.person_act_script(character, variant, member, script)
+    }
+
+    /// The `RCAD` facts of an entity package, for an actor being created.
+    fn package_facts(&mut self, disk: DiskIndex) -> io::Result<Option<PackageFacts>> {
+        let _ = disk;
+        Ok(None)
+    }
+
+    /// The head-look and collision half of the same `CharaAttrData` block.
+    ///
+    /// Kept beside [`EventAssets::package_facts`] rather than inside it so a
+    /// provider written before the head-look landed still compiles and is still
+    /// reported by the same diagnostic when it answers nothing.
+    fn look_facts(&mut self, disk: DiskIndex) -> io::Result<Option<LookFacts>> {
+        let _ = disk;
+        Ok(None)
+    }
+
+    fn face_facts(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<crate::face::FaceFacts>> {
+        let _ = (disk, selector);
+        Ok(None)
+    }
+
+    /// The clip facts `CharacterAnim::switch` needs. Loading animation packages
+    /// is the preparation service's job; an unresolved clip is reported.
+    fn clip_facts(&mut self, disk: DiskIndex, index: u32) -> io::Result<Option<ClipFacts>> {
+        let _ = (disk, index);
+        Ok(None)
+    }
+
+    fn fixed_message_asset(
+        &mut self,
+        data: u16,
+        packet: u16,
+    ) -> io::Result<Option<crate::message::MessageAsset>> {
+        let _ = (data, packet);
+        Ok(None)
+    }
+
+    fn animation_signal(
+        &mut self,
+        _address: ClipAddress,
+        _name: &[u8],
+        _frame: f32,
+    ) -> io::Result<Option<f32>> {
+        Ok(None)
+    }
+
+    /// Odd KODS member paired with the even FAS member (USA 0x28C4C0).
+    fn animation_script(
+        &mut self,
+        _address: crate::animation_driver::ClipAddress,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        Ok(None)
+    }
+
+    /// Exact decoded KODS set backing native precreated controller source pointers.
+    /// Retain the returned allocation in the eventual slot owner; do not infer
+    /// member count by probing clips or treat None as an empty allocated table.
+    /// Source availability alone does not establish counted native residency.
+    fn animation_set_source(&mut self, disk: DiskIndex, set: u32) -> io::Result<Option<Arc<[u8]>>> {
+        let _ = (disk, set);
+        Ok(None)
+    }
+
+    /// Facts/sample reads for a controller whose slot retains the complete KODS
+    /// allocation. Never fall back to the current address's source bytes.
+    fn retained_clip_facts(
+        &mut self,
+        address: ClipAddress,
+        source: Arc<[u8]>,
+        frame: f32,
+        had_controller: bool,
+    ) -> io::Result<Option<ResolvedClip>> {
+        let _ = (address, source, frame, had_controller);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "retained animation facts provider is unowned",
+        ))
+    }
+    fn sample_retained_pose(
+        &mut self,
+        request: PoseRequest<'_>,
+        source: Arc<[u8]>,
+        pose: &mut ActorPose,
+    ) -> io::Result<Option<PoseOutcome>> {
+        let _ = (request, source, pose);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "retained animation sampling provider is unowned",
+        ))
+    }
+
+    fn retained_animation_binding_tracks(
+        &mut self,
+        address: ClipAddress,
+        source: Arc<[u8]>,
+    ) -> io::Result<Option<Vec<crate::animation_colour::ColourControllerTrack>>> {
+        let _ = (address, source);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "retained animation bindings provider is unowned",
+        ))
+    }
+    fn retained_animation_controller_flags(
+        &mut self,
+        address: ClipAddress,
+        source: Arc<[u8]>,
+    ) -> io::Result<Option<[u8; 2]>> {
+        let _ = (address, source);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "retained animation flags provider is unowned",
+        ))
+    }
+    fn retained_animation_signal(
+        &mut self,
+        address: ClipAddress,
+        source: Arc<[u8]>,
+        name: &[u8],
+        frame: f32,
+    ) -> io::Result<Option<f32>> {
+        let _ = (address, source, name, frame);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "retained animation signal provider is unowned",
+        ))
+    }
+    /// The paired odd KODS member belongs to the same retained allocation as
+    /// the even animation member. Missing/short members do not use address fallback.
+    fn retained_animation_script(
+        &mut self,
+        address: ClipAddress,
+        source: Arc<[u8]>,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        let _ = (address, source);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "retained animation script provider is unowned",
+        ))
+    }
+
+    fn animation_set_present(&mut self, disk: DiskIndex, set: u32) -> io::Result<Option<bool>> {
+        let _ = (disk, set);
+        Ok(None)
+    }
+
+    fn clip_facts_at(
+        &mut self,
+        address: ClipAddress,
+        sample_frame: f32,
+        had_controller: bool,
+    ) -> io::Result<Option<ResolvedClip>> {
+        let _ = (sample_frame, had_controller);
+        Ok(self
+            .clip_facts(address.disk, address.index)?
+            .map(|clip| ResolvedClip {
+                clip,
+                tracks: 0,
+                root_track: None,
+                root_rotation_track: None,
+                last_key_frame: 0.0,
+            }))
+    }
+
+    fn animation_binding_tracks(
+        &mut self,
+        address: ClipAddress,
+    ) -> io::Result<Option<Vec<crate::animation_colour::ColourControllerTrack>>> {
+        let _ = address;
+        Ok(None)
+    }
+
+    /// Raw HFAS +0x10/+0x11. Native normalizes these into controller
+    /// +0x6F (sampling path) and +0x70 (clone recreation path).
+    fn animation_controller_flags(&mut self, address: ClipAddress) -> io::Result<Option<[u8; 2]>> {
+        let _ = address;
+        Ok(None)
+    }
+
+    /// Sample one clip into the caller's reusable pose storage.
+    ///
+    /// The provider owns `lycoris_assets::animation::{Pose, Scratch}` and
+    /// `lycoris_assets::complement::{Snapshot, Binding}`; this crate owns the
+    /// storage the answer lands in and the decision of when to ask. A `blend`
+    /// of zero is `sample_into` at `frame`; a positive `blend` with a snapshot
+    /// is `sample_complement_into`.
+    ///
+    /// `Ok(None)` is "this provider does not sample", which the animation stage
+    /// turns into a named diagnostic — never into an invented pose.
+    fn sample_pose(
+        &mut self,
+        request: PoseRequest<'_>,
+        pose: &mut ActorPose,
+    ) -> io::Result<Option<PoseOutcome>> {
+        let _ = (request, pose);
+        Ok(None)
+    }
+
+    fn ez_motion(
+        &mut self,
+        disk: DiskIndex,
+        request: u8,
+        group: u8,
+        slots: &[Option<u32>],
+    ) -> io::Result<Option<EzResolution>> {
+        let _ = (disk, request, group, slots);
+        Ok(None)
+    }
+
+    fn camera_rail_pose(&mut self, map: Option<u32>, frame: f32) -> io::Result<Option<PosePair>> {
+        let _ = (map, frame);
+        Ok(None)
+    }
+
+    fn camera_rail_table(
+        &mut self,
+        map: Option<u32>,
+    ) -> io::Result<Option<Arc<crate::camera_rail::RailTable>>> {
+        let _ = map;
+        Ok(None)
+    }
+
+    fn camera_rail_sample(
+        &mut self,
+        map: Option<u32>,
+        camera: usize,
+        frame: f32,
+    ) -> io::Result<Option<PosePair>> {
+        let _ = (map, camera, frame);
+        Ok(None)
+    }
+
+    fn camera_animation_pose(
+        &mut self,
+        map: Option<u32>,
+        frame: f32,
+    ) -> io::Result<Option<PosePair>> {
+        let _ = (map, frame);
+        Ok(None)
+    }
+
+    /// A prepared map's usable camera/target position controller. `None` means
+    /// the provider cannot answer, not that the native lookup missed.
+    fn camera_animation_track_exists(
+        &mut self,
+        _map: u32,
+        _camera: Option<camera::SceneCameraName>,
+        _target: Option<camera::SceneCameraName>,
+        _mode: u8,
+    ) -> io::Result<Option<bool>> {
+        Ok(None)
+    }
+
+    fn map_environment_colour(&mut self, _map: u32) -> io::Result<Option<u32>> {
+        Ok(None)
+    }
+
+    fn sample_map_fog_colour(&mut self, map: u32, day_ticks: u32) -> io::Result<Option<[f32; 3]>> {
+        let _ = (map, day_ticks);
+        Ok(None)
+    }
+
+    fn camera_scene_object(
+        &mut self,
+        map: Option<u32>,
+        selector: u8,
+        cut: u32,
+        target: bool,
+        frame: f32,
+    ) -> io::Result<Option<[f32; 3]>> {
+        let _ = (map, selector, cut, target, frame);
+        Ok(None)
+    }
+
+    fn camera_scene_lens(
+        &mut self,
+        map: Option<u32>,
+        selector: u8,
+        cut: u32,
+    ) -> io::Result<Option<crate::camera_runtime::AuthoredLens>> {
+        let _ = (map, selector, cut);
+        Ok(None)
+    }
+
+    fn message_packet(
+        &mut self,
+        mode: crate::message::AttachMode,
+        file: i32,
+        script: u32,
+        map: Option<u32>,
+        character: (u16, u16),
+        packet: u16,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        let _ = (mode, file, script, map, character, packet);
+        Ok(None)
+    }
+
+    fn message_asset(
+        &mut self,
+        mode: crate::message::AttachMode,
+        file: i32,
+        script: u32,
+        map: Option<u32>,
+        character: (u16, u16),
+        packet: u16,
+    ) -> io::Result<Option<crate::message::MessageAsset>> {
+        Ok(self
+            .message_packet(mode, file, script, map, character, packet)?
+            .map(crate::message::MessageAsset::packet_only))
+    }
+
+    fn character_action_message_asset(
+        &mut self,
+        character: (u16, u16),
+        _action: u16,
+        packet: u16,
+    ) -> io::Result<Option<crate::message::MessageAsset>> {
+        self.message_asset(
+            crate::message::AttachMode::CharacterActData,
+            -1,
+            0,
+            None,
+            character,
+            packet,
+        )
+    }
+
+    fn character_action_message_bytes(
+        &mut self,
+        _character: (u16, u16),
+        _action: u16,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        Ok(None)
+    }
+
+    fn has_landscape(&mut self, map: u32) -> bool {
+        let _ = map;
+        false
+    }
+
+    fn landscape_group_exists(
+        &mut self,
+        _map: u32,
+        _kind: u8,
+        _id: u8,
+    ) -> io::Result<Option<bool>> {
+        Ok(None)
+    }
+
+    /// Exact prepared scene-node lookup, separate from matrix sampling.
+    fn background_node_exists(&mut self, _map: u32, _name: &[u8; 16]) -> io::Result<Option<bool>> {
+        Ok(None)
+    }
+
+    fn ground_effect_height(
+        &mut self,
+        _map: Option<u32>,
+        _point: [f32; 3],
+        _max_distance: f32,
+    ) -> io::Result<Option<f32>> {
+        Ok(None)
+    }
+
+    fn ground_height(
+        &mut self,
+        map: Option<u32>,
+        point: [f32; 3],
+    ) -> io::Result<Option<GroundHit>> {
+        let _ = (map, point);
+        Ok(None)
+    }
+
+    fn orbit_camera_cross_line(
+        &mut self,
+        _map: Option<u32>,
+        _from: [f32; 3],
+        _to: [f32; 3],
+    ) -> io::Result<Option<[f32; 3]>> {
+        Ok(None)
+    }
+
+    fn kick_cross_line(
+        &mut self,
+        map: Option<u32>,
+        group: u8,
+        from: [f32; 3],
+        to: [f32; 3],
+    ) -> io::Result<Option<CrossSegment>> {
+        self.ground_cross_line(map, group, from, to)
+    }
+
+    fn ground_cross_line(
+        &mut self,
+        map: Option<u32>,
+        group: u8,
+        from: [f32; 3],
+        to: [f32; 3],
+    ) -> io::Result<Option<CrossSegment>> {
+        let _ = (map, group, from, to);
+        Ok(None)
+    }
+
+    /// The connect-dynamics rig of one entity package: the FSS parent tree the
+    /// `Skeleton` is built from and the `NDNC` tables bound to it.
+    ///
+    /// `dynamics.md`'s integration contract: "Per character: build a
+    /// `Skeleton` from the FSS channels and parents (or `rig_from_tree`), then
+    /// `Rig::new`." Both halves live in the *package*, which this crate does
+    /// not read, so the provider builds the rig with
+    /// [`crate::dynamics::rig_from_tree`] and the session drives it. `actor`
+    /// is passed so a provider may key per-actor state; `disk` is the entity
+    /// package [`EventAssets::package_facts`] already answers for.
+    ///
+    /// `Ok(None)` is "this provider owns no rig for that package" — which the
+    /// Dynamics stage turns into a named diagnostic, never into a substituted
+    /// cloth simulation.
+    fn dynamics_rig(&mut self, actor: ActorId, disk: DiskIndex) -> io::Result<Option<DynamicsRig>> {
+        let _ = (actor, disk);
+        Ok(None)
+    }
+
+    /// [`EventAssets::package_facts`] for one model.
+    fn package_facts_for(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<PackageFacts>> {
+        let _ = selector;
+        self.package_facts(disk)
+    }
+
+    /// [`EventAssets::look_facts`] for one model.
+    fn look_facts_for(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<LookFacts>> {
+        let _ = selector;
+        self.look_facts(disk)
+    }
+
+    /// [`EventAssets::dynamics_rig`] for one model.
+    fn dynamics_rig_for(
+        &mut self,
+        actor: ActorId,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<DynamicsRig>> {
+        let _ = selector;
+        self.dynamics_rig(actor, disk)
+    }
+
+    /// Which kind-0 entry each `(disk, selector)` this provider was asked for
+    /// resolved to, and at which address. Host reporting only; never part of a
+    /// Run, snapshot or checkpoint.
+    fn model_packages(&self) -> Vec<crate::actors::ModelPackage> {
+        Vec::new()
+    }
+
+    fn particle_pack(&mut self, package: DiskIndex) -> io::Result<Option<ParticlePack>> {
+        let _ = package;
+        Ok(None)
+    }
+
+    fn map_particle_pack(&mut self, _map: u32) -> io::Result<Option<Arc<MapParticlePack>>> {
+        Ok(None)
+    }
+
+    fn sample_map_particles(
+        &mut self,
+        _pack: &MapParticlePack,
+        _frame: Option<f32>,
+        _day: f32,
+        _objects: &[map_object_animation::Frame],
+        _locals: &mut Vec<lycoris_formats::ssf::TransformChannels>,
+        _euler: &mut [f32; 3],
+    ) -> io::Result<Vec<map_particles::ParticleFrame>> {
+        Ok(Vec::new())
+    }
+
+    fn map_wind_pack(&mut self, _map: u32) -> io::Result<Option<Arc<world_wind::MapWindPack>>> {
+        Ok(None)
+    }
+    fn map_display_pack(&mut self, _map: u32) -> io::Result<Option<Arc<map_display::Pack>>> {
+        Ok(None)
+    }
+    fn map_object_animation_pack(
+        &mut self,
+        _map: u32,
+    ) -> io::Result<Option<Arc<map_object_animation::Pack>>> {
+        Ok(None)
+    }
+
+    fn background_node_matrix(
+        &mut self,
+        _map: u32,
+        _name: &[u8; 16],
+        _frame: Option<f32>,
+        _day: f32,
+        _objects: &[map_object_animation::Frame],
+        _state: &mut BackgroundPoseState,
+    ) -> io::Result<Option<crate::dynamics::Matrix>> {
+        Ok(None)
+    }
+
+    fn map_animation_section(
+        &mut self,
+        _map: u32,
+        _name: &[u8],
+        _frame: f32,
+    ) -> io::Result<Option<f32>> {
+        Ok(None)
+    }
+    fn sample_map_wind(
+        &mut self,
+        _pack: &world_wind::MapWindPack,
+        _frame: Option<f32>,
+        _day: f32,
+        _locals: &mut Vec<lycoris_formats::ssf::TransformChannels>,
+        _euler: &mut [f32; 3],
+        _winds: &mut [world_wind::WorldWind],
+    ) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn actor_particle_pack(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<MapParticlePack>>> {
+        let _ = (disk, selector);
+        Ok(None)
+    }
+
+    fn actor_node_tree(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::particles::tree::Hierarchy>>> {
+        let _ = (disk, selector);
+        Ok(None)
+    }
+
+    /// Colour destination identities from the selected model allocation.
+    /// None means this provider does not qualify model-object colour targets.
+    fn actor_colour_layout(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::animation_colour::ColourModelLayout>>> {
+        let _ = (disk, selector);
+        Ok(None)
+    }
+
+    /// Selected model's authored IDOM modifier ownership for precreated rows.
+    fn actor_precreated_modifier_layout(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::animation_precreate::modifiers::ModifierModelLayout>>> {
+        let _ = (disk, selector);
+        Ok(None)
+    }
+
+    /// Selected actor RTA collision names and volume targets for SAF F0..F3.
+    /// None is unqualified; handler_present=false is a known absent handler.
+    fn actor_precreated_collision_layout(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::animation_precreate::collision::CollisionControllerLayout>>>
+    {
+        let _ = (disk, selector);
+        Ok(None)
+    }
+
+    /// Selected model's SPF texture modifier identities and initial values.
+    fn actor_texture_modifier_layout(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::animation_texture_modifier::TextureModifierLayout>>> {
+        let _ = (disk, selector);
+        Ok(None)
+    }
+
+    fn actor_object_field_layout(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::animation_driver::ObjectFieldLayout>>> {
+        let _ = (disk, selector);
+        Ok(None)
+    }
+
+    /// Native handler entry order and name selection for character AutoRate.
+    fn actor_auto_rate_layout(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::auto_rate_named::AutoRateModelLayout>>> {
+        let _ = (disk, selector);
+        Ok(None)
+    }
+
+    fn glyph_metrics(&mut self) -> io::Result<crate::message::FontMetrics> {
+        Ok(crate::message::FontMetrics::Unavailable(
+            "this provider answers no basic font (disc file 26), so put text's spacing arm has no table and every advance is the engine's own (mes+0x10 << 5) >> 12"
+                .to_owned(),
+        ))
+    }
+
+    fn voice_length(&mut self, alias: u32) -> io::Result<Option<VoiceLength>> {
+        let _ = alias;
+        Ok(None)
+    }
+
+    fn voice_length_secondary(&mut self, alias: u32) -> io::Result<Option<VoiceLength>> {
+        let _ = alias;
+        Ok(None)
+    }
+
+    fn voice_lip(&mut self, alias: u32) -> io::Result<Option<VoiceLipEnvelope>> {
+        let _ = alias;
+        Ok(None)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DynamicsRig {
+    pub rig: crate::dynamics::Rig,
+    /// One name per skeleton node, in node order. An unnamed node carries
+    /// zeroes and reaches no track.
+    pub node_names: Vec<[u8; crate::animation_driver::TRACK_NAME_BYTES]>,
+    /// Track index → skeleton node, the binding the Dynamics stage walks in
+    /// both directions. **Engine-maintained**: a provider builds an empty one
+    /// through [`DynamicsRig::new`] and the stage refills it in place whenever
+    /// the running clip changes, so a tick that keeps playing the same clip
+    /// binds nothing and allocates nothing.
+    pub track_nodes: Vec<Option<u32>>,
+    /// The clip [`DynamicsRig::track_nodes`] was built for.
+    pub track_clip: Option<ClipAddress>,
+}
+
+impl DynamicsRig {
+    /// A provider hands over the rig and the node names; the binding cache is
+    /// the engine's and starts empty.
+    #[must_use]
+    pub fn new(
+        rig: crate::dynamics::Rig,
+        node_names: Vec<[u8; crate::animation_driver::TRACK_NAME_BYTES]>,
+    ) -> Self {
+        Self {
+            rig,
+            node_names,
+            track_nodes: Vec::new(),
+            track_clip: None,
+        }
+    }
+
+    pub(crate) fn fresh_clone_at_root(&self, root: crate::dynamics::Matrix) -> io::Result<Self> {
+        Ok(Self {
+            rig: self.rig.fresh_clone_at_root(root)?,
+            node_names: self.node_names.clone(),
+            track_nodes: self.track_nodes.clone(),
+            track_clip: self.track_clip,
+        })
+    }
+
+    pub(crate) fn bind(&mut self, pose: &ActorPose, clip: Option<ClipAddress>) {
+        if self.track_clip == clip && self.track_nodes.len() == pose.len() {
+            return;
+        }
+        self.track_nodes.clear();
+        self.track_nodes.reserve(pose.len());
+
+        let mut cursor = 0usize;
+        for track in 0..pose.len() {
+            let name = pose.raw_name(track);
+            let node = search_name_cached(&self.node_names, &name, cursor);
+            if let Some(index) = node {
+                cursor = index;
+            }
+            let node = node.and_then(|index| u32::try_from(index).ok());
+            self.track_nodes.push(node);
+        }
+        self.track_clip = clip;
+    }
+
+    pub(crate) fn apply_blend_controls(&mut self, pose: &ActorPose) {
+        for (track, node) in self.track_nodes.iter().enumerate() {
+            let (Some(node), Some(value)) =
+                (*node, pose.row(track).and_then(|row| row.dynamics_blend))
+            else {
+                continue;
+            };
+            self.rig.set_manager_blend(node, value);
+        }
+    }
+
+    /// Apply SAF id323 after name binding and before the dynamics Run. The
+    /// handler stores one scalar at the bound `+0x214`; this solver represents
+    /// that word in every matching collider or point-constraint table row.
+    pub(crate) fn apply_friction_controls(&mut self, pose: &ActorPose) {
+        for (track, node) in self.track_nodes.iter().enumerate() {
+            let (Some(node), Some(value)) = (
+                *node,
+                pose.row(track).and_then(|row| row.collision_friction),
+            ) else {
+                continue;
+            };
+            self.rig.set_collider_friction(node, value);
+        }
+    }
+
+    pub(crate) fn locked_root_for_track(&self, root_track: Option<usize>) -> Option<u32> {
+        root_track
+            .and_then(|track| self.track_nodes.get(track))
+            .and_then(|node| *node)
+            .or_else(|| self.rig.locked_root())
+    }
+}
+
+fn search_name_cached(
+    nodes: &[[u8; crate::animation_driver::TRACK_NAME_BYTES]],
+    name: &[u8; crate::animation_driver::TRACK_NAME_BYTES],
+    cursor: usize,
+) -> Option<usize> {
+    if name[0] == 0 || nodes.is_empty() {
+        return None;
+    }
+    let start = cursor.min(nodes.len().saturating_sub(1));
+    (start..nodes.len())
+        .chain(0..start)
+        .find(|index| nodes.get(*index) == Some(name))
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/world/dynamics_binding_tests.rs"]
+mod dynamics_binding_tests;
+
+/// One `LCTP` emitter, decoded.
+#[derive(Debug, Clone)]
+pub struct ParticleEmitterSpec {
+    pub parameters: crate::particles::parameters::EmitterParameters,
+    /// The `FISP` element's sprite records for render pass 0, and its loop
+    /// mode (`ANIMHEADER_PSIF+0x03`). An emitter whose texture reference does
+    /// not resolve offline gets an empty sequence and steps no frames, which is
+    /// what [`crate::particles::ParticleWorld::add_emitter`] documents.
+    pub sequence: Vec<lycoris_formats::fisp::SpriteRecord>,
+    pub loop_mode: lycoris_formats::fisp::LoopMode,
+
+    pub node_name: Option<[u8; crate::animation_driver::TRACK_NAME_BYTES]>,
+    /// The chain offset of the `LCTP` segment, so a report can name it.
+    pub segment_offset: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ParticlePack {
+    pub emitters: Vec<ParticleEmitterSpec>,
+    /// Segments that carry `LCTP` and produced no parameters: a version other
+    /// than 6, or a mode byte outside its dispatch table.
+    pub refused: usize,
+}
+
+/// FISP material metadata retained with its original slot-3 package owner.
+#[derive(Debug, Clone)]
+pub struct ParticleMaterial {
+    pub fis_offset: usize,
+    pub csa: u8,
+    pub tex0: [u64; 2],
+    pub alpha: Vec<u64>,
+    pub sequences: Vec<Vec<lycoris_formats::fisp::SpriteRecord>>,
+}
+
+/// An identified engine branch whose map renderer has not been transcribed.
+/// Kept distinct from all source, format and budget errors so policy cannot
+/// convert malformed data into an absent cached map answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapParticleRefusal {
+    pub renderer: u8,
+}
+impl std::fmt::Display for MapParticleRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "create particles renderer {} has no runtime owner; refusing the whole map particle tree",
+            self.renderer
+        )
+    }
+}
+impl std::error::Error for MapParticleRefusal {}
+
+#[derive(Debug, Clone)]
+pub struct ParticleVisibilityNode {
+    pub name: [u8; 16],
+    /// FSS hierarchy index in the flattened package, independent of SAF.
+    pub parent: Option<usize>,
+
+    pub accepts_named_visibility: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct MapParticlePack {
+    pub map: u32,
+    pub source_address: String,
+    pub content_digest: String,
+    pub package: Arc<Vec<u8>>,
+    /// Map slot-4 SAF, absent for actor packages and maps without animation.
+    pub animation: Option<Arc<map_particles::PreparedAnimation>>,
+    /// FSS object order; material indices use this same order. Together nodes
+    /// have no material: their owner's engine supplies every render pass.
+    pub tree: Vec<crate::particles::ParticleTreeEmitter>,
+
+    pub names: Vec<[u8; 16]>,
+
+    pub visibility_nodes: Vec<ParticleVisibilityNode>,
+    pub materials: Vec<Option<ParticleMaterial>>,
+    pub diagnostics: Vec<String>,
+}
+
+impl MapParticlePack {
+    /// Retained allocation estimate, including the two shared allocation
+    /// headers. As with PosePage, allocator metadata and alignment padding
+    /// beyond these Rust values are outside this accounting scope.
+    pub fn retained_bytes(&self) -> usize {
+        const ESTIMATED_ARC_HEADER: usize = 2 * std::mem::size_of::<usize>();
+        std::mem::size_of::<Self>()
+            + std::mem::size_of::<Vec<u8>>()
+            + 2 * ESTIMATED_ARC_HEADER
+            + self.package.capacity()
+            + self.animation.as_ref().map_or(0, |animation| {
+                animation.retained_bytes() + ESTIMATED_ARC_HEADER
+            })
+            + self.source_address.capacity()
+            + self.content_digest.capacity()
+            + self.tree.capacity() * std::mem::size_of::<crate::particles::ParticleTreeEmitter>()
+            + self.names.capacity() * std::mem::size_of::<[u8; 16]>()
+            + self.visibility_nodes.capacity() * std::mem::size_of::<ParticleVisibilityNode>()
+            + self
+                .tree
+                .iter()
+                .map(|entry| {
+                    entry.sequence.capacity()
+                        * std::mem::size_of::<lycoris_formats::fisp::SpriteRecord>()
+                        + entry
+                            .mesh
+                            .as_ref()
+                            .map_or(0, |mesh| mesh.retained_bytes() + ESTIMATED_ARC_HEADER)
+                })
+                .sum::<usize>()
+            + self.materials.capacity() * std::mem::size_of::<Option<ParticleMaterial>>()
+            + self
+                .materials
+                .iter()
+                .flatten()
+                .map(|material| {
+                    material.alpha.capacity() * 8
+                        + material.sequences.capacity()
+                            * std::mem::size_of::<Vec<lycoris_formats::fisp::SpriteRecord>>()
+                        + material
+                            .sequences
+                            .iter()
+                            .map(|sequence| {
+                                sequence.capacity()
+                                    * std::mem::size_of::<lycoris_formats::fisp::SpriteRecord>()
+                            })
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
+            + self.diagnostics.capacity() * std::mem::size_of::<String>()
+            + self.diagnostics.iter().map(String::capacity).sum::<usize>()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MapParticleOwner {
+    pub pack: Arc<MapParticlePack>,
+    /// Absolute ParticleWorld emitter indices corresponding to pack.tree.
+    pub emitters: Vec<usize>,
+    /// Mutable SAF local fields; cloned with this owner by Checkpoint.
+    pub locals: Vec<lycoris_formats::ssf::TransformChannels>,
+
+    pub euler: [f32; 3],
+    /// Per pack.tree slot: whether its resolved engine is hidden by either
+    /// named visibility or whole-background display. Together slots observe
+    /// their owner's flag; they never write it themselves.
+    pub hidden: Vec<bool>,
+}
+
+impl MapParticleOwner {
+    pub fn retained_bytes(&self) -> usize {
+        self.pack.retained_bytes()
+            + self.emitters.capacity() * std::mem::size_of::<usize>()
+            + self.locals.capacity()
+                * std::mem::size_of::<lycoris_formats::ssf::TransformChannels>()
+            + self.hidden.capacity() * std::mem::size_of::<bool>()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ActorParticleOwner {
+    pub actor: ActorId,
+
+    pub disk: DiskIndex,
+    pub selector: Option<u8>,
+    /// Absent package means no tree only when particle_tree_refused is false.
+    pub pack: Option<Arc<MapParticlePack>>,
+    /// Provider refusal is distinct from a qualified tree with no particles.
+    pub particle_tree_refused: bool,
+    /// Absolute [`crate::particles::ParticleWorld`] emitter indices, parallel
+    /// to `pack.tree`.
+    pub emitters: Vec<usize>,
+    /// One entry per FSS node of the package, in the concatenated node order
+    /// `MapParticlePack::tree`'s `node_index` uses.
+    pub names: Vec<[u8; crate::animation_driver::TRACK_NAME_BYTES]>,
+    /// The live hierarchy. Rebuilt in place every Run, never per particle.
+    pub skeleton: Option<Box<crate::dynamics::Skeleton>>,
+    /// Track index -> node, rebuilt whenever the running clip changes, exactly
+    /// as [`DynamicsRig::track_nodes`] is.
+    pub track_nodes: Vec<Option<u32>>,
+    pub track_clip: Option<ClipAddress>,
+    /// Last successful ActorPose sample whose emitter sidecar was applied.
+    /// `u64::MAX` on install forces the current pose through once.
+    pub particle_pose_sample: u64,
+    /// What this Run's pose wrote into each tree slot's emitter, parallel to
+    /// `emitters`. It is a **record of the write**, not the emitter's state:
+    /// the emitter keeps `+0x3EC` after the channel stops driving it, exactly
+    /// as the console's field does.
+    pub drives: Vec<EmitterDrive>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachNodeGraph {
+    pub actor: ActorId,
+
+    pub disk: DiskIndex,
+    pub selector: Option<u8>,
+    /// One entry per FSS node of the chain, in `hierarchy`'s concatenated
+    /// order. Empty when the provider answered no graph — the ask is recorded
+    /// so a package is not decoded again every Run.
+    pub names: Vec<[u8; crate::animation_driver::TRACK_NAME_BYTES]>,
+    pub skeleton: Option<Box<crate::dynamics::Skeleton>>,
+    /// Track index -> node, rebuilt whenever the running clip changes.
+    pub track_nodes: Vec<Option<u32>>,
+    pub track_clip: Option<ClipAddress>,
+    /// Whether this Run has already posed the graph, so one Run poses it once
+    /// however many children read it. Cleared at the head of every fold.
+    pub posed_this_run: bool,
+}
+
+impl AttachNodeGraph {
+    pub fn retained_bytes(&self) -> usize {
+        self.names.capacity() * crate::animation_driver::TRACK_NAME_BYTES
+            + self
+                .skeleton
+                .as_ref()
+                .map_or(0, |skeleton| skeleton.retained_bytes())
+            + self.track_nodes.capacity() * std::mem::size_of::<Option<u32>>()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct EmitterDrive {
+    /// `emitter+0x3EC`, particles per second.
+    pub rate: Option<f32>,
+    /// `emitter+0x3F0`, the rate-randomness percent.
+    pub percent: Option<f32>,
+}
+
+impl EmitterDrive {
+    pub fn is_driven(self) -> bool {
+        self.rate.is_some() || self.percent.is_some()
+    }
+}
+
+impl ActorParticleOwner {
+    pub fn retained_bytes(&self) -> usize {
+        self.pack.as_ref().map_or(0, |pack| pack.retained_bytes())
+            + self.emitters.capacity() * std::mem::size_of::<usize>()
+            + self.names.capacity() * crate::animation_driver::TRACK_NAME_BYTES
+            + self
+                .skeleton
+                .as_ref()
+                .map_or(0, |skeleton| skeleton.retained_bytes())
+            + self.track_nodes.capacity() * std::mem::size_of::<Option<u32>>()
+            + self.drives.capacity() * std::mem::size_of::<EmitterDrive>()
+    }
+}
+
+/// The host ablation switch for the attached-character placement law:
+/// `LYCORIS_ATTACH_FOLD=off` skips [`World::attached_placement_stage`], so one
+/// build produces both halves of a before/after pair — exactly the way
+/// `LYCORIS_PARTICLE_DRAW` produces the particle wave's.
+///
+/// It does **not** touch [`World::attach_graph`]'s own zeroed-scale
+/// correction, nor the runtime-root rule
+/// [`crate::dynamics::Skeleton::new`] applies; that one has its own switch,
+/// [`crate::dynamics::runtime_root_rule_enabled`]
+/// (`LYCORIS_DYNAMICS_ROOT=off`), so the two laws are ablated separately.
+///
+/// It is read once per process and never enters a Run's state, a report or a
+/// digest. Any value other than the literal `off` leaves the law on, which is
+/// the default and the only supported playback behaviour.
+pub fn attach_fold_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| !std::env::var_os("LYCORIS_ATTACH_FOLD").is_some_and(|v| v == "off"))
+}
+
+pub fn look_bone_name() -> [u8; crate::animation_driver::TRACK_NAME_BYTES] {
+    let mut name = [0u8; crate::animation_driver::TRACK_NAME_BYTES];
+    name[..crate::head_look::capture::LOOK_BONE_NAME.len()]
+        .copy_from_slice(crate::head_look::capture::LOOK_BONE_NAME);
+    name
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookResolve {
+    Full,
+    CaptureOnly,
+    Off,
+}
+
+pub fn look_resolve_mode() -> LookResolve {
+    static MODE: std::sync::OnceLock<LookResolve> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var_os("LYCORIS_LOOK_RESOLVE") {
+        Some(value) if value == "off" => LookResolve::Off,
+        Some(value) if value == "capture" => LookResolve::CaptureOnly,
+        _ => LookResolve::Full,
+    })
+}
+
+/// A provider that owns nothing. Every lookup reports itself.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoAssets;
+impl EventAssets for NoAssets {}
+
+struct AssetCameraScene<'a> {
+    assets: &'a mut dyn EventAssets,
+    map: Option<u32>,
+    frame: f32,
+}
+
+impl camera::CameraSceneSource for AssetCameraScene<'_> {
+    fn object(&mut self, name: SceneCameraName) -> Option<[f32; 3]> {
+        self.assets
+            .camera_scene_object(self.map, name.selector, name.cut, name.target, self.frame)
+            .ok()
+            .flatten()
+    }
+    fn lens(&mut self, name: SceneCameraName) -> Option<crate::camera_runtime::AuthoredLens> {
+        if name.target {
+            return None;
+        }
+        self.assets
+            .camera_scene_lens(self.map, name.selector, name.cut)
+            .ok()
+            .flatten()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sub-state
+// ---------------------------------------------------------------------------
+
+/// What a background slot holds once a load has been requested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapResource {
+    pub map: u32,
+    /// Deterministic load ownership, preserved by same-map reuse and swaps.
+    pub serial: u64,
+
+    pub disk: Option<DiskIndex>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapPreparation {
+    Unowned,
+    Pending,
+    Ready,
+}
+
+#[derive(Clone)]
+pub struct MapState {
+    pub background_pose: BackgroundPoseState,
+    pub slots: BackgroundSlots<MapResource>,
+    /// Map numbers the application's loading service has reported complete, in
+    /// the order it reported them. Kept beside the ported slot machine rather
+    /// than inside its resource, so the loader answers at a tick boundary
+    /// without the simulation reaching into the slot array — and so the answer
+    /// does not depend on which slot the map happens to sit in.
+    pub ready_maps: Vec<MapResource>,
+    pub next_load_serial: u64,
+
+    pub displayed: Option<u32>,
+
+    pub transition: Option<MapTransition>,
+    /// `[cfg+0x08]`/`[cfg+0x0C]` and the three `[cfg+0x00]` bits that steer
+    /// them — the world clock, in **ticks** (1/60 in-game second).
+    ///
+    /// This replaces `world_clock_minutes`, which was never written and whose
+    /// name disagreed with its only reader:
+    /// [`crate::commands::flow::clock_index`] reduces modulo
+    /// [`clock::DAY_TICKS`] and divides by 60, both frame counts. See
+    /// [`clock`] for every writer and reader.
+    pub world_clock: clock::WorldClock,
+
+    pub visibility: background::BackgroundVisibility,
+
+    pub landscape_visibility: background::LandscapeVisibility,
+    /// At most the four native resource owners; never part of a passive bundle.
+    pub landscape_runtimes: std::collections::BTreeMap<u64, field_landscape::Runtime>,
+
+    pub auto_rate: crate::auto_rate::CharaAutoRate,
+
+    pub environment_colour: Option<u32>,
+
+    pub animation: map_animation::MapAnimationClock,
+    pub object_animation: map_object_animation::State,
+    pub object_display: map_display::State,
+
+    pub animation_halt_saved: Option<u8>,
+
+    pub time_transition: Option<clock::TimeTransition>,
+}
+
+impl MapState {
+    pub(crate) fn data_map(&self) -> Option<u32> {
+        match self.transition.map(|transition| transition.state) {
+            Some(5 | 6) => None,
+            Some(7) => self.slots.slots()[0].resource.map(|resource| resource.map),
+            _ => self.displayed,
+        }
+    }
+
+    pub(crate) fn data_resource(&self) -> Option<MapResource> {
+        let map = self.data_map()?;
+        self.slots.slots()[0]
+            .resource
+            .filter(|resource| resource.map == map)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapTransition {
+    pub from_slot: usize,
+    /// `[gpBackGround+0x14E9]`.
+    pub to_slot: usize,
+    pub map: u32,
+    pub started_tick: u64,
+    pub fade_frames: u32,
+
+    pub state: u8,
+
+    pub flags: u16,
+
+    pub script_file_wait_remaining: u32,
+    /// USA Background+14E8 bit7: previous DataCenter fast bit.
+    pub saved_model_fast: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingScriptStart {
+    pub mode: u8,
+    pub script: u32,
+    pub character: u16,
+    pub variant: u16,
+}
+
+/// Mutable map transform channels retained across halted SAF evaluations.
+#[derive(Debug, Clone, Default)]
+pub struct BackgroundPoseState {
+    pub map: Option<u32>,
+    pub locals: Vec<lycoris_formats::ssf::TransformChannels>,
+    pub euler: [f32; 3],
+}
+
+impl Default for MapState {
+    fn default() -> Self {
+        Self {
+            slots: BackgroundSlots::from_slots(std::array::from_fn(|_| BackgroundSlot {
+                map: 0,
+                status: 0,
+                flags: 0,
+                resource: None,
+            })),
+            background_pose: BackgroundPoseState::default(),
+            ready_maps: Vec::new(),
+            next_load_serial: 1,
+            displayed: None,
+            transition: None,
+            world_clock: clock::WorldClock::default(),
+            visibility: background::BackgroundVisibility::default(),
+            landscape_visibility: background::LandscapeVisibility::default(),
+            landscape_runtimes: std::collections::BTreeMap::new(),
+            auto_rate: crate::auto_rate::CharaAutoRate::default(),
+            animation: map_animation::MapAnimationClock::default(),
+            object_animation: map_object_animation::State::default(),
+            object_display: map_display::State::default(),
+            animation_halt_saved: None,
+            time_transition: None,
+            environment_colour: None,
+        }
+    }
+}
+
+/// The camera state a snapshot publishes.
+///
+/// The camera family (`0x50`-`0x5F`) is decoded only: no operand layout in that
+/// range has been transcribed for this port, so every camera command is
+/// reported and the pose below is whatever the session was given at entry. It
+/// is published so the presentation contract is complete and so a future camera
+/// owner has a place to write, never as a claim that a script moved it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraState {
+    pub position: Vector3,
+    pub target: Vector3,
+    pub fov: f32,
+
+    pub selected: Option<u32>,
+    pub widescreen: bool,
+    /// Camera commands seen but not executed.
+    pub unresolved_commands: u64,
+}
+
+impl Default for CameraState {
+    fn default() -> Self {
+        Self {
+            position: Vector3::ZERO,
+            target: Vector3::ZERO,
+            fov: 0.0,
+            selected: None,
+            widescreen: false,
+            unresolved_commands: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MessageState {
+    pub open_windows: Vec<u32>,
+    pub unresolved_commands: u64,
+    /// The last message opcode seen, for the report.
+    pub last_opcode: Option<u8>,
+
+    pub obi: crate::message::ObiWindow,
+
+    pub obi_transitions: Vec<(u64, u8, u8)>,
+    /// Transitions past the bound.
+    pub obi_transitions_dropped: u64,
+
+    pub obi_window_result: i32,
+
+    pub windows: crate::message::WindowRuntime,
+
+    pub bustup: crate::message::BustupRuntime,
+}
+
+impl MessageState {
+    pub const OBI_TRANSITION_LIMIT: usize = 64;
+
+    /// The heap buffers this state owns, on top of
+    /// `size_of::<MessageState>()`, capacity-based like every other
+    /// `retained_bytes` the checkpoint budget sums.
+    pub fn retained_bytes(&self) -> usize {
+        self.open_windows.capacity() * std::mem::size_of::<u32>()
+            + self.obi_transitions.capacity() * std::mem::size_of::<(u64, u8, u8)>()
+            + self.windows.retained_bytes()
+    }
+
+    /// The ticks the band was raised on and the ticks it settled or was
+    /// lowered on, as `(raised, settled_up, lowered, settled_down)` tick lists.
+    #[must_use]
+    pub fn obi_state_changes(&self, to: u8) -> Vec<u64> {
+        self.obi_transitions
+            .iter()
+            .filter(|(_, _, after)| *after == to)
+            .map(|(tick, _, _)| *tick)
+            .collect()
+    }
+}
+
+pub use audio::{
+    AudioFamily, AudioNote, AudioPublication, AudioRequestKind, AudioRequestRecord, AudioState,
+    VoiceLength, VoiceLipEnvelope,
+};
+
+/// Things the session hands the application. Typed, ordered, drained per Run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEvent {
+    MapLoadRequested {
+        tick: u64,
+        slot: usize,
+        map: u32,
+        disk: Option<DiskIndex>,
+    },
+    /// A slot was torn down.
+    MapReleased {
+        tick: u64,
+        slot: usize,
+    },
+
+    MapTransitionStarted {
+        tick: u64,
+        transition: MapTransition,
+    },
+
+    MapTransitionFinished {
+        tick: u64,
+        map: u32,
+    },
+
+    EventFileSelected {
+        tick: u64,
+        file: i32,
+    },
+    /// An entity package is needed for a newly created actor.
+    PackageNeeded {
+        tick: u64,
+        actor: ActorId,
+        entity: u32,
+        disk: Option<DiskIndex>,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// The world
+// ---------------------------------------------------------------------------
+
+/// Bounds the world puts on its own diagnostic and event memory. Plan section
+/// 6: "Every long runner ... bounds diagnostic memory."
+#[derive(Debug, Clone, Copy)]
+pub struct WorldLimits {
+    pub diagnostics: usize,
+    pub events: usize,
+
+    pub particle_emitters: usize,
+    /// Sprite records the snapshot publishes per Run, across every engine.
+    pub particle_sprites: usize,
+    /// Audio requests one Run may publish. Eighteen is 757/2's whole first
+    /// three hundred Runs, so this is four orders of magnitude of headroom and
+    /// it is still a bound; a request past it is counted, not dropped
+    /// silently.
+    pub audio_requests: usize,
+
+    pub movie_requests: usize,
+
+    pub background_visibility: usize,
+}
+
+impl Default for WorldLimits {
+    fn default() -> Self {
+        Self {
+            diagnostics: 20_000,
+            events: 20_000,
+            particle_emitters: 256,
+            particle_sprites: 8_192,
+            audio_requests: 1_024,
+            movie_requests: crate::interpreter::InterpreterLimits::default().commands_per_step,
+            background_visibility: 512,
+        }
+    }
+}
+
+/// Which actor an emitter was created for, and the node name that named it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParticleOwner {
+    pub actor: ActorId,
+    /// Index into [`crate::particles::ParticleWorld::emitters`].
+    pub emitter: usize,
+
+    pub node_name: [u8; crate::animation_driver::TRACK_NAME_BYTES],
+
+    pub id: u16,
+}
+
+/// What the Dynamics and Particles stages produced over the whole run.
+///
+/// Counters only. Nothing here is engine state; the state is on the actors
+/// (dynamics) and in [`World::particles`], both of which a checkpoint carries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SubsystemStats {
+    /// Actors for which the provider answered a [`DynamicsRig`].
+    pub dynamics_rigs: u64,
+    /// Actors whose package resolved no rig — no FSS tree, or no `NDNC` node.
+    pub dynamics_rigs_unresolved: u64,
+
+    pub ground_casts: u64,
+    pub ground_hits: u64,
+    /// Casts a landscape answered on an actor whose follow is armed: the
+    /// actor's Y **is** the surface's for that Run.
+    pub ground_regroundings: u64,
+    /// The subset of those that also moved the Y lane. Once an actor is
+    /// sitting on the surface the differ is zero and it is still grounded, so
+    /// this is a motion count, not a grounding count.
+    pub ground_height_changes: u64,
+    /// `Rig::advance` calls this run made.
+    pub dynamics_ticks: u64,
+    /// Joint node overrides the solver produced, summed over ticks.
+    pub dynamics_joints: u64,
+    /// Overrides that reached a published pose track by name.
+    pub dynamics_pose_writes: u64,
+    /// Overrides whose node name matched no track of the running clip.
+    pub dynamics_pose_misses: u64,
+
+    pub particle_requests: u64,
+
+    pub particle_emitters: u64,
+
+    pub particle_requests_unrouted: u64,
+
+    pub particle_births: u64,
+    /// Alive bits cleared, summed over ticks.
+    pub particle_deaths: u64,
+    /// Spawns that produced nothing: a full pool, or an unavailable volume.
+    pub particle_drops: u64,
+    /// Draws each generator consumed, summed over ticks (D009's two streams).
+    pub particle_fast_draws: u64,
+    pub particle_knuth_draws: u64,
+
+    pub particle_rate_writes: u64,
+
+    pub attached_placements: u64,
+}
+
+/// The fifteen [`CommandFamily`] discriminants, in declaration order, so a
+/// per-family counter is an array index rather than a map lookup.
+pub const FAMILIES: [CommandFamily; 15] = [
+    CommandFamily::Script,
+    CommandFamily::Inventory,
+    CommandFamily::Equipment,
+    CommandFamily::Actor,
+    CommandFamily::Background,
+    CommandFamily::Camera,
+    CommandFamily::Fade,
+    CommandFamily::Effect,
+    CommandFamily::Movie,
+    CommandFamily::Audio,
+    CommandFamily::Vibration,
+    CommandFamily::Message,
+    CommandFamily::Person,
+    CommandFamily::Battle,
+    CommandFamily::CharaPut,
+];
+
+/// The index of one family in [`FAMILIES`].
+#[must_use]
+pub fn family_index(family: CommandFamily) -> usize {
+    match family {
+        CommandFamily::Script => 0,
+        CommandFamily::Inventory => 1,
+        CommandFamily::Equipment => 2,
+        CommandFamily::Actor => 3,
+        CommandFamily::Background => 4,
+        CommandFamily::Camera => 5,
+        CommandFamily::Fade => 6,
+        CommandFamily::Effect => 7,
+        CommandFamily::Movie => 8,
+        CommandFamily::Audio => 9,
+        CommandFamily::Vibration => 10,
+        CommandFamily::Message => 11,
+        CommandFamily::Person => 12,
+        CommandFamily::Battle => 13,
+        CommandFamily::CharaPut => 14,
+    }
+}
+
+/// Counters the report prints.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorldStats {
+    pub requests_seen: u64,
+    /// Requests acknowledged by a consumer. Partial work and native no-ops may
+    /// acknowledge a request: this is never a native-completeness score.
+    pub requests_executed: u64,
+    pub requests_diagnosed: u64,
+    pub actors_created: u64,
+    pub actors_removed: u64,
+    pub animation_switches: u64,
+    pub nested_starts_resolved: u64,
+    pub nested_starts_unresolved: u64,
+    pub condition_bases_answered: u64,
+
+    pub character_parameter_writes: u64,
+
+    pub inventory_operations: u64,
+    pub triggers_answered: u64,
+    /// Per-[`CommandFamily`] request totals, indexed by [`family_index`]. The
+    /// three arrays always sum to the three scalars above, so a report can
+    /// state "acknowledged versus diagnosed per family" without a second pass.
+    /// Neither count establishes native completion.
+    pub family_seen: [u64; 15],
+    pub family_executed: [u64; 15],
+    pub family_diagnosed: [u64; 15],
+
+    pub trigger_answered_by_type: [u64; 16],
+    pub trigger_held_by_type: [u64; 16],
+
+    pub trigger_unresolved_by_type: [u64; 16],
+}
+
+impl WorldStats {
+    /// `(family, seen, executed, diagnosed)` rows, in [`FAMILIES`] order,
+    /// omitting families no request reached.
+    #[must_use]
+    pub fn families(&self) -> Vec<(CommandFamily, u64, u64, u64)> {
+        FAMILIES
+            .iter()
+            .enumerate()
+            .filter_map(|(index, family)| {
+                let seen = self.family_seen.get(index).copied().unwrap_or(0);
+                (seen != 0).then(|| {
+                    (
+                        *family,
+                        seen,
+                        self.family_executed.get(index).copied().unwrap_or(0),
+                        self.family_diagnosed.get(index).copied().unwrap_or(0),
+                    )
+                })
+            })
+            .collect()
+    }
+}
+
+/// The authoritative world state.
+#[derive(Clone)]
+pub struct World {
+    pub(crate) accuracy_fault: Option<crate::accuracy::UnsupportedBehavior>,
+    pub preview_limitations: crate::accuracy::PreviewLimitations,
+    pub packing_files: packing_files::PackingFiles,
+    pub character_files: crate::character_files::CharacterFiles,
+    pub model_resources: crate::model_resources::ModelResources,
+    pub equipment_lists: crate::equipment_list::EquipmentSlots<ActorId>,
+    pub(crate) equipment_fades: equipment_fade::EquipmentFadeState,
+    pub(crate) action_bindings: std::collections::BTreeMap<ActorId, action_files::ActionBinding>,
+    pub talk_resources: talk_resources::TalkResources,
+    pub script_pause: script_pause::ScriptPauseFloat,
+    pub application: application::ApplicationTasks,
+    pub game_mode: game_mode::GameMode,
+    pub(crate) camp_cursor_layout: Option<Arc<camp_cursor_layout::CampCursorLayout>>,
+    pub(crate) card_cursor_layout: Option<Arc<card_cursor_layout::CardCursorLayout>>,
+    /// Immutable source Tec costs keyed by (character, style, weapon class),
+    /// filled by the Session's asset owner before the camp mode Run.
+    pub camp_technique_costs: std::collections::BTreeMap<(u16, u8, u8), [u8; 12]>,
+    /// Record byte +4 per key, filled with the costs.
+    pub camp_technique_selectors: std::collections::BTreeMap<(u16, u8, u8), u8>,
+    /// Camp OtherData 1 member 2, read once by the Session asset owner.
+    pub camp_hero_skill_requirements: Option<[[u16; 11]; 4]>,
+
+    pub playtime: Option<crate::playtime::PlayTime>,
+    pub build: GameBuild,
+    pub event: Option<EventId>,
+    pub script: Option<ScriptId>,
+    pub policy: PlaybackPolicy,
+    /// A source-qualified persistent profile cloned at Play. `None` retains
+    /// the pre-profile compatibility path for callers that have not adopted
+    /// [`crate::session::PlaybackSession::start_seeded`] yet.
+    pub session_seed: Option<crate::game_state::ReadySessionSeed>,
+    /// Content hash of immutable source qualification. The equality key is a
+    /// complete snapshot because `ReadySessionSeed` deliberately exposes its
+    /// provenance for profile tooling; direct public mutation must never leave
+    /// a stale digest behind.
+    seed_provenance_digest: RefCell<Option<SeedProvenanceDigest>>,
+    immutable_digest_cache: RefCell<crate::immutable_digest::ImmutableDigestCache>,
+    pub limits: WorldLimits,
+    pub actors: ActorStore,
+    /// Native live effect manager; None means no installed owner, not flag-derived effects.
+    pub special_effects: Option<special_effects::SpecialEffectCollection>,
+
+    pub(crate) event_leave: crate::event_leave::EventLeaveManager,
+    /// Config event flag zero as observed after this Run's script phase.
+    event_flag_zero: bool,
+    /// The animation stage: the order, the counters and the diagnostic channel.
+    /// Every byte of per-actor animation state lives on the actor instead, so a
+    /// checkpoint carries it.
+    pub animation: AnimationDriver,
+
+    pub loading: loading::LoadingWaits,
+    /// Source provider receipt; dynamic engine requests remain separate.
+    pub storage_queue_idle: Option<bool>,
+    /// Source DataCenter model-file queue receipt.
+    pub model_reads_idle: Option<bool>,
+    pub map: MapState,
+    /// The published camera summary, refreshed from [`Self::camera_system`]'s
+    /// frame each Run.
+    pub camera: CameraState,
+
+    pub system_parameters: system_parameters::SystemParameterState,
+    pub camera_system: SessionCamera,
+
+    pub(crate) camera_display_instant: [u64; 4],
+    pub messages: MessageState,
+
+    pub debug_text: crate::debug_text::DebugTextState,
+
+    pub pad: pad::PadState,
+    /// Calibrated left-stick words retained for the native warp free cursor.
+    pub warp_axis: [i16; 2],
+
+    pub run_input: Option<crate::message::WindowInput>,
+
+    pub talk: TalkState,
+
+    pub faces: crate::face::FaceWorld,
+    /// Every emitter, engine and pool of this session, and the two generators
+    /// they share (`particles.md` §1). Both seeds are explicit session inputs
+    /// (D009) and arrive through [`PlaybackPolicy`].
+    pub particles: crate::particles::ParticleWorld,
+
+    pub particle_owners: Vec<ParticleOwner>,
+    pub map_particle_owner: Option<MapParticleOwner>,
+    pub map_wind: world_wind::MapWindOwner,
+    /// One entry per actor whose package has been asked for its own effect
+    /// tree, in actor-slot order. An entry with `pack: None` records the ask,
+    /// so a package that declares no particle node is never asked twice.
+    pub actor_particle_owners: Vec<ActorParticleOwner>,
+    /// One entry per parent character whose attached child names a bone. Built
+    /// on demand by [`World::attached_placement_stage`] and rebuilt when the
+    /// parent's `(disk, selector)` changes. Derived state only: it is rebuilt
+    /// from the parent's pose every Run, so it is deliberately outside the
+    /// checkpoint.
+    pub attach_graphs: Vec<AttachNodeGraph>,
+    pub particle_observed_map: Option<u32>,
+    /// What the Dynamics and Particles stages produced.
+    pub subsystems: SubsystemStats,
+    pub audio: AudioState,
+    /// The typed audio requests this Run executed, in submission order,
+    /// drained by the publication phase. Bounded by
+    /// [`WorldLimits::audio_requests`]; a Run past the bound reports itself.
+    pub audio_requests: Vec<AudioRequestRecord>,
+    /// The session generation the requests of this Run belong to. The session
+    /// writes it before the Run; a batch carrying a retired generation is what
+    /// a playback service refuses after a seek
+    /// (`audio-playback-service.md` §3).
+    pub audio_generation: u64,
+    /// Typed notes the voice channel raised inside the message phase, folded
+    /// into diagnostics after the borrow ends.
+    audio_notes: Vec<AudioNote>,
+    audio_requests_dropped: u64,
+
+    pub movie: MovieManager,
+    pub fade: FadeManager<ColorFade>,
+    pub dissolve: Option<crate::fade::DissolveFade>,
+    pub dissolve_frame: Option<crate::fade::DissolveFrame>,
+    pub dissolve_generation: u64,
+    /// The last colours the fade manager produced, published each tick.
+    pub fade_colors: [Option<[u32; 4]>; 3],
+
+    pub script_sprites: crate::script_sprites::State,
+
+    pub game_speed: f32,
+
+    pub event_file: Option<i32>,
+    pub event_file_ready_tick: u64,
+    pub script_files: script_files::ScriptFiles,
+    /// Persistent game field ownership, including authored script-driven travel.
+    pub field_active: bool,
+    pub(crate) warp_preparation_owner: Option<crate::map_preloading::WarpOwner>,
+    pub field_transition: Option<field_transition_runtime::FieldTransition>,
+    pub field_transition_flags: Vec<(u32, bool)>,
+    pub field_party_weapon_preloads: [field_transition_runtime::PartyWeaponPreload; 5],
+
+    pub chara_put: Vec<CharaPutRecord>,
+
+    pub slot_defaults: (u16, u16),
+
+    pub pending_event_value_17: Option<u32>,
+
+    pub pending_event_values: Vec<(i32, u32)>,
+
+    pub pending_script_starts: Vec<PendingScriptStart>,
+    pub persons: crate::person::PersonManager,
+    pub clock_environment: clock::TimeTransitionEnvironment,
+    pub battle_transition: battle_transition::BattleTransition,
+    pub experience: crate::experience::State,
+
+    pub(crate) talk_action_running: bool,
+
+    pub pending_rail_arm: bool,
+
+    pub map_script_running: bool,
+
+    pub entry_stand: Option<crate::trigger_entry::EntryStand>,
+
+    pub entry_context: crate::trigger_entry::EntryContext,
+
+    pending_map_wait: Option<TriggerRecord>,
+
+    pub(crate) actor_view: Vec<actor_semantics::ActorView>,
+    /// The slot-index walk order one sub-manager stage uses, refilled in place.
+    pub(crate) stage_ids: Vec<ActorId>,
+
+    pub(crate) pending_motions: Vec<(ActorId, crate::movement::EzMotionRequest)>,
+    pub(crate) pending_move_arrivals: Vec<ActorId>,
+    tick: u64,
+    diagnostics: Vec<DiagnosticEvent>,
+    diagnostics_dropped: u64,
+    events: Vec<SessionEvent>,
+    events_dropped: u64,
+    stats: WorldStats,
+    reported_once: Vec<&'static str>,
+    reported_keys: Vec<String>,
+    /// The family of the request being executed, so [`World::executed`] and
+    /// [`World::diagnosed`] can bill it without threading it through every
+    /// handler.
+    current_family: CommandFamily,
+}
+
+enum AttachNode {
+    /// The node was found; this is the matrix `[obj+0x208]` would fold under.
+    Resolved(crate::dynamics::Matrix),
+
+    NameAbsent,
+
+    NotSearchable,
+}
+
+#[derive(Clone)]
+struct SeedProvenanceDigest {
+    key: Arc<crate::game_state::SeedProvenance>,
+    digest: [u8; 32],
+}
+
+fn party_select_roster(
+    flags: &crate::flags::EventFlags,
+    people: &crate::personal::PersonalStore,
+) -> Vec<u16> {
+    let debug_party_override = flags.get(crate::debug_block::PARTY_SELECT_ALL_FLAG);
+    people
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter_map(|(id, person)| {
+            (debug_party_override || person.recruited()).then_some(id as u16)
+        })
+        .collect()
+}
+
+fn party_i16(bytes: &[u8], at: usize) -> i32 {
+    i32::from(i16::from_le_bytes([bytes[at], bytes[at + 1]]))
+}
+
+fn party_i32(bytes: &[u8], at: usize) -> i32 {
+    i32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn party_equipped_stat(
+    person: &crate::personal::PersonalData,
+    items: &lycoris_formats::item_parameters::ItemParameters<'_>,
+    kind: u8,
+) -> io::Result<i32> {
+    for item in person.inventory.entries().filter(|item| item.equipped()) {
+        let record = items.record(u32::from(item.item()))?;
+        if record.kind() != kind {
+            continue;
+        }
+        let bytes = record.bytes();
+        let value = match kind {
+            1 => {
+                (u32::from_le_bytes([bytes[0x18], bytes[0x19], bytes[0x1a], bytes[0x1b]]) >> 11)
+                    & 0xff
+            }
+            2 => (u32::from(u16::from_le_bytes([bytes[0x1a], bytes[0x1b]])) >> 7) & 0xff,
+            _ => 0,
+        };
+        return Ok(i32::try_from(value).unwrap_or(0));
+    }
+    Ok(0)
+}
+
+fn training_window_session(
+    seed: &crate::game_state::ReadySessionSeed,
+    live_flags: Option<&crate::flags::EventFlags>,
+) -> io::Result<(u8, [u8; crate::message::training_window::LESSONS])> {
+    let mut states = [0; crate::message::training_window::LESSONS];
+    let character = seed.state.config.current_character();
+    let Some(person) = seed.state.people.get(u32::from(character)) else {
+        return Ok((0, states));
+    };
+    let bytes = &seed.resources.item_parameters;
+    let items = lycoris_formats::item_parameters::ItemParameters::parse(bytes, bytes.len() / 28)?;
+    let mut weapon = 0;
+    for item in person.inventory.entries().filter(|entry| entry.equipped()) {
+        let record = items.record(u32::from(item.item()))?;
+        if record.kind() == 1 {
+            let data = record.bytes();
+            weapon = ((u16::from_le_bytes([data[0x18], data[0x19]]) >> 7) & 0x0f) as u8;
+            break;
+        }
+    }
+    if (1..=4).contains(&weapon) {
+        for (lesson, state) in states.iter_mut().enumerate() {
+            let base = 1100 + 100 * u32::from(weapon - 1) + 2 * lesson as u32;
+            *state = u8::from(live_flags.unwrap_or(&seed.state.flags).get(base))
+                | (u8::from(live_flags.unwrap_or(&seed.state.flags).get(base + 1)) << 1);
+        }
+    }
+    Ok((weapon, states))
+}
+fn party_roster_entry(
+    character: u16,
+    person: &crate::personal::PersonalData,
+    items: &lycoris_formats::item_parameters::ItemParameters<'_>,
+    experience_threshold: Option<i32>,
+    name_sort: Option<u16>,
+    joined_party: bool,
+    skill_known: bool,
+) -> io::Result<crate::message::camp_windows::PartyRosterEntry> {
+    let bytes = person.prefix();
+    let level = bytes[0x25];
+    let max_limit = party_i32(bytes, 0x0c).max(0);
+    let max_hp = party_i32(bytes, 0x04)
+        .saturating_add(party_i32(bytes, 0x08))
+        .clamp(0, max_limit) as u32;
+
+    let hp = if joined_party {
+        party_i32(bytes, 0).max(0) as u32
+    } else {
+        max_hp
+    };
+    let strength = party_i16(bytes, 0x14)
+        .saturating_add(party_i16(bytes, 0x16))
+        .saturating_add(party_equipped_stat(person, items, 1)?)
+        .clamp(0, 999) as u32;
+    let defense = party_i16(bytes, 0x18)
+        .saturating_add(party_i16(bytes, 0x1a))
+        .saturating_add(party_equipped_stat(person, items, 2)?)
+        .clamp(0, 999) as u32;
+    let evasion = party_i16(bytes, 0x1c)
+        .saturating_add(party_i16(bytes, 0x1e))
+        .clamp(0, 999) as u32;
+    let luck = party_i16(bytes, 0x20)
+        .saturating_add(party_i16(bytes, 0x22))
+        .clamp(0, 999) as u32;
+    let total_experience = party_i32(bytes, 0x50);
+    let experience_left = if level == 99 {
+        0
+    } else {
+        experience_threshold.map_or(-1, |threshold| threshold.wrapping_sub(total_experience))
+    };
+    let skill = u16::from(bytes[0x58]);
+    Ok(crate::message::camp_windows::PartyRosterEntry {
+        info: crate::message::camp_windows::PartyCharacterInfo {
+            character,
+            level,
+            experience_left,
+            hp,
+            max_hp,
+            strength,
+            defense,
+            evasion,
+            luck,
+            skill: if (1..=39).contains(&skill) { skill } else { 0 },
+            skill_rank: bytes[0x59].min(5),
+            skill_known,
+        },
+        race_sort: (u32::from(bytes[0x55]) << 16) | u32::from(bytes[0x57]),
+        name_sort: name_sort.unwrap_or(0),
+    })
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/world/party_select_roster_tests.rs"]
+mod party_select_roster_tests;
+
+impl World {
+    /// Latch a semantic refusal, never a warning-text classification.
+    pub(crate) fn refuse_accuracy(&mut self, finding: &str, form: impl Into<String>) {
+        let mut fault = crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
+        fault.script = self.script.map(|script| u32::from(script.0));
+        if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+            if self.accuracy_fault.is_none() {
+                self.accuracy_fault = Some(fault);
+            }
+        } else {
+            // These callers already have an explicit partial/no-op preview
+            // branch. Preserve it, but never silently discard its qualification.
+            let _ = self.accuracy_limitation(fault,
+                "continue the caller's existing partial preview result; the refused effect remains unsupported");
+        }
+    }
+
+    /// Standalone World harness. Its particle-only Knuth starts at zero;
+    /// production sessions instead lend the interpreter's explicit RNG state.
+    pub fn new(build: GameBuild, policy: PlaybackPolicy) -> Self {
+        Self::new_inner(build, policy, false)
+    }
+
+    pub(crate) fn new_session(build: GameBuild, policy: PlaybackPolicy) -> Self {
+        Self::new_inner(build, policy, true)
+    }
+
+    fn new_inner(build: GameBuild, policy: PlaybackPolicy, shared_random: bool) -> Self {
+        let widescreen = policy.widescreen;
+        let fast_seed = policy.particle_fast_seed;
+        let lip_envelope = policy.face_lip_envelope;
+        // The two stated clock inputs. Everything else about `WorldClock` —
+        // bit 28, bit 29, counter 1 — is the engine's default; a session that
+        // owns the config block supplies the whole structure instead.
+        let map = MapState {
+            world_clock: clock::WorldClock {
+                counters: [policy.world_clock_start_ticks.unwrap_or(0), 0],
+                running: [policy.world_clock_running, false],
+                ..clock::WorldClock::default()
+            },
+            ..MapState::default()
+        };
+        Self {
+            accuracy_fault: None,
+            preview_limitations: Default::default(),
+            packing_files: packing_files::PackingFiles::default(),
+            character_files: crate::character_files::CharacterFiles::default(),
+            model_resources: crate::model_resources::ModelResources::default(),
+            equipment_lists: crate::equipment_list::EquipmentSlots::default(),
+            equipment_fades: equipment_fade::EquipmentFadeState::default(),
+            action_bindings: std::collections::BTreeMap::new(),
+            talk_resources: talk_resources::TalkResources::default(),
+            script_pause: script_pause::ScriptPauseFloat::default(),
+            application: application::ApplicationTasks::default(),
+            game_mode: game_mode::GameMode::default(),
+            camp_technique_costs: std::collections::BTreeMap::new(),
+            camp_cursor_layout: None,
+            card_cursor_layout: None,
+            camp_technique_selectors: std::collections::BTreeMap::new(),
+            camp_hero_skill_requirements: None,
+            playtime: None,
+            build,
+            event: None,
+            script: None,
+            policy,
+            session_seed: None,
+            seed_provenance_digest: RefCell::new(None),
+            immutable_digest_cache: RefCell::default(),
+            limits: WorldLimits::default(),
+            actors: ActorStore::new(),
+            special_effects: None,
+            event_leave: crate::event_leave::EventLeaveManager::default(),
+            event_flag_zero: false,
+            animation: AnimationDriver::new(AnimationLimits::default()),
+            loading: loading::LoadingWaits::default(),
+            storage_queue_idle: None,
+            model_reads_idle: None,
+            map,
+            camera: CameraState {
+                widescreen,
+                ..CameraState::default()
+            },
+            system_parameters: system_parameters::SystemParameterState::default(),
+            camera_system: SessionCamera {
+                display_option: crate::world::camera::DisplayOption::from_policy(widescreen),
+                ..SessionCamera::default()
+            },
+            camera_display_instant: [0; 4],
+            messages: MessageState::default(),
+            debug_text: crate::debug_text::DebugTextState::default(),
+            pad: pad::PadState::default(),
+            warp_axis: [0; 2],
+            run_input: None,
+            talk: TalkState::default(),
+            // `gdwFastRandomSeed` is one engine global. FaceWorld mirrors the
+            // canonical ParticleWorld word only between task phases; both
+            // start from the one explicit playback input.
+            faces: crate::face::FaceWorld::new(fast_seed, lip_envelope),
+            particles: if shared_random {
+                crate::particles::ParticleWorld::with_shared_random(fast_seed)
+            } else {
+                crate::particles::ParticleWorld::new(fast_seed, 0)
+            },
+            particle_owners: Vec::new(),
+            map_particle_owner: None,
+            map_wind: world_wind::MapWindOwner::default(),
+            actor_particle_owners: Vec::new(),
+            attach_graphs: Vec::new(),
+            particle_observed_map: None,
+            subsystems: SubsystemStats::default(),
+            audio: AudioState::default(),
+            audio_requests: Vec::new(),
+            audio_generation: 1,
+            audio_notes: Vec::new(),
+            audio_requests_dropped: 0,
+            movie: MovieManager::default(),
+            fade: FadeManager::empty(),
+            dissolve: None,
+            dissolve_frame: None,
+            dissolve_generation: 0,
+            fade_colors: [None; 3],
+            script_sprites: crate::script_sprites::State::default(),
+            game_speed: 1.0,
+            event_file: None,
+            event_file_ready_tick: 0,
+            script_files: script_files::ScriptFiles::default(),
+            field_active: false,
+            warp_preparation_owner: None,
+            field_transition: None,
+            field_transition_flags: Vec::new(),
+            field_party_weapon_preloads: Default::default(),
+            chara_put: Vec::new(),
+            slot_defaults: (0, 0),
+            pending_event_value_17: None,
+            pending_event_values: Vec::new(),
+            pending_script_starts: Vec::new(),
+            persons: crate::person::PersonManager::default(),
+            clock_environment: Default::default(),
+            battle_transition: Default::default(),
+            experience: crate::experience::State::default(),
+            talk_action_running: false,
+            pending_rail_arm: false,
+            map_script_running: false,
+            entry_stand: None,
+            entry_context: crate::trigger_entry::EntryContext::default(),
+            pending_map_wait: None,
+            actor_view: Vec::with_capacity(crate::actors::ACTOR_SLOTS),
+            stage_ids: Vec::with_capacity(crate::actors::ACTOR_SLOTS),
+            pending_motions: Vec::new(),
+            pending_move_arrivals: Vec::new(),
+            tick: 0,
+            diagnostics: Vec::new(),
+            diagnostics_dropped: 0,
+            events: Vec::new(),
+            events_dropped: 0,
+            stats: WorldStats::default(),
+            reported_once: Vec::new(),
+            reported_keys: Vec::new(),
+            current_family: CommandFamily::Script,
+        }
+    }
+
+    pub fn set_wide_display(&mut self, on: bool) {
+        self.camera_system.display_option = self.camera_system.display_option.with_wide_display(on);
+    }
+
+    /// The whole configuration byte, for a host that reads a real one.
+    pub fn set_display_option(&mut self, option: crate::world::camera::DisplayOption) {
+        self.camera_system.display_option = option;
+    }
+
+    /// The live configuration byte this Run will read.
+    #[must_use]
+    pub fn display_option(&self) -> crate::world::camera::DisplayOption {
+        self.camera_system.display_option
+    }
+
+    pub fn install_session_seed(&mut self, seed: crate::game_state::ReadySessionSeed) {
+        self.policy.current_character = seed.state.config.current_character();
+        self.map.world_clock = seed.state.config.world_clock();
+        self.session_seed = Some(seed);
+    }
+
+    pub fn sync_session_seed(
+        &mut self,
+        flags: &crate::flags::EventFlags,
+        global_values: [u32; 256],
+    ) {
+        if let Some(seed) = &mut self.session_seed {
+            seed.state.update_script_domains(flags, global_values);
+            seed.state.update_world_clock(self.map.world_clock);
+            self.policy.current_character = seed.state.config.current_character();
+        }
+    }
+
+    fn cached_seed_provenance_digest(
+        &self,
+        seed: &crate::game_state::ReadySessionSeed,
+    ) -> [u8; 32] {
+        let mut cached = self.seed_provenance_digest.borrow_mut();
+        if let Some(cached) = cached.as_ref()
+            && cached.key.as_ref() == &seed.provenance
+        {
+            return cached.digest;
+        }
+        let digest = seed.provenance.content_digest();
+        *cached = Some(SeedProvenanceDigest {
+            key: Arc::new(seed.provenance.clone()),
+            digest,
+        });
+        digest
+    }
+
+    pub fn seeded_digest(&self, snapshot_digest: String) -> String {
+        let mut ownership = lycoris_core::sha256::Sha256::new();
+        ownership.update(b"lycoris-map-ownership-v56\0");
+        ownership.update(snapshot_digest.as_bytes());
+        ownership.update(&self.map.next_load_serial.to_le_bytes());
+        for slot in self.map.slots.slots() {
+            ownership.update(&slot.resource.map_or(0, |r| r.serial).to_le_bytes());
+        }
+        for resource in &self.map.ready_maps {
+            ownership.update(&resource.serial.to_le_bytes());
+        }
+        let snapshot_digest = ownership.finish_hex();
+        use std::sync::{
+            OnceLock,
+            atomic::{AtomicU64, Ordering},
+        };
+
+        static PROBE_ENABLED: OnceLock<bool> = OnceLock::new();
+        static PROBE_ROWS: AtomicU64 = AtomicU64::new(0);
+        let probe = *PROBE_ENABLED.get_or_init(|| {
+            std::env::var_os("LYCORIS_PUBLICATION_PROBE").is_some_and(|value| value != "0")
+        }) && PROBE_ROWS
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |rows| {
+                (rows < 4_096).then_some(rows + 1)
+            })
+            .is_ok();
+        let mut cursor = probe.then(std::time::Instant::now);
+        let base = if let Some(seed) = &self.session_seed {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-playback-digest-with-seed-v1\0");
+            hasher.update(&[u8::from(self.special_effects.is_some())]);
+            if let Some(effects) = &self.special_effects {
+                effects.fold_digest(&mut hasher);
+            }
+            hasher.update(snapshot_digest.as_bytes());
+            let provenance_digest = self.cached_seed_provenance_digest(seed);
+            seed.fold_digest_with_provenance_digest(&mut hasher, &provenance_digest);
+            hasher.finish_hex()
+        } else {
+            snapshot_digest
+        };
+        let base = if self.actors.iter().any(|actor| {
+            actor.anim.play_speed().to_bits() != 1.0f32.to_bits()
+                || actor.animation.field_lasting.is_some()
+        }) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-live-main-speed-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&actor.anim.play_speed().to_bits().to_le_bytes());
+                hasher.update(&[u8::from(actor.animation.field_lasting.is_some())]);
+                if let Some(lasting) = actor.animation.field_lasting {
+                    hasher.update(&lasting.request.play_speed.to_bits().to_le_bytes());
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.anim.running().is_some() || actor.anim.differ_defaults() != 3)
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-differ-control-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&[
+                    actor.anim.differ_defaults(),
+                    u8::from(actor.anim.running().is_some()),
+                ]);
+                if let Some(block) = actor.anim.running() {
+                    hasher.update(&block.behaviour.to_le_bytes());
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.actors.iter().any(|actor| actor.anim.frame_pending()) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-frame-request-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self
+                .actors
+                .iter()
+                .filter(|actor| actor.anim.frame_pending())
+            {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&actor.anim.counter().to_bits().to_le_bytes());
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.actors.iter().any(|actor| {
+            actor.animation.direct_motion_count != 0 || actor.animation.motion_status != 0
+        }) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-motion-switch-status-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&actor.animation.direct_motion_count.to_le_bytes());
+                hasher.update(&[actor.animation.motion_status]);
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.actors.iter().any(|actor| {
+            actor
+                .animation
+                .root_rotation_state()
+                .iter()
+                .any(Option::is_some)
+        }) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-root-rotation-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                for quaternion in actor.animation.root_rotation_state() {
+                    hasher.update(&[u8::from(quaternion.is_some())]);
+                    if let Some(quaternion) = quaternion {
+                        for lane in quaternion {
+                            hasher.update(&lane.to_bits().to_le_bytes());
+                        }
+                    }
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.actors.iter().any(|actor| {
+            let (position, rotation) = actor.animation.raw_proxy_differential();
+            position
+                .into_iter()
+                .chain(rotation)
+                .any(|lane| lane.to_bits() != 0)
+                || actor.animation.stored_proxy_values().0.is_some()
+                || actor.animation.stored_proxy_values().1.is_some()
+        }) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-raw-differential-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                let (position, rotation) = actor.animation.raw_proxy_differential();
+                for lane in position.into_iter().chain(rotation) {
+                    hasher.update(&lane.to_bits().to_le_bytes());
+                }
+                let (stored_position, stored_posture) = actor.animation.stored_proxy_values();
+                hasher.update(&[u8::from(stored_position.is_some())]);
+                if let Some(stored_position) = stored_position {
+                    for lane in stored_position {
+                        hasher.update(&lane.to_bits().to_le_bytes());
+                    }
+                }
+                hasher.update(&[u8::from(stored_posture.is_some())]);
+                if let Some(stored_posture) = stored_posture {
+                    for lane in stored_posture {
+                        hasher.update(&lane.to_bits().to_le_bytes());
+                    }
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.actors.iter().any(|actor| actor.anim.has_context()) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-animation-context-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                actor
+                    .anim
+                    .fold_context_digest(|word| hasher.update(&word.to_le_bytes()));
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.auto_rate.has_object_state())
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-object-auto-rate-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                actor
+                    .auto_rate
+                    .fold_named_digest(|word| hasher.update(&word.to_le_bytes()));
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        // The manager caches its last Scale write, while the hierarchy owns
+        // the final +0x40 value. SAF can subsequently write that same object
+        // without changing the AutoRate row. Fold both retained owners.
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| !actor.auto_rate.node_scales().is_empty())
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-object-scale-applied-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&(actor.auto_rate.node_scales().len() as u32).to_le_bytes());
+                for row in actor.auto_rate.node_scales() {
+                    hasher.update(&row.node.to_le_bytes());
+                    let value = actor.animation.node_scale(row.node);
+                    hasher.update(&[u8::from(value.is_some())]);
+                    if let Some(value) = value {
+                        for lane in value {
+                            hasher.update(&lane.to_bits().to_le_bytes());
+                        }
+                    }
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = p10_digest::digest(&self.actors, base);
+        let base = if self.actors.iter().any(|actor| actor.status_bit1) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-character-status-bit1-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&[u8::from(actor.status_bit1)]);
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .particles
+            .engines
+            .iter()
+            .any(|engine| engine.drawn_count != 0)
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-particle-drawn-count-v1\0");
+            hasher.update(base.as_bytes());
+            for (index, engine) in self.particles.engines.iter().enumerate() {
+                hasher.update(&(index as u32).to_le_bytes());
+                hasher.update(&engine.drawn_count.to_le_bytes());
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.particles.engines.iter().any(|engine| {
+            engine
+                .emitters
+                .first()
+                .and_then(|&emitter| self.particles.emitters.get(emitter))
+                .is_some_and(|emitter| {
+                    engine.life_param.to_bits() != emitter.parameters.life_param.to_bits()
+                })
+        }) {
+            // SetValue90 mutates the pool's life threshold without changing
+            // its constructing emitter. A checkpoint/restored world must
+            // distinguish that latent death-test state before any element dies.
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p12-particle-pool-life-param-v1\0");
+            hasher.update(base.as_bytes());
+            for (index, engine) in self.particles.engines.iter().enumerate() {
+                hasher.update(&(index as u32).to_le_bytes());
+                hasher.update(&engine.life_param.to_bits().to_le_bytes());
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .actor_particle_owners
+            .iter()
+            .any(|owner| owner.particle_tree_refused)
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-particle-tree-refusal-v1\0");
+            hasher.update(base.as_bytes());
+            for owner in &self.actor_particle_owners {
+                hasher.update(&owner.actor.index.to_le_bytes());
+                hasher.update(&owner.actor.generation.to_le_bytes());
+                hasher.update(&[u8::from(owner.particle_tree_refused)]);
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.animation.publication_flags_91.raw() != 3)
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-publication-flag91-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&[actor.animation.publication_flags_91.raw()]);
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.animation.modifiers != Default::default())
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-live-modifiers-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                actor
+                    .animation
+                    .modifiers
+                    .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.animation.texture_modifiers != Default::default())
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-texture-modifiers-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                actor
+                    .animation
+                    .texture_modifiers
+                    .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.animation.collision_fields != Default::default())
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-collision-fields-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                actor
+                    .animation
+                    .collision_fields
+                    .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.actors.iter().any(|actor| {
+            actor
+                .dynamics
+                .as_ref()
+                .is_some_and(|bound| bound.rig.friction_written())
+        }) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p12-live-collider-friction-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                if let Some(bound) = actor.dynamics.as_ref() {
+                    hasher.update(&[u8::from(bound.rig.friction_written())]);
+                    if bound.rig.friction_written() {
+                        bound
+                            .rig
+                            .fold_friction_digest(|word| hasher.update(&word.to_le_bytes()));
+                    }
+                } else {
+                    hasher.update(&[0]);
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.walking_distance.to_bits() != 0)
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p24-walking-distance-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&actor.walking_distance.to_bits().to_le_bytes());
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.animation_speed_from_differ.rate.to_bits() != 0)
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-speed-from-differ-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                actor
+                    .animation_speed_from_differ
+                    .fold_digest(|word| hasher.update(&word.to_le_bytes()));
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.actors.iter().any(|actor| {
+            actor.animation.field_deferred.is_some()
+                || actor.animation.motion_active_slot != 0
+                || actor.animation.motion_processor.is_some()
+        }) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-deferred-request-v2\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&[
+                    actor.animation.motion_active_slot,
+                    actor
+                        .animation
+                        .motion_processor
+                        .map_or(0, |processor| processor as u8 + 1),
+                    u8::from(actor.animation.field_deferred.is_some()),
+                ]);
+                if let Some((priority, row)) = actor.animation.field_deferred {
+                    hasher.update(&[
+                        priority,
+                        row.request.request,
+                        row.request.flags,
+                        row.resolution.processor as u8,
+                        row.resolution.motion,
+                        row.resolution.group,
+                        row.resolution.slot,
+                    ]);
+                    hasher.update(&row.resolution.index.to_le_bytes());
+                    hasher.update(&row.resolution.set.to_le_bytes());
+                    hasher.update(&row.request.play_speed.to_bits().to_le_bytes());
+                    for value in [row.request.pending_blend, row.pending_blend] {
+                        hasher.update(&[u8::from(value.is_some())]);
+                        if let Some(value) = value {
+                            hasher.update(&value.to_bits().to_le_bytes());
+                        }
+                    }
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.actors.iter().any(|actor| {
+            actor.animation.motion_speed.fall.to_bits() != 0
+                || actor.animation.motion_speed.restore.to_bits() != 0
+                || actor.animation.motion_speed.applied
+        }) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-motion-speed-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                let speed = actor.animation.motion_speed;
+                hasher.update(&speed.fall.to_bits().to_le_bytes());
+                hasher.update(&speed.restore.to_bits().to_le_bytes());
+                hasher.update(&[u8::from(speed.applied)]);
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let finish_mask = crate::complement::running_flags::SCRIPT_ACTIVE
+            | crate::complement::running_flags::FINISHED;
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.anim.flags() & finish_mask != 0)
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-script-finish-flags-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self
+                .actors
+                .iter()
+                .filter(|actor| actor.anim.flags() & finish_mask != 0)
+            {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&[actor.anim.flags() & finish_mask]);
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if !self.application.is_pristine() || !self.game_mode.is_pristine() {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p25-application-v1\0");
+            hasher.update(base.as_bytes());
+            self.application
+                .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            self.game_mode
+                .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if let Some(clock) = self.playtime {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p26-playtime-v1\0");
+            hasher.update(base.as_bytes());
+            clock.fold_digest(|word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.actors.iter().any(|a| a.run_priority != 0) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p24-character-run-priority-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.run_priority.to_le_bytes());
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.actors.manager_run_active() {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p24-active-manager-run-v1\0");
+            hasher.update(base.as_bytes());
+            self.actors
+                .fold_manager_run_digest(&mut |bytes| hasher.update(bytes));
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.equipment_fades.is_pristine() {
+            base
+        } else {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p24-equipment-fades-v1\0");
+            hasher.update(base.as_bytes());
+            self.equipment_fades
+                .fold_digest(&mut |bytes| hasher.update(bytes));
+            hasher.finish_hex()
+        };
+        let base = if self.equipment_lists.is_pristine() {
+            base
+        } else {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p24-equipment-lists-v1\0");
+            hasher.update(base.as_bytes());
+            self.equipment_lists
+                .fold_digest(&mut |bytes| hasher.update(bytes));
+            hasher.finish_hex()
+        };
+        let base = if self.field_transition.is_some()
+            || !self.field_transition_flags.is_empty()
+            || self
+                .field_party_weapon_preloads
+                .iter()
+                .any(|slot| *slot != Default::default())
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-field-transition-v1\0");
+            hasher.update(base.as_bytes());
+            hasher.update(&[u8::from(self.field_transition.is_some())]);
+            if let Some(t) = self.field_transition {
+                hasher.update(&[
+                    t.state,
+                    t.fade_seen_held as u8,
+                    t.attach_data_held as u8,
+                    t.staged_map.is_some() as u8,
+                ]);
+                hasher.update(&t.staged_map.unwrap_or(0).to_le_bytes());
+            }
+            hasher.update(&(self.field_transition_flags.len() as u64).to_le_bytes());
+            for (flag, value) in &self.field_transition_flags {
+                hasher.update(&flag.to_le_bytes());
+                hasher.update(&[*value as u8]);
+            }
+            for slot in &self.field_party_weapon_preloads {
+                hasher.update(&slot.character.to_le_bytes());
+                for weapon in slot.weapons {
+                    hasher.update(&weapon.to_le_bytes());
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.model_resources.is_pristine()
+            && !self
+                .map
+                .transition
+                .is_some_and(|transition| transition.saved_model_fast)
+            && !self
+                .actors
+                .iter()
+                .any(|actor| actor.shared_model_load.is_some())
+        {
+            base
+        } else {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p24-model-resources-content-v2\0");
+            hasher.update(base.as_bytes());
+            self.model_resources.fold_content_digest(
+                &mut |bytes| hasher.update(bytes),
+                &mut self.immutable_digest_cache.borrow_mut(),
+            );
+            hasher.update(&[self.map.transition.is_some_and(|t| t.saved_model_fast) as u8]);
+            for actor in self.actors.iter() {
+                if let Some(pending) = actor.shared_model_load {
+                    hasher.update(&actor.id.index.to_le_bytes());
+                    hasher.update(&actor.id.generation.to_le_bytes());
+                    hasher.update(&pending.to_le_bytes());
+                }
+            }
+            hasher.finish_hex()
+        };
+        let base = if self.packing_files.is_pristine()
+            && self.character_files.is_pristine()
+            && self.action_bindings.is_empty()
+            && self.talk_resources.is_pristine()
+            && self.script_pause.bits() == 0
+        {
+            base
+        } else {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p04-resources-v1\0");
+            hasher.update(base.as_bytes());
+            self.packing_files
+                .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            self.character_files
+                .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            for (id, binding) in &self.action_bindings {
+                for word in [
+                    u32::from(id.index),
+                    id.generation,
+                    u32::from(binding.key.character),
+                    u32::from(binding.key.list),
+                    u32::from(binding.pending),
+                ] {
+                    hasher.update(&word.to_le_bytes());
+                }
+            }
+            self.talk_resources
+                .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            hasher.update(&self.script_pause.bits().to_le_bytes());
+            hasher.finish_hex()
+        };
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.animation.colours.is_some())
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-model-colours-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                if let Some(state) = &actor.animation.colours {
+                    hasher.update(&u32::from(actor.id.index).to_le_bytes());
+                    hasher.update(&actor.id.generation.to_le_bytes());
+                    state.fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+                    actor
+                        .animation
+                        .applied
+                        .fold_object_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+                    actor
+                        .animation
+                        .complement
+                        .fold_capture_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.animation.main_pose.clip().is_some())
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-main-sample-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self
+                .actors
+                .iter()
+                .filter(|actor| actor.animation.main_pose.clip().is_some())
+            {
+                hasher.update(&u32::from(actor.id.index).to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                actor
+                    .animation
+                    .main_pose
+                    .fold_sample_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        // SetValue26 changes model topology and persists after its clip stops.
+        // Fold that live applied state for ordinary actors too: the old clone-only
+        // snapshot suffix does not run for the common one-controller case.
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.animation.applied.link_candidates().next().is_some())
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p12-live-link-parent-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                if actor.animation.applied.link_candidates().next().is_none() {
+                    continue;
+                }
+                hasher.update(&u32::from(actor.id.index).to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                for (ordinal, node, candidates) in actor.animation.applied.link_candidates() {
+                    hasher.update(&(ordinal as u32).to_le_bytes());
+                    hasher.update(&node);
+                    hasher.update(&(candidates.len() as u32).to_le_bytes());
+                    for name in candidates {
+                        hasher.update(name);
+                    }
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.animation.clone_controller_serials.is_some())
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-clone-controllers-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                if let Some((main, sub)) = actor.animation.clone_controller_serials {
+                    hasher.update(&u32::from(actor.id.index).to_le_bytes());
+                    hasher.update(&actor.id.generation.to_le_bytes());
+                    hasher.update(&main.to_le_bytes());
+                    hasher.update(&sub.to_le_bytes());
+                    actor
+                        .animation
+                        .sub_pose
+                        .fold_sample_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+                    actor
+                        .animation
+                        .applied
+                        .fold_state_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.actors.iter().any(|actor| {
+            actor.animation.clone_source.is_some() || actor.animation.clone_next.is_some()
+        }) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-animation-clone-links-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&u32::from(actor.id.index).to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                for link in [actor.animation.clone_source, actor.animation.clone_next] {
+                    hasher.update(&[u8::from(link.is_some())]);
+                    if let Some(id) = link {
+                        hasher.update(&u32::from(id.index).to_le_bytes());
+                        hasher.update(&id.generation.to_le_bytes());
+                    }
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let loaded_source_started = probe.then(std::time::Instant::now);
+        let mut loaded_source_bytes = 0usize;
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.animation.loaded_sources.iter().any(Option::is_some))
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-loaded-animation-sources-content-v2\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&u32::from(actor.id.index).to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                for source in &actor.animation.loaded_sources {
+                    hasher.update(&[u8::from(source.is_some())]);
+                    if let Some(source) = source {
+                        if probe {
+                            loaded_source_bytes += source.len();
+                        }
+                        hasher.update(&(source.len() as u64).to_le_bytes());
+                        hasher.update(&self.immutable_digest_cache.borrow_mut().digest(source));
+                    }
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let loaded_source_us = loaded_source_started.map_or(0, |t| t.elapsed().as_micros());
+        let precreated_source_started = probe.then(std::time::Instant::now);
+        let base = if self.actors.iter().any(|actor| {
+            actor
+                .animation
+                .precreated_sources
+                .iter()
+                .any(Option::is_some)
+        }) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p09-precreated-sources-content-v2\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&u32::from(actor.id.index).to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                for table in &actor.animation.precreated_sources {
+                    hasher.update(&[u8::from(table.is_some())]);
+                    if let Some(table) = table {
+                        table.fold_content_digest(
+                            &mut hasher,
+                            &mut self.immutable_digest_cache.borrow_mut(),
+                        );
+                    }
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let precreated_source_us = precreated_source_started.map_or(0, |t| t.elapsed().as_micros());
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.movement.has_special_state())
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p07-special-movement-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self
+                .actors
+                .iter()
+                .filter(|actor| actor.movement.has_special_state())
+            {
+                hasher.update(&u32::from(actor.id.index).to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                actor
+                    .movement
+                    .fold_special_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if !self.messages.windows.card_cursors().is_empty() {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-card-cursors-v1\0");
+            hasher.update(base.as_bytes());
+            for owner in self.messages.windows.card_cursors() {
+                owner.fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if let Some(cursor) = self.messages.windows.dictionary_cursor_state() {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-dictionary-cursor-v1\0");
+            hasher.update(base.as_bytes());
+            cursor.fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if let Some(window) = self.messages.windows.message_box_cursor_state() {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-message-box-cursor-v1\0");
+            hasher.update(base.as_bytes());
+            window.fold_cursor_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.messages.windows.save_load_digest_active() {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-save-load-window-v1\0");
+            hasher.update(base.as_bytes());
+            self.messages
+                .windows
+                .fold_save_load_digest(|word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.messages.windows.warp_digest_active() {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p16-warp-v3\0");
+            hasher.update(base.as_bytes());
+            self.messages
+                .windows
+                .fold_warp_digest(|word| hasher.update(&word.to_le_bytes()));
+            if self.warp_axis != [0; 2] {
+                for axis in self.warp_axis {
+                    hasher.update(&axis.to_le_bytes());
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if let Some(window) =
+            self.messages
+                .windows
+                .get(20)
+                .and_then(|process| match &process.state {
+                    crate::message::window::WindowProcessState::CampStyle(window) => Some(window),
+                    _ => None,
+                }) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p05-party-v1\0");
+            hasher.update(base.as_bytes());
+            window.fold_event_party_digest(|word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.persons.initialized || self.talk_action_running {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p06-person-v1\0");
+            hasher.update(base.as_bytes());
+            hasher.update(&[
+                u8::from(self.persons.initialized),
+                u8::from(self.talk_action_running),
+            ]);
+            for person in &self.persons.people {
+                hasher.update(&person.number.to_le_bytes());
+                hasher.update(&person.phase.to_le_bytes());
+                hasher.update(&person.map.to_le_bytes());
+                hasher.update(&person.flags);
+                hasher.update(&[person.priority, person.attributes]);
+                for word in person.includes {
+                    hasher.update(&word.to_le_bytes());
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if let Some(idle) = self.storage_queue_idle {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-storage-queue-owner-v1\0");
+            hasher.update(base.as_bytes());
+            hasher.update(&[u8::from(idle)]);
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.model_reads_idle.is_some()
+            || self
+                .actors
+                .iter()
+                .any(|actor| actor.model_load != crate::actors::ModelLoadState::Idle)
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-model-read-owner-v1\0");
+            hasher.update(base.as_bytes());
+            hasher.update(&[self
+                .model_reads_idle
+                .map_or(0, |idle| if idle { 2 } else { 1 })]);
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&[match actor.model_load {
+                    crate::actors::ModelLoadState::Idle => 0,
+                    crate::actors::ModelLoadState::Requested => 1,
+                    crate::actors::ModelLoadState::SourceReady => 2,
+                    crate::actors::ModelLoadState::Unowned => 3,
+                }]);
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let system5 = self.battle_transition.script_system_parameter_5();
+        let finish_known = self
+            .battle_transition
+            .script_condition_finish_word()
+            .is_some();
+        let base = if self.system_parameters.app_flags_177() == 0
+            && system5.is_none()
+            && !finish_known
+            && !self.battle_transition.native_reset_parameter_ready
+        {
+            base
+        } else {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-p02-system-state-v1\0");
+            hasher.update(base.as_bytes());
+            hasher.update(&[
+                self.system_parameters.app_flags_177(),
+                system5.map_or(0, |v| v as u8 + 1),
+                u8::from(finish_known),
+                u8::from(self.battle_transition.native_reset_parameter_ready),
+            ]);
+            hasher.finish_hex()
+        };
+        let seed_fold_us = cursor.map_or(0, |started| started.elapsed().as_micros());
+        cursor = probe.then(std::time::Instant::now);
+        let sprites_pristine = self.script_sprites.is_pristine();
+        let base = if sprites_pristine {
+            base
+        } else {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-playback-script-sprites-v1\0");
+            hasher.update(base.as_bytes());
+            self.script_sprites
+                .fold_digest(|word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        };
+        let script_sprites_us = cursor.map_or(0, |started| started.elapsed().as_micros());
+        cursor = probe.then(std::time::Instant::now);
+        let movie = self.movie.state();
+        let movie_pristine = movie.pristine();
+        let digest = if movie_pristine {
+            base
+        } else {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-playback-digest-with-movie-v1\0");
+            hasher.update(base.as_bytes());
+            movie.fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        };
+        let movie_state_us = cursor.map_or(0, |started| started.elapsed().as_micros());
+        let digest = if self.pad.window_repeat_pristine() {
+            digest
+        } else {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-playback-window-pad-repeat-v1\0");
+            hasher.update(digest.as_bytes());
+            self.pad
+                .fold_window_repeat_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        };
+        if probe {
+            eprintln!(
+                "SEEDED_DIGEST_PROBE tick={} seed_fold_us={} script_sprites_us={} \
+                 movie_state_us={} sprites_pristine={} movie_pristine={} loaded_source_us={} loaded_source_bytes={} precreated_source_us={}",
+                self.tick,
+                seed_fold_us,
+                script_sprites_us,
+                movie_state_us,
+                sprites_pristine,
+                movie_pristine,
+                loaded_source_us,
+                loaded_source_bytes,
+                precreated_source_us,
+            );
+        }
+        digest
+    }
+
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+    pub fn set_tick(&mut self, tick: u64) {
+        if tick != self.tick {
+            self.pad.begin_run();
+
+            self.run_input = self.messages.windows.take_input();
+            if let Some(input) = self.run_input {
+                self.pad.press_input(input, false);
+            }
+        }
+        self.tick = tick;
+    }
+
+    /// Clear values that cannot survive a completed Run boundary.
+    ///
+    /// Checkpoints are captured after Publication. Every parked cross-owner
+    /// request has already been drained in its owning phase, pad held/edge and
+    /// `run_input` will be rebuilt by the next [`Self::set_tick`], and the
+    /// attachment graphs and stage vectors are derived scratch. Keeping any
+    /// of them from the abandoned future timeline would make the first replay
+    /// Run depend on where playback had reached before the restore.
+    pub(crate) fn reset_run_latches_after_checkpoint_restore(&mut self) {
+        self.run_input = None;
+        self.pending_event_value_17 = None;
+        self.pending_event_values.clear();
+        // `pending_script_starts`, `pending_rail_arm`, and `audio_requests` are
+        // checkpointed: trigger-map preload can create them before tick one,
+        // outside a Run. Periodic post-Publication checkpoints naturally
+        // capture them empty.
+        self.map_script_running = false;
+        // WorldState restores the prior Run reaction bit used by the next clock phase.
+        self.pending_map_wait = None;
+        self.actor_view.clear();
+        self.stage_ids.clear();
+        self.pending_motions.clear();
+        self.pending_move_arrivals.clear();
+        self.attach_graphs.clear();
+        self.audio_notes.clear();
+    }
+    pub fn stats(&self) -> WorldStats {
+        self.stats
+    }
+    pub fn diagnostics(&self) -> &[DiagnosticEvent] {
+        &self.diagnostics
+    }
+    pub fn diagnostics_dropped(&self) -> u64 {
+        self.diagnostics_dropped
+    }
+    pub fn take_diagnostics(&mut self) -> Vec<DiagnosticEvent> {
+        std::mem::take(&mut self.diagnostics)
+    }
+    pub fn events(&self) -> &[SessionEvent] {
+        &self.events
+    }
+    pub fn take_events(&mut self) -> Vec<SessionEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The opcodes this session applies rather than only decoding.
+    ///
+    /// The interpreter consults this before reporting an opcode as
+    /// unimplemented, so a request the world executes is not simultaneously
+    /// announced as having "no world effect applied". Every opcode outside this
+    /// list is still decoded, still emitted as a typed request, and still
+    /// reported with its handler address.
+    pub fn executes(opcode: u8) -> bool {
+        // The actor family is exactly `actor_semantics::OPCODES`: every one of
+        // them now reaches `actor_semantics::execute`, and an untranscribed
+        // sub-mode reports itself from inside the mutation rather than from the
+        // interpreter's "no world effect applied" arm.
+        actor_semantics::owns(opcode)
+            || crate::script_sprites::State::handles(opcode)
+            // the world-clock family: 0x11 push/pop, 0x12 set/get, 0x13
+            // enable/select and 0xC5's day write (`world::clock`)
+            || clock::owns(opcode)
+            || matches!(opcode,0x0a|0x16|0x17|0xd5|0xc0..=0xc7)
+            || matches!(
+                opcode,
+
+                0x42 | 0x43 | 0x44 | 0x45 | 0x46 | 0x47 | 0x48 | 0x4b | 0x4d | 0x4e | 0x4f
+                // camera family (`camera_runtime::decode_camera_command`)
+                | 0x50
+                    ..=0x5a
+                // audio family (`world::audio::decode`): the BGM four, the
+                // bank/voice-base load and the two SE commands. `0x77`-`0x7B`
+                // stay reported: `0x78`/`0x79`/`0x7A` are D005 and the rest
+                // have no transcribed layout.
+                | 0x70..=0x76 | 0x79
+
+                | 0x7c | 0x7d
+                // message family: talk_rmf, set_window_mode, talk_bustup_display
+                | 0x88 | 0x89 | 0x8a | 0x8b
+
+                | 0x19
+
+                | 0x1b
+
+                | 0x18 | 0x1c | 0x1e | 0x1f | 0x41
+                // the debug block's own text pair (`crate::debug_text`)
+                | 0x8e | 0x8f
+            )
+    }
+
+    /// Use only at an owner boundary with a known safe continuation. Unknown
+    /// errors and corruption cannot become successful Runs through this API.
+    pub(crate) fn accuracy_limitation(
+        &mut self,
+        fault: crate::accuracy::UnsupportedBehavior,
+        action: &str,
+    ) -> io::Result<()> {
+        let opcode = fault.opcode;
+        if let Some(message) = self.preview_limitations.encounter(
+            self.policy.accuracy,
+            fault,
+            self.map.displayed,
+            action,
+        )? {
+            self.note(
+                Severity::Warning,
+                "accuracy.preview.fallback",
+                message,
+                opcode,
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn note(
+        &mut self,
+        severity: Severity,
+        code: &str,
+        message: String,
+        opcode: Option<u8>,
+    ) {
+        if self.diagnostics.len() >= self.limits.diagnostics {
+            self.diagnostics_dropped = self.diagnostics_dropped.saturating_add(1);
+            return;
+        }
+        self.diagnostics.push(DiagnosticEvent {
+            severity,
+            code: code.to_owned(),
+            message,
+            build: self.build,
+            source: None,
+            event: self.event,
+            script: self.script,
+            opcode,
+            tick: Some(Tick(self.tick)),
+        });
+    }
+
+    /// Report a whole-session limitation exactly once, so a 300-tick run does
+    /// not bury its real findings under a repeated structural one.
+    fn note_once(&mut self, code: &'static str, message: String, opcode: Option<u8>) {
+        if self.reported_once.contains(&code) {
+            return;
+        }
+        self.reported_once.push(code);
+        self.note(Severity::Warning, code, message, opcode);
+    }
+
+    /// [`Self::note_once`] keyed on a value rather than on the code alone, so
+    /// one code can report each distinct sub-mode, address or opcode it names
+    /// exactly once. The key list is bounded by the diagnostic limit.
+    fn note_once_dynamic(
+        &mut self,
+        key: String,
+        code: &'static str,
+        message: String,
+        opcode: Option<u8>,
+    ) {
+        if self.reported_keys.contains(&key) {
+            return;
+        }
+        if self.reported_keys.len() >= self.limits.diagnostics {
+            return;
+        }
+        self.reported_keys.push(key);
+        self.note(Severity::Warning, code, message, opcode);
+    }
+
+    /// One `movement::MovementDiagnostic`, folded onto its stable code.
+    fn note_movement(&mut self, diagnostic: MovementDiagnostic, opcode: u8) {
+        // Typed, reached omissions only. Numerical risks, absent volumes and
+        // unqualified landscape selectors remain diagnostics, not blockers.
+        match diagnostic {
+            MovementDiagnostic::UnmodelledRunState(state) => self.refuse_accuracy(
+                "AM01",
+                format!("movement Run state {state} has no consumer"),
+            ),
+            MovementDiagnostic::CharacterBoxCollisionUnported => {
+                self.refuse_accuracy("AM02", "reached box collision solver has no consumer")
+            }
+            _ => {}
+        }
+        let code = diagnostic.code();
+        self.note_once_dynamic(
+            code.to_owned(),
+            "session.movement.diagnostic",
+            format!("{code}: movement behavior is unavailable"),
+            Some(opcode),
+        );
+    }
+
+    fn emit(&mut self, event: SessionEvent) {
+        if self.events.len() >= self.limits.events {
+            self.events_dropped = self.events_dropped.saturating_add(1);
+            return;
+        }
+        self.events.push(event);
+    }
+
+    // -----------------------------------------------------------------------
+    // Per-Run phases
+    // -----------------------------------------------------------------------
+
+    pub fn run_background(&mut self, assets: &mut dyn EventAssets, sync: f32) -> io::Result<()> {
+        self.run_background_with_scripts(assets, sync, None)
+    }
+    pub(crate) fn run_background_with_scripts(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
+        self.apply_entry_stand();
+        let immediate = self.policy.map_load_completes_immediately;
+        let ready = std::mem::take(&mut self.map.ready_maps);
+        self.map.slots.poll_loads(
+            |_, slot| {
+                slot.status = 2;
+                Ok(())
+            },
+            |resource| {
+                let complete = immediate || ready.contains(resource);
+                Ok(if complete { 4 } else { 0 })
+            },
+        )?;
+        self.map.ready_maps = ready;
+
+        map_change::process_with_scripts(self, assets, interpreter)?;
+
+        self.run_map_object_display(assets, sync)?;
+        self.map.animation.run(sync);
+        let actors = &self.actors;
+        self.map.object_animation.run_with_character_rate(
+            sync,
+            self.map.animation.settled && self.map.animation.halt == 0,
+            |number, variant| {
+                actors
+                    .find(number, variant)
+                    .and_then(|id| actors.get(id))
+                    .map(|actor| actor.anim.map_animation_rate())
+            },
+        );
+
+        self.map.auto_rate.run(sync);
+        Ok(())
+    }
+
+    fn run_map_object_display(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+    ) -> io::Result<()> {
+        if self
+            .map
+            .object_display
+            .pack
+            .as_ref()
+            .is_some_and(|p| Some(p.map) != self.map.displayed)
+        {
+            self.map.object_display = Default::default();
+        }
+        let source = self.map.object_display.config.and_then(|c| match c.target {
+            map_display::Target::Camera => self.camera_system.frame.as_ref().map(|f| f.world),
+            map_display::Target::Character(n, v) => self
+                .actors
+                .find(n, v)
+                .and_then(|id| self.actors.get(id))
+                .map(|a| a.placement.matrix()),
+        });
+        let mut worlds = Vec::new();
+        if let Some(pack) = self.map.object_display.pack.clone() {
+            for n in &pack.nodes {
+                worlds.push(assets.background_node_matrix(
+                    pack.map,
+                    &n.name,
+                    self.map.animation.evaluated_frame(),
+                    self.map.world_clock.day_frame(),
+                    &self.map.object_animation.frames,
+                    &mut self.map.background_pose,
+                )?);
+            }
+        }
+        let source = source.filter(|_| self.map.animation.settled && self.map.animation.halt == 0);
+        self.map.object_display.run(source, &worlds, sync);
+        Ok(())
+    }
+
+    /// The fade phase. `delta` is the engine's `gfSyncCount` for this Run.
+    pub fn run_fade(&mut self, delta: f32) -> io::Result<()> {
+        if self.fade.get(0).is_some_and(|effect| {
+            crate::fade::FadeEffect::exclusive(effect) && effect.working() & 5 == 1
+        }) && let Some(effect) = self.dissolve.as_mut()
+        {
+            effect.stop();
+        }
+        self.fade_colors = self.fade.run(delta, false)?;
+        self.dissolve_frame = match self.dissolve.as_mut() {
+            Some(effect) => effect.run(delta)?,
+            None => None,
+        };
+        if self
+            .dissolve
+            .as_mut()
+            .is_some_and(crate::fade::DissolveFade::take_exclusive)
+        {
+            for slot in 0..3 {
+                self.fade.stop(slot);
+            }
+            self.fade_colors = [None; 3];
+        }
+        Ok(())
+    }
+
+    pub fn run_actors(&mut self, assets: &mut dyn EventAssets, sync: f32) -> io::Result<()> {
+        self.run_actors_with_scripts(assets, sync, None)
+    }
+
+    /// Host application-boundary reads for load-check requests made by prior Runs.
+    /// Completion is applied by the next character stage, never here.
+    pub fn prepare_pending_model_reads(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        let pending: Vec<_> = self
+            .actors
+            .iter()
+            .filter_map(|actor| {
+                if actor.shared_model_load.is_some()
+                    || !matches!(
+                        actor.model_load,
+                        crate::actors::ModelLoadState::Requested
+                            | crate::actors::ModelLoadState::Unowned
+                    )
+                {
+                    return None;
+                }
+                Some((actor.id, actor.file?.disk, actor.modelling_selector?))
+            })
+            .collect();
+        for (id, disk, selector) in pending {
+            let status = assets.model_read_complete(disk, selector)?;
+            if let Some(actor) = self.actors.get_mut(id) {
+                actor.model_load = match status {
+                    Some(true) => crate::actors::ModelLoadState::SourceReady,
+                    Some(false) => crate::actors::ModelLoadState::Requested,
+                    None => crate::actors::ModelLoadState::Unowned,
+                };
+            }
+        }
+        self.model_reads_idle = assets.model_reads_idle();
+        Ok(())
+    }
+
+    pub(crate) fn complete_ready_model_reads(&mut self) {
+        for actor in self.actors.iter_mut() {
+            if actor.model_load == crate::actors::ModelLoadState::SourceReady {
+                actor.model_load = crate::actors::ModelLoadState::Idle;
+            }
+        }
+    }
+
+    /// Character Run with the live scheduler required by synchronous cleanup.
+    pub fn run_actors_with_scripts(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
+        self.complete_ready_model_reads();
+
+        let mut event_leave = std::mem::take(&mut self.event_leave);
+        event_leave.character_run(&mut self.actors, sync);
+        self.event_leave = event_leave;
+        // Script/message face controls can draw while handling a command. Hand
+        // that resulting global word to the actor tasks before their ordered
+        // walk. Face-specific draws are not charged to particle diagnostics.
+        self.particles
+            .random_mut()
+            .set_fast_state(self.faces.fast_random_state());
+        // Host diagnostics only: no timing read or output in a normal run.
+        // The process-wide 32,768-Run bound also covers repeated Play/Stop and
+        // seek; each successful Run emits at most ENGINE_STAGES.len() rows.
+        static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let probe = *PROBE.get_or_init(|| {
+            std::env::var_os("LYCORIS_ANIMATION_PROBE").is_some_and(|value| value == "1")
+        }) && RUNS
+            .fetch_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |rows| (rows < 32768).then(|| rows + 1),
+            )
+            .is_ok();
+        self.animation.accuracy = self.policy.accuracy;
+        self.animation.accuracy_tick = self.tick;
+        for stage in crate::animation_driver::ENGINE_STAGES {
+            let started = probe.then(std::time::Instant::now);
+            match stage {
+                AnimationStage::AllAnimationProcess => {
+                    {
+                        let Self {
+                            actors, animation, ..
+                        } = self;
+                        if interpreter.is_none() {
+                            animation.all_animation_process(actors, assets, sync)?;
+                        }
+                    }
+                    if let Some(interpreter) = interpreter.as_deref_mut() {
+                        for index in 0..crate::actors::ACTOR_SLOTS {
+                            let Some(id) = self.actors.id_at_index(index) else {
+                                continue;
+                            };
+                            if self.actors.get(id).is_some_and(
+                                crate::animation_driver::AnimationDriver::implicit_main_stop_needed,
+                            ) {
+                                crate::animation_script::stop_current(
+                                    self,
+                                    assets,
+                                    interpreter,
+                                    id,
+                                )?;
+                            }
+                            if self.animation.begin_actor_tick(
+                                &mut self.actors,
+                                assets,
+                                id,
+                                sync,
+                            )? {
+                                let changed = self
+                                    .actors
+                                    .get(id)
+                                    .is_some_and(|actor| actor.anim.frame_pending());
+                                if changed {
+                                    self.animation.change_frame_root(
+                                        &mut self.actors,
+                                        assets,
+                                        id,
+                                    )?;
+                                    crate::animation_script::seek_current(
+                                        self,
+                                        assets,
+                                        interpreter,
+                                        id,
+                                        sync,
+                                    )?;
+                                }
+                                let Some(was_finished) = self.animation.advance_actor_clock(
+                                    &mut self.actors,
+                                    id,
+                                    sync,
+                                    changed,
+                                ) else {
+                                    continue;
+                                };
+                                let mut accumulated = [0.0f32; 3];
+                                let mut accumulated_rotation = None;
+                                let mut exited = false;
+                                for _ in 0..1024 {
+                                    let mut prepared = if !crate::animation_script::needs_seek(
+                                        self, id,
+                                    ) {
+                                        let mut phase = self.animation.prepare_actor_markers(
+                                            &self.actors,
+                                            assets,
+                                            id,
+                                        )?;
+                                        if let Some(ref mut phase) = phase {
+                                            let control = self.actors.get(id).map(|actor|
+                                                (actor.anim.next_parked(), actor.anim.parked(), actor.anim.cursors(),
+                                                    actor.anim.flags() & (crate::complement::running_flags::FRAME_SET
+                                                        | crate::complement::running_flags::RING_CLEARED
+                                                        | crate::complement::running_flags::FINISHED),
+                                                    actor.animation.clip, actor.animation.switches, actor.animation.script_reset));
+                                            let marker_dispatched =
+                                                crate::animation_script::run_markers(
+                                                    self,
+                                                    assets,
+                                                    interpreter,
+                                                    id,
+                                                    sync,
+                                                    phase.previous,
+                                                    phase.endpoint,
+                                                )?;
+                                            let after = self.actors.get(id).map(|actor|
+                                                (actor.anim.next_parked(), actor.anim.parked(), actor.anim.cursors(),
+                                                    actor.anim.flags() & (crate::complement::running_flags::FRAME_SET
+                                                        | crate::complement::running_flags::RING_CLEARED
+                                                        | crate::complement::running_flags::FINISHED),
+                                                    actor.animation.clip, actor.animation.switches, actor.animation.script_reset));
+
+                                            if marker_dispatched && after == control
+                                                && self.actors.get(id).is_some_and(|actor|
+                                                    !actor.anim.frame_pending() && actor.anim.flags()
+                                                        & crate::complement::running_flags::RING_CLEARED != 0) {
+                                                phase.reread_marker_ring(&self.actors.get(id).unwrap().anim);
+                                            }
+                                            // Native reads frame/ring bits after EVERY dispatch,
+                                            // including a flag retained from the transition seek.
+                                            if after != control
+                                                || (marker_dispatched
+                                                    && self.actors.get(id).is_some_and(|actor| {
+                                                        actor.anim.frame_pending()
+                                                    }))
+                                            {
+                                                let frame =
+                                                    self.actors.get(id).is_some_and(|actor| {
+                                                        actor.anim.frame_pending()
+                                                    });
+                                                let ring_only = match (control, after) {
+                                                    (Some(before), Some(after)) => !frame
+                                                        && (before.3 & crate::complement::running_flags::FRAME_SET,
+                                                            before.4, before.5, before.6)
+                                                        == (after.3 & crate::complement::running_flags::FRAME_SET,
+                                                            after.4, after.5, after.6),
+                                                    _ => false,
+                                                };
+                                                let same_owner = match (control, after) {
+                                                    (Some(before), Some(after)) => {
+                                                        (before.4, before.5, before.6)
+                                                            == (after.4, after.5, after.6)
+                                                    }
+                                                    _ => false,
+                                                };
+                                                if ring_only {
+                                                    phase.reread_marker_ring(
+                                                        &self.actors.get(id).unwrap().anim,
+                                                    );
+                                                } else if frame
+                                                    && same_owner
+                                                    && phase.is_queued_arm2()
+                                                {
+                                                } else if frame
+                                                    && same_owner
+                                                    && phase.permits_marker_frame_seek()
+                                                {
+                                                    self.animation.marker_frame_seek_root(
+                                                        &mut self.actors,
+                                                        assets,
+                                                        id,
+                                                        phase,
+                                                    )?;
+                                                    crate::animation_script::seek_current(
+                                                        self,
+                                                        assets,
+                                                        interpreter,
+                                                        id,
+                                                        sync,
+                                                    )?;
+                                                    // Seek callbacks can mutate the ring again; native
+                                                    // rereads it after clearing s1/s2, without testing bit5.
+                                                    let seek_identity =
+                                                        self.actors.get(id).map(|actor| {
+                                                            (
+                                                                actor.animation.clip,
+                                                                actor.animation.switches,
+                                                                actor.animation.script_reset,
+                                                            )
+                                                        });
+                                                    let before_identity = control.map(|before| {
+                                                        (before.4, before.5, before.6)
+                                                    });
+                                                    if seek_identity != before_identity {
+                                                        return Err(crate::accuracy::UnsupportedBehavior::new("AM05",
+                                                            "frame seek callback changed controller identity", self.tick()).into_error());
+                                                    }
+                                                    phase.cancel_for_marker_frame_seek();
+                                                } else {
+                                                    return Err(crate::accuracy::UnsupportedBehavior::new(if frame { "AM04" } else { "AM05" },
+                                                        "outgoing marker changed controller state before native frame/ring commit",
+                                                        self.tick()).into_error());
+                                                }
+                                            }
+                                        }
+                                        phase
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(phase) = prepared.as_mut()
+                                        && self.animation.prepare_main_finish(
+                                            &mut self.actors,
+                                            assets,
+                                            id,
+                                            phase,
+                                        )?
+                                    {
+                                        self.animation.marker_frame_seek_root(
+                                            &mut self.actors,
+                                            assets,
+                                            id,
+                                            phase,
+                                        )?;
+                                        crate::animation_script::seek_current(
+                                            self,
+                                            assets,
+                                            interpreter,
+                                            id,
+                                            sync,
+                                        )?;
+                                        phase.cancel_for_marker_frame_seek();
+                                    }
+                                    let transition_seek =
+                                        self.animation.resolve_actor_transition_prepared(
+                                            &mut self.actors,
+                                            assets,
+                                            id,
+                                            sync,
+                                            was_finished,
+                                            prepared,
+                                        )?;
+                                    let seek_before_pose =
+                                        crate::animation_script::needs_seek(self, id)
+                                            && !self
+                                                .actors
+                                                .get(id)
+                                                .is_some_and(|actor| actor.anim.frame_pending());
+                                    if seek_before_pose {
+                                        if let Some(seek) = transition_seek {
+                                            if let Some(actor) = self.actors.get_mut(id) {
+                                                actor.anim.set_phase_counter(seek.frame);
+                                            }
+                                        }
+                                        crate::animation_script::run(
+                                            self,
+                                            assets,
+                                            interpreter,
+                                            id,
+                                            sync,
+                                        )?;
+                                        if let Some(seek) = transition_seek {
+                                            if let Some(actor) = self.actors.get_mut(id) {
+                                                actor.anim.set_phase_counter(
+                                                    actor.anim.counter() + seek.overshoot,
+                                                );
+                                            }
+                                        }
+                                    }
+                                    if transition_seek.is_some_and(|seek| seek.reenter) {
+                                        crate::animation_driver::AnimationDriver::accumulate_main_translation(
+                                            &mut self.actors, id, &mut accumulated, &mut accumulated_rotation);
+                                        continue;
+                                    }
+                                    crate::animation_driver::AnimationDriver::restore_main_translation(
+                                        &mut self.actors, id, accumulated, accumulated_rotation);
+                                    self.animation.publish_actor_tick(
+                                        &mut self.actors,
+                                        assets,
+                                        id,
+                                        sync,
+                                        prepared.map(|phase| phase.endpoint),
+                                    )?;
+                                    exited = true;
+                                    break;
+                                }
+                                if !exited {
+                                    return Err(crate::accuracy::UnsupportedBehavior::new("AM05",
+                                        "animation main re-entry budget exhausted before publication",
+                                        self.tick()).into_error());
+                                }
+                                crate::animation_script::finish_current(
+                                    self,
+                                    assets,
+                                    interpreter,
+                                    id,
+                                )?;
+                                crate::animation_driver::AnimationDriver::clear_main_requests(
+                                    &mut self.actors,
+                                    id,
+                                );
+                            }
+                        }
+                    }
+                    // Native per-actor LoadCheck -> equipment boundary, with
+                    // admission captured before load-check can attach a handler.
+                    self.equipment_loadcheck_stage_timed(
+                        assets,
+                        interpreter.as_deref_mut(),
+                        sync / 60.,
+                    )?;
+                    let Self { actors, .. } = self;
+
+                    for actor in actors.iter_mut() {
+                        if crate::animation_speed_differ::AnimationSpeedFromDiffer::admitted(
+                            actor.data_attached,
+                            actor.render.no_render,
+                            actor.halt_mask,
+                        ) {
+                            auto_rate_colour::run(actor, sync, self.tick)?;
+                        }
+                        let root_rotation = crate::dynamics::root_quaternion([
+                            actor.placement.posture.pitch,
+                            actor.placement.posture.yaw,
+                            actor.placement.posture.roll,
+                        ]);
+                        actor.billboards.compensate(root_rotation);
+                    }
+                }
+
+                AnimationStage::Move => self.move_stage(assets, sync)?,
+
+                AnimationStage::Rotate => self.rotate_stage(sync),
+
+                AnimationStage::HeadLookStep => {
+                    self.head_look_stage(assets, sync)?;
+
+                    self.run_faces(assets, sync)?;
+                    self.particles
+                        .random_mut()
+                        .set_fast_state(self.faces.fast_random_state());
+
+                    self.eye_control_stage(interpreter.as_deref_mut().map(|i| &mut i.random))?;
+                }
+                AnimationStage::HeadLookApply => self.head_look_apply_stage(),
+
+                AnimationStage::Collision => {
+                    self.floor_stage(assets, sync)?;
+
+                    for index in 0..crate::actors::ACTOR_SLOTS {
+                        let Some(id) = self.actors.id_at_index(index) else {
+                            continue;
+                        };
+                        let actor = self.actors.get(id).unwrap();
+                        if !actor.data_attached || actor.render.no_render || actor.halt_mask != 0 {
+                            continue;
+                        }
+                        if let Some(speed) = actor
+                            .animation_speed_from_differ
+                            .playing_speed(actor.animation.root_delta, actor.anim.data_attached())
+                        {
+                            self.animation.set_play_speed(&mut self.actors, id, speed);
+                        }
+                    }
+                }
+
+                AnimationStage::Differ => {
+                    let Self {
+                        actors, animation, ..
+                    } = self;
+                    animation.reflect_differ(actors);
+
+                    self.attached_placement_stage(assets)?;
+                    self.ground_effect_audio_stage(assets)?;
+                }
+
+                AnimationStage::Dynamics => {
+                    self.world_wind_stage(assets)?;
+                    self.dynamics_stage(assets, sync)?;
+                }
+
+                AnimationStage::Particles => {
+                    self.map_particles_stage(assets)?;
+
+                    self.actor_particle_trees_stage(assets)?;
+                    self.map_particle_frames(assets)?;
+                    self.particles_stage(
+                        sync,
+                        interpreter
+                            .as_deref_mut()
+                            .map(|interpreter| &mut interpreter.random),
+                    );
+                }
+            }
+            if let Some(started) = started {
+                eprintln!(
+                    "ANIMATIONTIMING tick={} stage={stage:?} ms={:.6}",
+                    self.tick,
+                    started.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
+        }
+        // Dynamics/world-wind and particles have now consumed the canonical
+        // word. Mirror it back for any later message face command and for the
+        // independently cloned face checkpoint state.
+        let fast = self.particles.random().parts().0;
+        self.faces.set_fast_random_state(fast);
+        for diagnostic in self.animation.take_diagnostics() {
+            let severity = Severity::Warning;
+            self.note(
+                severity,
+                diagnostic.code(),
+                diagnostic.message(),
+                Some(0x23),
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn run_event_leave_field(&mut self, flag: bool) {
+        self.event_flag_zero = flag;
+        let mut manager = std::mem::take(&mut self.event_leave);
+        manager.field_run(&mut self.actors, flag);
+        self.event_leave = manager;
+    }
+
+    pub(crate) fn event_leave_character_attach(&mut self, id: ActorId) {
+        let mut manager = std::mem::take(&mut self.event_leave);
+        manager.character_attach(&mut self.actors, id);
+        self.event_leave = manager;
+    }
+
+    pub(crate) fn event_leave_parent_changed(&mut self, id: ActorId, parented: bool) {
+        self.event_leave.character_parent_changed(id, parented);
+    }
+
+    pub(crate) fn eye_control_stage(
+        &mut self,
+        mut random: Option<&mut crate::rng::EngineRandom>,
+    ) -> io::Result<()> {
+        use crate::head_look::eye::EyeDiagnostic;
+        let strict_eye = self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict;
+        let tick = self.tick;
+        const NOTES: usize = 8;
+        let mut notes: [Option<(u16, EyeDiagnostic)>; NOTES] = [None; NOTES];
+        let mut written = 0usize;
+        let mut bound = 0usize;
+        for actor in self.actors.iter_mut() {
+            if actor.clone_of.is_some()
+                || !actor.data_attached
+                || actor.render.no_render
+                || actor.halt_mask != 0
+            {
+                continue;
+            }
+            actor.eye_uv_output = None;
+            let slot = actor.id.index;
+            let head = &mut actor.head_look;
+
+            if !head.eye.enabled || !head.eye.bound {
+                continue;
+            }
+            bound += 1;
+            let random_mode = head.eye.move_byte & 0x0f;
+            if strict_eye
+                && random.is_none()
+                && head.eye.halt == 0
+                && !head.eye.travelling()
+                && matches!(random_mode, 1 | 2)
+            {
+                // A bound automatic eye must draw from the shared session
+                // Knuth stream at this exact option-manager position.
+                let fault = crate::accuracy::UnsupportedBehavior::new(
+                    "AM13",
+                    format!(
+                        "actor slot {slot} random eye mode {random_mode}: shared session RNG unavailable"
+                    ),
+                    tick,
+                );
+                return Err(fault.into_error());
+            }
+            if strict_eye && head.eye.halt == 0 && head.eye.model_morph_object.is_none() {
+                return Err(crate::accuracy::UnsupportedBehavior::new(
+                    "AM13",
+                    format!("actor slot {slot} bound eye has no qualified FSS object identity"),
+                    tick,
+                )
+                .into_error());
+            }
+            let (published, diagnostic) = head.eye.process(
+                random
+                    .as_deref_mut()
+                    .map(|rng| rng as &mut dyn crate::head_look::eye::EyeRandom),
+            );
+            let pair = head.eye.uv_shift();
+            if published {
+                actor.eye_uv_output = head
+                    .eye
+                    .model_morph_object
+                    .map(|object| crate::head_look::eye::EyeUvOutput { object, pair });
+            }
+            if let Some(diagnostic) = diagnostic
+                && let Some(entry) = notes.get_mut(written)
+            {
+                *entry = Some((slot, diagnostic));
+                written += 1;
+            }
+        }
+
+        let clone_copies: Vec<_> = self
+            .actors
+            .iter()
+            .filter_map(|clone| {
+                let master = self.actors.get(clone.clone_of?)?;
+                Some((clone.id, master.head_look.eye.uv_shift()))
+            })
+            .collect();
+        for (id, pair) in clone_copies {
+            let Some(clone) = self.actors.get_mut(id) else {
+                continue;
+            };
+            if clone.head_look.eye.model_morph_node.is_none() {
+                continue;
+            }
+            let Some(object) = clone.head_look.eye.model_morph_object else {
+                if strict_eye {
+                    return Err(crate::accuracy::UnsupportedBehavior::new(
+                        "AM13",
+                        format!(
+                            "clone slot {} has MorphObject but no qualified FSS object identity",
+                            id.index
+                        ),
+                        tick,
+                    )
+                    .into_error());
+                }
+                continue;
+            };
+            clone.eye_uv_output = Some(crate::head_look::eye::EyeUvOutput { object, pair });
+        }
+        if bound != 0 {
+            self.note_once(
+                "session.eye.binding_gate",
+                format!(
+                    "eye control process ran for {bound} model-bound character(s): RCAD+0x0A bit 0 enabled option+0x331 and search name(MorphObject) supplied eye+0x24; polygon object+0x7D0/+0x7D4 receives the pair"
+                ),
+                Some(0x33),
+            );
+        }
+        for entry in notes.into_iter().flatten() {
+            let (slot, diagnostic) = entry;
+            match diagnostic {
+                EyeDiagnostic::AutomaticTypeNeedsRandom { kind } => self.note_once_dynamic(
+                    format!("session.eye.random_unavailable:{kind}"),
+                    "session.eye.random_unavailable",
+                    format!(
+                        "actor slot {slot}'s eye move type {kind} (eye move type{}, {}) draws Random(int,int) from the global Knuth stream; this standalone call supplied no shared session RNG, so the eye holds",
+                        if kind == 1 { "Normal" } else { "Around" },
+                        if kind == 1 {
+                            "0x002C7E30"
+                        } else {
+                            "0x002C7D10"
+                        },
+                    ),
+                    Some(0x33),
+                ),
+                EyeDiagnostic::EyeBallNumberOutOfRange { number } => self.note_once_dynamic(
+                    format!("session.eye.eyeball_number:{number}"),
+                    "session.eye.eyeball_number",
+                    format!(
+                        "set eye ball no({number}) on actor slot {slot} is four or above: refuses it through error(111, .., 0x8000) and report error(46, 3) without writing"
+                    ),
+                    Some(0x33),
+                ),
+                EyeDiagnostic::NotBoundToPolygonObject => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Report a map's file complete. The application's loading service calls
+    /// this at a tick boundary; it is never called from inside a Run, which is
+    /// the plan's rule that loading completion order must not change script
+    /// decisions or RNG consumption.
+    pub fn complete_map_load(&mut self, map: u32) -> bool {
+        let resources: Vec<_> = self
+            .map
+            .slots
+            .slots()
+            .iter()
+            .filter_map(|slot| slot.resource)
+            .filter(|resource| resource.map == map)
+            .collect();
+        resources.into_iter().fold(false, |changed, resource| {
+            self.complete_map_request(resource) || changed
+        })
+    }
+
+    pub fn complete_map_request(&mut self, resource: MapResource) -> bool {
+        if !self
+            .map
+            .slots
+            .slots()
+            .iter()
+            .any(|slot| slot.resource == Some(resource))
+            || self.map.ready_maps.contains(&resource)
+        {
+            return false;
+        }
+        self.map.ready_maps.push(resource);
+        true
+    }
+
+    fn prepare_map_entry(&mut self, assets: &mut dyn EventAssets, map: u32) -> io::Result<()> {
+        if assets.prepare_map_load(map)? || self.policy.map_load_completes_immediately {
+            self.complete_map_load(map);
+            self.map.slots.mark_prepared(0);
+        }
+        Ok(())
+    }
+
+    /// Maps currently owned by the four background slots, in slot order. The
+    /// host loading service uses this fixed-size view to
+    /// reconstruct work after checkpoint restore: transient `SessionEvent`s
+    /// are intentionally absent from checkpoints, while the native slot
+    /// records are part of the restored simulation state.
+    #[must_use]
+    pub fn resident_maps(&self) -> [Option<u32>; 4] {
+        std::array::from_fn(|slot| {
+            self.map.slots.slots()[slot]
+                .resource
+                .map(|resource| resource.map)
+        })
+    }
+
+    /// Count ordinary and synchronous interpreter-owned requests consistently.
+    fn record_request_seen(&mut self, request: &EngineRequest) {
+        self.stats.requests_seen = self.stats.requests_seen.saturating_add(1);
+        self.current_family = request.family();
+        if let Some(slot) = self
+            .stats
+            .family_seen
+            .get_mut(family_index(self.current_family))
+        {
+            *slot = slot.saturating_add(1);
+        }
+    }
+
+    /// Execute one typed request.
+    pub fn execute(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        request: EngineRequest,
+    ) -> io::Result<()> {
+        self.execute_with_script_values(assets, request, None)
+    }
+
+    fn check_script_request_accuracy(&mut self, request: &EngineRequest) -> io::Result<()> {
+        if let Some(command) = request.command()
+            && let Some((finding, form)) =
+                crate::accuracy_guards::command_gap_in_world(command, self, self.slot_defaults)
+            && !matches!(finding, "CB04" | "CB05" | "MA02")
+        {
+            let mut fault = crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
+            fault.opcode = Some(command.opcode);
+            fault.offset = Some(command.offset);
+            self.accuracy_limitation(fault, "continue the existing partial preview handler; unsupported effects are not accuracy-qualified")?;
+        }
+        Ok(())
+    }
+
+    fn execute_with_script_values(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        request: EngineRequest,
+        mut script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
+    ) -> io::Result<()> {
+        self.check_script_request_accuracy(&request)?;
+        let mut owner_native_noop = false;
+        if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+            if let Some(command) = request.command() {
+                if command.opcode == 0x4d
+                    && crate::accuracy_guards::command_gap(command)
+                        .is_some_and(|gap| gap.0 == "CB05")
+                {
+                    if self.map.data_map().is_none() {
+                        owner_native_noop = true;
+                    } else {
+                        let name_mode = (command.argument >> 1) & 3;
+                        let name = if name_mode == 1 {
+                            let mut name = [0u8; 16];
+                            if let Some(words) = command.operands.get(2..6) {
+                                for (index, word) in words.iter().enumerate() {
+                                    name[index * 4..index * 4 + 4]
+                                        .copy_from_slice(&word.to_le_bytes());
+                                }
+                                Some(name)
+                            } else {
+                                None
+                            }
+                        } else if name_mode == 2 {
+                            script_values.as_ref().and_then(|values| {
+                                let defaults = values.character_context().0;
+                                (defaults.status & 0x80 != 0).then_some(defaults.object_name)
+                            })
+                        } else {
+                            None
+                        };
+                        let lookup = if matches!(name_mode, 1 | 2) {
+                            match (self.map.data_map(), name) {
+                                (Some(map), Some(name)) => {
+                                    assets.background_node_exists(map, &name)?
+                                }
+                                // Cleared default-name bit selects a native global effect.
+                                (_, None) if name_mode == 2 => Some(true),
+                                _ => None,
+                            }
+                        } else {
+                            Some(true)
+                        };
+                        match lookup {
+                            Some(false) => owner_native_noop = true,
+                            Some(true) | None => {
+                                let (finding, form) = if lookup == Some(true) {
+                                    ("CB05", "resolved background auto-rate element")
+                                } else {
+                                    ("IN01", "background auto-rate owner lookup unavailable")
+                                };
+                                let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                                    finding, form, self.tick,
+                                );
+                                fault.opcode = Some(command.opcode);
+                                fault.offset = Some(command.offset);
+                                return Err(fault.into_error());
+                            }
+                        }
+                    }
+                }
+                if crate::accuracy_guards::command_gap(command).is_some_and(|gap| gap.0 == "CB04") {
+                    if let Some(map) = self.map.data_map() {
+                        let default = script_values.as_ref().and_then(|values| {
+                            let defaults = values.character_context().0;
+                            (defaults.status & 0x80 != 0).then_some(defaults.object_name)
+                        });
+
+                        let lookup = match default {
+                            Some(name) => assets.background_node_exists(map, &name)?,
+                            None => Some(true),
+                        };
+                        if lookup != Some(false) {
+                            let (finding, form) = if lookup == Some(true) {
+                                ("CB04", "default-object or global background effect")
+                            } else {
+                                ("IN01", "default-object scene-node lookup unavailable")
+                            };
+                            let mut fault =
+                                crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
+                            fault.opcode = Some(command.opcode);
+                            fault.offset = Some(command.offset);
+                            return Err(fault.into_error());
+                        }
+                    }
+                    owner_native_noop = true;
+                }
+                if command.opcode == 0x49 {
+                    if self.map.data_map().is_none() {
+                        owner_native_noop = true;
+                    }
+                    if let (Some(map), Some(word)) = (self.map.data_map(), command.operands.first())
+                    {
+                        let lookup = assets.landscape_group_exists(
+                            map,
+                            command.argument & 3,
+                            *word as u8,
+                        )?;
+                        if lookup != Some(false) {
+                            let (finding, form) = if lookup == Some(true) {
+                                ("CB10a", "resolved landscape group position")
+                            } else {
+                                ("IN01", "landscape group lookup unavailable")
+                            };
+                            let mut fault =
+                                crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
+                            fault.opcode = Some(command.opcode);
+                            fault.offset = Some(command.offset);
+                            return Err(fault.into_error());
+                        }
+                        owner_native_noop = true;
+                    }
+                }
+            }
+        }
+        self.record_request_seen(&request);
+        if owner_native_noop {
+            self.executed();
+            return Ok(());
+        }
+        match request {
+            EngineRequest::LoadScriptFile { origin, id, .. } => {
+                let tick = origin.tick;
+                self.emit(SessionEvent::EventFileSelected { tick, file: id });
+                self.executed();
+            }
+            EngineRequest::ReleaseScriptBuffer { script, .. } => {
+                self.sync_talk_window_owner();
+                if let Some(release) = self.talk_resources.release_script(script) {
+                    if release.closed_window {
+                        self.release_talk_window(assets);
+                    }
+                } else if self.talk.runtime.window_open()
+                    && self.talk.attach_mode == crate::message::AttachMode::ScriptMessages
+                    && self.talk.origin_script == Some(script)
+                {
+                    self.refuse_accuracy(
+                        "SC22",
+                        "legacy talk provider did not retain the script RMF resource".to_owned(),
+                    );
+                }
+                if self.accuracy_fault.is_none() {
+                    self.executed();
+                }
+            }
+            EngineRequest::GameSpeed { speed, .. } => {
+                self.game_speed = speed;
+                self.executed();
+            }
+            EngineRequest::SetSchedulePercent {
+                character,
+                variant,
+                percent_hundredths,
+                ..
+            } => {
+                if variant == 0 {
+                    if let Some(person) = self.persons.get_mut(character) {
+                        person.set_percent(percent_hundredths);
+                    }
+                    crate::person_progress::update_percent_bounds(
+                        self,
+                        assets,
+                        character,
+                        percent_hundredths,
+                    )?;
+                    self.sync_person_record(character);
+                }
+                self.executed();
+            }
+            EngineRequest::BackgroundLoad { origin, request } => {
+                self.background_load(assets, origin, request)?;
+                self.executed();
+            }
+            EngineRequest::Fade { request, .. } => {
+                self.apply_fade(request)?;
+                self.executed();
+            }
+            EngineRequest::DebugText {
+                layout,
+                output,
+                value,
+                ..
+            } => {
+                if let Some(layout) = layout {
+                    self.debug_text.layout(layout);
+                }
+                if let Some(output) = output {
+                    let tick = self.tick;
+                    self.debug_text.output(tick, &output, value);
+                }
+                self.executed();
+            }
+            EngineRequest::Equipment { request, .. } => {
+                if let (Some(values), Some(seed)) =
+                    (script_values.as_deref_mut(), self.session_seed.as_mut())
+                {
+                    seed.state.set_hero_speed_setting(values.get(52)? as i32);
+                    seed.state
+                        .set_config_event_flag(914, values.flags().get(914));
+                }
+                self.apply_equipment(assets, request)?;
+                if let (Some(values), Some(seed)) =
+                    (script_values.as_deref_mut(), self.session_seed.as_ref())
+                {
+                    values.set(52, seed.state.global_values[52]);
+                    values.set_flag(914, seed.state.flags.get(914));
+                }
+                self.executed();
+            }
+            EngineRequest::HeadLook {
+                character,
+                variant,
+                request,
+                ..
+            } => match self.actors.find(u32::from(character), u32::from(variant)) {
+                Some(id) => {
+                    self.apply_head_look(id, &request);
+                    self.executed();
+                }
+                None => {
+                    self.note_once_dynamic(
+                        format!("session.actor.head_look_missing:{character}"),
+                        "session.actor.head_look_missing",
+                        format!(
+                            "EngineRequest::HeadLook targets character {character}/{variant}, which is not live; get character class2 returns null and the handler takes its error arm"
+                        ),
+                        Some(0x2d),
+                    );
+                    self.diagnosed();
+                }
+            },
+            EngineRequest::WorldClock {
+                request,
+                event_value,
+                ..
+            } => {
+                let write = self.world_clock_command(request, event_value);
+                if let (Some(values), Some((id, value))) = (script_values.as_deref_mut(), write) {
+                    values.set(id, value);
+                } else if let Some(write) = write
+                    && self.pending_event_values.len() < crate::actors::ACTOR_SLOTS
+                {
+                    // Direct World probes have no SCR_DATA owner. Retain their
+                    // bounded pending fallback for the caller to observe.
+                    self.pending_event_values.push(write);
+                }
+            }
+            EngineRequest::Actor(command) => {
+                self.actor_semantics_command_with_values(
+                    assets,
+                    command.origin,
+                    &command.command,
+                    script_values,
+                )?;
+            }
+            EngineRequest::Background(command) => {
+                if command.command.opcode == 0x4e {
+                    self.background_animation_query(assets, &command.command, script_values)?;
+                } else {
+                    self.background_command(assets, command.origin, &command.command)?;
+                }
+            }
+            EngineRequest::Camera(command) => {
+                self.camera_command(assets, command.origin, &command.command)?;
+            }
+            EngineRequest::Message(command) => {
+                self.message_command(
+                    assets,
+                    command.origin,
+                    &command.command,
+                    command.resolved_character,
+                    script_values,
+                )?;
+            }
+            EngineRequest::Audio(command) => {
+                self.audio_command(
+                    assets,
+                    command.origin,
+                    &command.command,
+                    script_values.as_deref_mut(),
+                )?;
+            }
+            EngineRequest::Effect(command) => {
+                let opcode = command.command.opcode;
+                if crate::script_sprites::State::handles(opcode) {
+                    if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+                        && self.script_sprites.move_native_noop(&command.command)
+                    {
+                        return Ok(());
+                    }
+                    if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+                        && let Some((finding, form)) =
+                            self.script_sprites.move_gap(&command.command)
+                    {
+                        let mut fault =
+                            crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
+                        fault.opcode = Some(opcode);
+                        fault.offset = Some(command.command.offset);
+                        return Err(fault.into_error());
+                    }
+                    let result = self
+                        .script_sprites
+                        .command_with_assets(&command.command, assets)?;
+                    if opcode == 0x61 && command.command.argument & 31 == 3 {
+                        self.application.invalidate_talk_primitive();
+                    }
+                    for diagnostic in result.diagnostics {
+                        self.note(
+                            Severity::Warning,
+                            diagnostic.code(),
+                            format!("{diagnostic:?}"),
+                            Some(opcode),
+                        );
+                    }
+                } else {
+                    self.note_effect_unrouted(opcode);
+                    self.unowned_family("effect", &command.command)
+                }
+            }
+            EngineRequest::Movie(command) => self.movie_command(command.origin, &command.command),
+            EngineRequest::Vibration(command) => self.unowned_family("vibration", &command.command),
+            EngineRequest::Person(command) => {
+                self.person_command(
+                    assets,
+                    command.origin,
+                    &command.command,
+                    script_values.as_deref_mut(),
+                )?;
+            }
+            EngineRequest::Battle(command) => {
+                if command.command.opcode == 0x18 {
+                    self.party_command(&command.command, script_values.as_deref_mut())?;
+                } else if matches!(command.command.opcode, 0x16 | 0x17) {
+                    self.prepare_battle_transition(&command.command);
+                } else if !self.special_effect_command(
+                    assets,
+                    &command.command,
+                    script_values.as_deref_mut(),
+                )? {
+                    self.unowned_family("battle", &command.command);
+                }
+            }
+            EngineRequest::CharaPut(command) => {
+                // `0xE0`-`0xE2` are `actor_semantics::OPCODES` rows: the
+                // life-flag attach and file-182 group commands execute through
+                // the actor planner. E2 uses the interpreter's native RNG.
+                self.actor_semantics_command_with_values(
+                    assets,
+                    command.origin,
+                    &command.command,
+                    script_values,
+                )?;
+            }
+            EngineRequest::Inventory(command) => {
+                self.apply_inventory(&command.command, script_values)?;
+            }
+            EngineRequest::ScriptSystem(command) => {
+                match command.command.opcode {
+                    0x1e => {
+                        self.packing_command(assets, &command.command)?;
+                    }
+                    0x1f => {
+                        let gate = self.native_pause_gate();
+                        if self.script_pause.command_1f(command.command.word(0)?, gate)
+                            == script_pause::PauseAdmission::Unknown
+                        {
+                            self.refuse_accuracy("SC21", "pause admission requires application and background lifecycle owners".to_owned());
+                        } else {
+                            self.executed();
+                        }
+                    }
+                    0x0a if self.apply_battle_transition(command.origin, &command.command) => {}
+                    0x0a if self.apply_camp_mode_request(&command.command) => {}
+
+                    0x1c => {
+                        self.apply_entry_context(&command.command);
+                        self.executed();
+                    }
+                    _ => self.unowned_family("script", &command.command),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Source I/O occurs at the host boundary before the next Run, never on
+    /// an invented optical-drive countdown. Requests and immutable bytes are checkpointed.
+    pub(crate) fn prepare_pending_script_resources(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<()> {
+        assets.prepare_script_resource_metadata()?;
+        let pending: Vec<_> = self.packing_files.pending().collect();
+        for (row, file, _, generation) in pending {
+            let bytes = assets.prepare_packing_file(file)?.ok_or_else(|| {
+                crate::accuracy::UnsupportedBehavior::new(
+                    "SC20",
+                    "packing source preparation is unowned",
+                    self.tick,
+                )
+                .into_error()
+            })?;
+            self.packing_files.complete(row, generation, bytes)?;
+        }
+        assets.set_packing_files(&self.packing_files);
+        self.prepare_pending_shared_model_reads(assets)?;
+        let pending: Vec<_> = self.character_files.pending().collect();
+        for request in pending {
+            let bytes = match request.source.packed_bytes() {
+                Some(bytes) => Some(bytes),
+                None => match assets.prepare_character_file(request.source.span()) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        self.character_files.fail(request.key, request.incarnation);
+                        return Err(error);
+                    }
+                },
+            };
+            if let Some(bytes) = bytes {
+                self.character_files
+                    .complete_loaded(request.key, request.incarnation, bytes)?;
+            } else {
+                self.character_files.fail(request.key, request.incarnation);
+            }
+        }
+        let pending: Vec<_> = self.talk_resources.pending().collect();
+        for (slot, number, ticket) in pending {
+            let bytes = assets.prepare_fixed_message_data(number)?;
+            self.talk_resources.complete(slot as u8, ticket, bytes);
+        }
+        Ok(())
+    }
+
+    fn sync_talk_window_owner(&mut self) {
+        if !self.talk.runtime.window_open() {
+            self.talk_resources.close_window();
+        }
+    }
+
+    fn release_talk_window(&mut self, assets: &mut dyn EventAssets) {
+        let mut channel = audio::VoiceChannel {
+            tick: self.tick,
+            generation: self.audio_generation,
+            voice_timing: self.policy.voice_timing,
+            dual_voice_wait: self.policy.dual_voice_wait,
+            voice_slot_release: self.policy.voice_slot_release_runs,
+            state: &mut self.audio,
+            assets,
+            requests: &mut self.audio_requests,
+            notes: &mut self.audio_notes,
+        };
+        self.talk.release_resource(self.tick, &mut channel);
+        self.drain_message_events();
+    }
+
+    fn packing_command(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        command: &DecodedCommand,
+    ) -> io::Result<()> {
+        let row = usize::from(command.argument >> 4);
+        if command.argument & 1 != 0 {
+            self.packing_files.release(row);
+            assets.set_packing_files(&self.packing_files);
+            self.executed();
+            return Ok(());
+        }
+        let file = command.word(0)? as u16;
+        self.request_packing_file(assets, row, file)?;
+        self.executed();
+        Ok(())
+    }
+
+    pub(crate) fn request_packing_file(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        row: usize,
+        file: u16,
+    ) -> io::Result<()> {
+        if row >= packing_files::ROWS || file == 0 {
+            return Ok(());
+        }
+        let Some(size) = assets.packing_file_size(file)? else {
+            self.refuse_accuracy("SC20", "packing source metadata is unowned");
+            return Ok(());
+        };
+        if size == 0 || self.packing_files.rows()[row].disk() == Some(2425 + u32::from(file)) {
+            return Ok(());
+        }
+        let admission = match self.build {
+            GameBuild::Usa => Some(true),
+            GameBuild::Debug => self
+                .session_seed
+                .as_ref()
+                .map(|seed| seed.entry.global_status & (1u64 << 33) != 0),
+            _ => None,
+        };
+        let Some(admission) = admission else {
+            self.refuse_accuracy(
+                "SC20",
+                "packing admission flag is unqualified for this build/state",
+            );
+            return Ok(());
+        };
+        self.packing_files.load(row, file, Some(size), admission);
+        assets.set_packing_files(&self.packing_files);
+        Ok(())
+    }
+
+    fn executed(&mut self) {
+        self.stats.requests_executed = self.stats.requests_executed.saturating_add(1);
+        if let Some(slot) = self
+            .stats
+            .family_executed
+            .get_mut(family_index(self.current_family))
+        {
+            *slot = slot.saturating_add(1);
+        }
+    }
+    fn diagnosed(&mut self) {
+        self.stats.requests_diagnosed = self.stats.requests_diagnosed.saturating_add(1);
+        if let Some(slot) = self
+            .stats
+            .family_diagnosed
+            .get_mut(family_index(self.current_family))
+        {
+            *slot = slot.saturating_add(1);
+        }
+    }
+
+    /// A family this session does not own at all. Reported once per opcode, so
+    /// a long run keeps the diagnostic set readable while the per-execution
+    /// count stays exact in [`WorldStats`].
+    fn unowned_family(&mut self, family: &'static str, command: &DecodedCommand) {
+        if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+            && !crate::accuracy_guards::known_native_noop(command)
+            && self.accuracy_fault.is_none()
+        {
+            let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                "IN01",
+                format!("{family} owner or native admission unavailable"),
+                self.tick,
+            );
+            fault.opcode = Some(command.opcode);
+            fault.offset = Some(command.offset);
+            self.accuracy_fault = Some(fault);
+        }
+        self.diagnosed();
+        if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Preview
+            && !crate::accuracy_guards::known_native_noop(command)
+        {
+            let finding = crate::accuracy_guards::command_gap(command).map_or("IN01", |gap| gap.0);
+            let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                finding,
+                format!("{family} owner or native admission unavailable"),
+                self.tick,
+            );
+            fault.opcode = Some(command.opcode);
+            fault.offset = Some(command.offset);
+            let _ = self.accuracy_limitation(
+                fault,
+                "record request without applying the unowned effect; continue simulation",
+            );
+        }
+        let row = table::info(command.opcode);
+        let opcode = command.opcode;
+        let code: &'static str = match family {
+            "camera" => "session.camera.unowned",
+            "message" => "session.message.unowned",
+            "audio" => "session.audio.unowned",
+            "effect" => "session.effect.unowned",
+            "movie" => "session.movie.unowned",
+            "vibration" => "session.vibration.unowned",
+            "person" => "session.person.unowned",
+            "battle" => "session.battle.unowned",
+            "charaput" => "session.charaput.unowned",
+            "inventory" => "session.inventory.unowned",
+            _ => "session.script.unowned",
+        };
+        // One row per opcode: keying on the code alone would collapse a whole
+        // family into one line and hide which opcodes an event actually used.
+        let key = format!("{code}:{opcode:#04x}");
+        if self
+            .diagnostics
+            .iter()
+            .any(|event| event.message.starts_with(&key))
+        {
+            return;
+        }
+        let message = format!(
+            "{key} — {}; the {family} subsystem is not owned by this session, \
+             so the request is recorded and not applied",
+            row.name,
+        );
+        self.note(Severity::Warning, code, message, Some(opcode));
+    }
+
+    fn background_load(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: RequestOrigin,
+        request: BackgroundLoad,
+    ) -> io::Result<()> {
+        self.background_load_with_entry(
+            assets,
+            origin,
+            request,
+            map_change::ENTRY_SETTING_MAP_ARGUMENT,
+        )
+    }
+
+    fn background_load_with_entry(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: RequestOrigin,
+        request: BackgroundLoad,
+        entry_argument: u16,
+    ) -> io::Result<()> {
+        let build = self.build;
+        let slot = usize::from(request.slot);
+        let map = request.map;
+        let mut released = false;
+        let next_serial = &mut self.map.next_load_serial;
+        let result = self.map.slots.load_ordinary(
+            request,
+            |map| {
+                Ok(Some(if map < lycoris_formats::catalog::MAP_ID_LIMIT {
+                    Some(DiskIndex(lycoris_formats::catalog::MAP_BASE + map))
+                } else {
+                    None
+                }))
+            },
+            |_, slot| {
+                if slot.status != 0 {
+                    released = true;
+                }
+                slot.resource = None;
+                slot.status = 0;
+                Ok(())
+            },
+            |disk| {
+                let serial = *next_serial;
+                *next_serial = next_serial
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("map request serial exhausted"))?;
+                Ok(LoadStart::Started(MapResource { map, disk, serial }))
+            },
+        )?;
+        let _ = build;
+        let tick = origin.tick;
+        if released {
+            self.emit(SessionEvent::MapReleased { tick, slot });
+        }
+        if result >= 0 {
+            let disk = self
+                .map
+                .slots
+                .slots()
+                .get(slot)
+                .and_then(|entry| entry.resource)
+                .and_then(|resource| resource.disk);
+            self.emit(SessionEvent::MapLoadRequested {
+                tick,
+                slot,
+                map,
+                disk,
+            });
+            if slot == 0 {
+                if result != 1 {
+                    self.map.animation.detach();
+                    self.map.object_animation.clear();
+                    self.camera_system.reset_scene_objects();
+                }
+                if self.field_active {
+                    if result != 1 {
+                        self.map.displayed = None;
+                    }
+                } else {
+                    self.enter_slot_zero_map(assets, map, result == 1, entry_argument)?;
+                }
+            }
+        } else {
+            self.note(
+                Severity::Warning,
+                "session.map.load_refused",
+                format!(
+                    "opcode 0x40 asked for map {map} in slot {slot}; load data refused it (get map file number accepts ids below 1000 only, debug)"
+                ),
+                Some(0x40),
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn enter_native_title_map(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        map: u32,
+    ) -> io::Result<()> {
+        self.background_load_with_entry(
+            assets,
+            RequestOrigin {
+                tick: 0,
+                slot: 0,
+                mode: 3,
+                script: 256,
+            },
+            crate::background::BackgroundLoad {
+                slot: 0,
+                map,
+                option: false,
+            },
+            0,
+        )?;
+
+        self.prepare_map_entry(assets, map)?;
+        let _ = map_change::setting_map_with_init_suppressed(self, assets, 2, true)?;
+
+        self.map.visibility.set_display(0, true);
+        self.camera_system = SessionCamera {
+            display_option: self.camera_system.display_option,
+            ..SessionCamera::default()
+        };
+        let outcomes = {
+            let mut source = AssetCameraScene {
+                assets,
+                map: Some(map),
+                frame: 0.0,
+            };
+            let mut scene = camera::CameraScene {
+                source: &mut source,
+                screen: camera::DEFAULT_SCREEN,
+            };
+            [
+                crate::camera_runtime::CameraRequest::SelectCamera {
+                    selector: 1,
+                    cut: 2,
+                },
+                crate::camera_runtime::CameraRequest::SetCameraTarget {
+                    selector: 1,
+                    cut: 2,
+                },
+            ]
+            .map(|request| self.camera_system.apply(request, &mut scene, false))
+        };
+        for outcome in outcomes {
+            match outcome {
+                CameraOutcome::Applied => {}
+                CameraOutcome::SceneUnresolved(name) => self.note(
+                    Severity::Warning,
+                    "session.title.camera_unresolved",
+                    format!(
+                        "native title camera selector{} cut{} target{} was unresolved",
+                        name.selector, name.cut, name.target
+                    ),
+                    None,
+                ),
+                CameraOutcome::Reported(diagnostic) => self.note_camera(diagnostic, 0x50),
+                CameraOutcome::Unowned(message) => {
+                    return Err(io::Error::new(io::ErrorKind::Unsupported, message));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn enter_slot_zero_map(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        map: u32,
+        already_resident: bool,
+        argument: u16,
+    ) -> io::Result<()> {
+        self.map.displayed = Some(map);
+        if !self.policy.slot_zero_load_enters_settled || self.map.animation.settled {
+            return Ok(());
+        }
+        self.note_once(
+            "session.map.slot_zero_entry",
+            format!(
+                "opcode 0x40 named slot 0, the displayed slot, for map {map}: load data's own early-out leaves the record untouched, so on the console this map was already attached (status 0x40) and settled (0x1000) by the mode the session entered from, and back ground process's animation stage runs. This session has no such prior state, so PlaybackPolicy::slot_zero_load_enters_settled reproduces it with the counter at zero; the console's counter carries the ticks before this session and is not recoverable from the disc{}",
+                if already_resident {
+                    " (this load was already resident)"
+                } else {
+                    ""
+                }
+            ),
+            Some(0x40),
+        );
+        self.diagnosed();
+
+        self.prepare_map_entry(assets, map)?;
+        let _ = map_change::setting_map(self, assets, argument)?;
+        Ok(())
+    }
+
+    pub(crate) fn enter_trigger_map(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: &crate::trigger_entry::TriggerMapOrigin,
+        preview_pose: Option<crate::trigger_entry::AuthoredPreviewPose>,
+        init_entry: bool,
+        terminal_init: bool,
+    ) -> io::Result<()> {
+        let map = origin.map;
+        let entry_argument = if terminal_init {
+            map_change::INIT_TRIGGER_RESUME_SETTING_MAP_ARGUMENT
+        } else {
+            map_change::FIELD_ENTRY_SETTING_MAP_ARGUMENT
+        };
+        self.note(
+            Severity::Info,
+            "session.entry.trigger_map",
+            format!(
+                "map {map} is entered before tick 1 using retained starting-map source {}; on the console the field transition had already staged it and change map process state 7 had settled the map and placed the player at stand {} ({}). This session resumes that boundary with setting map argument {entry_argument}; only a source-proven terminal init launcher omits the already-consumed map-script start. This session has no such prior state, so PlaybackPolicy::preload_trigger_map reproduces it; the map counter starts at zero for the reason slot_zero_load_enters_settled already names",
+                origin.selected_trigger,
+                origin.stand,
+                origin.stand_source.as_str(),
+            ),
+            Some(0x40),
+        );
+
+        if let Ok(word) = u16::try_from(map) {
+            self.entry_context.set_map(word);
+        }
+        if let Some(pose) = preview_pose {
+            self.entry_context.set_stand(0);
+            self.entry_context.set_saved(
+                Some([pose.position[0], pose.position[1], pose.position[2], 1.0]),
+                None,
+            );
+            self.note(
+                Severity::Info,
+                "session.entry.authored_preview_pose",
+                format!(
+                    "authored-preview map {map} has no recovered retail stand position; its entry uses the event's first unconditional retail opcode 0x30 at payload offset {:#x}, which places the current character at {:?} with get height enabled. setting map reads it through stand 0's saved-vector arm",
+                    pose.offset, pose.position,
+                ),
+                Some(0x30),
+            );
+        } else {
+            self.entry_context.set_stand(origin.stand);
+        }
+        if init_entry {
+            self.fade.replace(
+                0,
+                ColorFade::new(
+                    0,
+                    map_change::CHANGE_FADE_END,
+                    0.0,
+                    map_change::CHANGE_FADE_FLAGS,
+                    0,
+                )?,
+            )?;
+            self.note(
+                Severity::Info,
+                "session.entry.init_fade_inherited",
+                format!(
+                    "init-trigger map {map} begins after step3's change map(1, 0x7f) state-1 fade has completed, so fade slot 0 inherits held black before tick 1; the event's first authored Command67 replaces it"
+                ),
+                Some(0x67),
+            );
+        }
+        self.background_load_with_entry(
+            assets,
+            RequestOrigin {
+                tick: 0,
+                slot: 0,
+                mode: 0,
+                script: 0,
+            },
+            crate::background::BackgroundLoad {
+                slot: 0,
+                map,
+                option: false,
+            },
+            entry_argument,
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn inherit_entry_visibility(
+        &mut self,
+        map: u32,
+        visibility: background::BackgroundVisibility,
+        runs: u32,
+        run_limit: u32,
+    ) -> io::Result<()> {
+        if self.map.displayed != Some(map) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "entry visibility does not belong to the displayed map",
+            ));
+        }
+        let applied = visibility.applied();
+        self.map.visibility = visibility;
+        self.note(
+            Severity::Info,
+            "session.entry.visibility_inherited",
+            format!(
+                "map {map} inherits {applied} completed opcode 0x47 writes from its ordinary pre-event field setup after {runs} Runs; the {run_limit}-Run completion cap is playback reconstruction policy, not a console duration, and no elapsed clocks, flags, actors, audio, fades, messages or RNG state cross the boundary"
+            ),
+            Some(0x47),
+        );
+        Ok(())
+    }
+
+    pub(crate) fn prewarm_authored_preview_ground(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        pose: crate::trigger_entry::AuthoredPreviewPose,
+    ) -> io::Result<()> {
+        self.floor_stage(assets, 0.0)?;
+        self.note(
+            Severity::Info,
+            "session.entry.authored_preview_ground",
+            format!(
+                "the ordinary character run field floor tail was evaluated at tick 0 after applying opcode 0x30 offset {:#x}; check land event alone decides which map scripts start",
+                pose.offset,
+            ),
+            Some(0x30),
+        );
+        Ok(())
+    }
+
+    fn apply_entry_context(&mut self, command: &DecodedCommand) {
+        let decoded = crate::trigger_entry::command_1c(command.argument, &command.operands);
+        if let Some(map) = decoded.map {
+            self.entry_context.set_map(map);
+        }
+        if let Some(stand) = decoded.stand {
+            if decoded.abstraction {
+                self.note_once_dynamic(
+                    format!("session.entry.stand_abstraction:{stand}"),
+                    "session.entry.stand_abstraction",
+                    format!(
+                        "opcode 0x1c named stand-position number {stand}, which is 1000 or more and therefore an abstraction row get abstraction stand pos number resolves (debug, the jump table); those rows read the person manager and live character nodes this session does not own, so [cfg+0x84A] keeps its value"
+                    ),
+                    Some(0x1c),
+                );
+            } else {
+                self.entry_context.set_stand(stand);
+            }
+        }
+
+        if decoded.position.is_some() || decoded.rotation.is_some() {
+            self.entry_context
+                .set_saved(decoded.position, decoded.rotation);
+        }
+    }
+
+    pub(crate) fn setting_map_placement(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        opcode: u8,
+    ) -> io::Result<()> {
+        let Some(map) = self.map.displayed else {
+            return Ok(());
+        };
+        if !self.entry_context.written {
+            self.note_once(
+                "session.entry.context_unwritten",
+                "setting map's placement arm reads the stand from [cfg+0x84A], which nothing in this session has written: no opcode 0x1c has run and this event has no trigger-map entry. The console's own word came from the field's change map, which is outside the session, so the placement is reported and the current character keeps the position his own script gives him"
+                    .to_owned(),
+                Some(opcode),
+            );
+            return Ok(());
+        }
+        let stand = self.entry_context.stand();
+        let character = u32::from(self.policy.current_character);
+        let mut ground = None;
+        let (position, rotation, snapped) = if stand == 0 {
+            let saved = self.entry_context.position;
+            let hit = assets.ground_height(Some(map), [saved[0], saved[1], saved[2]])?;
+            ground = hit;
+            let (y, snapped) = match hit {
+                Some(hit) if hit.accepted => (hit.height, true),
+                _ => (saved[1], false),
+            };
+            let rotation = self.entry_context.rotation;
+            (
+                [saved[0], y, saved[2]],
+                [rotation[0], rotation[1], rotation[2]],
+                snapped,
+            )
+        } else {
+            let Some(pose) = assets.map_stand_position(map, stand)? else {
+                self.note(
+                    Severity::Warning,
+                    "session.entry.stand_unresolved",
+                    format!(
+                        "map {map} answered no stand record {stand}; get stand position reads the slot-5 RLF2 table at RLF2+0x0C and this session's provider did not, so the current character keeps whatever position its own script gives it"
+                    ),
+                    Some(opcode),
+                );
+                return Ok(());
+            };
+            if pose.empty {
+                self.note(
+                    Severity::Warning,
+                    "session.entry.stand_empty",
+                    format!(
+                        "map {map} stand record {stand} carries bit 15 of +0x06, the empty marker get stand position fails on, so setting map places the character at the origin with no rotation"
+                    ),
+                    Some(opcode),
+                );
+                ([0.0; 3], [0.0; 3], false)
+            } else {
+                let hit = assets.ground_height(Some(map), pose.authored)?;
+                ground = hit;
+                let (y, snapped) = match hit {
+                    Some(hit) if hit.accepted => (hit.height, true),
+                    _ => (pose.authored[1], false),
+                };
+                if !snapped {
+                    self.note(
+                        Severity::Info,
+                        "session.entry.stand_unsnapped",
+                        format!(
+                            "map {map} answered no landscape under stand {stand}, so the record's own Y is kept instead of get height's"
+                        ),
+                        Some(opcode),
+                    );
+                }
+                (
+                    [pose.authored[0], y, pose.authored[2]],
+                    pose.rotation,
+                    snapped,
+                )
+            }
+        };
+        self.entry_stand = Some(crate::trigger_entry::EntryStand {
+            character,
+            stand,
+            map,
+            position,
+            rotation,
+            snapped,
+            ground,
+        });
+
+        self.apply_entry_stand();
+        Ok(())
+    }
+
+    pub(crate) fn apply_entry_stand(&mut self) {
+        let Some(stand) = self.entry_stand else {
+            return;
+        };
+        let Some(id) = self
+            .actors
+            .iter()
+            .find(|actor| actor.number == stand.character)
+            .map(|actor| actor.id)
+        else {
+            return;
+        };
+        let Some(actor) = self.actors.get_mut(id) else {
+            return;
+        };
+
+        actor.floor.land_normal = stand.ground.map_or(0, |hit| hit.payload);
+        actor.floor.land_event = stand.ground.map_or(0, |hit| hit.land_event);
+        actor.floor.land_camera = stand.ground.map_or(0, |hit| hit.camera_payload);
+        actor.floor.group = stand.ground.map_or(0, |hit| hit.group);
+
+        actor.floor.unlimited_once = true;
+        actor.floor.climb_limit = crate::movement::CLIMB_LIMIT_DEFAULT;
+        actor.placement.position =
+            crate::placement::Vector3::new(stand.position[0], stand.position[1], stand.position[2]);
+        let posture = crate::placement::Posture {
+            pitch: stand.rotation[0],
+            yaw: stand.rotation[1],
+            roll: stand.rotation[2],
+        };
+        actor.placement.posture = posture;
+
+        actor.rotate.set_chara_posture(posture);
+        self.entry_stand = None;
+        self.note(
+            Severity::Info,
+            "session.entry.stand_applied",
+            format!(
+                "character {} placed at map {} stand {} ({:?}, yaw {}) by setting map's placement arm (debug, USA), whose stand is [cfg+0x84A] >> 10; the Y is {}",
+                stand.character,
+                stand.map,
+                stand.stand,
+                stand.position,
+                stand.rotation[1],
+                if stand.snapped {
+                    "get height's"
+                } else {
+                    "the record's own, no landscape answered"
+                },
+            ),
+            Some(0x40),
+        );
+    }
+
+    fn background_command(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: RequestOrigin,
+        command: &DecodedCommand,
+    ) -> io::Result<()> {
+        let slot = usize::from(command.argument & 3);
+        match command.opcode {
+            0x41 => {
+                if self.persons.initialized {
+                    for priority in (0..=5).rev() {
+                        for person in &self.persons.people {
+                            if person.number != 0
+                                && person.number < 305
+                                && person.priority == priority
+                            {
+                                self.persons.map_requests.push((person.number, 1));
+                            }
+                        }
+                    }
+                }
+                self.executed();
+            }
+            0x42 => {
+                let result =
+                    map_change::setting_map(self, assets, u16::from(command.argument & 0x0f))?;
+                if result >= 0 {
+                    self.pending_map_wait = Some(TriggerRecord {
+                        loading: Default::default(),
+                        kind: 7,
+                        argument: 0,
+                        flags: 0,
+                        payload: u32::from(map_change::MAP_SCRIPT_NUMBER as u16)
+                            | (u32::from(map_change::MAP_SCRIPT_MODE) << 16)
+                            | (0xffu32 << 24),
+                    });
+                }
+                self.executed();
+            }
+            0x44 => {
+                let outcome = map_change::change_map(self, 1, u16::from(command.argument));
+                match outcome {
+                    map_change::ChangeMapResult::Started => {
+                        self.pending_map_wait = Some(TriggerRecord {
+                            loading: Default::default(),
+                            kind: 9,
+                            argument: 0,
+                            flags: 0,
+                            payload: 0,
+                        });
+                    }
+                    refusal => {
+                        self.note(
+                            Severity::Warning,
+                            "session.map.change_refused",
+                            format!(
+                                "opcode 0x44 called change map(1, {:#04x}) and it refused ({refusal:?}, debug); the handler takes error(97)/report error(38, 3), returns -1 and installs no wait",
+                                command.argument
+                            ),
+                            Some(0x44),
+                        );
+                        self.diagnosed();
+                        return Ok(());
+                    }
+                }
+                self.note_once(
+                    "session.battle.drop_sort_unowned",
+                    "opcode 0x44 ends with get character sub manager(2) and sort dropped item; the battle family is unowned by this session, so the dropped-item sort is reported"
+                        .to_owned(),
+                    Some(0x44),
+                );
+                self.executed();
+            }
+            0x47 => {
+                self.background_visibility(command)?;
+            }
+            0x4d => {
+                self.background_auto_rate(command)?;
+            }
+            0x48 => {
+                let request = background::command_48(command)?;
+                self.map
+                    .landscape_visibility
+                    .push(request, self.limits.background_visibility)?;
+                self.executed();
+            }
+            0x43 => {
+                let mut released = false;
+                self.map.slots.delete_data(slot, |_, entry| {
+                    released = true;
+                    entry.resource = None;
+                    Ok(())
+                })?;
+                if released {
+                    let tick = origin.tick;
+                    self.emit(SessionEvent::MapReleased { tick, slot });
+                }
+                self.executed();
+            }
+            0x45 => {
+                if !self.background_object_animation(assets, command)? {
+                    self.background_play_animation(command);
+                }
+            }
+            0x46 => {
+                if !self.background_object_animation(assets, command)? {
+                    self.background_stop_animation(command);
+                }
+            }
+            0x4b => {
+                self.background_object_animation(assets, command)?;
+            }
+            0x4f => {
+                use map_display::{Config, Target};
+                let kind = command.argument >> 5;
+                match kind {
+                    5 => self.map.object_display.force_visible = true,
+                    6 => self.map.object_display.force_visible = false,
+                    7 => self.map.object_display.reset(),
+                    _ => {
+                        let mut words = command.operands.iter().copied();
+                        let packed = if command.argument & 1 != 0 {
+                            words
+                                .next()
+                                .ok_or_else(|| io::Error::other("Command4F character missing"))?
+                        } else {
+                            u32::from(self.slot_defaults.0)
+                                | (u32::from(self.slot_defaults.1) << 16)
+                        };
+                        let flags = words
+                            .next()
+                            .ok_or_else(|| io::Error::other("Command4F flags missing"))?;
+                        let duration = f32::from_bits(
+                            words
+                                .next()
+                                .ok_or_else(|| io::Error::other("Command4F duration missing"))?,
+                        ) * 60.0;
+                        let radius = f32::from_bits(
+                            words
+                                .next()
+                                .ok_or_else(|| io::Error::other("Command4F radius missing"))?,
+                        );
+                        let mut offset = [0.0; 3];
+                        if command.argument & 2 != 0 {
+                            for v in &mut offset {
+                                *v =
+                                    f32::from_bits(words.next().ok_or_else(|| {
+                                        io::Error::other("Command4F offset missing")
+                                    })?);
+                            }
+                        }
+                        if kind <= 1 {
+                            if let Some(map) = self.map.data_map() {
+                                if let Some(pack) = assets.map_display_pack(map)? {
+                                    self.map.object_display.attach(pack);
+                                    self.map.object_display.reset();
+                                    // Native setter takes a1/a2 as character and a3 as index.
+                                    let number = u32::from(camera::resolve_capture_character(
+                                        (packed & 0xffff) as u16,
+                                        self.policy.current_character,
+                                    ));
+                                    let (target, index) = if kind == 1 {
+                                        (Target::Camera, 2)
+                                    } else {
+                                        (Target::Character(2, number), (packed >> 16) & 255)
+                                    };
+                                    self.map.object_display.config = Some(Config {
+                                        target,
+                                        index,
+                                        offset,
+                                        duration,
+                                        radius,
+                                        flags: flags | 0x02000000,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                self.executed();
+            }
+            _ => {
+                self.unowned_family("background", command);
+            }
+        }
+        Ok(())
+    }
+
+    fn background_animation_query(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        command: &DecodedCommand,
+        values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
+    ) -> io::Result<()> {
+        let Some(&word) = command.operands.first() else {
+            return Err(io::Error::other("Command4e missing operand"));
+        };
+        let selector = (word >> 16) & 0xff;
+        if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+            && (command.argument != 8 || !matches!(selector, 13 | 14))
+        {
+            // Native's 15-way property dispatch does nothing out of table.
+            if selector > 14 {
+                return Ok(());
+            }
+            let name = if command.argument & 8 != 0 {
+                let mut name = [0u8; 16];
+                if let Some(words) = command.operands.get(1..5) {
+                    for (index, word) in words.iter().enumerate() {
+                        name[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
+                    }
+                    Some(name)
+                } else {
+                    None
+                }
+            } else {
+                values.as_ref().and_then(|values| {
+                    let defaults = values.character_context().0;
+                    (defaults.status & 0x80 != 0).then_some(defaults.object_name)
+                })
+            };
+            let lookup = match (self.map.data_map(), name) {
+                (None, _) => Some(false),
+                (Some(map), Some(name)) => assets.background_node_exists(map, &name)?,
+                _ => None,
+            };
+            if lookup == Some(false) {
+                return Ok(()); // native object search miss
+            }
+            let (finding, form) = if lookup == Some(true) {
+                ("CB09", "resolved background property query")
+            } else {
+                ("IN01", "background query owner or name unavailable")
+            };
+            let mut fault = crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
+            fault.opcode = Some(command.opcode);
+            fault.offset = Some(command.offset);
+            return Err(fault.into_error());
+        }
+        if command.argument != 8 || !matches!(selector, 13 | 14) {
+            self.note_once("session.background.animation_query_unowned", "Command4e owns only inline-name assignment of native frame/section selectors13/14; other modes remain unimplemented".into(), Some(0x4e));
+            self.diagnosed();
+            return Ok(());
+        }
+        let mut name = [0u8; 16];
+        for (index, chunk) in name.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *chunk = command
+                .operands
+                .get(index + 1)
+                .ok_or_else(|| io::Error::other("Command4e inline name truncated"))?
+                .to_le_bytes();
+        }
+        let Some(map) = self.map.data_map() else {
+            return Ok(());
+        };
+        let Some(pack) = assets.map_object_animation_pack(map)? else {
+            return Ok(());
+        };
+        self.map.object_animation.attach(pack.clone());
+        let name_end = name.iter().position(|byte| *byte == 0).unwrap_or(16);
+        let Some(node) = pack.objects.iter().position(|object| {
+            let end = object.name.iter().position(|byte| *byte == 0).unwrap_or(16);
+            object.name[..end] == name[..name_end]
+        }) else {
+            return Ok(());
+        };
+        let frame = self
+            .map
+            .object_animation
+            .entries
+            .iter()
+            .flatten()
+            .find(|entry| entry.node == node)
+            .map_or(self.map.animation.frame, |entry| entry.frame);
+        let result = if selector == 13 {
+            frame
+        } else {
+            assets
+                .map_animation_section(map, &name[..name_end], frame)?
+                .unwrap_or(0.0)
+        };
+        let Some(values) = values else {
+            return Err(io::Error::other(
+                "Command4e requires exact calling script values",
+            ));
+        };
+        values.set((word & 0xffff) as i32, (result as i32) as u32);
+        self.executed();
+        Ok(())
+    }
+
+    fn background_object_animation(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        command: &DecodedCommand,
+    ) -> io::Result<bool> {
+        let mode = if command.opcode == 0x45 {
+            (command.argument >> 3) & 3
+        } else {
+            command.argument & 3
+        };
+        if mode == 2 {
+            if command.opcode == 0x4b {
+                self.note_once("session.background.speed_default_name","opcode 0x4b requires the interpreter script state default object; no name is fabricated".into(),Some(0x4b));
+                self.diagnosed();
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        if mode != 1 {
+            if command.opcode == 0x4b {
+                let value = command
+                    .operands
+                    .first()
+                    .ok_or_else(|| io::Error::other("opcode 0x4b missing speed"))?;
+                self.map.animation.speed = f32::from_bits(*value);
+                self.executed();
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        let mut next = usize::from(command.opcode == 0x45);
+        let mut name = [0; 16];
+        for chunk in name.as_chunks_mut::<4>().0 {
+            let value = command
+                .operands
+                .get(next)
+                .ok_or_else(|| io::Error::other("map animation inline name truncated"))?;
+            *chunk = value.to_le_bytes();
+            next += 1;
+        }
+        let Some(map) = self.map.data_map() else {
+            self.executed();
+            return Ok(true);
+        };
+        let Some(pack) = assets.map_object_animation_pack(map)? else {
+            self.note_once(
+                "session.background.animation_no_controller",
+                format!("map {map}: PlayAnimation0x0028E2B0 has no decoded map controller"),
+                Some(command.opcode),
+            );
+            self.diagnosed();
+            return Ok(true);
+        };
+        self.map.object_animation.attach(pack);
+        let mut scalar = || {
+            let value = command
+                .operands
+                .get(next)
+                .copied()
+                .ok_or_else(|| io::Error::other("map animation float operand truncated"));
+            next += 1;
+            value.map(f32::from_bits)
+        };
+        let result = match command.opcode {
+            0x45 => {
+                let flags = *command
+                    .operands
+                    .first()
+                    .ok_or_else(|| io::Error::other("Command45 flags missing"))?;
+                let start = if command.argument & 1 != 0 {
+                    scalar()?
+                } else {
+                    0.0
+                };
+                let end = if command.argument & 2 != 0 {
+                    scalar()?
+                } else {
+                    0.0
+                };
+                // USA2D5840: bit4 + flags8000 consumes a character reference,
+                // not a speed float. Without arg20 it reads SCR_DATA defaults.
+                let synchronized = command.argument & 4 != 0 && flags & 0x8000 != 0;
+                let speed = if command.argument & 4 != 0 && !synchronized {
+                    scalar()?
+                } else {
+                    1.0
+                };
+                let character = if synchronized {
+                    let reference = if command.argument & 0x20 != 0 {
+                        *command.operands.get(next).ok_or_else(|| {
+                            io::Error::other("map animation character operand truncated")
+                        })?
+                    } else {
+                        u32::from(self.slot_defaults.0) | (u32::from(self.slot_defaults.1) << 16)
+                    };
+                    let number = reference & 0xffff;
+                    let variant = (reference >> 16) & 0xff;
+                    let (number, variant) = match number {
+                        0 => (
+                            u32::from(self.slot_defaults.0),
+                            u32::from(self.slot_defaults.1),
+                        ),
+                        1..9900 => (number, variant),
+                        9900 => (u32::from(self.policy.current_character), variant),
+                        _ => {
+                            return Err(io::Error::other(
+                                "map animation abstract character requires calling-script values",
+                            ));
+                        }
+                    };
+                    if variant >= 200 {
+                        return Err(io::Error::other(
+                            "map animation abstract variant requires calling-script values",
+                        ));
+                    }
+                    Some((number, variant))
+                } else {
+                    None
+                };
+                self.map.object_animation.play_with_character(
+                    &name,
+                    flags as u16,
+                    start,
+                    end,
+                    speed,
+                    (flags >> 16) as u16,
+                    character,
+                )
+            }
+            0x46 => {
+                self.map
+                    .object_animation
+                    .stop(&name, u16::from(command.argument >> 4));
+                Ok(())
+            }
+            0x4b => {
+                self.map.object_animation.set_speed(
+                    &name,
+                    u16::from(command.argument >> 4),
+                    scalar()?,
+                );
+                Ok(())
+            }
+            _ => unreachable!(),
+        };
+        if let Err(error) = result {
+            self.note(
+                Severity::Warning,
+                "session.background.object_animation",
+                error.to_string(),
+                Some(command.opcode),
+            );
+            self.diagnosed();
+        } else {
+            self.executed();
+        }
+        Ok(true)
+    }
+
+    fn background_play_animation(&mut self, command: &DecodedCommand) {
+        let name_mode = (command.argument >> 3) & 3;
+        let mut next = 1usize;
+        let named = match name_mode {
+            1 => {
+                next += 4;
+                true
+            }
+
+            2 => true,
+            _ => false,
+        };
+        let operand = |index: usize| command.operands.get(index).copied();
+
+        let start = if command.argument & 1 != 0 {
+            let word = operand(next);
+            next += 1;
+            word.map(f32::from_bits)
+        } else {
+            Some(0.0)
+        };
+
+        let _ = next;
+        if named {
+            self.note_once(
+                "session.background.play_animation_named",
+                format!("opcode 0x45 name mode {name_mode} needs script state+0x14; the interpreter default-name buffer is not exposed, so no named play is fabricated"),
+                Some(0x45),
+            );
+            self.diagnosed();
+            return;
+        }
+        let Some(start) = start else {
+            self.note(
+                Severity::Warning,
+                "session.background.play_animation_operands",
+                "opcode 0x45's argument bit 0 names a start-frame operand the instruction does not carry, so background+0x718 is left alone"
+                    .to_owned(),
+                Some(0x45),
+            );
+            self.diagnosed();
+            return;
+        };
+
+        self.map.animation.set_frame(start);
+        self.executed();
+    }
+
+    fn background_stop_animation(&mut self, command: &DecodedCommand) {
+        let name_mode = command.argument & 3;
+        if name_mode == 1 || name_mode == 2 {
+            self.note_once(
+                "session.background.stop_animation_named",
+                format!("opcode 0x46 name mode {name_mode} needs script state+0x14; the interpreter default-name buffer is not exposed, so no named stop is fabricated"),
+                Some(0x46),
+            );
+            self.diagnosed();
+            return;
+        }
+
+        self.map.animation.speed = 0.0;
+        self.executed();
+    }
+
+    fn background_visibility(&mut self, command: &DecodedCommand) -> io::Result<()> {
+        let request = background::command_47(command, None)?;
+        match request.target {
+            background::VisibilityTarget::Named => {
+                self.map
+                    .visibility
+                    .push(request, self.limits.background_visibility)?;
+            }
+            background::VisibilityTarget::Background => {
+                self.map
+                    .visibility
+                    .set_display(usize::from(request.slot), request.value >= 0.5);
+                self.note_once(
+                    "session.background.visibility_whole",
+                    "opcode 0x47 mode 0 took the unnamed arm: set bg disp(0, arg & 1) writes set no render flag and BGDATINFO+0x06 bit 0 for the whole displayed map. The flag is executed; the scene tree it suppresses is the presentation's"
+                        .to_owned(),
+                    Some(0x47),
+                );
+            }
+            background::VisibilityTarget::DefaultObject => {
+                self.note_once(
+                    "session.background.visibility_default_object",
+                    "opcode 0x47 mode 2 names the interpreter's current default object (script state+0x14, gated on bit 7 of script state+0x00); this world does not carry that buffer, so the call is recorded and no visibility is written"
+                        .to_owned(),
+                    Some(0x47),
+                );
+                self.diagnosed();
+                return Ok(());
+            }
+        }
+        if request.light_shadow_mode.is_some() {
+            self.note_once(
+                "session.background.light_shadow_unowned",
+                "opcode 0x47 bits 4-5 also call set light shadow enable(mode - 1, name) ; the light/shadow enable is not ported, so it is recorded beside the visibility this session did apply"
+                    .to_owned(),
+                Some(0x47),
+            );
+        }
+        self.note_once(
+            "session.background.visibility_landscape_tail",
+            "set bg visibility's tail re-syncs the landscape group array from each attached object's object+0x6C bits 0x41 (, writing bit 15 of the group word); this session evaluates no scene graph, so the tail is reported and the group states are unchanged"
+                .to_owned(),
+            Some(0x47),
+        );
+        self.executed();
+        Ok(())
+    }
+
+    fn background_auto_rate(&mut self, command: &DecodedCommand) -> io::Result<()> {
+        let request = background::command_4d(command)?;
+        if request.name_mode == 1 || request.name_mode == 2 {
+            self.note_once(
+                "session.background.auto_rate_named",
+                "opcode 0x4d names one background node (argument bits 1-2); the by-name walk selects single renderer objects and this session holds one colour rate for the whole displayed map, so the call is recorded and no rate is written"
+                    .to_owned(),
+                Some(0x4d),
+            );
+            self.diagnosed();
+            return Ok(());
+        }
+        if request.unowned_elements != 0 {
+            self.note_once(
+                "session.background.auto_rate_elements_unowned",
+                "opcode 0x4d also selected the transparency, scale, palette-morph or visibility element; each ends in a store this session does not own, so those elements are recorded and only the colour rate is played"
+                    .to_owned(),
+                Some(0x4d),
+            );
+            self.diagnosed();
+        }
+        let Some(arm) = request.colour else {
+            self.executed();
+            return Ok(());
+        };
+        if request.stop {
+            self.map.auto_rate.stop_colour_rate(Some(arm.index));
+            self.executed();
+            return Ok(());
+        }
+        self.map.auto_rate.play_colour_rate(
+            arm.flags,
+            arm.index,
+            request.duration,
+            arm.from,
+            arm.to,
+        );
+        self.executed();
+        Ok(())
+    }
+
+    fn apply_fade(&mut self, request: FadeRequest) -> io::Result<()> {
+        match request {
+            FadeRequest::Color {
+                start,
+                end,
+                duration,
+                flags,
+                curve,
+            } => {
+                let effect = ColorFade::new(start, end, duration, flags, curve)?;
+                self.fade.replace(0, effect)?;
+                Ok(())
+            }
+            FadeRequest::Dissolve {
+                start,
+                end,
+                duration,
+                flags,
+                value,
+            } => {
+                self.dissolve_generation = self.dissolve_generation.wrapping_add(1).max(1);
+                self.dissolve = Some(crate::fade::DissolveFade::new(
+                    self.dissolve_generation,
+                    start,
+                    end,
+                    duration,
+                    flags,
+                    value,
+                )?);
+                Ok(())
+            }
+            FadeRequest::BattleIn { .. } => {
+                if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+                    return Err(crate::accuracy::UnsupportedBehavior::new(
+                        "CB06",
+                        "battle-in fade",
+                        self.tick,
+                    )
+                    .into_error());
+                }
+                self.note_once(
+                    "session.fade.effect_unowned",
+                    "opcode 0x67 dissolve and battle-in are separate effect implementations; ColorFade is the only one this session owns, so the request is recorded and the screen is left alone"
+                        .to_owned(),
+                    Some(0x67),
+                );
+                Ok(())
+            }
+        }
+    }
+
+    fn apply_equipment(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        request: EquipmentRequest,
+    ) -> io::Result<()> {
+        self.apply_equipment_with_scripts(assets, None, request)
+    }
+    fn apply_equipment_with_scripts(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+        request: EquipmentRequest,
+    ) -> io::Result<()> {
+        let character = u32::from(request.character);
+        let variant = u32::from(request.variant);
+        let actor = self.actors.find(character, variant);
+
+        if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+            && request.update_inventory_equipment
+            && request.item != 0
+            && character < 305
+            && self
+                .special_effects
+                .as_ref()
+                .and_then(|manager| manager.for_character(character, variant))
+                .is_some()
+            && let Some(seed) = self.session_seed.as_ref()
+            && seed.state.config.party().contains(&request.character)
+            && let Some(person) = seed.state.people.get(character)
+            && let Some((index, _)) = person.inventory.search(u32::from(request.item), 0)
+        {
+            let table = lycoris_formats::item_parameters::ItemParameters::parse(
+                &seed.resources.item_parameters,
+                1024,
+            )?;
+            let mut inventory = person.inventory.clone();
+            let mut missing = Vec::new();
+            crate::equipment::set_equipped_index(
+                Some(&mut inventory),
+                &table,
+                character,
+                index as u32,
+                u32::from(request.equipment_flags) | 0x100,
+                true,
+                |effect| {
+                    missing.push(effect);
+                    Ok(())
+                },
+            )?;
+            if let Some(effect) = missing.first()
+                && !self
+                    .special_effects
+                    .as_ref()
+                    .is_some_and(|e| e.equipment_owned)
+            {
+                return Err(crate::accuracy::UnsupportedBehavior::new(
+                    "IN02",
+                    format!(
+                        "equipment item {} would issue {effect:?} for character {character}",
+                        request.item
+                    ),
+                    self.tick,
+                )
+                .into_error());
+            }
+        }
+        if self.session_seed.is_some() && request.update_inventory_equipment && request.item == 0 {
+            self.note_once(
+                "session.equipment.zero_item_gate_unowned",
+                "reflect armor modeling type's item-zero virtual predicate is not recovered; opcode 0x1A item 0 is retained as an explicit gap instead of choosing its branch"
+                    .to_owned(),
+                Some(0x1a),
+            );
+        }
+        if request.update_inventory_equipment {
+            self.require_field_effect_context()?;
+        }
+        let mut persistent_equipped = None;
+        if let Some(seed) = &mut self.session_seed {
+            if request.update_inventory_equipment && request.item != 0 {
+                let table = lycoris_formats::item_parameters::ItemParameters::parse(
+                    &seed.resources.item_parameters,
+                    1024,
+                )?;
+                let party = seed.state.config.party();
+                let mut state = seed.state.clone();
+                state.config.set_world_clock(self.map.world_clock);
+                let mut effects = self.special_effects.clone();
+                let mut calls = Vec::new();
+                crate::equipment::update_personal_equipment(
+                    &mut state.people,
+                    &table,
+                    crate::equipment::InventoryEquipmentUpdate {
+                        character,
+                        item: u32::from(request.item),
+                        flags: u32::from(request.equipment_flags)
+                            | if party.contains(&request.character) {
+                                0x100
+                            } else {
+                                0
+                            },
+                        effects_available: effects.as_ref().is_some_and(|e| e.equipment_owned),
+                    },
+                    |call| {
+                        calls.push(call);
+                        Ok(())
+                    },
+                    || Ok(false),
+                )?;
+                if let Some(effects) = effects.as_mut() {
+                    for call in calls {
+                        use crate::equipment::EquipmentEffect;
+                        match call {
+                            EquipmentEffect::Abort {
+                                id,
+                                character,
+                                parameter,
+                            } => effects.abort_equipment_effect(
+                                &mut state,
+                                character,
+                                u32::from(id),
+                                parameter,
+                            )?,
+                            EquipmentEffect::Execute {
+                                id,
+                                character,
+                                parameter,
+                            } => effects.execute_equipment_effect(
+                                &mut state,
+                                character,
+                                u32::from(id),
+                                parameter,
+                            )?,
+                        }
+                    }
+                }
+                seed.state = state;
+                self.special_effects = effects;
+            }
+            if let Some(person) = self
+                .persons
+                .get_mut(character as u16)
+                .filter(|_| character < 305)
+            {
+                if let Some(record) = seed.state.people.get(character) {
+                    person.model = record.prefix()[0x77];
+                }
+            }
+            persistent_equipped = Some(
+                seed.state
+                    .people
+                    .get(character)
+                    .map(|person| {
+                        person
+                            .inventory
+                            .entries()
+                            .filter(|entry| entry.0[3] & 1 != 0)
+                            .map(crate::inventory::ItemInfo::item)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+            );
+        } else if let Some(id) = actor
+            && let Some(actor) = self.actors.get_mut(id)
+            && request.item != 0
+            && !actor.equipped.contains(&request.item)
+        {
+            // Compatibility for unseeded callers. Seeded playback never reads
+            // `PlaybackPolicy::starting_equipment` or the universal armour
+            // byte; it follows the personal record above.
+            actor.equipped.push(request.item);
+        }
+
+        if let (Some(parent), Some(equipped)) = (actor, persistent_equipped.as_deref()) {
+            if let Some(parent_actor) = self.actors.get_mut(parent) {
+                parent_actor.equipped = equipped.to_vec();
+            }
+        }
+        if let Some(parent) = actor
+            && request.display_operation != 0
+        {
+            let items = if character < 305 {
+                persistent_equipped.unwrap_or_default()
+            } else {
+                vec![request.item]
+            };
+            self.display_equipment_owned_with_scripts(
+                assets,
+                interpreter.as_deref_mut(),
+                parent,
+                &items,
+                request.display_type,
+                request.display_operation - 1,
+            )?;
+        }
+
+        if actor.is_none() && request.display_operation != 0 {
+            self.note(
+                Severity::Warning,
+                "session.equipment.no_character",
+                format!(
+                    "opcode 0x1a targets character {}/{} which is not live; get character class2 returns null and the display arm takes its error path",
+                    request.character, request.variant
+                ),
+                Some(0x1a),
+            );
+        }
+        Ok(())
+    }
+
+    fn apply_shop_equipment(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        character: u32,
+        item: u16,
+    ) -> io::Result<()> {
+        let Some(seed) = self.session_seed.as_ref() else {
+            return Ok(());
+        };
+        let table = lycoris_formats::item_parameters::ItemParameters::parse(
+            &seed.resources.item_parameters,
+            1024,
+        )?;
+        let kind = table.record(u32::from(item))?.kind();
+        self.apply_equipment(
+            assets,
+            EquipmentRequest {
+                character: u16::try_from(character).unwrap_or(u16::MAX),
+                variant: 0,
+                item,
+                update_inventory_equipment: true,
+                equipment_flags: 1,
+                display_type: kind,
+                display_operation: 2,
+            },
+        )?;
+        if kind != 2 {
+            return Ok(());
+        }
+        let selector = self
+            .session_seed
+            .as_ref()
+            .and_then(|seed| seed.state.people.get(character))
+            .map(crate::personal::PersonalData::armor_model);
+        let actor = self.actors.find(character, 0);
+        let (Some(selector), Some(actor)) = (selector, actor) else {
+            return Ok(());
+        };
+        let previous = self
+            .actors
+            .get(actor)
+            .and_then(|actor| actor.modelling_selector);
+        if previous == Some(selector) {
+            return Ok(());
+        }
+        if self
+            .actors
+            .get(actor)
+            .is_some_and(|entry| entry.shared_model_load.is_some())
+        {
+            if self.load_shared_actor_model(assets, actor, selector, 1, true)? < 0 {
+                return Err(io::Error::other("equipment model source admission refused"));
+            }
+            return Ok(());
+        }
+        self.animation
+            .stop_animation_slots(&mut self.actors, actor, 1);
+        let set = 0x0400 | u32::from(selector);
+        let source = match self.actors.get(actor).and_then(|actor| actor.file) {
+            Some(file) => assets.animation_set_source(file.disk, set)?,
+            None => None,
+        };
+        if let Some(actor) = self.actors.get_mut(actor) {
+            actor.invalidate_model_facts();
+            actor.reset_model_face();
+            actor.modelling_selector = Some(selector);
+            actor.model_load = if actor.file.is_some() {
+                crate::actors::ModelLoadState::Requested
+            } else {
+                crate::actors::ModelLoadState::Idle
+            };
+            actor.set_animation_slot(0, set);
+            actor.animation.loaded_sources[0] = source;
+            actor.arm_attach_dynamics_blend();
+        }
+        self.faces.detach_model(actor);
+        self.install_package_facts(assets, actor)
+    }
+
+    fn apply_inventory(
+        &mut self,
+        command: &DecodedCommand,
+        values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
+    ) -> io::Result<()> {
+        if command.opcode != 0x19 {
+            self.unowned_family("inventory", command);
+            return Ok(());
+        }
+        if self.session_seed.is_none() {
+            self.note_once(
+                "session.inventory.unseeded",
+                "opcode 0x19 writes character data's item banks through character person manager (debug, the record at [[]+0x54]+0x20 + 880*id); this session installed no seed, so it holds no personal records and the command is recorded rather than applied"
+                    .to_owned(),
+                Some(0x19),
+            );
+            self.diagnosed();
+            return Ok(());
+        }
+        let fields = crate::inventory::decode_command_19(
+            command.argument,
+            &command.operands,
+            self.slot_defaults.0,
+        );
+        let mut values = values;
+        let mut resolve = |raw: u32| -> io::Result<u32> {
+            match values.as_deref_mut() {
+                Some(values) => values.get(raw as i32),
+                None => Ok(raw),
+            }
+        };
+        let mut item = fields.item_word;
+        let mut count = fields.count_word;
+        if fields.item_from_value {
+            item = resolve(item)?;
+        }
+        if fields.count_from_value {
+            count = resolve(count)?;
+        }
+
+        if (9900..9910).contains(&item) {
+            item = match values.as_deref_mut() {
+                Some(values) => values.get((item - 9900 + 1000) as i32)?,
+                None => 0,
+            };
+        } else if item >= 9910 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("opcode 0x19 item abstraction {item} is not a recovered form"),
+            ));
+        }
+        let character = self.resolve_inventory_character(fields.character_word)?;
+        let outcome = if character >= crate::personal::PERSONAL_COUNT as u32 {
+            crate::inventory::Command19Outcome {
+                result: crate::inventory::COMMAND_19_NO_PERSON,
+                publish: None,
+            }
+        } else {
+            let seed = self
+                .session_seed
+                .as_mut()
+                .ok_or_else(|| io::Error::other("the session seed vanished"))?;
+            let table_bytes = seed.resources.item_parameters.clone();
+            let table =
+                lycoris_formats::item_parameters::ItemParameters::parse(&table_bytes, 1024)?;
+            match seed.state.people.get_mut(character) {
+                Some(person) => crate::inventory::apply_command_19(
+                    &mut person.inventory,
+                    &table,
+                    fields,
+                    item,
+                    count,
+                )?,
+                None => crate::inventory::Command19Outcome {
+                    result: crate::inventory::COMMAND_19_NO_PERSON,
+                    publish: None,
+                },
+            }
+        };
+        if let Some(values) = values {
+            if let Some((id, published)) = outcome.publish {
+                values.set(id, published);
+            }
+            values.set(
+                crate::inventory::COMMAND_19_RESULT_VALUE,
+                outcome.result as u32,
+            );
+        }
+        self.stats.inventory_operations = self.stats.inventory_operations.saturating_add(1);
+        self.executed();
+        Ok(())
+    }
+
+    fn resolve_inventory_character(&self, number: u32) -> io::Result<u32> {
+        if number < 9900 {
+            return Ok(number);
+        }
+        let Some(seed) = &self.session_seed else {
+            return Ok(number);
+        };
+        let common = crate::abstraction::CommonCharacters {
+            current: seed.state.config.current_character(),
+            party: seed.state.config.party(),
+        };
+        let people = &seed.state.people;
+        common.resolve(
+            number,
+            || Ok(None),
+            |character| Ok(people.get(u32::from(character)).map(|p| p.ranking_key())),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // The camera family
+    // -----------------------------------------------------------------------
+
+    /// One `CameraDiagnostic`, folded onto one line per distinct value.
+    fn note_camera(&mut self, diagnostic: CameraDiagnostic, opcode: u8) {
+        self.note_once_dynamic(
+            format!("session.camera.diagnostic:{diagnostic:?}"),
+            "session.camera.diagnostic",
+            format!(
+                "camera_runtime reports {diagnostic:?}; camera-runtime.md §3 lists it as a value \
+                 this port states rather than guesses"
+            ),
+            Some(opcode),
+        );
+    }
+
+    fn camera_command(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: RequestOrigin,
+        command: &DecodedCommand,
+    ) -> io::Result<()> {
+        let _ = origin;
+        let opcode = command.opcode;
+        let mut decoded = Vec::new();
+        let requests = match decode_camera_command(command, &mut decoded) {
+            Ok(requests) => requests,
+            Err(error) => {
+                self.note_once_dynamic(
+                    format!("session.camera.decode_refused:{opcode:#04x}"),
+                    "session.camera.decode_refused",
+                    format!(
+                        "decode_camera_command refused opcode {opcode:#04x} argument {:#04x}: \
+                         {error}",
+                        command.argument
+                    ),
+                    Some(opcode),
+                );
+                self.camera.unresolved_commands = self.camera.unresolved_commands.saturating_add(1);
+                self.diagnosed();
+                return Ok(());
+            }
+        };
+        if opcode == 0x57 && command.argument & 3 == 0 {
+            return Ok(()); // no camera or target manager selected
+        }
+        if opcode == 0x57
+            && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+            && requests.iter().any(|request| {
+                matches!(
+                    request,
+                    crate::camera_runtime::CameraRequest::Vibration { camera: true, .. }
+                        | crate::camera_runtime::CameraRequest::Vibration { target: true, .. }
+                )
+            })
+        {
+            // Both managers are owned inline by SessionCamera::system; a
+            // decoded selected request reaches one of those live managers.
+            let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                "CB02",
+                "selected camera/target vibration manager",
+                self.tick,
+            );
+            fault.opcode = Some(opcode);
+            fault.offset = Some(command.offset);
+            return Err(fault.into_error());
+        }
+        if opcode == 0x53 && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+            if let Some(map) = self.map.displayed {
+                let track = assets.camera_animation_track_exists(
+                    map,
+                    self.camera_system.selected_camera,
+                    self.camera_system.selected_target,
+                    command.argument & 0xe0,
+                )?;
+                if track != Some(false) {
+                    let (finding, form) = if track == Some(true) {
+                        ("CB03", "resolved camera FAS animation request")
+                    } else {
+                        ("IN01", "camera FAS track lookup unavailable")
+                    };
+                    let mut fault =
+                        crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
+                    fault.opcode = Some(opcode);
+                    fault.offset = Some(command.offset);
+                    return Err(fault.into_error());
+                }
+            }
+        }
+        let set_display_instant = requests
+            .iter()
+            .any(|r| matches!(r, crate::camera_runtime::CameraRequest::HardCut));
+        if set_display_instant {
+            self.camera_display_instant = crate::character_display::set_instant_mode();
+        }
+        for diagnostic in decoded {
+            self.note_camera(diagnostic, opcode);
+        }
+        let map = self.map.displayed;
+        self.camera_system.set_scene_map(map);
+
+        let rail_available = self.rail_armable(assets)?;
+
+        let mut requests = requests;
+        for request in &mut requests {
+            self.resolve_camera_node(assets, request)?;
+            if let crate::camera_runtime::CameraRequest::OrbitTransform {
+                relative: true,
+                yaw: Some(yaw),
+                ..
+            } = request
+            {
+                if let Some(actor) = self
+                    .camera_system
+                    .capture_character
+                    .and_then(|(number, variant)| {
+                        self.actors.find(u32::from(number), u32::from(variant))
+                    })
+                    .and_then(|id| self.actors.get(id))
+                {
+                    let matrix = actor.placement.matrix();
+                    let heading = matrix[0][2].atan2(if matrix[2][2] == 0.0 {
+                        matrix[1][2]
+                    } else {
+                        matrix[2][2]
+                    });
+                    *yaw = crate::camera_runtime::orbit::wrap(crate::camera_runtime::r5900::add(
+                        *yaw, heading,
+                    ));
+                }
+            }
+        }
+        let mut outcomes = Vec::new();
+        let bound_before = self.camera_system.stats.lens_bound;
+        {
+            let mut source = AssetCameraScene {
+                assets,
+                map,
+                frame: self.map.animation.frame,
+            };
+            let mut scene = camera::CameraScene {
+                source: &mut source,
+                screen: camera::DEFAULT_SCREEN,
+            };
+            for mut request in requests {
+                if let crate::camera_runtime::CameraRequest::CaptureTarget { character, .. } =
+                    &mut request
+                {
+                    *character = camera::resolve_capture_character(
+                        *character,
+                        self.policy.current_character,
+                    );
+                }
+                outcomes.push(
+                    self.camera_system
+                        .apply(request, &mut scene, rail_available),
+                );
+            }
+        }
+        if self.camera_system.stats.lens_bound != bound_before {
+            let tick = self.tick;
+            if let Some(bound) = self.camera_system.bound_lens.as_mut() {
+                bound.tick = tick;
+            }
+        }
+        let mut applied = 0u64;
+        let mut reported = 0u64;
+        for outcome in outcomes {
+            match outcome {
+                CameraOutcome::Applied => applied = applied.saturating_add(1),
+                CameraOutcome::SceneUnresolved(name) => {
+                    applied = applied.saturating_add(1);
+                    self.note_once_dynamic(
+                        format!(
+                            "session.camera.scene_unresolved:{}:{}:{}",
+                            name.selector, name.cut, name.target
+                        ),
+                        "session.camera.scene_unresolved",
+                        format!(
+                            "get camera object selector {} cut {} ({}) names a scene node the asset provider does not own; the transcribed half of the handler ran and the object keeps its position",
+                            name.selector,
+                            name.cut,
+                            if name.target { "target" } else { "camera" }
+                        ),
+                        Some(opcode),
+                    );
+                }
+                CameraOutcome::Reported(diagnostic) => {
+                    reported = reported.saturating_add(1);
+                    self.note_camera(diagnostic, opcode);
+                }
+                CameraOutcome::Unowned(message) => {
+                    self.refuse_accuracy("CB07", message);
+                    reported = reported.saturating_add(1);
+                    self.note_once_dynamic(
+                        format!("session.camera.arm_unowned:{opcode:#04x}"),
+                        "session.camera.arm_unowned",
+                        message.to_owned(),
+                        Some(opcode),
+                    );
+                }
+            }
+        }
+        self.camera_system.stats.requests_applied = self
+            .camera_system
+            .stats
+            .requests_applied
+            .saturating_add(applied);
+        self.camera_system.stats.requests_reported = self
+            .camera_system
+            .stats
+            .requests_reported
+            .saturating_add(reported);
+        if applied != 0 {
+            self.executed();
+        } else {
+            self.camera.unresolved_commands = self.camera.unresolved_commands.saturating_add(1);
+            self.diagnosed();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rail_armable(&mut self, assets: &mut dyn EventAssets) -> io::Result<bool> {
+        let map = self.map.displayed;
+        let has_rail = match assets.camera_rail_table(map)? {
+            Some(table) => table.armable(),
+            None => assets.camera_rail_pose(map, 0.0)?.is_some(),
+        };
+
+        Ok(has_rail || crate::camera_rail::RAIL_ARMS_WITHOUT_A_CAMERA)
+    }
+
+    fn run_rail_camera(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+    ) -> io::Result<Option<crate::camera_runtime::PosePair>> {
+        use crate::camera_rail;
+        let map = self.map.displayed;
+        self.camera_system.set_scene_map(map);
+        let Some(table) = assets.camera_rail_table(map)? else {
+            self.camera_system.rail_table_unresolved = true;
+            return Ok(None);
+        };
+        if !table.armable() {
+            return Ok(None);
+        }
+
+        let follow = camera::resolve_capture_character(0x26AC, self.policy.current_character);
+        let Some((player, land_camera)) = self
+            .actors
+            .find(u32::from(follow), 0)
+            .and_then(|id| self.actors.get(id))
+            .map(|actor| {
+                let position = actor.placement.position;
+                (
+                    [position.x, position.y, position.z],
+                    actor.floor.land_camera,
+                )
+            })
+        else {
+            self.camera_system.rail_player_unresolved = true;
+            return Ok(None);
+        };
+
+        let rail_number = (land_camera & 0xff) as u8;
+        if rail_number != 0 {
+            if let Some(forced) = table
+                .cameras
+                .iter()
+                .position(|facts| facts.index == rail_number)
+            {
+                self.camera_system.rail_forced = Some(forced);
+            }
+
+            if self.camera_system.rail_landscape_duration_pending {
+                let raw = ((land_camera >> 16) & 0xff) as u8;
+                self.camera_system.rail_switch_duration = match raw {
+                    0 => crate::camera_rail::RAIL_TRANSITION_DEFAULT_FRAMES,
+                    u8::MAX => 0.0,
+                    frames => f32::from(frames),
+                };
+            }
+        }
+        self.camera_system.rail_landscape_duration_pending = false;
+
+        let mut refused = false;
+        let forced = self.camera_system.rail_forced;
+        let solve = camera_rail::calcu_frame(&table, player, forced, |camera, frame| match assets
+            .camera_rail_sample(map, camera, frame)
+        {
+            Ok(Some(pose)) => Some(pose.target),
+            Ok(None) => {
+                refused = true;
+                None
+            }
+            Err(_) => {
+                refused = true;
+                None
+            }
+        });
+        let Some(solve) = solve else {
+            self.camera_system.rail_sample_refused |= refused;
+            return Ok(None);
+        };
+        self.camera_system.rail_sample_refused |= refused;
+        self.camera_system.rail_frame = solve.frame;
+        self.camera_system.rail_solve = Some(solve);
+        self.camera_system.stats.rail_rounds = self
+            .camera_system
+            .stats
+            .rail_rounds
+            .saturating_add(u64::from(solve.rounds));
+        if solve.rounds_exhausted {
+            self.camera_system.stats.rail_rounds_exhausted = self
+                .camera_system
+                .stats
+                .rail_rounds_exhausted
+                .saturating_add(1);
+        }
+        let facts = &table.cameras[solve.camera];
+        let sampled = assets.camera_rail_sample(map, solve.camera, solve.frame)?;
+        let incoming = camera_rail::rail_pose(facts, sampled);
+
+        if self.camera_system.rail_current != Some(solve.camera) {
+            let first = self.camera_system.rail_current.is_none();
+            let outgoing = crate::camera_runtime::PosePair {
+                camera: self
+                    .camera_system
+                    .system
+                    .current_value(crate::camera_runtime::MoveKind::CameraPosition),
+                target: self
+                    .camera_system
+                    .system
+                    .current_value(crate::camera_runtime::MoveKind::TargetPosition),
+            };
+            let outgoing_fov = self.camera_system.system.lens().angle_260;
+            self.camera_system.rail_current = Some(solve.camera);
+            let name = SceneCameraName {
+                selector: 1,
+                cut: u32::from(facts.index),
+                target: false,
+            };
+            let mut source = AssetCameraScene {
+                assets,
+                map,
+                frame: self.map.animation.frame,
+            };
+            let mut scene = camera::CameraScene {
+                source: &mut source,
+                screen: camera::DEFAULT_SCREEN,
+            };
+            let outcome = self.camera_system.apply(
+                crate::camera_runtime::CameraRequest::SelectCamera {
+                    selector: 1,
+                    cut: u32::from(facts.index),
+                },
+                &mut scene,
+                true,
+            );
+            if let CameraOutcome::SceneUnresolved(_) = outcome {
+                self.note_once_dynamic(
+                    format!("session.camera.rail_scene_unresolved:{}", name.cut),
+                    "session.camera.rail_scene_unresolved",
+                    format!(
+                        "rail camera total control process selected RailCam{:02} but get camera object resolves no scene position for it; the rail pose comes from the map's FAS and the transcribed half of select camera still ran",
+                        facts.index
+                    ),
+                    None,
+                );
+            }
+            let incoming_fov = self.camera_system.system.lens().angle_260;
+            let duration = if first {
+                self.camera_system.rail_duration
+            } else {
+                self.camera_system.rail_switch_duration
+            };
+            self.camera_system.rail_transition =
+                camera_rail::RailTransition::start(outgoing, outgoing_fov, incoming_fov, duration);
+        }
+        let Some(transition) = self.camera_system.rail_transition.as_mut() else {
+            return Ok(Some(incoming));
+        };
+        let sample = transition.run(incoming, sync);
+        self.camera_system.system.lens_mut().angle_260 = sample.fov;
+        if sample.finished {
+            self.camera_system.rail_transition = None;
+        }
+        Ok(Some(sample.pose))
+    }
+
+    pub fn run_camera(&mut self, assets: &mut dyn EventAssets, sync: f32) -> io::Result<()> {
+        let fast = self.particles.random().parts().0;
+        self.camera_system.system.set_noise_seed(fast.seed());
+        use crate::camera_runtime::CameraMode;
+
+        if std::mem::take(&mut self.pending_rail_arm) {
+            let armable = self.rail_armable(assets)?;
+            self.camera_system.system.move_camera_rail(armable);
+            if armable {
+                self.camera_system.rail_current = None;
+                self.camera_system.rail_solve = None;
+                self.camera_system.rail_frame = 0.0;
+                self.camera_system.rail_duration = 0.0;
+                self.camera_system.rail_switch_duration = -1.0;
+                self.camera_system.rail_forced = None;
+                self.camera_system.rail_landscape_duration_pending = true;
+                self.camera_system.rail_transition = None;
+            } else {
+                self.note_once(
+                    "session.camera.rail_unarmed_at_map_entry",
+                    "setting map calls move camera rail(true, 0.0f), and the debug build's start rail cam fails when no RailCam node was registered by add camera. USA retail has no such test and returns 1 unconditionally, so this arm belongs to a debug-build rule the shipped release does not take"
+                        .to_owned(),
+                    None,
+                );
+            }
+        }
+        let map = self.map.displayed;
+        let frame_at = self.camera_system.rail_frame;
+        let mode = self.camera_system.system.mode();
+        let rail = if matches!(mode, CameraMode::Rail) {
+            match self.run_rail_camera(assets, sync)? {
+                Some(pose) => Some(pose),
+                // No table, no player, or a refused sample: fall back on the
+                // provider's own single-pose hook, which is what the port had
+                // before the rail solve landed.
+                None => assets.camera_rail_pose(map, frame_at)?,
+            }
+        } else {
+            None
+        };
+        let animation = if matches!(mode, CameraMode::Animation) {
+            assets.camera_animation_pose(map, frame_at)?
+        } else {
+            None
+        };
+        if rail.is_some() {
+            self.camera_system.stats.rail_poses =
+                self.camera_system.stats.rail_poses.saturating_add(1);
+        }
+        if animation.is_some() {
+            self.camera_system.stats.animation_poses =
+                self.camera_system.stats.animation_poses.saturating_add(1);
+        }
+
+        let capture = if self.camera_system.wants_capture_source() {
+            self.camera_system
+                .capture_character
+                .and_then(|(character, variant)| {
+                    self.actors.find(u32::from(character), u32::from(variant))
+                })
+                .and_then(|id| self.actors.get(id))
+                .map(|actor| SessionCamera::captured_object(actor.placement.position, None))
+        } else {
+            None
+        };
+        if capture.is_some() {
+            self.camera_system.stats.capture_resolutions = self
+                .camera_system
+                .stats
+                .capture_resolutions
+                .saturating_add(1);
+        }
+
+        let option = self.camera_system.display_option;
+        let widescreen = option.widescreen();
+        let input = self
+            .camera_system
+            .tick_input_for_option(sync, option, capture, rail, animation);
+        let map_state = &mut self.map;
+        match self
+            .camera_system
+            .system
+            .run_with_orbit_scene(&input, |flags, target, eye| {
+                let root_y = if flags & 1 != 0 {
+                    if let Some(map) = map {
+                        let mut name = [0u8; 16];
+                        name[..4].copy_from_slice(b"Root");
+                        assets
+                            .background_node_matrix(
+                                map,
+                                &name,
+                                map_state.animation.evaluated_frame(),
+                                map_state.world_clock.day_frame(),
+                                &map_state.object_animation.frames,
+                                &mut map_state.background_pose,
+                            )?
+                            .map_or(0.0, |matrix| matrix[1][3])
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                let cross = if flags & 2 != 0 {
+                    assets.orbit_camera_cross_line(map, target, eye)?
+                } else {
+                    None
+                };
+                Ok((root_y, cross))
+            }) {
+            Ok(frame) => {
+                self.camera_system.frame = Some(frame);
+                if self.camera_system.first_frame.is_none() {
+                    self.camera_system.first_frame = Some(frame);
+                    self.camera_system.first_frame_tick = Some(self.tick);
+                }
+                self.camera_system.stats.frames = self.camera_system.stats.frames.saturating_add(1);
+
+                if let Some((name, bound)) = self.camera_system.pending_cut.take()
+                    && self.camera_system.cuts.len() < camera::MAX_CAMERA_CUTS
+                {
+                    let tick = self.tick;
+                    self.camera_system.cuts.push(camera::CameraCut {
+                        tick,
+                        name,
+                        bound,
+                        frame,
+                    });
+                }
+                self.camera.position = Vector3::new(frame.eye[0], frame.eye[1], frame.eye[2]);
+                self.camera.target =
+                    Vector3::new(frame.target[0], frame.target[1], frame.target[2]);
+                self.camera.fov = frame.angle_260;
+                self.camera.widescreen = widescreen;
+            }
+            Err(error) => {
+                self.note_once(
+                    "session.camera.frame_refused",
+                    format!(
+                        "make matrix refused this Run's pose: {error}. A degenerate direction (eye == target) or a zero half-angle tangent is a divide by zero in the engine too; the previous frame stands"
+                    ),
+                    None,
+                );
+            }
+        }
+
+        let day_colour = match map {
+            Some(map) => {
+                assets.sample_map_fog_colour(map, self.map.world_clock.current() as u32)?
+            }
+            None => None,
+        };
+        let sync_count = sync;
+        if let Some(word) = self
+            .camera_system
+            .system
+            .set_wld_fog_colour(day_colour, sync_count)
+        {
+            self.map.environment_colour = Some(word);
+        }
+
+        self.camera_system.rail_frame += sync;
+        let fast =
+            crate::particles::random::FastRandom::from_seed(self.camera_system.system.noise_seed());
+        self.particles.random_mut().set_fast_state(fast);
+        self.faces.set_fast_random_state(fast);
+        let diagnostics = self.camera_system.system.take_diagnostics();
+        for diagnostic in diagnostics {
+            self.note_camera(diagnostic, 0x51);
+        }
+        self.camera_fade_stage(sync);
+        Ok(())
+    }
+
+    fn camera_fade_stage(&mut self, _sync: f32) {
+        let Some(frame) = self.camera_system.frame else {
+            return;
+        };
+        self.stage_ids.clear();
+        self.stage_ids
+            .extend(self.actors.iter().map(|actor| actor.id));
+        for index in 0..self.stage_ids.len() {
+            let id = self.stage_ids[index];
+            let Some(actor) = self.actors.get_mut(id) else {
+                continue;
+            };
+
+            if actor.auto_rate.transparency_is_working(2) {
+                actor.camera_fade.value = actor.auto_rate.transparency(2);
+                continue;
+            }
+            actor.camera_fade.value = actor.auto_rate.transparency(2);
+            if !actor.data_attached
+                || matches!(
+                    actor.attachment,
+                    Some(crate::placement::Attachment::CharacterBone { .. })
+                )
+            {
+                continue;
+            }
+            let Some(walk) = actor.camera_walk else {
+                continue;
+            };
+            let hidden = crate::character_display::camera_intersects(
+                walk,
+                actor.placement.position.as_array(),
+                actor.placement.posture.yaw,
+                frame.eye,
+                false,
+            );
+
+            let instant = crate::character_display::take_instant(
+                &mut self.camera_display_instant,
+                usize::from(id.index),
+            );
+            let target = if hidden { 0.0 } else { 1.0 };
+            let duration = if instant { 0.0 } else { 6.0 };
+
+            for target_id in self.auto_rate_targets(id, true, false) {
+                let Some(target_actor) = self.actors.get_mut(target_id) else {
+                    continue;
+                };
+                target_actor.auto_rate.play_transparency(
+                    crate::auto_rate::TRANSPARENT_FLAG_KEEP_RUNNING,
+                    2,
+                    duration,
+                    None,
+                    target,
+                );
+                target_actor.camera_fade.value = target_actor.auto_rate.transparency(2);
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // The message family
+    // -----------------------------------------------------------------------
+
+    /// One `crate::message::MessageDiagnostic`, folded on its stable code.
+    fn note_message(&mut self, diagnostic: crate::message::MessageDiagnostic) {
+        let code = diagnostic.code();
+        self.note_once_dynamic(
+            format!("session.message.diagnostic:{code}"),
+            "session.message.diagnostic",
+            format!(
+                "the message runtime reports {code}: {diagnostic:?}. message-runtime.md §7 lists \
+                 the records it decodes and refuses to simulate"
+            ),
+            Some(0x89),
+        );
+    }
+
+    fn resolve_message_asset(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        mode: crate::message::AttachMode,
+        origin: RequestOrigin,
+        character: (u16, u16),
+        packet: u16,
+    ) -> io::Result<Option<crate::message::MessageAsset>> {
+        if mode == crate::message::AttachMode::None {
+            return match self.talk_resources.mode_zero_bytes() {
+                Some(bytes) => assets.fixed_message_asset_from_bytes(bytes, packet),
+                None => Ok(None),
+            };
+        }
+        if mode == crate::message::AttachMode::CharacterActData
+            && assets.character_file_source_owned()
+        {
+            let Some(id) = self
+                .actors
+                .find(u32::from(character.0), u32::from(character.1))
+            else {
+                return Ok(None);
+            };
+            let Some(bytes) = self.resident_action_member(id, 1)? else {
+                return Ok(None);
+            };
+            let mut asset = assets.fixed_message_asset_from_bytes(&bytes, packet)?;
+            if let Some(asset) = asset.as_mut() {
+                asset.resource_bytes = Some(bytes);
+            }
+            return Ok(asset);
+        }
+        let action = self
+            .actors
+            .find(u32::from(character.0), u32::from(character.1))
+            .and_then(|id| self.actors.get(id))
+            .and_then(|actor| actor.action);
+        if mode == crate::message::AttachMode::CharacterActData
+            && let Some(action) = action
+        {
+            assets.character_action_message_asset(character, action, packet)
+        } else {
+            assets.message_asset(
+                mode,
+                self.event_file.unwrap_or(-1),
+                origin.script,
+                self.map.data_map(),
+                character,
+                packet,
+            )
+        }
+    }
+
+    fn message_command(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: RequestOrigin,
+        command: &DecodedCommand,
+        resolved_character: Option<(u16, u16)>,
+        script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
+    ) -> io::Result<()> {
+        self.messages.last_opcode = Some(command.opcode);
+        match command.opcode {
+            0x88 => {
+                if !assets.fixed_message_source_owned() {
+                    self.refuse_accuracy(
+                        "WG13",
+                        "fixed-message source metadata has no owner".to_owned(),
+                    );
+                    return Ok(());
+                }
+                let number = command.word(0)? as u16;
+                if let Some(span) = assets.fixed_message_span(number)? {
+                    self.sync_talk_window_owner();
+                    let result = self.talk_resources.load_fixed(
+                        number,
+                        span,
+                        talk_resources::LoadAdmission::Pending,
+                    );
+                    let close = match result {
+                        talk_resources::LoadResult::Started { closed_window, .. }
+                        | talk_resources::LoadResult::Ready { closed_window }
+                        | talk_resources::LoadResult::Refused { closed_window } => closed_window,
+                        talk_resources::LoadResult::Reused => false,
+                    };
+                    if close {
+                        self.release_talk_window(assets);
+                    }
+                }
+                self.executed();
+                Ok(())
+            }
+            0x1b => self.window_dispatch(assets, origin, command, script_values),
+            0x89 => {
+                let defaults = talk::slot_speaker(self.slot_defaults);
+                let request = match TalkRmfRequest::decode(command, defaults) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        self.note_once(
+                            "session.message.decode_refused",
+                            format!("opcode 0x89's operands could not be decoded: {error}"),
+                            Some(0x89),
+                        );
+                        self.messages.unresolved_commands =
+                            self.messages.unresolved_commands.saturating_add(1);
+                        self.diagnosed();
+                        return Ok(());
+                    }
+                };
+                let character = (request.character.character, request.character.variant);
+
+                let asset = if request.attach_mode == crate::message::AttachMode::None {
+                    let Some(bytes) = self.talk_resources.mode_zero_bytes().cloned() else {
+                        self.talk.stats.packets_unresolved =
+                            self.talk.stats.packets_unresolved.saturating_add(1);
+                        self.executed();
+                        return Ok(());
+                    };
+                    assets.fixed_message_asset_from_bytes(&bytes, request.packet)?
+                } else {
+                    self.resolve_message_asset(
+                        assets,
+                        request.attach_mode,
+                        origin,
+                        character,
+                        request.packet,
+                    )?
+                };
+                let Some(asset) = asset else {
+                    self.talk.stats.packets_unresolved =
+                        self.talk.stats.packets_unresolved.saturating_add(1);
+                    self.note_once_dynamic(
+                        format!(
+                            "session.message.packet_unresolved:{:?}",
+                            request.attach_mode
+                        ),
+                        "session.message.packet_unresolved",
+                        format!(
+                            "AttachMessageData mode {:?} (0x002E5830) selected no RMF packet {}",
+                            request.attach_mode, request.packet
+                        ),
+                        Some(0x89),
+                    );
+                    self.messages.unresolved_commands =
+                        self.messages.unresolved_commands.saturating_add(1);
+                    self.diagnosed();
+                    return Ok(());
+                };
+                self.sync_talk_window_owner();
+                if request.attach_mode != crate::message::AttachMode::None {
+                    if let Some(bytes) = asset.resource_bytes.as_ref() {
+                        let identity = match request.attach_mode {
+                            crate::message::AttachMode::ScriptMessages => origin.script,
+                            crate::message::AttachMode::MapMessages => 0,
+                            crate::message::AttachMode::CharacterActData => u32::from(character.0),
+                            crate::message::AttachMode::None => unreachable!(),
+                        };
+                        if self
+                            .talk_resources
+                            .attach_ready(
+                                request.attach_mode.file_slot() as u8,
+                                identity,
+                                bytes.clone(),
+                            )
+                            .is_none()
+                        {
+                            if request.attach_mode == crate::message::AttachMode::CharacterActData
+                                && !assets.character_file_source_owned()
+                                && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+                            {
+                                self.refuse_accuracy(
+                                    "WG13",
+                                    "active character-action RMF pointer identity after packing selection is unowned".to_owned(),
+                                );
+                            } else {
+                                self.executed();
+                            }
+                            return Ok(());
+                        }
+                    } else if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+                        self.refuse_accuracy(
+                            "WG13",
+                            "Command89 attachment provider omitted its complete RMF resource"
+                                .to_owned(),
+                        );
+                        return Ok(());
+                    }
+                }
+
+                if self.talk.runtime.window_open() {
+                    self.release_talk_window(assets);
+                    self.talk_resources.close_window();
+                }
+                let tick = self.tick;
+                self.talk.runtime.set_accuracy_boundary(
+                    self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict,
+                    tick,
+                );
+                let opened =
+                    self.talk
+                        .start_asset(&request, asset, tick, self.policy.current_character)?;
+                if opened {
+                    self.talk.origin_script = Some(origin.script);
+                    self.talk_resources
+                        .open_window(request.attach_mode.file_slot() as u8);
+                }
+
+                self.drain_message_events();
+                if opened {
+                    self.calc_cam_side();
+                }
+                let diagnostics = std::mem::take(&mut self.talk.diagnostics);
+                for diagnostic in diagnostics {
+                    self.note_message(diagnostic);
+                }
+                if !opened && !self.talk.runtime.window_open() {
+                    self.note_once(
+                        "session.message.empty_packet",
+                        "first code process handed rmf start a NULL first record, so rmf exit ran and the window never opened"
+                            .to_owned(),
+                        Some(0x89),
+                    );
+                }
+                self.talk.stats.requests_applied =
+                    self.talk.stats.requests_applied.saturating_add(1);
+                self.executed();
+                Ok(())
+            }
+            0x8a => {
+                let request = match crate::message::WindowModeRequest::decode(command) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        self.note_once(
+                            "session.message.decode_refused",
+                            format!("opcode 0x8a's argument could not be decoded: {error}"),
+                            Some(0x8a),
+                        );
+                        self.diagnosed();
+                        return Ok(());
+                    }
+                };
+                use crate::message::obi::message as obi_message;
+
+                self.obi_send(obi_message::PUBLISH_RESULT);
+                let published = self.messages.obi_window_result;
+
+                let argument = if request.config_dependent {
+                    if published >= 2 {
+                        self.talk.stats.requests_applied =
+                            self.talk.stats.requests_applied.saturating_add(1);
+                        self.executed();
+                        return Ok(());
+                    }
+                    u8::from(published != 1)
+                } else {
+                    request.argument
+                };
+
+                if self.pending_event_values.len() < crate::actors::ACTOR_SLOTS {
+                    let value = u32::from_ne_bytes(published.to_ne_bytes());
+                    self.pending_event_values.push((18, value));
+                }
+
+                self.obi_send(obi_message::START);
+                self.obi_send(if argument & 0x7F != 0 {
+                    obi_message::RAISE
+                } else {
+                    obi_message::LOWER
+                });
+                if argument & 0x80 != 0 {
+                    self.obi_send(obi_message::SET_HEIGHT);
+                }
+                self.talk.stats.requests_applied =
+                    self.talk.stats.requests_applied.saturating_add(1);
+                self.executed();
+                Ok(())
+            }
+            0x8b => {
+                let defaults = talk::slot_speaker(self.slot_defaults);
+                let mut request = match crate::message::BustupDisplay::decode(command, defaults) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        self.note_once(
+                            "session.message.decode_refused",
+                            format!("opcode 0x8b's operands could not be decoded: {error}"),
+                            Some(0x8b),
+                        );
+                        self.diagnosed();
+                        return Ok(());
+                    }
+                };
+                if let Some((character, variant)) = resolved_character {
+                    request.character = crate::message::SpeakerEntry { character, variant };
+                }
+
+                let tick = self.tick;
+                let clone = (request.bustup_mode() == 1)
+                    .then(|| {
+                        self.attach_bustup_clone(
+                            request.character,
+                            request.bustup_slot(),
+                            request.bustup_variant(),
+                        )
+                    })
+                    .flatten();
+                self.messages.bustup.disp(
+                    tick,
+                    request.character,
+                    request.bustup_slot(),
+                    request.bustup_mode(),
+                    request.bustup_variant(),
+                    request.fade,
+                    0x002F_87B0,
+                    clone,
+                );
+                self.drain_bustup_clones();
+                self.note_once(
+                    "session.message.bustup_is_a_character_clone",
+                    format!(
+                        "opcode 0x8b calls bustup disp(character {}, slot {}, mode {}, variant {}, fade {}). The portrait is not a texture: init makes it with create clone character(chara, 256, id | 0xF0) and draws the clone through the camera set bustup camera parameter configures - field of view 0.5236, aspect 4/3 * 15/14 * h/w, GS Z window. This session owns the whole talk bustup state and no clone, so the slot, the pose and the fade are applied and no geometry is invented",
+                        request.character.character,
+                        request.bustup_slot(),
+                        request.bustup_mode(),
+                        request.bustup_variant(),
+                        request.fade
+                    ),
+                    Some(0x8b),
+                );
+                self.talk.stats.requests_applied =
+                    self.talk.stats.requests_applied.saturating_add(1);
+                self.executed();
+                Ok(())
+            }
+            _ => {
+                if command.opcode == 0x88
+                    && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+                {
+                    let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                        "WG13",
+                        "talk_load_data message attachment has no owner",
+                        self.tick,
+                    );
+                    fault.opcode = Some(command.opcode);
+                    fault.offset = Some(command.offset);
+                    return Err(fault.into_error());
+                }
+                self.messages.unresolved_commands =
+                    self.messages.unresolved_commands.saturating_add(1);
+                self.unowned_family("message", command);
+                Ok(())
+            }
+        }
+    }
+
+    fn window_dispatch(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: RequestOrigin,
+        command: &DecodedCommand,
+        mut script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
+    ) -> io::Result<()> {
+        use crate::message::window::{PlainAttach, WindowParam, message as window_message};
+        let defaults = talk::slot_speaker(self.slot_defaults);
+        let dispatch = match crate::message::WindowDispatch::decode(
+            command,
+            (defaults.character, defaults.variant),
+        ) {
+            Ok(dispatch) => dispatch,
+            Err(error) => {
+                self.note_once(
+                    "session.message.decode_refused",
+                    format!("opcode 0x1b's operands could not be decoded: {error}"),
+                    Some(0x1b),
+                );
+                self.messages.unresolved_commands =
+                    self.messages.unresolved_commands.saturating_add(1);
+                self.diagnosed();
+                return Ok(());
+            }
+        };
+        // Message 7 only reaches a class if its process exists. Keep the
+        // manager's native absent-window no-op, and qualify window 20's
+        // already-member/absent-member abort before refusing its missing work.
+        if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+            let missing = match &dispatch.param {
+                WindowParam::EventChrInOut { character, flags }
+                    if self.messages.windows.get(20).is_some() =>
+                {
+                    let party = self.session_seed.as_ref().map(|seed| {
+                        crate::message::camp_windows::party_list(&seed.state.config.party())
+                    });
+                    match party {
+                        Some(party) => {
+                            use crate::message::camp_windows::{ChrInOutArm, chr_in_out_arm};
+                            match chr_in_out_arm(flags[2], flags[1], *character, &party) {
+                                ChrInOutArm::Abort
+                                | ChrInOutArm::Select
+                                | ChrInOutArm::InChrDisp
+                                | ChrInOutArm::OutChrDisp
+                                | ChrInOutArm::PartyBreakup => None,
+                            }
+                        }
+                        None => Some((
+                            "WG01",
+                            "live event-party window has no party-state admission input",
+                        )),
+                    }
+                }
+                _ => None,
+            };
+            if let Some((finding, form)) = missing {
+                let mut fault = crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
+                fault.opcode = Some(command.opcode);
+                fault.offset = Some(command.offset);
+                return Err(fault.into_error());
+            }
+        }
+        if let WindowParam::Plain {
+            attach: Some(attach),
+        } = &dispatch.param
+            && matches!(attach, PlainAttach::WarpCharacterActData)
+        {
+            let region_number = self.session_seed.as_ref().and_then(|seed| {
+                crate::message::warp::region(seed.state.config.warp_location_code())
+            });
+            self.messages.windows.set_warp_name(None);
+
+            let actor_id = self
+                .actors
+                .find(u32::from(defaults.character), u32::from(defaults.variant));
+            let action_bytes = if assets.character_file_source_owned() {
+                match actor_id {
+                    Some(id) => self.resident_action_member(id, 1)?,
+                    None => None,
+                }
+            } else {
+                let action = actor_id
+                    .and_then(|id| self.actors.get(id))
+                    .and_then(|actor| actor.action);
+                match action {
+                    Some(action) => assets.character_action_message_bytes(
+                        (defaults.character, defaults.variant),
+                        action,
+                    )?,
+                    None => None,
+                }
+            };
+            if let Some(bytes) = action_bytes {
+                let identity = u32::from(defaults.character);
+                if self
+                    .talk_resources
+                    .attach_ready(0, identity, bytes)
+                    .is_none()
+                    && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+                {
+                    let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                        "WG03",
+                        "warp action RMF cannot replace an active dialogue runtime slot",
+                        self.tick,
+                    );
+                    fault.opcode = Some(command.opcode);
+                    fault.offset = Some(command.offset);
+                    return Err(fault.into_error());
+                }
+            } else if assets.character_file_source_owned()
+                && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+            {
+                let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                    "WG03",
+                    "warp caller has no resident actor action RMF",
+                    self.tick,
+                );
+                fault.opcode = Some(command.opcode);
+                fault.offset = Some(command.offset);
+                return Err(fault.into_error());
+            }
+            let source_region = match region_number {
+                Some(number) => assets.warp_region(number)?,
+                None => None,
+            };
+            if source_region.is_none()
+                && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+            {
+                let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                    "WG03",
+                    "warp OtherData 8 point/name members are unavailable",
+                    self.tick,
+                );
+                fault.opcode = Some(command.opcode);
+                fault.offset = Some(command.offset);
+                return Err(fault.into_error());
+            }
+            let selected = source_region.as_ref().map_or_else(Vec::new, |source| {
+                if region_number != Some(1)
+                    || self
+                        .session_seed
+                        .as_ref()
+                        .is_some_and(|seed| seed.state.flags.get(787))
+                {
+                    return Vec::new();
+                }
+                source.selected_ids(|flag| {
+                    self.session_seed
+                        .as_ref()
+                        .is_some_and(|seed| seed.state.flags.get(u32::from(flag)))
+                })
+            });
+            let cursor_ids: Vec<u16> = selected
+                .iter()
+                .copied()
+                .filter(|id| {
+                    !self
+                        .session_seed
+                        .as_ref()
+                        .is_some_and(|seed| seed.state.flags.get(4657 + u32::from(*id)))
+                })
+                .collect();
+            let mut names = Vec::with_capacity(selected.len());
+            let metrics = if source_region.is_none() {
+                None
+            } else {
+                Some(assets.glyph_metrics()?)
+            };
+            for point in source_region.iter().flat_map(|source| &source.points) {
+                let Some(source) = source_region
+                    .as_ref()
+                    .filter(|_| matches!(point.kind, 2 | 3))
+                else {
+                    names.push(None);
+                    continue;
+                };
+                let packet_number = crate::message::warp::name_packet(point.map);
+                let asset =
+                    assets.fixed_message_asset_from_bytes(&source.name_rmf, packet_number)?;
+                let page = if let Some(asset) = asset {
+                    let packet = crate::message::MessagePacket::parse(
+                        usize::from(packet_number),
+                        &asset.packet,
+                        crate::message::PageStyle::default(),
+                        talk::MAX_PACKET_TOKENS,
+                    )?;
+                    match metrics.as_ref().and_then(|metrics| metrics.font()) {
+                        Some(font) => Some(packet.simple_page(
+                            [0, 0],
+                            crate::message::PageStyle::default().dimensions,
+                            &crate::message::SpacingTable::new(font),
+                        )),
+                        None => Some(packet.simple_page(
+                            [0, 0],
+                            crate::message::PageStyle::default().dimensions,
+                            &crate::message::FixedPitch,
+                        )),
+                    }
+                } else {
+                    None
+                };
+                names.push(page);
+            }
+            self.messages.windows.session_warp_base = source_region
+                .as_ref()
+                .filter(|_| matches!(region_number, Some(0 | 2)))
+                .map(|points| {
+                    let seed = self.session_seed.as_ref();
+                    let location = seed.map_or(0, |seed| seed.state.config.warp_location_code());
+                    let targets = seed.map_or([0; 4], |seed| seed.state.config.map_icon_targets());
+                    let yaw = seed
+                        .and_then(|seed| {
+                            self.actors
+                                .find_any_variant(u32::from(seed.state.config.current_character()))
+                        })
+                        .and_then(|id| self.actors.get(id))
+                        .map(|actor| actor.placement.posture.yaw);
+                    let mut base = game_mode::MapCamp::new(location);
+                    base.attach_source(
+                        points,
+                        self.messages.windows.session_map,
+                        yaw,
+                        targets,
+                        |id| seed.is_some_and(|seed| seed.state.flags.get(id)),
+                    );
+                    base
+                });
+            self.messages
+                .windows
+                .set_warp_region(source_region, selected, names);
+            self.messages.windows.set_warp_cursor_ids(cursor_ids);
+        }
+        if matches!(dispatch.param, WindowParam::Ignored) {
+            self.note_once_dynamic(
+                format!("session.window.no_parameter_arm:{}", dispatch.window),
+                "session.window.no_parameter_arm",
+                format!(
+                    "opcode 0x1b's message-7 beq chain has no arm for window {}, so the handler falls through to and sends nothing",
+                    dispatch.window
+                ),
+                Some(0x1b),
+            );
+        }
+        let mut param = dispatch.param;
+        self.resolve_window_item_parameter(&mut param, script_values.as_deref());
+        if dispatch.window == 17
+            && dispatch
+                .sends()
+                .iter()
+                .any(|send| send.message == window_message::START)
+        {
+            let mut packets = std::collections::BTreeMap::new();
+            for packet in 0u16..=84 {
+                if let Some(asset) = self.resolve_message_asset(
+                    assets,
+                    crate::message::AttachMode::ScriptMessages,
+                    origin,
+                    (defaults.character, defaults.variant),
+                    packet,
+                )? {
+                    packets.insert(packet, asset);
+                }
+            }
+            self.messages.windows.set_training_packets(packets);
+        }
+        if dispatch.window == 18 {
+            let location = self
+                .session_seed
+                .as_ref()
+                .map_or(0, |seed| seed.state.config.warp_location_code());
+            let blocked = self
+                .session_seed
+                .as_ref()
+                .is_some_and(|seed| seed.state.flags.get(787));
+            let fade = self.fade.get(0).is_some_and(|effect| effect.working() == 1);
+            self.messages
+                .windows
+                .set_warp_session(location, blocked, fade);
+        }
+        for send in dispatch.sends() {
+            let carried = if send.with_param { Some(&param) } else { None };
+            if dispatch.window == 17 && matches!(send.message, 1 | 11) {
+                if let Some(seed) = self.session_seed.as_ref() {
+                    let flags = script_values.as_deref().map(|values| values.flags());
+                    let (weapon, states) = training_window_session(seed, flags)?;
+                    self.messages.windows.set_training_session(weapon, states);
+                }
+            }
+            if dispatch.window == 1 && matches!(send.message, 6 | 11) {
+                let current = script_values
+                    .as_deref_mut()
+                    .map(|values| values.get(19))
+                    .transpose()?;
+                let flags = script_values.as_deref().map(|values| values.flags());
+                self.prepare_mission_window(current, flags);
+            }
+            self.window_send(dispatch.window, send.message, carried);
+            if dispatch.window == 18 && send.message == window_message::OPEN {
+                self.warp_preparation_owner = script_values.as_deref().and_then(|values| {
+                    self.messages.windows.get(18).and_then(|window| {
+                        values.preparation_caller(command.offset, window.opened_tick)
+                    })
+                });
+                assets.hint_map_preparation(None, self.tick)?;
+            }
+            if dispatch.window == 24 && send.message == window_message::SET_PARAMETER {
+                self.prepare_event_item_parameter()?;
+            }
+            if dispatch.window == 10 && send.message == window_message::SET_PARAMETER {
+                self.apply_field_item_get_grant()?;
+            }
+        }
+        if let WindowParam::MessageBox(box_param) = &param {
+            let box_param = *box_param;
+            self.attach_message_box_text(assets, origin, &box_param)?;
+        }
+
+        if dispatch.sends().iter().any(|send| {
+            (dispatch.window == 1 && send.message == 6)
+                || matches!(
+                    send.message,
+                    window_message::PUBLISH_RESULT | window_message::WINDOW_STATUS
+                )
+        }) {
+            let value = u32::from_ne_bytes(self.messages.obi_window_result.to_ne_bytes());
+            if let Some(values) = script_values {
+                values.set(18, value);
+            } else if self.pending_event_values.len() < crate::actors::ACTOR_SLOTS {
+                self.pending_event_values.push((18, value));
+            }
+        }
+        self.talk.stats.requests_applied = self.talk.stats.requests_applied.saturating_add(1);
+        self.executed();
+        Ok(())
+    }
+
+    fn attach_message_box_text(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: RequestOrigin,
+        param: &crate::message::window::MessageBoxParam,
+    ) -> io::Result<()> {
+        use crate::message::layout::{
+            Dimensions, FixedPitch, GlyphMetrics, LaidPage, PageStyle, SpacingTable, line_height,
+        };
+        use crate::message::window::{self, BoxTextBlock};
+        use crate::message::{AttachMode, MessagePacket};
+        if let Some(reason) = self.talk.attach_font(assets) {
+            self.note_once(
+                "session.message.spacing_table_unavailable",
+                reason,
+                Some(0x1b),
+            );
+        }
+        let mode = AttachMode::from_bits((param.message_data & 3) as u8);
+        let packet = (param.field_08 & 0xFFFF) as u16;
+        let defaults = talk::slot_speaker(self.slot_defaults);
+        let character = (defaults.character, defaults.variant);
+        let main_bytes = self
+            .resolve_message_asset(assets, mode, origin, character, packet)?
+            .map(|asset| asset.packet.to_vec());
+        let option_bytes = self
+            .resolve_message_asset(assets, mode, origin, character, packet.saturating_add(1))?
+            .map(|asset| asset.packet.to_vec());
+        let Some(main_bytes) = main_bytes else {
+            self.note_once(
+                "session.window.message_packet_unresolved",
+                format!(
+                    "message box window run stage 1 lays attach message data mode {mode:?} packet {packet} through rmf start simple; the asset provider answered nothing, so the box has no text and its frame keeps the empty extent"
+                ),
+                Some(0x1b),
+            );
+            return Ok(());
+        };
+
+        let style = PageStyle {
+            speed: 0,
+            colour: window::BOX_TEXT_COLOUR,
+            shadow: 0,
+            font_page: 1,
+            dimensions: Dimensions {
+                width: window::BOX_TEXT_DIMENSIONS[0],
+                height: window::BOX_TEXT_DIMENSIONS[1],
+            },
+        };
+        let font = self.talk.font().cloned();
+        let table = font.as_ref().map(SpacingTable::new);
+        let metrics: &dyn GlyphMetrics = match table.as_ref() {
+            Some(table) => table,
+            None => &FixedPitch,
+        };
+        let main_packet = MessagePacket::parse(
+            usize::from(packet),
+            &main_bytes,
+            style,
+            crate::world::talk::MAX_PACKET_TOKENS,
+        )?;
+        let mut main_page = main_packet.simple_page_with_style([0, -4], style, metrics);
+        let main_lines = window::repitch_lines(&mut main_page);
+        let mut option_page = LaidPage::default();
+        let mut option_lines = 0u32;
+        if let Some(bytes) = option_bytes.as_ref() {
+            let parsed = MessagePacket::parse(
+                usize::from(packet.saturating_add(1)),
+                bytes,
+                style,
+                crate::world::talk::MAX_PACKET_TOKENS,
+            )?;
+            option_page = parsed.simple_page_with_style([0, -4], style, metrics);
+            option_lines = window::repitch_lines(&mut option_page);
+        }
+        let first_height = |page: &LaidPage| {
+            page.lines
+                .first()
+                .map_or(0, |line| line_height(line.dimensions))
+        };
+        let main_block = BoxTextBlock {
+            width: main_page.extent[0],
+            lines: main_lines,
+            first_line_height: first_height(&main_page),
+        };
+        let mut option_block = BoxTextBlock {
+            width: option_page.extent[0],
+            lines: option_lines,
+            first_line_height: first_height(&option_page),
+        };
+
+        let plain = self
+            .messages
+            .windows
+            .get(crate::message::window::MESSAGE_BOX_ID)
+            .and_then(|process| match &process.state {
+                crate::message::window::WindowProcessState::MessageBox(window) => {
+                    Some(window.kind == crate::message::window::box_kind::PLAIN)
+                }
+                _ => None,
+            })
+            .unwrap_or(false);
+        if plain || option_lines == 0 {
+            option_block = BoxTextBlock::default();
+            option_page = LaidPage::default();
+        }
+        let layout = window::message_box_layout(
+            main_block,
+            option_block,
+            param.field_15,
+            param.field_14 != 0,
+            window::BOX_EMBLEM_SIZE,
+            if option_block.lines == 0 {
+                [0, 0]
+            } else {
+                window::BOX_DECORATION_SIZE
+            },
+            param.cursor,
+        );
+        window::translate_page(&mut main_page, layout.text_origin);
+        window::translate_page(&mut option_page, layout.option_origin);
+        if !self.messages.windows.attach_message_box_text(
+            main_page,
+            option_page,
+            main_block,
+            option_block,
+        ) {
+            self.note_once(
+                "session.window.message_packet_unresolved",
+                "opcode 0x1b's id-9 arm resolved its packets but no message box window process is live to receive them (start window process refused the id)"
+                    .to_owned(),
+                Some(0x1b),
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync_save_load_audio(&mut self) {
+        if !self.field_active {
+            return;
+        }
+        for request in self
+            .messages
+            .windows
+            .take_save_load_bgm_requests(self.audio.bgm_playing_bank)
+        {
+            self.audio.apply(&request);
+            self.push_audio_request(request);
+            self.audio.last_request_tick = Some(self.tick);
+        }
+    }
+
+    fn window_send(
+        &mut self,
+        window: u32,
+        message: i32,
+        param: Option<&crate::message::WindowParam>,
+    ) -> bool {
+        let tick = self.tick;
+
+        self.messages.windows.result = self.messages.obi_window_result;
+        let handled = self.messages.windows.send(tick, window, message, param);
+        self.sync_save_load_audio();
+        self.messages.obi_window_result = self.messages.windows.result;
+        self.window_list_changed();
+        handled
+    }
+
+    /// Keep `MessageState::open_windows` in step with the manager, obi
+    /// included.
+    fn window_list_changed(&mut self) {
+        let mut live = self.messages.windows.open_ids();
+        if self.messages.obi.running {
+            live.push(crate::message::OBI_WINDOW);
+        }
+        // Preserve the shared native process-list order across the separate
+        // Obi and ordinary-window owners. New processes append at creation.
+        self.messages.open_windows.retain(|id| live.contains(id));
+        for id in live {
+            if !self.messages.open_windows.contains(&id) {
+                self.messages.open_windows.push(id);
+            }
+        }
+    }
+
+    pub fn push_window_input(&mut self, input: crate::message::WindowInput) {
+        self.messages.windows.push_input(input);
+    }
+
+    /// Modal ownership remains with an opening/closing window, even before
+    /// it accepts a press; a held confirm must not leak into field control.
+    /// Resident field HUD windows do not take ownership.
+    #[must_use]
+    pub fn input_context(&self) -> crate::pad::InputContext {
+        use crate::pad::InputContext;
+        if self.game_mode.menu.active && self.game_mode.menu.map.is_some()
+            || self.messages.windows.get(18).is_some_and(|process| {
+                matches!(&process.state, crate::message::WindowProcessState::CampStyle(window)
+                    if window.frame == crate::message::window_camp::camp_state::ON)
+            })
+        {
+            return InputContext::FreeCursor;
+        }
+        if self.field_has_modal_window() {
+            InputContext::Menus
+        } else if self.talk.runtime.window_open()
+            || self.talk_action_running
+            || !self.field_active
+            || self.map.time_transition.is_some()
+            || self.persons.rebuild_stage != 0
+            || self
+                .session_seed
+                .as_ref()
+                .is_some_and(|s| s.state.flags.get(0) || s.state.flags.get(99))
+        {
+            InputContext::DialogueEvents
+        } else {
+            InputContext::Overworld
+        }
+    }
+
+    /// Whether a live window, camp cursor or choice balloon owns button input.
+    #[must_use]
+    pub fn window_accepting_input(&self) -> bool {
+        self.game_mode.menu.active
+            || self.messages.windows.accepting_input()
+            || self.talk.runtime.balloon_accepting_input()
+    }
+
+    fn calc_cam_side(&mut self) {
+        let camera_position = self.camera.position.as_array();
+
+        let target = self.camera.target.as_array();
+        let look = [
+            target[0] - camera_position[0],
+            target[1] - camera_position[1],
+            target[2] - camera_position[2],
+        ];
+        let speakers: Vec<crate::message::SpeakerEntry> = self.talk.speakers.clone();
+        let worlds: Vec<Option<[f32; 3]>> = speakers
+            .iter()
+            .map(|entry| {
+                self.actors
+                    .find(u32::from(entry.character), u32::from(entry.variant))
+                    .or_else(|| self.actors.find_any_variant(u32::from(entry.character)))
+                    .and_then(|id| self.actors.get(id))
+                    .map(|actor| actor.placement.position.as_array())
+            })
+            .collect();
+        let table = crate::message::bustup::camera_side_table(camera_position, look, &worlds);
+        self.talk.runtime.set_camera_side(table);
+
+        let settled: Vec<bool> = speakers
+            .iter()
+            .map(|entry| {
+                self.messages
+                    .bustup
+                    .search(*entry)
+                    .is_some_and(|(_, bustup)| bustup.settled())
+            })
+            .collect();
+        self.talk
+            .runtime
+            .seed_release_counts(&|index| settled.get(index).copied().unwrap_or(false));
+    }
+
+    fn bustup_slot(&mut self, parameter: u8, index: usize, opcode: u8) -> u8 {
+        if parameter != crate::message::bustup::SLOT_FROM_TABLE {
+            return parameter;
+        }
+        match self.talk.runtime.camera_side(index) {
+            Some(side) => crate::message::bustup::slot_from_camera_side(side),
+            None => {
+                self.note_once(
+                    "session.bustup.camera_side_missing",
+                    "create bustup's 0xFF parameter reads dialogue runtime+0x1D0 + index, which calcu cam side fills at rmf start. This speaker has no row — the packet's speaker table was empty when the dialogue opened — so the console's own negative default, slot 0, is used"
+                        .to_owned(),
+                    Some(opcode),
+                );
+                0
+            }
+        }
+    }
+
+    fn attach_bustup_clone(
+        &mut self,
+        character: crate::message::SpeakerEntry,
+        slot: u8,
+        variant: u8,
+    ) -> Option<crate::message::bustup::CloneAttachment> {
+        if self.messages.bustup.suspended || self.messages.bustup.search(character).is_some() {
+            return None;
+        }
+        let source = self
+            .actors
+            .find(u32::from(character.character), u32::from(character.variant))
+            .or_else(|| self.actors.find_any_variant(u32::from(character.character)))?;
+        let offsets = self
+            .actors
+            .get(source)
+            .and_then(|actor| actor.bustup_offsets);
+        let tick = self.tick;
+        let before: Vec<_> = self.actors.iter().map(|a| a.id).collect();
+        let outcome = match self.actors.create_clone(
+            source,
+            crate::actors::CLONE_WITH_CHILDREN,
+            crate::message::bustup::CLONE_ID,
+            tick,
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if let Some(gap) = error
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<crate::accuracy::UnsupportedBehavior>())
+                {
+                    self.refuse_accuracy(&gap.finding, gap.form.clone());
+                }
+                self.note_once("session.bustup.clone_error", error.to_string(), Some(0x8b));
+                return None;
+            }
+        };
+        let crate::actors::CloneOutcome::Created(clone) = outcome else {
+            self.note_once(
+                "session.bustup.clone_refused",
+                format!(
+                    "create clone character refused a bust-up clone of character {}: {outcome:?}. A source with no attached model ([chara+0x58] == 0) and a source that is itself a clone are the console's own two refusals",
+                    character.character
+                ),
+                Some(0x8b),
+            );
+            return None;
+        };
+        let created: Vec<_> = self
+            .actors
+            .iter()
+            .filter(|a| !before.contains(&a.id))
+            .map(|a| a.id)
+            .collect();
+        for id in created {
+            if self.equipment_lists.get(usize::from(id.index)).is_none() {
+                if let Err(error) = self.equipment_character_created(id) {
+                    self.refuse_accuracy(
+                        "P24",
+                        format!("bustup equipment creation failed: {error}"),
+                    );
+                    return None;
+                }
+            }
+        }
+
+        if let Some(actor) = self.actors.get_mut(clone) {
+            actor.placement = crate::placement::Placement::default();
+            actor.rotate = crate::movement::CharacterRotate::new(
+                crate::placement::Placement::default().posture,
+            );
+            actor.display_world = None;
+            actor.render.differential_motion = false;
+            actor.render.hierarchy_transform = true;
+
+            actor.floor.attribute = u32::MAX;
+            actor.floor.landscape_follow = false;
+        }
+        self.configure_bustup_clone_tree(clone, slot, variant);
+        Some(crate::message::bustup::CloneAttachment {
+            actor: clone,
+            offsets,
+        })
+    }
+
+    fn configure_bustup_clone_tree(&mut self, root: ActorId, slot: u8, variant: u8) {
+        let scissor = crate::message::bustup::clone_scissor(variant);
+        for id in self.auto_rate_targets(root, true, false) {
+            if let Some(actor) = self.actors.get_mut(id) {
+                actor.fog = false;
+                actor.specified_camera = Some(slot & 1);
+                actor.scissor = scissor;
+            }
+        }
+    }
+
+    fn drain_bustup_clones(&mut self) {
+        fn delete_tree(
+            world: &mut World,
+            id: ActorId,
+            visited: &mut Vec<ActorId>,
+        ) -> io::Result<()> {
+            if visited.contains(&id) || visited.len() >= crate::actors::ACTOR_SLOTS {
+                return Ok(());
+            }
+            visited.push(id);
+            let children: Vec<_> = world
+                .actors
+                .iter()
+                .filter_map(|actor| match actor.attachment {
+                    Some(crate::placement::Attachment::CharacterBone { parent, .. })
+                        if parent == id =>
+                    {
+                        Some(actor.id)
+                    }
+                    _ => None,
+                })
+                .collect();
+            for child in children {
+                delete_tree(world, child, visited)?;
+            }
+            world.remove_actor(id)?;
+            Ok(())
+        }
+        for clone in self.messages.bustup.take_retired() {
+            if let Err(error) = delete_tree(self, clone, &mut Vec::new()) {
+                self.refuse_accuracy("P24", format!("bustup equipment release failed: {error}"));
+            }
+        }
+
+        let portraits: Vec<_> = self
+            .messages
+            .bustup
+            .slots()
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        for bustup in portraits {
+            if let Some(root) = bustup.clone {
+                self.configure_bustup_clone_tree(root, bustup.slot(), bustup.variant);
+                self.actors.set_no_render_with_children(
+                    root,
+                    !bustup.visible()
+                        || bustup.flags & crate::message::bustup::FLAG_ERASE_MASK != 0,
+                );
+            }
+        }
+    }
+
+    fn run_bustup(&mut self, sync: f32) {
+        let (width, height) = crate::message::bustup::DISPLAY_BUFFER;
+        self.messages
+            .bustup
+            .configure_camera(width, height, self.policy.widescreen);
+        self.messages.bustup.run(sync);
+
+        let fades: Vec<(crate::actors::ActorId, f32)> = self
+            .messages
+            .bustup
+            .slots()
+            .iter()
+            .flatten()
+            .filter_map(|bustup| {
+                let clone = bustup.clone?;
+                let alpha = if bustup.fading() && bustup.erase_fade > 0.0 {
+                    (1.0 - bustup.fade_clock / bustup.erase_fade).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                Some((clone, alpha))
+            })
+            .collect();
+        for (clone, alpha) in fades {
+            for id in self.auto_rate_targets(clone, true, false) {
+                if let Some(actor) = self.actors.get_mut(id) {
+                    actor.auto_rate.play_transparency(0, 2, 0.0, None, alpha);
+                    actor.camera_fade.value = alpha;
+                }
+            }
+        }
+        self.drain_bustup_clones();
+        for refusal in self.messages.bustup.refusals().to_vec() {
+            self.note_once(refusal.code(), refusal.detail().to_owned(), Some(0x8b));
+        }
+        self.talk.snapshot.bustup = self.messages.bustup.publish();
+    }
+
+    fn arm_balloon(&mut self) {
+        let mirror = self
+            .messages
+            .bustup
+            .balloon_mirror(crate::message::SpeakerEntry {
+                character: crate::message::bustup::PLAYER_CHARACTER,
+                variant: 0,
+            })
+            .unwrap_or(0);
+        self.talk.runtime.set_balloon_mirror(mirror);
+        let input = if self.talk.runtime.balloon_accepting_input() {
+            self.run_input.take()
+        } else {
+            None
+        };
+        self.talk
+            .runtime
+            .set_balloon_input(input, self.policy.window_auto_confirm);
+        self.talk
+            .runtime
+            .set_balloon_auto_row(self.policy.balloon_auto_row);
+    }
+
+    /// The `PlaySe` calls a live choice made, through the same audio lane the
+    /// window family uses.
+    fn drain_balloon_sounds(&mut self) {
+        let mut se = Vec::new();
+        self.talk.runtime.balloon.take_se(&mut se);
+        for request in se {
+            self.push_audio_request(audio::AudioRequestKind::SePlay {
+                bank: request.bank,
+                id: u32::from(request.id),
+                packed: 0,
+                positional: false,
+                spatial: None,
+                params: audio::SeParams {
+                    p5: 0,
+                    p6: crate::message::window::WINDOW_SE_P6,
+                    p7: crate::message::window::WINDOW_SE_P7,
+                    p8: 0,
+                },
+            });
+        }
+    }
+
+    /// One Run of every live window process, and the `PlaySe` calls it made.
+    fn transfer_window_item(
+        seed: &mut crate::game_state::ReadySessionSeed,
+        from: u16,
+        to: u16,
+        item: u16,
+        count: u8,
+        source_slot: u32,
+    ) -> io::Result<bool> {
+        let bytes = seed.resources.item_parameters.clone();
+        let table =
+            lycoris_formats::item_parameters::ItemParameters::parse(&bytes, bytes.len() / 28)?;
+        let requested = u32::from(count);
+        let source_before = seed
+            .state
+            .people
+            .get(u32::from(from))
+            .map(|person| person.inventory.one_item_num(&table, u32::from(item)))
+            .transpose()?
+            .unwrap_or(0);
+        if source_before < requested {
+            return Ok(false);
+        }
+        let individual = table.record(u32::from(item))?.bytes()[0x16] & 0x10 != 0;
+        let removed = seed
+            .state
+            .people
+            .get_mut(u32::from(from))
+            .map(|person| {
+                if individual {
+                    Ok(person.inventory.delete_possession_item(source_slot))
+                } else {
+                    person
+                        .inventory
+                        .set_possession_item(&table, u32::from(item), -i32::from(count))
+                        .map(|remainder| remainder == 0)
+                }
+            })
+            .transpose()?
+            .unwrap_or(false);
+        if !removed {
+            return Ok(false);
+        }
+        let destination_before = seed
+            .state
+            .people
+            .get(u32::from(to))
+            .map(|person| person.inventory.one_item_num(&table, u32::from(item)))
+            .transpose()?
+            .unwrap_or(0);
+        if let Some(destination) = seed.state.people.get_mut(u32::from(to)) {
+            destination
+                .inventory
+                .set_possession_item(&table, u32::from(item), i32::from(count))?;
+        }
+        let destination_after = seed
+            .state
+            .people
+            .get(u32::from(to))
+            .map(|person| person.inventory.one_item_num(&table, u32::from(item)))
+            .transpose()?
+            .unwrap_or(destination_before);
+        let moved = destination_after
+            .saturating_sub(destination_before)
+            .min(requested);
+        if moved < requested
+            && let Some(source) = seed.state.people.get_mut(u32::from(from))
+        {
+            source.inventory.set_possession_item(
+                &table,
+                u32::from(item),
+                i32::try_from(requested - moved).unwrap_or(i32::MAX),
+            )?;
+        }
+        Ok(moved == requested)
+    }
+
+    fn run_windows(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        random: &mut crate::rng::EngineRandom,
+    ) -> io::Result<()> {
+        self.sync_save_load_audio();
+        let tick = self.tick;
+        let auto = self.policy.window_auto_confirm;
+        let mut input = self.run_input.take();
+        // The world display (internal region 1) owns its free cursor: analog
+        // integration, hover snap, L1/R1 and Cross/Circle. A free cursor
+        // whose floats no native write has placed (the default point
+        // excluded, so memory the constructors leave unwritten) stays outside
+        // it. Town/castle displays can only publish Circle's cancel; their
+        // cursor, snap and castle-floor presentation is not modelled.
+        let mut unmodelled_town_view = false;
+        let unowned_warp_selection =
+            self.messages
+                .windows
+                .get(18)
+                .is_some_and(|process| match &process.state {
+                    crate::message::window::WindowProcessState::CampStyle(window) => {
+                        let live = window.accepting_input()
+                            && !window.warp_blocked
+                            && !window.warp_fade_working;
+                        unmodelled_town_view = live
+                            && matches!(window.warp_region, Some(0 | 2))
+                            && (self.warp_axis != [0; 2]
+                                || input.is_some_and(|button| {
+                                    button != crate::message::WindowInput::Cancel
+                                }));
+                        live && window.warp_region == Some(1)
+                            && self.warp_axis != [0; 2]
+                            && window.warp_cursor_position().is_none()
+                            && window.warp_move_remaining() == 0.0
+                    }
+                    _ => false,
+                });
+        if unowned_warp_selection {
+            if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+                return Err(crate::accuracy::UnsupportedBehavior::new(
+                    "WG03",
+                    "warp free cursor has no native position (default point excluded)",
+                    tick,
+                )
+                .into_error());
+            }
+            self.note_once(
+                "session.warp.free_cursor_unavailable",
+                "warp free cursor has no native position (default point excluded)".into(),
+                Some(0x1b),
+            );
+            input = None;
+        }
+        if unmodelled_town_view {
+            self.note_once("session.warp.town_view_presentation",
+                "town/castle warp cursor, snap and floor presentation is not modelled; only Circle publishes".into(),
+                Some(0x1b));
+        }
+
+        self.messages.windows.set_warp_input(self.warp_axis, true);
+        if self.messages.windows.needs_camp_paf_metadata() {
+            if let Some(archive) = assets.script_paf(8)? {
+                self.messages.windows.install_camp_paf_archive(&archive)?;
+            }
+        }
+
+        let selector_live = self.messages.windows.get(13).is_some();
+        let mut missing_experience_table = false;
+        let mut missing_name_sort = false;
+        let party_protected = self.session_seed.as_ref().map_or([false; 4], |seed| {
+            let words = seed.state.config.party_words();
+            std::array::from_fn(|slot| ((words[slot] >> 16) & 2) != 0)
+        });
+        let (party, money, recruited, roster, current_character) = match &self.session_seed {
+            Some(seed) => {
+                let character = seed.state.config.current_character();
+
+                let recruited = party_select_roster(&seed.state.flags, &seed.state.people);
+                let configured_party = seed.state.config.party();
+                let mut roster = Vec::new();
+                if selector_live {
+                    let item_bytes = &seed.resources.item_parameters;
+                    let item_records = item_bytes.len() / 28;
+                    let items = lycoris_formats::item_parameters::ItemParameters::parse(
+                        item_bytes,
+                        item_records,
+                    )?;
+                    roster.reserve(recruited.len());
+                    for recruited_character in &recruited {
+                        let Some(person) = seed.state.people.get(u32::from(*recruited_character))
+                        else {
+                            continue;
+                        };
+                        let bytes = person.prefix();
+                        let level = bytes[0x25];
+                        let group_word = u32::from_le_bytes([
+                            bytes[0x10],
+                            bytes[0x11],
+                            bytes[0x12],
+                            bytes[0x13],
+                        ]);
+                        let group = u8::try_from((group_word >> 9) & 3).unwrap_or(0);
+                        let experience_threshold = if level == 99 {
+                            Some(0)
+                        } else {
+                            assets.party_experience_threshold(group, level)?
+                        };
+                        let name_sort = assets.party_name_sort(*recruited_character)?;
+                        let skill = u32::from(bytes[0x58]);
+                        let skill_known = (1..=39).contains(&skill)
+                            && (0..3)
+                                .any(|flag| seed.state.flags.get(1800 + 3 * (skill - 1) + flag));
+                        missing_experience_table |= level != 99 && experience_threshold.is_none();
+                        missing_name_sort |= name_sort.is_none();
+                        roster.push(party_roster_entry(
+                            *recruited_character,
+                            person,
+                            &items,
+                            experience_threshold,
+                            name_sort,
+                            configured_party.contains(recruited_character),
+                            skill_known,
+                        )?);
+                    }
+                }
+                (
+                    configured_party,
+                    seed.state
+                        .people
+                        .get(u32::from(character))
+                        .map_or(0, |person| i64::from(person.money())),
+                    recruited,
+                    roster,
+                    character,
+                )
+            }
+            None => ([0; 5], 0, Vec::new(), Vec::new(), 0),
+        };
+        let (item_select_rows, item_select_money) = if let (
+            Some((subtype, variant, characters)),
+            Some(seed),
+        ) = (
+            self.messages.windows.item_select_request(),
+            self.session_seed.as_ref(),
+        ) {
+            let bytes = &seed.resources.item_parameters;
+            let table =
+                lycoris_formats::item_parameters::ItemParameters::parse(bytes, bytes.len() / 28)?;
+            // Every native manager lists parameter A. Sell9 changes A's money;
+            // Buy8 changes B's money. No subtype parity swaps these parameters.
+            let source = self.resolve_inventory_character(u32::from(characters[0]))?;
+            let recipient = self.resolve_inventory_character(u32::from(characters[1]))?;
+            let customer = if subtype == 9 { source } else { recipient };
+            let item_money = seed
+                .state
+                .people
+                .get(customer)
+                .map_or(0, |p| i64::from(p.money()));
+            let mut rows = seed
+                .state
+                .people
+                .get(source)
+                .map(|person| {
+                    crate::message::item_select_data::build_rows(
+                        &table,
+                        crate::message::item_select_data::ItemSelectData {
+                            source: person,
+                            recipient: seed.state.people.get(recipient),
+                            owned_by: seed
+                                .state
+                                .people
+                                .get(u32::from(seed.state.config.current_character())),
+                            subtype,
+                            variant,
+                            discount_percent: self.shop_discount_percent(),
+                        },
+                    )
+                })
+                .transpose()?
+                .unwrap_or_default();
+            if matches!(subtype, 8 | 9) {
+                crate::message::item_select_data::set_collection_markers(
+                    &mut rows,
+                    &table,
+                    seed.state.people.get(260),
+                    |flag| seed.state.flags.get(flag),
+                )?;
+            }
+            (rows, item_money)
+        } else {
+            (Vec::new(), money)
+        };
+
+        let dictionary_rows = if self.messages.windows.get(22).is_some()
+            || (self.game_mode.menu.active
+                && self.game_mode.menu.page == crate::world::game_mode::CampPage::Dictionary)
+        {
+            let mut rows = Vec::new();
+            if let Some(seed) = self.session_seed.as_ref() {
+                for character in 0u16..305 {
+                    let Some(person) = seed.state.people.get(u32::from(character)) else {
+                        continue;
+                    };
+                    let bytes = person.prefix();
+                    if bytes[0x55] == 0 {
+                        continue;
+                    }
+                    let name_sort = assets.party_name_sort(character)?;
+                    missing_name_sort |= name_sort.is_none();
+                    rows.push(crate::message::friend_dictionary_window::DictionaryRow {
+                        character,
+                        state: (bytes[0x11] >> 3) & 3,
+                        name_sort: name_sort.unwrap_or(u16::MAX),
+                        race_sort: (u32::from(bytes[0x55]) << 16) | u32::from(bytes[0x57]),
+                    });
+                }
+            }
+            rows
+        } else {
+            Vec::new()
+        };
+        let (training_weapon, training_states) = if self.messages.windows.get(17).is_some() {
+            match self.session_seed.as_ref() {
+                Some(seed) => training_window_session(seed, None)?,
+                None => (0, [0; crate::message::training_window::LESSONS]),
+            }
+        } else {
+            (0, [0; crate::message::training_window::LESSONS])
+        };
+        let displayed_map = self.map.displayed.unwrap_or(0);
+        if selector_live {
+            self.messages
+                .windows
+                .set_party_roster_entries(&roster, current_character);
+        } else {
+            self.messages
+                .windows
+                .set_party_roster(&recruited, current_character);
+        }
+        if missing_experience_table {
+            self.note_once(
+                "session.window.party_experience_table_unavailable",
+                "window 13's camp exp table support table is unavailable; experience-left is blank"
+                    .into(),
+                Some(0x89),
+            );
+        }
+        if missing_name_sort {
+            self.note_once(
+                "session.window.party_name_sort_unavailable",
+                "window 13's frend list other data name-order table is unavailable; By Name has no source key".into(),
+                Some(0x89),
+            );
+        }
+        self.messages
+            .windows
+            .set_training_session(training_weapon, training_states);
+        self.messages.windows.set_party_protection(party_protected);
+        self.messages
+            .windows
+            .set_item_select_rows(&item_select_rows, item_select_money);
+        self.messages
+            .windows
+            .set_friend_dictionary_rows(&dictionary_rows);
+        self.messages
+            .windows
+            .set_session(&party, money, displayed_map);
+        self.messages
+            .windows
+            .set_display_mode(self.camera_system.display_option.widescreen());
+        let warp_location = self
+            .session_seed
+            .as_ref()
+            .map_or(0, |seed| seed.state.config.warp_location_code());
+        let warp_blocked = self
+            .session_seed
+            .as_ref()
+            .is_some_and(|seed| seed.state.flags.get(787));
+        let warp_fade = self.fade.get(0).is_some_and(|effect| effect.working() == 1);
+        self.messages
+            .windows
+            .set_warp_session(warp_location, warp_blocked, warp_fade);
+        if let Some(seed) = self.session_seed.as_ref() {
+            self.messages
+                .windows
+                .set_warp_covers(crate::message::warp::world_map_covers(|flag| {
+                    seed.state.flags.get(flag)
+                }));
+            self.messages
+                .windows
+                .refresh_warp_name_points(|flag| seed.state.flags.get(flag));
+        }
+        let lottery_lucky = self.lottery_lucky_effect();
+        let clock_invalidated = self
+            .session_seed
+            .as_ref()
+            .map_or(self.event_flag_zero, |seed| {
+                seed.state.flags.get(0) || seed.state.flags.get(99)
+            });
+        if self.special_effects.is_none()
+            && (self.messages.windows.get(12).is_some()
+                || self
+                    .messages
+                    .windows
+                    .item_select_request()
+                    .is_some_and(|(subtype, _, _)| subtype == 8))
+        {
+            self.note_once("session.window.special_effect_manager_unavailable",
+                "Lottery luck and Shop discounts read the live protagonist special-effect manager; no manager state is installed. Event flags and equipment are not substituted.".into(),
+                Some(0x1b));
+        }
+        self.messages.windows.set_field_window_session(
+            lottery_lucky,
+            self.map.world_clock.current(),
+            !clock_invalidated,
+            clock_invalidated,
+        );
+        // These battle-class processes have only the generic Opaque Run.
+        // Stop when a process is live and about to do that work; an absent
+        // process and the manager's refused messages remain native no-ops.
+        if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+            && let Some(process) = self.messages.windows.processes().iter().find(|process| {
+                matches!(process.id, 3 | 4 | 8 | 14 | 15 | 16 | 21 | 27)
+                    && matches!(
+                        process.state,
+                        crate::message::window::WindowProcessState::Opaque(_)
+                    )
+            })
+        {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "WG09",
+                format!("live battle window {} has no class Run owner", process.id),
+                tick,
+            )
+            .into_error());
+        }
+
+        if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+            && self.messages.windows.get(2).is_some_and(|process| {
+                matches!(&process.state, crate::message::window::WindowProcessState::CampStyle(window)
+                    if window.state == crate::message::window_camp::BaseState::Run
+                        && window.active_paf_duration().is_none()
+                        && ((window.frame == crate::message::window_camp::camp_state::PENDING_ON
+                                && window.data_loaded())
+                            || (window.card.is_some()
+                                && window.money_status == crate::message::camp_windows::money_status::ENTERING)))
+            })
+        {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "WG08", "window 2 money entry animation completion", tick
+            ).into_error());
+        }
+        if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+            && self.messages.windows.get(20).is_some_and(|process| {
+                matches!(&process.state, crate::message::window::WindowProcessState::CampStyle(window) if window.event_party_needs_animation())
+            }) {
+            return Err(crate::accuracy::UnsupportedBehavior::new("WG08",
+                "P05 event-party notice needs P16 check anim moving and card target-state receipt",tick).into_error());
+        }
+        self.messages
+            .windows
+            .run_with_random(tick, sync, input, auto, Some(random));
+        if let Some(layout) = &self.camp_cursor_layout
+            && !self.messages.windows.run_native_cursors(layout, sync)
+        {
+            self.refuse_accuracy("CB10c", "Dictionary cursor stop has no admitted PAF5 geometry; preview retains the last admitted cursor position");
+        }
+        if let Some(layout) = &self.card_cursor_layout {
+            let failures = self.messages.windows.run_card_cursors(layout, sync);
+            for (window, error) in failures {
+                self.refuse_accuracy("CB10c", format!("window {window} cursor stop: {error}; preview retains the last admitted cursor position"));
+            }
+        }
+        let party_action = self
+            .messages
+            .windows
+            .get(20)
+            .and_then(|process| match &process.state {
+                crate::message::window::WindowProcessState::CampStyle(window) => {
+                    window.event_party.pending
+                }
+                _ => None,
+            });
+        if let Some(action) = party_action {
+            self.apply_event_party(action)?;
+            self.messages.windows.resolve_event_party();
+        }
+
+        self.run_field_window_effects(assets)?;
+        let lottery_effects = self.messages.windows.take_lottery_effects();
+        if !lottery_effects.is_empty()
+            && let Some(seed) = self.session_seed.as_mut()
+        {
+            for effects in lottery_effects {
+                seed.state
+                    .config
+                    .increment_lottery_counters(effects.played, effects.won);
+            }
+        }
+        if let Some(party) = self.messages.windows.take_party_change() {
+            self.apply_party_mutation(party::PartyMutation::Selection(party))?;
+        }
+        let dictionary_reflections = self.messages.windows.take_friend_dictionary_reflections();
+        if !dictionary_reflections.is_empty()
+            && let Some(seed) = self.session_seed.as_mut()
+        {
+            for (character, state) in dictionary_reflections {
+                if let Some(person) = seed.state.people.get_mut(u32::from(character)) {
+                    let byte = &mut person.prefix_mut()[0x11];
+                    *byte = (*byte & 0xe7) | ((state & 3) << 3);
+                }
+            }
+        }
+
+        let mut gramophone = None;
+        if let Some(action) = self.messages.windows.take_item_select_action() {
+            use crate::message::item_select_window::ItemSelectAction;
+            match action {
+                ItemSelectAction::Gift {
+                    from,
+                    to,
+                    item,
+                    source_slot,
+                } => {
+                    let from = self.resolve_inventory_character(u32::from(from))?;
+                    let to = self.resolve_inventory_character(u32::from(to))?;
+                    if let Some(seed) = self.session_seed.as_mut()
+                        && seed.state.people.get(to).is_some()
+                    {
+                        let bytes = &seed.resources.item_parameters;
+                        let table = lycoris_formats::item_parameters::ItemParameters::parse(
+                            bytes,
+                            bytes.len() / 28,
+                        )?;
+                        if let Some(donor) = seed.state.people.get_mut(from) {
+                            crate::message::item_select_data::give_present(
+                                &table,
+                                donor,
+                                item,
+                                source_slot,
+                            )?;
+                        }
+                    }
+                }
+                ItemSelectAction::PlayRecord { item: None } => gramophone = Some(None),
+                ItemSelectAction::PlayRecord { item: Some(item) } => {
+                    gramophone = self.session_seed.as_ref().and_then(|seed| {
+                        let bytes = &seed.resources.item_parameters;
+                        let table = lycoris_formats::item_parameters::ItemParameters::parse(
+                            bytes,
+                            bytes.len() / 28,
+                        )
+                        .ok()?;
+                        let record = table.record(u32::from(item)).ok()?;
+                        (record.kind() == 5 && record.record_music() != 0)
+                            .then_some(Some(record.record_music()))
+                    });
+                }
+                ItemSelectAction::Transfer {
+                    from,
+                    to,
+                    item,
+                    count,
+                    source_slot,
+                } => {
+                    let from = self.resolve_inventory_character(u32::from(from))? as u16;
+                    let to = self.resolve_inventory_character(u32::from(to))? as u16;
+                    if let Some(seed) = self.session_seed.as_mut() {
+                        Self::transfer_window_item(seed, from, to, item, count, source_slot)?;
+                    }
+                }
+                ItemSelectAction::Shop {
+                    player,
+                    buying,
+                    item,
+                    count,
+                    unit_price,
+                    source_slot,
+                    ..
+                } => {
+                    let customer = self.resolve_inventory_character(u32::from(player))?;
+                    if let Some(seed) = self.session_seed.as_mut() {
+                        let bytes = &seed.resources.item_parameters;
+                        let table = lycoris_formats::item_parameters::ItemParameters::parse(
+                            bytes,
+                            bytes.len() / 28,
+                        )?;
+                        if let Some(person) = seed.state.people.get_mut(customer) {
+                            crate::message::item_select_data::shop_transaction(
+                                &table,
+                                person,
+                                buying,
+                                item,
+                                count,
+                                unit_price,
+                                source_slot,
+                            )?;
+                        }
+                    }
+                }
+                ItemSelectAction::Equip { player, item } => {
+                    let customer = self.resolve_inventory_character(u32::from(player))?;
+                    self.apply_shop_equipment(assets, customer, item)?;
+                }
+            }
+        }
+        if let Some(selection) = gramophone {
+            if self.pending_event_values.len() < crate::actors::ACTOR_SLOTS {
+                self.pending_event_values
+                    .push((26, selection.map_or(0, u32::from)));
+            }
+            match selection {
+                None => {
+                    self.push_audio_request(audio::AudioRequestKind::BgmStop { bank: 0, fade: 0 })
+                }
+                Some(music) => {
+                    self.push_audio_request(audio::AudioRequestKind::BgmSet {
+                        bank: 0,
+                        music: u32::from(music),
+                        volume: 25_000,
+                        field_08: 30,
+                        field_0c: 0,
+                        flags: 0,
+                    });
+                    self.push_audio_request(audio::AudioRequestKind::BgmPlay { bank: 0 });
+                }
+            }
+        }
+        // PlaySe requests are transferred from the window runtime here.
+        for (_, _, request) in self.messages.windows.take_sounds() {
+            self.push_audio_request(audio::AudioRequestKind::SePlay {
+                bank: request.bank,
+                id: request.id,
+                packed: 0,
+                positional: false,
+                spatial: None,
+                params: audio::SeParams {
+                    p5: 0,
+                    p6: crate::message::window::WINDOW_SE_P6,
+                    p7: crate::message::window::WINDOW_SE_P7,
+                    p8: 0,
+                },
+            });
+        }
+        self.window_list_changed();
+        self.talk.snapshot.windows = self.messages.windows.publish();
+        Ok(())
+    }
+
+    fn obi_send(&mut self, message: i32) -> bool {
+        use crate::message::obi::{WINDOW_RESULT_ABSENT, message as obi_message};
+        if !self.messages.obi.running {
+            if message == obi_message::START {
+                self.messages.obi.start();
+
+                self.obi_opened();
+                return true;
+            }
+            self.messages.obi_window_result = WINDOW_RESULT_ABSENT;
+            return false;
+        }
+        match message {
+            obi_message::START => false,
+            obi_message::STOP => {
+                self.messages.obi.stop();
+                self.obi_opened();
+                true
+            }
+            other => {
+                let before = self.messages.obi.state;
+                let handled = self.messages.obi.send(other);
+                self.note_obi_transition(before, self.messages.obi.state);
+
+                if other == obi_message::PUBLISH_RESULT {
+                    self.messages.obi_window_result = i32::from(self.messages.obi.state);
+                } else if other == obi_message::WINDOW_STATUS {
+                    self.messages.obi_window_result = self.messages.obi.window_status();
+                }
+                self.obi_opened();
+                handled
+            }
+        }
+    }
+
+    fn note_obi_transition(&mut self, before: u8, after: u8) {
+        if before == after {
+            return;
+        }
+        let tick = self.tick;
+        if self.messages.obi_transitions.len() < MessageState::OBI_TRANSITION_LIMIT {
+            self.messages.obi_transitions.push((tick, before, after));
+        } else {
+            self.messages.obi_transitions_dropped =
+                self.messages.obi_transitions_dropped.saturating_add(1);
+        }
+    }
+
+    /// Keep `MessageState::open_windows` — the session's list of live window
+    /// ids — in step with the obi process.
+    fn obi_opened(&mut self) {
+        let live = self.messages.obi.running;
+        let present = self
+            .messages
+            .open_windows
+            .contains(&crate::message::OBI_WINDOW);
+        if live && !present {
+            self.messages.open_windows.push(crate::message::OBI_WINDOW);
+        } else if !live && present {
+            self.messages
+                .open_windows
+                .retain(|id| *id != crate::message::OBI_WINDOW);
+        }
+    }
+
+    fn raise_obi(&mut self, raise: bool) {
+        use crate::message::obi::message as obi_message;
+        self.obi_send(obi_message::PUBLISH_RESULT);
+        self.obi_send(obi_message::START);
+        self.obi_send(if raise {
+            obi_message::RAISE
+        } else {
+            obi_message::LOWER
+        });
+    }
+
+    fn run_obi(&mut self, sync: f32) {
+        let before = self.messages.obi.state;
+        self.messages.obi.run(sync);
+        self.note_obi_transition(before, self.messages.obi.state);
+        self.talk.snapshot.obi = self.messages.obi.publish();
+    }
+
+    // -----------------------------------------------------------------------
+    // The audio family
+    // -----------------------------------------------------------------------
+
+    fn movie_command(&mut self, origin: RequestOrigin, command: &DecodedCommand) {
+        match command.opcode {
+            0x7c => {
+                let Some(play) = crate::movie::decode_play(command) else {
+                    self.note(
+                        Severity::Warning,
+                        "session.movie.truncated",
+                        "opcode 0x7c reads three operand words; the decoded command carries fewer, so play movie was not called".to_owned(),
+                        Some(0x7c),
+                    );
+                    self.diagnosed();
+                    return;
+                };
+                let outcome = self.movie.play(
+                    origin.tick,
+                    self.movie.state().request_generation,
+                    play,
+                    self.camera_system.display_option.widescreen(),
+                    self.limits.movie_requests,
+                );
+                self.executed();
+                if let crate::movie::PlayOutcome::Failed(reason) = outcome {
+                    self.note(
+                        Severity::Warning,
+                        "session.movie.play_failed",
+                        format!("play movie refused movie {}: {reason:?}", play.id),
+                        Some(0x7c),
+                    );
+                    self.diagnosed();
+                }
+            }
+            0x7d => {
+                self.movie.stop(
+                    origin.tick,
+                    crate::movie::MovieStopReason::Script,
+                    self.limits.movie_requests,
+                );
+                self.executed();
+            }
+            _ => self.unowned_family("movie", command),
+        }
+    }
+
+    pub(crate) fn run_movie_boundary(
+        &mut self,
+        sync: f32,
+        input: MovieInput,
+        feedback: Option<MovieFeedback>,
+    ) {
+        let outcome = self
+            .movie
+            .run(self.tick, sync, input, feedback, self.limits.movie_requests);
+        if outcome == FeedbackOutcome::Stale {
+            self.note_once_dynamic(
+                "session.movie.feedback_stale".to_owned(),
+                "session.movie.feedback_stale",
+                "movie feedback did not match the live request generation and serial; the manager ignored it rather than mutating a newer Play".to_owned(),
+                Some(0x7c),
+            );
+        }
+    }
+
+    /// Drain the bounded host request batch produced by this Run.
+    #[must_use]
+    pub fn take_movie_publication(&mut self, generation: u64, sync: f32) -> MoviePublication {
+        self.movie.take_publication(self.tick, generation, sync)
+    }
+
+    fn audio_command(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: RequestOrigin,
+        command: &DecodedCommand,
+        mut values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
+    ) -> io::Result<()> {
+        self.audio.requests_seen = self.audio.requests_seen.saturating_add(1);
+        self.audio.last_request_tick = Some(self.tick);
+        if self.spatial_listener_command(command) {
+            self.executed();
+            return Ok(());
+        }
+        let opcode = command.opcode;
+        let identity = audio::ScriptIdentity {
+            mode: origin.mode,
+            script: origin.script,
+        };
+        match audio::decode(command, identity) {
+            audio::Decoded::Requests(requests) => {
+                for mut kind in requests {
+                    if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+                        && command.opcode == 0x75
+                        && command.argument >> 6 == 2
+                        && (command.argument >> 1) & 3 == 2
+                    {
+                        let default_name = values.as_ref().and_then(|values| {
+                            let defaults = values.character_context().0;
+                            (defaults.status & 0x80 != 0).then_some(defaults.object_name)
+                        });
+                        let Some(map) = self.map.data_map() else {
+                            continue; // No displayed background can own the source.
+                        };
+                        let Some(name) = default_name else {
+                            let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                                "IN01",
+                                "default-name sound source null-path admission unavailable",
+                                self.tick,
+                            );
+                            fault.opcode = Some(command.opcode);
+                            fault.offset = Some(command.offset);
+                            return Err(fault.into_error());
+                        };
+                        let lookup = assets.background_node_exists(map, &name)?;
+                        if lookup == Some(false) {
+                            continue;
+                        }
+                        let (finding, form) = if lookup == Some(true) {
+                            ("MA02", "resolved default-name background positional SE")
+                        } else {
+                            ("IN01", "default-name sound source lookup unavailable")
+                        };
+                        let mut fault =
+                            crate::accuracy::UnsupportedBehavior::new(finding, form, self.tick);
+                        fault.opcode = Some(command.opcode);
+                        fault.offset = Some(command.offset);
+                        return Err(fault.into_error());
+                    }
+                    if !self.bind_character_file_sound(command, &mut kind, values.as_deref_mut())? {
+                        continue;
+                    }
+                    if !self.bind_background_sound(assets, command, &mut kind)? {
+                        continue;
+                    }
+                    let applied = self.audio.apply(&kind);
+                    self.push_audio_request(kind);
+                    if !applied {
+                        // The engine's own state machine refused it — a bank
+                        // of three or more, or a play the playing bank keeps.
+                        // The request is still published so a service sees
+                        // exactly what the script asked for.
+                        self.note_once_dynamic(
+                            format!("session.audio.refused:{opcode:#04x}"),
+                            "session.audio.refused",
+                            format!(
+                                "opcode {opcode:#04x}: audio runtime's own guard refuses this request — a BGM bank of 3 or more never reaches SetBgm, a repeated play on the playing bank does nothing and bank 2 keeps the music against banks 0 and 1 (). The request is published; no state changed"
+                            ),
+                            Some(opcode),
+                        );
+                    }
+                }
+                self.executed();
+            }
+            audio::Decoded::Positional { opcode } => {
+                if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+                    let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                        "IN01",
+                        format!(
+                            "opcode {opcode:#04x} positional/stack admission has no native owner"
+                        ),
+                        self.tick,
+                    );
+                    fault.opcode = Some(opcode);
+                    fault.offset = Some(command.offset);
+                    return Err(fault.into_error());
+                }
+                self.audio.unresolved_commands = self.audio.unresolved_commands.saturating_add(1);
+                self.note_once_dynamic(
+                    format!("session.audio.positional:{opcode:#04x}"),
+                    "session.audio.positional",
+                    format!(
+                        "opcode {opcode:#04x}: calc3 d volume's law is recovered and its inputs are not — the listener is a live hierarchical object, the four speaker angles and [+0x1398]/[+0x34C] are runtime fields no shipped constant supplies (D005, se-synthesis.md §5.1). The command is decoded and no level or pan is derived from it"
+                    ),
+                    Some(opcode),
+                );
+                self.diagnosed();
+            }
+            audio::Decoded::LoadModeUntranscribed { mode, alias } => {
+                if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+                    let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                        "IN01",
+                        format!("opcode 0x74 selector {mode} native load admission unavailable"),
+                        self.tick,
+                    );
+                    fault.opcode = Some(0x74);
+                    fault.offset = Some(command.offset);
+                    return Err(fault.into_error());
+                }
+                self.audio.unresolved_commands = self.audio.unresolved_commands.saturating_add(1);
+                self.note_once_dynamic(
+                    format!("session.audio.load_mode:{mode}"),
+                    "session.audio.load_mode",
+                    format!(
+                        "opcode 0x74 selector {mode} with alias {alias}: only mode 9 (load event se file, get sound datas kind 5) and mode 31 (the page-voice base) are transcribed; the battle-voice and no-op loads name no bank slot this port can state"
+                    ),
+                    Some(0x74),
+                );
+                self.diagnosed();
+            }
+            audio::Decoded::Truncated { opcode } => {
+                self.audio.unresolved_commands = self.audio.unresolved_commands.saturating_add(1);
+                self.note_once_dynamic(
+                    format!("session.audio.truncated:{opcode:#04x}"),
+                    "session.audio.truncated",
+                    format!(
+                        "opcode {opcode:#04x} carries fewer operand words than its handler reads, \
+                         so no request is composed"
+                    ),
+                    Some(opcode),
+                );
+                self.diagnosed();
+            }
+            audio::Decoded::Unowned { .. } => {
+                self.audio.unresolved_commands = self.audio.unresolved_commands.saturating_add(1);
+                self.unowned_family("audio", command);
+            }
+        }
+        Ok(())
+    }
+
+    fn push_audio_request(&mut self, kind: AudioRequestKind) {
+        if let AudioRequestKind::SeStop { key, mask, fade } = kind {
+            // The SE schedule applies (entry_key & mask) == key. A live
+            // dialogue channel shares native class 2 but is played by a
+            // separate physical VoiceStream here; that schedule never sees
+            // this stop. Qualify against the active key before publication.
+            let voice_key = 0x2000_0000 | self.audio.voice_key;
+            if (self.audio.voice.playing() || self.audio.voice_secondary.playing())
+                && voice_key & mask == key
+            {
+                self.refuse_accuracy("MA07", format!(
+                    "SE stop key {key:#010x} mask {mask:#010x} fade {fade} matches active dialogue voice key {voice_key:#010x}, but the voice playback schedule receives no stop"
+                ));
+            }
+            self.audio.spatial.stop(key, mask, fade, self.tick);
+        }
+        if self.audio_requests.len() >= self.limits.audio_requests {
+            self.audio_requests_dropped = self.audio_requests_dropped.saturating_add(1);
+            return;
+        }
+        let order = self.audio_requests.len();
+        self.audio_requests.push(AudioRequestRecord {
+            tick: self.tick,
+            generation: self.audio_generation,
+            order,
+            kind,
+        });
+    }
+
+    /// Install the BGM state a selected field map's standalone setup names.
+    ///
+    /// These are ordinary typed requests placed before tick one's script
+    /// requests. The initial checkpoint retains the queue, so restoring tick
+    /// zero republishes the same Set/Play pair instead of retaining only the
+    /// logical [`AudioState`]. Later script Stop/Set/Play commands append after
+    /// it and keep their normal precedence.
+    pub(crate) fn install_entry_bgm(&mut self, bgm: crate::entry_bgm::EntryBgm) -> bool {
+        let mut accepted = true;
+        for request in bgm.requests() {
+            accepted &= self.audio.apply(&request);
+            self.push_audio_request(request);
+        }
+        self.audio.last_request_tick = Some(self.tick);
+        accepted
+    }
+
+    /// Audio requests one Run published, past [`WorldLimits::audio_requests`].
+    #[must_use]
+    pub fn audio_requests_dropped(&self) -> u64 {
+        self.audio_requests_dropped
+    }
+
+    /// Drain this Run's audio publication.
+    ///
+    /// Called once by the publication phase, which is also where the
+    /// generation is stamped: the world executes the requests and the session
+    /// owns the invalidation token.
+    pub fn take_audio_publication(&mut self, generation: u64, sync: f32) -> AudioPublication {
+        let mut requests = std::mem::take(&mut self.audio_requests);
+        for record in &mut requests {
+            record.generation = generation;
+        }
+        self.audio_generation = generation;
+        AudioPublication {
+            tick: self.tick,
+            generation,
+            sync,
+            requests,
+            state: self.audio.clone(),
+        }
+    }
+
+    /// One [`AudioNote`] the voice channel raised, folded onto its code.
+    fn note_audio(&mut self, note: AudioNote) {
+        match note {
+            AudioNote::VoiceStopUnpublished { alias } => {
+                self.refuse_accuracy("MA07", format!(
+                    "live dialogue voice alias {alias} was stopped logically, but the voice playback schedule received no stop type se(2, 6) fade"
+                ));
+            }
+            AudioNote::VoiceReplacementHardCut {
+                old_alias,
+                new_alias,
+            } => {
+                self.refuse_accuracy("MA07", format!(
+                    "live dialogue voice alias {old_alias} was replaced by {new_alias}; the voice playback schedule hard-cuts instead of a six-frame stop tail"
+                ));
+            }
+            AudioNote::VoiceBaseUnset { page_voice } => self.note_once(
+                "session.audio.voice_base_unset",
+                format!(
+                    "play sound asked for page voice {page_voice} before any opcode 0x74 selector 0x1F set [gpRadiSound+0x74], so PlaySe's kind-3 alias cannot be formed; the engine's get sound datas arm fails the same way and dialogue runtime+0x2B is not written"
+                ),
+                Some(0x89),
+            ),
+            AudioNote::VoiceAliasOverflow {
+                base_word,
+                page_voice,
+            } => self.note_once(
+                "session.audio.voice_alias_overflow",
+                format!(
+                    "the page-voice alias {base_word} * 1000 + {page_voice} does not fit a word"
+                ),
+                Some(0x89),
+            ),
+            AudioNote::VoiceLengthUnavailable { alias } => self.note_once_dynamic(
+                format!("session.audio.voice_length:{alias}"),
+                "session.audio.voice_length_unavailable",
+                format!(
+                    "no body length for kind-3 voice alias {alias}: the console ends a voiced page's hold from the IOP slot status is playing se reads, and this session's stand-in is the body's own length. Without one no hold is stated — PlaySe's failure arm is taken, dialogue runtime+0x2B stays 0 and the page's dwell is its own countdown"
+                ),
+                Some(0x89),
+            ),
+            AudioNote::VoiceLengthFailed { alias } => self.note_once_dynamic(
+                format!("session.audio.voice_length_failed:{alias}"),
+                "session.audio.voice_length_failed",
+                format!("the provider's read of kind-3 voice alias {alias} failed"),
+                Some(0x89),
+            ),
+            AudioNote::VoiceTimingDisabled { alias } => self.note_once(
+                "session.audio.voice_timing_disabled",
+                format!(
+                    "PlaybackPolicy::voice_timing is clear, so voice alias {alias} is published \
+                     and the page is not held; the dwell counts down from its own duration"
+                ),
+                Some(0x89),
+            ),
+            AudioNote::SecondaryVoiceUnavailable { alias } => self.note_once_dynamic(
+                format!("session.audio.secondary_voice_unavailable:{alias}"),
+                "session.audio.secondary_voice_unavailable",
+                format!(
+                    "PlaybackPolicy::dual_voice_wait is set but the second voice source does not \
+                     resolve kind-3 alias {alias}; the page waits on the first lane alone, which \
+                     is the rule for a line voiced in one language only"
+                ),
+                Some(0x89),
+            ),
+            AudioNote::SecondaryVoiceArmed { alias, ticks } => self.note_once_dynamic(
+                format!("session.audio.secondary_voice_armed:{alias}"),
+                "session.audio.secondary_voice_armed",
+                format!(
+                    "the second voice lane armed kind-3 alias {alias} for {ticks} Run(s); the \
+                     page holds until both clips have ended"
+                ),
+                Some(0x89),
+            ),
+            AudioNote::NonVoiceSound { bank, id } => self.note_once_dynamic(
+                format!("session.audio.page_sound:{bank}"),
+                "session.audio.page_sound",
+                format!(
+                    "play sound played sound {id} on bank {bank} rather than the voice channel; the request is published on the SE schedule with the fixed p5/p6/p7/p8 the handler passes"
+                ),
+                Some(0x89),
+            ),
+        }
+    }
+
+    pub fn run_message(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        random: &mut crate::rng::EngineRandom,
+    ) -> io::Result<()> {
+        let values = self
+            .session_seed
+            .as_ref()
+            .map_or([0; 256], |seed| seed.state.global_values);
+        self.run_message_with_values(assets, sync, random, &values)
+    }
+
+    /// Session entry with the interpreter's live config event-value array.
+    pub fn run_message_with_values(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        random: &mut crate::rng::EngineRandom,
+        event_values: &[u32; 256],
+    ) -> io::Result<()> {
+        self.run_message_core(assets, sync, random, event_values, None)
+    }
+
+    pub fn run_message_with_interpreter(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        interpreter: &mut crate::interpreter::Interpreter,
+    ) -> io::Result<()> {
+        let warp_before = self
+            .messages
+            .windows
+            .get(18)
+            .map(|w| (w.opened_tick, w.result()));
+        let mut random = interpreter.random.clone();
+        let values = interpreter.values.global;
+        let result = self.run_message_core(assets, sync, &mut random, &values, Some(interpreter));
+        interpreter.random = random;
+        if result.is_ok() {
+            let valid = self.warp_preparation_owner.as_ref().is_some_and(|owner| {
+                interpreter.slot(owner.slot).is_some_and(|slot| {
+                    slot.cursor.0.is_some()
+                        && std::sync::Arc::ptr_eq(&slot.invocation, &owner.invocation)
+                })
+            });
+            if !valid {
+                if self.warp_preparation_owner.take().is_some() {
+                    assets.hint_map_preparation(None, self.tick)?;
+                }
+            } else if let Some(owner) = &mut self.warp_preparation_owner {
+                if !owner.consumed
+                    && let Some(window) = self.messages.windows.get(18)
+                    && window.opened_tick == owner.opened
+                    && warp_before == Some((owner.opened, 0))
+                    && window.result() >= 2
+                {
+                    owner.consumed = true;
+                    let destination = crate::map_preloading::warp_destination(
+                        &owner.payload,
+                        owner.start,
+                        window.result(),
+                    );
+                    assets.hint_map_preparation(destination, self.tick)?;
+                }
+            }
+        }
+        result
+    }
+
+    fn resolve_talk_proper(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        event_values: &[u32; 256],
+    ) -> io::Result<()> {
+        self.talk.runtime.clear_proper_words();
+        if let Some(bytes) = self.talk.packet_bytes.as_ref() {
+            let packet = crate::message::MessagePacket::parse(
+                usize::from(self.talk.stream_packet_index),
+                bytes,
+                self.talk.runtime.config.initial_style,
+                talk::MAX_PACKET_TOKENS,
+            )?;
+
+            let mut speaker_characters = std::collections::BTreeSet::new();
+            for entry in &packet.speakers {
+                let character = if entry.character == 0 {
+                    self.talk.runtime.config.default_character.character
+                } else {
+                    entry.character
+                };
+                speaker_characters.insert(character);
+            }
+            if let Some(entry) = self.talk.runtime.current_speaker_entry() {
+                speaker_characters.insert(entry.character);
+            }
+            for character in speaker_characters {
+                if let Some(words) = self.live_proper_character_words(u32::from(character)) {
+                    self.talk.runtime.set_proper_speaker_name(character, words);
+                }
+            }
+
+            let mut layout_speaker = self.talk.runtime.current_speaker_entry();
+            for token in packet
+                .tokens
+                .iter()
+                .skip(self.talk.runtime.cursor_token_index())
+            {
+                if token.dispatch() == Some(0x10) {
+                    layout_speaker = token
+                        .half(2)
+                        .and_then(|selector| packet.speaker(selector))
+                        .map(|(_, entry)| {
+                            if entry.character == 0 {
+                                self.talk.runtime.config.default_character
+                            } else {
+                                entry
+                            }
+                        });
+                } else if token.dispatch() == Some(0x26)
+                    && matches!(
+                        crate::message::talk::proper_request(token, event_values),
+                        Some(crate::message::talk::ProperRequest::Character(9906))
+                    )
+                    && let Some(speaker) = layout_speaker
+                    && let Some(words) =
+                        self.live_proper_character_words(u32::from(speaker.character))
+                {
+                    self.talk.runtime.set_proper_words(token.offset, words);
+                }
+            }
+            for token in packet.proper_tokens()? {
+                use crate::message::talk::{ProperRequest, proper_number_words, proper_request};
+                let words = match proper_request(&token, event_values) {
+                    Some(ProperRequest::Character(9906)) => {
+                        self.talk.runtime.set_proper_current_speaker(token.offset);
+                        None
+                    }
+                    Some(ProperRequest::Character(id)) => self.live_proper_character_words(id),
+                    Some(ProperRequest::Item(id)) => assets.proper_name_words(2, id)?,
+                    Some(ProperRequest::Number { value, width }) => self
+                        .talk
+                        .font()
+                        .and_then(|font| proper_number_words(font, value, width)),
+                    None => None,
+                };
+                if let Some(words) = words {
+                    self.talk.runtime.set_proper_words(token.offset, words);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn run_message_core(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        random: &mut crate::rng::EngineRandom,
+        event_values: &[u32; 256],
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
+        let auto = self.policy.message_auto_advance;
+
+        let session_confirm = matches!(self.run_input, Some(crate::message::WindowInput::Confirm));
+        let tick = self.tick;
+
+        if self.talk.packet_bytes.is_some()
+            && let Some(reason) = self.talk.attach_font(assets)
+        {
+            self.note_once(
+                "session.message.spacing_table_unavailable",
+                format!(
+                    "{reason}; put text's spacing arm needs the table attach font stores at text message+0xA40 + page*8 + half*4, so this session lays every page fixed pitch at (mes+0x10 << 5) >> 12"
+                ),
+                Some(0x89),
+            );
+        }
+        self.resolve_talk_proper(assets, event_values)?;
+
+        self.arm_balloon();
+        // The voice channel plays on regardless of `gfSyncCount`: one Run is
+        // one NTSC field of the IOP's own clock.
+        self.audio.advance_voice();
+        let persisted_message_speed = self
+            .session_seed
+            .as_ref()
+            .map_or(0, |seed| (seed.state.config.bytes()[0] >> 4) & 3);
+        let mut resume_target: Option<Option<u32>> = None;
+        let mut jump_count = 0usize;
+        loop {
+            if let Some(Some(target)) = resume_target {
+                self.talk.retarget_jump(target)?;
+                self.resolve_talk_proper(assets, event_values)?;
+                resume_target = Some(None);
+            }
+            {
+                let Self {
+                    talk,
+                    audio,
+                    audio_requests,
+                    audio_notes,
+                    audio_generation,
+                    policy,
+                    ..
+                } = self;
+                let mut channel = audio::VoiceChannel {
+                    tick,
+                    generation: *audio_generation,
+                    voice_timing: policy.voice_timing,
+                    dual_voice_wait: policy.dual_voice_wait,
+                    voice_slot_release: policy.voice_slot_release_runs,
+                    state: audio,
+                    assets,
+                    requests: audio_requests,
+                    notes: audio_notes,
+                };
+                talk.runtime.set_accuracy_boundary(
+                    policy.accuracy == crate::accuracy::AccuracyPolicy::Strict,
+                    tick,
+                );
+                talk.runtime
+                    .set_observed_message_speed(persisted_message_speed);
+                talk.runtime.set_jump_defer(interpreter.is_some());
+                if let Some(target) = resume_target.take() {
+                    talk.runtime.balloon.set_random_state(random);
+                    let result = talk.resume_jump(target, tick, &mut channel);
+                    talk.runtime.balloon.copy_random_state_to(random);
+                    result?;
+                } else {
+                    talk.step_with_random(sync, tick, auto, session_confirm, &mut channel, random)?;
+                }
+            }
+
+            self.drain_message_events();
+            let diagnostics = std::mem::take(&mut self.talk.diagnostics);
+            for diagnostic in diagnostics {
+                self.note_message(diagnostic);
+            }
+            let Some(jump) = self.talk.runtime.take_pending_jump() else {
+                break;
+            };
+            let Some(interpreter) = interpreter.as_deref_mut() else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "WG05: RMF Jump reached without an interpreter",
+                ));
+            };
+            jump_count += 1;
+            if jump_count > 4096 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "WG05: RMF Jump cycle exceeds one Run's safety bound",
+                ));
+            }
+
+            interpreter.random = random.clone();
+
+            let outcome = interpreter.field_condition(
+                &mut WorldHost {
+                    world: self,
+                    assets,
+                },
+                jump.condition,
+                jump.operand,
+            );
+            *random = interpreter.random.clone();
+            if let Some(diagnostic) = outcome.diagnostic {
+                return Err(io::Error::other(format!(
+                    "WG05: RMF Jump condition at byte {} unavailable: {}",
+                    jump.offset, diagnostic.message,
+                )));
+            }
+            resume_target = Some(outcome.result.then_some(jump.target));
+        }
+        self.sync_talk_window_owner();
+        self.drain_balloon_sounds();
+
+        self.audio.voice_state = self.talk.runtime.voice_state();
+        let notes = std::mem::take(&mut self.audio_notes);
+        for note in notes {
+            self.note_audio(note);
+        }
+        self.run_obi(sync);
+
+        self.run_bustup(sync);
+        // Every other window process runs in the same place and for the same
+        // reason as the obi: the console runs each as its own task, this port
+        // has no task scheduler, and the message phase is where the window
+        // family's other producers already are.
+        // Party windows can install/finish SpeedUp. cfg+4E0 aliases global52;
+        // transfer at the window boundary, after any RMF script callbacks.
+        if let (Some(interpreter), Some(seed)) =
+            (interpreter.as_deref_mut(), self.session_seed.as_mut())
+        {
+            seed.state
+                .set_hero_speed_setting(interpreter.values.global[52] as i32);
+            seed.state
+                .set_config_event_flag(914, interpreter.flags.get(914));
+        }
+        self.run_windows(assets, sync, random)?;
+        if let (Some(interpreter), Some(seed)) =
+            (interpreter.as_deref_mut(), self.session_seed.as_ref())
+        {
+            interpreter.values.global[52] = seed.state.global_values[52];
+            interpreter.flags.set(914, seed.state.flags.get(914));
+        }
+
+        self.particles
+            .random_mut()
+            .set_fast_state(self.faces.fast_random_state());
+        Ok(())
+    }
+
+    fn drain_message_events(&mut self) {
+        let events = std::mem::take(&mut self.talk.events);
+        for event in &events {
+            self.route_message_event(event);
+        }
+        let mut events = events;
+        events.clear();
+        self.talk.events = events;
+    }
+
+    fn run_faces(&mut self, assets: &mut dyn EventAssets, sync: f32) -> io::Result<()> {
+        self.collect_unhalted_slot_order();
+        self.stage_ids.retain(|id| {
+            self.actors
+                .get(*id)
+                .is_some_and(|actor| actor.clone_of.is_none())
+        });
+        let ids = std::mem::take(&mut self.stage_ids);
+        let mut unresolved = false;
+        for id in &ids {
+            if self.faces.has(*id) {
+                continue;
+            }
+            let Some(actor) = self.actors.get(*id) else {
+                continue;
+            };
+            let Some(disk) = actor.file.map(|file| file.disk) else {
+                continue;
+            };
+            let selector = actor.modelling_selector;
+            match assets.face_facts(disk, selector)? {
+                Some(facts) => {
+                    self.faces.initialise(*id, &facts);
+                }
+                None => unresolved = true,
+            }
+        }
+
+        for id in &ids {
+            let Some(actor) = self.actors.get(*id) else {
+                continue;
+            };
+            let requested = actor.face;
+            self.faces.apply_actor_requests(*id, requested);
+        }
+        self.stage_ids = ids;
+        self.stage_ids.clear();
+        if unresolved {
+            self.note_once(
+                "session.face.package_unresolved",
+                "the asset provider answered no face facts, so no expression data expression table and no morph animation ids are installed; expression control initialize builds nothing without them and this session publishes no morph weight, no blink and no mouth for that actor"
+                    .to_owned(),
+                Some(0x34),
+            );
+        }
+
+        let mut live: Vec<crate::actors::ActorId> = Vec::new();
+        for index in 0..crate::actors::ACTOR_SLOTS {
+            if let Some(id) = self.actors.id_at_index(index) {
+                live.push(id);
+            }
+        }
+        self.faces.retain(|id| live.contains(&id));
+        let lip = self
+            .audio
+            .voice
+            .alias
+            .map(|alias| assets.voice_lip(alias))
+            .transpose()?
+            .flatten();
+        let mut voice = FaceVoiceChannel {
+            state: self.audio.voice,
+            envelope: self.policy.face_lip_envelope,
+            lip,
+        };
+        let actors = &self.actors;
+        self.faces.run_admitted(sync, &mut voice, |id| {
+            actors.get(id).is_some_and(|actor| {
+                actor.data_attached
+                    && !actor.render.no_render
+                    && actor.halt_mask == 0
+                    && actor.clone_of.is_none()
+            })
+        });
+        Ok(())
+    }
+
+    /// The face publication this Run produced.
+    #[must_use]
+    pub fn face_publication(&self) -> &crate::face::FacePublication {
+        self.faces.publication()
+    }
+
+    /// Route one drained [`crate::message::MessageEvent`] to the subsystem
+    /// `message-runtime.md` §5 names for it.
+    fn route_message_event(&mut self, event: &crate::message::MessageEvent) {
+        use crate::message::MessageEvent as Event;
+        let speaker = |index: Option<usize>, talk: &TalkState| -> Option<(u16, u16)> {
+            let entry = talk.speakers.get(index?)?;
+            Some((entry.character, entry.variant))
+        };
+        match event {
+            Event::RmfSpeakerInitialised { entry } => {
+                let target = self
+                    .actors
+                    .find(u32::from(entry.character), u32::from(entry.variant));
+                if let Some(target) = target {
+                    self.faces.rmf_start_speaking_cycle(target);
+                }
+            }
+            Event::WindowClosed => {
+                let speakers: Vec<crate::message::SpeakerEntry> = self.talk.speakers.clone();
+                for (index, character) in speakers.into_iter().enumerate() {
+                    let delay = self
+                        .talk
+                        .snapshot
+                        .portraits
+                        .get(index)
+                        .map_or(0u16, |state| state.release_count);
+                    if delay == crate::message::bustup::RELEASE_COUNT_NEVER {
+                        continue;
+                    }
+                    if let Some((slot, _)) = self.messages.bustup.search(character) {
+                        self.messages.bustup.erase_start(
+                            slot,
+                            f32::from(delay),
+                            crate::message::bustup::DEFAULT_FADE_FRAMES,
+                        );
+                    }
+                }
+                self.drain_bustup_clones();
+            }
+            Event::PlaySound {
+                channel,
+                speaker: index,
+                ..
+            } => {
+                if *channel == crate::message::talk::VOICE_CHANNEL {
+                    let handle = self.audio.voice.alias.unwrap_or(0);
+                    let target = speaker(*index, &self.talk).and_then(|(character, variant)| {
+                        self.actors.find(u32::from(character), u32::from(variant))
+                    });
+                    if target.is_some() {
+                        self.faces.stats.voices_attached =
+                            self.faces.stats.voices_attached.saturating_add(1);
+                    }
+                    self.faces.with(target, |face| face.attach_voice(handle));
+                }
+            }
+            Event::Face {
+                speaker: index,
+                kind,
+                value,
+            } => {
+                let target = speaker(*index, &self.talk);
+                if let Some(id) = target.and_then(|(character, variant)| {
+                    self.actors.find(u32::from(character), u32::from(variant))
+                }) && let Some(actor) = self.actors.get_mut(id)
+                {
+                    match kind {
+                        0 => actor.face.face_number = Some(*value),
+                        1 => actor.face.blink = Some(*value),
+                        2 => actor.face.mouth = Some((*value, 255, 255)),
+                        _ => {}
+                    }
+                }
+
+                let target = target.and_then(|(character, variant)| {
+                    self.actors.find(u32::from(character), u32::from(variant))
+                });
+                match kind {
+                    0 => {
+                        if let Some(id) = target {
+                            self.faces.route_face(id, *value);
+                        }
+                    }
+                    1 => self.faces.blink_control(target, *value, 0.0),
+                    2 => {
+                        let value = *value;
+                        self.faces
+                            .with(target, |face| face.mouth_control(value, 0xFF, 0xFF));
+                    }
+                    _ => {}
+                }
+            }
+            Event::Speak {
+                speaker: index,
+                mouth_mode,
+            } => {
+                if let Some(id) = speaker(*index, &self.talk).and_then(|(character, variant)| {
+                    self.actors.find(u32::from(character), u32::from(variant))
+                }) && let Some(actor) = self.actors.get_mut(id)
+                {
+                    actor.face.mouth = Some((*mouth_mode, 255, 255));
+                }
+
+                let target = speaker(*index, &self.talk).and_then(|(character, variant)| {
+                    self.actors.find(u32::from(character), u32::from(variant))
+                });
+                let mode = *mouth_mode;
+                self.faces
+                    .with(target, |face| face.mouth_control(mode, 0xFF, 0xFF));
+            }
+            Event::SpeakingCycle {
+                speaker: index,
+                low,
+                high,
+            } => {
+                let target = speaker(*index, &self.talk).and_then(|(character, variant)| {
+                    self.actors.find(u32::from(character), u32::from(variant))
+                });
+                let (low, high) = (*low, *high);
+                self.faces
+                    .with(target, |face| face.set_speaking_cycle(low, high));
+            }
+            Event::EyeNumber {
+                speaker: index,
+                eye,
+            } => {
+                if let Some(id) = speaker(*index, &self.talk).and_then(|(character, variant)| {
+                    self.actors.find(u32::from(character), u32::from(variant))
+                }) && let Some(actor) = self.actors.get_mut(id)
+                {
+                    actor.face.eyeball = Some(*eye);
+                    let _ = actor.head_look.eye.set_eye_ball_no(*eye);
+                }
+            }
+            Event::Emotion {
+                speaker: index,
+                raw,
+            } => {
+                if let Some(id) = speaker(*index, &self.talk).and_then(|(character, variant)| {
+                    self.actors.find(u32::from(character), u32::from(variant))
+                }) && let Some(actor) = self.actors.get_mut(id)
+                {
+                    actor.face.emotion = Some(*raw);
+                }
+            }
+            Event::EyeMove {
+                speaker: index,
+                raw,
+            } => {
+                if let Some(id) = speaker(*index, &self.talk).and_then(|(character, variant)| {
+                    self.actors.find(u32::from(character), u32::from(variant))
+                }) && let Some(actor) = self.actors.get_mut(id)
+                {
+                    actor.face.eye_move_raw = Some(*raw);
+                }
+            }
+            Event::Speaker {
+                speaker,
+                previous,
+                action,
+                mode,
+                ..
+            } => {
+                let tick = self.tick;
+                self.messages.bustup.speaker_modes[usize::from(*mode & 3)] += 1;
+
+                if let Some(index) = *previous
+                    && let Some(character) = self.talk.speakers.get(index).copied()
+                    && let Some((slot, _)) = self.messages.bustup.search(character)
+                {
+                    let delay = self
+                        .talk
+                        .snapshot
+                        .portraits
+                        .get(index)
+                        .map_or(0u16, |state| state.release_count);
+
+                    if delay != crate::message::bustup::RELEASE_COUNT_NEVER {
+                        self.messages.bustup.erase_start(
+                            slot,
+                            f32::from(delay),
+                            crate::message::bustup::DEFAULT_FADE_FRAMES,
+                        );
+                    }
+                }
+                if let Some(crate::message::talk::BustupAction::Create { parameter }) = action
+                    && let Some(index) = *speaker
+                    && let Some(character) = self.talk.speakers.get(index).copied()
+                {
+                    let slot = self.bustup_slot(*parameter, index, 0x0E);
+
+                    let clone = (self.messages.bustup.search(character).is_none())
+                        .then(|| self.attach_bustup_clone(character, slot, 0))
+                        .flatten();
+                    self.messages.bustup.disp(
+                        tick,
+                        character,
+                        slot,
+                        1,
+                        0,
+                        crate::message::bustup::DEFAULT_FADE_FRAMES,
+                        0x0030_F990,
+                        clone,
+                    );
+                }
+                self.drain_bustup_clones();
+            }
+            Event::BustupVisibility {
+                speaker,
+                mode,
+                action,
+            } => {
+                let Some(index) = *speaker else {
+                    return;
+                };
+                let Some(character) = self.talk.speakers.get(index).copied() else {
+                    return;
+                };
+                let tick = self.tick;
+                match action {
+                    crate::message::talk::BustupAction::Release => {
+                        let delay = self
+                            .talk
+                            .snapshot
+                            .portraits
+                            .get(index)
+                            .map_or(0u16, |state| state.release_count);
+                        if delay != crate::message::bustup::RELEASE_COUNT_NEVER
+                            && let Some((slot, _)) = self.messages.bustup.search(character)
+                        {
+                            self.messages.bustup.erase_start(
+                                slot,
+                                f32::from(delay),
+                                crate::message::bustup::DEFAULT_FADE_FRAMES,
+                            );
+                        }
+                    }
+                    crate::message::talk::BustupAction::Create { parameter } => {
+                        let slot = self.bustup_slot(*parameter, index, 0x89);
+                        let clone = (self.messages.bustup.search(character).is_none())
+                            .then(|| self.attach_bustup_clone(character, slot, 0))
+                            .flatten();
+                        self.messages.bustup.disp(
+                            tick,
+                            character,
+                            slot,
+                            1,
+                            0,
+                            crate::message::bustup::DEFAULT_FADE_FRAMES,
+                            0x0030_F990,
+                            clone,
+                        );
+                        self.drain_bustup_clones();
+                    }
+                    crate::message::talk::BustupAction::None => {
+                        let mode = *mode;
+                        self.note_once_dynamic(
+                            format!("session.bustup.mode:{mode}"),
+                            "session.bustup.mode_unhandled",
+                            format!(
+                                "portrait visibility mode {mode} falls off the switch and does nothing"
+                            ),
+                            Some(0x89),
+                        );
+                    }
+                }
+            }
+            Event::ObiWindow { message } => {
+                self.raise_obi(*message != 0x0C);
+            }
+            Event::SelectionRequested { offset, dispatch } => {
+                self.note_once_dynamic(
+                    format!("session.message.selection:{dispatch}"),
+                    "session.message.selection",
+                    format!(
+                        "choice cursor / choice balloon (dispatch {dispatch}) at packet offset {offset} stops the stream; the option table past cmd+6 and where the choice reaches the script are untraced (message-runtime.md open item 1)"
+                    ),
+                    Some(0x89),
+                );
+            }
+            Event::Jump { offset } => self.note_once(
+                "session.message.jump_unowned",
+                format!(
+                    "message jump at packet offset {offset} has six untraced halfword operands; the stream stops and reports"
+                ),
+                Some(0x89),
+            ),
+            _ => {}
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // The actor family
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn move_tick_input(&self, id: ActorId) -> crate::movement::TickInput {
+        let sync = self.game_speed * self.policy.frame_scale;
+        let Some(actor) = self.actors.get(id) else {
+            return crate::movement::TickInput {
+                sync_count: sync,
+                position: [0.0; 3],
+                posture_yaw: 0.0,
+                root_delta: [0.0; 3],
+                collision_attribute: 0,
+                idle_request: None,
+                motion_switch_present: false,
+            };
+        };
+
+        let idle_request = actor
+            .animation_sets
+            .iter()
+            .enumerate()
+            .find_map(|(slot, entry)| {
+                let kind = (*entry)? >> crate::animation_driver::ANIM_KIND_SHIFT;
+                matches!(kind, 1 | 3).then_some((slot, kind))
+            })
+            .map(|(slot, kind)| {
+                let real = actor
+                    .anim
+                    .running()
+                    .filter(|block| usize::from(block.slot) == slot)
+                    .map_or(0, |block| (block.index & 0xff) as u8);
+                crate::movement::idle_request_id((kind & 0xff) as u8, real)
+            });
+        crate::movement::TickInput {
+            sync_count: sync,
+            position: actor.placement.position.as_array(),
+
+            posture_yaw: actor.rotate.target.yaw,
+            root_delta: actor.animation.root_delta,
+            collision_attribute: actor.floor.attribute,
+            idle_request,
+
+            motion_switch_present: true,
+        }
+    }
+
+    fn ez_animation_unbilled(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        request: crate::complement::EzRequest,
+    ) -> io::Result<()> {
+        let executed = self.stats.requests_executed;
+        let diagnosed = self.stats.requests_diagnosed;
+        let family = family_index(self.current_family);
+        let family_executed = self.stats.family_executed.get(family).copied().unwrap_or(0);
+        let family_diagnosed = self
+            .stats
+            .family_diagnosed
+            .get(family)
+            .copied()
+            .unwrap_or(0);
+        let result = self.ez_animation(assets, id, request);
+        self.stats.requests_executed = executed;
+        self.stats.requests_diagnosed = diagnosed;
+        if let Some(slot) = self.stats.family_executed.get_mut(family) {
+            *slot = family_executed;
+        }
+        if let Some(slot) = self.stats.family_diagnosed.get_mut(family) {
+            *slot = family_diagnosed;
+        }
+        result
+    }
+
+    pub(crate) fn request_ez_motion(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        motion: crate::movement::EzMotionRequest,
+    ) -> io::Result<()> {
+        let request = crate::complement::EzRequest {
+            request: motion.request,
+            flags: motion.flags,
+            pending_blend: None,
+            play_speed: motion.play_speed,
+        };
+        let before = self.animation.stats().ez_unresolved;
+        self.ez_animation_unbilled(assets, id, request)?;
+        if self.animation.stats().ez_unresolved != before
+            && let Some(actor) = self.actors.get_mut(id)
+        {
+            actor.movement_motion_unresolved = true;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn attach_life_flag_record(
+        &mut self,
+        character: u32,
+        variant: u32,
+        flag: u16,
+    ) -> bool {
+        let character = (character & 0xffff) as u16;
+        let variant = (variant & 0xff) as u8;
+        if character == 0 || u32::from(character) >= 0x10cd || flag == 0 {
+            self.note_once_dynamic(
+                format!("session.charaput.refused:{character}:{flag}"),
+                "session.charaput.refused",
+                format!(
+                    "attach life flag refuses character {character} flag {flag}; the guard is id != 0 && id < 0x10CD && flag != 0 (step1_01)"
+                ),
+                Some(0xe0),
+            );
+            return false;
+        }
+        let record = CharaPutRecord {
+            character,
+            variant,
+            flag,
+        };
+        if let Some(existing) = self
+            .chara_put
+            .iter_mut()
+            .find(|entry| entry.character == character && entry.variant == variant)
+        {
+            *existing = record;
+        } else if self.chara_put.len() < crate::actors::ACTOR_SLOTS {
+            self.chara_put.push(record);
+        }
+        true
+    }
+
+    fn ez_animation(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        request: crate::complement::EzRequest,
+    ) -> io::Result<()> {
+        let Some(actor) = self.actors.get(id) else {
+            self.diagnosed();
+            return Ok(());
+        };
+        let kinds: Vec<u32> = actor
+            .animation_sets
+            .iter()
+            .filter_map(|entry| entry.map(|set| set >> 10))
+            .collect();
+        let Some(file) = actor.file else {
+            self.animation.record_ez(false);
+            self.animation
+                .note_ez_unresolved(id, request.request, 0, kinds);
+            self.diagnosed();
+            return Ok(());
+        };
+        let slots = actor.animation_sets;
+        let running = actor.anim.running();
+        let now_motion = running.and_then(|running| {
+            let set = slots.get(usize::from(running.slot)).copied().flatten()?;
+            let index = match set >> 10 {
+                1 => running.index % 30,
+                3 => running.index % 50,
+                _ => return None,
+            };
+            u8::try_from(index).ok()
+        });
+        let Some(resolution) = assets.ez_motion(file.disk, request.request, 0, &slots)? else {
+            if let Some(actor) = self.actors.get_mut(id) {
+                actor.animation.motion_active_slot = 0;
+            }
+            self.animation.record_ez(false);
+            self.animation
+                .note_ez_unresolved(id, request.request, 0, kinds);
+            self.diagnosed();
+            return Ok(());
+        };
+        self.animation.record_ez(true);
+        if let Some(actor) = self.actors.get_mut(id) {
+            actor.animation.motion_active_slot = resolution.slot;
+        }
+        // GetNext observes a row only when its motion byte is nonzero.
+        // Both authored field and battle Ez tables contain no-request rows.
+        if resolution.motion == 0 {
+            if let Some(actor) = self.actors.get_mut(id) {
+                actor.animation.field_lasting = None;
+            }
+            self.executed();
+            return Ok(());
+        }
+        if (resolution.processor == crate::animation_driver::EzProcessor::Field
+            && resolution.group <= 6
+            && resolution.motion <= 7
+            && now_motion.is_none_or(|now| now <= 11)
+            && running
+                .is_none_or(|running| running.slot != resolution.slot || running.index / 30 <= 6))
+            || (resolution.processor == crate::animation_driver::EzProcessor::Battle
+                && (1..=3).contains(&resolution.motion))
+        {
+            if let Some(actor) = self.actors.get_mut(id) {
+                let previous = actor.animation.field_lasting;
+                let pending = request.pending_blend.or_else(|| {
+                    previous
+                        .and_then(|old| old.pending_blend)
+                        .or_else(|| (previous.is_none() && request.flags & 1 == 0).then_some(10.0))
+                });
+                actor.animation.field_lasting = Some(crate::animation_driver::FieldLasting {
+                    resolution,
+                    request,
+                    pending_blend: pending,
+                });
+            }
+            self.executed();
+            return Ok(());
+        }
+        // Native Ez rows outside the bounded processor tables are retained as
+        // an explicit unsupported form; never turn them into a direct clip.
+        if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "AM05",
+                format!(
+                    "actor slot {} Ez request {} resolves to unqualified {:?} motion {} group {}",
+                    id.index,
+                    request.request,
+                    resolution.processor,
+                    resolution.motion,
+                    resolution.group
+                ),
+                self.tick,
+            )
+            .into_error());
+        }
+        self.animation
+            .note_ez_unresolved(id, request.request, resolution.group, kinds);
+        self.diagnosed();
+        Ok(())
+    }
+}
+
+impl World {
+    pub(crate) fn actor_particle_trees_stage(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<()> {
+        // Retire first, so a package change frees its emitters before the new
+        // tree asks for its own budget.
+        let mut retire = Vec::new();
+        for (index, owner) in self.actor_particle_owners.iter().enumerate() {
+            let live = self.actors.get(owner.actor).is_some_and(|actor| {
+                actor.data_attached
+                    && actor.file.map(|file| file.disk) == Some(owner.disk)
+                    && actor.modelling_selector == owner.selector
+            });
+            if !live {
+                retire.push(index);
+            }
+        }
+        for index in retire.into_iter().rev() {
+            let owner = self.actor_particle_owners.remove(index);
+            if owner.emitters.is_empty() {
+                continue;
+            }
+            self.retire_particle_emitters(&owner.emitters)?;
+        }
+        // Then create, in actor-slot order, which is the order the character
+        // manager attaches data in.
+        let mut ids = std::mem::take(&mut self.stage_ids);
+        ids.clear();
+        for index in 0..crate::actors::ACTOR_SLOTS {
+            if let Some(id) = self.actors.id_at_index(index) {
+                ids.push(id);
+            }
+        }
+        for id in &ids {
+            let id = *id;
+            let Some((disk, selector)) = self.actors.get(id).and_then(|actor| {
+                (actor.data_attached && actor.file.is_some())
+                    .then(|| (actor.file.map(|file| file.disk), actor.modelling_selector))
+            }) else {
+                continue;
+            };
+            let Some(disk) = disk else { continue };
+            if self
+                .actor_particle_owners
+                .iter()
+                .any(|owner| owner.actor == id)
+            {
+                continue;
+            }
+            if let Err(error) = self.install_actor_particle_tree(assets, id, disk, selector) {
+                self.stage_ids = ids;
+                return Err(error);
+            }
+        }
+        self.stage_ids = ids;
+        Ok(())
+    }
+
+    /// Ask the provider for one package's effect tree and, when it has one,
+    /// build its emitters, engines and node hierarchy.
+    fn install_actor_particle_tree(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<()> {
+        let pack = match assets.actor_particle_pack(disk, selector) {
+            Ok(pack) => pack,
+            Err(error) => {
+                let refusal = error
+                    .get_ref()
+                    .and_then(|error| error.downcast_ref::<MapParticleRefusal>())
+                    .copied();
+                let Some(refusal) = refusal else {
+                    return Err(error);
+                };
+                self.note_once_dynamic(
+                    format!(
+                        "session.particles.actor_unsupported_tree:{}:{selector:?}",
+                        disk.0
+                    ),
+                    "session.particles.actor_unsupported_tree",
+                    format!(
+                        "actor package disk {} selector {selector:?}: {refusal}; \
+                         PlaybackPolicy::particle_unsupported_tree_skip={} (default true), so this \
+                         actor's whole effect tree is refused and the session continues. No \
+                         substitute renderer and no partial tree is installed",
+                        disk.0, self.policy.particle_unsupported_tree_skip
+                    ),
+                    Some(0x38),
+                );
+                if !self.policy.particle_unsupported_tree_skip {
+                    return Err(error);
+                }
+                // Record the ask so the package is not decoded again per Run.
+                self.actor_particle_owners.push(ActorParticleOwner {
+                    actor,
+                    disk,
+                    selector,
+                    pack: None,
+                    particle_tree_refused: true,
+                    emitters: Vec::new(),
+                    names: Vec::new(),
+                    skeleton: None,
+                    track_nodes: Vec::new(),
+                    track_clip: None,
+                    particle_pose_sample: u64::MAX,
+                    drives: Vec::new(),
+                });
+                return Ok(());
+            }
+        };
+        let Some(pack) = pack else {
+            self.actor_particle_owners.push(ActorParticleOwner {
+                actor,
+                disk,
+                selector,
+                pack: None,
+                particle_tree_refused: false,
+                emitters: Vec::new(),
+                names: Vec::new(),
+                skeleton: None,
+                track_nodes: Vec::new(),
+                track_clip: None,
+                particle_pose_sample: u64::MAX,
+                drives: Vec::new(),
+            });
+            return Ok(());
+        };
+        if self
+            .particles
+            .emitters
+            .len()
+            .saturating_add(pack.tree.len())
+            > self.limits.particle_emitters
+        {
+            self.note_once(
+                "session.particles.actor_emitter_budget",
+                format!(
+                    "an actor effect tree would take the session past WorldLimits::particle_emitters ({}); create tree is refused for it rather than truncated",
+                    self.limits.particle_emitters
+                ),
+                Some(0x38),
+            );
+            return Ok(());
+        }
+        let pool_slots = self
+            .particles
+            .engines
+            .iter()
+            .map(|engine| engine.pool.capacity())
+            .sum::<usize>()
+            .saturating_add(
+                pack.tree
+                    .iter()
+                    .filter(|entry| !entry.parameters.together)
+                    .map(|entry| entry.parameters.pool_size.max(1) as usize)
+                    .sum::<usize>(),
+            );
+        if pool_slots > self.limits.particle_sprites {
+            self.note_once(
+                "session.particles.actor_pool_budget",
+                "an actor effect tree would take the session past WorldLimits::particle_sprites; create particles is refused for it rather than truncated"
+                    .to_owned(),
+                Some(0x38),
+            );
+            return Ok(());
+        }
+        let (names, channels, parents, _) = crate::particles::tree::hierarchy(&pack.package)?;
+        let emitters = self.particles.add_tree(&pack.tree)?;
+        self.subsystems.particle_emitters = self
+            .subsystems
+            .particle_emitters
+            .saturating_add(emitters.len() as u64);
+        for note in &pack.diagnostics {
+            self.note_once_dynamic(
+                format!("session.particles.actor:{}:{note}", pack.source_address),
+                "session.particles.actor",
+                note.clone(),
+                Some(0x38),
+            );
+        }
+        let skeleton =
+            crate::dynamics::Skeleton::new(&channels, &parents, crate::dynamics::IDENTITY)?;
+        self.actor_particle_owners.push(ActorParticleOwner {
+            actor,
+            disk,
+            selector,
+            pack: Some(pack),
+            particle_tree_refused: false,
+            emitters,
+            names,
+            skeleton: Some(Box::new(skeleton)),
+            track_nodes: Vec::new(),
+            track_clip: None,
+            particle_pose_sample: u64::MAX,
+            drives: Vec::new(),
+        });
+        Ok(())
+    }
+
+    fn retire_particle_emitters(&mut self, emitters: &[usize]) -> io::Result<()> {
+        let mapping = self.particles.remove_tree(emitters)?;
+        let remap = |index: usize| -> io::Result<usize> {
+            mapping
+                .get(index)
+                .copied()
+                .flatten()
+                .ok_or_else(|| io::Error::other("particle teardown lost an emitter owner"))
+        };
+        for owner in &mut self.particle_owners {
+            owner.emitter = remap(owner.emitter)?;
+        }
+        if let Some(owner) = self.map_particle_owner.as_mut() {
+            for emitter in &mut owner.emitters {
+                *emitter = remap(*emitter)?;
+            }
+        }
+        for owner in &mut self.actor_particle_owners {
+            for emitter in &mut owner.emitters {
+                *emitter = remap(*emitter)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn actor_particle_frames(&mut self) {
+        for index in 0..self.actor_particle_owners.len() {
+            self.actor_particle_frame(index);
+        }
+    }
+
+    pub(crate) fn attached_placement_stage(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<()> {
+        if !attach_fold_enabled() {
+            return Ok(());
+        }
+
+        self.actors.run_display_manager();
+        self.run_node_billboards();
+        self.refresh_node_graphs();
+        let mut pending: Vec<ActorId> = Vec::new();
+        for index in 0..crate::actors::ACTOR_SLOTS {
+            let Some(id) = self.actors.id_at_index(index) else {
+                continue;
+            };
+            if self.actors.get(id).is_some_and(|actor| {
+                matches!(
+                    actor.attachment,
+                    Some(
+                        crate::placement::Attachment::CharacterBone { .. }
+                            | crate::placement::Attachment::BackgroundRoot { .. }
+                    )
+                )
+            }) {
+                pending.push(id);
+            }
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let mut folded: Vec<ActorId> = Vec::new();
+        while !pending.is_empty() {
+            // A child is ready when its parent is not itself waiting to fold.
+            let ready: Vec<ActorId> = pending
+                .iter()
+                .copied()
+                .filter(|id| {
+                    let parent = self.attach_parent(*id);
+                    parent.is_none_or(|parent| !pending.contains(&parent))
+                })
+                .collect();
+            if ready.is_empty() {
+                for id in pending.drain(..) {
+                    self.note_once_dynamic(
+                        format!("session.placement.attach_cycle:{}", id.index),
+                        "session.placement.attach_cycle",
+                        format!(
+                            "actor slot {} is in a opcode 0x26 parent cycle; make matrix would recurse through [obj+0x208] forever, so the fold leaves the character at its own local placement",
+                            id.index
+                        ),
+                        Some(0x26),
+                    );
+                }
+                break;
+            }
+            for id in &ready {
+                self.fold_attached_placement(assets, *id)?;
+                folded.push(*id);
+            }
+            pending.retain(|id| !ready.contains(id));
+        }
+        self.subsystems.attached_placements = folded.len() as u64;
+        Ok(())
+    }
+
+    fn run_node_billboards(&mut self) {
+        let Some(camera) = self.camera_system.frame.map(|frame| frame.world) else {
+            return;
+        };
+        for actor in self.actors.iter_mut() {
+            if actor.data_attached && actor.specified_camera.is_none() {
+                actor
+                    .billboards
+                    .run(&camera, &actor.animation.pose, &mut actor.overrides);
+            }
+        }
+    }
+
+    pub(crate) fn refresh_node_graphs(&mut self) {
+        self.attach_graphs.retain(|graph| {
+            self.actors.get(graph.actor).is_some_and(|actor| {
+                actor.data_attached
+                    && actor.file.map(|file| file.disk) == Some(graph.disk)
+                    && actor.modelling_selector == graph.selector
+            })
+        });
+        for graph in &mut self.attach_graphs {
+            graph.posed_this_run = false;
+        }
+    }
+
+    fn attach_parent(&self, id: ActorId) -> Option<ActorId> {
+        match self.actors.get(id)?.attachment {
+            Some(crate::placement::Attachment::CharacterBone { parent, .. }) => {
+                self.actors.get(parent).map(|actor| actor.id)
+            }
+            _ => None,
+        }
+    }
+
+    fn fold_attached_placement(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+    ) -> io::Result<()> {
+        if let Some(crate::placement::Attachment::BackgroundRoot {
+            name,
+            mut transform,
+        }) = self.actors.get(id).and_then(|actor| actor.attachment)
+        {
+            let Some(map) = self.map.data_map() else {
+                return Ok(());
+            };
+            let Some(node) = assets.background_node_matrix(
+                map,
+                &name,
+                self.map.animation.evaluated_frame(),
+                self.map.world_clock.day_frame(),
+                &self.map.object_animation.frames,
+                &mut self.map.background_pose,
+            )?
+            else {
+                return Ok(());
+            };
+            let actor = self.actors.get_mut(id).unwrap();
+            if transform.keep_world && !transform.resolved {
+                transform.local =
+                    crate::placement::Placement::from_matrix(&crate::dynamics::multiply(
+                        &crate::dynamics::inverse_rotate(&node),
+                        &actor.placement.matrix(),
+                    ));
+                transform.keep_world = false;
+            }
+            transform.world = crate::placement::Placement::from_matrix(&crate::dynamics::multiply(
+                &node,
+                &transform.local.matrix(),
+            ));
+            transform.resolved = true;
+            transform.local_written = false;
+            actor.placement = transform.world;
+            actor.attachment =
+                Some(crate::placement::Attachment::BackgroundRoot { name, transform });
+            actor.run_display_matrix();
+            return Ok(());
+        }
+        let Some((parent, bone, transform, published)) =
+            self.actors
+                .get(id)
+                .and_then(|actor| match actor.attachment {
+                    Some(crate::placement::Attachment::CharacterBone {
+                        parent,
+                        bone,
+                        transform,
+                    }) => Some((parent, bone, transform, actor.placement)),
+                    _ => None,
+                })
+        else {
+            return Ok(());
+        };
+        let node = match self.attach_node_matrix(assets, parent, &bone)? {
+            AttachNode::Resolved(node) => node,
+
+            AttachNode::NameAbsent => return Ok(()),
+            AttachNode::NotSearchable => return Ok(()),
+        };
+
+        let mut local = transform.local;
+        let mut keep_world = transform.keep_world;
+        if keep_world && !transform.resolved {
+            let inverse = crate::dynamics::inverse_rotate(&node);
+            local = crate::placement::Placement::from_matrix(&crate::dynamics::multiply(
+                &inverse,
+                &published.matrix(),
+            ));
+            keep_world = false;
+        }
+        let world = crate::placement::Placement::from_matrix(&crate::dynamics::multiply(
+            &node,
+            &local.matrix(),
+        ));
+        if let Some(actor) = self.actors.get_mut(id) {
+            actor.placement = world;
+            actor.attachment = Some(crate::placement::Attachment::CharacterBone {
+                parent,
+                bone,
+                transform: crate::placement::AttachedTransform {
+                    local,
+                    world,
+                    resolved: true,
+                    local_written: false,
+                    keep_world,
+                },
+            });
+
+            actor.run_display_matrix();
+        }
+        Ok(())
+    }
+
+    fn attach_node_matrix(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        parent: ActorId,
+        bone: &[u8; 16],
+    ) -> io::Result<AttachNode> {
+        let Some((root, folded, display_runs)) = self.actors.get(parent).map(|actor| {
+            (
+                actor.placement.matrix(),
+                actor.hierarchy_root(),
+                actor.display_manager_runs(),
+            )
+        }) else {
+            return Ok(AttachNode::NotSearchable);
+        };
+        if bone.iter().all(|byte| *byte == 0) {
+            return Ok(AttachNode::Resolved(if display_runs {
+                root
+            } else {
+                folded
+            }));
+        }
+        let Some(index) = self.attach_graph(assets, parent)? else {
+            return Ok(AttachNode::NotSearchable);
+        };
+        let Some(node) = self.attach_graphs.get(index).and_then(|graph| {
+            graph
+                .names
+                .iter()
+                .position(|name| name == bone && name[0] != 0)
+        }) else {
+            let name =
+                String::from_utf8_lossy(&bone[..bone.iter().position(|b| *b == 0).unwrap_or(16)])
+                    .into_owned();
+            self.note_once_dynamic(
+                format!("session.placement.attach_node_unresolved:{name}"),
+                "session.placement.attach_node_unresolved",
+                format!(
+                    "opcode 0x26 attaches a character to node {name:?} of another; search name finds no such node in the parent's loaded package, which is the arm where attach parent returns -1 and links nothing. The child keeps its own local placement and no bone matrix is invented for it"
+                ),
+                Some(0x26),
+            );
+            return Ok(AttachNode::NameAbsent);
+        };
+        self.pose_attach_graph(index, root)?;
+        let answer = self
+            .attach_graphs
+            .get_mut(index)
+            .and_then(|graph| graph.skeleton.as_mut())
+            .map(|skeleton| skeleton.render_world(node));
+
+        let answer = if display_runs {
+            answer
+        } else {
+            answer.map(|matrix| {
+                crate::dynamics::multiply(
+                    &folded,
+                    &crate::dynamics::multiply(&crate::dynamics::inverse_rotate(&root), &matrix),
+                )
+            })
+        };
+        // Host diagnostics only, like `LYCORIS_ANIMATION_PROBE`: read once and
+        // never part of a Run's state, a report or a digest.
+        static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *PROBE.get_or_init(|| std::env::var_os("LYCORIS_ATTACH_PROBE").is_some())
+            && let Some(matrix) = answer
+        {
+            let graph = &self.attach_graphs[index];
+            eprintln!(
+                "ATTACHPROBE tick={} disk={} node={node}/{} bound={} root=({:.3},{:.3},{:.3}) \
+                 world=({:.3},{:.3},{:.3})",
+                self.tick,
+                graph.disk.0,
+                graph.names.len(),
+                graph.track_nodes.iter().flatten().count(),
+                root[0][3],
+                root[1][3],
+                root[2][3],
+                matrix[0][3],
+                matrix[1][3],
+                matrix[2][3],
+            );
+        }
+        // A graph with no skeleton was already refused by `attach_graph`, so a
+        // `None` here is only a node index the skeleton does not hold.
+        Ok(answer.map_or(AttachNode::NotSearchable, AttachNode::Resolved))
+    }
+
+    pub fn resolve_camera_node(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        request: &mut crate::camera_runtime::CameraRequest,
+    ) -> io::Result<()> {
+        use crate::camera_runtime::{CameraRequest, MoveSourceNodeName};
+        let (node, offset_mode) = match &*request {
+            CameraRequest::MoveCamera {
+                node: Some(node),
+                offset_mode,
+                ..
+            } => (*node, *offset_mode),
+            _ => return Ok(()),
+        };
+
+        let (raw_number, variant) = node.character.unwrap_or((
+            u32::from(self.slot_defaults.0),
+            u32::from(self.slot_defaults.1),
+        ));
+        let number = u32::from(camera::resolve_capture_character(
+            u16::try_from(raw_number).unwrap_or(u16::MAX),
+            self.policy.current_character,
+        ));
+        let Some(id) = self
+            .actors
+            .iter()
+            .find(|actor| actor.number == number && actor.packed & 0xFF == variant & 0xFF)
+            .map(|actor| actor.id)
+        else {
+            self.note_once_dynamic(
+                format!("session.camera.move_source_character:{number}"),
+                "session.camera.move_source_character",
+                format!(
+                    "opcode 0x54 source selector 3 poses from a node of character {number} variant {variant}, and get character class2 finds no such live character; the engine's own arm raises error(353) and returns -1, so no destination is posed"
+                ),
+                Some(0x54),
+            );
+            return Ok(());
+        };
+        let bone = match node.name {
+            MoveSourceNodeName::Operand(bytes) => bytes,
+            MoveSourceNodeName::CharacterRoot => [0u8; 16],
+            MoveSourceNodeName::ScriptObjectName => {
+                self.note_once(
+                    "session.camera.move_source_script_name",
+                    "opcode 0x54 source selector 3 with (flags >> 1) & 3 == 2 takes the node name from script state+0x14 under script state+0x00 bit 7; the interpreter owns that name and publishes no row for it, so the node is not searched"
+                        .to_owned(),
+                    Some(0x54),
+                );
+                return Ok(());
+            }
+        };
+        let matrix = match self.attach_node_matrix(assets, id, &bone)? {
+            AttachNode::Resolved(matrix) => matrix,
+            AttachNode::NameAbsent | AttachNode::NotSearchable => {
+                let name = String::from_utf8_lossy(
+                    &bone[..bone.iter().position(|byte| *byte == 0).unwrap_or(16)],
+                )
+                .into_owned();
+                self.note_once_dynamic(
+                    format!("session.camera.move_source_node:{name}"),
+                    "session.camera.move_source_node",
+                    format!(
+                        "opcode 0x54 source selector 3 poses from node {name:?} of character {number}'s model; search name (, called) found no such node or the package answered no node graph, which is the error(349) arm"
+                    ),
+                    Some(0x54),
+                );
+                return Ok(());
+            }
+        };
+        if let CameraRequest::MoveCamera {
+            offset,
+            destination,
+            ..
+        } = request
+        {
+            if offset_mode == 2
+                && let Some(values) = offset.as_mut()
+            {
+                let source = *values;
+                for (lane, slot) in values.iter_mut().enumerate() {
+                    *slot = matrix[lane][0] * source[0]
+                        + matrix[lane][1] * source[1]
+                        + matrix[lane][2] * source[2];
+                }
+            }
+            *destination = Some([matrix[0][3], matrix[1][3], matrix[2][3]]);
+        }
+        Ok(())
+    }
+
+    /// The index of one parent's node graph, asking the provider once.
+    fn attach_graph(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        parent: ActorId,
+    ) -> io::Result<Option<usize>> {
+        if let Some(index) = self
+            .attach_graphs
+            .iter()
+            .position(|graph| graph.actor == parent)
+        {
+            return Ok(self.attach_graphs[index]
+                .skeleton
+                .is_some()
+                .then_some(index));
+        }
+        let Some((disk, selector)) = self.actors.get(parent).and_then(|actor| {
+            (actor.data_attached)
+                .then(|| (actor.file.map(|file| file.disk), actor.modelling_selector))
+        }) else {
+            return Ok(None);
+        };
+        let Some(disk) = disk else { return Ok(None) };
+        let answer = assets.actor_node_tree(disk, selector)?;
+        let mut graph = AttachNodeGraph {
+            actor: parent,
+            disk,
+            selector,
+            names: Vec::new(),
+            skeleton: None,
+            track_nodes: Vec::new(),
+            track_clip: None,
+            posed_this_run: false,
+        };
+        if let Some(tree) = answer.as_ref() {
+            let (names, channels, parents, _) = tree.as_ref();
+
+            let mut channels = channels.clone();
+            for node in &mut channels {
+                if !node.scale.iter().any(|value| value.abs() > 1e-8) {
+                    node.scale = [1.; 3];
+                }
+            }
+            graph.skeleton = Some(Box::new(crate::dynamics::Skeleton::new(
+                &channels,
+                parents,
+                crate::dynamics::IDENTITY,
+            )?));
+            graph.names = names.clone();
+        } else {
+            self.note_once_dynamic(
+                format!("session.placement.attach_graph_unowned:{}", disk.0),
+                "session.placement.attach_graph_unowned",
+                format!(
+                    "a opcode 0x26 child names a bone of disk {}'s package and this provider answers no node graph (EventAssets::actor_node_tree); search name has nothing to search, so the child keeps its own local placement",
+                    disk.0
+                ),
+                Some(0x26),
+            );
+        }
+        let index = self.attach_graphs.len();
+        self.attach_graphs.push(graph);
+        Ok(self.attach_graphs[index]
+            .skeleton
+            .is_some()
+            .then_some(index))
+    }
+
+    /// Pose one parent's graph for this Run: the authored channels with the
+    /// running clip's sampled rows written over them by track name, under the
+    /// parent's own world matrix. The same walk
+    /// [`World::actor_particle_frame`] performs, and once per Run however many
+    /// children read the graph.
+    fn pose_attach_graph(&mut self, index: usize, root: crate::dynamics::Matrix) -> io::Result<()> {
+        if self
+            .attach_graphs
+            .get(index)
+            .is_some_and(|graph| graph.posed_this_run)
+        {
+            return Ok(());
+        }
+        let Some(actor) = self
+            .attach_graphs
+            .get(index)
+            .and_then(|graph| self.actors.get(graph.actor))
+        else {
+            return Ok(());
+        };
+        let clip = actor.animation.clip;
+        let pose_len = actor.animation.pose.len();
+        {
+            let names: &[[u8; crate::animation_driver::TRACK_NAME_BYTES]] =
+                &self.attach_graphs[index].names;
+            let rebind = self.attach_graphs[index].track_clip != clip
+                || self.attach_graphs[index].track_nodes.len() != pose_len;
+            if rebind {
+                let mut bound = Vec::with_capacity(pose_len);
+                for track in 0..pose_len {
+                    let name = actor.animation.pose.raw_name(track);
+                    bound.push(
+                        names
+                            .iter()
+                            .position(|candidate| *candidate == name && candidate[0] != 0)
+                            .and_then(|node| u32::try_from(node).ok()),
+                    );
+                }
+                let graph = &mut self.attach_graphs[index];
+                graph.track_nodes = bound;
+                graph.track_clip = clip;
+            }
+        }
+        let Some(graph) = self.attach_graphs.get_mut(index) else {
+            return Ok(());
+        };
+        let Some(skeleton) = graph.skeleton.as_mut() else {
+            return Ok(());
+        };
+        let Some(actor) = self.actors.get(graph.actor) else {
+            return Ok(());
+        };
+
+        let locked_root = actor
+            .animation
+            .root_track()
+            .and_then(|track| graph.track_nodes.get(track))
+            .and_then(|node| *node);
+        skeleton.begin_input(root);
+        let retained_layout = actor.animation.applied.len() == graph.names.len()
+            && graph
+                .names
+                .iter()
+                .enumerate()
+                .all(|(node, name)| actor.animation.applied.raw_name(node) == Some(*name));
+        // A qualified retained snapshot already contains the exact bound node
+        // writes. Rebinding those rows by name would also drive the wrong
+        // first occurrence when the model contains duplicate names.
+        for (track, node) in graph
+            .track_nodes
+            .iter()
+            .enumerate()
+            .filter(|_| !retained_layout)
+        {
+            let Some(node) = *node else { continue };
+            let Some(row) = actor.animation.pose.row(track) else {
+                continue;
+            };
+            if actor.animation.is_motion_proxy_track(track) {
+                continue;
+            }
+            let node = node as usize;
+            if let Some(position) = row.position {
+                skeleton.input_position(node, position, locked_root);
+            }
+            for (axis, lane) in row.position_axis.iter().enumerate() {
+                if let Some(value) = *lane {
+                    skeleton.input_position_axis(node, axis, value, locked_root);
+                }
+            }
+            if let Some(rotation) = row.rotation {
+                skeleton.input_rotation(node, rotation);
+            }
+            if let Some(scale) = row.scale {
+                skeleton.input_scale(node, scale);
+            }
+        }
+
+        for node in 0..skeleton.nodes() {
+            if actor.animation.applied.raw_name(node) != graph.names.get(node).copied() {
+                continue;
+            }
+            if let Some(local) = actor
+                .animation
+                .applied
+                .point(node)
+                .filter(|local| local.stamped)
+            {
+                skeleton.input_position(node, local.position, locked_root);
+                skeleton.input_rotation(node, local.rotation);
+                skeleton.input_scale(node, local.scale);
+            }
+        }
+
+        let mut parents = None;
+        for (node, name, candidates) in actor.animation.applied.link_candidates() {
+            if graph.names.get(node) != Some(&name) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "attachment link target differs from retained model node",
+                ));
+            }
+            let parent = candidates.iter().rev().find_map(|candidate| {
+                graph.names.iter().position(|name| {
+                    name[0] != 0 && crate::animation_colour::native_name_equal(name, candidate)
+                })
+            });
+            if let Some(parent) = parent
+                && skeleton.parent(node) != Some(parent as u32)
+            {
+                parents.get_or_insert_with(|| {
+                    (0..skeleton.nodes())
+                        .map(|index| skeleton.parent(index))
+                        .collect::<Vec<_>>()
+                })[node] = Some(parent as u32);
+            }
+        }
+        if let Some(parents) = parents {
+            skeleton.set_parents(&parents)?;
+        }
+        skeleton.commit_input();
+        for billboard in actor.billboards.rotations() {
+            if let Ok(node) = usize::try_from(billboard.node) {
+                skeleton.set_rotation(node, billboard.rotation);
+            }
+        }
+        graph.posed_this_run = true;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // r_chrcapture.cpp — the node reads the head-look capture performs
+    // -----------------------------------------------------------------------
+
+    fn actor_node_index(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        name: &[u8; crate::animation_driver::TRACK_NAME_BYTES],
+    ) -> io::Result<Option<(usize, usize, crate::dynamics::Matrix)>> {
+        let Some(root) = self.actors.get(actor).map(|entry| entry.placement.matrix()) else {
+            return Ok(None);
+        };
+        let Some(index) = self.attach_graph(assets, actor)? else {
+            return Ok(None);
+        };
+        let Some(node) = self.attach_graphs.get(index).and_then(|graph| {
+            graph
+                .names
+                .iter()
+                .position(|candidate| candidate == name && candidate[0] != 0)
+        }) else {
+            return Ok(None);
+        };
+        Ok(Some((index, node, root)))
+    }
+
+    pub(crate) fn actor_node_matrix(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        name: &[u8; crate::animation_driver::TRACK_NAME_BYTES],
+    ) -> io::Result<Option<crate::dynamics::Matrix>> {
+        let Some((index, node, root)) = self.actor_node_index(assets, actor, name)? else {
+            return Ok(None);
+        };
+        self.pose_attach_graph(index, root)?;
+        Ok(self
+            .attach_graphs
+            .get_mut(index)
+            .and_then(|graph| graph.skeleton.as_mut())
+            .map(|skeleton| skeleton.render_world(node)))
+    }
+
+    pub(crate) fn actor_look_chain(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        joints: u8,
+        out: &mut [crate::head_look::ChainJoint; crate::head_look::MAX_JOINTS],
+    ) -> io::Result<usize> {
+        if joints == 0 {
+            return Ok(0);
+        }
+        let name = look_bone_name();
+        let Some((index, look, root)) = self.actor_node_index(assets, actor, &name)? else {
+            return Ok(0);
+        };
+        self.pose_attach_graph(index, root)?;
+        let Some(skeleton) = self
+            .attach_graphs
+            .get_mut(index)
+            .and_then(|graph| graph.skeleton.as_mut())
+        else {
+            return Ok(0);
+        };
+        let mut length = 0usize;
+        let mut node = skeleton.parent(look);
+        while length < usize::from(joints) {
+            let Some(current) = node else { break };
+            let current = current as usize;
+            let Some(slot) = out.get_mut(length) else {
+                break;
+            };
+            *slot = crate::head_look::ChainJoint {
+                node: current as u32,
+                rotation: skeleton.node_rotation(current),
+            };
+            length += 1;
+            node = skeleton.parent(current);
+        }
+        Ok(length)
+    }
+
+    fn actor_particle_frame(&mut self, index: usize) {
+        let Some(owner) = self.actor_particle_owners.get(index) else {
+            return;
+        };
+        if owner.emitters.is_empty() || owner.skeleton.is_none() {
+            return;
+        }
+        let actor = owner.actor;
+        let Some(entry) = self.actors.get(actor) else {
+            return;
+        };
+        let root = crate::dynamics::root_matrix(
+            [
+                entry.placement.posture.pitch,
+                entry.placement.posture.yaw,
+                entry.placement.posture.roll,
+            ],
+            entry.placement.position.as_array(),
+        );
+        let clip = entry.animation.clip;
+        let pose_len = entry.animation.pose.len();
+        // The track binding, rebuilt only when the running clip changes, which
+        // is exactly `DynamicsRig::bind`'s rule.
+        {
+            let names: &[[u8; crate::animation_driver::TRACK_NAME_BYTES]] =
+                &self.actor_particle_owners[index].names;
+            let rebind = self.actor_particle_owners[index].track_clip != clip
+                || self.actor_particle_owners[index].track_nodes.len() != pose_len;
+            if rebind {
+                let mut bound = Vec::with_capacity(pose_len);
+                for track in 0..pose_len {
+                    let name = entry.animation.pose.raw_name(track);
+                    bound.push(
+                        names
+                            .iter()
+                            .position(|candidate| *candidate == name && candidate[0] != 0)
+                            .and_then(|node| u32::try_from(node).ok()),
+                    );
+                }
+                let owner = &mut self.actor_particle_owners[index];
+                owner.track_nodes = bound;
+                owner.track_clip = clip;
+            }
+        }
+        let Some(owner) = self.actor_particle_owners.get_mut(index) else {
+            return;
+        };
+        let Some(skeleton) = owner.skeleton.as_mut() else {
+            return;
+        };
+        let Some(actor_entry) = self.actors.get(actor) else {
+            return;
+        };
+        let particle_pose_wrote =
+            owner.particle_pose_sample != actor_entry.animation.pose.sample_serial();
+        skeleton.begin_input(root);
+        for (track, node) in owner.track_nodes.iter().enumerate() {
+            let Some(node) = *node else { continue };
+            let Some(row) = actor_entry.animation.pose.row(track) else {
+                continue;
+            };
+            if actor_entry.animation.is_motion_proxy_track(track) {
+                continue;
+            }
+            let node = node as usize;
+            if let Some(position) = row.position {
+                skeleton.input_position(node, position, None);
+            }
+            for (axis, lane) in row.position_axis.iter().enumerate() {
+                if let Some(value) = *lane {
+                    skeleton.input_position_axis(node, axis, value, None);
+                }
+            }
+            if let Some(rotation) = row.rotation {
+                skeleton.input_rotation(node, rotation);
+            }
+            if let Some(scale) = row.scale {
+                skeleton.input_scale(node, scale);
+            }
+        }
+        skeleton.commit_input();
+
+        for (node, rotation) in &actor_entry.overrides.rotation {
+            skeleton.set_rotation(*node as usize, *rotation);
+        }
+        for billboard in actor_entry.billboards.rotations() {
+            if let Ok(node) = usize::try_from(billboard.node) {
+                skeleton.set_rotation(node, billboard.rotation);
+            }
+        }
+
+        let mut writes: Vec<(usize, EmitterDrive)> = Vec::new();
+        let mut parameter_writes: Vec<(usize, crate::world::map_particles::ParticleWrite)> =
+            Vec::new();
+        let mut frames: Vec<(
+            usize,
+            crate::particles::Matrix,
+            Option<crate::particles::Matrix>,
+        )> = Vec::with_capacity(owner.emitters.len());
+        if let Some(pack) = owner.pack.as_ref() {
+            owner.drives.clear();
+            owner
+                .drives
+                .resize(pack.tree.len(), EmitterDrive::default());
+            for (slot, node) in pack.tree.iter().enumerate() {
+                let Some(emitter) = owner.emitters.get(slot).copied() else {
+                    continue;
+                };
+                let live =
+                    crate::particles::math::transpose(&skeleton.render_world(node.node_index));
+                // A together emitter owns no engine; its partner's stands.
+                let engine = if node.parameters.together {
+                    None
+                } else if node.parameters.follow_node {
+                    Some(live)
+                } else {
+                    Some(node.engine_matrix)
+                };
+                frames.push((emitter, live, engine));
+
+                let mut drive = EmitterDrive::default();
+                for (track, bound) in owner.track_nodes.iter().enumerate() {
+                    if *bound != u32::try_from(node.node_index).ok() {
+                        continue;
+                    }
+                    let Some(row) = actor_entry.animation.pose.row(track) else {
+                        continue;
+                    };
+                    if let Some(rate) = row.emit_rate {
+                        drive.rate = Some(rate);
+                    }
+                    if let Some(percent) = row.emit_random {
+                        drive.percent = Some(percent);
+                    }
+                }
+                if let Some(slot) = owner.drives.get_mut(slot) {
+                    *slot = drive;
+                }
+                if drive.is_driven() {
+                    writes.push((emitter, drive));
+                }
+                if particle_pose_wrote {
+                    for write in actor_entry.animation.pose.particle_writes() {
+                        if owner.track_nodes.get(write.track).copied().flatten()
+                            == u32::try_from(node.node_index).ok()
+                        {
+                            parameter_writes.push((emitter, write.write));
+                        }
+                    }
+                }
+            }
+        }
+        for (emitter, live, engine) in frames {
+            self.particles.set_live_frame(emitter, live, engine);
+        }
+        for (emitter, write) in parameter_writes {
+            let _ = write.apply_to(&mut self.particles, emitter);
+        }
+        owner.particle_pose_sample = actor_entry.animation.pose.sample_serial();
+        let mut written = 0u64;
+        for (emitter, drive) in writes {
+            if self
+                .particles
+                .set_emit_rate(emitter, drive.rate, drive.percent)
+            {
+                written += 1;
+            }
+        }
+        self.subsystems.particle_rate_writes =
+            self.subsystems.particle_rate_writes.saturating_add(written);
+    }
+
+    pub(crate) fn particle_emit_request(
+        &mut self,
+        actor: ActorId,
+        name: Option<[u8; crate::animation_driver::TRACK_NAME_BYTES]>,
+        id: u16,
+        position: Option<Vector3>,
+        random: Option<&mut crate::rng::EngineRandom>,
+    ) -> io::Result<bool> {
+        self.subsystems.particle_requests = self.subsystems.particle_requests.saturating_add(1);
+        let Some(index) = self
+            .actor_particle_owners
+            .iter()
+            .position(|owner| owner.actor == actor)
+        else {
+            self.subsystems.particle_requests_unrouted =
+                self.subsystems.particle_requests_unrouted.saturating_add(1);
+            self.note_once(
+                "session.particles.actor_tree_absent",
+                "opcode 0x38 reached an actor whose package has not been asked for its own create tree effect tree ; search particle searches character+0x58's object array and there is none to search, so nothing is emitted and nothing is created"
+                    .to_owned(),
+                Some(0x38),
+            );
+            return Ok(false);
+        };
+
+        self.actor_particle_frame(index);
+        let owner = &self.actor_particle_owners[index];
+        let Some(pack) = owner.pack.as_ref() else {
+            self.subsystems.particle_requests_unrouted =
+                self.subsystems.particle_requests_unrouted.saturating_add(1);
+            self.note_once_dynamic(
+                format!("session.particles.actor_tree_empty:{}", owner.disk.0),
+                "session.particles.actor_tree_empty",
+                format!(
+                    "opcode 0x38 named an emitter on package disk {}, which declares no FSS node of type 10; search particle returns null and the handler takes error 2728",
+                    owner.disk.0
+                ),
+                Some(0x38),
+            );
+            return Ok(false);
+        };
+
+        let wildcard = name.is_none_or(|name| name[0] == 0);
+        let slot = pack.tree.iter().position(|node| {
+            wildcard
+                || owner
+                    .names
+                    .get(node.node_index)
+                    .copied()
+                    .zip(name)
+                    .is_some_and(|(candidate, name)| candidate == name)
+        });
+        let Some(slot) = slot else {
+            self.subsystems.particle_requests_unrouted =
+                self.subsystems.particle_requests_unrouted.saturating_add(1);
+            let text = name
+                .map(|name| {
+                    String::from_utf8_lossy(
+                        name.split(|byte| *byte == 0).next().unwrap_or_default(),
+                    )
+                    .into_owned()
+                })
+                .unwrap_or_default();
+            let nodes = pack.tree.len();
+            self.note_once_dynamic(
+                format!("session.particles.name_unmatched:{text}"),
+                "session.particles.name_unmatched",
+                format!(
+                    "opcode 0x38 asked search particle for node {text:?} and no type-10 FSS node of this actor's package carries that name; the package carries {nodes} particle node(s). The handler's own arm is error 2728 followed by a -1 return"
+                ),
+                Some(0x38),
+            );
+            return Ok(false);
+        };
+        let Some(emitter) = self.actor_particle_owners[index]
+            .emitters
+            .get(slot)
+            .copied()
+        else {
+            return Ok(false);
+        };
+        let origin = position.map(|point| [point.x, point.y, point.z]);
+        if origin.is_none() {
+            self.note_once(
+                "session.particles.emit_actor_frame",
+                "opcode 0x38's position source resolved nothing, so Emit takes its NULL-vector arm: the spawn point goes through the emitter's whole live frame +0x150 instead of its rotation half plus a world origin"
+                    .to_owned(),
+                Some(0x38),
+            );
+        }
+        // Script face commands and Command38 share the independent native LCG
+        // too. Publish the advanced word back before the actor phase reads it.
+        self.particles
+            .random_mut()
+            .set_fast_state(self.faces.fast_random_state());
+        let before = self.particles.random().counts();
+        let born = match random {
+            Some(random) => {
+                self.particles
+                    .emit_now_with_random(emitter, u32::from(id), origin, random)
+            }
+            None => self.particles.emit_now(emitter, u32::from(id), origin),
+        };
+        self.faces
+            .set_fast_random_state(self.particles.random().parts().0);
+        let after = self.particles.random().counts();
+        self.subsystems.particle_fast_draws = self
+            .subsystems
+            .particle_fast_draws
+            .saturating_add(u64::from(after.fast - before.fast));
+        self.subsystems.particle_knuth_draws = self
+            .subsystems
+            .particle_knuth_draws
+            .saturating_add(u64::from(after.knuth - before.knuth));
+        self.subsystems.particle_births =
+            self.subsystems.particle_births.saturating_add(born as u64);
+
+        if let Some(existing) = self
+            .particle_owners
+            .iter_mut()
+            .find(|owner| owner.actor == actor && owner.emitter == emitter)
+        {
+            existing.id = id;
+        } else if self.particle_owners.len() < self.limits.particle_emitters {
+            let node_name = name.unwrap_or([0; crate::animation_driver::TRACK_NAME_BYTES]);
+            self.particle_owners.push(ParticleOwner {
+                actor,
+                emitter,
+                node_name,
+                id,
+            });
+        }
+        Ok(true)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CharaPutRecord {
+    /// The low twenty-four bits of `+0x00`.
+    pub character: u16,
+    /// `+0x03`.
+    pub variant: u8,
+    /// `+0x04`, a config event flag number.
+    pub flag: u16,
+}
+
+/// The `ScriptHost` the interpreter runs against: the world plus its asset
+/// provider, borrowed together for the duration of one Run.
+pub struct WorldHost<'a> {
+    pub world: &'a mut World,
+    pub assets: &'a mut dyn EventAssets,
+}
+
+impl WorldHost<'_> {
+    fn character_state_trigger(&mut self, record: TriggerRecord) -> Option<bool> {
+        let result = self.character_state_trigger_native(record);
+        if result.is_none() {
+            let (character, variant) = record.character();
+            self.world.refuse_accuracy("SC11", format!(
+                "character wait has unresolved selected predicates {:#06x} for {character}/{variant}", record.flags));
+            if self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Preview {
+                // Preserve the declared reduced-wait fallback only when the
+                // complete native predicate cannot be answered.
+                return self.character_state_trigger_owned(record);
+            }
+        }
+        result
+    }
+
+    fn character_state_trigger_native(&mut self, record: TriggerRecord) -> Option<bool> {
+        let (character, variant) = record.character();
+        let Some(id) = self
+            .world
+            .actors
+            .find(u32::from(character), u32::from(variant))
+        else {
+            return Some(false);
+        };
+        let result = crate::wait::character_wait_pending_with(record.flags, |flag| match flag {
+            0x0001 | 0x0100 => self.character_state_trigger_owned(TriggerRecord {
+                flags: flag,
+                ..record
+            }),
+
+            0x0002 => self
+                .world
+                .actors
+                .get(id)
+                .map(|actor| actor.movement.state() != 0),
+
+            0x0004 | 0x0008 => self.world.actors.get(id).map(|actor| actor.status_bit1),
+
+            0x0010 | 0x0020 | 0x0040 => {
+                let actor = self.world.actors.get(id)?;
+                let active = match flag {
+                    0x0010 => {
+                        actor.auto_rate.named_transparency_is_working()
+                            || actor
+                                .auto_rate
+                                .colour_rates()
+                                .iter()
+                                .any(|row| row.alpha_ramp.is_some())
+                    }
+                    0x0020 => {
+                        actor.auto_rate.named_colour_is_working()
+                            || actor
+                                .auto_rate
+                                .colour_rates()
+                                .iter()
+                                .any(|row| row.ramp.is_some())
+                    }
+                    // Kind 5 is Scale. Visibility belongs to kind 7 and
+                    // cannot hold bit 0x40, even on the same model node.
+                    _ => actor.auto_rate.scale_is_working(),
+                };
+                // Supported setters now own every selected row; unsupported
+                // target construction stops at the command boundary.
+                Some(active)
+            }
+
+            0x0080 => {
+                let actor = self.world.actors.get(id)?;
+                if !actor.data_attached {
+                    Some(false)
+                } else {
+                    let owner = self
+                        .world
+                        .actor_particle_owners
+                        .iter()
+                        .find(|owner| owner.actor == id)?;
+                    if owner.particle_tree_refused {
+                        None
+                    } else if owner.pack.is_none() {
+                        Some(false)
+                    } else {
+                        self.world.particles.any_drawn_for_emitters(&owner.emitters)
+                    }
+                }
+            }
+            _ => unreachable!(),
+        });
+        result
+    }
+
+    fn character_state_trigger_owned(&mut self, record: TriggerRecord) -> Option<bool> {
+        const ANIMATION_FLAG: u16 = 0x0001;
+        const MOVE_FLAG: u16 = 0x0002;
+        const SUB_ANIMATION_FLAG: u16 = 0x0100;
+        const OWNED_FLAGS: u16 = ANIMATION_FLAG | MOVE_FLAG | SUB_ANIMATION_FLAG;
+        if record.flags & OWNED_FLAGS == 0 {
+            return None;
+        }
+        if record.flags & !OWNED_FLAGS != 0 {
+            self.world.note_once(
+                "session.trigger.character_state_partial",
+                format!(
+                    "preview character wait flags {:#06x} use the reduced animation/move path; strict type-6 evaluation owns status, AutoRate and particle predicates",
+                    record.flags
+                ),
+                Some(0x03),
+            );
+        }
+        let (character, variant) = record.character();
+        let id = self
+            .world
+            .actors
+            .find(u32::from(character), u32::from(variant))?;
+
+        if record.flags & SUB_ANIMATION_FLAG != 0
+            && self
+                .world
+                .actors
+                .get(id)
+                .is_some_and(|actor| actor.animation.sub.running().is_some())
+        {
+            return Some(true);
+        }
+        if record.flags & (ANIMATION_FLAG | MOVE_FLAG) == 0 {
+            return Some(false);
+        }
+
+        if record.flags & MOVE_FLAG != 0 {
+            let (moving, stalled) = self.world.actors.get(id).map_or((false, false), |actor| {
+                (
+                    actor.movement.state() != 0,
+                    actor.movement_motion_unresolved,
+                )
+            });
+            if stalled {
+                self.world.note_once_dynamic(
+                    format!("session.trigger.move_stalled:{}", id.index),
+                    "session.trigger.move_stalled",
+                    format!(
+                        "trigger type 6 flag 0x0002 on actor slot {} waits on [move+0x14] while the walk's switch motion ez lasting resolved no clip, so no root motion reaches point move and the arrival test can never pass; the move half of this wait is reported unresolved rather than held",
+                        id.index
+                    ),
+                    Some(0x03),
+                );
+                if record.flags & ANIMATION_FLAG == 0 {
+                    return None;
+                }
+            } else {
+                if moving {
+                    return Some(true);
+                }
+                if record.flags & ANIMATION_FLAG == 0 {
+                    return Some(false);
+                }
+            }
+        }
+        let actor = self.world.actors.get(id)?;
+
+        if actor.anim.next_parked().is_some() {
+            return Some(true);
+        }
+        // `beqz a1` — the running clip word's low 24 bits. Nothing running, or
+        // a clip that has reached its end with nothing parked (`+0xC6` bit 6),
+        // is settled.
+        let Some(running) = actor
+            .anim
+            .running()
+            .filter(|running| running.index & 0x00ff_ffff != 0)
+        else {
+            return Some(false);
+        };
+
+        if running.loops_forever() {
+            return Some(false);
+        }
+        let kind = actor
+            .animation_slot(running.slot)
+            .map(|set| set >> crate::animation_driver::ANIM_KIND_SHIFT);
+        let stride = match kind {
+            Some(1) => Some(30u32),
+            Some(3) => Some(50u32),
+            _ => None,
+        };
+        if let Some(stride) = stride
+            && running.index % stride == 1
+        {
+            // Field/battle motion 1 is the idle: it releases as soon as the
+            // complement blend ends, not when the clip does.
+            return Some(actor.anim.counter() < 0.0);
+        }
+        Some(true)
+    }
+}
+
+impl ScriptHost for WorldHost<'_> {
+    fn resolve_background_object(&mut self, name: Option<&[u8]>) -> Option<u32> {
+        let Some(map) = self.world.map.data_map() else {
+            return Some(0);
+        };
+
+        if self.world.map.object_animation.pack.is_none() {
+            match self.assets.map_object_animation_pack(map) {
+                Ok(Some(pack)) => self.world.map.object_animation.attach(pack),
+                Ok(None) => return Some(0),
+                Err(_) => return None,
+            }
+        }
+        let Some(pack) = self.world.map.object_animation.pack.clone() else {
+            return Some(0);
+        };
+        let query = name.unwrap_or(triggers::DEFAULT_OBJECT_NAME);
+        let query = &query[..query
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(query.len())];
+        let index = pack.objects.iter().position(|object| {
+            let end = object
+                .name
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(object.name.len());
+            &object.name[..end] == query
+        });
+        Some(index.map_or(0, |index| index as u32 + 1))
+    }
+
+    fn resolve_common_character(&mut self, code: u32) -> Option<(u16, u16)> {
+        if matches!(code, 9950..=9952) {
+            return self
+                .world
+                .equipment_reference(code, self.world.slot_defaults)
+                .ok();
+        }
+        if matches!(code, 9970..=9971) {
+            return self
+                .world
+                .person_attachment_reference(code, self.world.slot_defaults.0);
+        }
+        if let Some(seed) = &self.world.session_seed {
+            let config = &seed.state.config;
+            let character = match code {
+                0x26ac => Some(config.current_character()),
+                0x26ad..=0x26b1 => config.party().get((code - 0x26ad) as usize).copied(),
+                _ => None,
+            };
+            return character.map(|character| (character, 0));
+        }
+        match code {
+            0x26AC => Some((self.world.policy.current_character, 0)),
+            _ => None,
+        }
+    }
+
+    fn script_address(
+        &mut self,
+        mode: u8,
+        script: u32,
+        character: u16,
+        variant: u16,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        let resolved = match mode {
+            1 => {
+                let file = self.world.event_file.unwrap_or(-1);
+                self.assets.event_script(file, script)?
+            }
+            3 => match self.world.map.data_map() {
+                // The arm guards on gpBackGround+0x06 != 0x2000 ("no map")
+                // before it reads the nested Kods at +0xB4.
+                Some(map) => self.assets.map_script(map, script)?,
+                None => {
+                    self.world.note(
+                        Severity::Warning,
+                        "session.start.no_map",
+                        format!(
+                            "get script address mode 3 reads the attached map's nested Kods (background state+0xB4, USA); no map data is attached, which is the +0x06 == 0x2000 case that returns -1. Script {script} did not start."
+                        ),
+                        None,
+                    );
+                    None
+                }
+            },
+
+            2 | 4 | 0x0c | 0x0d => {
+                // _get_act_data 299994..29A30: field person actions are
+                // unavailable until the actor load stage has reached 2.
+                if self.world.field_active
+                    && variant == 0
+                    && self
+                        .world
+                        .persons
+                        .get(character)
+                        .is_some_and(|p| p.list != 0 && (p.phase < 2 || p.flags[1] & 64 != 0))
+                {
+                    return Ok(None);
+                }
+                let (member, nested) = match mode {
+                    2 => (2, Some(script)),
+                    4 => (0, Some(script)),
+                    0x0c => (5, None),
+                    0x0d => (4, None),
+                    _ => unreachable!(),
+                };
+
+                let action = self
+                    .world
+                    .actors
+                    .find(u32::from(character), u32::from(variant))
+                    .and_then(|id| self.world.actors.get(id))
+                    .and_then(|actor| actor.action);
+                if self.assets.character_file_source_owned() {
+                    match self
+                        .world
+                        .actors
+                        .find(u32::from(character), u32::from(variant))
+                    {
+                        Some(id) => self.world.resident_action_script(id, member, nested)?,
+                        None => None,
+                    }
+                } else {
+                    match action {
+                        Some(action) => self.assets.person_act_script_for_action(
+                            character, variant, action, member, nested,
+                        )?,
+                        None => self
+                            .assets
+                            .person_act_script(character, variant, member, nested)?,
+                    }
+                }
+            }
+            0x0b => self
+                .assets
+                .person_schedule_assets()?
+                .and_then(|pack| pack.selection.get(&script).cloned()),
+            _ => {
+                self.world.note(
+                    Severity::Info,
+                    "session.start.mode_unhandled",
+                    format!(
+                        "get script address has no arm for mode {mode} (debug names 1, 2, 3, 4, 0xB, 0xC and 0xD); the engine returns -1 here too"
+                    ),
+                    None,
+                );
+                None
+            }
+        };
+        if resolved.is_some() {
+            self.world.stats.nested_starts_resolved =
+                self.world.stats.nested_starts_resolved.saturating_add(1);
+        } else {
+            self.world.stats.nested_starts_unresolved =
+                self.world.stats.nested_starts_unresolved.saturating_add(1);
+        }
+        Ok(resolved)
+    }
+
+    fn load_script_file(&mut self, id: i32) -> io::Result<()> {
+        self.world.script_files.seed(self.world.event_file);
+        self.world.script_files.request(id);
+        self.world.event_file = self.world.script_files.file();
+        let Some(file) = self.world.event_file else {
+            self.world.event_file_ready_tick = 0;
+            return Ok(());
+        };
+        if self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+            let ready = self.assets.script_file_ready(file)?.ok_or_else(|| {
+                crate::accuracy::UnsupportedBehavior::new(
+                    "SC17",
+                    format!("script-file {file} readiness has no owner"),
+                    self.world.tick,
+                )
+                .into_error()
+            })?;
+            self.world.event_file_ready_tick = if ready { 0 } else { u64::MAX };
+            return Ok(());
+        }
+        // Preview still owns the same selection/replacement boundary. Its
+        // retained-byte loading policy does not bypass native slot retirement.
+        // A literal zero cancels the queued load; the retained row is unchanged.
+        self.world.event_file_ready_tick = if id == 0 { 0 } else { self.world.tick + 1 };
+        Ok(())
+    }
+
+    fn script_file_pending(&self) -> bool {
+        self.world.script_files.pending() || self.world.tick < self.world.event_file_ready_tick
+    }
+
+    fn script_file_run_bank(&mut self) -> u8 {
+        self.world.script_files.seed(self.world.event_file);
+        self.world.script_files.selected
+    }
+
+    fn finish_script_file_run(
+        &mut self,
+        interpreter: &mut crate::interpreter::Interpreter,
+        bank: u8,
+    ) -> io::Result<()> {
+        let request = self.world.script_files.requested[usize::from(bank)];
+        if self.world.script_files.replaces(bank) {
+            interpreter.stop_loaded_event_scripts(self)?;
+        }
+        self.world.script_files.commit(bank, request);
+        self.world.event_file = self.world.script_files.file();
+        Ok(())
+    }
+
+    fn request(&mut self, request: EngineRequest) -> io::Result<()> {
+        self.world.execute(self.assets, request)
+    }
+
+    fn request_with_script_values(
+        &mut self,
+        request: EngineRequest,
+        values: &mut crate::interpreter::ScriptValueAccess<'_>,
+    ) -> io::Result<()> {
+        self.world
+            .execute_with_script_values(self.assets, request, Some(values))
+    }
+
+    fn diagnostic(&mut self, event: DiagnosticEvent) {
+        if self.world.diagnostics.len() >= self.world.limits.diagnostics {
+            self.world.diagnostics_dropped = self.world.diagnostics_dropped.saturating_add(1);
+            return;
+        }
+        self.world.diagnostics.push(event);
+    }
+
+    fn sync(&self) -> f32 {
+        self.world.game_speed * self.world.policy.frame_scale
+    }
+
+    fn game_clock(&self) -> i32 {
+        self.world.map.world_clock.current()
+    }
+
+    fn command_gap(
+        &self,
+        command: &DecodedCommand,
+        defaults: &crate::defaults::ScriptDefaults,
+    ) -> Option<(&'static str, &'static str)> {
+        let gap = crate::accuracy_guards::command_gap_in_world(
+            command,
+            self.world,
+            (defaults.character, defaults.variant),
+        );
+        if gap.is_some_and(|(finding, _)| matches!(finding, "CB04" | "CB05" | "MA02")) {
+            return None; // World resolves the default/global or named owner path.
+        }
+        gap
+    }
+
+    fn accuracy_policy(&self) -> crate::accuracy::AccuracyPolicy {
+        self.world.policy.accuracy
+    }
+
+    fn accuracy_fault(&self) -> Option<crate::accuracy::UnsupportedBehavior> {
+        self.world.accuracy_fault.clone()
+    }
+
+    fn executes(&self, opcode: u8) -> bool {
+        World::executes(opcode)
+    }
+
+    fn script_start_is_gated(&self, mode: u8, character: u16, variant: u16) -> bool {
+        matches!(mode, 2 | 4 | 12 | 13)
+            && (self
+                .world
+                .actors
+                .find(u32::from(character), u32::from(variant))
+                .is_none()
+                || (self.world.field_active
+                    && variant == 0
+                    && self
+                        .world
+                        .persons
+                        .get(character)
+                        .is_some_and(|p| p.list != 0 && (p.phase < 2 || p.flags[1] & 64 != 0))))
+    }
+    fn schedule_action(&mut self, person: u16, mode: u8, script: u16) {
+        if let Some(person) = self.world.persons.get_mut(person) {
+            person.action_script = script as i16;
+            person.flags[0] = (person.flags[0] & 15) | ((mode & 15) << 4);
+        }
+    }
+    fn scripts_halted(&self) -> bool {
+        self.world.clock_environment.scripts_halted
+    }
+    fn character_halt(&self, character: u16, variant: u16) -> u8 {
+        self.world
+            .actors
+            .find(character as u32, variant as u32)
+            .and_then(|id| self.world.actors.get(id))
+            .map_or(0, |a| a.halt_mask)
+    }
+    fn prepare_script_request(
+        &mut self,
+        request: &EngineRequest,
+        interpreter: &mut crate::interpreter::Interpreter,
+    ) -> io::Result<bool> {
+        if let EngineRequest::Actor(command) = request {
+            let context = interpreter
+                .slot(command.origin.slot)
+                .map(|slot| (&slot.defaults, &slot.values));
+            if let Ok(mutation) = self.world.decode_actor_mutation(&command.command, context)
+                && World::should_own_script_mutation(&mutation)
+            {
+                self.world.check_script_request_accuracy(request)?;
+                self.world.record_request_seen(request);
+                let defaults = self.world.slot_defaults;
+                let result = self.world.apply_actor_mutation_with_scripts(
+                    self.assets,
+                    command.origin,
+                    &command.command,
+                    mutation,
+                    interpreter,
+                );
+                self.world.slot_defaults = defaults;
+                self.world.current_family = request.family();
+                result?;
+                return Ok(true);
+            }
+        }
+        if let EngineRequest::Equipment {
+            origin,
+            request: equipment,
+        } = request
+        {
+            self.world.check_script_request_accuracy(request)?;
+            self.world.record_request_seen(request);
+            interpreter.with_script_value_access(origin.slot, |values| -> io::Result<()> {
+                if let (Some(values), Some(seed)) = (values, self.world.session_seed.as_mut()) {
+                    seed.state.set_hero_speed_setting(values.get(52)? as i32);
+                    seed.state
+                        .set_config_event_flag(914, values.flags().get(914));
+                }
+                Ok(())
+            })?;
+            let defaults = self.world.slot_defaults;
+            let result = self.world.apply_equipment_with_scripts(
+                self.assets,
+                Some(interpreter),
+                equipment.clone(),
+            );
+            self.world.slot_defaults = defaults;
+            self.world.current_family = request.family();
+            result?;
+            interpreter.with_script_value_access(origin.slot, |values| {
+                if let (Some(values), Some(seed)) = (values, self.world.session_seed.as_ref()) {
+                    values.set(52, seed.state.global_values[52]);
+                    values.set_flag(914, seed.state.flags.get(914));
+                }
+            });
+            self.world.executed();
+            return Ok(true);
+        }
+        let EngineRequest::Person(request) = request else {
+            return Ok(false);
+        };
+        let c = &request.command;
+        if c.opcode != 0xc0 {
+            return Ok(false);
+        }
+        self.world.initialize_person_records();
+        let explicit = c.argument & 1 != 0;
+        let raw = if explicit {
+            c.word(0)?
+        } else {
+            self.world.slot_defaults.0 as u32
+        };
+        let number = self
+            .world
+            .resolve_inventory_character(if raw & 0xffff == 0 {
+                self.world.slot_defaults.0 as u32
+            } else {
+                raw & 0xffff
+            })? as u16;
+        let Some(person) = self.world.persons.get(number) else {
+            return Ok(false);
+        };
+        let priority = (c.word(usize::from(explicit))? >> 16) as u8;
+        if priority < person.priority
+            || (self.world.map.time_transition.is_some() && priority == person.priority)
+        {
+            return Ok(false);
+        }
+        let defaults = self.world.slot_defaults;
+        crate::person_progress::release_private_schedule(
+            self.world,
+            self.assets,
+            interpreter,
+            number,
+        )?;
+        self.world.slot_defaults = defaults;
+        // Native checks priority once before the authored cleanup.
+        self.world.person_command_preaccepted(
+            self.assets,
+            request.origin,
+            c,
+            None,
+            true,
+            Some(interpreter),
+        )?;
+        Ok(true)
+    }
+    fn flush_script_side_effects(
+        &mut self,
+        interpreter: &mut crate::interpreter::Interpreter,
+    ) -> io::Result<()> {
+        for (flag, value) in std::mem::take(&mut self.world.field_transition_flags) {
+            interpreter.flags.set(flag, value);
+        }
+        let requests = std::mem::take(&mut self.world.persons.map_requests);
+        for (number, flags) in requests {
+            self.world
+                .run_person_map_membership(self.assets, interpreter, number, flags)?;
+        }
+        Ok(())
+    }
+    fn slot_defaults(&mut self, character: u16, variant: u16) {
+        self.world.slot_defaults = (character, variant);
+    }
+
+    fn character_parameter(
+        &mut self,
+        character: u32,
+        variant: u32,
+        code: u32,
+        store: Option<u32>,
+    ) -> Option<u32> {
+        if code == 22 || code == 23 {
+            if store.is_some() || character >= 305 {
+                return Some(0);
+            }
+            let Some(seed) = &self.world.session_seed else {
+                return Some(0);
+            };
+            let Some(person) = seed.state.people.get(character) else {
+                return Some(0);
+            };
+            let bytes = &seed.resources.item_parameters;
+            let mut equipped = person.inventory.entries().filter(|entry| entry.equipped());
+            // Native code does not touch the table until an equipped entry.
+            let Some(first) = equipped.next() else {
+                return Some(0);
+            };
+            let table =
+                lycoris_formats::item_parameters::ItemParameters::parse(bytes, 1024).ok()?;
+            for entry in std::iter::once(first).chain(equipped) {
+                let item = u32::from(entry.item());
+                if table.record(item).ok()?.kind() == if code == 22 { 1 } else { 2 } {
+                    return Some(item);
+                }
+            }
+            return Some(0);
+        }
+
+        if code == 25 {
+            return Some(
+                if store.is_none() && self.world.persons.initialized && character < 305 {
+                    self.world
+                        .persons
+                        .get(character as u16)
+                        .map_or(0, |person| u32::from(person.map))
+                } else {
+                    0
+                },
+            );
+        }
+
+        if code == 35 {
+            if variant != 0 {
+                return Some(0);
+            }
+            let Some(person) = self
+                .world
+                .persons
+                .get_mut(character as u16)
+                .filter(|_| character < 305)
+            else {
+                return Some(0);
+            };
+            return Some(match store {
+                None => u32::from(person.flags[2] & 64 != 0),
+                Some(value) => {
+                    person.flags[2] = (person.flags[2] & !64) | (u8::from(value != 0) << 6);
+                    0
+                }
+            });
+        }
+        if code == 74 {
+            return Some(if store.is_none() {
+                self.world
+                    .persons
+                    .get(character as u16)
+                    .filter(|_| character < 305)
+                    .map_or(0, |p| u32::from(p.attributes & 64 != 0))
+            } else {
+                0
+            });
+        }
+        if code == 68 {
+            let current = self
+                .world
+                .session_seed
+                .as_ref()
+                .and_then(|seed| seed.state.people.get(character))
+                .map(crate::experience::total);
+            return Some(match (current, store) {
+                (Some(value), None) => value,
+                (Some(value), Some(target)) => {
+                    self.world.experience.request(character, value, target);
+                    0
+                }
+                _ => 0,
+            });
+        }
+
+        if code == 24 {
+            if store.is_some() {
+                return Some(0);
+            }
+            let status = self
+                .world
+                .actors
+                .find(character, variant)
+                .and_then(|id| self.world.actors.get(id))
+                .map_or(0, |actor| {
+                    (u32::from(actor.kick_contact) << 2)
+                        | (u32::from(actor.event_leave_hold) << 3)
+                        | (u32::from(actor.reaction_disabled) << 4)
+                });
+            return Some(status);
+        }
+
+        if (45..=49).contains(&code) {
+            let id = self.world.actors.find(character, variant);
+            let Some(actor) = id.and_then(|id| self.world.actors.get_mut(id)) else {
+                return Some(0);
+            };
+            let parameter = &mut actor.script_parameters[(code - 45) as usize];
+            return Some(match store {
+                None => *parameter,
+                Some(value) => {
+                    *parameter = value;
+                    self.world.stats.character_parameter_writes = self
+                        .world
+                        .stats
+                        .character_parameter_writes
+                        .saturating_add(1);
+                    0 // native store arm leaves its return accumulator zero
+                }
+            });
+        }
+        let spec = crate::profile::chara_para_code_field(u8::try_from(code).ok()?)?;
+        if code == 17 {
+            let record = self
+                .world
+                .session_seed
+                .as_mut()?
+                .state
+                .people
+                .get_mut(character)?;
+            let Some(value) = store else {
+                return Some(u32::from(record.prefix()[0x7e]));
+            };
+            // USA 288D10 compares the raw request BEFORE the signed <256 branch.
+            if u32::from(record.prefix()[0x7e]) != value
+                && self.world.persons.initialized
+                && let Some(person) = self
+                    .world
+                    .persons
+                    .get_mut(character as u16)
+                    .filter(|_| character < 305)
+                && person.flags[2] & 64 != 0
+            {
+                if person.attributes & 64 == 0 {
+                    for byte in &mut record.prefix_mut()[0x7c..0x7e] {
+                        if *byte != 0 {
+                            *byte = 1;
+                        }
+                    }
+                }
+                person.attributes &= !64;
+            }
+            // Negative signed requests take the low-byte store, not a zero clamp.
+            record.prefix_mut()[0x7e] = if (value as i32) < 256 {
+                value as u8
+            } else {
+                255
+            };
+            self.world.stats.character_parameter_writes = self
+                .world
+                .stats
+                .character_parameter_writes
+                .saturating_add(1);
+            return Some(0);
+        }
+        let seed = self.world.session_seed.as_mut()?;
+        match store {
+            None => {
+                let record = seed.state.people.get(character)?;
+                Some(crate::profile::read_personal_field(record, spec) as u32)
+            }
+            Some(value) => {
+                // A code whose engine arm has no store body writes nothing;
+                // returning `None` keeps the gap honest rather than inventing
+                // a write the console never performs.
+                if spec.read_only {
+                    return None;
+                }
+                let record = seed.state.people.get_mut(character)?;
+                let stored =
+                    crate::profile::write_personal_field(record, spec, value as i32 as i64);
+                if let Some(person) = self
+                    .world
+                    .persons
+                    .get_mut(character as u16)
+                    .filter(|_| character < 305)
+                {
+                    person.model = record.prefix()[0x77];
+                }
+                self.world.stats.character_parameter_writes = self
+                    .world
+                    .stats
+                    .character_parameter_writes
+                    .saturating_add(1);
+                Some(stored as u32)
+            }
+        }
+    }
+
+    fn system_parameter(&mut self, code: u32, store: Option<u32>) -> Option<u32> {
+        if let Some(value) = store {
+            return match code {
+                0 => {
+                    self.world.set_wide_display(value != 0);
+                    Some(0)
+                }
+                11 => Some(self.world.system_parameters.store_11(value)),
+                2..=10 | 12..=u32::MAX => Some(0),
+                _ => None,
+            };
+        }
+        match code {
+            0 => return Some(u32::from(self.world.display_option().widescreen())),
+            2 => return Some(305),
+            4 => return self.world.playtime.map(|clock| clock.seconds()),
+            5 => return self.world.battle_transition.script_system_parameter_5(),
+            11 => return Some(self.world.system_parameters.read_11()),
+            12 if self.world.application.installed => {
+                return Some(self.world.application.first_ready_task_number());
+            }
+            13 if self.world.application.installed => {
+                if self.world.map.time_transition.is_some() {
+                    return Some(1);
+                }
+                return self
+                    .world
+                    .application
+                    .mode_task_busy(self.world.background_mode_low6())
+                    .map(u32::from);
+            }
+            14..=u32::MAX => return Some(0),
+            _ => {}
+        }
+        let config = &self.world.session_seed.as_ref()?.state.config;
+        match code {
+            3 => Some(u32::from(config.bytes().first()? >> 2 & 3)),
+            6 => Some(config.party().iter().take_while(|slot| **slot != 0).count() as u32),
+            _ => None,
+        }
+    }
+
+    fn item_parameter(&mut self, item: u32, code: u32, config_flag_dc: bool) -> Option<u32> {
+        if code >= 6 {
+            return Some(if code == 6 { item } else { 0 });
+        }
+        let bytes = if let Some(seed) = &self.world.session_seed {
+            seed.resources.item_parameters.clone()
+        } else {
+            self.assets.item_parameter_table().ok()??
+        };
+        let table = lycoris_formats::item_parameters::ItemParameters::parse(&bytes, 1024).ok()?;
+        item_parameters::read(&table, item, code, config_flag_dc).ok()
+    }
+
+    fn map_command_wait(&mut self) -> Option<TriggerRecord> {
+        self.world.pending_map_wait.take()
+    }
+
+    fn check_trigger(&mut self, mut record: TriggerRecord) -> Option<bool> {
+        self.check_trigger_mut(&mut record)
+    }
+
+    fn check_trigger_mut(&mut self, record: &mut TriggerRecord) -> Option<bool> {
+        use crate::accuracy::{SemanticOutcome, UnsupportedBehavior};
+        let outcome = if record.kind >= 14 {
+            SemanticOutcome::NativeNoOp
+        } else {
+            match triggers::check_trigger(self, record) {
+                Some(true) => SemanticOutcome::Pending,
+                Some(false) => SemanticOutcome::Applied,
+                None => SemanticOutcome::Unsupported(UnsupportedBehavior::new(
+                    "SC17",
+                    format!(
+                        "unowned wait kind {} flags {:#06x} payload {:#010x}",
+                        record.kind, record.flags, record.payload
+                    ),
+                    self.world.tick,
+                )),
+            }
+        };
+        let answer = match outcome {
+            SemanticOutcome::Applied | SemanticOutcome::NativeNoOp => Some(false),
+            SemanticOutcome::Pending => Some(true),
+            SemanticOutcome::Unsupported(fault) => {
+                self.world.refuse_accuracy(&fault.finding, fault.form);
+                None
+            }
+        };
+        let index = usize::from(record.kind & 0x0f);
+        match answer {
+            Some(held) => {
+                self.world.stats.triggers_answered =
+                    self.world.stats.triggers_answered.saturating_add(1);
+                if let Some(slot) = self.world.stats.trigger_answered_by_type.get_mut(index) {
+                    *slot = slot.saturating_add(1);
+                }
+                if held && let Some(slot) = self.world.stats.trigger_held_by_type.get_mut(index) {
+                    *slot = slot.saturating_add(1);
+                }
+            }
+            None => {
+                if let Some(slot) = self.world.stats.trigger_unresolved_by_type.get_mut(index) {
+                    *slot = slot.saturating_add(1);
+                }
+            }
+        }
+        answer
+    }
+
+    fn unresolved_host_triggers_hold(&self) -> bool {
+        self.world.policy.unresolved_host_triggers_hold
+    }
+
+    fn unowned_condition_handler_result(&self) -> bool {
+        self.world.policy.unowned_condition_handler_result
+    }
+
+    fn condition_base(
+        &mut self,
+        base: u8,
+        word0: u32,
+        word1: u32,
+        slots: &ConditionSlots<'_>,
+    ) -> Option<BaseResult> {
+        self.condition_base_with_values(base, word0, word1, slots, &mut |_| None)
+    }
+
+    fn condition_base_with_values(
+        &mut self,
+        base: u8,
+        word0: u32,
+        word1: u32,
+        slots: &ConditionSlots<'_>,
+        get_value: &mut dyn FnMut(i32) -> Option<u32>,
+    ) -> Option<BaseResult> {
+        let answer =
+            conditions::condition_base_with_values(self, base, word0, word1, slots, get_value);
+        // Bases 0..2 are owned by the interpreter.
+        if answer.is_none() && base > 2 {
+            let finding = match base {
+                0x06 if word1 & 0x4000_0000 != 0 => "SC05",
+                0x12 if word0 & 0x1000_0000 != 0 => "SC05",
+                0x08 => "SC07",
+                0x0a => "SC03",
+                0x0b if word0 & 0x1000_0000 != 0 => "SC06",
+                0x0f => "SC08",
+                0x11 => "SC09",
+                0x06 | 0x09 | 0x0b..=0x0e | 0x10 | 0x12 => "SC04",
+                _ => "SC17",
+            };
+            self.world.refuse_accuracy(
+                finding,
+                format!("unowned condition base {base:#04x} words {word0:#010x}/{word1:#010x}"),
+            );
+        }
+        answer
+    }
+}
+
+struct FaceVoiceChannel {
+    state: audio::VoiceChannelState,
+    envelope: bool,
+    lip: Option<VoiceLipEnvelope>,
+}
+
+impl crate::face::FaceVoice for FaceVoiceChannel {
+    fn is_playing_se(&mut self, handle: u32) -> bool {
+        self.state.alias == Some(handle) && self.state.playing()
+    }
+    fn lip_sync(&mut self, handle: u32) -> bool {
+        if !self.envelope || self.state.alias != Some(handle) || !self.state.audible() {
+            return false;
+        }
+        let Some(lip) = &self.lip else {
+            return false;
+        };
+
+        let position = self.state.elapsed as f32;
+        lip.value_at(position, 6.0) != 0
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/world/accuracy_field_tests.rs"]
+mod accuracy_field_tests;
+#[cfg(test)]
+#[path = "../tests/unit/world/bustup_command_tests.rs"]
+mod bustup_command_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/world/p06_tests.rs"]
+mod p06_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/world/p07_movement_tests.rs"]
+mod p07_movement_tests;
