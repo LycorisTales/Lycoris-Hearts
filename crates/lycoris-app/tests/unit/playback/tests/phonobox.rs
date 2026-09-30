@@ -6,9 +6,10 @@ use lycoris_engine::message::{
 };
 
 #[test]
-#[ignore = "requires LYCORIS_GAME_PATH USA assets; Record Window console contact"]
+#[ignore = "requires LYCORIS_GAME_PATH source; Record Window console contact"]
 fn real_phonobox_play_confirm_notes_and_exit() -> io::Result<()> {
     let mut request = real_native_title_request()?;
+    request.accuracy_preview = true;
     request.field_entry = Some(lycoris_engine::game_state::SeedSource::DebugR2);
     let (bootstrap, _) = start_session(&request, || false)?;
     let mut seed = lycoris_engine::game_state::SessionSeed::Ready(Box::new(
@@ -28,6 +29,7 @@ fn real_phonobox_play_confirm_notes_and_exit() -> io::Result<()> {
     ready.state.config.set_return_location(location);
     ready.state.config.set_hero_position(position);
     ready.state.config.set_hero_posture(posture);
+    ready.state.config.set_startup_script(0, 0);
     let bytes = ready.resources.item_parameters.clone();
     let table = lycoris_formats::item_parameters::ItemParameters::parse(&bytes, bytes.len() / 28)?;
     let record = (1..bytes.len() / 28)
@@ -51,6 +53,8 @@ fn real_phonobox_play_confirm_notes_and_exit() -> io::Result<()> {
     let mut confirmed_at = None;
     let mut exit_at = None;
     let mut last = String::new();
+    let mut first_portrait = None;
+    let mut first_choices = None;
     for tick in 0..1800 {
         let world = session.world();
         let live = world.talk.snapshot.balloon.live.as_ref();
@@ -74,6 +78,21 @@ fn real_phonobox_play_confirm_notes_and_exit() -> io::Result<()> {
         if status != last {
             eprintln!("PHONO tick={} {status}", session.tick().0);
             last = status;
+        }
+        if first_portrait.is_none() && world.messages.bustup.live() > 0 {
+            first_portrait = Some(session.tick().0);
+            assert!(world.talk.snapshot.window_open());
+            assert!(
+                world.talk.snapshot.obi.visible,
+                "the first portrait and raised dialogue band must publish together"
+            );
+        }
+        if first_choices.is_none() && live.is_some() {
+            first_choices = Some(session.tick().0);
+            assert!(
+                first_portrait.is_some_and(|first| session.tick().0 - first <= 1),
+                "the selection must publish by the Run after its portrait"
+            );
         }
         let mut held = 0;
         let mut input = None;
@@ -134,7 +153,7 @@ fn real_phonobox_play_confirm_notes_and_exit() -> io::Result<()> {
                 }
             } else if world.talk.snapshot.window_open() {
                 held = lycoris_engine::pad::CROSS;
-            } else if stage == 0 && slots.iter().any(|c| *c == Some(12)) {
+            } else if stage == 0 {
                 held = lycoris_engine::pad::CIRCLE;
             }
         }
@@ -164,6 +183,13 @@ fn real_phonobox_play_confirm_notes_and_exit() -> io::Result<()> {
         pad.sample(true, held, [128; 4], [0; 12]);
         session.set_pad_state(pad);
         session.run()?;
+        if let Some(frame) = session
+            .world()
+            .dissolve_frame
+            .filter(|frame| frame.capture_pending)
+        {
+            session.set_dissolve_capture_ready(frame.id);
+        }
     }
     Err(io::Error::other(format!(
         "phonobox route incomplete: {last}"

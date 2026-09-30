@@ -92,3 +92,14 @@ fn the_card_names_its_two_paf_members_and_one_sound() {
     assert_eq!(CAPTION_MESSAGE_DATA, 7, "get message data number");
     assert_eq!(CAPTION_PACKET, 23, "0x003C9A64");
 }
+
+#[test]
+fn japanese_reward_row_places_name_between_icon_and_caption() {
+    let english = row_layout_for_build(lycoris_core::GameBuild::Usa, -200, 400, 32, 80, 120);
+    let japanese = row_layout_for_build(lycoris_core::GameBuild::Japan, -200, 400, 32, 80, 120);
+    assert_eq!(english.icon_x, japanese.icon_x);
+    assert_eq!(english.row_width, japanese.row_width);
+    assert_eq!(japanese.name_x, japanese.icon_x + 32);
+    assert_eq!(japanese.caption_x, japanese.name_x + 120);
+    assert_eq!(japanese.caption_x + 80, english.name_x + 120);
+}

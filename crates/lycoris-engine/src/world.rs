@@ -2849,7 +2849,11 @@ impl World {
             pad: pad::PadState::default(),
             warp_axis: [0; 2],
             run_input: None,
-            talk: TalkState::default(),
+            talk: {
+                let mut talk = TalkState::default();
+                talk.runtime.config.build = build;
+                talk
+            },
             // `gdwFastRandomSeed` is one engine global. FaceWorld mirrors the
             // canonical ParticleWorld word only between task phases; both
             // start from the one explicit playback input.
@@ -5633,7 +5637,7 @@ impl World {
             return Ok(());
         }
         let admission = match self.build {
-            GameBuild::Usa => Some(true),
+            GameBuild::Usa | GameBuild::Japan => Some(true),
             GameBuild::Debug => self
                 .session_seed
                 .as_ref()
@@ -8654,9 +8658,11 @@ impl World {
         let packet = (param.field_08 & 0xFFFF) as u16;
         let defaults = talk::slot_speaker(self.slot_defaults);
         let character = (defaults.character, defaults.variant);
-        let main_bytes = self
-            .resolve_message_asset(assets, mode, origin, character, packet)?
-            .map(|asset| asset.packet.to_vec());
+        let main_asset = self.resolve_message_asset(assets, mode, origin, character, packet)?;
+        self.messages.windows.set_message_box_local_tiles(
+            main_asset.as_ref().and_then(|asset| asset.local_tiles.clone()),
+        );
+        let main_bytes = main_asset.map(|asset| asset.packet.to_vec());
         let option_bytes = self
             .resolve_message_asset(assets, mode, origin, character, packet.saturating_add(1))?
             .map(|asset| asset.packet.to_vec());
@@ -8671,14 +8677,15 @@ impl World {
             return Ok(());
         };
 
+        let dimensions = window::box_text_dimensions(self.build);
         let style = PageStyle {
             speed: 0,
             colour: window::BOX_TEXT_COLOUR,
             shadow: 0,
             font_page: 1,
             dimensions: Dimensions {
-                width: window::BOX_TEXT_DIMENSIONS[0],
-                height: window::BOX_TEXT_DIMENSIONS[1],
+                width: dimensions[0],
+                height: dimensions[1],
             },
         };
         let font = self.talk.font().cloned();
@@ -8693,7 +8700,8 @@ impl World {
             style,
             crate::world::talk::MAX_PACKET_TOKENS,
         )?;
-        let mut main_page = main_packet.simple_page_with_style([0, -4], style, metrics);
+        let text_origin = window::box_text_origin(self.build);
+        let mut main_page = main_packet.simple_page_with_style(text_origin, style, metrics);
         let main_lines = window::repitch_lines(&mut main_page);
         let mut option_page = LaidPage::default();
         let mut option_lines = 0u32;
@@ -8704,7 +8712,7 @@ impl World {
                 style,
                 crate::world::talk::MAX_PACKET_TOKENS,
             )?;
-            option_page = parsed.simple_page_with_style([0, -4], style, metrics);
+            option_page = parsed.simple_page_with_style(text_origin, style, metrics);
             option_lines = window::repitch_lines(&mut option_page);
         }
         let first_height = |page: &LaidPage| {
@@ -13443,3 +13451,7 @@ mod p06_tests;
 #[cfg(test)]
 #[path = "../tests/unit/world/p07_movement_tests.rs"]
 mod p07_movement_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/world/message_box_regional_tests.rs"]
+mod message_box_regional_tests;

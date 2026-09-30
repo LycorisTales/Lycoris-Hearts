@@ -14,7 +14,9 @@ use lycoris_render::{
     overlay::{self, OverlayImage, OverlayItem, TextureKey, TextureRef},
     sprites, text_layout,
 };
-use lycoris_session_assets::item_window::{CharaNameWords, read_message_data, read_texture_page};
+use lycoris_session_assets::item_window::{
+    CharaNameWords, ItemDescriptions, read_message_data, read_texture_page,
+};
 use std::{
     collections::BTreeMap,
     io,
@@ -92,8 +94,9 @@ pub struct FriendDictionaryPage {
     tops: [paf::TexturePageImage; 2],
     completion: [paf::TexturePageImage; 3],
     names: CharaNameWords,
-    labels: BTreeMap<u16, Vec<u8>>,
-    profiles: Vec<Vec<u8>>,
+    labels: ItemDescriptions,
+    profiles: ItemDescriptions,
+    profile_pitch: Option<i32>,
     portraits: Portraits,
 
     change_icons: [(paf::Paf, paf::Paf); 4],
@@ -131,13 +134,8 @@ impl FriendDictionaryPage {
             (icon(686)?, icon(688)?),
         ];
         // Provider vtables: labels talkslot1/data5; profiles talkslot2/data60.
-        let labels = parse_packets(&read_message_data(source, 5)?, build)?
-            .into_iter()
-            .enumerate()
-            .filter(|(id, packet)| (46..=53).contains(id) && !packet.is_empty())
-            .map(|(id, packet)| (id as u16, packet))
-            .collect();
-        let profiles = parse_packets(&read_message_data(source, 60)?, build)?;
+        let labels = ItemDescriptions::from_rmf(&read_message_data(source, 5)?, build)?;
+        let profiles = ItemDescriptions::from_rmf(&read_message_data(source, 60)?, build)?;
         Ok(Self {
             cursor_layout: lycoris_engine::world::camp_cursor_layout::CampCursorLayout::load(
                 &archive,
@@ -160,6 +158,7 @@ impl FriendDictionaryPage {
             names: CharaNameWords::load(source, build)?,
             labels,
             profiles,
+            profile_pitch: (build != GameBuild::Japan).then_some(28),
             portraits: Portraits::new(path),
             change_icons,
             icon_page: read_texture_page(source, 1, 1)?,
@@ -214,36 +213,8 @@ impl FriendDictionaryPage {
             .map_or(0.0, |member| f32::from(member.duration))
     }
     fn packet(&self, id: u16) -> Option<&[u8]> {
-        self.labels.get(&id).map(Vec::as_slice)
+        self.labels.packet(id)
     }
-}
-
-fn parse_packets(bytes: &[u8], build: GameBuild) -> io::Result<Vec<Vec<u8>>> {
-    use lycoris_formats::rmf::{GlyphTable, Limits, Options, PacketEnd, Rmf, TableBase};
-    let layouts = if build == GameBuild::Japan {
-        [TableBase::Japanese, TableBase::English]
-    } else {
-        [TableBase::English, TableBase::Japanese]
-    };
-    for table_base in layouts {
-        if let Ok(rmf) = Rmf::parse(
-            bytes,
-            Options {
-                table_base,
-                packet_end: PacketEnd::LocalGlyphBlock,
-            },
-            Limits::default(),
-            &GlyphTable::empty(),
-        ) && rmf.diagnostics.is_empty()
-            && rmf
-                .packets
-                .iter()
-                .all(|p| p.offset.is_none() || p.body.is_some())
-        {
-            return Ok(rmf.packets.iter().map(|p| p.raw.to_vec()).collect());
-        }
-    }
-    Err(io::Error::other("dictionary RMF has no valid packet table"))
 }
 
 fn image_ref(
@@ -366,6 +337,7 @@ fn words_run(
         ],
     );
     runs.push(CardRun {
+        local_tiles: None,
         priority: crate::item_window_draw::select_priority(p),
         object: object as u8,
         width: laid.extent[0],
@@ -509,6 +481,7 @@ pub fn draw_friend_dictionary(
     let start = items.len();
     let mut seq = 0x000d_0000;
     let mut runs = Vec::new();
+    let mut profile_runs = Vec::new();
     let complete = state.rows.iter().any(|row| row.state == 0xfe);
     let total = state.rows.iter().filter(|row| row.state != 0xfe).count();
     let known = state
@@ -689,11 +662,16 @@ pub fn draw_friend_dictionary(
                     offset,
                 )?;
                 for field in 0..3 {
-                    let bytes = page
-                        .profiles
-                        .get(usize::from(character) * 3 + field)
-                        .map(Vec::as_slice);
-                    select_packet_run(&mut runs, font, &p, 5 + field, bytes, offset, Some(28))?;
+                    let bytes = page.profiles.packet(character * 3 + field as u16);
+                    select_packet_run(
+                        &mut profile_runs,
+                        font,
+                        &p,
+                        5 + field,
+                        bytes,
+                        offset,
+                        if field == 2 { page.profile_pitch } else { None },
+                    )?;
                 }
                 match page.portraits.get(usize::from(character)) {
                     Ok(Some(portrait)) => {
@@ -758,34 +736,39 @@ pub fn draw_friend_dictionary(
             )?;
         }
     }
-    let bank = camp_text_bank();
-    let slots: Vec<_> = runs
-        .iter()
-        .flat_map(|run| page_slots(&run.page, run.page.drawn, bank))
-        .collect();
-    if !slots.is_empty() {
-        let (atlases, textures) = build_atlases(font, None, &slots, KEY + 0x00f0_0000, raster)?;
-        for texture in textures {
-            if !images.iter().any(|held| held.key == texture.key) {
-                images.push(texture);
+    for (runs, local, key) in [
+        (runs, page.labels.local_tiles(), KEY + 0x00f0_0000),
+        (profile_runs, page.profiles.local_tiles(), KEY + 0x00e0_0000),
+    ] {
+        let bank = camp_text_bank();
+        let slots: Vec<_> = runs
+            .iter()
+            .flat_map(|run| page_slots(&run.page, run.page.drawn, bank))
+            .collect();
+        if !slots.is_empty() {
+            let (atlases, textures) = build_atlases(font, local, &slots, key, raster)?;
+            for texture in textures {
+                if !images.iter().any(|held| held.key == texture.key) {
+                    images.push(texture);
+                }
             }
-        }
-        for run in runs {
-            for quad in text_layout::page_quads_in_bank(
-                &run.page,
-                &atlases,
-                run.page.drawn,
-                bank,
-                &mut Vec::new(),
-            )? {
-                items.push(overlay::glyph_quad_at(
-                    quad.rect,
-                    run.colour,
-                    quad.texture,
-                    35,
-                    seq,
-                ));
-                seq += 1;
+            for run in runs {
+                for quad in text_layout::page_quads_in_bank(
+                    &run.page,
+                    &atlases,
+                    run.page.drawn,
+                    bank,
+                    &mut Vec::new(),
+                )? {
+                    items.push(overlay::glyph_quad_at(
+                        quad.rect,
+                        run.colour,
+                        quad.texture,
+                        35,
+                        seq,
+                    ));
+                    seq += 1;
+                }
             }
         }
     }

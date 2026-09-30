@@ -323,6 +323,11 @@ impl WindowRuntime {
                     WindowProcessState::MessageBox(window) => Some(window.publish()),
                     _ => None,
                 }),
+            message_box_local_tiles: self
+                .processes
+                .iter()
+                .find(|process| matches!(&process.state, WindowProcessState::MessageBox(_)))
+                .and_then(|process| process.local_tiles.clone()),
             message_box_text: self
                 .processes
                 .iter()
@@ -774,6 +779,19 @@ impl WindowRuntime {
             {
                 window.set_warp_session(location_code, blocked, fade);
             }
+        }
+    }
+
+    pub fn set_message_box_local_tiles(
+        &mut self,
+        tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
+    ) {
+        if let Some(process) = self
+            .processes
+            .iter_mut()
+            .find(|process| matches!(&process.state, WindowProcessState::MessageBox(_)))
+        {
+            process.local_tiles = tiles;
         }
     }
 
@@ -1459,6 +1477,7 @@ impl WindowRuntime {
             id,
             state,
             opened_tick: tick,
+            local_tiles: None,
             text: if id == 18 {
                 self.session_warp_name.clone().into_iter().collect()
             } else {

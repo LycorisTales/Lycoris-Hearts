@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn spawned_worker_handles_failed_load_with_default_thread_stack() -> io::Result<()> {
+    const CHILD_ENV: &str = "LYCORIS_SIMULATION_STACK_TEST_CHILD";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        // A stack overflow aborts the process, so isolate this regression and
+        // remove the larger stack commonly configured for the rest of the suite.
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "simulation_worker::tests::spawned_worker_handles_failed_load_with_default_thread_stack",
+                "--nocapture",
+            ])
+            .env_remove("RUST_MIN_STACK")
+            .env(CHILD_ENV, "1")
+            .output()?;
+        assert!(
+            output.status.success(),
+            "simulation worker failed without a stack override:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return Ok(());
+    }
+
+    let worker = SimulationWorker::spawn_with_audio(
+        play_request(false),
+        Arc::new(SnapshotMailbox::new(3)),
+        AudioAttachment::default(),
+        None,
+        FirstPicturePolicy::Unobserved,
+        MovieBridge::default(),
+    );
+    worker.send(TransportCommand::Play).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let PlaybackPhase::Failed { message } = worker.status().phase {
+            assert!(!message.is_empty());
+            break;
+        }
+        assert!(Instant::now() < deadline, "source load did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
+#[test]
 fn pending_normal_save_gets_terminal_stop_and_seek_replies() -> std::io::Result<()> {
     let mut stopped = preparing_worker(21)?;
     stopped
@@ -135,6 +180,42 @@ fn clock() -> FixedStepClock {
     FixedStepClock::new(TickRate::default())
 }
 
+fn play_request(preview: bool) -> PlayRequest {
+    PlayRequest {
+        accuracy_preview: preview,
+        // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
+        voice_source_2: None,
+        dual_voice_wait: false,
+        game_path: std::path::PathBuf::new(),
+        file: 0,
+        script: 1,
+        mode: 1,
+        seed: 7,
+        fast_seed: Some(0),
+        current_character: crate::playback::DEFAULT_CURRENT_CHARACTER,
+        widescreen: false,
+        world_clock_start_ticks: crate::playback::DEFAULT_WORLD_CLOCK_TICKS,
+        ticks: None,
+        witness: Some(1),
+        fast_forward: None,
+        capture_hold: None,
+        window_capture_holds: Vec::new(),
+        window_capture_fast_forward_lead: None,
+        session_seed: None,
+        field_entry: None,
+        normal_playtime: None,
+        title_save_available: None,
+        title_resume_flags: None,
+        preload_trigger_map: true,
+        starting_map: None,
+        debug_block: false,
+        // This fixture has no window or keyboard input.
+        player_attached: false,
+        window_auto_confirm: None,
+        message_auto_advance: false,
+    }
+}
+
 /// Host-machinery fixture: no disc, loader, GPU, or wall-clock sleeps.
 fn preparing_worker(epoch: u64) -> std::io::Result<Worker> {
     preparing_worker_with_end(epoch, false)
@@ -204,41 +285,7 @@ fn preparing_worker_with_policy(
         previous_opaque_fade: false,
         fast_forward_runs: 0,
         live_state_tick: 0,
-        request: PlayRequest {
-            accuracy_preview: preview,
-            // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
-            voice_source_2: None,
-            dual_voice_wait: false,
-            game_path: std::path::PathBuf::new(),
-            file: 0,
-            script: 1,
-            mode: 1,
-            seed: 7,
-            fast_seed: Some(0),
-            current_character: crate::playback::DEFAULT_CURRENT_CHARACTER,
-            widescreen: false,
-            world_clock_start_ticks: crate::playback::DEFAULT_WORLD_CLOCK_TICKS,
-            ticks: None,
-            witness: Some(1),
-            fast_forward: None,
-            capture_hold: None,
-            window_capture_holds: Vec::new(),
-            window_capture_fast_forward_lead: None,
-            session_seed: None,
-            field_entry: None,
-            normal_playtime: None,
-            title_save_available: None,
-            title_resume_flags: None,
-            preload_trigger_map: true,
-            starting_map: None,
-            debug_block: false,
-            // Foreign in-flight field (`PlayRequest::player_attached`,
-            // landed by the window owner during this task): this test
-            // harness has no window and no keyboard, which is `false`.
-            player_attached: false,
-            window_auto_confirm: None,
-            message_auto_advance: false,
-        },
+        request: play_request(preview),
         mailbox: Arc::new(SnapshotMailbox::new(3)),
         audio: AudioAttachment::default(),
         audio_lifecycle_fault: None,

@@ -184,68 +184,34 @@ impl CharaNameWords {
 
 #[derive(Debug, Clone)]
 pub struct SkillMessages {
-    packets: Vec<Vec<u8>>,
+    messages: ItemDescriptions,
 }
 
 impl SkillMessages {
-    /// Load OtherData 7 once and validate all 39 packets with the build's RMF
-    /// table law. Packet bytes remain native glyph/message data; no ASCII name
-    /// table is substituted.
+    /// Retain the party skill packets together with their message-local glyphs.
     pub fn load(source: &dyn AssetSource, build: lycoris_core::GameBuild) -> io::Result<Self> {
-        let container = read_indexed_span(
-            source,
-            OTHER_DATA_INDEX_SLOT,
-            DiskIndex(206),
-            PARTY_OTHER_DATA,
-        )?;
-        let table = Kods::parse(&container, 0)?;
-        let member = table
-            .internal_slices()?
-            .into_iter()
-            .find(|slice| slice.slot == SKILL_MESSAGE_MEMBER)
-            .ok_or_else(|| invalid("party OtherData 7 has no skill-message member 2"))?;
-        if member.bytes == 0 {
-            return Err(invalid("party OtherData 7 skill-message member 2 is empty"));
-        }
-        let end = member
-            .offset
-            .checked_add(member.bytes)
-            .ok_or_else(|| invalid("skill-message member range overflow"))?;
-        let rmf = container
-            .get(member.offset..end)
-            .ok_or_else(|| invalid("skill-message member is outside party OtherData 7"))?;
-        if !rmf.starts_with(b"RMF1") {
-            return Err(invalid("party OtherData 7 member 2 is not an RMF1"));
-        }
-
-        let mut packets = Vec::new();
-        packets
-            .try_reserve_exact(SKILL_MESSAGE_COUNT)
-            .map_err(io::Error::other)?;
+        let messages =
+            ItemDescriptions::load_member(source, build, PARTY_OTHER_DATA, SKILL_MESSAGE_MEMBER)?;
         for packet in 0..SKILL_MESSAGE_COUNT {
-            let packet_id = u16::try_from(packet)
-                .map_err(|_| invalid("skill-message packet does not fit u16"))?;
-            let asset = crate::message_asset_from_rmf(rmf, packet_id, build)?.ok_or_else(|| {
-                invalid(format!(
-                    "party skill-message RMF has no native packet {packet}"
-                ))
-            })?;
-            packets.push(asset.packet.to_vec());
+            if messages.packet(packet as u16).is_none() {
+                return Err(invalid(format!(
+                    "party skill-message RMF has no packet {packet}"
+                )));
+            }
         }
-        Ok(Self { packets })
+        Ok(Self { messages })
     }
 
-    /// The native glyph/message bytes for skill IDs 1 through 39.
-    #[must_use]
     pub fn packet(&self, skill: u8) -> Option<&[u8]> {
-        let packet = usize::from(skill.checked_sub(1)?);
-        self.packets.get(packet).map(Vec::as_slice)
+        self.messages.packet(u16::from(skill.checked_sub(1)?))
     }
 
-    /// Number of source packets retained from the native RMF.
-    #[must_use]
     pub fn records(&self) -> usize {
-        self.packets.len()
+        self.messages.packet_count()
+    }
+
+    pub fn local_tiles_arc(&self) -> Option<std::sync::Arc<lycoris_formats::font::TilePage>> {
+        self.messages.local_tiles_arc()
     }
 }
 
@@ -558,9 +524,10 @@ pub fn read_hero_skill_requirements(source: &dyn AssetSource) -> io::Result<[[u1
     }))
 }
 
+#[derive(Debug, Clone)]
 pub struct ItemDescriptions {
     packets: Vec<Vec<u8>>,
-    local_tiles: Option<lycoris_formats::font::TilePage>,
+    local_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
 }
 impl ItemDescriptions {
     pub fn load(source: &dyn AssetSource, build: lycoris_core::GameBuild) -> io::Result<Self> {
@@ -576,10 +543,23 @@ impl ItemDescriptions {
         let container =
             read_indexed_span(source, OTHER_DATA_INDEX_SLOT, DiskIndex(206), other_data)?;
         let table = Kods::parse(&container, 0)?;
-        let offset = table
-            .internal_address(member)?
+        let span = table
+            .internal_slices()?
+            .into_iter()
+            .find(|span| span.slot == member)
             .ok_or_else(|| invalid("item OtherData has no description RMF"))?;
-        let bytes = &container[offset..];
+        let end = span
+            .offset
+            .checked_add(span.bytes)
+            .ok_or_else(|| invalid("message member range overflow"))?;
+        let bytes = container
+            .get(span.offset..end)
+            .ok_or_else(|| invalid("message member exceeds container"))?;
+        Self::from_rmf(bytes, build)
+    }
+
+    /// Keep each message collection with the glyph artwork its packets reference.
+    pub fn from_rmf(bytes: &[u8], build: lycoris_core::GameBuild) -> io::Result<Self> {
         use lycoris_formats::rmf::{GlyphTable, Limits, Options, PacketEnd, Rmf, TableBase};
         let layouts = if build == lycoris_core::GameBuild::Japan {
             [TableBase::Japanese, TableBase::English]
@@ -621,11 +601,14 @@ impl ItemDescriptions {
                 };
                 return Ok(Self {
                     packets: rmf.packets.iter().map(|p| p.raw.to_vec()).collect(),
-                    local_tiles,
+                    local_tiles: local_tiles.map(std::sync::Arc::new),
                 });
             }
         }
         Err(invalid("item description RMF has no valid packet table"))
+    }
+    pub fn packet_count(&self) -> usize {
+        self.packets.len()
     }
     pub fn packet(&self, item: u16) -> Option<&[u8]> {
         self.packets
@@ -633,7 +616,10 @@ impl ItemDescriptions {
             .map(Vec::as_slice)
             .filter(|p| !p.is_empty())
     }
+    pub fn local_tiles_arc(&self) -> Option<std::sync::Arc<lycoris_formats::font::TilePage>> {
+        self.local_tiles.clone()
+    }
     pub fn local_tiles(&self) -> Option<&lycoris_formats::font::TilePage> {
-        self.local_tiles.as_ref()
+        self.local_tiles.as_deref()
     }
 }

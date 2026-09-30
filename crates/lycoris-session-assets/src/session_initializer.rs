@@ -204,14 +204,16 @@ impl InitializerAssets {
         &self,
         save: &lycoris_engine::normal_save::SaveGame,
     ) -> io::Result<SessionSeed> {
-        if self.build != GameBuild::Usa || save.build != self.build {
+        if save.build != self.build {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid save data",
+            ));
+        }
+        if self.build != GameBuild::Usa {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                if self.build != GameBuild::Usa {
-                    "Invalid game source"
-                } else {
-                    "Invalid save data"
-                },
+                "Strong From Start is not yet supported for this game source",
             ));
         }
         let (mut seed, _) = self.new_game_executed()?;

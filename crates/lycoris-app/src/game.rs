@@ -621,6 +621,14 @@ impl Game {
         }
     }
     fn attach(&mut self, path: PathBuf) {
+        self.reset_source_session();
+        self.error = None;
+        self.source = Some(path.clone());
+        // Source setup waits for a later successful splash paint, including
+        // when the surface must be retried after a timeout or reconfiguration.
+        self.pending_source_setup = Some((path, self.frames));
+    }
+    fn reset_source_session(&mut self) {
         self.retire_field_save_menu();
         self.field_save_identity = None;
         if let Some(mut menu) = self.title_load_menu.take()
@@ -633,18 +641,52 @@ impl Game {
         }
         self.normal_save_build = None;
         self.normal_save_capture = None;
-        self.source = Some(path.clone());
-        // Source setup waits for a later successful splash paint, including
-        // when the surface must be retried after a timeout or reconfiguration.
-        self.pending_source_setup = Some((path, self.frames));
+        self.source = None;
+        self.pending_source_setup = None;
+        if let Some(runtime) = self.runtime.take() {
+            let _ = runtime.send(TransportCommand::Stop);
+        }
+        self.retained_title_audio = None;
+        self.movies = movie_view::MovieWorkspace::default();
+        self.movies.set_media_output(self.media.client());
+        self.movies.require_picture_paint_ack();
+        self.presenter.retire(
+            self.window
+                .as_ref()
+                .map(|window| window.surface.render_state()),
+        );
+        self.presenter = game_presenter(self.settings.aspect_ratio);
+        self.boot = BootController::default();
+        self.logo = None;
+        self.logo_visible = false;
+        self.fade = None;
+        self.black = 1.0;
+        self.title_picture_epoch = None;
+        self.deferred_boot_picture.clear();
+        self.last_movie_picture = None;
+        self.endpoint = None;
+        self.title_flags_before_cleanup = None;
+        self.title_resume_flags = None;
+        self.field_mode = false;
+        self.paused = false;
+        self.pad = Ps2PadState::default();
+        self.pad_delivery = PadDelivery::default();
+        self.keyboard = 0;
+        self.held_keys.clear();
+        self.input_release_gate.block();
+        self.editor.set_boot_source(None);
+        self.next_tick = Instant::now();
         self.ui_redraw_pending = true;
         self.next_ui_paint = Instant::now();
+    }
+    fn recover_failed_startup(&mut self) {
+        if self.error.is_some() && self.source.is_some() && !self.field_mode {
+            self.reset_source_session();
+        }
     }
     fn finish_source_setup(&mut self, path: PathBuf) {
         self.normal_saves = None;
         self.normal_save_build = None;
-        self.editor.set_boot_source(Some(path.clone()));
-        self.movies.attach_source(path.clone());
         let storage = lycoris_formats::source::open_source(
             &path,
             lycoris_formats::source::DEFAULT_READ_LIMIT,
@@ -653,6 +695,7 @@ impl Game {
         .and_then(|identity| self.select_save_store(identity.build));
         if storage.is_err() {
             self.error = Some("Invalid game source".into());
+            self.recover_failed_startup();
             return;
         }
         match crate::game_assets::load_logo(&path) {
@@ -663,8 +706,14 @@ impl Game {
                     egui::TextureOptions::LINEAR,
                 ))
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => {
+                self.error = Some(error);
+                self.recover_failed_startup();
+                return;
+            }
         }
+        self.editor.set_boot_source(Some(path.clone()));
+        self.movies.attach_source(path.clone());
         self.next_tick = Instant::now();
         if self.error.is_none() && self.persist_boot_source && self.settings.remember_boot_source {
             self.settings.boot_source = Some(path);
@@ -714,8 +763,8 @@ impl Game {
                 return;
             }
         };
-        if self.select_save_store(build).is_err() || build != lycoris_core::GameBuild::Usa {
-            self.error = Some("Invalid game source".into());
+        if let Err(error) = self.select_save_store(build) {
+            self.error = Some(format!("Could not open saved games: {error}"));
             return;
         }
         let normal_playtime = supplied.as_ref().map(|(_, seconds)| *seconds).or_else(|| {
@@ -1057,12 +1106,6 @@ impl Game {
             let (assets, build, _) = lycoris_session_assets::SourceAssets::open(path)
                 .map_err(|error| std::io::Error::new(error.kind(), "Invalid game source"))?;
             self.select_save_store(build)?;
-            if build != lycoris_core::GameBuild::Usa {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    "Invalid game source",
-                ));
-            }
             let initializer = assets.session_initializer_assets()?;
             let seed = match choice {
                 LoadChoice::Continue => initializer.from_normal_save(&save)?,
@@ -1816,6 +1859,8 @@ impl Game {
             .map_err(|error| error.to_string())?;
         let mut choose = None;
         let mut back_to_title = false;
+        let mut startup_settings = false;
+        let mut remember_changed = false;
         let mut input = state.input.take_egui_input(&state.window);
         input.events.append(&mut self.editor_events);
         let mut output = self.ctx.run_ui(input, |root| {
@@ -1835,18 +1880,15 @@ impl Game {
                 );
                 let picture = egui::Rect::from_center_size(available.center(), size);
                 if self.source.is_none() {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(picture), |ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.heading("Lycoris Tales");
-                            ui.label("Choose a game disc image or extracted data folder.");
-                            if ui.button("Choose disc image").clicked() {
-                                choose = Some(source_picker::SourceKind::Iso);
-                            }
-                            if ui.button("Choose folder").clicked() {
-                                choose = Some(source_picker::SourceKind::Folder);
-                            }
-                        });
-                    });
+                    let actions = crate::startup_screen::show(
+                        ui,
+                        self.startup_splash.as_ref(),
+                        Some(&mut self.settings.remember_boot_source),
+                        self.picker.is_none() && !self.editor.is_open(),
+                    );
+                    if actions.load_game { choose = Some(source_picker::SourceKind::Iso); }
+                    startup_settings = actions.settings;
+                    remember_changed = actions.remember_changed;
                 } else {
                     if movie_texture.is_some() {
                         let display = if self.settings.aspect_ratio == AspectRatio::Wide16x9 {
@@ -1880,17 +1922,7 @@ impl Game {
                     ui.painter().rect_filled(picture, 0.0,
                         egui::Color32::from_black_alpha((self.black.clamp(0.0, 1.0) * 255.0) as u8));
                     if self.boot.state() == BootState::Init || !self.deferred_boot_picture.is_empty() {
-                        ui.painter().rect_filled(available, 0.0, egui::Color32::BLACK);
-                        if let Some(splash) = &self.startup_splash {
-                            let image_size = splash.size_vec2();
-                            let scale = (available.width() / image_size.x)
-                                .min(available.height() / image_size.y);
-                            let splash_rect = egui::Rect::from_center_size(
-                                available.center(), image_size * scale);
-                            ui.painter().image(splash.id(), splash_rect,
-                                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                                egui::Color32::WHITE);
-                        }
+                        crate::startup_screen::show(ui, self.startup_splash.as_ref(), None, false);
                     }
                     if let Some(texture) = field_save_texture.or(title_load_texture) {
                         ui.painter().image(texture,picture,egui::Rect::from_min_max(egui::pos2(0.0,0.0),egui::pos2(1.0,1.0)),egui::Color32::WHITE);
@@ -1928,7 +1960,7 @@ impl Game {
                     .show(&ctx, |ui| { egui::Frame::popup(ui.style()).show(ui, |ui| { ui.label(message); }); });
             }
             let settings_corner=egui::Rect::from_min_max(egui::pos2(root.max_rect().right()-120.0,root.max_rect().top()),egui::pos2(root.max_rect().right(),root.max_rect().top()+48.0));
-            if !self.editor.is_open() && ctx.input(|i|i.pointer.hover_pos().is_some_and(|p|settings_corner.contains(p))) {
+            if self.source.is_some() && !self.editor.is_open() && ctx.input(|i|i.pointer.hover_pos().is_some_and(|p|settings_corner.contains(p))) {
                 egui::Area::new(egui::Id::new("game-settings-access")).anchor(egui::Align2::RIGHT_TOP,egui::vec2(-12.0,12.0)).show(&ctx,|ui|{
                     if ui.button("Settings").clicked(){self.editor=GameSettingsEditor::new(self.settings.clone());self.editor.set_boot_source(self.source.clone());self.editor.open();self.held_keys.clear();self.keyboard=0;self.input_release_gate.block();}
                 });
@@ -1936,6 +1968,7 @@ impl Game {
             if self.battle_notice_visible {
                 egui::Area::new(egui::Id::new("battle-unavailable")).anchor(egui::Align2::LEFT_BOTTOM,egui::vec2(12.0,-12.0)).show(&ctx,|ui|{egui::Frame::popup(ui.style()).show(ui,|ui|{ui.horizontal(|ui|{ui.label("Preview fallback: combat is unavailable. The field is reloaded without a battle result.");if ui.small_button("Dismiss").clicked(){self.battle_notice_visible=false;}});});});
             }
+            self.editor.set_source_selection_enabled(self.source.is_none() && self.picker.is_none());
             if let Some(saved) = self.editor.show(&ctx, &self.devices) {
                 self.settings = saved;
                 self.held_keys.clear();
@@ -1949,6 +1982,7 @@ impl Game {
                     let _ = runtime.set_wide_display(self.settings.aspect_ratio == AspectRatio::Wide16x9);
                 }
             }
+            if let Some(kind) = self.editor.take_source_request() { choose = Some(kind); }
             if self.editor.is_open() {
                 egui::Window::new("Keyboard and controller status").show(&ctx, |ui| {
                     ui.label("Configure keyboard and controller actions by section in Game settings. Bindings apply only to the current menu, dialogue, or overworld context.");
@@ -1958,6 +1992,24 @@ impl Game {
                 });
             }
         });
+        if remember_changed {
+            if !self.settings.remember_boot_source {
+                self.settings.boot_source = None;
+            }
+            self.editor = GameSettingsEditor::new(self.settings.clone());
+            if self.persist_boot_source
+                && let Err(error) = self.settings.save()
+            {
+                self.error = Some(format!("Could not save the Remember setting: {error}"));
+            }
+        }
+        if startup_settings {
+            self.editor = GameSettingsEditor::new(self.settings.clone());
+            self.editor.open();
+            self.held_keys.clear();
+            self.keyboard = 0;
+            self.input_release_gate.block();
+        }
         state
             .input
             .handle_platform_output(&state.window, output.platform_output);
@@ -1967,8 +2019,18 @@ impl Game {
         } else {
             None
         };
-        let picture =
-            menu_picture.or_else(|| self.presenter.uploaded_tick().zip(self.presenter.texture()));
+        let picture = menu_picture
+            .or_else(|| self.presenter.uploaded_tick().zip(self.presenter.texture()))
+            .or_else(|| {
+                self.source
+                    .is_none()
+                    .then(|| {
+                        self.startup_splash
+                            .as_ref()
+                            .map(|texture| (self.frames, texture.id()))
+                    })
+                    .flatten()
+            });
         let included = picture.is_some_and(|(_, texture)| {
             state
                 .surface
@@ -2111,11 +2173,13 @@ impl Game {
             self.boot = BootController::default();
             self.next_tick = Instant::now();
         }
-        if let Some(kind) = choose {
-            self.picker = Some(
-                source_picker::SourcePicker::open(std::path::Path::new(""), kind)
-                    .map_err(|e| e.to_string())?,
-            );
+        if let Some(kind) = choose
+            && self.picker.is_none()
+        {
+            match source_picker::SourcePicker::open(std::path::Path::new(""), kind) {
+                Ok(picker) => self.picker = Some(picker),
+                Err(error) => self.error = Some(format!("Could not open the game picker: {error}")),
+            }
         }
         Ok(())
     }
@@ -3104,6 +3168,7 @@ impl ApplicationHandler for Game {
                 self.next_tick += Duration::from_nanos(16_666_667);
             }
         }
+        self.recover_failed_startup();
         let admission = self.redraw_admission();
         if redraw_due(admission, now, self.next_ui_paint)
             && let Some(state) = &self.window

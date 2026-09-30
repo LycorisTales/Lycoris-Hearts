@@ -2409,7 +2409,11 @@ impl Presenter {
                             .as_ref()
                             .map(|packets| packets.packet(field, 0))
                             .transpose()
-                            .map(|raw| raw.flatten().map(|raw| (raw.to_vec(), None))),
+                            .map(|asset| {
+                                asset.flatten().map(|asset| {
+                                    (asset.packet.to_vec(), asset.local_tiles.clone())
+                                })
+                            }),
                         Some(lycoris_engine::world::game_mode::MapName::Point(point)) => menu
                             .map_region
                             .as_ref()

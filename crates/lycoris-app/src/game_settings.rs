@@ -1,5 +1,6 @@
 //! Game-only settings and an explicit, device-locked controller mapping editor.
 use crate::game_actions::{self, ACTIONS, ActionBinding, ActionGroup, PhysicalBinding};
+use crate::source_picker::SourceKind;
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -502,6 +503,8 @@ pub(crate) struct GameSettingsEditor {
     open: bool,
     error: String,
     current_boot_source: Option<PathBuf>,
+    source_selection_enabled: bool,
+    source_request: Option<SourceKind>,
     audio_devices: Vec<String>,
     capture_key: Option<String>,
     captured_key_frame: bool,
@@ -517,6 +520,8 @@ impl GameSettingsEditor {
             open: false,
             error: String::new(),
             current_boot_source: None,
+            source_selection_enabled: false,
+            source_request: None,
             audio_devices: Vec::new(),
             capture_key: None,
             captured_key_frame: false,
@@ -531,6 +536,7 @@ impl GameSettingsEditor {
         self.capture_key = None;
         self.pending_binding = None;
         self.pending_reset = None;
+        self.source_request = None;
         match lycoris_audio::device::output_device_names() {
             Ok(names) => self.audio_devices = names,
             Err(error) => self.error = format!("Audio outputs could not be listed: {error}"),
@@ -581,11 +587,18 @@ impl GameSettingsEditor {
     pub(crate) fn set_boot_source(&mut self, path: Option<PathBuf>) {
         self.current_boot_source = path;
     }
+    pub(crate) fn set_source_selection_enabled(&mut self, enabled: bool) {
+        self.source_selection_enabled = enabled;
+    }
+    pub(crate) fn take_source_request(&mut self) -> Option<SourceKind> {
+        self.source_request.take()
+    }
     pub(crate) fn draft_settings(&self) -> &GameSettings {
         &self.draft
     }
     fn cancel(&mut self) {
         self.draft = self.saved.clone();
+        self.source_request = None;
         self.open = false;
     }
     pub(crate) fn show(
@@ -609,11 +622,24 @@ impl GameSettingsEditor {
         let mut open = true;
         let mut save = false;
         let mut cancel = false;
+        let mut source_request = None;
         egui::Window::new("Game settings").open(&mut open).default_width(620.0).show(ctx, |ui| {
             ui.checkbox(&mut self.draft.remember_boot_source,"Remember boot image or game folder");
             let source = self.current_boot_source.as_ref().or(self.draft.boot_source.as_ref());
             ui.label(source.map(|p| format!("Boot source: {}",p.display())).unwrap_or_else(|| "No boot source selected".into()));
             if ui.button("Clear remembered boot source").clicked() { self.draft.remember_boot_source = false; self.draft.boot_source = None; }
+            ui.add_enabled_ui(self.source_selection_enabled, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Load Game").clicked() {
+                        source_request = Some(SourceKind::Iso);
+                        save = true;
+                    }
+                    if ui.button("Load Folder").clicked() {
+                        source_request = Some(SourceKind::Folder);
+                        save = true;
+                    }
+                });
+            });
             ui.separator();
             egui::ComboBox::from_id_salt("game-audio-output").selected_text(self.draft.audio_device.as_deref().unwrap_or("System default audio output")).show_ui(ui,|ui| {
                 ui.selectable_value(&mut self.draft.audio_device,None,"System default audio output");
@@ -701,7 +727,7 @@ impl GameSettingsEditor {
             }
             if !self.error.is_empty() { ui.colored_label(egui::Color32::LIGHT_RED, &self.error); }
             ui.separator();
-            ui.horizontal(|ui| { save = ui.button("Save").clicked(); cancel = ui.button("Cancel").clicked(); if ui.button("Reset all settings to defaults").clicked() { let revision=self.draft.binding_revision.wrapping_add(1);self.draft = GameSettings::default();self.draft.binding_revision=revision;self.capture_key=None;self.pending_binding=None;self.pending_reset=None; } });
+            ui.horizontal(|ui| { save |= ui.button("Save").clicked(); cancel = ui.button("Cancel").clicked(); if ui.button("Reset all settings to defaults").clicked() { let revision=self.draft.binding_revision.wrapping_add(1);self.draft = GameSettings::default();self.draft.binding_revision=revision;self.capture_key=None;self.pending_binding=None;self.pending_reset=None; } });
         });
         if self.draft.selected_device != previous_device {
             self.draft.binding_revision = self.draft.binding_revision.wrapping_add(1);
@@ -711,6 +737,7 @@ impl GameSettingsEditor {
             self.cancel();
         }
         if save
+            && self.open
             && !captured_key_frame
             && self.pending_binding.is_none()
             && self.pending_reset.is_none()
@@ -726,6 +753,7 @@ impl GameSettingsEditor {
             match self.draft.save() {
                 Ok(()) => {
                     self.saved = self.draft.clone();
+                    self.source_request = source_request;
                     self.open = false;
                     return Some(self.saved.clone());
                 }

@@ -1,8 +1,9 @@
 use crate::item_window_draw::{
-    CARD_FIRST_SEQUENCE, CampCardPage, CardRun, animated_setup, camp_text_bank, camp_text_style,
-    draw_select_number, draw_select_primitive, lay_words, primitives, select_packet_run,
+    CARD_FIRST_SEQUENCE, CampCardPage, CardRun, animated_setup, camp_text_style, draw_card_runs,
+    draw_select_number, draw_select_primitive, lay_words, primitives, select_asset_run,
 };
-use crate::live_message::{GlyphRaster, PAGE_FIRST_KEY, build_atlases, page_slots};
+use crate::live_message::{GlyphRaster, PAGE_FIRST_KEY};
+use lycoris_core::GameBuild;
 use lycoris_engine::message::{
     camp_windows as law,
     field_item_get::{ItemGetPhase, ItemGetSnapshot},
@@ -11,10 +12,28 @@ use lycoris_engine::message::{
 };
 use lycoris_formats::font::Font;
 use lycoris_render::{
-    overlay::{self, OverlayImage, OverlayItem},
-    sprites, text_layout,
+    overlay::{OverlayImage, OverlayItem},
+    sprites,
 };
 use std::io;
+
+/// Center the complete item-get row in the plate, respecting the source
+/// language's phrase order. A Japanese currency row reserves all digit slots.
+fn item_get_row_positions(
+    build: GameBuild,
+    plate_x: i32,
+    plate_width: i32,
+    caption_width: i32,
+    value_width: i32,
+) -> [i32; 2] {
+    let start = (plate_x as f32 + (plate_width - caption_width - value_width) as f32 / 2.0)
+        .round_ties_even() as i32;
+    if build == GameBuild::Japan {
+        [start + value_width, start]
+    } else {
+        [start, start + caption_width]
+    }
+}
 
 pub fn draw_field_item_get(
     items: &mut Vec<OverlayItem>,
@@ -56,7 +75,15 @@ pub fn draw_field_item_get(
         draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
     }
     let mut runs = Vec::<CardRun>::new();
-    select_packet_run(&mut runs, font, &prims, 6, page.packet(23), shift, None)?;
+    select_asset_run(
+        &mut runs,
+        font,
+        &prims,
+        6,
+        page.packet_asset(23),
+        shift,
+        None,
+    )?;
     if state.abstraction == 0
         && let Some(p) = prims.get(4)
     {
@@ -78,6 +105,7 @@ pub fn draw_field_item_get(
         );
         translate_page(&mut laid, delta);
         runs.push(CardRun {
+            local_tiles: None,
             priority: crate::item_window_draw::select_priority(p),
             object: 5,
             width: laid.extent[0],
@@ -102,30 +130,40 @@ pub fn draw_field_item_get(
                 let first = digits.iter().find(|d| !d.hidden).map_or(full, |d| d.x);
                 let visible = full - first;
                 let marker_width = sprites::scaled_extent(marker.size[0], marker.scale[0]);
-                number_geometry = Some((*number, *marker, value, full, first, visible));
-                visible + marker_width
+                number_geometry = Some((*number, *marker, value, full, first));
+                if font.build() == GameBuild::Japan {
+                    full + marker_width
+                } else {
+                    visible + marker_width
+                }
             } else {
                 0
             }
         } else {
             0
         };
-        let caption_x = plate_x
-            + ((plate_width - caption_width - tail_width) as f32 / 2.0).round_ties_even() as i32;
+        let [caption_x, value_x] = item_get_row_positions(
+            font.build(),
+            plate_x,
+            plate_width,
+            caption_width,
+            tail_width,
+        );
         for run in &mut runs {
-            let x = if run.object == 6 {
-                caption_x
-            } else {
-                caption_x + caption_width
-            };
+            let x = if run.object == 6 { caption_x } else { value_x };
             let y = prims
                 .get(usize::from(run.object) - 1)
                 .map_or(0, |p| i32::from(p.position[1]) + i32::from(shift[1]));
             let delta = law::reflect_sprite_shift(&run.page, [x, y], law::MSG_ALIGN_OFFSET_X);
             translate_page(&mut run.page, delta);
         }
-        if let Some((mut number, marker, value, full, first, _)) = number_geometry {
-            let number_x = caption_x + caption_width - first;
+        if let Some((mut number, marker, value, full, first)) = number_geometry {
+            let number_x = value_x
+                - if font.build() == GameBuild::Japan {
+                    0
+                } else {
+                    first
+                };
             number.position[0] = number_x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             draw_select_number(
                 items,
@@ -146,39 +184,15 @@ pub fn draw_field_item_get(
             draw_select_primitive(items, images, page, &setup, 4, marker_shift, &mut seq)?;
         }
     }
-    let bank = camp_text_bank();
-    let slots: Vec<_> = runs
-        .iter()
-        .flat_map(|r| page_slots(&r.page, r.page.drawn, bank))
-        .collect();
-    if !slots.is_empty() {
-        let (atlases, textures) =
-            build_atlases(font, None, &slots, PAGE_FIRST_KEY + 0x0040_0000, raster)?;
-        for image in textures {
-            if !images.iter().any(|held| held.key == image.key) {
-                images.push(image);
-            }
-        }
-        for run in &runs {
-            let mut missing = Vec::new();
-            for quad in text_layout::page_quads_in_bank(
-                &run.page,
-                &atlases,
-                run.page.drawn,
-                bank,
-                &mut missing,
-            )? {
-                items.push(overlay::glyph_quad_at(
-                    quad.rect,
-                    run.colour,
-                    quad.texture,
-                    run.priority,
-                    seq,
-                ));
-                seq += 1;
-            }
-        }
-    }
+    draw_card_runs(
+        items,
+        images,
+        font,
+        raster,
+        &runs,
+        PAGE_FIRST_KEY + 0x0042_0000,
+        &mut seq,
+    )?;
     diagnostics.push(format!(
         "[overlay.item-get10] abstraction {} item {} {:?} clock {:.1} result {}",
         state.abstraction,
@@ -189,3 +203,7 @@ pub fn draw_field_item_get(
     ));
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/field_item_get_draw/tests.rs"]
+mod tests;

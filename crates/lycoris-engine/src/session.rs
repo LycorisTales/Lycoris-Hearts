@@ -2690,7 +2690,7 @@ impl PlaybackSession {
         let ready = seed
             .ready()
             .ok_or_else(|| io::Error::other("field seed is not initialized"))?;
-        if prepared.identity.build != GameBuild::Usa
+        if !matches!(prepared.identity.build, GameBuild::Usa | GameBuild::Japan)
             || ready.provenance.build != prepared.identity.build
             || ready.provenance.source_revision != prepared.identity.source_revision
         {

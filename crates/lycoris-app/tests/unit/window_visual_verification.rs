@@ -45,9 +45,11 @@ fn capture_output(name: &str) -> io::Result<PathBuf> {
     Ok(output)
 }
 
-fn compose(items: &[OverlayItem], images: &[OverlayImage]) -> io::Result<Rgba8> {
+pub(crate) fn compose(items: &[OverlayItem], images: &[OverlayImage]) -> io::Result<Rgba8> {
+    let mut items = items.to_vec();
+    overlay::submission_order(&mut items);
     let placement = Placement::draw_target([576, 416])?;
-    for item in items {
+    for item in &items {
         if let Some(texture) = &item.texture {
             if !images.iter().any(|image| image.key == texture.key) {
                 return Err(io::Error::other(format!(
@@ -82,7 +84,30 @@ fn compose(items: &[OverlayItem], images: &[OverlayImage]) -> io::Result<Rgba8> 
                         .find(|image| image.key == reference.key)
                         .ok_or_else(|| io::Error::other("capture texture absent"))?;
                     let [u, v] = overlay::nearest_texel(item, &placement, [x, y], image.dimensions)
-                        .ok_or_else(|| io::Error::other("capture texel outside source"))?;
+                        .unwrap_or_else(|| {
+                            // Mirrored and constant-UV sprites use the same
+                            // nearest, clamp-to-edge sampler as the GPU pass.
+                            let sample = |t: f64, start: f32, end: f32, size: u32| {
+                                ((f64::from(start) + t * f64::from(end - start)) * f64::from(size))
+                                    .floor()
+                                    .clamp(0.0, f64::from(size.saturating_sub(1)))
+                                    as u32
+                            };
+                            [
+                                sample(
+                                    (xx - rect.x0) / (rect.x1 - rect.x0),
+                                    reference.uv[0],
+                                    reference.uv[2],
+                                    image.dimensions[0],
+                                ),
+                                sample(
+                                    (f64::from(y) + 0.5 - rect.y0) / (rect.y1 - rect.y0),
+                                    reference.uv[1],
+                                    reference.uv[3],
+                                    image.dimensions[1],
+                                ),
+                            ]
+                        });
                     Some(
                         *image
                             .pixels
@@ -359,7 +384,7 @@ fn capture_native_shop_record_money_windows() -> io::Result<()> {
     Ok(())
 }
 
-/// Authored input through the actual window publisher and USA art consumer.
+/// Authored input through the actual window publisher and selected source art.
 /// This is a source-art capture, not a native animation or GS pixel oracle.
 #[test]
 #[ignore = "requires LYCORIS_GAME_SOURCE and LYCORIS_APP_TEST_OUTPUT"]
@@ -372,9 +397,10 @@ fn event_party_source_art_capture() -> io::Result<()> {
     let source =
         lycoris_formats::source::open_source(&path, lycoris_formats::source::DEFAULT_READ_LIMIT)
             .map_err(|e| io::Error::other(e.to_string()))?;
-    let font = Font::load(source.as_ref(), GameBuild::Usa, &Limits::default())
+    let build = lycoris_formats::build::identify(source.as_ref())?.build;
+    let font = Font::load(source.as_ref(), build, &Limits::default())
         .map_err(|e| io::Error::other(e.to_string()))?;
-    let page = CampCardPage::load(source.as_ref(), GameBuild::Usa)?;
+    let page = CampCardPage::load(source.as_ref(), build)?;
     let output = capture_output("event-party")?;
     let mut window = CampStyleWindow::for_window(20);
     window.set_party_protection([false, true, false, false]);
@@ -422,7 +448,7 @@ fn event_party_source_art_capture() -> io::Result<()> {
                 .all(|s| !s.contains("unresolved") && !s.contains("missing")),
             "{diagnostics:?}"
         );
-        items.sort_by_key(|item| (item.priority, item.sequence));
+        crate::camp_dynamic_draw::widen_plane_items(&mut items, DisplayMode::SixteenNine);
         compose(&items, &images)?.save(&output.join(format!("{name}.png")))?;
         std::fs::write(
             output.join(format!("{name}.json")),
@@ -435,5 +461,95 @@ fn event_party_source_art_capture() -> io::Result<()> {
         window.event_party.pending.is_none(),
         "source-art clocks must never supply native completion"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires LYCORIS_GAME_SOURCE and LYCORIS_APP_TEST_OUTPUT"]
+fn message_box_and_map_source_art_capture() -> io::Result<()> {
+    use crate::live_message::{
+        MessageFontRequest, OverlayAssets, PublishedNameAsset, compose_presented_with_name_asset,
+    };
+    use lycoris_engine::message::{
+        talk::TalkRuntime,
+        window::{BoxTextBlock, MessageBoxWindow, message},
+        window_camp::MapNameWindow,
+    };
+    let path = PathBuf::from(
+        std::env::var_os("LYCORIS_GAME_SOURCE")
+            .ok_or_else(|| io::Error::other("LYCORIS_GAME_SOURCE required"))?,
+    );
+    let assets = OverlayAssets::load_with_font(&path, &MessageFontRequest::default())?;
+    let output = capture_output("window-source-art")?;
+    let mut window = MessageBoxWindow::default();
+    window.attach_text(
+        BoxTextBlock {
+            width: 160,
+            lines: 2,
+            first_line_height: 26,
+        },
+        BoxTextBlock {
+            width: 120,
+            lines: 3,
+            first_line_height: 26,
+        },
+    );
+    window.send(message::OPEN);
+    for _ in 0..24 {
+        window.run(1.0, None, &mut Vec::new());
+    }
+    let mut snapshot = TalkRuntime::default().snapshot(0);
+    snapshot.windows.message_box = Some(window.publish());
+    let framed = compose_presented_with_name_asset(
+        &assets,
+        &snapshot,
+        None,
+        PublishedNameAsset::default(),
+        &[None, None, None],
+        DisplayMode::FourThree,
+    )?;
+    assert!(framed.window_frame_quads > 0, "{:?}", framed.diagnostics);
+    compose(&framed.items, &framed.images)?.save(&output.join("message-box.png"))?;
+
+    snapshot.windows.message_box = None;
+    let mut map = MapNameWindow::default();
+    map.show(754, false, false);
+    for _ in 0..32 {
+        map.process(1.0);
+    }
+    snapshot.windows.map_name = map.snapshot();
+    let names = assets.map_name_packets.as_ref().expect("map-name loader");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while names.packet(754, 0)?.is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "map-name load timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mapped = compose_presented_with_name_asset(
+        &assets,
+        &snapshot,
+        None,
+        PublishedNameAsset::default(),
+        &[None, None, None],
+        DisplayMode::FourThree,
+    )?;
+    assert!(
+        mapped.item_card_quads > 1,
+        "map name has no text: {:?}",
+        mapped.diagnostics
+    );
+    compose(&mapped.items, &mapped.images)?.save(&output.join("map-name.png"))?;
+    std::fs::write(
+        output.join("report.json"),
+        serde_json::to_vec_pretty(&json!({
+            "build": format!("{:?}", assets.build),
+            "asset_notes": assets.notes,
+            "message_box": framed.diagnostics,
+            "map_name": mapped.diagnostics,
+        }))?,
+    )?;
+    println!("Source window captures: {}", output.display());
     Ok(())
 }

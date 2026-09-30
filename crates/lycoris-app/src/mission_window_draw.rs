@@ -1,8 +1,8 @@
 use crate::item_window_draw::{
-    CARD_FIRST_SEQUENCE, CampCardPage, CardPrimitive, CardRun, animated_setup, camp_text_bank,
-    draw_select_cursor, draw_select_primitive, primitives, replay_paf_animation, select_packet_run,
+    CARD_FIRST_SEQUENCE, CampCardPage, CardPrimitive, CardRun, animated_setup, draw_card_runs,
+    draw_select_cursor, draw_select_primitive, primitives, replay_paf_animation, select_asset_run,
 };
-use crate::live_message::{PAGE_FIRST_KEY, build_atlases, page_slots};
+use crate::live_message::PAGE_FIRST_KEY;
 use lycoris_engine::message::{
     layout::{DrawKind, glyph_box},
     mission_window::{MissionFocus, MissionPhase, MissionSnapshot},
@@ -10,8 +10,8 @@ use lycoris_engine::message::{
 };
 use lycoris_formats::font::Font;
 use lycoris_render::{
-    overlay::{self, OverlayImage, OverlayItem},
-    sprites, text_layout,
+    overlay::{OverlayImage, OverlayItem},
+    sprites,
 };
 use std::io;
 
@@ -62,7 +62,15 @@ pub fn draw_mission(
             for object in [1, 2, 36] {
                 draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
             }
-            select_packet_run(&mut runs, font, &prims, 37, page.packet(32), shift, None)?;
+            select_asset_run(
+                &mut runs,
+                font,
+                &prims,
+                37,
+                page.packet_asset(32),
+                shift,
+                None,
+            )?;
             for row in 0..if state.scroll_from.is_some() { 11 } else { 10 } {
                 let index = if let Some(first) = state.scroll_from {
                     if row == 10 {
@@ -80,12 +88,12 @@ pub fn draw_mission(
                 let Some(mission) = state.rows.get(index) else {
                     continue;
                 };
-                select_packet_run(
+                select_asset_run(
                     &mut runs,
                     font,
                     &prims,
                     3 + row,
-                    page.mission_packet(4 * u16::from(mission.mission.saturating_sub(1))),
+                    page.mission_packet_asset(4 * u16::from(mission.mission.saturating_sub(1))),
                     shift,
                     None,
                 )?;
@@ -153,12 +161,12 @@ pub fn draw_mission(
                     }
                     for (object, field) in [(3, 0), (5, 1), (7, 2), (9, 3)] {
                         let before = runs.len();
-                        select_packet_run(
+                        select_asset_run(
                             &mut runs,
                             font,
                             &prims,
                             object,
-                            page.mission_packet(4 * u16::from(mission - 1) + field),
+                            page.mission_packet_asset(4 * u16::from(mission - 1) + field),
                             shift,
                             if object == 9 { Some(28) } else { None },
                         )?;
@@ -169,12 +177,12 @@ pub fn draw_mission(
                         }
                     }
                     for (object, packet) in [(4, 33), (6, 34), (8, 35)] {
-                        select_packet_run(
+                        select_asset_run(
                             &mut runs,
                             font,
                             &prims,
                             object,
-                            page.packet(packet),
+                            page.packet_asset(packet),
                             shift,
                             None,
                         )?;
@@ -208,12 +216,12 @@ pub fn draw_mission(
                     39
                 };
                 for (object, packet) in [(4, first), (5, first + 1), (6, first + 2)] {
-                    select_packet_run(
+                    select_asset_run(
                         &mut runs,
                         font,
                         &prims,
                         object,
-                        page.packet(packet),
+                        page.packet_asset(packet),
                         shift,
                         None,
                     )?;
@@ -229,38 +237,15 @@ pub fn draw_mission(
             }
         }
     }
-    let bank = camp_text_bank();
-    let slots: Vec<_> = runs
-        .iter()
-        .flat_map(|run| page_slots(&run.page, run.page.drawn, bank))
-        .collect();
-    if !slots.is_empty() {
-        let (atlases, textures) =
-            build_atlases(font, None, &slots, PAGE_FIRST_KEY + 0x0060_0000, raster)?;
-        for image in textures {
-            if !images.iter().any(|held| held.key == image.key) {
-                images.push(image);
-            }
-        }
-        for run in &runs {
-            for quad in text_layout::page_quads_in_bank(
-                &run.page,
-                &atlases,
-                run.page.drawn,
-                bank,
-                &mut Vec::new(),
-            )? {
-                items.push(overlay::glyph_quad_at(
-                    quad.rect,
-                    run.colour,
-                    quad.texture,
-                    run.priority,
-                    seq,
-                ));
-                seq += 1;
-            }
-        }
-    }
+    draw_card_runs(
+        items,
+        images,
+        font,
+        raster,
+        &runs,
+        PAGE_FIRST_KEY + 0x0060_0000,
+        &mut seq,
+    )?;
     diagnostics.push(format!(
         "[overlay.mission] rows {} first {} cursor {} focus {:?} phase {:?}",
         state.rows.len(),
@@ -272,7 +257,7 @@ pub fn draw_mission(
     Ok(())
 }
 
-/// ChangeRight0x00324BB0 uses the last glyph's physical right edge, not advance.
+/// Right alignment uses the last glyph's physical right edge, not its advance.
 fn align_right(run: &mut CardRun, primitive: &CardPrimitive, shift: [i16; 2]) {
     if let Some(glyph) = run
         .page

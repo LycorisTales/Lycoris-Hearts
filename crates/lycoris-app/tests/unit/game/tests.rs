@@ -1,6 +1,46 @@
 use super::movie_cycle_failure;
 
 #[test]
+fn late_startup_failure_restores_source_selection_and_retry_restarts_boot() {
+    use clap::Parser;
+    use lycoris_engine::boot::{BootController, BootRequest, BootState};
+    use std::path::PathBuf;
+
+    let args = super::Args::try_parse_from(["lycoris-game", "--smoke-frames", "1"]).unwrap();
+    let mut game = super::Game::new(args);
+    game.attach(PathBuf::from("first.iso"));
+    game.pending_source_setup = None;
+    game.boot = BootController::from_snapshot(BootState::LogoFadeIn, 15, None);
+    game.logo_visible = true;
+    game.fade = Some((false, 15, 30));
+    game.deferred_boot_picture.push(BootRequest::ShowLogo);
+    game.error = Some("Invalid game source".to_owned());
+
+    game.recover_failed_startup();
+
+    assert!(
+        game.source.is_none(),
+        "the splash must expose source selection"
+    );
+    assert!(game.pending_source_setup.is_none());
+    assert_eq!(game.boot.state(), BootState::Init);
+    assert!(!game.logo_visible);
+    assert!(game.fade.is_none());
+    assert!(game.deferred_boot_picture.is_empty());
+    assert_eq!(game.error.as_deref(), Some("Invalid game source"));
+
+    game.attach(PathBuf::from("retry.iso"));
+
+    assert!(game.error.is_none());
+    assert_eq!(
+        game.source.as_deref(),
+        Some(std::path::Path::new("retry.iso"))
+    );
+    assert_eq!(game.boot.state(), BootState::Init);
+    assert!(game.pending_source_setup.is_some());
+}
+
+#[test]
 fn save_storage_requires_identity_and_source_changes_clear_pending_saves() -> std::io::Result<()> {
     use clap::Parser;
     use lycoris_core::GameBuild;

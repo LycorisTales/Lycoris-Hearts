@@ -136,13 +136,38 @@ pub fn row_layout(
     caption_w: i32,
     name_w: i32,
 ) -> RowLayout {
+    row_layout_for_build(
+        lycoris_core::GameBuild::Usa,
+        plate_x,
+        plate_width,
+        icon_w,
+        caption_w,
+        name_w,
+    )
+}
+
+#[must_use]
+pub fn row_layout_for_build(
+    build: lycoris_core::GameBuild,
+    plate_x: i32,
+    plate_width: i32,
+    icon_w: i32,
+    caption_w: i32,
+    name_w: i32,
+) -> RowLayout {
     let row_width = caption_w + name_w + icon_w;
     let mut pen = f64::from(plate_width - row_width) / 2.0 + f64::from(plate_x);
     let icon_x = pen as i32;
     pen += f64::from(icon_w);
-    let caption_x = pen as i32;
-    pen += f64::from(caption_w);
-    let name_x = pen as i32;
+    let (caption_x, name_x) = if build == lycoris_core::GameBuild::Japan {
+        let name_x = pen as i32;
+        pen += f64::from(name_w);
+        (pen as i32, name_x)
+    } else {
+        let caption_x = pen as i32;
+        pen += f64::from(caption_w);
+        (caption_x, pen as i32)
+    };
     RowLayout {
         icon_x,
         icon_dy: ICON_Y_LIFT,

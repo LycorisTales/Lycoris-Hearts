@@ -59,6 +59,10 @@ pub use crate::playback::TransportCommand;
 /// grows (`runtime-modules-audit.md` finding 1 is the unbounded one this
 /// replaces).
 pub const COMMAND_CAPACITY: usize = 64;
+// Session construction and checkpoint copies need more stack in debug builds
+// than the platform's default worker stack. Reserve it here so desktop launches
+// behave the same way as launches from a shell with RUST_MIN_STACK configured.
+const SIMULATION_STACK_BYTES: usize = 32 * 1024 * 1024;
 const FIRST_PICTURE_TIMEOUT: Duration = Duration::from_secs(10);
 // A cold restored picture may name the full field party, NPCs and effects at
 // once. Measured pending-Warp restore needed >10s; keep a separate finite host
@@ -723,6 +727,7 @@ impl SimulationWorker {
             let epoch = Arc::clone(&epoch);
             std::thread::Builder::new()
                 .name("lycoris-simulation".to_owned())
+                .stack_size(SIMULATION_STACK_BYTES)
                 .spawn(move || {
                     let fast_forward = request.fast_forward.filter(|target| *target > 0);
                     let capture_hold = request.capture_hold;

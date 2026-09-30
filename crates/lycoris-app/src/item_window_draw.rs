@@ -136,8 +136,8 @@ pub struct CampCardPage {
 
     pub chara_names: CharaNameWords,
 
-    packets: Vec<(u16, Vec<u8>)>,
-    mission_packets: Vec<(u16, Vec<u8>)>,
+    packets: Vec<(u16, lycoris_engine::message::MessageAsset)>,
+    mission_packets: Vec<(u16, lycoris_engine::message::MessageAsset)>,
     pub summary: String,
 }
 
@@ -223,28 +223,14 @@ impl CampCardPage {
         let skill_names = lycoris_session_assets::item_window::SkillMessages::load(source, build)?;
         let item_names = ItemNameWords::load(source, build)?;
         let chara_names = CharaNameWords::load(source, build)?;
-        let container = read_message_data(source, law::CAMP_MESSAGE_DATA).ok();
-        let mut packets = Vec::new();
-        if let Some(container) = container.as_ref() {
-            for packet in CAMP_PACKETS {
-                if let Ok(Some(asset)) =
-                    lycoris_session_assets::message_asset_from_rmf(container, *packet, build)
-                {
-                    packets.push((*packet, asset.packet.to_vec()));
-                }
-            }
-        }
-
-        let mut mission_packets = Vec::new();
-        if let Ok(container) = read_message_data(source, 1) {
-            for packet in 0..200u16 {
-                if let Ok(Some(asset)) =
-                    lycoris_session_assets::message_asset_from_rmf(&container, packet, build)
-                {
-                    mission_packets.push((packet, asset.packet.to_vec()));
-                }
-            }
-        }
+        let packets = read_message_data(source, law::CAMP_MESSAGE_DATA)
+            .and_then(|container| {
+                load_card_packets(&container, build, CAMP_PACKETS.iter().copied())
+            })
+            .unwrap_or_default();
+        let mission_packets = read_message_data(source, 1)
+            .and_then(|container| load_card_packets(&container, build, 0..200))
+            .unwrap_or_default();
         let summary = format!(
             "camp PAF slot {CAMP_PAF_SLOT} archive {CAMP_PAF_ID}: {} member(s) read{}; plate \
              texels from 2-D texture slot {CAMP_FRAME_TEXTURE_SLOT} (disc file {} Kods member \
@@ -308,18 +294,33 @@ impl CampCardPage {
     /// One camp message packet's bytes.
     #[must_use]
     pub fn packet(&self, packet: u16) -> Option<&[u8]> {
-        self.packets
-            .iter()
-            .find(|(held, _)| *held == packet)
-            .map(|(_, bytes)| bytes.as_slice())
+        self.packet_asset(packet).map(|asset| asset.packet.as_ref())
     }
 
-    /// One of mission data1's four fields per mission.
-    pub(crate) fn mission_packet(&self, packet: u16) -> Option<&[u8]> {
+    pub(crate) fn packet_asset(
+        &self,
+        packet: u16,
+    ) -> Option<&lycoris_engine::message::MessageAsset> {
+        self.packets
+            .iter()
+            .find(|(id, _)| *id == packet)
+            .map(|(_, asset)| asset)
+    }
+
+    pub(crate) fn packet_tiles(&self, packet: u16) -> Option<&lycoris_formats::font::TilePage> {
+        self.packet_asset(packet)
+            .and_then(|asset| asset.local_tiles.as_deref())
+    }
+
+    /// One of the mission's four message fields.
+    pub(crate) fn mission_packet_asset(
+        &self,
+        packet: u16,
+    ) -> Option<&lycoris_engine::message::MessageAsset> {
         self.mission_packets
             .iter()
-            .find(|(held, _)| *held == packet)
-            .map(|(_, bytes)| bytes.as_slice())
+            .find(|(id, _)| *id == packet)
+            .map(|(_, asset)| asset)
     }
 
     /// The 2-D page one primitive's slot-8 word resolves to, and the slot it
@@ -346,6 +347,32 @@ impl CampCardPage {
             revision: 1,
         }
     }
+}
+
+fn load_card_packets(
+    container: &[u8],
+    build: GameBuild,
+    ids: impl IntoIterator<Item = u16>,
+) -> io::Result<Vec<(u16, lycoris_engine::message::MessageAsset)>> {
+    let offset = lycoris_formats::rmf::find_magic(container)
+        .ok_or_else(|| other("camp message collection has no RMF"))?;
+    let collection = lycoris_session_assets::item_window::ItemDescriptions::from_rmf(
+        &container[offset..],
+        build,
+    )?;
+    let tiles = collection.local_tiles_arc();
+    Ok(ids
+        .into_iter()
+        .filter_map(|id| {
+            collection.packet(id).map(|packet| {
+                let mut asset = lycoris_engine::message::MessageAsset::packet_only(
+                    std::sync::Arc::from(packet),
+                );
+                asset.local_tiles = tiles.clone();
+                (id, asset)
+            })
+        })
+        .collect())
 }
 
 fn item_names_count(names: &ItemNameWords) -> usize {
@@ -410,6 +437,7 @@ pub(crate) fn primitives(member: &paf::Paf) -> Vec<CardPrimitive> {
 
 /// One laid text run of a card.
 pub struct CardRun {
+    pub local_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
     pub object: u8,
     /// Native primitive depth translated to the overlay priority convention.
     pub priority: u16,
@@ -499,6 +527,13 @@ pub fn lay_camp_card_for_display(
             continue;
         };
         let style = camp_text_style(primitive.scale);
+        let local_tiles = match &source {
+            RunSource::Packet(packet) => page
+                .packet_asset(*packet)
+                .and_then(|asset| asset.local_tiles.clone()),
+            RunSource::SkillPacket(_) => page.skill_names.local_tiles_arc(),
+            RunSource::Words(_) => None,
+        };
         let mut laid = match source {
             RunSource::Words(words) => lay_words(&words, style, &metrics)?,
             source @ (RunSource::Packet(_) | RunSource::SkillPacket(_)) => {
@@ -567,6 +602,7 @@ pub fn lay_camp_card_for_display(
             primitive.colour
         };
         runs.push(CardRun {
+            local_tiles,
             object: object.object,
             priority: select_priority(primitive),
             page: laid,
@@ -590,7 +626,8 @@ pub fn lay_camp_card_for_display(
         law::CampRow::ItemRow => {
             let caption = run_width(&runs, item_law::OBJECT_CAPTION);
             let name = run_width(&runs, item_law::OBJECT_NAME);
-            let row = item_law::row_layout(
+            let row = item_law::row_layout_for_build(
+                font.build(),
                 plate_x,
                 plate_width,
                 i32::from(item_law::ICON_TILE),
@@ -1186,29 +1223,17 @@ pub fn draw_camp_card(
 
     // ---- the text runs ------------------------------------------------------
     let bank = camp_text_bank();
-    let mut slots = Vec::new();
-    for run in &layout.runs {
-        slots.extend(page_slots(&run.page, run.page.drawn, bank));
-    }
-    if !slots.is_empty() {
-        // Several camp cards coexist in window 13. The renderer caches by
-        // texture ID, so their independently sized glyph atlases need distinct
-        // IDs as well as content revisions.
+    if !layout.runs.is_empty() {
         let atlas_key = PAGE_FIRST_KEY
-            + 0x0010_0000
-            + u64::from(card.window) * 0x1000
-            + u64::from(card.variant) * 0x100;
-        let (atlases, atlas_images) = build_atlases(font, None, &slots, atlas_key, raster)?;
-        for image in atlas_images {
-            if !images.iter().any(|held| held.key == image.key) {
-                images.push(image);
-            }
-        }
-        for run in &layout.runs {
+            + 0x0100_0000
+            + u64::from(card.window) * 0x10000
+            + u64::from(card.variant) * 0x1000;
+        let (atlases, groups) = card_run_atlases(images, font, raster, &layout.runs, atlas_key)?;
+        for (run, group) in layout.runs.iter().zip(groups) {
             let mut missing = Vec::new();
             let glyphs = text_layout::page_quads_in_bank(
                 &run.page,
-                &atlases,
+                &atlases[group],
                 run.page.drawn,
                 bank,
                 &mut missing,
@@ -1291,7 +1316,7 @@ pub fn draw_camp_card(
 }
 
 type MapNameKey = (u32, u16);
-type MapNameResult = Result<std::sync::Arc<[u8]>, String>;
+type MapNameResult = Result<std::sync::Arc<lycoris_engine::message::MessageAsset>, String>;
 
 /// Only owned requests/results cross threads; the non-Send source is opened
 /// and retained on the loader thread. Drawing never reads or decodes assets.
@@ -1306,7 +1331,7 @@ fn load_map_name_packet(
     build: GameBuild,
     map: u32,
     packet: u16,
-) -> io::Result<std::sync::Arc<[u8]>> {
+) -> io::Result<std::sync::Arc<lycoris_engine::message::MessageAsset>> {
     let archive = lycoris_assets::map_archive::PreparedMapArchive::load_in_session(
         source,
         map,
@@ -1318,7 +1343,7 @@ fn load_map_name_packet(
         .ok_or_else(|| io::Error::other("map-name RMF attachment missing"))?;
     let asset = lycoris_session_assets::message_asset_from_rmf(&container, packet, build)?
         .ok_or_else(|| io::Error::other("map-name packet missing"))?;
-    Ok(asset.packet)
+    Ok(std::sync::Arc::new(asset))
 }
 
 impl MapNamePackets {
@@ -1350,7 +1375,11 @@ impl MapNamePackets {
     }
 
     /// None means an asynchronous load is pending, not a missing packet.
-    pub fn packet(&self, map: u32, packet: u16) -> io::Result<Option<std::sync::Arc<[u8]>>> {
+    pub fn packet(
+        &self,
+        map: u32,
+        packet: u16,
+    ) -> io::Result<Option<std::sync::Arc<lycoris_engine::message::MessageAsset>>> {
         let mut cache = self
             .cache
             .lock()
@@ -1385,24 +1414,35 @@ impl MapNamePackets {
     }
 }
 
+fn map_name_text_style(build: GameBuild) -> (PageStyle, i32) {
+    use lycoris_engine::message::layout::Dimensions;
+    let (dimensions, y_offset) = match build {
+        GameBuild::Japan => (Dimensions::DIALOGUE_JAPANESE, -2),
+        _ => (Dimensions::DIALOGUE_2005, -6),
+    };
+    (
+        PageStyle {
+            dimensions,
+            colour: lycoris_engine::message::window_camp::name_plate::TEXT_COLOUR,
+            speed: 0,
+            ..PageStyle::default()
+        },
+        y_offset,
+    )
+}
+
 pub fn draw_map_name_text(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
     font: &Font,
     raw: &[u8],
+    local_tiles: Option<&lycoris_formats::font::TilePage>,
     snapshot: &lycoris_engine::message::window_camp::MapNameSnapshot,
     raster: Option<&crate::live_message::GlyphRaster<'_>>,
 ) -> io::Result<usize> {
     use lycoris_engine::message::window_camp::name_plate as plate;
-    use lycoris_engine::message::{
-        MessagePacket,
-        layout::{PageStyle, SpacingTable},
-    };
-    let style = PageStyle {
-        colour: plate::TEXT_COLOUR,
-        speed: 0,
-        ..PageStyle::default()
-    };
+    use lycoris_engine::message::{MessagePacket, layout::SpacingTable};
+    let (style, y_offset) = map_name_text_style(font.build());
     let packet = MessagePacket::parse(usize::from(snapshot.packet), raw, style, MAX_TOKENS)?;
     let metrics = SpacingTable::new(font);
     let page = packet.simple_page_with_style([0, 0], style, &metrics);
@@ -1410,11 +1450,16 @@ pub fn draw_map_name_text(
     let (first, width) = map_name_glyph_span(&page);
     let offset = [
         i32::from(snapshot.x) + if snapshot.mirror { -20 - width } else { 20 } - first[0],
-        i32::from(snapshot.y) - 6 - first[1],
+        i32::from(snapshot.y) + y_offset - first[1],
     ];
     let slots = page_slots(&page, page.drawn, plate::TEXT_CLUT_BANK);
-    let (atlases, uploads) =
-        build_atlases(font, None, &slots, PAGE_FIRST_KEY + 0x0020_0000, raster)?;
+    let (atlases, uploads) = build_atlases(
+        font,
+        local_tiles,
+        &slots,
+        PAGE_FIRST_KEY + 0x0020_0000,
+        raster,
+    )?;
     images.extend(uploads);
     let mut missing = Vec::new();
     let glyphs = text_layout::page_quads_in_bank(
@@ -1465,11 +1510,8 @@ fn map_name_glyph_span(page: &lycoris_engine::message::layout::LaidPage) -> ([i3
 }
 
 pub fn map_name_full_width(font: &Font, raw: &[u8], packet: u16) -> io::Result<i32> {
-    use lycoris_engine::message::{
-        MessagePacket,
-        layout::{PageStyle, SpacingTable},
-    };
-    let style = PageStyle::default();
+    use lycoris_engine::message::{MessagePacket, layout::SpacingTable};
+    let (style, _) = map_name_text_style(font.build());
     let packet = MessagePacket::parse(usize::from(packet), raw, style, MAX_TOKENS)?;
     let page = packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font));
     Ok(map_name_glyph_span(&page).1.saturating_add(60).max(256))
@@ -1678,12 +1720,12 @@ pub fn draw_item_select(
         )]
     };
     for (object, packet) in headings {
-        select_packet_run(
+        select_asset_run(
             &mut runs,
             font,
             &prims,
             object,
-            page.packet(packet),
+            page.packet_asset(packet),
             shift,
             None,
         )?;
@@ -1691,12 +1733,12 @@ pub fn draw_item_select(
     for (row, item) in state.rows.iter().skip(state.first).take(8).enumerate() {
         let object = 12 + row;
         if item.item == 0 {
-            select_packet_run(
+            select_asset_run(
                 &mut runs,
                 font,
                 &prims,
                 object,
-                page.packet(25),
+                page.packet_asset(25),
                 shift,
                 None,
             )?;
@@ -1721,6 +1763,7 @@ pub fn draw_item_select(
                     ],
                 );
                 runs.push(CardRun {
+                    local_tiles: None,
                     object: object as u8,
                     priority: select_priority(primitive),
                     width: laid.extent[0],
@@ -1809,7 +1852,16 @@ pub fn draw_item_select(
             } else {
                 page.item_descriptions.packet(row.item)
             };
+            let before = runs.len();
             select_packet_run(&mut runs, font, &info_prims, 3, bytes, info_shift, Some(28))?;
+            if runs.len() != before {
+                runs[before].local_tiles = if row.item == 0 {
+                    page.packet_asset(26)
+                        .and_then(|asset| asset.local_tiles.clone())
+                } else {
+                    page.item_descriptions.local_tiles_arc()
+                };
+            }
         }
     }
 
@@ -1944,12 +1996,12 @@ pub fn draw_item_select(
                 draw_select_primitive(items, images, page, &subtotal, object, offset, &mut seq)?;
             }
             for (object, packet) in [(5, 21), (8, 22)] {
-                select_packet_run(
+                select_asset_run(
                     &mut runs,
                     font,
                     &subtotal_prims,
                     object,
-                    page.packet(packet),
+                    page.packet_asset(packet),
                     offset,
                     None,
                 )?;
@@ -2015,12 +2067,12 @@ pub fn draw_item_select(
                 [(3, 0), (5, 1), (6, 2)]
             };
             for (object, packet) in labels {
-                select_packet_run(
+                select_asset_run(
                     &mut runs,
                     font,
                     &confirm_prims,
                     object,
-                    page.packet(packet),
+                    page.packet_asset(packet),
                     offset,
                     Some(28),
                 )?;
@@ -2060,12 +2112,12 @@ pub fn draw_item_select(
                 draw_select_primitive(items, images, page, &equip, object, offset, &mut seq)?;
             }
             for (object, packet) in [(4, 63), (5, 64), (6, 65)] {
-                select_packet_run(
+                select_asset_run(
                     &mut runs,
                     font,
                     &equip_prims,
                     object,
-                    page.packet(packet),
+                    page.packet_asset(packet),
                     offset,
                     Some(28),
                 )?;
@@ -2076,39 +2128,15 @@ pub fn draw_item_select(
             }
         }
     }
-    let bank = camp_text_bank();
-    let slots: Vec<_> = runs
-        .iter()
-        .flat_map(|run| page_slots(&run.page, run.page.drawn, bank))
-        .collect();
-    if !slots.is_empty() {
-        let (atlases, textures) =
-            build_atlases(font, None, &slots, PAGE_FIRST_KEY + 0x0040_0000, raster)?;
-        for image in textures {
-            if !images.iter().any(|held| held.key == image.key) {
-                images.push(image);
-            }
-        }
-        for run in &runs {
-            let mut missing = Vec::new();
-            for quad in text_layout::page_quads_in_bank(
-                &run.page,
-                &atlases,
-                run.page.drawn,
-                bank,
-                &mut missing,
-            )? {
-                items.push(overlay::glyph_quad_at(
-                    quad.rect,
-                    run.colour,
-                    quad.texture,
-                    run.priority,
-                    seq,
-                ));
-                seq += 1;
-            }
-        }
-    }
+    draw_card_runs(
+        items,
+        images,
+        font,
+        raster,
+        &runs,
+        PAGE_FIRST_KEY + 0x0040_0000,
+        &mut seq,
+    )?;
     diagnostics.push(format!("[overlay.item-select] {:?} subtype {} PAF {setup_id}/{entry_id}/{exit_id} {:?} clock {:.1}, rows {} first {} cursor {}",state.kind,state.subtype,state.phase,state.phase_clock(),state.rows.len(),state.first,state.cursor));
     Ok(())
 }
@@ -2154,17 +2182,25 @@ pub fn draw_event_item_replacement(
         for object in [1, 2] {
             draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
         }
-        select_packet_run(
+        select_asset_run(
             &mut runs,
             font,
             &prims,
             if incoming { 3 } else { 49 },
-            page.packet(if incoming { 67 } else { 66 }),
+            page.packet_asset(if incoming { 67 } else { 66 }),
             shift,
             None,
         )?;
         if incoming {
-            select_packet_run(&mut runs, font, &prims, 10, page.packet(57), shift, None)?;
+            select_asset_run(
+                &mut runs,
+                font,
+                &prims,
+                10,
+                page.packet_asset(57),
+                shift,
+                None,
+            )?;
             if !state.can_leave {
                 if let Some(run) = runs.last_mut() {
                     run.colour = 0x80282828;
@@ -2236,6 +2272,7 @@ pub fn draw_event_item_replacement(
                     ],
                 );
                 runs.push(CardRun {
+                    local_tiles: None,
                     object: object as u8,
                     priority: select_priority(p),
                     width: laid.extent[0],
@@ -2319,6 +2356,7 @@ pub fn draw_event_item_replacement(
                 .map(|r| r.0)
         };
         if let Some(item) = item {
+            let before = runs.len();
             select_packet_run(
                 &mut runs,
                 font,
@@ -2328,6 +2366,9 @@ pub fn draw_event_item_replacement(
                 shift,
                 Some(28),
             )?;
+            if runs.len() != before {
+                runs[before].local_tiles = page.item_descriptions.local_tiles_arc();
+            }
         }
     }
     for (id, packets) in [
@@ -2360,12 +2401,12 @@ pub fn draw_event_item_replacement(
                 draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
             }
             for &(object, packet) in packets {
-                select_packet_run(
+                select_asset_run(
                     &mut runs,
                     font,
                     &prims,
                     object,
-                    page.packet(packet),
+                    page.packet_asset(packet),
                     shift,
                     Some(28),
                 )?;
@@ -2377,44 +2418,124 @@ pub fn draw_event_item_replacement(
             }
         }
     }
-    let bank = camp_text_bank();
-    let slots: Vec<_> = runs
-        .iter()
-        .flat_map(|run| page_slots(&run.page, run.page.drawn, bank))
-        .collect();
-    if !slots.is_empty() {
-        let (atlases, textures) =
-            build_atlases(font, None, &slots, PAGE_FIRST_KEY + 0x0040_0000, raster)?;
-        for image in textures {
-            if !images.iter().any(|held| held.key == image.key) {
-                images.push(image);
-            }
-        }
-        for run in &runs {
-            let mut missing = Vec::new();
-            for quad in text_layout::page_quads_in_bank(
-                &run.page,
-                &atlases,
-                run.page.drawn,
-                bank,
-                &mut missing,
-            )? {
-                items.push(overlay::glyph_quad_at(
-                    quad.rect,
-                    run.colour,
-                    quad.texture,
-                    run.priority,
-                    seq,
-                ));
-                seq += 1;
-            }
-        }
-    }
+    draw_card_runs(
+        items,
+        images,
+        font,
+        raster,
+        &runs,
+        PAGE_FIRST_KEY + 0x0041_0000,
+        &mut seq,
+    )?;
     diagnostics.push(format!(
         "[overlay.event-item-replacement] {:?}",
         state.phase
     ));
     Ok(())
+}
+
+pub(crate) fn select_asset_run(
+    runs: &mut Vec<CardRun>,
+    font: &Font,
+    prims: &[CardPrimitive],
+    object: usize,
+    asset: Option<&lycoris_engine::message::MessageAsset>,
+    shift: [i16; 2],
+    pitch: Option<i32>,
+) -> io::Result<()> {
+    let before = runs.len();
+    select_packet_run(
+        runs,
+        font,
+        prims,
+        object,
+        asset.map(|asset| asset.packet.as_ref()),
+        shift,
+        pitch,
+    )?;
+    if runs.len() != before {
+        runs[before].local_tiles = asset.and_then(|asset| asset.local_tiles.clone());
+    }
+    Ok(())
+}
+
+/// Runs sharing an attachment share an atlas; distinct RMFs never alias local
+/// glyph indices merely because their glyph words happen to be equal.
+fn card_run_atlases(
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    runs: &[CardRun],
+    first_key: u64,
+) -> io::Result<(Vec<text_layout::AtlasSet>, Vec<usize>)> {
+    let mut groups: Vec<(
+        Option<&lycoris_formats::font::TilePage>,
+        Vec<crate::live_message::BankedSlot>,
+    )> = Vec::new();
+    let mut group_indices = Vec::with_capacity(runs.len());
+    for run in runs {
+        let tiles = run.local_tiles.as_deref();
+        let group = groups
+            .iter()
+            .position(|(held, _)| match (held, tiles) {
+                (None, None) => true,
+                (Some(held), Some(tiles)) => std::ptr::eq(*held, tiles),
+                _ => false,
+            })
+            .unwrap_or_else(|| {
+                groups.push((tiles, Vec::new()));
+                groups.len() - 1
+            });
+        groups[group]
+            .1
+            .extend(page_slots(&run.page, run.page.drawn, camp_text_bank()));
+        group_indices.push(group);
+    }
+    let mut atlases = Vec::with_capacity(groups.len());
+    for (index, (tiles, slots)) in groups.into_iter().enumerate() {
+        let (atlas, uploads) =
+            build_atlases(font, tiles, &slots, first_key + index as u64 * 16, raster)?;
+        for image in uploads {
+            if !images.iter().any(|held| held.key == image.key) {
+                images.push(image);
+            }
+        }
+        atlases.push(atlas);
+    }
+    Ok((atlases, group_indices))
+}
+
+pub(crate) fn draw_card_runs(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    raster: Option<&crate::live_message::GlyphRaster<'_>>,
+    runs: &[CardRun],
+    first_key: u64,
+    sequence: &mut u32,
+) -> io::Result<usize> {
+    let (atlases, groups) = card_run_atlases(images, font, raster, runs, first_key)?;
+    let before = items.len();
+    for (run, group) in runs.iter().zip(groups) {
+        let mut missing = Vec::new();
+        for quad in text_layout::page_quads_in_bank(
+            &run.page,
+            &atlases[group],
+            run.page.drawn,
+            camp_text_bank(),
+            &mut missing,
+        )? {
+            items.push(overlay::glyph_quad_at(
+                quad.rect,
+                run.colour,
+                quad.texture,
+                run.priority,
+                *sequence,
+            ));
+            *sequence += 1;
+        }
+    }
+    Ok(items.len() - before)
 }
 
 pub(crate) fn select_packet_run(
@@ -2488,6 +2609,7 @@ fn place_select_run(
         ],
     );
     runs.push(CardRun {
+        local_tiles: None,
         object: object as u8,
         priority: select_priority(primitive),
         width: laid.extent[0],

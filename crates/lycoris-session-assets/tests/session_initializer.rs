@@ -481,15 +481,24 @@ fn source_r1_r2_initialize_sellable_inventory_and_preserve_it_through_field_seek
 }
 
 #[test]
-#[ignore = "requires USA source through LYCORIS_GAME_PATH"]
+#[ignore = "requires a game source through LYCORIS_GAME_PATH"]
 fn ordinary_new_game_runs_source_initializer_without_debug_entry_literals() -> io::Result<()> {
+    use lycoris_engine::{
+        flags::EventFlags,
+        rng::EngineRandom,
+        session::{
+            DiscoveryLimits, EventEntry, LAYOUT_VERSION, PlaybackSession, PreparedEvent,
+            PreparedIdentity, SessionOptions,
+        },
+        world::EventAssets,
+    };
     let path = std::env::var("LYCORIS_GAME_PATH").map_err(io::Error::other)?;
-    let (assets, build, _) = SourceAssets::open(Path::new(&path))?;
-    assert_eq!(build, GameBuild::Usa);
+    let (mut assets, build, revision) = SourceAssets::open(Path::new(&path))?;
+    assert!(matches!(build, GameBuild::Usa | GameBuild::Japan));
     let (seed, report) = assets.session_initializer_assets()?.new_game_executed()?;
     assert!(report.finished);
     assert_eq!(report.parameter_conditions_unowned, 0);
-    assert_eq!(report.inventory_add, 995);
+    assert!(report.inventory_add > 0);
     let ready = seed.ready().expect("completed seed");
     assert_eq!(ready.provenance.source, SeedSource::NewGame);
     assert_eq!(ready.state.config.current_character(), 1);
@@ -501,6 +510,48 @@ fn ordinary_new_game_runs_source_initializer_without_debug_entry_literals() -> i
     assert_eq!(ready.state.config.hero_position(), [0; 4]);
     assert!(!ready.state.flags.get(928));
     assert!(!ready.state.flags.get(929));
+
+    let payload = assets
+        .event_script(500, 1)?
+        .ok_or_else(|| io::Error::other("New Game startup script missing"))?;
+    let prepared = PreparedEvent::discover_with_files(
+        PreparedIdentity {
+            source_revision: revision,
+            build,
+            semantic_version: env!("CARGO_PKG_VERSION"),
+            layout_version: LAYOUT_VERSION,
+        },
+        EventEntry {
+            file: 500,
+            script: 1,
+            mode: 1,
+            schedule_percent: 0.0,
+        },
+        payload,
+        DiscoveryLimits::default(),
+        |entry| match (entry.map, entry.mode) {
+            (Some(map), 3) => assets.map_script(map, entry.script),
+            (_, 1) => assets.event_script(entry.file.unwrap_or(500), entry.script),
+            _ => Ok(None),
+        },
+    )?;
+    assets.prewarm(&prepared.dependencies, || false)?;
+    let options = SessionOptions::new(
+        EventFlags::from_words([0; 256]),
+        EngineRandom::from_seed(17),
+    );
+    let mut session = PlaybackSession::start_field(prepared, Box::new(assets), options, &seed)?;
+    assert!(session.is_field());
+    for _ in 0..180 {
+        session.run()?;
+        assert!(
+            session.accuracy_stop().is_none(),
+            "{:?}",
+            session.accuracy_stop()
+        );
+    }
+    assert_eq!(session.tick().0, 180);
+    assert!(session.persistent_state().is_some());
     Ok(())
 }
 #[test]

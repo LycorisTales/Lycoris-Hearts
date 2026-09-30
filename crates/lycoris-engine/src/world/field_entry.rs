@@ -6,7 +6,7 @@ use std::io;
 
 impl World {
     pub fn enter_native_field(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
-        if self.build != GameBuild::Usa {
+        if !matches!(self.build, GameBuild::Usa | GameBuild::Japan) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Invalid game source",
@@ -103,7 +103,7 @@ impl World {
     /// Continue seed can already name its restored map, in which case Step0
     /// attaches that scene before the event begins.
     pub fn enter_native_script_field(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
-        if self.build != GameBuild::Usa {
+        if !matches!(self.build, GameBuild::Usa | GameBuild::Japan) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Invalid game source",

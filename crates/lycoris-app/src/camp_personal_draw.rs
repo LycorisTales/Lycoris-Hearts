@@ -12,7 +12,7 @@ use lycoris_render::{
     view::DisplayMode,
 };
 use lycoris_session_assets::item_window::{
-    ItemIcons, ItemNameWords, read_icon_page, read_texture_page,
+    ItemDescriptions, ItemIcons, ItemNameWords, read_icon_page, read_texture_page,
 };
 
 use crate::{
@@ -76,8 +76,8 @@ pub struct CampPersonalPage {
     sword_page: paf::TexturePageImage,
     pages: [(u16, paf::TexturePageImage); 3],
     skills: CampSkillMessages,
-    labels: Vec<Vec<u8>>,
-    tactics_names: Vec<Vec<u8>>,
+    labels: ItemDescriptions,
+    tactics_names: ItemDescriptions,
     thresholds: Vec<i32>,
     technique_archive: TechniqueArchive,
     build: GameBuild,
@@ -161,21 +161,8 @@ impl CampPersonalPage {
             .ok_or_else(|| io::Error::other("camp Volty PAF212 absent"))?;
 
         let label_rmf = lycoris_session_assets::item_window::read_message_data(source, 5)?;
-        let mut labels = Vec::new();
-        for packet in 0..=43u16 {
-            let asset = lycoris_session_assets::message_asset_from_rmf(&label_rmf, packet, build)?
-                .ok_or_else(|| {
-                    io::Error::other(format!("camp Personal Status label packet {packet} absent"))
-                })?;
-            labels.push(asset.packet.to_vec());
-        }
-        let tactics_rmf = camp_dynamic_draw::read_other_data_member(source, 1, 3)?;
-        let mut tactics_names = vec![Vec::new()];
-        for id in 1..=30u16 {
-            let asset = lycoris_session_assets::message_asset_from_rmf(&tactics_rmf, id, build)?
-                .ok_or_else(|| io::Error::other(format!("camp tactics name packet {id} absent")))?;
-            tactics_names.push(asset.packet.to_vec());
-        }
+        let labels = ItemDescriptions::from_rmf(&label_rmf, build)?;
+        let tactics_names = ItemDescriptions::load_member(source, build, 1, 3)?;
         Ok(Self {
             shell,
             entry,
@@ -524,16 +511,19 @@ fn draw_technique_text(
         lycoris_engine::message::camp_windows::change_lines_pitch(&mut laid, pitch);
     }
     let start = items.len();
-    camp_dynamic_draw::draw_laid(
+    camp_dynamic_draw::draw_laid_with_local(
         items,
         images,
         font,
+        asset.local_tiles.as_deref(),
         raster,
         plate,
         index,
         [0, 0],
         laid,
-        FIRST_KEY + 0x0900_0000 + (u64::from(packet_id) << 1) + u64::from(blank),
+        FIRST_KEY + 0x0900_0000 + (((u64::from(packet_id) << 1) + u64::from(blank)) << 4),
+        None,
+        crate::item_window_draw::camp_text_bank(),
         sequence,
         diagnostics,
     )?;
@@ -619,7 +609,7 @@ fn draw_equipment_list(
             4 + row,
             [0, 0],
             &page.item_names.words(item.item),
-            FIRST_KEY + 0x0600_0000 + u64::from(item.item),
+            FIRST_KEY + 0x0C00_0000 + (u64::from(item.item) << 4),
             sequence,
             diagnostics,
         )?;
@@ -1018,23 +1008,26 @@ fn draw_label(
     };
     let raw = page
         .labels
-        .get(usize::from(packet_id))
+        .packet(packet_id)
         .ok_or_else(|| io::Error::other(format!("camp label packet {packet_id} absent")))?;
     let style = camp_text_style(primitive.scale);
     let packet = MessagePacket::parse(usize::from(packet_id), raw, style, MAX_TOKENS)?;
     let metrics = SpacingTable::new(font);
     let laid = packet.simple_page_with_style([0, 0], style, &metrics);
     let start = items.len();
-    camp_dynamic_draw::draw_laid(
+    camp_dynamic_draw::draw_laid_with_local(
         items,
         images,
         font,
+        page.labels.local_tiles(),
         raster,
         plate,
         index,
         [0, 0],
         laid,
-        FIRST_KEY + 0x0400_0000 + u64::from(packet_id),
+        FIRST_KEY + 0x0400_0000 + (u64::from(packet_id) << 4),
+        None,
+        crate::item_window_draw::camp_text_bank(),
         sequence,
         diagnostics,
     )?;
@@ -1404,7 +1397,7 @@ pub fn draw(
         1,
         [0, 0],
         &facts.name_words,
-        FIRST_KEY + 0x0100_0000 + u64::from(facts.character),
+        FIRST_KEY + 0x0100_0000 + (u64::from(facts.character) << 4),
         &mut sequence,
         diagnostics,
     )?;
@@ -1530,16 +1523,19 @@ pub fn draw(
             let metrics = SpacingTable::new(font);
             let laid = packet.simple_page_with_style([0, 0], style, &metrics);
             let start = items.len();
-            camp_dynamic_draw::draw_laid(
+            camp_dynamic_draw::draw_laid_with_local(
                 items,
                 images,
                 font,
+                page.skills.local_tiles(),
                 raster,
                 &plate,
                 25,
                 [0, 0],
                 laid,
-                FIRST_KEY + 0x0200_0000 + u64::from(facts.character),
+                FIRST_KEY + 0x0200_0000 + (u64::from(facts.character) << 4),
+                None,
+                crate::item_window_draw::camp_text_bank(),
                 &mut sequence,
                 diagnostics,
             )?;
@@ -1639,7 +1635,7 @@ pub fn draw(
             index,
             [0, 0],
             &words,
-            FIRST_KEY + 0x0300_0000 + u64::from(*item),
+            FIRST_KEY + 0x0300_0000 + (u64::from(*item) << 4),
             &mut sequence,
             diagnostics,
         )?;
@@ -1761,16 +1757,19 @@ pub fn draw(
             MessagePacket::parse(usize::from(packet_id), &asset.packet, style, MAX_TOKENS)?;
         let laid = packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font));
         let start = items.len();
-        camp_dynamic_draw::draw_laid(
+        camp_dynamic_draw::draw_laid_with_local(
             items,
             images,
             font,
+            asset.local_tiles.as_deref(),
             raster,
             &attacks,
             index,
             [0, 0],
             laid,
-            FIRST_KEY + 0x0700_0000 + u64::from(packet_id),
+            FIRST_KEY + 0x0700_0000 + (u64::from(packet_id) << 4),
+            None,
+            crate::item_window_draw::camp_text_bank(),
             &mut sequence,
             diagnostics,
         )?;
@@ -1887,7 +1886,7 @@ pub fn draw(
         }
         let raw = page
             .tactics_names
-            .get(usize::from(id))
+            .packet(u16::from(id))
             .ok_or_else(|| io::Error::other(format!("camp tactics name ID {id} absent")))?;
         let index = 5 + row;
         let primitive = primitives(&commands).get(index).copied().ok_or_else(|| {
@@ -1897,16 +1896,19 @@ pub fn draw(
         let packet = MessagePacket::parse(usize::from(id), raw, style, MAX_TOKENS)?;
         let laid = packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font));
         let start = items.len();
-        camp_dynamic_draw::draw_laid(
+        camp_dynamic_draw::draw_laid_with_local(
             items,
             images,
             font,
+            page.tactics_names.local_tiles(),
             raster,
             &commands,
             index,
             [0, 0],
             laid,
-            FIRST_KEY + 0x0600_0000 + u64::from(id),
+            FIRST_KEY + 0x0600_0000 + (u64::from(id) << 4),
+            None,
+            crate::item_window_draw::camp_text_bank(),
             &mut sequence,
             diagnostics,
         )?;
@@ -2160,7 +2162,7 @@ fn draw_personal_info(
         sequence,
         diagnostics,
     )?;
-    let owned_packet;
+    let owned_asset;
     let (packet, local) = match info.message {
         PersonalInfoMessage::Skill(id) => (
             id.checked_sub(1)
@@ -2183,15 +2185,16 @@ fn draw_personal_info(
         } => {
             if id < 12 {
                 let technique = page.technique_archive.select(character, style, weapon)?;
-                owned_packet = lycoris_session_assets::message_asset_from_rmf(
+                owned_asset = lycoris_session_assets::message_asset_from_rmf(
                     &technique.rmf,
                     u16::from(id) * 2 + 1,
                     page.build,
                 )?
-                .ok_or_else(|| io::Error::other("Personal Status technique description absent"))?
-                .packet
-                .to_vec();
-                (Some(owned_packet.as_slice()), None)
+                .ok_or_else(|| io::Error::other("Personal Status technique description absent"))?;
+                (
+                    Some(owned_asset.packet.as_ref()),
+                    owned_asset.local_tiles.as_deref(),
+                )
             } else {
                 (None, None)
             }

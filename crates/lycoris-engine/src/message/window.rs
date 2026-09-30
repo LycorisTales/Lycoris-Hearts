@@ -483,6 +483,22 @@ pub const BOX_TEXT_CLUT_BANK: u8 = 2;
 
 pub const BOX_TEXT_DIMENSIONS: [u16; 2] = [0x0B33, 0x1666];
 
+#[must_use]
+pub const fn box_text_dimensions(build: lycoris_core::GameBuild) -> [u16; 2] {
+    match build {
+        lycoris_core::GameBuild::Japan => [0x0D00, 0x0D00],
+        _ => BOX_TEXT_DIMENSIONS,
+    }
+}
+
+#[must_use]
+pub const fn box_text_origin(build: lycoris_core::GameBuild) -> [i32; 2] {
+    match build {
+        lycoris_core::GameBuild::Japan => [0, 0],
+        _ => [0, -4],
+    }
+}
+
 pub const BOX_FRAME_ALTERNATE_CLUT: u32 = 2;
 
 pub fn repitch_lines(page: &mut super::layout::LaidPage) -> u32 {
@@ -1222,6 +1238,7 @@ pub struct WindowProcess {
     pub opened_tick: u64,
 
     pub text: Vec<super::layout::LaidPage>,
+    pub local_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
 }
 
 impl WindowProcess {
@@ -1379,6 +1396,7 @@ pub struct WindowsSnapshot {
     pub message_box: Option<MessageBoxSnapshot>,
 
     pub message_box_text: Vec<super::layout::LaidPage>,
+    pub message_box_local_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
     /// The live id-7 item selector (bookshelf/library/record/present/shop).
     pub item_select: Option<super::item_select_window::ItemSelectSnapshot>,
     /// The live id-22 Friend Dictionary.

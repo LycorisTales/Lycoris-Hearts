@@ -111,6 +111,7 @@ impl PadInput {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TalkConfig {
+    pub build: lycoris_core::GameBuild,
     pub sync: f32,
 
     pub file_slot: i8,
@@ -131,6 +132,7 @@ pub struct TalkConfig {
 impl Default for TalkConfig {
     fn default() -> Self {
         Self {
+            build: lycoris_core::GameBuild::Usa,
             sync: 1.0,
             file_slot: 2,
             initial_style: PageStyle::default(),
@@ -1150,6 +1152,33 @@ impl TalkRuntime {
             } else {
                 UNSELECTED_TEXT_COLOUR
             };
+            if self.config.build == lycoris_core::GameBuild::Japan {
+                style.dimensions = super::layout::Dimensions {
+                    width: 0x0C00,
+                    height: 0x0C00,
+                };
+                let mut page = super::layout::layout_page(&tokens, style, [0, 0], metrics);
+                let line_count = page.lines.len() as i32;
+                for (row, line) in page.lines.iter_mut().enumerate() {
+                    let glyphs = line
+                        .glyphs
+                        .iter()
+                        .filter(|glyph| glyph.kind == super::layout::DrawKind::Glyph)
+                        .count() as i32;
+                    let x = i32::from(anchor[0]) + 128 - glyphs * 12;
+                    let y = i32::from(anchor[1]) + 81 - (line_count - 1) * 12 + row as i32 * 24;
+                    let delta = [x - line.x, y - line.y];
+                    line.x = x;
+                    line.y = y;
+                    for glyph in &mut line.glyphs {
+                        glyph.x += delta[0];
+                        glyph.y += delta[1];
+                    }
+                }
+                page.extent[1] = line_count * 24;
+                self.balloon_options.push(page);
+                continue;
+            }
             let measured = super::layout::layout_page(&tokens, style, [0, 0], metrics);
 
             let height = option_text_height(&measured, 0);
@@ -1699,3 +1728,7 @@ fn read_word(token: &Token<'_>, at: usize) -> Option<u32> {
     let bytes = token.raw.get(at..at + 4)?;
     Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/message/regional_balloon.rs"]
+mod regional_balloon;

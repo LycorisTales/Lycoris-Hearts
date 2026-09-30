@@ -1,7 +1,108 @@
 use super::*;
 use lycoris_engine::message::camp_windows::PartyCharacterInfo;
 
-fn original_usa_path() -> Option<std::path::PathBuf> {
+#[test]
+fn source_technique_text_keeps_its_local_glyphs() -> io::Result<()> {
+    let Some(path) = std::env::var_os("LYCORIS_GAME_SOURCE") else {
+        return Ok(());
+    };
+    let source = lycoris_formats::source::open_source(
+        std::path::Path::new(&path),
+        lycoris_formats::source::DEFAULT_READ_LIMIT,
+    )?;
+    let build = lycoris_formats::build::identify(source.as_ref())?.build;
+    let page = CampPersonalPage::load(source.as_ref(), build)?;
+    let font = Font::load(
+        source.as_ref(),
+        build,
+        &lycoris_formats::font::Limits::default(),
+    )?;
+    let technique = page.technique_archive.select(1, 17, 1)?;
+    for packet_id in 0..24 {
+        let mut items = Vec::new();
+        let mut images = Vec::new();
+        let mut diagnostics = Vec::new();
+        draw_technique_text(
+            &mut items,
+            &mut images,
+            &font,
+            None,
+            &page.attacks,
+            12,
+            &technique.rmf,
+            packet_id,
+            build,
+            false,
+            None,
+            DisplayMode::FourThree,
+            &mut 0,
+            &mut diagnostics,
+        )?;
+        assert!(!items.is_empty(), "packet {packet_id} drew no glyphs");
+        assert!(
+            diagnostics
+                .iter()
+                .all(|line| !line.contains("glyph-missing")),
+            "{diagnostics:?}"
+        );
+    }
+    for item in [866, 867] {
+        let mut items = Vec::new();
+        let mut images = Vec::new();
+        let mut diagnostics = Vec::new();
+        let mut plate = page.personal_info[0].clone();
+        replay_paf_animation(&mut plate, &page.personal_info[1], 9.0);
+        let mut sequence = 0;
+        draw_shell(
+            &mut items,
+            &mut images,
+            &page,
+            &plate,
+            DisplayMode::FourThree,
+            &[1],
+            &mut sequence,
+            &mut diagnostics,
+        )?;
+        let before = items.len();
+        let quads = crate::camp_items_draw::draw_packet_coloured(
+            &mut items,
+            &mut images,
+            &font,
+            None,
+            &plate,
+            2,
+            page.item_descriptions.packet(item),
+            page.item_descriptions.local_tiles(),
+            [0, 0],
+            FIRST_KEY + u64::from(item),
+            DisplayMode::FourThree,
+            Some(28),
+            None,
+            &mut sequence,
+            &mut diagnostics,
+        )?;
+        assert!(
+            quads > 0 && items.len() > before,
+            "description {item} is blank"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .all(|line| !line.contains("glyph-missing")),
+            "{diagnostics:?}"
+        );
+        if let Some(dir) = std::env::var_os("LYCORIS_CAMP_TEXT_CAPTURE_DIR") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir)?;
+            crate::window_visual_verification::compose(&items, &images)?
+                .save(&dir.join(format!("item-description-{item}.png")))?;
+        }
+    }
+
+    Ok(())
+}
+
+fn source_path() -> Option<std::path::PathBuf> {
     std::env::var_os("LYCORIS_GAME_SOURCE")
         .or_else(|| std::env::var_os("LYCORIS_GAME_PATH"))
         .or_else(|| std::env::var_os("LYCORIS_USA_ISO"))
@@ -24,20 +125,21 @@ fn technique_rows_preserve_native_holes_and_running_capacity_clip() -> io::Resul
 }
 
 #[test]
-fn original_usa_personal_status_uses_source_panels_and_live_facts() -> io::Result<()> {
+fn source_personal_status_uses_source_panels_and_live_facts() -> io::Result<()> {
     use crate::overlay_pass::{COLOUR_FORMAT, OverlayDraw, OverlayPass, read_texture};
     use egui_wgpu::wgpu;
     use lycoris_render::overlay::{Placement, submission_order};
-    let Some(path) = original_usa_path() else {
+    let Some(path) = source_path() else {
         eprintln!("skipped: set LYCORIS_GAME_SOURCE, LYCORIS_GAME_PATH or LYCORIS_USA_ISO");
         return Ok(());
     };
     let source =
         lycoris_formats::source::open_source(&path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
-    let page = CampPersonalPage::load(source.as_ref(), GameBuild::Usa)?;
+    let build = lycoris_formats::build::identify(source.as_ref())?.build;
+    let page = CampPersonalPage::load(source.as_ref(), build)?;
     let font = Font::load(
         source.as_ref(),
-        GameBuild::Usa,
+        build,
         &lycoris_formats::font::Limits::default(),
     )?;
     let mut menu = CampMenu::default();
@@ -93,6 +195,11 @@ fn original_usa_personal_status_uses_source_panels_and_live_facts() -> io::Resul
             skill_known: true,
         },
     };
+    let name = lycoris_session_assets::item_window::CharaNameWords::load(source.as_ref(), build)?
+        .words(facts.character);
+    facts.name_words.fill(0);
+    let count = name.len().min(facts.name_words.len());
+    facts.name_words[..count].copy_from_slice(&name[..count]);
     assert_eq!(page.next_experience(&facts), 16536);
     let render =
         |facts: &CampPersonalPresentation| -> io::Result<(Vec<OverlayItem>, Vec<OverlayImage>, Vec<String>)> {
@@ -113,6 +220,14 @@ fn original_usa_personal_status_uses_source_panels_and_live_facts() -> io::Resul
                 "personal PAF512 and PAF170 should compose source panels and facts"
             );
             assert!(!images.is_empty());
+            let mut by_id = std::collections::BTreeMap::new();
+            for image in &images {
+                if let Some(previous) = by_id.insert(image.key.id, image) {
+                    assert!(previous == image,
+                        "texture ID {:#x} has conflicting revisions {} and {} in one frame",
+                        image.key.id, previous.key.revision, image.key.revision);
+                }
+            }
             assert!(
                 !notes
                     .iter()

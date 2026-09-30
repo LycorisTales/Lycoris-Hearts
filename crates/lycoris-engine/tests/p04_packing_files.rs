@@ -154,7 +154,7 @@ fn packed_member_uses_its_own_extent_for_inner_vfs_traversal() -> io::Result<()>
 #[test]
 fn authored_packing_load_completes_between_runs_and_restores_on_seek() -> io::Result<()> {
     use crate::common::{self, command, evd};
-    use lycoris_core::{DiskIndex, Tick};
+    use lycoris_core::{DiskIndex, GameBuild, Tick};
     use lycoris_engine::{
         session::PlaybackSession,
         world::{EventAssets, PlaybackPolicy},
@@ -201,69 +201,71 @@ fn authored_packing_load_completes_between_runs_and_restores_on_seek() -> io::Re
         }
     }
 
-    let bytes = pack(&[0x7002_040d], &[b"visible packed member"]);
-    let calls = Rc::new(RefCell::new(Calls::default()));
-    let mut words = vec![0, 0];
-    words.extend(command(0x1e, 0x00, &[1])); // load pack 1 into row 0
-    words.extend(command(0x10, 0, &[501 | (1 << 16)])); // observe ready on next Run
-    words.extend(command(0x1e, 0x01, &[])); // release row 0
-    words.extend(command(0x00, 0, &[]));
-    let mut session = PlaybackSession::start(
-        common::prepared_usa(evd(&words)),
-        Box::new(Assets {
-            bytes,
-            calls: Rc::clone(&calls),
-        }),
-        common::session_options(),
-    )?;
-    assert_eq!(
-        session.world().policy.accuracy,
-        PlaybackPolicy::default().accuracy
-    );
-    session.run()?;
-    assert_eq!(session.world().packing_files.load_status(0), 2);
-    assert_eq!(session.world().packing_files.pending().count(), 1);
-    assert_eq!(calls.borrow().preparations, 0);
-    session.run()?;
-    assert_eq!(session.world().packing_files.load_status(0), 4);
-    assert_eq!(
-        session
-            .world()
-            .packing_files
-            .character_member(1037, 7, 2)?
-            .as_deref(),
-        Some(&b"visible packed member"[..])
-    );
-    let ready_digest = session.last_digest().to_owned();
-    session.run()?;
-    assert_eq!(session.world().packing_files.load_status(0), 0);
-    assert_eq!(calls.borrow().preparations, 1);
-    let transitions = {
-        let calls = calls.borrow();
-        let mut changes = Vec::new();
-        for (status, member) in calls.statuses.iter().zip(&calls.member_values) {
-            if changes.last().map(|(prior, _)| prior) != Some(status) {
-                changes.push((*status, member.clone()));
+    for build in [GameBuild::Usa, GameBuild::Japan] {
+        let bytes = pack(&[0x7002_040d], &[b"visible packed member"]);
+        let calls = Rc::new(RefCell::new(Calls::default()));
+        let mut words = vec![0, 0];
+        words.extend(command(0x1e, 0x00, &[1])); // load pack 1 into row 0
+        words.extend(command(0x10, 0, &[501 | (1 << 16)])); // observe ready on next Run
+        words.extend(command(0x1e, 0x01, &[])); // release row 0
+        words.extend(command(0x00, 0, &[]));
+        let mut session = PlaybackSession::start(
+            common::prepared_for(evd(&words), build),
+            Box::new(Assets {
+                bytes,
+                calls: Rc::clone(&calls),
+            }),
+            common::session_options(),
+        )?;
+        assert_eq!(
+            session.world().policy.accuracy,
+            PlaybackPolicy::default().accuracy
+        );
+        session.run()?;
+        assert_eq!(session.world().packing_files.load_status(0), 2);
+        assert_eq!(session.world().packing_files.pending().count(), 1);
+        assert_eq!(calls.borrow().preparations, 0);
+        session.run()?;
+        assert_eq!(session.world().packing_files.load_status(0), 4);
+        assert_eq!(
+            session
+                .world()
+                .packing_files
+                .character_member(1037, 7, 2)?
+                .as_deref(),
+            Some(&b"visible packed member"[..])
+        );
+        let ready_digest = session.last_digest().to_owned();
+        session.run()?;
+        assert_eq!(session.world().packing_files.load_status(0), 0);
+        assert_eq!(calls.borrow().preparations, 1);
+        let transitions = {
+            let calls = calls.borrow();
+            let mut changes = Vec::new();
+            for (status, member) in calls.statuses.iter().zip(&calls.member_values) {
+                if changes.last().map(|(prior, _)| prior) != Some(status) {
+                    changes.push((*status, member.clone()));
+                }
             }
-        }
-        changes
-    };
-    assert_eq!(
-        transitions,
-        vec![
-            (0, None),
-            (2, None),
-            (4, Some(b"visible packed member".to_vec())),
-            (0, None),
-        ]
-    );
+            changes
+        };
+        assert_eq!(
+            transitions,
+            vec![
+                (0, None),
+                (2, None),
+                (4, Some(b"visible packed member".to_vec())),
+                (0, None),
+            ]
+        );
 
-    session.seek(Tick(1), |_| false)?;
-    assert_eq!(session.world().packing_files.load_status(0), 2);
-    session.run()?;
-    assert_eq!(session.world().packing_files.load_status(0), 4);
-    assert_eq!(session.last_digest(), ready_digest);
-    assert_eq!(calls.borrow().preparations, 2);
+        session.seek(Tick(1), |_| false)?;
+        assert_eq!(session.world().packing_files.load_status(0), 2);
+        session.run()?;
+        assert_eq!(session.world().packing_files.load_status(0), 4);
+        assert_eq!(session.last_digest(), ready_digest);
+        assert_eq!(calls.borrow().preparations, 2);
+    }
     Ok(())
 }
 

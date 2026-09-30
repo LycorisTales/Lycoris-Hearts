@@ -1,7 +1,4 @@
 use super::*;
-// Foreign in-flight work-around (not this task's file): the import was
-// removed from the module head for the unused-import warning it raised
-// there, and this test still names the type.
 use lycoris_engine::message::layout::Dimensions;
 
 #[test]
@@ -38,7 +35,7 @@ fn authored_usa_map_names_have_text_and_visible_right_side_glyphs() -> io::Resul
         let raw = load_map_name_packet(source.as_ref(), GameBuild::Usa, map, 0)
             .map_err(|error| io::Error::other(error.to_string()))?;
         let style = PageStyle::default();
-        let packet = MessagePacket::parse(0, &raw, style, MAX_TOKENS)
+        let packet = MessagePacket::parse(0, &raw.packet, style, MAX_TOKENS)
             .map_err(|error| io::Error::other(error.to_string()))?;
         let page = packet.simple_page_with_style([0, 0], style, &SpacingTable::new(&font));
         if map == 500 {
@@ -59,8 +56,16 @@ fn authored_usa_map_names_have_text_and_visible_right_side_glyphs() -> io::Resul
             .ok_or_else(|| io::Error::other("visible plate missing"))?;
         let mut items = Vec::new();
         let mut images = Vec::new();
-        let count = draw_map_name_text(&mut items, &mut images, &font, &raw, &snapshot, None)
-            .map_err(|error| io::Error::other(error.to_string()))?;
+        let count = draw_map_name_text(
+            &mut items,
+            &mut images,
+            &font,
+            &raw.packet,
+            raw.local_tiles.as_deref(),
+            &snapshot,
+            None,
+        )
+        .map_err(|error| io::Error::other(error.to_string()))?;
         assert!(count > 0);
         assert_eq!(items.len(), count * 2, "one shadow per glyph");
         assert!(!images.is_empty());
@@ -76,7 +81,7 @@ fn authored_usa_map_names_have_text_and_visible_right_side_glyphs() -> io::Resul
         );
         if map == 740 {
             assert!(
-                map_name_full_width(&font, &raw, 0)
+                map_name_full_width(&font, &raw.packet, 0)
                     .map_err(|error| io::Error::other(error.to_string()))?
                     > 256
             );
@@ -226,4 +231,145 @@ fn camp_explicit_page_byte_retains_its_texture_slot() {
     let keep = paf::TexturePage::from_word(0x0001_2CFF);
     assert_eq!(keep.page, None);
     assert_eq!(keep.texture_slot(CAMP_SEQUENCE_PAGE_BASE, 1), 1);
+}
+
+#[test]
+#[ignore = "requires LYCORIS_JAPAN_ISO"]
+fn japanese_map_names_keep_local_kanji_and_native_geometry() -> io::Result<()> {
+    use lycoris_engine::message::{MessagePacket, layout::SpacingTable};
+    let path = std::env::var_os("LYCORIS_JAPAN_ISO")
+        .ok_or_else(|| io::Error::other("set LYCORIS_JAPAN_ISO"))?;
+    let source = lycoris_formats::source::open_source(
+        std::path::Path::new(&path),
+        lycoris_formats::source::DEFAULT_READ_LIMIT,
+    )?;
+    let font = Font::load(source.as_ref(), GameBuild::Japan, &Default::default())?;
+    let mut local_glyph_count = 0;
+    for map in [754, 740, 501, 500] {
+        let asset = load_map_name_packet(source.as_ref(), GameBuild::Japan, map, 0)?;
+        let (style, y_offset) = map_name_text_style(GameBuild::Japan);
+        let packet = MessagePacket::parse(0, &asset.packet, style, MAX_TOKENS)?;
+        let page = packet.simple_page_with_style([0, 0], style, &SpacingTable::new(&font));
+        let slots = page_slots(&page, page.drawn, 1);
+        let local_slots = slots
+            .iter()
+            .filter(|slot| slot.slot.page == 0 && slot.slot.half == 0);
+        for slot in local_slots {
+            let tiles = asset
+                .local_tiles
+                .as_deref()
+                .expect("local kanji attachment");
+            assert!(tiles.tile(slot.slot.index).is_some(), "map {map}");
+            local_glyph_count += 1;
+        }
+        for mirror in [false, true] {
+            let mut window = lycoris_engine::message::window_camp::MapNameWindow::default();
+            assert!(window.show(map, true, mirror));
+            for _ in 0..24 {
+                window.process(1.0);
+            }
+            let snapshot = window.snapshot().expect("visible name plate");
+            let mut items = Vec::new();
+            let mut images = Vec::new();
+            let count = draw_map_name_text(
+                &mut items,
+                &mut images,
+                &font,
+                &asset.packet,
+                asset.local_tiles.as_deref(),
+                &snapshot,
+                None,
+            )?;
+            assert!(count > 0, "map {map}");
+            assert_eq!(
+                count,
+                page.revealed_glyphs(page.drawn)
+                    .filter(|glyph| glyph.kind == lycoris_engine::message::layout::DrawKind::Glyph)
+                    .count()
+            );
+            assert_eq!(
+                items[1].rect[1],
+                f64::from(snapshot.y) + f64::from(y_offset)
+            );
+            assert_eq!(items[1].rect[2], 28.0);
+            assert_eq!(items[1].rect[3], 32.0);
+            if mirror {
+                let last = items.last().expect("text glyph");
+                assert_eq!(last.rect[0] + last.rect[2], f64::from(snapshot.x) - 20.0);
+            } else {
+                assert_eq!(items[1].rect[0], f64::from(snapshot.x) + 20.0);
+            }
+            assert!(!images.is_empty());
+        }
+    }
+    assert!(
+        local_glyph_count > 0,
+        "exercise kanji stored in the map RMF"
+    );
+    Ok(())
+}
+
+#[test]
+fn camp_runs_keep_identical_local_glyph_ids_in_separate_resources() -> io::Result<()> {
+    use lycoris_formats::font;
+    use std::sync::Arc;
+    let mut file = Vec::from(*b"Kods");
+    file.extend_from_slice(&1_u32.to_le_bytes());
+    file.extend_from_slice(&u32::MAX.to_le_bytes());
+    let mut colours = [0x8080_8080; font::CLUT_ENTRIES];
+    for bank in 0..font::CLUT_ENTRIES / 16 {
+        colours[bank * 16 + 1] = 0x8000_00ff;
+        colours[bank * 16 + 2] = 0x8000_ff00;
+    }
+    let font = Font::parse(&file, GameBuild::Japan, &Default::default())?
+        .with_clut(font::Clut::from_words(colours), None);
+    let tile = |fill| -> io::Result<Arc<font::TilePage>> {
+        Ok(Arc::new(font::TilePage::new(
+            0,
+            0,
+            font::TileOrigin::MessageLocalBlock,
+            &[fill; font::TILE_BYTES],
+            &Default::default(),
+        )?))
+    };
+    let red = tile(0x11)?;
+    let green = tile(0x22)?;
+    let page = lay_words(
+        &[0x8010],
+        camp_text_style([1.0, 1.0]),
+        &lycoris_engine::message::layout::SpacingTable::new(&font),
+    )?;
+    let runs: Vec<_> = [red.clone(), green, red]
+        .into_iter()
+        .enumerate()
+        .map(|(index, local_tiles)| CardRun {
+            local_tiles: Some(local_tiles),
+            object: index as u8 + 1,
+            priority: 1,
+            width: page.extent[0],
+            page: page.clone(),
+            colour: 0x8080_8080,
+        })
+        .collect();
+    let mut images = Vec::new();
+    let mut items = Vec::new();
+    let mut sequence = 0;
+    assert_eq!(
+        draw_card_runs(
+            &mut items,
+            &mut images,
+            &font,
+            None,
+            &runs,
+            100,
+            &mut sequence
+        )?,
+        3
+    );
+    assert_eq!(images.len(), 2, "shared attachment reuses its atlas");
+    assert_ne!(images[0].key, images[1].key);
+    assert_ne!(images[0].pixels[0], images[1].pixels[0]);
+    assert_eq!(items[0].texture, items[2].texture);
+    assert_ne!(items[0].texture, items[1].texture);
+    Ok(())
 }

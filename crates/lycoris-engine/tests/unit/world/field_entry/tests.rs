@@ -178,14 +178,23 @@ fn field_placement_removes_root_travel_from_running_event_clip() -> io::Result<(
 
 #[test]
 fn field_entry_refuses_missing_seed_before_creating_map_or_hero() {
-    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-    let error = match world.enter_native_field(&mut NoAssets) {
-        Err(error) => error,
-        Ok(()) => panic!("invalid field entry must be refused"),
-    };
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-    assert!(world.map.displayed.is_none());
-    assert_eq!(world.actors.iter().count(), 0);
+    for build in [GameBuild::Usa, GameBuild::Japan] {
+        let mut world = World::new(build, PlaybackPolicy::default());
+        let error = match world.enter_native_field(&mut NoAssets) {
+            Err(error) => error,
+            Ok(()) => panic!("invalid field entry must be refused"),
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(world.map.displayed.is_none());
+        assert_eq!(world.actors.iter().count(), 0);
+        let error = match world.enter_native_script_field(&mut NoAssets) {
+            Err(error) => error,
+            Ok(()) => panic!("invalid script field entry must be refused"),
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(world.map.displayed.is_none());
+        assert_eq!(world.actors.iter().count(), 0);
+    }
     let mut other_build = World::new(GameBuild::Debug, PlaybackPolicy::default());
     let error = match other_build.enter_native_field(&mut NoAssets) {
         Err(error) => error,

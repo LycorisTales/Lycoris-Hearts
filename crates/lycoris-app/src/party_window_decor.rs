@@ -159,7 +159,13 @@ fn draw_sort_header(
 
     let bank = camp_text_bank();
     let slots = page_slots(&laid, laid.drawn, bank);
-    let (atlases, atlas_images) = build_atlases(font, None, &slots, SORT_ATLAS_FIRST_KEY, raster)?;
+    let (atlases, atlas_images) = build_atlases(
+        font,
+        page.packet_tiles(packet),
+        &slots,
+        SORT_ATLAS_FIRST_KEY,
+        raster,
+    )?;
     for image in atlas_images {
         if !images.iter().any(|held| held.key == image.key) {
             images.push(image);

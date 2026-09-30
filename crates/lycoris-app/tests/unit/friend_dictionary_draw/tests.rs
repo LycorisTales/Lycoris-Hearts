@@ -36,7 +36,8 @@ fn actual_native_window_friend_dictionary_assets() -> io::Result<()> {
     let path = PathBuf::from(path);
     let source =
         lycoris_formats::source::open_source(&path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
-    let page = FriendDictionaryPage::load(source.as_ref(), GameBuild::Usa, path)?;
+    let build = lycoris_formats::build::identify(source.as_ref())?.build;
+    let page = FriendDictionaryPage::load(source.as_ref(), build, path)?;
     for id in [700, 702, 704, 706, 708, 710, 712, 714, 716, 718, 726] {
         assert!(page.members.contains_key(&id), "dictionary PAF{id}");
     }
@@ -44,7 +45,7 @@ fn actual_native_window_friend_dictionary_assets() -> io::Result<()> {
         assert!(page.packet(id).is_some(), "dictionary label{id}");
     }
     assert!(
-        page.profiles.len() > 900,
+        page.profiles.packet_count() > 900,
         "native three-fields-per-character profile RMF"
     );
     let list = page.posed(714, 9.0, false, false).unwrap();
@@ -55,9 +56,40 @@ fn actual_native_window_friend_dictionary_assets() -> io::Result<()> {
     );
     let font = Font::load(
         source.as_ref(),
-        GameBuild::Usa,
+        build,
         &lycoris_formats::font::Limits::default(),
     )?;
+    for (messages, packet_ids) in [
+        (&page.labels, vec![46, 47, 48, 49, 50, 51, 52, 53]),
+        (&page.profiles, vec![3, 4, 5]),
+    ] {
+        for packet_id in packet_ids {
+            let bytes = messages
+                .packet(packet_id)
+                .expect("source dictionary packet");
+            let style = camp_text_style([1.0, 1.0]);
+            let packet = lycoris_engine::message::MessagePacket::parse(
+                usize::from(packet_id),
+                bytes,
+                style,
+                MAX_TOKENS,
+            )?;
+            let laid = packet.simple_page_with_style(
+                [0, 0],
+                style,
+                &lycoris_engine::message::layout::SpacingTable::new(&font),
+            );
+            let bank = camp_text_bank();
+            let slots = page_slots(&laid, laid.drawn, bank);
+            let (atlases, _) = build_atlases(&font, messages.local_tiles(), &slots, KEY, None)?;
+            let mut missing = Vec::new();
+            text_layout::page_quads_in_bank(&laid, &atlases, laid.drawn, bank, &mut missing)?;
+            assert!(
+                missing.is_empty(),
+                "dictionary packet {packet_id}: {missing:?}"
+            );
+        }
+    }
     let mut window =
         lycoris_engine::message::friend_dictionary_window::FriendDictionaryWindow::default();
     window.set_rows(&[
@@ -112,7 +144,7 @@ fn actual_native_window_friend_dictionary_assets() -> io::Result<()> {
 }
 
 #[test]
-fn actual_usa_dictionary_detail_gpu_capture() -> io::Result<()> {
+fn source_dictionary_detail_gpu_capture() -> io::Result<()> {
     use crate::overlay_pass::{COLOUR_FORMAT, OverlayDraw, OverlayPass, read_texture};
     use egui_wgpu::wgpu;
     use lycoris_engine::message::friend_dictionary_window::{
@@ -126,10 +158,11 @@ fn actual_usa_dictionary_detail_gpu_capture() -> io::Result<()> {
     };
     let source =
         lycoris_formats::source::open_source(&path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
-    let page = FriendDictionaryPage::load(source.as_ref(), GameBuild::Usa, path)?;
+    let build = lycoris_formats::build::identify(source.as_ref())?.build;
+    let page = FriendDictionaryPage::load(source.as_ref(), build, path)?;
     let font = Font::load(
         source.as_ref(),
-        GameBuild::Usa,
+        build,
         &lycoris_formats::font::Limits::default(),
     )?;
     // Jack first of 177 known friends, as the original's "1/177".

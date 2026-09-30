@@ -301,7 +301,7 @@ pub fn start_session_with_preparation(
     mark_phase("source-open");
     let mut field_request;
     let request = if let Some(entry_source) = request.field_entry {
-        if build != GameBuild::Usa {
+        if !matches!(build, GameBuild::Usa | GameBuild::Japan) {
             return Err(invalid("Invalid game source".into()));
         }
 

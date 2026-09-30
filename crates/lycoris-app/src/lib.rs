@@ -117,6 +117,7 @@ mod shadow_volume;
 mod shell;
 mod simulation_worker;
 mod source_picker;
+mod startup_screen;
 mod static_shadow_preview;
 mod title_load_menu;
 mod training_window_draw;

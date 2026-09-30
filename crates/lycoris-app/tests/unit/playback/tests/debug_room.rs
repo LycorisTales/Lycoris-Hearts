@@ -13,7 +13,14 @@ fn sample_and_run(
 ) -> io::Result<()> {
     pad.sample(true, held, sticks, [0; 12]);
     session.set_pad_state(*pad);
-    run_title_with_capture_fixture(session)?;
+    session.run()?;
+    if let Some(frame) = session
+        .world()
+        .dissolve_frame
+        .filter(|frame| frame.capture_pending)
+    {
+        session.set_dissolve_capture_ready(frame.id);
+    }
     Ok(())
 }
 
@@ -23,7 +30,22 @@ fn press_and_release(
     button: u16,
 ) -> io::Result<()> {
     sample_and_run(session, pad, button, [128; 4])?;
-    sample_and_run(session, pad, 0, [128; 4])
+    sample_and_run(session, pad, 0, [128; 4])?;
+    // The manager ignores input while its retained cursor is moving.
+    for _ in 0..32 {
+        let moving = session
+            .world()
+            .messages
+            .windows
+            .card_cursors()
+            .iter()
+            .any(|owner| owner.window == PARTY_WINDOW && owner.cursor.moving());
+        if !moving {
+            return Ok(());
+        }
+        sample_and_run(session, pad, 0, [128; 4])?;
+    }
+    Err(io::Error::other("party cursor did not settle after input"))
 }
 
 fn party_script_live(session: &PlaybackSession) -> bool {
@@ -44,13 +66,14 @@ fn hero_position(session: &PlaybackSession) -> io::Result<lycoris_engine::placem
         .ok_or_else(|| io::Error::other("debug-room hero missing"))
 }
 
-/// Starts the USA map's own floor script 117 from the retail RLF contact,
-/// exercises window 13 through the shared pad, and proves that the authored
+/// Starts the source map's own floor script from its RLF contact,
+/// exercises the party selector through the shared pad, and proves that the authored
 /// script releases ordinary field control after the selection is committed.
 #[test]
-#[ignore = "requires LYCORIS_GAME_PATH USA source; source-derived map994 floor117 contact"]
+#[ignore = "requires LYCORIS_GAME_PATH source; source-derived party selector contact"]
 fn real_native_debug_room_party_floor_commits_and_returns_control() -> io::Result<()> {
     let mut request = real_native_title_request()?;
+    request.accuracy_preview = true;
     request.field_entry = Some(lycoris_engine::game_state::SeedSource::DebugR2);
     let (seed_session, _) = start_session(&request, || false)?;
     let mut seed = lycoris_engine::game_state::SessionSeed::Ready(Box::new(
@@ -77,9 +100,16 @@ fn real_native_debug_room_party_floor_commits_and_returns_control() -> io::Resul
     ready.state.config.set_return_location(return_location);
     ready.state.config.set_hero_position(position);
     ready.state.config.set_hero_posture(posture);
+    ready.state.config.set_startup_script(0, 0);
+    // The fixture begins after field entry, with no event or map transition
+    // owning the pad. The initializer's pending startup gates do not apply.
+    ready.state.set_config_event_flag(0, false);
+    ready
+        .state
+        .set_config_event_flag(lycoris_engine::flags::GAME_MODE_CHANGED_FLAG, false);
     request.session_seed = Some(seed);
 
-    let (mut session, _) = start_session(&request, || false)?;
+    let (mut session, facts) = start_session(&request, || false)?;
     let initial_party = session
         .persistent_state()
         .ok_or_else(|| io::Error::other("Debug R2 persistent state missing"))?
@@ -113,7 +143,9 @@ fn real_native_debug_room_party_floor_commits_and_returns_control() -> io::Resul
                 && slot.cursor.0 == Some(436)
         }) && session.world().talk.snapshot.window_open();
 
-        action_down = waiting_for_action && !action_down;
+        let try_contact =
+            !saw_script && !session.world().talk.snapshot.window_open() && tick % 8 == 0;
+        action_down = (waiting_for_action || try_contact) && !action_down;
         prompt_down = waiting_for_prompt && !prompt_down;
         let held = if action_down {
             action_attempts += 1;
@@ -137,6 +169,31 @@ fn real_native_debug_room_party_floor_commits_and_returns_control() -> io::Resul
             ready_tick = Some(tick);
             break;
         }
+    }
+    if !saw_script {
+        print_title_failure("PARTY_SOURCE_CONTACT", &session);
+        eprintln!(
+            "PARTY_SOURCE {:?} map={:?} hero={:?} windows={:?} input={:?} flags={:?} floor={:?}",
+            facts.build,
+            session.world().map.displayed,
+            hero_position(&session),
+            session.world().messages.windows.open_ids(),
+            session.world().input_context(),
+            session
+                .persistent_state()
+                .map(|state| (state.flags.get(0), state.flags.get(99))),
+            session
+                .world()
+                .actors
+                .find_any_variant(1)
+                .and_then(|id| session.world().actors.get(id))
+                .map(|hero| (
+                    hero.floor.attribute,
+                    hero.floor.land_event,
+                    hero.floor.land_normal,
+                    hero.halt_mask
+                )),
+        );
     }
     assert!(
         saw_script,
@@ -162,6 +219,52 @@ fn real_native_debug_room_party_floor_commits_and_returns_control() -> io::Resul
                 .collect::<Vec<_>>()
         ))
     })?;
+
+    // Allow the source entry animation and manager initialization to settle
+    // before capturing the panel or applying the selection sequence.
+    for _ in 0..24 {
+        sample_and_run(&mut session, &mut pad, 0, [128; 4])?;
+    }
+
+    let assets = crate::live_message::OverlayAssets::load_with_font(
+        &request.game_path,
+        &crate::live_message::MessageFontRequest::default(),
+    )?;
+    let presented = crate::live_message::compose_presented_with_name_asset(
+        &assets,
+        &session.world().talk.snapshot,
+        None,
+        crate::live_message::PublishedNameAsset::default(),
+        &[None, None, None],
+        lycoris_render::view::DisplayMode::FourThree,
+    )?;
+    assert!(
+        presented.item_card_quads > 0,
+        "the active source party selector must contribute its visible card: {:?}",
+        presented.diagnostics,
+    );
+    eprintln!(
+        "PARTY_SOURCE {:?} ready={} cards={} quads={}",
+        facts.build,
+        ready_tick,
+        session.world().talk.snapshot.windows.camp_cards.len(),
+        presented.item_card_quads,
+    );
+    if let Some(output) = std::env::var_os("LYCORIS_APP_TEST_OUTPUT") {
+        let output = PathBuf::from(output);
+        std::fs::create_dir_all(&output)?;
+        crate::window_visual_verification::compose(&presented.items, &presented.images)?
+            .save(&output.join(format!("party-source-{:?}.png", facts.build)))?;
+        std::fs::write(
+            output.join(format!("party-source-{:?}.json", facts.build)),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "build": format!("{:?}", facts.build),
+                "tick": session.tick().0,
+                "card_quads": presented.item_card_quads,
+                "diagnostics": presented.diagnostics,
+            }))?,
+        )?;
+    }
 
     let card = session
         .world()
@@ -350,7 +453,8 @@ fn real_native_debug_room_party_floor_commits_and_returns_control() -> io::Resul
         "ordinary analog pad remained movement-locked after floor117: max_distance={max_distance}"
     );
     eprintln!(
-        "DEBUG_PARTY_FLOOR ready_tick={ready_tick} action_attempts={action_attempts} prompt_attempts={prompt_attempts} closed_tick={closed_tick} target_row={target_row} initial={initial_party:?} committed={committed_party:?} moved={max_distance}"
+        "PARTY_SOURCE {:?} ready_tick={ready_tick} action_attempts={action_attempts} prompt_attempts={prompt_attempts} closed_tick={closed_tick} target_row={target_row} initial={initial_party:?} committed={committed_party:?} moved={max_distance}",
+        facts.build
     );
     Ok(())
 }

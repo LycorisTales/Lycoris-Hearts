@@ -18,6 +18,9 @@ cargo run -p lycoris-cli --locked -- status
 The game accepts an ISO image or an extracted data directory through
 `--game-path`. Source data is supplied separately and is not included in this
 repository. The startup splash is embedded in the executable.
+Without a selected game, choose **Load Game** on the splash to open an ISO.
+**Remember** opens that game automatically next time; **F1 → Load Folder**
+selects an extracted data directory before a game is opened.
 
 On an existing checkout with the local dependency cache, use:
 

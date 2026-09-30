@@ -98,36 +98,24 @@ impl CampDynamicPage {
 }
 
 pub(crate) struct CampSkillMessages {
-    packets: Vec<Vec<u8>>,
+    messages: lycoris_session_assets::item_window::ItemDescriptions,
 }
 
 impl CampSkillMessages {
     pub(crate) fn load(source: &dyn AssetSource, build: GameBuild) -> io::Result<Self> {
-        let rmf = read_other_data_member(source, 1, 5)?;
-        if !rmf.starts_with(b"RMF1") {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "camp OtherData 1/member5 is not an RMF1",
-            ));
-        }
-        let mut packets = Vec::with_capacity(39);
-        for index in 0..39u16 {
-            let asset = lycoris_session_assets::message_asset_from_rmf(&rmf, index, build)?
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("camp skill RMF has no packet {index}"),
-                    )
-                })?;
-            packets.push(asset.packet.to_vec());
-        }
-        Ok(Self { packets })
+        Ok(Self {
+            messages: lycoris_session_assets::item_window::ItemDescriptions::load_member(
+                source, build, 1, 5,
+            )?,
+        })
     }
 
     pub(crate) fn packet(&self, skill: u8) -> Option<&[u8]> {
-        self.packets
-            .get(usize::from(skill.checked_sub(1)?))
-            .map(Vec::as_slice)
+        self.messages.packet(u16::from(skill.checked_sub(1)?))
+    }
+
+    pub(crate) fn local_tiles(&self) -> Option<&lycoris_formats::font::TilePage> {
+        self.messages.local_tiles()
     }
 }
 
@@ -786,16 +774,19 @@ pub fn draw_card(
         let metrics = SpacingTable::new(font);
         let page = packet.simple_page_with_style([0, 0], style, &metrics);
         let start = items.len();
-        draw_laid(
+        draw_laid_with_local(
             items,
             images,
             font,
+            assets.skills.local_tiles(),
             raster,
             plate,
             13,
             anchor,
             page,
             FIRST_KEY + 0x0060_0000 + (u64::from(card.character) << 8),
+            None,
+            camp_text_bank(),
             sequence,
             diagnostics,
         )?;

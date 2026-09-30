@@ -24,7 +24,7 @@ pub const MAX_TOKENS: usize = 4096;
 pub const ATLAS_COLUMNS: u32 = 16;
 /// Tiles one atlas may cover. A dialogue page spans a contiguous id run of a
 /// few dozen cells; this is the refusal point, not a target.
-pub const MAX_ATLAS_TILES: usize = 512;
+pub const MAX_ATLAS_TILES: usize = 1024;
 
 pub const NAME_TEXT_X_OFFSET: i32 = 20;
 
@@ -329,6 +329,13 @@ pub(crate) fn build_atlases(
                 "live_message_font_page: the font source has no page {page} half {half}"
             ))
         })?;
+
+        if high >= tiles.tile_count() {
+            return Err(other(format!(
+                "live_message_atlas_source: page {page} half {half} needs tile {high}, but its source contains {} tiles",
+                tiles.tile_count(),
+            )));
+        }
 
         let key = TextureKey {
             id: first_key + index as u64,
@@ -2576,6 +2583,8 @@ pub fn compose_published(
         }
     }
 
+    let message_box_first = pending.len();
+    let message_box_slots_from = slots.len();
     if let Some(window) = snapshot.windows.message_box
         && window.drawable()
     {
@@ -2626,7 +2635,17 @@ pub fn compose_published(
 
     // ---- atlases, then quads ----------------------------------------------
     if !pending.is_empty() {
-        let (atlases, images) = build_atlases(font, plate.local_tiles, &slots, first_key, raster)?;
+        let box_slots = slots.split_off(message_box_slots_from);
+        let (atlases, mut images) =
+            build_atlases(font, plate.local_tiles, &slots, first_key, raster)?;
+        let (box_atlases, box_images) = build_atlases(
+            font,
+            snapshot.windows.message_box_local_tiles.as_deref(),
+            &box_slots,
+            first_key + 0x1000,
+            raster,
+        )?;
+        images.extend(box_images);
         // Extend, never replace: the balloon's own 2-D page was already
         // uploaded above and its quads name it.
         for image in images {
@@ -2641,7 +2660,7 @@ pub fn compose_published(
             .map(|item| item.sequence)
             .max()
             .map_or(first_sequence + 1, |value| value.saturating_add(1));
-        for item in pending {
+        for (index, item) in pending.into_iter().enumerate() {
             let Pending {
                 page,
                 revealed,
@@ -2651,8 +2670,18 @@ pub fn compose_published(
                 ..
             } = item;
             let mut missing = Vec::new();
-            let quads =
-                text_layout::page_quads_in_bank(&page, &atlases, revealed, bank, &mut missing)?;
+            let source_atlases = if index >= message_box_first {
+                &box_atlases
+            } else {
+                &atlases
+            };
+            let quads = text_layout::page_quads_in_bank(
+                &page,
+                source_atlases,
+                revealed,
+                bank,
+                &mut missing,
+            )?;
             run.quads = quads.len();
             run.missing = missing.iter().map(|(word, _)| *word).collect();
             for quad in &quads {
@@ -4240,7 +4269,7 @@ pub fn compose_presented_with_name_asset(
                     ));
                     if !window.frame_owned {
                         out.diagnostics.push(
-                            "[overlay.window-text-not-drawn] message box window run stage 1 lays its two rmf start simple packets ( / usa and / usa); this session's asset provider answered neither, so the frame carries the empty extent and no glyph is placed"
+                            "[overlay.window-text-not-drawn] message box text packets are unavailable in this session, so the frame carries the empty extent and no glyph is placed"
                                 .to_owned(),
                         );
                     }
@@ -4357,8 +4386,8 @@ pub fn compose_presented_with_name_asset(
                         &mut out.images,
                         page,
                         warp.region,
-                        &raw,
-                        None,
+                        &raw.packet,
+                        raw.local_tiles.as_deref(),
                         &assets.font,
                         assets.glyph_raster().as_ref(),
                         &mut out.diagnostics,
@@ -4477,14 +4506,14 @@ pub fn compose_presented_with_name_asset(
                         None
                     }
                 };
-                let full_width = raw.as_ref().map(|raw| crate::item_window_draw::map_name_full_width(&assets.font, raw, plate.packet)).transpose()?.unwrap_or(256);
+                let full_width = raw.as_ref().map(|raw| crate::item_window_draw::map_name_full_width(&assets.font, &raw.packet, plate.packet)).transpose()?.unwrap_or(256);
                 let drawn = crate::item_window_draw::draw_map_name_plate(
                     &mut out.items, &mut out.images, page, plate, full_width, &mut notes,
                 )?;
                 out.item_card_quads += drawn;
                 if let Some(raw) = raw.as_ref() {
                     out.item_card_quads += crate::item_window_draw::draw_map_name_text(
-                        &mut out.items, &mut out.images, &assets.font, raw, plate,
+                        &mut out.items, &mut out.images, &assets.font, &raw.packet, raw.local_tiles.as_deref(), plate,
                         assets.glyph_raster().as_ref(),
                     )?;
                 }
@@ -4545,3 +4574,7 @@ mod colour_and_furniture_tests;
 
 #[cfg(test)]
 include!("../tests/unit/live_message/helpers.rs");
+
+#[cfg(test)]
+#[path = "../tests/unit/live_message/regional_windows.rs"]
+mod regional_windows;

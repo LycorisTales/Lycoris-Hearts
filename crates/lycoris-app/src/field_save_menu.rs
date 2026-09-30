@@ -72,7 +72,10 @@ impl FieldSaveMenu {
         let build = lycoris_formats::build::identify(source.as_ref())
             .map_err(|error| io::Error::new(error.kind(), "Invalid game source"))?
             .build;
-        if build != lycoris_core::GameBuild::Usa {
+        if !matches!(
+            build,
+            lycoris_core::GameBuild::Usa | lycoris_core::GameBuild::Japan
+        ) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Invalid game source",
