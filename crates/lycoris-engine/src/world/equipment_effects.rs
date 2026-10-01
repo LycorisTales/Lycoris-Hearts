@@ -187,8 +187,6 @@ impl SpecialEffectCollection {
                 Ok((u32::from(p.special_effect()), p.effect_parameter()))
             })
             .collect::<io::Result<Vec<_>>>()?;
-        let skill = person.prefix()[0x58];
-        let rank = person.prefix()[0x59];
         let status = person.prefix()[0x54];
         if status > 9 {
             return Err(io::Error::other("P24 saved status outside owned1..9"));
@@ -205,6 +203,19 @@ impl SpecialEffectCollection {
                 (-1f32).to_bits(),
             )?;
         }
+        self.install_character_skill(state, character)
+    }
+
+    pub(super) fn install_character_skill(
+        &mut self,
+        state: &mut PersistentGameState,
+        character: u32,
+    ) -> io::Result<()> {
+        let Some(person) = state.people.get(character) else {
+            return Ok(());
+        };
+        let skill = person.prefix()[0x58];
+        let rank = person.prefix()[0x59];
         if skill != 0 && rank != 0 {
             let row = self
                 .skill_parameters

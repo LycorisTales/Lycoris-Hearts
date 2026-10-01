@@ -32,6 +32,8 @@ fn shows_line(point: CampCursorPoint) -> bool {
             | CampCursorPoint::Volty(_)
             | CampCursorPoint::TecRow(_)
             | CampCursorPoint::EquipmentRow(_)
+            | CampCursorPoint::SkillRow(_)
+            | CampCursorPoint::CommandRow(_)
             | CampCursorPoint::ItemsRow(_)
             | CampCursorPoint::ItemsAction(_)
             | CampCursorPoint::ItemsAsk(_)

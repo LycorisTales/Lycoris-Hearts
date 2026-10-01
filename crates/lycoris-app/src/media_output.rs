@@ -10,6 +10,7 @@ use lycoris_audio::{
     transport::StereoFrame,
 };
 use std::{
+    collections::VecDeque,
     io,
     path::{Path, PathBuf},
     sync::{
@@ -469,6 +470,14 @@ struct Core {
     event_totals: SinkTotals,
     movie_totals: SinkTotals,
     scratch: Vec<StereoFrame>,
+    // Keep the event lead until the endpoint consumes it. A movie borrows the
+    // same endpoint and mixes against this timeline; it must not discard SE/BGM.
+    event_pcm: VecDeque<StereoFrame>,
+    event_pcm_start: u64,
+    movie_pcm: VecDeque<StereoFrame>,
+    movie_mix_sample: u64,
+    movie_event_base: u64,
+    movie_sample_base: u64,
     sink_pristine: bool,
 }
 
@@ -489,6 +498,12 @@ impl Default for Core {
             event_totals: SinkTotals::default(),
             movie_totals: SinkTotals::default(),
             scratch: Vec::with_capacity(MAX_MEDIA_BLOCK_FRAMES),
+            event_pcm: VecDeque::with_capacity(MEDIA_QUEUE_FRAMES),
+            event_pcm_start: 0,
+            movie_pcm: VecDeque::with_capacity(MEDIA_QUEUE_FRAMES),
+            movie_mix_sample: 0,
+            movie_event_base: 0,
+            movie_sample_base: 0,
             sink_pristine: true,
         }
     }
@@ -659,9 +674,8 @@ impl MediaOutputClient {
         self.shared.is_some()
     }
 
-    /// Create one event-service sink. A movie that already owns the selector
-    /// keeps it; the event service then advances through explicitly suppressed
-    /// blocks until movie release restores this route.
+    /// Create one event-service sink. An active movie keeps the physical
+    /// timeline; this event's PCM is mixed into it until movie release.
     pub fn event_sink(
         &self,
         config: MediaOutputConfig,
@@ -688,6 +702,12 @@ impl MediaOutputClient {
             finished: false,
             restore_needs_pcm: false,
         });
+        core.event_pcm.clear();
+        core.event_pcm_start = 0;
+        if matches!(core.selected, MediaSelector::Movie { .. }) {
+            core.movie_event_base = 0;
+            core.movie_sample_base = core.movie_mix_sample;
+        }
         if !matches!(core.selected, MediaSelector::Movie { .. }) {
             core.select(shared, MediaSelector::Event { token }, 0)?;
         }
@@ -702,7 +722,7 @@ impl MediaOutputClient {
         ))
     }
 
-    /// Claim exclusive output for a movie-service epoch.
+    /// Register a movie-service epoch on the shared output.
     pub fn claim_movie(&self, epoch: u64, settings: &AudioSettings) -> io::Result<MediaEndpoint> {
         self.claim_movie_with_config(epoch, MediaOutputConfig::from_settings(settings))
     }
@@ -715,9 +735,7 @@ impl MediaOutputClient {
         let shared = self.shared()?;
         let mut core = lock_core(shared)?;
         core.configure(config)?;
-        if core.movie.is_some_and(|route| route.epoch == epoch)
-            && core.selected == (MediaSelector::Movie { epoch })
-        {
+        if core.movie.is_some_and(|route| route.epoch == epoch) {
             return Ok(core.endpoint.clone());
         }
         core.movie = Some(MovieRoute {
@@ -730,7 +748,13 @@ impl MediaOutputClient {
             source_primed: false,
             finished: false,
         });
-        core.select(shared, MediaSelector::Movie { epoch }, 0)?;
+        core.movie_pcm.clear();
+        core.movie_mix_sample = 0;
+        // Source/decode preparation may take time. Leave the event endpoint
+        // running until the first movie PCM actually arrives.
+        if core.event.is_none() {
+            core.select(shared, MediaSelector::Movie { epoch }, 0)?;
+        }
         Ok(core.endpoint.clone())
     }
 
@@ -738,13 +762,6 @@ impl MediaOutputClient {
     /// whole block; this preserves the movie service's PTS/sample boundary.
     pub fn submit_movie(&self, block: &MovieAudioBlock) -> io::Result<MovieSubmit> {
         let shared = self.shared()?;
-        if shared.selector.load(Ordering::Acquire) != selector_tag(SELECTOR_MOVIE, block.epoch) {
-            if let Ok(mut core) = shared.core.lock() {
-                core.counters.stale_movie_blocks =
-                    core.counters.stale_movie_blocks.saturating_add(1);
-            }
-            return Ok(MovieSubmit::StaleEpoch);
-        }
         if block.frames.len() > MAX_MEDIA_BLOCK_FRAMES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -759,9 +776,7 @@ impl MediaOutputClient {
             core.counters.stale_movie_blocks = core.counters.stale_movie_blocks.saturating_add(1);
             return Ok(MovieSubmit::StaleEpoch);
         };
-        if route.epoch != block.epoch
-            || core.selected != (MediaSelector::Movie { epoch: block.epoch })
-        {
+        if route.epoch != block.epoch {
             core.counters.stale_movie_blocks = core.counters.stale_movie_blocks.saturating_add(1);
             return Ok(MovieSubmit::StaleEpoch);
         }
@@ -791,15 +806,45 @@ impl MediaOutputClient {
                 received: block.start_sample,
             });
         }
-        if route.cursor.is_none() && block.start_sample != 0 {
+        if core.selected != (MediaSelector::Movie { epoch: block.epoch }) {
+            core.prune_event_pcm();
+            core.movie_event_base = core.event_pcm_start;
+            core.movie_sample_base = block.start_sample;
+            core.movie_mix_sample = block.start_sample;
+            core.select(
+                shared,
+                MediaSelector::Movie { epoch: block.epoch },
+                block.start_sample,
+            )?;
+        } else if route.cursor.is_none() && block.start_sample != 0 {
+            core.movie_mix_sample = block.start_sample;
             core.reprime_selected(block.start_sample)?;
         }
         core.recover_if_needed()?;
-        let report = core.submit_scaled(&block.frames)?;
+        core.flush_movie_mix()?;
+        let report = if core.event.is_some() {
+            if core.movie_pcm.len() + block.frames.len() > MEDIA_QUEUE_FRAMES {
+                SinkSubmit {
+                    timeline_frames: 0,
+                    device_frames: 0,
+                    clipped: 0,
+                }
+            } else {
+                core.movie_pcm.extend(block.frames.iter().copied());
+                core.flush_movie_mix()?;
+                SinkSubmit {
+                    timeline_frames: block.frames.len(),
+                    device_frames: 0,
+                    clipped: 0,
+                }
+            }
+        } else {
+            core.submit_scaled(&block.frames)?
+        };
         if !report.accepted() {
             core.counters.movie_blocks_backpressured =
                 core.counters.movie_blocks_backpressured.saturating_add(1);
-            if core.movie.is_some_and(|movie| !movie.started) {
+            if core.event.is_none() && core.movie.is_some_and(|movie| !movie.started) {
                 core.counters.movie_prime_failures =
                     core.counters.movie_prime_failures.saturating_add(1);
                 return Err(io::Error::other(
@@ -824,21 +869,7 @@ impl MediaOutputClient {
             .counters
             .movie_frames_submitted
             .saturating_add(report.timeline_frames as u64);
-        let should_start = core.movie.is_some_and(|movie| {
-            !movie.started
-                && !movie.paused
-                && match movie.codec {
-                    Some(MovieAudioCodec::Pcm) => movie.primed_frames >= PCM_MOVIE_PRIME_FRAMES,
-                    Some(MovieAudioCodec::Sac) => movie.source_primed && movie.primed_frames != 0,
-                    None => false,
-                }
-        });
-        if should_start {
-            core.sink_mut()?.start()?;
-            if let Some(movie) = core.movie.as_mut() {
-                movie.started = true;
-            }
-        }
+        core.start_primed_movie()?;
         Ok(MovieSubmit::Accepted {
             frames: report.timeline_frames,
         })
@@ -847,15 +878,16 @@ impl MediaOutputClient {
     pub fn pause_movie(&self, epoch: u64) -> io::Result<bool> {
         let shared = self.shared()?;
         let mut core = lock_core(shared)?;
-        let active = core.movie.is_some_and(|movie| movie.epoch == epoch)
-            && core.selected == (MediaSelector::Movie { epoch });
+        let active = core.movie.is_some_and(|movie| movie.epoch == epoch);
         if !active {
             return Ok(false);
         }
         if core.movie.is_some_and(|movie| movie.paused) {
             return Ok(true);
         }
-        core.sink_mut()?.pause()?;
+        if core.selected == (MediaSelector::Movie { epoch }) {
+            core.sink_mut()?.pause()?;
+        }
         if let Some(movie) = core.movie.as_mut() {
             movie.paused = true;
         }
@@ -875,13 +907,13 @@ impl MediaOutputClient {
         let Some(movie) = core.movie else {
             return Ok(false);
         };
-        if movie.epoch != epoch || core.selected != (MediaSelector::Movie { epoch }) {
+        if movie.epoch != epoch {
             return Ok(false);
         }
         if !movie.paused {
             return Ok(true);
         }
-        if movie.started {
+        if movie.started && core.selected == (MediaSelector::Movie { epoch }) {
             core.sink_mut()?.start()?;
         }
         if let Some(movie) = core.movie.as_mut() {
@@ -896,6 +928,10 @@ impl MediaOutputClient {
     pub fn finish_movie(&self, epoch: u64) -> io::Result<bool> {
         let shared = self.shared()?;
         let mut core = lock_core(shared)?;
+        core.flush_movie_mix()?;
+        if !core.movie_pcm.is_empty() {
+            return Ok(false);
+        }
         let Some(movie) = core.movie else {
             return Ok(false);
         };
@@ -958,19 +994,50 @@ impl MediaOutputClient {
         if !core.movie.is_some_and(|movie| movie.epoch == epoch) {
             return Ok(false);
         }
+        if core.selected != (MediaSelector::Movie { epoch }) {
+            core.movie = None;
+            core.movie_pcm.clear();
+            return Ok(true);
+        }
+        core.prune_event_pcm();
         core.movie = None;
+        core.movie_pcm.clear();
         let next = core
             .event
             .filter(|event| !event.finished)
             .map_or(MediaSelector::None, |event| MediaSelector::Event {
                 token: event.token,
             });
-        let position = core.event.map_or(0, |event| event.cursor);
+        let position = core.event_pcm_start;
         core.select(shared, next, position)?;
+        let retained = std::mem::take(&mut core.event_pcm);
+        let mut submitted = 0;
+        while submitted < retained.len() && next != MediaSelector::None {
+            let count = (retained.len() - submitted).min(MAX_MEDIA_BLOCK_FRAMES);
+            let block: Vec<_> = retained
+                .iter()
+                .skip(submitted)
+                .take(count)
+                .copied()
+                .collect();
+            if !core.submit_scaled(&block)?.accepted() {
+                core.event_pcm = retained;
+                return Err(io::Error::other(
+                    "event audio lead could not be restored after movie",
+                ));
+            }
+            submitted += count;
+        }
+        // Restore the mirror, including the frames just queued to the device.
+        // The physical consumer, not submission, retires them.
+        core.event_pcm = retained;
         if let Some(event) = core.event.as_mut()
             && next == (MediaSelector::Event { token: event.token })
         {
-            event.restore_needs_pcm = true;
+            event.restore_needs_pcm = submitted == 0;
+            if submitted != 0 && event.started && !event.paused {
+                core.sink_mut()?.start()?;
+            }
         }
         Ok(true)
     }
@@ -1105,11 +1172,11 @@ impl BlockSink for MediaEventSink {
                 core.sink
                     .as_ref()
                     .map_or(route.cursor, |sink| sink.consumed_timeline_sample())
+            } else if matches!(core.selected, MediaSelector::Movie { .. }) {
+                core.movie_event_sample(core.sink.as_ref().map_or(core.movie_sample_base, |sink| {
+                    sink.consumed_timeline_sample()
+                }))
             } else {
-                // Movie ownership suppresses event blocks. The event service
-                // sees its logical consumer advance with those discarded
-                // blocks, so it cannot accumulate an unbounded lead behind a
-                // full-screen movie.
                 route.cursor
             }
         })
@@ -1135,13 +1202,26 @@ impl BlockSink for MediaEventSink {
         }
         if core.selected != (MediaSelector::Event { token: self.token }) {
             if matches!(core.selected, MediaSelector::Movie { .. }) {
+                core.prune_event_pcm();
+                if core.event_pcm.len() + block.len() > MEDIA_QUEUE_FRAMES {
+                    return Ok(SinkSubmit {
+                        timeline_frames: 0,
+                        device_frames: 0,
+                        clipped: 0,
+                    });
+                }
+                if core.event_pcm.is_empty() {
+                    core.event_pcm_start = route.cursor;
+                }
+                core.event_pcm.extend(block.iter().copied());
                 if let Some(event) = core.event.as_mut() {
                     event.cursor = event.cursor.saturating_add(block.len() as u64);
                 }
-                core.counters.event_frames_suppressed = core
+                core.counters.event_frames_submitted = core
                     .counters
-                    .event_frames_suppressed
+                    .event_frames_submitted
                     .saturating_add(block.len() as u64);
+                core.flush_movie_mix()?;
                 return Ok(SinkSubmit {
                     timeline_frames: block.len(),
                     device_frames: 0,
@@ -1152,6 +1232,11 @@ impl BlockSink for MediaEventSink {
         }
         let report = core.submit_scaled(block)?;
         if report.accepted() {
+            core.prune_event_pcm();
+            if core.event_pcm.is_empty() {
+                core.event_pcm_start = route.cursor;
+            }
+            core.event_pcm.extend(block.iter().copied());
             let mut restart = false;
             if let Some(event) = core.event.as_mut() {
                 event.cursor = event.cursor.saturating_add(report.timeline_frames as u64);
@@ -1263,6 +1348,8 @@ impl BlockSink for MediaEventSink {
             return virtual_gap(&core, route.generation, route.cursor);
         }
         let gap = core.sink_mut()?.recover(cause)?;
+        core.event_pcm.clear();
+        core.event_pcm_start = gap.timeline_sample_resumed_at;
         core.counters.device_recoveries = core.counters.device_recoveries.saturating_add(1);
         let next_generation = route.generation.saturating_add(1);
         if let Some(event) = core.event.as_mut() {
@@ -1287,6 +1374,12 @@ impl BlockSink for MediaEventSink {
         } else {
             virtual_gap(&core, route.generation, timeline_sample)?
         };
+        core.event_pcm.clear();
+        core.event_pcm_start = timeline_sample;
+        if matches!(core.selected, MediaSelector::Movie { .. }) {
+            core.movie_event_base = timeline_sample;
+            core.movie_sample_base = core.movie_mix_sample;
+        }
         if let Some(event) = core.event.as_mut() {
             event.generation = next_generation;
             event.cursor = timeline_sample;
@@ -1502,6 +1595,93 @@ impl Core {
         if let Some(sink) = self.sink.as_mut() {
             sink.advance();
         }
+        let _ = self.flush_movie_mix();
+    }
+
+    fn prune_event_pcm(&mut self) {
+        let consumed = self
+            .sink
+            .as_ref()
+            .map_or(self.event_pcm_start, |sink| sink.consumed_timeline_sample());
+        let consumed = if matches!(self.selected, MediaSelector::Movie { .. }) {
+            self.movie_event_sample(consumed)
+        } else {
+            consumed
+        };
+        let count = consumed
+            .saturating_sub(self.event_pcm_start)
+            .min(self.event_pcm.len() as u64) as usize;
+        self.event_pcm.drain(..count);
+        self.event_pcm_start = self.event_pcm_start.saturating_add(count as u64);
+    }
+
+    fn movie_event_sample(&self, sample: u64) -> u64 {
+        self.movie_event_base
+            .saturating_add(sample.saturating_sub(self.movie_sample_base))
+    }
+
+    fn flush_movie_mix(&mut self) -> io::Result<()> {
+        if !matches!(self.selected, MediaSelector::Movie { .. }) || self.movie_pcm.is_empty() {
+            return Ok(());
+        }
+        self.prune_event_pcm();
+        while !self.movie_pcm.is_empty() {
+            let event_sample = self.movie_event_sample(self.movie_mix_sample);
+            let offset = event_sample.saturating_sub(self.event_pcm_start) as usize;
+            let event_running = self
+                .event
+                .is_some_and(|event| !event.paused && !event.finished);
+            let available = self.event_pcm.len().saturating_sub(offset);
+            let count = self
+                .movie_pcm
+                .len()
+                .min(MAX_MEDIA_BLOCK_FRAMES)
+                .min(if event_running { available } else { usize::MAX });
+            if count == 0 {
+                break;
+            }
+            let block: Vec<_> = self
+                .movie_pcm
+                .iter()
+                .take(count)
+                .enumerate()
+                .map(|(index, movie)| {
+                    let event = self
+                        .event_pcm
+                        .get(offset + index)
+                        .copied()
+                        .unwrap_or([0; 2]);
+                    [
+                        movie[0].saturating_add(event[0]),
+                        movie[1].saturating_add(event[1]),
+                    ]
+                })
+                .collect();
+            if !self.submit_scaled(&block)?.accepted() {
+                break;
+            }
+            self.movie_pcm.drain(..count);
+            self.movie_mix_sample = self.movie_mix_sample.saturating_add(count as u64);
+        }
+        self.start_primed_movie()
+    }
+
+    fn start_primed_movie(&mut self) -> io::Result<()> {
+        let ready = self.movie.is_some_and(|movie| {
+            self.selected == (MediaSelector::Movie { epoch: movie.epoch })
+                && !movie.started
+                && !movie.paused
+                && match movie.codec {
+                    Some(MovieAudioCodec::Pcm) => movie.primed_frames >= PCM_MOVIE_PRIME_FRAMES,
+                    Some(MovieAudioCodec::Sac) => movie.source_primed && movie.primed_frames != 0,
+                    None => false,
+                }
+        });
+        if ready && self.sink_ref()?.cursor() > self.sink_ref()?.consumed_timeline_sample() {
+            self.sink_mut()?.start()?;
+            self.movie.as_mut().unwrap().started = true;
+        }
+        Ok(())
     }
 
     fn recover_if_needed(&mut self) -> io::Result<()> {

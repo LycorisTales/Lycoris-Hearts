@@ -878,6 +878,7 @@ pub struct StatusPersonalChild {
     /// Nested attack editing (Cross on a Tec row, current hero only).
     pub tec: Option<PersonalTec>,
     pub equipment: Option<super::camp_equipment::PersonalEquipment>,
+    pub list: Option<super::camp_status_lists::PersonalList>,
 
     pub switch_target: Option<PersonalSection>,
 
@@ -905,6 +906,7 @@ pub struct StatusPersonalChild {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersonalSection {
+    Skills,
     Equipment,
     Tec,
     Commands,
@@ -994,6 +996,16 @@ impl PersonalVolty {
 }
 
 impl StatusPersonalChild {
+    pub fn open_list(&mut self, list: super::camp_status_lists::PersonalList) {
+        self.switch_target = Some(if list.skills {
+            PersonalSection::Skills
+        } else {
+            PersonalSection::Commands
+        });
+        self.list = Some(list);
+        self.sections_exit_bits = Some(0);
+        self.sections_rebuild_bits = None;
+    }
     pub fn open_equipment(&mut self, list: super::camp_equipment::PersonalEquipment) {
         self.equipment = Some(list);
         self.switch_target = Some(PersonalSection::Equipment);
@@ -1174,6 +1186,8 @@ pub enum CampCursorPoint {
 
     TecRow(u8),
     EquipmentRow(u8),
+    SkillRow(u8),
+    CommandRow(u8),
     /// Items list row by its visible (viewport) index.
     ItemsRow(u8),
     /// Items category tab 0..3.
@@ -1219,6 +1233,8 @@ fn cursor_point_word(point: CampCursorPoint) -> u32 {
         CampCursorPoint::Volty(value) => (3, value),
         CampCursorPoint::TecRow(value) => (4, value),
         CampCursorPoint::EquipmentRow(value) => (7, value),
+        CampCursorPoint::SkillRow(value) => (14, value),
+        CampCursorPoint::CommandRow(value) => (15, value),
         CampCursorPoint::ItemsRow(value) => (5, value),
         CampCursorPoint::ItemsTab(value) => (6, value),
         CampCursorPoint::ItemsAction(value) => (8, value),
@@ -1931,6 +1947,7 @@ impl CampMenu {
             volty: None,
             tec: None,
             equipment: None,
+            list: None,
             switch_target: None,
             rebuilt_target: None,
             sections_exit_bits: None,
@@ -2267,6 +2284,7 @@ impl CampMenu {
                         && personal.switch_target.is_none()
                         && personal.tec.is_none()
                         && personal.equipment.is_none()
+                        && personal.list.is_none()
                         && personal.volty.is_none()
                 })
                 .and_then(|facts| {
@@ -2276,6 +2294,15 @@ impl CampMenu {
                     )
                 });
             personal.info.tick(wanted, delta);
+            if let Some(list) = personal.list.as_mut() {
+                list.tick(delta);
+                if list
+                    .exit_clock()
+                    .is_some_and(|clock| clock >= PERSONAL_ANIM_FRAMES)
+                {
+                    personal.list = None;
+                }
+            }
             personal.entry_clock_bits = (personal.entry_clock() + delta).to_bits();
             personal.focus_move_bits = (personal.focus_move() - delta).max(0.0).to_bits();
             for clock in [
@@ -2450,6 +2477,7 @@ impl CampMenu {
                 Some(PersonalSection::Tec) => 2,
                 Some(PersonalSection::Commands) => 3,
                 Some(PersonalSection::Volty) => 4,
+                Some(PersonalSection::Skills) => 5,
             };
             fold(section(personal.switch_target));
             fold(section(personal.rebuilt_target));
@@ -2473,6 +2501,10 @@ impl CampMenu {
                 None => fold(0),
             }
             fold(u32::from(personal.equipment.is_some()));
+            fold(u32::from(personal.list.is_some()));
+            if let Some(list) = personal.list {
+                list.fold_digest(fold);
+            }
             if let Some(list) = personal.equipment {
                 list.fold_digest(fold);
             }
@@ -2631,6 +2663,12 @@ impl CampMenu {
             CampPage::PersonalStatus => self.status_personal.map(|personal| {
                 if let Some(list) = personal.equipment.filter(|list| list.working) {
                     CampCursorPoint::EquipmentRow(list.row())
+                } else if let Some(list) = personal.list.filter(|l| l.exit_bits.is_none()) {
+                    if list.skills {
+                        CampCursorPoint::SkillRow(list.row())
+                    } else {
+                        CampCursorPoint::CommandRow(list.row())
+                    }
                 } else if let Some(tec) = personal.tec {
                     CampCursorPoint::TecRow(tec.row)
                 } else if let Some(volty) = personal.volty {

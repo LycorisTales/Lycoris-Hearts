@@ -8,9 +8,19 @@ use crate::{
 };
 use std::io;
 
+fn footstep_token(actor: crate::actors::ActorId, lane: u8) -> u64 {
+    // Disjoint from script request serials; each retained node has its own
+    // identity even when several automatic sounds occur between commands.
+    (1u64 << 63)
+        | (u64::from(actor.generation) << 12)
+        | (u64::from(actor.index) << 2)
+        | u64::from(lane)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Source {
     map: u32,
+    actor: Option<crate::actors::ActorId>,
     name: [u8; 16],
     key: u32,
     volume: SpatialVolume,
@@ -69,6 +79,11 @@ impl State {
             };
             word(1);
             word(s.map);
+            if let Some(actor) = s.actor {
+                word(0x464f_4f54);
+                word(u32::from(actor.index));
+                word(actor.generation);
+            }
             word(s.key);
             word(s.expires as u32);
             word((s.expires >> 32) as u32);
@@ -132,6 +147,107 @@ pub fn stereo_volume(
     })
 }
 impl World {
+    fn position_sound_volume(
+        &self,
+        source: [f32; 3],
+        token: u64,
+    ) -> io::Result<Option<SpatialVolume>> {
+        let state = &self.audio.spatial;
+        let relative = match state.listener {
+            4 => {
+                let Some(frame) = self.camera_system.frame.as_ref() else {
+                    return Ok(None);
+                };
+                transform_point(&inverse_rotate(&frame.world), source)
+            }
+            5 => std::array::from_fn(|i| source[i] - f32::from_bits(state.direct[i])),
+            _ => return Ok(None),
+        };
+        stereo_volume(
+            token,
+            relative,
+            f32::from_bits(state.offset),
+            f32::from_bits(state.radius),
+        )
+        .map(Some)
+    }
+
+    fn foot_sound_volume(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: crate::actors::ActorId,
+        name: &[u8; 16],
+        token: u64,
+    ) -> io::Result<Option<SpatialVolume>> {
+        let Some((graph, node, root)) = self.actor_node_index(assets, actor, name)? else {
+            return Ok(None);
+        };
+        self.pose_attach_graph(graph, root)?;
+        let Some(skeleton) = self.attach_graphs[graph].skeleton.as_mut() else {
+            return Ok(None);
+        };
+        let source = transform_point(&skeleton.render_world(node), [0.; 3]);
+        let Some(owner) = self.actors.get(actor) else {
+            return Ok(None);
+        };
+        // PlaySE(CHierarchicalObject*) tests hidden hierarchy flags (USA130A5C).
+        let mut hidden = !owner.render.drawn(owner.data_attached);
+        let mut ancestor = Some(node as u32);
+        while let Some(node) = ancestor {
+            hidden |= owner
+                .animation
+                .applied
+                .object_fields(node as usize)
+                .and_then(|fields| fields.visibility_200)
+                .is_some_and(|value| value < 0.5);
+            ancestor = skeleton.parent(node as usize);
+        }
+        let Some(mut volume) = self.position_sound_volume(source, token)? else {
+            return Ok(None);
+        };
+        if hidden {
+            volume.left = 0;
+            volume.right = 0;
+        }
+        Ok(Some(volume))
+    }
+
+    pub(super) fn bind_footstep_sound(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: crate::actors::ActorId,
+        name: [u8; 16],
+        lane: u8,
+        key: u32,
+    ) -> io::Result<Option<SpatialVolume>> {
+        let Some(map) = self.map.data_map() else {
+            return Ok(None);
+        };
+        let slot = self.audio.spatial.sources.iter().position(|entry| {
+            entry.is_some_and(|s| s.actor == Some(actor) && s.name == name && s.key == key)
+        });
+        let token = footstep_token(actor, lane);
+        let Some(volume) = self.foot_sound_volume(assets, actor, &name, token)? else {
+            return Ok(None);
+        };
+        let source = Source {
+            map,
+            actor: Some(actor),
+            name,
+            key,
+            volume,
+            expires: u64::MAX,
+        };
+        if let Some(index) =
+            slot.or_else(|| self.audio.spatial.sources.iter().position(Option::is_none))
+        {
+            self.audio.spatial.sources[index] = Some(source);
+        } else {
+            self.audio.spatial.sources.push(Some(source));
+        }
+        Ok(Some(volume))
+    }
+
     pub(super) fn spatial_listener_command(&mut self, command: &DecodedCommand) -> bool {
         if command.opcode != 0x79 {
             return false;
@@ -185,23 +301,9 @@ impl World {
             return Ok(None);
         };
         let source = transform_point(&node, [0.0; 3]);
-        let state = &self.audio.spatial;
-        let relative = match state.listener {
-            4 => {
-                let Some(frame) = self.camera_system.frame.as_ref() else {
-                    return Ok(None);
-                };
-                transform_point(&inverse_rotate(&frame.world), source)
-            }
-            5 => std::array::from_fn(|i| source[i] - f32::from_bits(state.direct[i])),
-            _ => return Ok(None),
+        let Some(mut volume) = self.position_sound_volume(source, token)? else {
+            return Ok(None);
         };
-        let mut volume = stereo_volume(
-            token,
-            relative,
-            f32::from_bits(state.offset),
-            f32::from_bits(state.radius),
-        )?;
 
         if self.map.visibility.display(0) == Some(false)
             || self
@@ -264,7 +366,11 @@ impl World {
                 .spatial
                 .sources
                 .iter()
-                .position(|s| s.is_some_and(|s| s.map == map && s.name == name && s.key == *packed))
+                .position(|s| {
+                    s.is_some_and(|s| {
+                        s.actor.is_none() && s.map == map && s.name == name && s.key == *packed
+                    })
+                })
                 .or_else(|| self.audio.spatial.sources.iter().position(Option::is_none));
             if let Some(slot) = slot {
                 if let Some(old) = self.audio.spatial.sources[slot] {
@@ -272,6 +378,7 @@ impl World {
                 }
                 self.audio.spatial.sources[slot] = Some(Source {
                     map,
+                    actor: None,
                     name,
                     key: *packed,
                     volume: spatial.unwrap(),
@@ -280,6 +387,7 @@ impl World {
             } else {
                 self.audio.spatial.sources.push(Some(Source {
                     map,
+                    actor: None,
                     name,
                     key: *packed,
                     volume: spatial.unwrap(),
@@ -294,13 +402,25 @@ impl World {
             let Some(source) = self.audio.spatial.sources[i] else {
                 continue;
             };
-            if self.tick >= source.expires || self.map.data_map() != Some(source.map) {
+            if self.tick >= source.expires
+                || self.map.data_map() != Some(source.map)
+                || source.actor.is_some_and(|id| self.actors.get(id).is_none())
+            {
                 self.audio.spatial.sources[i] = None;
                 continue;
             }
-            if let Some(volume) =
-                self.background_sound_volume(assets, source.map, &source.name, source.volume.token)?
-            {
+            let volume = match source.actor {
+                Some(actor) => {
+                    self.foot_sound_volume(assets, actor, &source.name, source.volume.token)?
+                }
+                None => self.background_sound_volume(
+                    assets,
+                    source.map,
+                    &source.name,
+                    source.volume.token,
+                )?,
+            };
+            if let Some(volume) = volume {
                 if volume != source.volume {
                     self.audio.spatial.sources[i].as_mut().unwrap().volume = volume;
                     self.push_audio_request(AudioRequestKind::SeSpatial(volume));

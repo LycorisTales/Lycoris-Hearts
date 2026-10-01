@@ -50,7 +50,14 @@ impl EquipmentScrollHand {
             self.paused = false;
         }
     }
-    fn tick(&mut self, count: u8, selected: u8, moving: bool, working: bool, delta: f32) {
+    pub(super) fn tick(
+        &mut self,
+        count: u8,
+        selected: u8,
+        moving: bool,
+        working: bool,
+        delta: f32,
+    ) {
         let mut x = f32::from_bits(self.x_bits);
         let mut y = f32::from_bits(self.y_bits);
         if self.selected != selected {
@@ -108,7 +115,7 @@ impl EquipmentScrollHand {
         self.x_bits = x.to_bits();
         self.y_bits = y.to_bits();
     }
-    fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+    pub(super) fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
         for value in [
             self.x_bits,
             self.y_bits,
@@ -145,6 +152,28 @@ pub struct PersonalEquipment {
     pub hand: EquipmentScrollHand,
 }
 impl PersonalEquipment {
+    /// A cursor-stop list without equipment contents. Skills and Commands
+    /// use the same USA31D0B0..31D7E4 navigation rules.
+    pub(super) fn navigation(count: u8, selected: u8, top: u8) -> Self {
+        Self {
+            rows: [EquipRow::default(); 110],
+            count,
+            selected,
+            top,
+            slot: 0,
+            kind: 0,
+            old_item: 0,
+            working: true,
+            commit_pending: false,
+            clock_bits: 0,
+            exit_bits: None,
+            move_bits: 0,
+            detail_bits: None,
+            detail_exit_bits: None,
+            scroll: None,
+            hand: EquipmentScrollHand::default(),
+        }
+    }
     pub fn open(
         inventory: &crate::inventory::PersonalInventory,
         table: &ItemParameters<'_>,

@@ -105,6 +105,7 @@ fn hermite_world_state_restore_replays_the_same_future_turn() -> io::Result<()> 
         unreachable!()
     };
     let actor = world.actors.get_mut(id).unwrap();
+    actor.data_attached = true;
     actor.rotate.arm(
         crate::movement::RotateCapture::Posture(Posture::from_yaw(2.0)),
         1.0,
@@ -124,6 +125,40 @@ fn hermite_world_state_restore_replays_the_same_future_turn() -> io::Result<()> 
     world.rotate_stage(1.0);
     world.rotate_stage(1.0);
     assert_eq!(world.actors.get(id).unwrap().rotate, expected);
+    for _ in 0..12 {
+        world.rotate_stage(1.0);
+    }
+    assert!(
+        !world.actors.get(id).unwrap().status_bit1,
+        "the native rotation wait releases on completion"
+    );
+    Ok(())
+}
+
+#[test]
+fn normal_turn_holds_script_wait_until_facing_target() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let CreateOutcome::Created(id) = world.actors.create(7, 0, None, 0)? else {
+        unreachable!()
+    };
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.data_attached = true;
+    actor.rotate.arm(
+        crate::movement::RotateCapture::Posture(Posture::from_yaw(2.0)),
+        -1.0,
+        2,
+        Posture::default(),
+        Posture::default(),
+    );
+    world.rotate_stage(1.0);
+    assert!(world.actors.get(id).unwrap().status_bit1);
+    let checkpoint = crate::checkpoint::WorldState::capture(&world);
+    for _ in 0..60 {
+        world.rotate_stage(1.0);
+    }
+    assert!(!world.actors.get(id).unwrap().status_bit1);
+    checkpoint.restore(&mut world)?;
+    assert!(world.actors.get(id).unwrap().status_bit1);
     Ok(())
 }
 

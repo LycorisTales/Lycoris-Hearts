@@ -19,6 +19,7 @@ fn nested_volty_lifts_steps_rows_drops_and_rebuilds_sections() {
         volty: None,
         tec: None,
         equipment: None,
+        list: None,
         switch_target: None,
         rebuilt_target: None,
         sections_exit_bits: None,

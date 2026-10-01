@@ -4049,6 +4049,7 @@ impl EventAssets for SourceAssets {
                     eye_control: attributes.eye_control,
                     expressions: attributes.chrfm.map_or(0, |table| table.expressions),
 
+                    ground_effect: block[0x08] & 0x10 != 0,
                     ground_sound_flags: block[0x0B],
                 },
             })

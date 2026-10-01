@@ -470,6 +470,7 @@ pub struct EmitterParameters {
     pub layer: u8,
     pub volume: Volume,
     pub angle_radius_enabled: bool,
+    pub orbit: [super::orbit::Parameter; 6],
     pub rate: f32,
     pub rate_percent: f32,
     pub extent: Vector,
@@ -680,6 +681,37 @@ pub fn decode(
         offsets::REPEAT_COUNT,
         offsets::REPEAT_FLAG_BITS,
     )?;
+    let kind = byte_at(reader, offsets::KIND)?;
+    let angle_radius_enabled = kind >= 3 && byte_at(reader, offsets::ANGLE_RADIUS_ENABLE)? != 0;
+    let mut orbit = [super::orbit::Parameter::default(); 6];
+    if angle_radius_enabled {
+        // CSsfHandler::CreateParticles USA2347A8..234FB8.
+        for (index, (mode, base, range)) in [
+            (0x77, 0xbc, 0xc4),
+            (0xe8, 0xcc, 0xd8),
+            (0xea, 0x110, 0x118),
+            (0xeb, 0x120, 0x12c),
+            (0x141, 0x160, 0x168),
+            (0x142, 0x170, 0x17c),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let raw = byte_at(reader, mode)?;
+            if raw > 1 {
+                diagnostics.push(Diagnostic::UnknownRangeMode {
+                    field: "angle-radius",
+                    value: raw,
+                });
+                return Ok(None);
+            }
+            orbit[index].ranged = raw == 1;
+            for lane in 0..super::orbit::LANES[index] {
+                orbit[index].base[lane] = f32_at(reader, base + lane * 4)?;
+                orbit[index].range[lane] = f32_at(reader, range + lane * 4)?;
+            }
+        }
+    }
     Ok(Some(EmitterParameters {
         partner_node: reader
             .u32(offsets::PARTNER_NODE)
@@ -711,7 +743,8 @@ pub fn decode(
         follow_node: byte_at(reader, offsets::FOLLOW_NODE)? != 0,
         layer: byte_at(reader, offsets::LAYER)?,
         volume,
-        angle_radius_enabled: byte_at(reader, offsets::ANGLE_RADIUS_ENABLE)? != 0,
+        angle_radius_enabled,
+        orbit,
         rate: f32_at(reader, offsets::RATE)?,
         rate_percent: f32_at(reader, offsets::RATE_PERCENT)?,
         extent: [

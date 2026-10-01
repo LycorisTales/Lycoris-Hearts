@@ -95,6 +95,7 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
         .ok_or_else(|| io::Error::other("missing ready seed"))?;
     ready.state.config.set_party([1, 2, 0, 0, 0]);
     ready.state.config.set_current_character(2);
+    ready.state.flags.set(319, true);
     for (base, id) in [(146u32, 0u8), (150, 3), (154, 0), (158, 3), (162, 15)] {
         for bit in 0..4 {
             ready.state.flags.set(base + bit, id & (1 << bit) != 0);
@@ -175,7 +176,7 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
     world.refresh_camp_presentations(None)?;
     assert_eq!(world.game_mode.menu.personal_facts, Some(first));
     let mut interpreter = crate::interpreter::Interpreter::new(
-        crate::flags::EventFlags::from_words([0; 256]),
+        world.session_seed.as_ref().unwrap().state.flags.clone(),
         crate::rng::EngineRandom::from_seed(1),
     );
     let cross = crate::pad::Ps2PadState {
@@ -189,9 +190,8 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
         world.game_mode.menu.page,
         crate::world::game_mode::CampPage::PersonalStatus
     );
-    // Both missing nested editors share the same pre-admission policy.
-    // Preview must retain the parent/data, not turn an unimplemented
-    // action into a modal accuracy freeze or a fabricated editor.
+    // Skills and Commands admit their native children in both policies.
+    // Opening either list must preserve the character's inventory.
     let parent_checkpoint = WorldState::capture(&world);
     let original_policy = world.policy.accuracy;
     for accuracy in [
@@ -212,19 +212,11 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
                 .unwrap()
                 .inventory
                 .clone();
-            let result = world.run_application_mode(&mut interpreter, cross, 1.);
-            if accuracy == crate::accuracy::AccuracyPolicy::Strict {
-                assert!(result.unwrap_err().to_string().contains("FL02"));
-            } else {
-                result?;
-                assert!(world.diagnostics.iter().any(|d| {
-                    d.message.contains("decline unimplemented Personal editor")
-                        && d.message.contains("preview-fallback-not-engine-accurate")
-                }));
-            }
+            world.run_application_mode(&mut interpreter, cross, 1.)?;
             let parent = world.game_mode.menu.status_personal.unwrap();
             assert_eq!(parent.focus, focus);
             assert!(parent.equipment.is_none() && parent.tec.is_none() && parent.volty.is_none());
+            assert_eq!(parent.list.unwrap().skills, focus == 2);
             assert_eq!(
                 world
                     .session_seed
@@ -241,6 +233,14 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
     }
     parent_checkpoint.restore(&mut world)?;
     world.policy.accuracy = original_policy;
+    interpreter.flags.set(319, false);
+    world
+        .session_seed
+        .as_mut()
+        .unwrap()
+        .state
+        .flags
+        .set(319, false);
     let press = |pressed| crate::pad::Ps2PadState {
         connected: true,
         pressed,
@@ -289,7 +289,23 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
     world.camp_hero_skill_requirements =
         Some([[0, 0, 15, 40, 75, 120, 165, 210, 255, 300, 350]; 4]);
     world.refresh_camp_presentations(None)?;
+    let sound_ids = |world: &mut World| {
+        world
+            .take_audio_publication(1, 1.)
+            .requests
+            .iter()
+            .filter_map(|request| match request.kind {
+                crate::world::audio::AudioRequestKind::SePlay { bank: 0, id, .. } => Some(id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let _ = sound_ids(&mut world);
     world.run_application_mode(&mut interpreter, press(crate::pad::CROSS), 1.)?;
+    assert_eq!(
+        sound_ids(&mut world),
+        [crate::world::game_mode::CampSound::Ok.id()]
+    );
     let tec = world.game_mode.menu.status_personal.unwrap().tec.unwrap();
     assert_eq!(tec.edit.pending, [true, true, true, true, false]);
     assert_eq!(
@@ -298,6 +314,10 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
     );
     // Row 0 (cost 1, level requirement 0) fills slot 0.
     world.run_application_mode(&mut interpreter, press(crate::pad::CROSS), 1.)?;
+    assert_eq!(
+        sound_ids(&mut world),
+        [crate::world::game_mode::CampSound::Ok.id()]
+    );
     let tec = world.game_mode.menu.status_personal.unwrap().tec.unwrap();
     assert_eq!(
         (tec.edit.count, tec.edit.total, tec.edit.working[0]),
@@ -305,6 +325,10 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
     );
     // Up rings to Decide.
     world.run_application_mode_with_repeat(&mut interpreter, press(0), crate::pad::UP, 0, 1.)?;
+    assert_eq!(
+        sound_ids(&mut world),
+        [crate::world::game_mode::CampSound::Cursor.id()]
+    );
     assert_eq!(
         world
             .game_mode
@@ -363,6 +387,45 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
     assert_eq!(
         child.rebuilt_target,
         Some(crate::world::game_mode::PersonalSection::Tec)
+    );
+    // Volty owns open/move/close sounds after its native entry clock settles.
+    costs[10] = 1;
+    world.camp_technique_costs.insert((2, 17, 1), costs);
+    world.refresh_camp_presentations(None)?;
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 13;
+    let _ = sound_ids(&mut world);
+    world.run_application_mode(&mut interpreter, press(crate::pad::CROSS), 1.)?;
+    assert_eq!(
+        sound_ids(&mut world),
+        [crate::world::game_mode::CampSound::Ok.id()]
+    );
+    for _ in 0..10 {
+        world.run_application_mode(&mut interpreter, press(0), 1.)?;
+    }
+    world.run_application_mode_with_repeat(&mut interpreter, press(0), crate::pad::DOWN, 0, 1.)?;
+    assert_eq!(
+        sound_ids(&mut world),
+        [crate::world::game_mode::CampSound::Cursor.id()]
+    );
+    for _ in 0..6 {
+        world.run_application_mode(&mut interpreter, press(0), 1.)?;
+    }
+    world.run_application_mode(&mut interpreter, press(crate::pad::CIRCLE), 1.)?;
+    assert_eq!(
+        sound_ids(&mut world),
+        [crate::world::game_mode::CampSound::Cancel.id()]
+    );
+    for _ in 0..12 {
+        world.run_application_mode(&mut interpreter, press(0), 1.)?;
+    }
+    assert!(
+        world
+            .game_mode
+            .menu
+            .status_personal
+            .unwrap()
+            .volty
+            .is_none()
     );
     // L1 wraps the two-member party to index 0, character 1.
     world.run_application_mode(&mut interpreter, press(crate::pad::L1), 1.)?;

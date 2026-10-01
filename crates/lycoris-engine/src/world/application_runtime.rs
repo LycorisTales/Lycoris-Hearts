@@ -489,11 +489,13 @@ impl World {
             )
             .into_error());
         };
-        if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
-            personal.open_tec(super::camp_personal::TecEdit::open(
+        if let Some(personal) = self.game_mode.menu.status_personal.as_mut()
+            && personal.open_tec(super::camp_personal::TecEdit::open(
                 slots,
                 facts.attacks.capacity,
-            ));
+            ))
+        {
+            self.play_camp_sound(super::game_mode::CampSound::Ok);
         }
         Ok(())
     }
@@ -522,19 +524,24 @@ impl World {
             return Ok(());
         };
         let mut commit = None;
+        let mut sound = None;
         if pressed & crate::pad::CROSS != 0 {
+            sound = Some(super::game_mode::CampSound::Warning);
             if tec.row == 10 {
                 if let Some(slots) = tec.edit.decide(&costs) {
                     commit = Some(slots);
                     tec.list_working = false;
+                    sound = Some(super::game_mode::CampSound::Ok);
                 }
             } else if tec
                 .edit
                 .add(tec.row, &costs, &requirements, facts.weapon_level)
             {
                 tec.after_add();
+                sound = Some(super::game_mode::CampSound::Ok);
             }
         } else if pressed & crate::pad::CIRCLE != 0 {
+            sound = Some(super::game_mode::CampSound::Cancel);
             let (kept, restored) = tec.edit.sub(&costs);
             commit = restored;
             if !kept {
@@ -542,8 +549,13 @@ impl World {
             }
         } else if directions & crate::pad::DOWN != 0 {
             tec.move_row(true);
+            sound = Some(super::game_mode::CampSound::Cursor);
         } else if directions & crate::pad::UP != 0 {
             tec.move_row(false);
+            sound = Some(super::game_mode::CampSound::Cursor);
+        }
+        if let Some(sound) = sound {
+            self.play_camp_sound(sound);
         }
         if let Some(slots) = commit {
             if let Some(bases) =
@@ -1307,47 +1319,6 @@ impl World {
             .into_error());
         }
 
-        // Personal Cross goes to the focused section's OnPush. The ones whose
-        // native branch opens a nested editor that is not modelled stop here;
-        // every other branch (warnings, Tec, Volty) is handled below.
-        if child == CampPage::PersonalStatus
-            && !self.game_mode.menu.native_cursor.moving()
-            && pad.connected
-            && pad.pressed & crate::pad::CROSS != 0
-            && let Some(personal) = self.game_mode.menu.status_personal
-            && personal.volty.is_none()
-            && personal.tec.is_none()
-            && personal.equipment.is_none()
-            && personal.focus_move() <= 0.0
-            && !personal.returning
-        {
-            let hero = self
-                .game_mode
-                .menu
-                .personal_facts
-                .as_ref()
-                .is_some_and(|facts| facts.current_hero);
-            let editor = match personal.focus {
-                2 if hero => Some("equipped-skill list (camp skill list window)"),
-
-                12 => Some("Commands order list (camp order list window)"),
-                _ => None,
-            };
-            if let Some(editor) = editor {
-                self.accuracy_limitation(
-                    crate::accuracy::UnsupportedBehavior::new(
-                        "FL02",
-                        format!("personal Status {editor} is not modelled"),
-                        self.tick,
-                    ),
-                    "decline unimplemented Personal editor before child admission; retain the current page and character data",
-                )?;
-                // No editor owns state yet. Preview refuses this one action;
-                // the ordinary parent update, animation and cancel path run.
-                // Strict returns above without weakening its refusal.
-                pad.pressed &= !crate::pad::CROSS;
-            }
-        }
         let personal_source = if child == CampPage::Status
             && pad.connected
             && pad.pressed & crate::pad::CIRCLE == 0
@@ -1499,6 +1470,18 @@ impl World {
                     .game_mode
                     .menu
                     .status_personal
+                    .is_some_and(|p| p.list.is_some())
+                {
+                    self.run_camp_status_list(
+                        interpreter,
+                        pad.pressed,
+                        directions,
+                        fresh_directions,
+                    )?;
+                } else if self
+                    .game_mode
+                    .menu
+                    .status_personal
                     .is_some_and(|p| p.equipment.is_some())
                 {
                     self.run_camp_equipment(pad.pressed, directions, fresh_directions)?;
@@ -1517,12 +1500,21 @@ impl World {
                             .as_ref()
                             .is_some_and(|facts| facts.current_hero);
                         if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
+                            let before = personal.volty.map(|view| view.row);
+                            let mut sound = None;
                             if pad.pressed & crate::pad::CIRCLE != 0 {
                                 personal.close_volty();
+                                sound = Some(CampSound::Cancel);
                             } else if directions & crate::pad::DOWN != 0 {
                                 personal.move_volty_row(true, second);
                             } else if directions & crate::pad::UP != 0 {
                                 personal.move_volty_row(false, second);
+                            }
+                            if personal.volty.map(|view| view.row) != before {
+                                sound = Some(CampSound::Cursor);
+                            }
+                            if let Some(sound) = sound {
+                                self.play_camp_sound(sound);
                             }
                         }
                     }
@@ -1550,8 +1542,10 @@ impl World {
                         personal.focus == 13 && personal.focus_move() <= 0.0
                     })
                 {
-                    if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
-                        personal.open_volty();
+                    if let Some(personal) = self.game_mode.menu.status_personal.as_mut()
+                        && personal.open_volty()
+                    {
+                        self.play_camp_sound(CampSound::Ok);
                     }
                 } else if pad.pressed & crate::pad::CROSS != 0
                     && self.game_mode.menu.status_personal.is_some_and(|personal| {
@@ -1567,6 +1561,19 @@ impl World {
                         .is_some_and(|p| matches!(p.focus, 3..=6) && p.focus_move() <= 0.0)
                 {
                     self.open_camp_equipment()?;
+                } else if pad.pressed & crate::pad::CROSS != 0
+                    && self
+                        .game_mode
+                        .menu
+                        .status_personal
+                        .is_some_and(|p| matches!(p.focus, 2 | 12) && p.focus_move() <= 0.0)
+                {
+                    let skills = self
+                        .game_mode
+                        .menu
+                        .status_personal
+                        .is_some_and(|p| p.focus == 2);
+                    self.open_camp_status_list(interpreter, skills)?;
                 } else {
                     self.run_camp_personal_focus(pad.pressed, directions)?;
                 }

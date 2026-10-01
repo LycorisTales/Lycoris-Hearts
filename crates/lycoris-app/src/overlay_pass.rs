@@ -113,9 +113,27 @@ impl OverlayTextures {
         samplers: &Samplers<'_>,
         images: &[OverlayImage],
     ) -> io::Result<()> {
+        self.sync_used(device, queue, layout, samplers, images, None)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "borrowed GPU resources and optional frame references"
+    )]
+    fn sync_used(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        samplers: &Samplers<'_>,
+        images: &[OverlayImage],
+        used: Option<&BTreeSet<u64>>,
+    ) -> io::Result<()> {
         let live = std::mem::take(&mut self.entries);
         let mut fresh = BTreeMap::new();
-        let result = self.fill(device, queue, layout, samplers, images, live, &mut fresh);
+        let result = self.fill(
+            device, queue, layout, samplers, images, used, live, &mut fresh,
+        );
         // The legacy `finally`: whatever is not in `fresh` is released here,
         // success or failure, and the live byte total follows it.
         self.entries = fresh;
@@ -134,10 +152,15 @@ impl OverlayTextures {
         layout: &wgpu::BindGroupLayout,
         samplers: &Samplers<'_>,
         images: &[OverlayImage],
+        used: Option<&BTreeSet<u64>>,
         mut live: BTreeMap<u64, CachedTexture>,
         fresh: &mut BTreeMap<u64, CachedTexture>,
     ) -> io::Result<()> {
-        let wanted: BTreeSet<u64> = images.iter().map(|image| image.key.id).collect();
+        let wanted: BTreeSet<u64> = images
+            .iter()
+            .map(|image| image.key.id)
+            .filter(|id| used.is_none_or(|used| used.contains(id)))
+            .collect();
         // Only a texture whose former image is absent from ALL of this frame's
         // items may be recycled: a retained image may be drawn later in order.
         let mut available: Vec<CachedTexture> = Vec::new();
@@ -152,6 +175,17 @@ impl OverlayTextures {
             }
         }
         for image in images {
+            if !wanted.contains(&image.key.id) {
+                continue;
+            }
+            if let Some(entry) = fresh.get(&image.key.id) {
+                if entry.key != image.key || entry.size != image.dimensions {
+                    return Err(other("conflicting overlay image publications"));
+                }
+                // Shared PAF texture pages may be published by several windows.
+                // They own one texture and must be billed only once.
+                continue;
+            }
             let [width, height] = image.dimensions;
             let expected = usize::try_from(u64::from(width) * u64::from(height))
                 .map_err(|_| other("overlay image dimensions overflow"))?;
@@ -576,8 +610,20 @@ impl OverlayPass {
             nearest: &self.sampler,
             linear: &self.field_sampler,
         };
-        self.textures
-            .sync(device, queue, &self.image_layout, &samplers, images)?;
+        // Departing or hidden windows can publish an image and later discard
+        // their quads. Only the final draw list owns GPU texture residency.
+        let used = items
+            .iter()
+            .filter_map(|item| item.texture.map(|texture| texture.key.id))
+            .collect();
+        self.textures.sync_used(
+            device,
+            queue,
+            &self.image_layout,
+            &samplers,
+            images,
+            Some(&used),
+        )?;
         let mut vertices = Vec::new();
         vertices
             .try_reserve(items.len() * VERTICES_PER_ITEM * VERTEX_STRIDE as usize)

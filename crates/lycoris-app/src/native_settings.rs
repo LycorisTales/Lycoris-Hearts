@@ -1745,16 +1745,6 @@ impl NativeSettings {
                 }
             }
         }
-        if TABS[self.tab] == SettingsTab::Controls {
-            let mut pressed = selected_device
-                .filter(|device| device.connected)
-                .map(|device| controls.pressed_inputs(device))
-                .unwrap_or_default();
-            pressed.extend(controls.pressed_keyboard_inputs());
-            if !pressed.is_empty() {
-                help = format!("Pressed: {}", pressed.join(", "));
-            }
-        }
         if !session.error.is_empty() {
             help = session.error.clone();
         } else if !controls.error.is_empty() {
@@ -2506,7 +2496,10 @@ mod tests {
         menu.begin_close();
         menu.advance_ui(15.0);
         assert_eq!(menu.closing_fade.as_ref().unwrap().corners, [0x80000000; 4]);
-        assert!(!menu.close_ready(), "native time alone is not a painted endpoint");
+        assert!(
+            !menu.close_ready(),
+            "native time alone is not a painted endpoint"
+        );
         assert!(!menu.input_armed);
     }
     #[test]
@@ -2703,20 +2696,32 @@ mod tests {
         let mut harness = UiHarness::new();
         harness.menu.open_from_camp();
         harness.settle();
-        assert_eq!(harness.menu.opening_fade.as_ref().unwrap().corners, [0x80000000; 4]);
+        assert_eq!(
+            harness.menu.opening_fade.as_ref().unwrap().corners,
+            [0x80000000; 4]
+        );
         assert!(harness.key(egui::Key::PageDown).is_empty());
         assert!(harness.click_text("Sound").is_empty());
         assert!(harness.click_text("Texture Filter").is_empty());
         assert_eq!(harness.menu.tab, 0);
         assert!(!harness.session.dirty());
         harness.menu.advance_ui(6.0);
-        assert_eq!(harness.menu.opening_fade.as_ref().unwrap().corners, [0x4c000000; 4]);
+        assert_eq!(
+            harness.menu.opening_fade.as_ref().unwrap().corners,
+            [0x4c000000; 4]
+        );
         harness.menu.advance_ui(8.0);
-        assert_eq!(harness.menu.opening_fade.as_ref().unwrap().corners, [0x08000000; 4]);
+        assert_eq!(
+            harness.menu.opening_fade.as_ref().unwrap().corners,
+            [0x08000000; 4]
+        );
         harness.menu.advance_ui(1.0);
         assert_eq!(harness.menu.opening_fade.as_ref().unwrap().corners, [0; 4]);
         harness.menu.acknowledge_painted();
-        assert!(harness.menu.opening_active(), "clock completion is not a clear paint");
+        assert!(
+            harness.menu.opening_active(),
+            "clock completion is not a clear paint"
+        );
         assert!(harness.key(egui::Key::PageDown).is_empty());
         harness.menu.acknowledge_painted();
         assert!(!harness.menu.opening_active());
@@ -2744,9 +2749,12 @@ mod tests {
         assert!(!harness.session.dirty());
         harness.frame(vec![enter(false, false)]);
         harness.settle();
-        assert!(harness.key(egui::Key::Enter).iter().any(|action| matches!(
-            action, NativeSettingsAction::Edited(SettingId::AspectRatio)
-        )));
+        assert!(
+            harness.key(egui::Key::Enter).iter().any(|action| matches!(
+                action,
+                NativeSettingsAction::Edited(SettingId::AspectRatio)
+            ))
+        );
     }
     #[test]
     fn native_close_waits_for_the_black_packet_and_successful_paint() {
@@ -2755,27 +2763,48 @@ mod tests {
         assert_eq!(harness.menu.closing_fade.as_ref().unwrap().corners, [0; 4]);
         harness.menu.advance_ui(1.0);
         let (_, first_run) = harness.frame(Vec::new());
-        assert!(matches!(first_run.shapes.last().map(|shape| &shape.shape),
-            Some(egui::epaint::Shape::Rect(rect)) if rect.fill.a() == 16
-        ), "native alpha 8/128 rounds to host alpha 16/255");
+        assert!(
+            matches!(first_run.shapes.last().map(|shape| &shape.shape),
+                Some(egui::epaint::Shape::Rect(rect)) if rect.fill.a() == 16
+            ),
+            "native alpha 8/128 rounds to host alpha 16/255"
+        );
         harness.menu.advance_ui(13.0);
-        assert_eq!(harness.menu.closing_fade.as_ref().unwrap().fade.working(), 3);
-        assert_eq!(harness.menu.closing_fade.as_ref().unwrap().corners, [0x77000000; 4]);
+        assert_eq!(
+            harness.menu.closing_fade.as_ref().unwrap().fade.working(),
+            3
+        );
+        assert_eq!(
+            harness.menu.closing_fade.as_ref().unwrap().corners,
+            [0x77000000; 4]
+        );
         harness.frame(Vec::new());
         harness.menu.acknowledge_painted();
-        assert!(!harness.menu.close_ready(), "held status precedes the black draw");
+        assert!(
+            !harness.menu.close_ready(),
+            "held status precedes the black draw"
+        );
         harness.menu.advance_ui(1.0);
         harness.menu.acknowledge_painted();
-        assert!(!harness.menu.close_ready(), "the previous paint was not fully black");
+        assert!(
+            !harness.menu.close_ready(),
+            "the previous paint was not fully black"
+        );
         let (_, output) = harness.frame(Vec::new());
         assert!(matches!(output.shapes.last().map(|shape| &shape.shape),
             Some(egui::epaint::Shape::Rect(rect)) if rect.fill == egui::Color32::BLACK
         ));
-        assert!(!harness.menu.close_ready(), "drawing must still reach the surface");
+        assert!(
+            !harness.menu.close_ready(),
+            "drawing must still reach the surface"
+        );
         harness.menu.acknowledge_painted();
         assert!(harness.menu.close_ready());
         harness.menu.begin_close();
-        assert!(harness.menu.close_ready(), "repeated close requests cannot restart the fade");
+        assert!(
+            harness.menu.close_ready(),
+            "repeated close requests cannot restart the fade"
+        );
     }
     #[test]
     fn back_during_camp_entry_closes_from_the_current_visible_colour() {
@@ -3178,7 +3207,8 @@ impl SettingsFade {
         // publishing the start colour before advancing the source clock.
         let mut fade = ColorFade::new(start, end, 15.0, flags, 0)
             .expect("authored Settings fade parameters are valid");
-        let corners = fade.run(1.0, false)
+        let corners = fade
+            .run(1.0, false)
             .expect("authored Settings fade update is valid")
             .expect("new Settings fade is active");
         Self {
@@ -3194,11 +3224,13 @@ impl SettingsFade {
             // Run draws the previous clock. A held working()==3 alone can
             // still describe the preceding, partly transparent packet.
             let step = sync.min(1.0);
-            self.corners = self.fade.run(step, false)
+            self.corners = self
+                .fade
+                .run(step, false)
                 .expect("authored Settings fade update is valid")
                 .unwrap_or([self.fade.target_color(); 4]);
-            self.finished = self.fade.working() != 1
-                && self.corners == [self.fade.target_color(); 4];
+            self.finished =
+                self.fade.working() != 1 && self.corners == [self.fade.target_color(); 4];
             self.rendered = false;
             sync -= step;
         }
@@ -3279,11 +3311,8 @@ impl NativeSettings {
         if let Some(fade) = self.closing_fade.as_mut().or(self.opening_fade.as_mut()) {
             // Phase 0 is a uniform viewport quad. GS alpha 128 is fully opaque.
             let alpha = (((fade.corners[0] >> 24).min(128) * 255 + 64) / 128) as u8;
-            ui.painter().rect_filled(
-                ui.max_rect(),
-                0.0,
-                egui::Color32::from_black_alpha(alpha),
-            );
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, egui::Color32::from_black_alpha(alpha));
             fade.rendered = fade.finished;
         }
     }

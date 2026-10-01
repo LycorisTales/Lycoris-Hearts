@@ -305,8 +305,14 @@ impl BitmapText {
                         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]))
                     } else {
                         egui::Rect::from_min_max(
-                            egui::pos2(ink[0] as f32 / 32.0 * tile_width, ink[1] as f32 / 32.0 * tile_height),
-                            egui::pos2(ink[2] as f32 / 32.0 * tile_width, ink[3] as f32 / 32.0 * tile_height),
+                            egui::pos2(
+                                ink[0] as f32 / 32.0 * tile_width,
+                                ink[1] as f32 / 32.0 * tile_height,
+                            ),
+                            egui::pos2(
+                                ink[2] as f32 / 32.0 * tile_width,
+                                ink[3] as f32 / 32.0 * tile_height,
+                            ),
                         )
                     },
                 },
@@ -353,14 +359,23 @@ impl BitmapText {
         result.push_str(suffix);
         result
     }
-    pub(crate) fn measure(&self, painter: &egui::Painter, text: &str, height: f32, max_width: f32) -> egui::Rect {
+    pub(crate) fn measure(
+        &self,
+        painter: &egui::Painter,
+        text: &str,
+        height: f32,
+        max_width: f32,
+    ) -> egui::Rect {
         if !self.supported(text) {
             return fallback_measure(painter, text, height, max_width);
         }
         let mut bounds = egui::Rect::NOTHING;
         let mut x = 0.0;
         for ch in self.truncate(text, height, max_width).chars() {
-            if ch == ' ' { x += height * 0.25; continue; }
+            if ch == ' ' {
+                x += height * 0.25;
+                continue;
+            }
             if let Some(glyph) = self.glyphs.get(&ch) {
                 let origin = egui::vec2(x + glyph.offset[0] * height, glyph.offset[1] * height);
                 bounds = bounds.union(egui::Rect::from_min_max(
@@ -370,7 +385,11 @@ impl BitmapText {
                 x += glyph.advance * height;
             }
         }
-        if bounds.is_positive() { bounds } else { egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::ZERO) }
+        if bounds.is_positive() {
+            bounds
+        } else {
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::ZERO)
+        }
     }
     pub(crate) fn paint(
         &self,
@@ -384,7 +403,9 @@ impl BitmapText {
         if !self.supported(text) {
             return fallback_text(painter, position, text, height, max_width, colour);
         }
-        let bounds = self.measure(painter, text, height, max_width).translate(position.to_vec2());
+        let bounds = self
+            .measure(painter, text, height, max_width)
+            .translate(position.to_vec2());
         let text = self.truncate(text, height, max_width);
         let mut x = position.x;
         for ch in text.chars() {
@@ -521,14 +542,32 @@ fn source_word(font: &Font, byte: u8) -> Option<u16> {
     font.glyph_for_shift_jis(code)
 }
 
-fn fallback_layout(painter: &egui::Painter, text: &str, height: f32, max_width: f32, colour: egui::Color32) -> std::sync::Arc<egui::Galley> {
+fn fallback_layout(
+    painter: &egui::Painter,
+    text: &str,
+    height: f32,
+    max_width: f32,
+    colour: egui::Color32,
+) -> std::sync::Arc<egui::Galley> {
     let font = egui::FontId::proportional(height * 0.64);
     let mut text = readable_host_text(painter.ctx(), &font, text);
-    if painter.layout_no_wrap(text.clone(), font.clone(), colour).size().x > max_width {
+    if painter
+        .layout_no_wrap(text.clone(), font.clone(), colour)
+        .size()
+        .x
+        > max_width
+    {
         let mut prefix = String::new();
         for ch in text.chars() {
             let candidate = format!("{prefix}{ch}...");
-            if painter.layout_no_wrap(candidate, font.clone(), colour).size().x > max_width { break; }
+            if painter
+                .layout_no_wrap(candidate, font.clone(), colour)
+                .size()
+                .x
+                > max_width
+            {
+                break;
+            }
             prefix.push(ch);
         }
         prefix.push_str("...");
@@ -536,7 +575,12 @@ fn fallback_layout(painter: &egui::Painter, text: &str, height: f32, max_width: 
     }
     painter.layout_no_wrap(text, font, colour)
 }
-pub(crate) fn fallback_measure(painter: &egui::Painter, text: &str, height: f32, max_width: f32) -> egui::Rect {
+pub(crate) fn fallback_measure(
+    painter: &egui::Painter,
+    text: &str,
+    height: f32,
+    max_width: f32,
+) -> egui::Rect {
     let galley = fallback_layout(painter, text, height, max_width, egui::Color32::WHITE);
     egui::Rect::from_min_size(egui::pos2(0.0, height * 0.21), galley.size())
 }

@@ -27,7 +27,7 @@ fn slz_stored(payload: &[u8]) -> Vec<u8> {
 fn chara_attr_block(flags: u8, eye_byte: u8, collision: u32, expressions: u16) -> Vec<u8> {
     let mut block = vec![0u8; 0x8c];
     block[..4].copy_from_slice(b"RCAD");
-    block[0x08] = 0x08;
+    block[0x08] = 0x08 | if flags & 0x80 != 0 { 0x10 } else { 0 };
     block[0x09] = flags;
     block[0x0a] = eye_byte;
     block[0x14..0x18].copy_from_slice(&0x8cu32.to_le_bytes());
@@ -150,11 +150,13 @@ fn a_model_selector_selects_the_kind_zero_entry_and_its_facts() -> io::Result<()
     assert_eq!(first.attributes.expressions, 7);
     assert!(first.attributes.face_morph);
     assert!(first.attributes.eye_control);
+    assert!(first.attributes.ground_effect);
     // Entry 43 is a different `RCAD` block: no face morph, no eye control and
     // no expressions.
     assert_eq!(forty_three.attributes.expressions, 0);
     assert!(!forty_three.attributes.face_morph);
     assert!(!forty_three.attributes.eye_control);
+    assert!(!forty_three.attributes.ground_effect);
     assert!(forty_three.attributes.attach_flag);
 
     // The head-look and collision half comes out of the same entry.

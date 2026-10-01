@@ -198,6 +198,8 @@ pub struct Actor {
     pub floor: FloorFollow,
 
     pub ground_airborne_mask: u8,
+    /// CChrEffect's three initial Run calls (USA2945E8..294614).
+    pub ground_effect_warmup: u8,
 
     pub collision_override: bool,
 
@@ -373,6 +375,7 @@ impl Actor {
         self.camera_walk = None;
 
         self.ground_airborne_mask = 0;
+        self.ground_effect_warmup = 0;
         self.dynamics = None;
         self.dynamics_asked = false;
         self.dynamics_overrides = 0;
@@ -438,6 +441,8 @@ pub struct AttributeFacts {
     pub eye_control: bool,
     pub expressions: u16,
 
+    /// RCAD+08 bit4 admits CChrGroundEffect (USA28197C..281994).
+    pub ground_effect: bool,
     pub ground_sound_flags: u8,
 }
 
@@ -844,6 +849,7 @@ impl ActorStore {
                     movement_motion_unresolved: false,
                     floor: FloorFollow::default(),
                     ground_airborne_mask: 0,
+                    ground_effect_warmup: 0,
                     collision_override: false,
                     collision_stash: 0,
                     face: FaceState::default(),

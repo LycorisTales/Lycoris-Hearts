@@ -26,6 +26,7 @@ pub struct Pool {
     cursor: usize,
     live: usize,
     pub position: Vec<Vector>,
+    pub orbit: Vec<Option<super::orbit::Orbit>>,
 
     pub previous: Vec<Vector>,
     pub colour: Vec<Vector>,
@@ -79,6 +80,7 @@ impl Pool {
             cursor: 0,
             live: 0,
             position: vector()?,
+            orbit: vec![None; capacity],
             previous: vector()?,
             colour: vector()?,
             previous_colour: vector()?,

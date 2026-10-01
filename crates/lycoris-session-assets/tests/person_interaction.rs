@@ -245,6 +245,7 @@ pub(super) fn export_visual_checkpoint(
                 MovieFeedbackKind::Presented { frames } => format!("{{\"kind\":\"presented\",\"frames\":{frames}}}"),
                 MovieFeedbackKind::NaturalEnd => "{\"kind\":\"natural_end\"}".to_owned(),
                 MovieFeedbackKind::StartFailed => "{\"kind\":\"start_failed\"}".to_owned(),
+                MovieFeedbackKind::Omitted => "{\"kind\":\"omitted\"}".to_owned(),
             };
             format!("{{\"generation\":{},\"serial\":{},\"kind\":{kind}}}", f.generation, f.serial)
         });

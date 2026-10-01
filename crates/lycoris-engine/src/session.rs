@@ -2445,7 +2445,7 @@ pub enum SessionState {
     Closed,
 }
 
-pub const REPLAY_TRANSCRIPT_VERSION: u32 = 62;
+pub const REPLAY_TRANSCRIPT_VERSION: u32 = 63;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapReadiness {

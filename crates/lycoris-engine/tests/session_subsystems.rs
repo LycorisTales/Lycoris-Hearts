@@ -385,6 +385,11 @@ fn every_integrated_family_executes_its_representative_command() -> io::Result<(
 
     assert!(actor.render.no_render, "argument bit 7 hides");
     assert!(actor.render.inhibited, "InhibitionCharacter always runs");
+    assert_eq!(actor.ground_airborne_mask, 0);
+    assert_eq!(
+        actor.ground_effect_warmup, 3,
+        "hidden actors retain the placement warm-up"
+    );
     assert!(
         actor.render.hierarchy_transform,
         "+0x0A bit 2 is always set"

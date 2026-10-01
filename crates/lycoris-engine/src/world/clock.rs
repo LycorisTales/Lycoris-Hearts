@@ -970,6 +970,9 @@ impl super::World {
                         notes: &mut self.audio_notes,
                     };
                     self.talk.runtime.rmf_exit(&mut channel);
+                    // Step4 also issues StopTypeSe(2, 6), independently of
+                    // whether CTalk owns an open window (USA383C30).
+                    crate::message::talk::VoiceSink::stop_voice(&mut channel);
                 } else {
                     // Detached clock stepping has no asset provider, but must
                     // still release both native type-2 voice owners.

@@ -56,7 +56,7 @@ impl CampCursorLayout {
         ];
         for id in ids.into_iter().chain([
             86, 88, 92, 128, 129, 134, 135, 136, 370, 374, 376, 378, 380, 556, 558, 562, 564, 568,
-            569, 570, 714, 715, 716, 717,
+            569, 570, 714, 715, 716, 717, 530, 532, 296, 298, 316,
         ]) {
             if let Some(member) = archive.member(usize::from(id), &paf::Limits::default())? {
                 members.insert(id, Arc::new(member));
@@ -397,6 +397,10 @@ impl CampCursorLayout {
     ) -> Option<CursorObject> {
         let child = menu.status_personal?;
         let (base, entry, index, clock) = match point {
+            CampCursorPoint::SkillRow(row) => (530, 532, 4 + usize::from(row), child.list?.clock()),
+            CampCursorPoint::CommandRow(row) => {
+                (290, 292, 14 + usize::from(row), child.entry_clock())
+            }
             CampCursorPoint::EquipmentRow(row) => {
                 (140, 142, 22 + usize::from(row), child.equipment?.clock())
             }
@@ -423,6 +427,22 @@ impl CampCursorLayout {
         let mut plate = self.member(base)?.clone();
         self.replay(&mut plate, entry, clock)?;
         let mut offset = [self.alias(base, wide), 0];
+        if matches!(point, CampCursorPoint::CommandRow(_)) {
+            let list = child.list?;
+            let lift = self.offset(296, list.clock())?;
+            let drop = list
+                .exit_clock()
+                .and_then(|clock| self.offset(298, clock))
+                .unwrap_or([0, 0]);
+            for axis in 0..2 {
+                offset[axis] = offset[axis]
+                    .wrapping_add(lift[axis])
+                    .wrapping_add(drop[axis]);
+            }
+            if let Some(clock) = list.page_bits {
+                self.replay(&mut plate, 316, f32::from_bits(clock))?;
+            }
+        }
         if !matches!(point, CampCursorPoint::EquipmentRow(_))
             && let Some(volty) = child.volty
         {

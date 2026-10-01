@@ -21,6 +21,7 @@ pub mod camp_paf_window;
 pub mod camp_personal;
 pub mod camp_personal_info;
 pub mod camp_presentation;
+pub mod camp_status_lists;
 pub mod camp_window_status;
 pub mod card_cursor_layout;
 pub mod chara_put_groups;
@@ -3222,6 +3223,21 @@ impl World {
             base
         };
         let base = p10_digest::digest(&self.actors, base);
+        let base = {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-character-ground-history-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&[
+                    actor.ground_airborne_mask,
+                    actor.ground_effect_warmup,
+                    u8::from(actor.floor.touched),
+                ]);
+            }
+            hasher.finish_hex()
+        };
         let base = if self.actors.iter().any(|actor| actor.status_bit1) {
             let mut hasher = lycoris_core::sha256::Sha256::new();
             hasher.update(b"lycoris-p09-character-status-bit1-v1\0");
@@ -13009,6 +13025,19 @@ impl ScriptHost for WorldHost<'_> {
         code: u32,
         store: Option<u32>,
     ) -> Option<u32> {
+        if code == 60 {
+            // USA 286E80: getter reads collision+68 bit 1; stores and an
+            // absent character/collision object return zero.
+            return Some(if store.is_none() {
+                self.world
+                    .actors
+                    .find(character, variant)
+                    .and_then(|id| self.world.actors.get(id))
+                    .map_or(0, |actor| u32::from(actor.floor.touched))
+            } else {
+                0
+            });
+        }
         if code == 22 || code == 23 {
             if store.is_some() || character >= 305 {
                 return Some(0);

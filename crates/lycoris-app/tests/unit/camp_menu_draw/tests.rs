@@ -1,6 +1,65 @@
 use super::*;
 
 #[test]
+#[ignore = "requires game data and LYCORIS_RESEARCH_OUT"]
+fn source_leader_texture_diagnostics() -> io::Result<()> {
+    let path = |key| {
+        std::env::var_os(key)
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| io::Error::other(format!("{key} required")))
+    };
+    let source = lycoris_formats::source::open_source(
+        &path("LYCORIS_GAME_PATH")?,
+        lycoris_formats::source::DEFAULT_READ_LIMIT,
+    )?;
+    let page = CampMenuPage::load(source.as_ref(), GameBuild::Usa)?;
+    let archive = paf::read_archive(source.as_ref(), 5, MAX_PAGE_BYTES)?.unwrap();
+    let card = archive.member(252, &paf::Limits::default())?.unwrap();
+    let word = card.evaluate(0.0, [0, 0]).primitives[4].page().unwrap();
+    let mut items = Vec::new();
+    let mut images = Vec::new();
+    let mut sequence = 0;
+    let suppressed: Vec<_> = (0..23).filter(|&index| index != 4).collect();
+    emit_source_member(
+        &mut items,
+        &mut images,
+        &page,
+        &card,
+        252,
+        &mut sequence,
+        900,
+        [0, 0],
+        view::DisplayMode::SixteenNine,
+        &[4],
+        &suppressed,
+        &mut Vec::new(),
+    )?;
+    eprintln!("LEADER_ITEMS {items:?}");
+    let rgba = page.page(word.texture_slot(0, 10)).unwrap().rgba(
+        &word.binding(paf::PSMT8H),
+        MAX_PAGE_BYTES,
+        MAX_PAGE_TEXELS,
+        MAX_PAGE_BYTES,
+    )?;
+    let output = path("LYCORIS_RESEARCH_OUT")?;
+    std::fs::create_dir_all(&output)?;
+    let mut encoder = png::Encoder::new(
+        std::fs::File::create(output.join("leader-page.png"))?,
+        rgba.dimensions[0],
+        rgba.dimensions[1],
+    );
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let pixels: Vec<_> = rgba
+        .pixels
+        .iter()
+        .flat_map(|pixel| lycoris_formats::fis::AlphaScale::Host8Bit.convert(*pixel))
+        .collect();
+    encoder.write_header()?.write_image_data(&pixels)?;
+    Ok(())
+}
+
+#[test]
 fn actual_usa_card_retains_hidden_seed_until_owner_shows_object() -> io::Result<()> {
     let Some(path) = std::env::var_os("LYCORIS_GAME_SOURCE")
         .or_else(|| std::env::var_os("LYCORIS_GAME_PATH"))

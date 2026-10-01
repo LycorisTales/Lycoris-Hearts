@@ -1,4 +1,5 @@
 pub mod math;
+pub mod orbit;
 pub mod parameters;
 pub mod pool;
 pub mod random;
@@ -81,7 +82,7 @@ pub enum Diagnostic {
 
     PositionBasedColourUnported,
 
-    AngleRadiusBlockUnported,
+    InvalidAngleRadius,
 
     FilterRendererUnported,
 
@@ -610,6 +611,7 @@ impl ParticleWorld {
                 // sprite columns, all sized once at `Pool::new`.
                 engine.pool.capacity()
                     * (9 * std::mem::size_of::<Vector>()
+                        + std::mem::size_of::<Option<orbit::Orbit>>()
                         + 2 * std::mem::size_of::<[f32; 4]>()
                         + std::mem::size_of::<i32>() * 2
                         + std::mem::size_of::<f32>()
@@ -929,9 +931,10 @@ impl ParticleWorld {
         {
             engine.matrix = matrix;
         }
-        let inverse = self.engines.get(index).map_or(math::IDENTITY, |engine| {
-            math::inverse(&engine.matrix)
-        });
+        let inverse = self
+            .engines
+            .get(index)
+            .map_or(math::IDENTITY, |engine| math::inverse(&engine.matrix));
         if let Some(entry) = self.emitters.get_mut(emitter) {
             entry.frame.engine_inverse = inverse;
         }
@@ -1000,6 +1003,7 @@ impl ParticleWorld {
         );
         let engine = &mut self.engines[engine_len];
         engine.pool.position[slot] = spawned.position;
+        engine.pool.orbit[slot] = spawned.orbit;
 
         engine.pool.previous[slot] = spawned.position;
         engine.pool.colour[slot] = spawned.colour;

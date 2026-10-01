@@ -63,14 +63,23 @@ impl World {
         &mut self,
         assets: &mut dyn EventAssets,
     ) -> io::Result<()> {
-        if !self.field_active || self.map.data_map().is_none() {
+        if !self.field_active
+            || self.map.data_map().is_none()
+            || matches!(self.background_mode_low6(), Some(3..=8))
+        {
             return Ok(());
         }
 
-        self.collect_slot_order();
+        self.collect_unhalted_slot_order();
         let ids = self.stage_ids.clone();
         let mut candidates = Vec::with_capacity(ids.len());
         for actor in ids {
+            if let Some(actor) = self.actors.get_mut(actor)
+                && actor.ground_effect_warmup != 0
+            {
+                actor.ground_effect_warmup -= 1;
+                continue;
+            }
             let Some((eligible, previous, surface, gait, speed, height_window)) =
                 self.actors.get(actor).map(|actor| {
                     let flags = actor
@@ -82,8 +91,14 @@ impl World {
                     let delta = actor.animation.root_delta;
                     (
                         actor.data_attached
+                            // CharacterClone copies ordinary effect groups only;
+                            // its separate +330 ground-effect slot stays empty
+                            // (USA293D60..293EE4).
+                            && actor.clone_of.is_none()
+                            && actor.attributes.is_some_and(|facts| facts.ground_effect)
                             && actor.render.drawn(actor.data_attached)
                             && actor.floor.attribute & 2 != 0
+                            && actor.floor_hit
                             && flags & 0x40 == 0,
                         actor.ground_airborne_mask,
                         (actor.floor.land_normal & 0x0f) as u8,
@@ -96,6 +111,11 @@ impl World {
                 continue;
             };
             if !eligible {
+                // USA294910 tests ch+08 bit19. Losing ground contact clears
+                // foot history (294FD0), so a new scene cannot emit old steps.
+                if let Some(actor) = self.actors.get_mut(actor) {
+                    actor.ground_airborne_mask = 0;
+                }
                 continue;
             }
             let mut feet = [None; 4];
@@ -117,7 +137,6 @@ impl World {
         }
 
         let mut updates = Vec::with_capacity(candidates.len());
-        let mut sounds = Vec::new();
         for candidate in candidates {
             let mut heights = [None; 4];
             for lane in 0..4 {
@@ -136,13 +155,25 @@ impl World {
             let Some(id) = footstep_id(candidate.surface, candidate.gait, candidate.speed) else {
                 continue;
             };
-            for _ in 0..contacts.landed.count_ones() {
-                sounds.push(audio::AudioRequestKind::SePlay {
+            for (lane, name) in FOOT_NODES.iter().enumerate() {
+                if contacts.landed & (1 << lane) == 0 {
+                    continue;
+                }
+                // USA294F70 binds the actual foot hierarchy node, so offscreen
+                // walking loops cannot become full-volume, centred SE.
+                let spatial = self.bind_footstep_sound(
+                    assets,
+                    candidate.actor,
+                    *name,
+                    lane as u8,
+                    0x4000_0000,
+                )?;
+                self.push_audio_request(audio::AudioRequestKind::SePlay {
                     bank: 8,
                     id,
                     packed: 0x4000_0000,
                     positional: true,
-                    spatial: None,
+                    spatial,
                     params: audio::SeParams {
                         p5: 0,
                         p6: 0x20,
@@ -156,9 +187,6 @@ impl World {
             if let Some(actor) = self.actors.get_mut(actor) {
                 actor.ground_airborne_mask = airborne;
             }
-        }
-        for sound in sounds {
-            self.push_audio_request(sound);
         }
         Ok(())
     }

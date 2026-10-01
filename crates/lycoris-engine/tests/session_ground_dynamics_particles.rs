@@ -272,6 +272,7 @@ fn synthetic_rig() -> io::Result<DynamicsRig> {
 /// statement about the two generators rather than about the volume.
 fn synthetic_emitter() -> EmitterParameters {
     EmitterParameters {
+        orbit: Default::default(),
         mesh_normal_push: 0.0,
         partner_node: -1,
         // No inherit chain: the enable bytes clear, no repeat cycle (the
@@ -1172,8 +1173,11 @@ fn strict_particle_guards_require_an_active_consumer() -> io::Result<()> {
     let mut birth = synthetic_emitter();
     birth.renderer = 3;
     birth.angle_radius_enabled = true;
-    let birth = run(birth)?.expect("reached angle/radius birth must stop");
-    assert_eq!(birth.finding, "PA02");
+    assert_eq!(
+        run(birth)?,
+        None,
+        "native angle/radius birth is implemented"
+    );
 
     let mut plane = synthetic_emitter();
     plane.renderer = 3;
@@ -1623,7 +1627,7 @@ fn map_particles_publish_once_per_engine_and_replay_from_a_checkpoint() -> io::R
     assert!(checkpoint.retained_bytes() >= pack.retained_bytes());
     assert_eq!(checkpoint.particle_observed_map, Some(300));
     assert!(checkpoint.map_particle_owner.is_some());
-    let replay = session.seek(Tick(37), |_| false)?;
+    session.seek(Tick(37), |_| false)?;
     assert_eq!(snapshot(&session, 37)?.digest(), expected.digest());
     let restored = session
         .world()

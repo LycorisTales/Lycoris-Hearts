@@ -898,6 +898,11 @@ impl TalkRuntime {
     }
 
     pub(crate) fn rmf_exit(&mut self, voice: &mut dyn VoiceSink) {
+        // USA2EBE3C: an already closed CTalk (+B5 == -1) owns nothing.
+        // In particular, time-change cleanup must not lower an event's obi.
+        if !self.window_open() {
+            return;
+        }
         voice.stop_voice();
         self.file_slot = -1;
         self.text_slot = -1;

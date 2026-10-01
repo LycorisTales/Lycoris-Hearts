@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn completed_script_movie_releases_picture_and_saved_media_ownership() {
+    let mut workspace = MovieWorkspace::default();
+    workspace.script_token = Some(crate::movie_service::ScriptOwnerToken {
+        session_generation: 1,
+        request_serial: 1,
+    });
+    assert!(workspace.script_picture_pending_or_owned());
+    workspace.script_terminal_sent = true;
+    assert!(!workspace.script_picture_pending_or_owned());
+    assert!(workspace.capture_media_state().unwrap().is_none());
+}
+
+#[test]
 fn primary_movie_policy_omits_only_admitted_usa_attract_without_decoder_or_paint()
 -> Result<(), String> {
     use crate::audio_language::PrimaryMoviePolicy;

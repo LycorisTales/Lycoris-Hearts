@@ -89,6 +89,85 @@ fn point_emitter() -> Payload {
         .float(off::RATE_PERCENT, 100.0)
 }
 
+#[test]
+fn radial_birth_uses_all_six_native_blocks_in_rng_order() -> io::Result<()> {
+    let mut payload = point_emitter()
+        .byte(off::KIND, 3)
+        .byte(off::ANGLE_RADIUS_ENABLE, 1);
+    let blocks = [
+        (0x77, 0xbc, 0xc4, 2),
+        (0xe8, 0xcc, 0xd8, 3),
+        (0xea, 0x110, 0x118, 2),
+        (0xeb, 0x120, 0x12c, 3),
+        (0x141, 0x160, 0x168, 2),
+        (0x142, 0x170, 0x17c, 3),
+    ];
+    for (index, &(mode, base, range, lanes)) in blocks.iter().enumerate() {
+        payload = payload.byte(mode, 1);
+        for lane in 0..lanes {
+            payload = payload
+                .float(base + lane * 4, index as f32)
+                .float(range + lane * 4, 2.0);
+        }
+    }
+    let parameters = payload.decode()?;
+    let mut random = ParticleRandom::new(41, 17);
+    let mut diagnostics = Vec::new();
+    let spawned = spawn::finish(
+        &parameters,
+        &spawn::BirthFrame::default(),
+        [0.0; 4],
+        [0.0; 4],
+        &mut random,
+        &mut diagnostics,
+    );
+    let orbit = spawned.orbit.expect("radial element");
+    let mut reference = ReferenceLcg(41);
+    for (index, &(_, _, _, lanes)) in blocks.iter().enumerate() {
+        for lane in 0..lanes {
+            assert_eq!(
+                orbit.values[index][lane].to_bits(),
+                reference.ranged(index as f32, 2.0).to_bits()
+            );
+        }
+    }
+    assert_eq!(random.take_counts(), DrawCounts { fast: 15, knuth: 0 });
+    assert_eq!(spawn::spawn_fast_draws(&parameters), 15);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+#[test]
+fn radial_motion_adds_offset_difference_and_uses_old_speed() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::KIND, 3)
+        .byte(off::ANGLE_RADIUS_ENABLE, 1)
+        .float(0xcc, 10.0)
+        .float(0x120, 2.0)
+        .float(0x170, 4.0)
+        .decode()?;
+    let mut orbit = lycoris_engine::particles::orbit::Orbit::birth(
+        &parameters,
+        &mut ParticleRandom::new(1, 2),
+    )?;
+    let before = orbit.previous[0];
+    let delta = orbit.advance(0.5)?;
+    assert_eq!(orbit.values[1][0], 11.0);
+    assert_eq!(orbit.values[3][0], 4.0);
+    assert_eq!(delta[0], orbit.previous[0] - before);
+    let mut pool = Pool::new(1)?;
+    let slot = pool.allocate().unwrap();
+    pool.orbit[slot] = Some(orbit);
+    pool.velocity[slot] = [3.0, 0.0, 0.0, 0.0];
+    let mut restored = pool.clone();
+    step::step_motion(&mut pool, slot, 0.5, false, Life::Never, 0.0);
+    step::step_motion(&mut restored, slot, 0.5, false, Life::Never, 0.0);
+    assert_eq!(pool.position, restored.position);
+    assert!((pool.position[slot][0] - 3.5).abs() < 0.00001);
+    assert_eq!(&pool.position[slot][..3], &pool.travel[slot][..3]);
+    Ok(())
+}
+
 fn one_record_sequence(duration_ticks: f32) -> Vec<SpriteRecord> {
     vec![SpriteRecord {
         p0: [-1.0, -1.0, 0.0, duration_ticks],

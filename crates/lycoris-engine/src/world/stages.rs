@@ -135,6 +135,9 @@ impl World {
                     actor.set_local_posture(posture);
                 }
 
+                // USA29F4AC..29F530 publishes ch+0C bit1 every rotation Run.
+                // Type6 flags4/8 wait on it before starting a scripted walk.
+                actor.status_bit1 = actor.rotate.rotation_pending();
                 if movement_angle_limit.is_some_and(|limit| !actor.rotate.movement_allowed(limit)) {
                     actor.animation.root_delta = [0.0; 3];
                 }
@@ -610,6 +613,10 @@ impl World {
         assets: &mut dyn EventAssets,
         sync: f32,
     ) -> io::Result<()> {
+        // CChrCollisionManager::FirstSetting, USA2A1BEC..2A1C04.
+        for actor in self.actors.iter_mut() {
+            actor.floor.touched = false;
+        }
         if self.field_active
             && let Some(map) = self.map.data_map()
         {
@@ -705,6 +712,8 @@ impl World {
                 return Err(fault.into_error());
             }
             let outcome = character_run_field(&mut actor.floor, &input, &collision, &mut query)?;
+            let contacted = outcome.character_contacts;
+            let player = actor.number == u32::from(self.policy.current_character);
             let moved = outcome.differ[1].to_bits() != input.differ[1].to_bits();
             // Re-grounded: the follow is armed, a landscape exists and the cast
             // answered, so this actor's Y **is** the surface's this Run —
@@ -740,6 +749,23 @@ impl World {
             }
             if outcomes.len() < ACTOR_SLOTS {
                 outcomes.push((id, outcome.diagnostics));
+            }
+            // USA2A27E4 and2A2950 set the other actor when this is the hero,
+            // or this actor when the hit character is the hero.
+            for slot in contacted.into_iter().flatten() {
+                if let Some(other) = self.actors.id_at_index(slot) {
+                    if player {
+                        if let Some(actor) = self.actors.get_mut(other) {
+                            actor.floor.touched = true;
+                        }
+                    } else if self.actors.get(other).is_some_and(|actor| {
+                        actor.number == u32::from(self.policy.current_character)
+                    }) {
+                        if let Some(actor) = self.actors.get_mut(id) {
+                            actor.floor.touched = true;
+                        }
+                    }
+                }
             }
         }
         for start in land_events {
@@ -1205,7 +1231,7 @@ impl World {
         for diagnostic in diagnostics {
             if matches!(
                 diagnostic,
-                crate::particles::Diagnostic::AngleRadiusBlockUnported
+                crate::particles::Diagnostic::InvalidAngleRadius
                     | crate::particles::Diagnostic::LaunchNormalUnported
                     | crate::particles::Diagnostic::PositionBasedColourUnported
             ) {

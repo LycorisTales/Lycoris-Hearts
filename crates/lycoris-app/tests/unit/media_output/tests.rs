@@ -389,7 +389,8 @@ fn sac_starts_only_after_the_ordered_0x4800_compressed_byte_signal()
 }
 
 #[test]
-fn restored_event_waits_for_pcm_or_ordered_empty_eof() -> Result<(), Box<dyn std::error::Error>> {
+fn cancelled_movie_preparation_preserves_the_running_event_queue()
+-> Result<(), Box<dyn std::error::Error>> {
     for empty_eof in [false, true] {
         let facts = Arc::new(FakeFacts::default());
         let output = MediaOutput::with_sink(
@@ -401,6 +402,17 @@ fn restored_event_waits_for_pcm_or_ordered_empty_eof() -> Result<(), Box<dyn std
         assert!(event.submit(1, &[[11, -11]; 1_024])?.accepted());
         event.start()?;
         client.claim_movie_with_config(7, MediaOutputConfig::default())?;
+        assert!(client.pause_movie(7)?, "pause owns a still-preparing epoch");
+        assert_eq!(
+            client.submit_movie(&movie_block(7, 0, 22))?,
+            MovieSubmit::Paused
+        );
+        assert_eq!(
+            facts.pause_calls.load(Ordering::Relaxed),
+            0,
+            "pausing a pending movie must not pause the running event endpoint"
+        );
+        assert!(client.resume_movie(7)?);
         assert!(client.release_movie(7)?);
         assert_eq!(facts.starts.load(Ordering::Relaxed), 1);
         event.pause()?;
@@ -409,7 +421,7 @@ fn restored_event_waits_for_pcm_or_ordered_empty_eof() -> Result<(), Box<dyn std
         assert_eq!(client.counters().device_missing_frames, 0);
         if empty_eof {
             assert!(event.finish()?);
-            assert_eq!(facts.first_start_queued.load(Ordering::Relaxed), 0);
+            assert_eq!(facts.first_start_queued.load(Ordering::Relaxed), 1_024);
         } else {
             event.pause()?;
             assert!(event.submit(1, &[[33, -33]; 1_024])?.accepted());
@@ -418,7 +430,7 @@ fn restored_event_waits_for_pcm_or_ordered_empty_eof() -> Result<(), Box<dyn std
             assert_eq!(facts.first_start_queued.load(Ordering::Relaxed), 1_024);
             assert!(event.finish()?);
         }
-        assert_eq!(facts.starts.load(Ordering::Relaxed), 2);
+        assert_eq!(facts.starts.load(Ordering::Relaxed), 1);
         assert_eq!(client.counters().device_missing_frames, 0);
         assert_eq!(client.counters().device_underrun_chunks, 0);
         assert!(event.drained()?);
@@ -457,9 +469,21 @@ fn event_movie_event_switch_refuses_stale_blocks_and_restores_the_event()
         .samples
         .lock()
         .map_err(|_| io::Error::other("fake sample state poisoned"))?;
-    assert_eq!(samples.as_slice(), &[[11, -11], [22, -22], [33, -33]]);
+    // The fake records submissions, including PCM replaced at ownership
+    // handoff. The movie sample mixes with the unconsumed first event sample.
+    assert_eq!(
+        samples.as_slice(),
+        &[
+            [11, -11],
+            [99, -99],
+            [33, -33],
+            [11, -11],
+            [99, -99],
+            [33, -33]
+        ]
+    );
     let counters = client.counters();
-    assert_eq!(counters.event_frames_suppressed, 1);
+    assert_eq!(counters.event_frames_suppressed, 0);
     assert_eq!(counters.stale_movie_blocks, 2);
     Ok(())
 }
@@ -501,6 +525,64 @@ fn movie_submission_reports_backpressure_without_consuming_the_block()
     );
     assert_eq!(client.counters().movie_blocks_backpressured, 1);
     assert_eq!(client.counters().movie_prime_failures, 0);
+    Ok(())
+}
+
+#[test]
+fn movie_mix_preserves_event_clock_and_unconsumed_tail() -> Result<(), Box<dyn std::error::Error>> {
+    let facts = Arc::new(FakeFacts::default());
+    let output = MediaOutput::with_sink(
+        FakeSink::new(Arc::clone(&facts), MEDIA_QUEUE_FRAMES),
+        MediaOutputConfig::default(),
+    );
+    let client = output.client();
+    let (mut event, _) = client.event_sink(MediaOutputConfig::default(), 1)?;
+    assert!(event.submit(1, &[[100, -100]; 1_600])?.accepted());
+    event.start()?; // consumes 480 event frames
+    client.claim_movie_with_config(7, MediaOutputConfig::default())?;
+    assert!(matches!(client.selector(), MediaSelector::Event { .. }));
+    // A restored movie can start far beyond the event route's local origin.
+    let block = movie_frames_block(7, 96_000, 800, 20, MovieAudioCodec::Sac, true);
+    assert_eq!(
+        client.submit_movie(&block)?,
+        MovieSubmit::Accepted { frames: 800 }
+    );
+    assert_eq!(&facts.samples.lock().unwrap()[1_600..], &[[120, -120]; 800]);
+    assert_eq!(event.consumed_timeline_sample(), 960);
+    assert!(client.finish_movie(7)?);
+    assert_eq!(event.consumed_timeline_sample(), 1_280);
+    assert!(client.release_movie(7)?);
+    assert_eq!(&facts.samples.lock().unwrap()[2_400..], &[[100, -100]; 320]);
+    assert_eq!(event.cursor(), 1_600);
+    assert_eq!(client.counters().event_frames_suppressed, 0);
+    Ok(())
+}
+
+#[test]
+fn event_reprime_discards_old_pcm_before_movie_mix() -> Result<(), Box<dyn std::error::Error>> {
+    let facts = Arc::new(FakeFacts::default());
+    let output = MediaOutput::with_sink(
+        FakeSink::new(Arc::clone(&facts), MEDIA_QUEUE_FRAMES),
+        MediaOutputConfig::default(),
+    );
+    let client = output.client();
+    let (mut event, _) = client.event_sink(MediaOutputConfig::default(), 1)?;
+    assert!(event.submit(1, &[[100, -100]; 800])?.accepted());
+    let gap = event.reprime_at(8_000)?;
+    assert!(
+        event
+            .submit(gap.generation_after, &[[300, -300]; 800])?
+            .accepted()
+    );
+    client.claim_movie_with_config(1, MediaOutputConfig::default())?;
+    assert_eq!(
+        client.submit_movie(&movie_block(1, 0, 20))?,
+        MovieSubmit::Accepted { frames: 1 }
+    );
+    assert_eq!(
+        facts.samples.lock().unwrap().last().copied(),
+        Some([320, -320])
+    );
     Ok(())
 }
 

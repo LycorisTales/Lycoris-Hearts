@@ -75,6 +75,7 @@ impl EventAssets for ModelAssets {
                 eye_control: selector != Some(43),
                 expressions: expressions_of(selector),
                 ground_sound_flags: 0,
+                ground_effect: false,
             },
         }))
     }

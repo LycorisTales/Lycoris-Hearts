@@ -30,6 +30,29 @@ struct NoAssets;
 impl EventAssets for NoAssets {}
 
 #[test]
+fn parameter_60_reads_player_contact_and_ignores_stores_in_both_builds() -> io::Result<()> {
+    for build in [GameBuild::Usa, GameBuild::Japan] {
+        let mut world = World::new(build, PlaybackPolicy::default());
+        let CreateOutcome::Created(id) = world.actors.create(7, 0, None, 0)? else {
+            unreachable!()
+        };
+        world.actors.get_mut(id).unwrap().floor.touched = true;
+        let mut assets = NoAssets;
+        let mut host = WorldHost {
+            world: &mut world,
+            assets: &mut assets,
+        };
+        assert_eq!(host.character_parameter(7, 0, 60, None), Some(1));
+        assert_eq!(host.character_parameter(7, 0, 60, Some(0)), Some(0));
+        assert_eq!(host.character_parameter(7, 0, 60, None), Some(1));
+        assert_eq!(host.character_parameter(8, 0, 60, None), Some(0));
+        host.world.actors.get_mut(id).unwrap().floor.touched = false;
+        assert_eq!(host.character_parameter(7, 0, 60, None), Some(0));
+    }
+    Ok(())
+}
+
+#[test]
 fn world_host_exposes_policy_without_claiming_to_own_unknown_state() {
     for alternate in [false, true] {
         let mut world = World::new(

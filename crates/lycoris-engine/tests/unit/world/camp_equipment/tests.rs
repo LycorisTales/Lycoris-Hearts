@@ -35,6 +35,82 @@ fn fixture() -> io::Result<World> {
 }
 
 #[test]
+fn skill_selection_saves_old_progress_clamps_new_rank_and_replaces_effects() -> io::Result<()> {
+    use super::super::special_effects::SpecialEffectCollection;
+    use crate::{flags::EventFlags, interpreter::Interpreter, rng::EngineRandom};
+    let mut world = fixture()?;
+    world
+        .session_seed
+        .as_mut()
+        .unwrap()
+        .state
+        .people
+        .get_mut(1)
+        .unwrap()
+        .prefix_mut()[0x58..0x5b]
+        .copy_from_slice(&[1, 2, 47]);
+    let mut effects = SpecialEffectCollection {
+        equipment_owned: true,
+        skill_parameters: vec![[0x18, 0, 0, 0, 0, 0], [0x19, 0, 0, 0, 0, 0]],
+        ..Default::default()
+    };
+    effects.install_character_skill(&mut world.session_seed.as_mut().unwrap().state, 1)?;
+    world.special_effects = Some(effects);
+    let mut flags = EventFlags::from_words([0; 256]);
+    for bit in 0..3 {
+        flags.set(1803 + bit, true);
+    }
+    for bit in 0..8 {
+        flags.set(4008 + bit, true);
+    }
+    let mut interpreter = Interpreter::new(flags, EngineRandom::from_seed(1));
+    world.equip_camp_skill(&mut interpreter, 2)?;
+    let person = world
+        .session_seed
+        .as_ref()
+        .unwrap()
+        .state
+        .people
+        .get(1)
+        .unwrap();
+    assert_eq!(&person.prefix()[0x58..0x5b], &[2, 5, 160]);
+    let read = |base: u32, count: u32| {
+        (0..count).fold(0u8, |v, bit| {
+            v | (u8::from(interpreter.flags.get(base + bit)) << bit)
+        })
+    };
+    assert_eq!(read(1800, 3), 2);
+    assert_eq!(read(4000, 8), 47);
+    let effects = world
+        .special_effects
+        .as_ref()
+        .unwrap()
+        .for_character(1, 0)
+        .unwrap();
+    assert!(!effects.contains(0xc018, 0xffff));
+    assert!(effects.contains(0xc019, 0xffff));
+    Ok(())
+}
+
+#[test]
+fn commands_use_native_unlock_flags_and_empty_pages_remain_cancellable() {
+    use super::super::camp_status_lists::PersonalList;
+    let mut flags = crate::flags::EventFlags::from_words([0; 256]);
+    flags.set(951, true);
+    flags.set(958, true);
+    flags.set(959, true);
+    let first = PersonalList::new(false, 0, &flags);
+    let second = PersonalList::new(false, 1, &flags);
+    assert_eq!(&first.ids[..usize::from(first.count)], &[1, 8]);
+    assert_eq!(&second.ids[..usize::from(second.count)], &[9]);
+    let mut empty = PersonalList::new(true, 0, &flags);
+    assert_eq!(empty.id(), None);
+    assert!(!empty.accepts_input());
+    empty.tick(9.0);
+    assert!(empty.accepts_input());
+}
+
+#[test]
 fn missing_host_effect_manager_is_not_evidence_of_no_native_effect() -> io::Result<()> {
     struct Assets;
     impl super::super::EventAssets for Assets {}

@@ -2042,6 +2042,11 @@ impl World {
                 };
                 if let Some(entry) = self.actors.get_mut(id) {
                     entry.render.inhibited = true;
+                    // USA290110: a scripted placement invalidates the old
+                    // floor height and arms three ground-effect Runs of rest.
+                    entry.floor.last_height = crate::movement::FOLLOW_OFF_HEIGHT;
+                    entry.ground_airborne_mask = 0;
+                    entry.ground_effect_warmup = 3;
                 }
                 Ok(true)
             }

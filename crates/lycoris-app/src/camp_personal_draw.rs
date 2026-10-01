@@ -78,6 +78,18 @@ pub struct CampPersonalPage {
     skills: CampSkillMessages,
     labels: ItemDescriptions,
     tactics_names: ItemDescriptions,
+    tactics_descriptions: ItemDescriptions,
+    skill_list: [paf::Paf; 3],
+    skill_scroll: [paf::Paf; 3],
+    skill_info: [paf::Paf; 3],
+    skill_info_alias: i16,
+    skill_list_alias: i16,
+    command_lift: paf::Paf,
+    command_drop: paf::Paf,
+    command_page: paf::Paf,
+    command_scroll: [paf::Paf; 3],
+    command_detail: [paf::Paf; 3],
+    command_detail_alias: i16,
     thresholds: Vec<i32>,
     technique_archive: TechniqueArchive,
     build: GameBuild,
@@ -223,6 +235,32 @@ impl CampPersonalPage {
             skills: CampSkillMessages::load(source, build)?,
             labels,
             tactics_names,
+            tactics_descriptions: ItemDescriptions::load_member(source, build, 1, 4)?,
+            skill_list: [member(530)?, member(532)?, member(534)?],
+            skill_scroll: [member(536)?, member(538)?, member(540)?],
+            skill_info: [member(102)?, member(100)?, member(132)?],
+            skill_info_alias: if kods.has_second_table {
+                kods.raw(102, true)? as i16
+            } else {
+                0
+            },
+            skill_list_alias: if kods.has_second_table {
+                kods.raw(530, true)? as i16
+            } else {
+                0
+            },
+            command_lift: member(296)?,
+            command_page: member(316)?,
+            // CCampOrderListWindow::Init: reset +FC=314, down +F4=300,
+            // up +F8=302 (USA 3FBE64..3FBE94).
+            command_scroll: [member(314)?, member(300)?, member(302)?],
+            command_detail: [member(524)?, member(6)?, member(8)?],
+            command_detail_alias: if kods.has_second_table {
+                kods.raw(524, true)? as i16
+            } else {
+                0
+            },
+            command_drop: member(298)?,
             thresholds: camp_dynamic_draw::load_experience_thresholds(source)?,
             technique_archive: TechniqueArchive::load(source)?,
             build,
@@ -628,7 +666,7 @@ fn draw_equipment_list(
             sequence,
         )?;
     }
-    draw_equipment_hand(items, images, page, &plate, list, mode, sequence)?;
+    draw_list_hand(items, images, page, &plate, &list.hand, 4, mode, sequence)?;
     let exit = list
         .exit_clock()
         .map_or([0, 0], |clock| paf_offset(&page.equip_exit, clock));
@@ -637,32 +675,34 @@ fn draw_equipment_list(
     Ok(())
 }
 
-fn draw_equipment_hand(
+#[allow(clippy::too_many_arguments)]
+fn draw_list_hand(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
     page: &CampPersonalPage,
     list_plate: &paf::Paf,
-    list: &lycoris_engine::world::camp_equipment::PersonalEquipment,
+    hand_state: &lycoris_engine::world::camp_equipment::EquipmentScrollHand,
+    first_index: usize,
     mode: DisplayMode,
     sequence: &mut u32,
 ) -> io::Result<()> {
-    let x = f32::from_bits(list.hand.x_bits);
+    let x = f32::from_bits(hand_state.x_bits);
     if x == -42.0 {
         return Ok(());
     }
     let mut hand = page.equip_hand[2].clone();
-    if list.hand.animation != 4 {
+    if hand_state.animation != 4 {
         replay_paf_animation(
             &mut hand,
-            &page.equip_hand[usize::from(list.hand.animation / 2)],
-            f32::from_bits(list.hand.clock_bits) % 4.0,
+            &page.equip_hand[usize::from(hand_state.animation / 2)],
+            f32::from_bits(hand_state.clock_bits) % 4.0,
         );
     }
     let hand_prims = hand.evaluate(0.0, [0, 0]);
     let primitive = &hand_prims.primitives[1];
     let window_prims = primitives(list_plate);
     let window = window_prims[1];
-    let first = window_prims[4];
+    let first = window_prims[first_index];
     let size = primitive
         .size
         .ok_or_else(|| io::Error::other("PAF364 hand size absent"))?;
@@ -672,7 +712,7 @@ fn draw_equipment_hand(
             .trunc() as i16,
         (f32::from(first.position[1])
             - (((f32::from(first.size[1]) * first.scale[1]) as i32) >> 2) as f32
-            + f32::from_bits(list.hand.y_bits))
+            + f32::from_bits(hand_state.y_bits))
         .trunc() as i16,
     ];
     let word = primitive
@@ -1228,6 +1268,34 @@ pub(crate) fn point_cursor_object(
         return crate::camp_cursor_draw::CursorObject::from_primitive(&object, [alias, 0]);
     }
     let (nested, focus, listed) = match point {
+        CampCursorPoint::SkillRow(row) | CampCursorPoint::CommandRow(row) => {
+            let list = child.list?;
+            let mut member = if list.skills {
+                page.skill_list[0].clone()
+            } else {
+                page.commands.clone()
+            };
+            let (alias, index) = if list.skills {
+                replay_paf_animation(&mut member, &page.skill_list[1], list.clock());
+                (page.skill_list_alias, 4 + usize::from(row))
+            } else {
+                replay_paf_animation(&mut member, &page.commands_entry, child.entry_clock());
+                replay_paf_animation(&mut member, &page.command_lift, list.clock());
+                (page.aliases[3], 14 + usize::from(row))
+            };
+            let object = member.evaluate(0.0, [0, 0]).primitives.get(index)?.clone();
+            return crate::camp_cursor_draw::CursorObject::from_primitive(
+                &object,
+                [
+                    if mode == DisplayMode::SixteenNine {
+                        alias
+                    } else {
+                        0
+                    },
+                    0,
+                ],
+            );
+        }
         CampCursorPoint::Personal(focus) => (None, focus, None),
         CampCursorPoint::Volty(row) => (Some(row), 13, None),
 
@@ -1835,6 +1903,23 @@ pub fn draw(
     const COMMANDS_PENDING_INDICES: &[usize] = &[
         3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
     ];
+    if let Some(list) = child.list.filter(|list| !list.skills) {
+        if let Some((_, down, clock)) = list.scroll {
+            replay_paf_animation(&mut commands, &page.command_scroll[0], 0.0);
+            replay_paf_animation(
+                &mut commands,
+                &page.command_scroll[if down { 1 } else { 2 }],
+                f32::from_bits(clock),
+            );
+        }
+        replay_paf_animation(&mut commands, &page.command_lift, list.clock());
+        if let Some(clock) = list.page_bits {
+            replay_paf_animation(&mut commands, &page.command_page, f32::from_bits(clock));
+        }
+        if let Some(clock) = list.exit_clock() {
+            replay_paf_animation(&mut commands, &page.command_drop, clock);
+        }
+    }
     draw_shell(
         items,
         images,
@@ -1873,8 +1958,19 @@ pub fn draw(
         4,
         if facts.commands.page != 0 { 42 } else { 43 },
     )?;
-    for row in 0..8usize {
-        let list_index = usize::from(facts.commands.scroll) + row;
+    let mut command_rows: Vec<_> = (usize::from(facts.commands.scroll)
+        ..usize::from(facts.commands.count))
+        .take(8)
+        .collect();
+    if let Some(list) = child.list.filter(|list| !list.skills)
+        && let Some((old_top, down, _)) = list.scroll
+    {
+        command_rows = (usize::from(old_top)..usize::from(list.count))
+            .take(8)
+            .collect();
+        command_rows.push(usize::from(if down { list.top + 7 } else { list.top }));
+    }
+    for (row, list_index) in command_rows.into_iter().enumerate() {
         if list_index >= usize::from(facts.commands.count) {
             break;
         }
@@ -1913,6 +2009,18 @@ pub fn draw(
             diagnostics,
         )?;
         camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &commands, index);
+    }
+    if let Some(list) = child.list.filter(|list| !list.skills) {
+        draw_list_hand(
+            items,
+            images,
+            page,
+            &commands,
+            &list.hand,
+            5,
+            mode,
+            &mut sequence,
+        )?;
     }
     match section_exit_offset(&page.section_exits[2], &child, PersonalSection::Commands) {
         Some(offset) => translate_items(&mut items[member_start..], offset, mode),
@@ -2110,6 +2218,103 @@ pub fn draw(
             diagnostics,
         )?;
     }
+    if let Some(list) = child.list.filter(|list| list.skills) {
+        draw_skill_list(
+            items,
+            images,
+            page,
+            font,
+            raster,
+            list,
+            mode,
+            &mut sequence,
+            diagnostics,
+        )?;
+        if let Some(id) = list.id() {
+            let start = items.len();
+            let mut plate = page.skill_info[0].clone();
+            replay_paf_animation(&mut plate, &page.skill_info[1], list.clock());
+            if let Some(clock) = list.exit_clock() {
+                replay_paf_animation(&mut plate, &page.skill_info[2], clock);
+            }
+            draw_shell(
+                items,
+                images,
+                page,
+                &plate,
+                mode,
+                &[2],
+                &mut sequence,
+                diagnostics,
+            )?;
+            crate::camp_items_draw::draw_packet_coloured(
+                items,
+                images,
+                font,
+                raster,
+                &plate,
+                3,
+                page.skill_descriptions.packet(u16::from(id - 1)),
+                page.skill_descriptions.local_tiles(),
+                [0, 0],
+                FIRST_KEY + 0x1e00_0000 + (u64::from(id) << 8),
+                mode,
+                Some(28),
+                None,
+                &mut sequence,
+                diagnostics,
+            )?;
+            shift_member(&mut items[start..], page.skill_info_alias, mode);
+        }
+    }
+    if let Some(list) = child.list.filter(|list| !list.skills)
+        && let Some(id) = list.id()
+        && (list.detail_bits.is_some() || list.detail_exit_bits.is_some())
+    {
+        let mut detail = page.command_detail[0].clone();
+        replay_paf_animation(
+            &mut detail,
+            &page.command_detail[1],
+            list.detail_bits.map(f32::from_bits).unwrap_or(9.0),
+        );
+        if let Some(clock) = list.detail_exit_bits {
+            replay_paf_animation(&mut detail, &page.command_detail[2], f32::from_bits(clock));
+        }
+        let start = items.len();
+        draw_shell(
+            items,
+            images,
+            page,
+            &detail,
+            mode,
+            &[2, 4, 5, 6],
+            &mut sequence,
+            diagnostics,
+        )?;
+        for (object, messages, pitch) in [
+            (3, &page.tactics_names, None),
+            (5, &page.tactics_descriptions, Some(32)),
+        ] {
+            crate::camp_items_draw::draw_packet_coloured(
+                items,
+                images,
+                font,
+                raster,
+                &detail,
+                object,
+                messages.packet(u16::from(id)),
+                messages.local_tiles(),
+                [0, 0],
+                FIRST_KEY + 0x1d00_0000 + (u64::from(id) << 8) + object as u64,
+                mode,
+                pitch,
+                None,
+                &mut sequence,
+                diagnostics,
+            )?;
+        }
+        shift_member(&mut items[start..], page.command_detail_alias, mode);
+    }
     for info in [child.info.departing, child.info.active]
         .into_iter()
         .flatten()
@@ -2130,6 +2335,122 @@ pub fn draw(
         facts.character,facts.stats.hp,facts.stats.max_hp,facts.stats.strength,facts.stats.defense,
         facts.stats.evasion,facts.stats.luck,items.len()-before));
     Ok(items.len() - before)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_skill_list(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampPersonalPage,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    list: lycoris_engine::world::camp_status_lists::PersonalList,
+    mode: DisplayMode,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    let start = items.len();
+    let mut plate = page.skill_list[0].clone();
+    replay_paf_animation(&mut plate, &page.skill_list[1], list.clock());
+    let mut rows: Vec<_> = (usize::from(list.top)..usize::from(list.count))
+        .take(8)
+        .collect();
+    if let Some((old_top, down, clock)) = list.scroll {
+        replay_paf_animation(&mut plate, &page.skill_scroll[0], 0.0);
+        replay_paf_animation(
+            &mut plate,
+            &page.skill_scroll[if down { 1 } else { 2 }],
+            f32::from_bits(clock),
+        );
+        rows = (usize::from(old_top)..usize::from(list.count))
+            .take(8)
+            .collect();
+        rows.push(usize::from(if down { list.top + 7 } else { list.top }));
+    }
+    if let Some(clock) = list.exit_clock() {
+        replay_paf_animation(&mut plate, &page.skill_list[2], clock);
+    }
+    // USA3FAE88: names are objects14..21, five rank stars per row
+    // start at object23. Objects4/68 bind the camp headings34/35.
+    let mut hidden: Vec<_> = (13..67).collect();
+    hidden.extend([3, 67]);
+    draw_shell(
+        items,
+        images,
+        page,
+        &plate,
+        mode,
+        &hidden,
+        sequence,
+        diagnostics,
+    )?;
+    for (index, packet) in [(3, 34), (67, 35)] {
+        draw_label(
+            items,
+            images,
+            page,
+            &plate,
+            font,
+            raster,
+            mode,
+            sequence,
+            diagnostics,
+            index,
+            packet,
+        )?;
+    }
+    for (row, index) in rows.into_iter().enumerate() {
+        let id = list.ids[index];
+        crate::camp_items_draw::draw_packet_coloured(
+            items,
+            images,
+            font,
+            raster,
+            &plate,
+            14 + row,
+            page.skills.packet(id),
+            page.skills.local_tiles(),
+            [0, 0],
+            FIRST_KEY + 0x1c00_0000 + (u64::from(id) << 8),
+            mode,
+            None,
+            None,
+            sequence,
+            diagnostics,
+        )?;
+        for star in 0..5usize {
+            let colour = if list.ranks[index] >= 5 {
+                Some(0x8005_3264)
+            } else if star < usize::from(list.ranks[index]) {
+                Some(0x8000_6480)
+            } else {
+                None
+            };
+            let before = items.len();
+            camp_dynamic_draw::draw_source_object(
+                items,
+                images,
+                page.page(11)
+                    .ok_or_else(|| io::Error::other("skill star texture absent"))?,
+                &plate,
+                22 + row * 5 + star,
+                [0, 0],
+                None,
+                colour,
+                sequence,
+                diagnostics,
+            )?;
+            camp_dynamic_draw::widen_native_primitive(
+                &mut items[before..],
+                mode,
+                &plate,
+                22 + row * 5 + star,
+            );
+        }
+    }
+    draw_list_hand(items, images, page, &plate, &list.hand, 13, mode, sequence)?;
+    shift_member(&mut items[start..], page.skill_list_alias, mode);
+    Ok(())
 }
 
 /// USA402EB0 binds object2 to skill/item/technique descriptions, pitch28.

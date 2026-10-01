@@ -91,7 +91,6 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let tex_size=vec2<f32>(textureDimensions(image,0));
     let footprint_tex=max(length(dpdx(input.uv)*tex_size),length(dpdy(input.uv)*tex_size));
     let script_linear=select((input.flags & 256u)!=0u,(input.flags & 512u)!=0u,footprint_tex>1.0);
-    let script_filtered=textureSample(image,field_sampler,input.uv)*GS_MAX;
     // The field read and its two screen-space derivatives are computed for
     // every fragment, before any branch: `textureSample` and `fwidth` have to
     // sit in uniform control flow, and `flags` is a flat per-vertex word that
@@ -104,6 +103,10 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let low = min(input.uv_rect.xy, input.uv_rect.zw) + half_texel;
     let high = max(input.uv_rect.xy, input.uv_rect.zw) - half_texel;
     let held = clamp(input.uv, min(low, high), max(low, high));
+    // At native resolution the sprite samples its own texel centres. Higher
+    // desktop resolutions add samples along its boundary: keep their linear
+    // footprint inside the authored window, away from neighbouring atlas art.
+    let script_filtered=textureSample(image,field_sampler,held)*GS_MAX;
     let raw = textureSample(image, field_sampler, held).r;
     // Cell units, negative inside the fill: `font_glyphs::decode_distance`.
     let distance = (raw * 2.0 - 1.0) * SDF_RANGE;
@@ -146,7 +149,10 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     } else if (input.flags & FLAG_TEXTURED) != 0u {
         // Rgba8Unorm sampling returns byte/255; multiplying back recovers the
         // exact stored byte for every value a texel can hold.
-        let nearest_texel=textureSample(image,image_sampler,input.uv)*GS_MAX;
+        // A GS edge can land on a desktop pixel centre. Float interpolation
+        // can then round just outside its UV window (the camp Leader label
+        // borders opaque atlas art). Keep point samples in that window too.
+        let nearest_texel=textureSample(image,image_sampler,held)*GS_MAX;
         let texel=select(nearest_texel,script_filtered,(input.flags&8u)!=0u && script_linear);
         // MODULATE (TFX = 0): C = min(255, (Ct * Cf) >> 7) on every lane.
         rgb = min(vec3(GS_MAX), floor(texel.rgb * cf.rgb / GS_ONE));

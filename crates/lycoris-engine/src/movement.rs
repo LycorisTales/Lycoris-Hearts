@@ -2922,6 +2922,7 @@ pub struct FloorInput {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FloorOutcome {
+    pub character_contacts: [Option<usize>; 2],
     /// The corrected `[ch+0x10]`.
     pub differ: [f32; 3],
 
@@ -2949,11 +2950,13 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
         move_collision_position(current, walk, input.yaw)
     });
     let standing = collision_check_of_chara(collision, centre, [0.0; 3], false);
+    let mut character_contacts = [standing.hit, None];
     diagnostics.extend(standing.diagnostics);
 
     let clear = !standing.blocked;
     if clear {
         let moving = collision_check_of_chara(collision, centre, differ, collision.resolve);
+        character_contacts[1] = moving.hit;
         diagnostics.extend(moving.diagnostics);
         differ = moving.differ;
     }
@@ -2964,6 +2967,7 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
         follow.land_event = 0;
         follow.land_camera = 0;
         return Ok(FloorOutcome {
+            character_contacts,
             differ,
             world_position: std::array::from_fn(|lane| current[lane] + differ[lane]),
             hit: false,
@@ -3019,6 +3023,7 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
         follow.land_camera = cross.camera_payload;
     }
     Ok(FloorOutcome {
+        character_contacts,
         differ,
         world_position: std::array::from_fn(|lane| current[lane] + differ[lane]),
         hit,

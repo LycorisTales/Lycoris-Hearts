@@ -905,6 +905,9 @@ impl MovieWorkspace {
     /// An active movie without a presented picture returns an error so the
     /// lycostate coordinator can wait instead of saving a fabricated frame.
     pub(crate) fn capture_media_state(&mut self) -> Result<Option<MovieMediaState>, String> {
+        if self.script_token.is_some() && self.script_terminal_sent {
+            return Ok(None);
+        }
         let status = self.service.status();
         let Some(phase) = MovieMediaPhase::from_runtime(status.phase) else {
             return Ok(None);
@@ -1153,7 +1156,9 @@ impl MovieWorkspace {
     }
 
     pub fn script_picture_pending_or_owned(&self) -> bool {
-        self.has_script_owner() || self.bridge.has_pending_request()
+        // The script token survives EOF for completion diagnostics. It must
+        // not retain the picture after the final paint/audio-drain feedback.
+        (self.has_script_owner() && !self.script_terminal_sent) || self.bridge.has_pending_request()
     }
 
     /// A movie was requested during this session. The service keeps the last

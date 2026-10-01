@@ -262,6 +262,7 @@ impl From<&PlaybackPhase> for PresentationPhase {
 /// Host presentation boundaries, without adding or skipping a native Run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionPicture {
+    FadeIn,
     DisplayedMap(u32),
     OpaqueFade,
 }
@@ -1861,6 +1862,7 @@ impl Worker {
             .flatten()
             .any(|corners| corners.iter().all(|colour| colour >> 24 >= 128));
         let newly_opaque_fade = opaque_fade && !self.previous_opaque_fade;
+        let beginning_fade_in = self.previous_opaque_fade && !opaque_fade;
         self.previous_opaque_fade = opaque_fade;
         let save_load = session.world().messages.windows.save_load_snapshot();
         let settings_request = session.camp_settings_request();
@@ -2028,6 +2030,13 @@ impl Worker {
         // are the same picture. It stops time; it does not touch the Run.
         let mut armed = false;
         let mut transition_picture = newly_opaque_fade.then_some(TransitionPicture::OpaqueFade);
+        // The first visible picture can introduce actor packages absent from
+        // the preceding black map picture. Settle and paint it before the
+        // remaining authored fade Runs, otherwise loading can consume all of
+        // the fade while the surface still displays black.
+        if beginning_fade_in {
+            transition_picture = Some(TransitionPicture::FadeIn);
+        }
         if displayed_map != self.displayed_map {
             self.displayed_map = displayed_map;
             if let Some(map) = displayed_map {

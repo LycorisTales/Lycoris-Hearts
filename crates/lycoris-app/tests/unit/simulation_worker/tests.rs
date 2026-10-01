@@ -1266,6 +1266,11 @@ fn opaque_fade_hold_stops_runs_and_debt_until_exact_acknowledgement() -> std::io
 }
 
 #[test]
+fn fade_in_picture_holds_runs_and_debt_until_prepared_and_painted() -> std::io::Result<()> {
+    assert_transition_picture_hold(TransitionPicture::FadeIn)
+}
+
+#[test]
 fn movie_request_exposes_its_same_run_opaque_fade_before_picture_ownership() -> io::Result<()> {
     let payload = [
         0x0144_5645u32,

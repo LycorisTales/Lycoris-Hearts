@@ -23,6 +23,7 @@ impl Default for BirthFrame {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Spawned {
     pub position: Vector,
+    pub orbit: Option<super::orbit::Orbit>,
     pub colour: Vector,
     pub velocity: Vector,
     pub acceleration: Vector,
@@ -106,6 +107,16 @@ pub fn spawn_fast_draws(parameters: &EmitterParameters) -> u32 {
     fast + colour_draws(parameters.colour_mode)
         + launch_draws(parameters.launch)
         + acceleration_draws(parameters.acceleration)
+        + if parameters.angle_radius_enabled {
+            parameters
+                .orbit
+                .iter()
+                .zip(super::orbit::LANES)
+                .map(|(parameter, lanes)| if parameter.ranged { lanes as u32 } else { 0 })
+                .sum()
+        } else {
+            0
+        }
         + colour_draws(parameters.colour_speed_mode)
         + scalar_draws(parameters.rotation_mode)
         + scale_draws(parameters.scale_mode)
@@ -581,8 +592,34 @@ pub fn finish_with(
         }
     }
 
-    if parameters.angle_radius_enabled {
-        diagnostics.push(Diagnostic::AngleRadiusBlockUnported);
+    let orbit = if parameters.angle_radius_enabled {
+        match super::orbit::Orbit::birth(parameters, random) {
+            Ok(orbit) => Some(orbit),
+            Err(_) => {
+                diagnostics.push(Diagnostic::InvalidAngleRadius);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut position = world;
+    if matches!(
+        parameters.volume,
+        Volume::Sphere {
+            rotation_based: true
+        } | Volume::SphereSurface {
+            rotation_based: true
+        } | Volume::Cylinder {
+            rotation_based: true
+        } | Volume::CylinderSurface {
+            rotation_based: true
+        }
+    ) && let Some(orbit) = orbit
+    {
+        for lane in 0..3 {
+            position[lane] += orbit.previous[lane];
+        }
     }
 
     let colour_speed = colour_block(
@@ -616,7 +653,8 @@ pub fn finish_with(
     let basis = math::IDENTITY;
     let _ = basis;
     Spawned {
-        position: world,
+        position,
+        orbit,
         colour,
         velocity: math::rotate(
             math::rotate(local_velocity, &frame.emitter),

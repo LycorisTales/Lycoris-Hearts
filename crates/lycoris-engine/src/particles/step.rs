@@ -16,6 +16,7 @@ pub enum DeathCause {
     Distance,
 
     Alpha,
+    InvalidParameter,
 }
 
 /// The frame walk's own bound. The engine's loop is unbounded; a sequence of
@@ -102,10 +103,17 @@ pub fn step_motion(
     pool.previous_colour[slot] = pool.colour[slot];
 
     let velocity = pool.velocity[slot];
+    let radial = if let Some(orbit) = &mut pool.orbit[slot] {
+        match orbit.advance(dt) {
+            Ok(delta) => delta,
+            Err(_) => return Some(DeathCause::InvalidParameter),
+        }
+    } else {
+        [0.0; 4]
+    };
     for (lane, component) in velocity.iter().take(3).enumerate() {
-        let step = component * dt;
-        pool.position[slot][lane] += step;
-        pool.travel[slot][lane] += step;
+        pool.position[slot][lane] = (pool.position[slot][lane] + radial[lane]) + component * dt;
+        pool.travel[slot][lane] = (pool.travel[slot][lane] + radial[lane]) + component * dt;
         pool.velocity[slot][lane] += pool.acceleration[slot][lane] * dt;
     }
     pool.velocity[slot][3] -= dt;
