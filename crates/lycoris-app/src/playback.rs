@@ -96,6 +96,7 @@ pub struct PlayRequest {
     pub current_character: u16,
 
     pub widescreen: bool,
+    pub dialogue_mode: lycoris_engine::game_state::DialogueMode,
 
     pub world_clock_start_ticks: i32,
     /// Stop after this many Runs. `None` plays until no script slot is live.
@@ -189,6 +190,10 @@ pub struct PlayRequest {
     /// provider so a voiced page can be held against the other release's clip.
     /// `None` — the default — leaves the session exactly as it was.
     pub voice_source_2: Option<std::path::PathBuf>,
+    /// Validated primary spoken source, selected at this session boundary.
+    /// Text/scripts/lip data still belong to the active game; primary waits
+    /// use this source's duration independently of recording-only dual wait.
+    pub primary_voice_source: Option<std::path::PathBuf>,
     /// `--dual-voice-wait` / `audio_dual_voice_wait`
     /// ([`lycoris_engine::world::PlaybackPolicy::dual_voice_wait`]). Off by
     /// default and a stated departure from console timing.
@@ -362,6 +367,14 @@ pub fn start_session_with_preparation(
         request
     };
     mark_phase("field-initializer");
+    if let Some(path) = request.primary_voice_source.as_deref() {
+        assets.attach_primary_voice_source(path).map_err(|error| {
+            invalid(format!(
+                "the primary voice source {} could not be opened: {error}",
+                path.display()
+            ))
+        })?;
+    }
     // The dual-language recording mode's second voice source, attached before
     // the first Run so the first voiced page can already ask it. A source that
     // will not open is a named failure of the mode, not of the run.
@@ -601,6 +614,7 @@ pub fn start_session_with_preparation(
         }
     };
     mark_phase("session-install");
+    session.configure_entry_dialogue_mode(request.dialogue_mode)?;
     if let Some(flags) = request.title_resume_flags {
         session.set_title_resume_flags(flags)?;
     } else if let Some(available) = request.title_save_available {
@@ -2173,6 +2187,48 @@ impl PacketSlot {
             *dropped = dropped.saturating_add(1);
         }
         self.sets.release(packet);
+    }
+
+    /// Return an ordinary event packet's buffers while a movie owns the
+    /// surface. Keep every event paint hold intact, including a transition
+    /// armed concurrently with this collection.
+    pub fn discard_due_unheld_picture(&self) -> bool {
+        let Some(clock) = &self.clock else {
+            let Some(packet) = self.take() else {
+                return false;
+            };
+            self.discard(packet);
+            return true;
+        };
+        let Ok(status) = clock.simulation.try_lock() else {
+            return false;
+        };
+        if status.first_picture_pending.is_some()
+            || status.capture_hold_pending.is_some()
+            || status.transition_picture_pending.is_some()
+        {
+            return false;
+        }
+        let Ok(audio) = clock.audio.try_lock() else {
+            return false;
+        };
+        let position = audio
+            .position_frames()
+            .map(|frames| (frames, audio.sample_rate()));
+        let (tick, _) = clock.selector.eligible(position, status.active_nanos);
+        // Keep the status guard through collection. The producer cannot arm a
+        // hold and publish its packet between the check and taking a packet.
+        let packet = self.take_matching(CollectionEligibility::AtMost {
+            epoch: status.epoch,
+            tick,
+        });
+        drop(audio);
+        drop(status);
+        let Some(packet) = packet else {
+            return false;
+        };
+        self.discard(packet);
+        true
     }
 
     /// Collect the picture, if its tick is due. A packet that is not yet due

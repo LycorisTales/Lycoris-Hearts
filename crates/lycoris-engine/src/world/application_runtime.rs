@@ -17,6 +17,20 @@ use std::io;
 const TOP_CURSOR_MOVE_FRAMES: f32 = 6.0;
 
 impl World {
+    pub fn set_dialogue_mode(&mut self, mode: crate::game_state::DialogueMode) {
+        if let Some(seed) = self.session_seed.as_mut() {
+            seed.state.config.set_dialogue_mode(mode);
+        }
+        self.talk
+            .runtime
+            .set_observed_message_speed(mode.native_bits());
+    }
+
+    #[must_use]
+    pub fn camp_settings_request(&self) -> Option<super::game_mode::CampSettingsRequest> {
+        self.game_mode.menu.settings_request
+    }
+
     pub(crate) fn play_camp_sound(&mut self, sound: super::game_mode::CampSound) {
         self.push_audio_request(super::audio::AudioRequestKind::SePlay {
             bank: 0,
@@ -808,6 +822,41 @@ impl World {
         Ok(())
     }
 
+    /// ConfigLoop shares the dictionary wrapper's Clear(true)/state_Init
+    /// parent lifecycle. Its host child is admitted only after the outgoing
+    /// fade holds black; the child's own 15-frame fades belong to the host.
+    fn run_camp_settings(&mut self, interpreter: &Interpreter) -> io::Result<bool> {
+        use super::game_mode::CampSettingsStage;
+        let fade = self.fade.get(0).map_or(0, |fade| fade.working());
+        match self.game_mode.menu.settings_stage {
+            Some(CampSettingsStage::FadingOut) => {
+                if self
+                    .game_mode
+                    .menu
+                    .admit_settings(self.tick, fade)
+                    .is_some()
+                {
+                    return Ok(true);
+                }
+            }
+            Some(CampSettingsStage::Active) => return Ok(true),
+            Some(CampSettingsStage::Reinitializing) => {
+                self.game_mode
+                    .menu
+                    .refresh_tag_states(Some(&interpreter.flags));
+                if self.game_mode.menu.initialize_settings_return() {
+                    self.fade
+                        .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
+                }
+            }
+            Some(CampSettingsStage::Returning) if fade == 0 => {
+                self.game_mode.menu.settings_stage = None;
+            }
+            _ => {}
+        }
+        Ok(false)
+    }
+
     fn advance_camp_items_parent(&mut self, interpreter: &mut Interpreter) -> io::Result<bool> {
         use super::game_mode::CampItemsFocus;
         match self.game_mode.menu.items_focus {
@@ -1153,6 +1202,34 @@ impl World {
         fresh_directions: u16,
         sync: f32,
     ) -> io::Result<Vec<ModeEffect>> {
+        if self.game_mode.menu.settings_request.is_some() {
+            return Ok(Vec::new());
+        }
+        if self.run_camp_settings(interpreter)? {
+            return Ok(Vec::new());
+        }
+        let settings_releasing = self.game_mode.menu.settings_release_pending;
+        if settings_releasing {
+            if pad.held == 0
+                && pad.pressed == 0
+                && pad.sticks.iter().all(|axis| axis.abs_diff(128) <= 32)
+                && pad.pressure.iter().all(|pressure| *pressure == 0)
+            {
+                self.game_mode.menu.settings_release_pending = false;
+            }
+        }
+        // Consume the first neutral sample as well as held input, while
+        // allowing the ordinary Camp return windows and fade to advance.
+        let pad = if settings_releasing {
+            Ps2PadState::default()
+        } else {
+            pad
+        };
+        let (directions, fresh_directions) = if settings_releasing {
+            (0, 0)
+        } else {
+            (directions, fresh_directions)
+        };
         self.game_mode.menu.advance_window_primitives(sync);
         if self.game_mode.menu.active {
             self.game_mode
@@ -1174,6 +1251,8 @@ impl World {
         let camp_cursor_locked = self.game_mode.menu.active
             && self.game_mode.menu.kind == 3
             && (self.game_mode.menu.request == Some(CampRequest::Load)
+                || self.game_mode.menu.settings_stage.is_some()
+                || settings_releasing
                 || self.fade.get(0).is_some_and(|fade| fade.working() == 1));
         let exit_shortcut = !camp_cursor_locked
             && pad.connected
@@ -1214,14 +1293,6 @@ impl World {
                 .menu
                 .tag_visible(self.game_mode.menu.selection)
                 != Some(false);
-        if top_confirm && self.game_mode.menu.selection == 5 {
-            self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new(
-                "FL02",
-                "Camp Settings requires the unimplemented native initial setting child",
-                self.tick,
-            ), "decline Camp Settings before child admission; retain the working top menu and configuration unchanged")?;
-            pad.pressed &= !crate::pad::CROSS;
-        }
         if (child == CampPage::Dictionary && self.game_mode.menu.dictionary.is_none())
             || (child == CampPage::Items && self.game_mode.menu.items.is_none())
             || (child == CampPage::Status && self.game_mode.menu.status_party.is_none())
@@ -1527,11 +1598,19 @@ impl World {
                     if denied {
                         self.play_camp_sound(CampSound::Warning);
                     } else if self.game_mode.menu.confirm() {
+                        let settings_entry =
+                            self.game_mode.menu.request == Some(CampRequest::Settings);
+                        let sound_order = self.audio_requests.len();
                         self.play_camp_sound(if tag <= 3 {
                             CampSound::Cursor
                         } else {
                             CampSound::Ok
                         });
+                        if settings_entry && self.audio_requests.len() > sound_order {
+                            // Diagnostic provenance only: the original cue
+                            // plays in the caller during the outgoing fade.
+                            self.audio_camp_settings_opening_order = Some(sound_order);
+                        }
                         if let Some(link) = self.game_mode.menu.link.as_mut() {
                             link.refresh_equipped(&interpreter.flags);
                         }
@@ -1541,7 +1620,14 @@ impl World {
                         if let Some(items) = items_source {
                             self.game_mode.menu.start_items_child(items);
                         }
-                        if self.game_mode.menu.page == CampPage::Dictionary
+                        if settings_entry {
+                            // Camp follows SceneAfter in the native task list:
+                            // the setter's single creation Run is represented
+                            // by this Run's ordinary Fade phase, not an extra
+                            // priming Run before it.
+                            self.fade
+                                .replace(0, ColorFade::new(0, 0x8000_0000, 20.0, 17, 0)?)?;
+                        } else if self.game_mode.menu.page == CampPage::Dictionary
                             || self.game_mode.menu.request == Some(CampRequest::Load)
                         {
                             self.fade

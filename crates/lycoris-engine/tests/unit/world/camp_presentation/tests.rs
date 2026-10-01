@@ -19,6 +19,41 @@ fn projection_digest(camp: &CampPresentation) -> String {
 }
 
 #[test]
+fn settings_child_hides_camp_projection_without_replacing_its_party_and_clock() -> io::Result<()> {
+    let mut seed = SessionSeed::blank(
+        GameBuild::Usa,
+        "camp-settings-projection".into(),
+        Arc::from(vec![0u8; ITEM_PARAMETER_BYTES]),
+    )?;
+    let ready = seed.ready_mut().unwrap();
+    ready.state.config.set_current_character(1);
+    ready.state.config.set_party([1, 0, 0, 0, 0]);
+    ready.state.people.get_mut(1).unwrap().set_money(1_234);
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.install_session_seed(ready.clone());
+    assert!(world.game_mode.menu.start(3));
+    world
+        .game_mode
+        .menu
+        .refresh_tag_states(Some(&ready.state.flags));
+    assert!(world.game_mode.menu.select_tag(5));
+    let before = world.camp_presentation().unwrap();
+    assert!(world.game_mode.menu.confirm());
+    assert_eq!(world.camp_presentation(), Some(before.clone()));
+    let request = world.game_mode.menu.admit_settings(20, 3).unwrap();
+    assert!(world.camp_presentation().is_none());
+    world
+        .game_mode
+        .menu
+        .complete_settings(request, crate::world::game_mode::CampSettingsOutcome::Back)?;
+    assert!(world.camp_presentation().is_none());
+    assert!(world.game_mode.menu.initialize_settings_return());
+    assert_eq!(world.camp_presentation(), Some(before));
+    assert_eq!(world.game_mode.menu.selection, 5);
+    Ok(())
+}
+
+#[test]
 fn live_party_projection_and_checkpoint_restore_preserve_cards_money_clock_and_digest()
 -> io::Result<()> {
     let mut seed = SessionSeed::blank(

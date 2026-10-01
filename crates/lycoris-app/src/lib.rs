@@ -20,6 +20,7 @@
 mod accuracy_log;
 mod audio_assets;
 mod audio_lane;
+mod audio_language;
 mod backend_selection;
 #[cfg(test)]
 #[path = "../tests/unit/blackjack_playback_tests.rs"]
@@ -90,6 +91,7 @@ mod movement_audio_tests;
 mod movement_boundary_tests;
 mod movie_service;
 mod movie_view;
+mod native_settings;
 mod overlay_pass;
 #[cfg(test)]
 #[path = "../tests/unit/party_window_art_tests.rs"]
@@ -109,6 +111,9 @@ mod save_load_surface;
 mod save_load_text;
 mod scene_pass;
 mod session_profile;
+mod settings_audio;
+mod settings_draw;
+mod settings_service;
 mod shadow_gpu;
 mod shadow_pass;
 mod shadow_resolve;
@@ -1114,6 +1119,7 @@ fn play_request(args: &Args, spec: &str) -> Result<(playback::PlayRequest, Strin
         fast_seed: args.play_fast_seed,
         current_character: args.play_current_character,
         widescreen: matches!(args.play_aspect, OverlayAspect::SixteenNine),
+        dialogue_mode: Default::default(),
         world_clock_start_ticks: args.play_clock_ticks,
         ticks: Some(ticks),
         witness: args.play_seek,
@@ -1141,6 +1147,7 @@ fn play_request(args: &Args, spec: &str) -> Result<(playback::PlayRequest, Strin
         starting_map: args.play_starting_map,
         // The dual-language recording mode. `--play` names its own session
         // inputs, so these come from the command line, not the settings.
+        primary_voice_source: None,
         voice_source_2: args.voice_source_2.clone(),
         dual_voice_wait: args.dual_voice_wait,
         // `--play-headless` renders nothing and binds no key, so its windows
@@ -1187,6 +1194,7 @@ fn audio_options(args: &Args) -> Result<audio_lane::AudioOptions, String> {
         device: args.audio_device.clone(),
         voice_source_2: args.voice_source_2.clone(),
         device_2: args.audio_device_2.clone(),
+        ..audio_lane::AudioOptions::default()
     })
 }
 
@@ -2090,6 +2098,20 @@ impl Application {
             if let Some(device) = self.args.audio_device.clone() {
                 self.shell.cutscenes.settings.audio.device = Some(device);
             }
+            self.shell.cutscenes.settings.mark_session_overrides_for(
+                [
+                    (
+                        self.args.audio_device.is_some(),
+                        settings_service::SettingId::AudioOutput,
+                    ),
+                    (
+                        self.args.movie_decoder.is_some(),
+                        settings_service::SettingId::MovieDecoder,
+                    ),
+                ]
+                .into_iter()
+                .filter_map(|(explicit, id)| explicit.then_some(id)),
+            );
             if let Some(movie) = self.args.movie {
                 self.shell.show_movie(movie);
             }
@@ -2150,6 +2172,38 @@ impl Application {
             if let Some(device) = self.args.audio_device.clone() {
                 self.shell.cutscenes.settings.audio.device = Some(device);
             }
+            self.shell.cutscenes.settings.mark_session_overrides_for(
+                [
+                    (
+                        self.args.audio_device.is_some(),
+                        settings_service::SettingId::AudioOutput,
+                    ),
+                    (
+                        self.args.movie_decoder.is_some(),
+                        settings_service::SettingId::MovieDecoder,
+                    ),
+                    (
+                        self.args.message_font.is_some(),
+                        settings_service::SettingId::MessageFont,
+                    ),
+                    (
+                        self.args.message_font_cut.as_deref().is_some_and(|cut| {
+                            lycoris_render::font_glyphs::TektonCut::parse(cut).is_some()
+                        }),
+                        settings_service::SettingId::MessageFontCut,
+                    ),
+                    (
+                        self.args.message_font_scale.is_some(),
+                        settings_service::SettingId::MessageFontScale,
+                    ),
+                    (
+                        self.args.message_font_file.is_some(),
+                        settings_service::SettingId::MessageFontPath,
+                    ),
+                ]
+                .into_iter()
+                .filter_map(|(explicit, id)| explicit.then_some(id)),
+            );
             // The audio lane for the one session this run starts. A malformed
             // `--play-audio-tables` is a named failure here rather than a run
             // that quietly played no music. `--play-gui` takes the persisted

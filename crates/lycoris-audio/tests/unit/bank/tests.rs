@@ -1,5 +1,37 @@
 use super::*;
 
+#[test]
+fn localized_vocal_program_preserves_active_sequences_and_other_effects() -> io::Result<()> {
+    let mut original = container();
+    for zone in [0x44, 0x64] {
+        original[zone..zone + 2].copy_from_slice(&(-1i16).to_le_bytes());
+    }
+    let mut localized = original.clone();
+    localized[0xa0..0xc0].fill(0x22);
+    let mut bank = SeBank::load(1, "active", original.clone())?;
+    let other = SeBank::load(1, "alternate", localized)?;
+    assert_eq!(bank.replace_voice_programs(&other, &[0x20])?, 1);
+    assert_eq!(&bank.bytes()[..original.len()], original.as_slice());
+    let speech = bank.program(0x20).unwrap();
+    assert_eq!(
+        &bank.zone_body(&speech.zones[0]).unwrap()[..32],
+        &[0x22; 32]
+    );
+    let effect = bank.program(0x40).unwrap();
+    assert_eq!(
+        &bank.zone_body(&effect.zones[0]).unwrap()[..32],
+        &[0x11; 32]
+    );
+    assert!(
+        bank.zone_body(&lycoris_formats::seqw::Zone {
+            sample_offset: Some(0x10),
+            ..effect.zones[0]
+        })
+        .is_none()
+    );
+    Ok(())
+}
+
 /// A minimal well-formed container: header, WAV block, two records and an
 /// ADPCM area of four blocks split two and two.
 fn container() -> Vec<u8> {

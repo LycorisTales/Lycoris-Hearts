@@ -107,7 +107,10 @@ pub fn draw(
     use lycoris_engine::world::game_mode::CampPage;
 
     let working = menu.page == CampPage::Link;
-    if !menu.active || !(working || (menu.page == CampPage::Top && menu.selection == 3)) {
+    if !menu.active
+        || menu.settings_child_active()
+        || !(working || (menu.page == CampPage::Top && menu.selection == 3))
+    {
         return Ok(0);
     }
     let Some(link) = menu.link.as_ref() else {

@@ -67,6 +67,7 @@ pub struct GameControlStatus {
     pub(crate) preview_field_recovery: Option<Arc<crate::preview_recovery::PreviewFieldRecovery>>,
     pub title_flags: lycoris_engine::boot::TitleScriptFlags,
     pub title_field_task_readiness: Option<u8>,
+    pub settings_request: Option<lycoris_engine::world::game_mode::CampSettingsRequest>,
     pub phase: PlaybackPhase,
     pub unsupported_pause: Option<String>,
     pub tick: Tick,
@@ -217,6 +218,23 @@ impl PlaybackRuntime {
         retained_audio: Option<AudioLane>,
     ) -> Self {
         let started = Instant::now();
+        // The duration provider and audible route must use the same captured
+        // source, including a viewer start and a historical snapshot restore.
+        let mut options = options.clone();
+        options
+            .primary_voice_source
+            .clone_from(&request.primary_voice_source);
+        match crate::audio_language::policy_for_primary_source(
+            &request.game_path,
+            request.primary_voice_source.as_deref(),
+        ) {
+            Ok(policy) => options.primary_movie_policy = policy,
+            Err(error) => eprintln!(
+                "playback primary source revalidation failed: {error}; retaining validated movie policy {:?}",
+                options.primary_movie_policy,
+            ),
+        }
+        movie.set_primary_movie_policy(options.primary_movie_policy);
         // The budget split comes from process state, not from a literal:
         // see [`PLAYBACK_SESSIONS_STARTED`].
         let repeat = PLAYBACK_SESSIONS_STARTED.fetch_add(1, Ordering::Relaxed) > 0;
@@ -228,7 +246,7 @@ impl PlaybackRuntime {
         // the trace attributes them rather than folding them into selection.
         let _ = startup.stage("audio_preparation", 0.0);
         let audio = retained_audio
-            .unwrap_or_else(|| AudioLane::attach_to_output(&request, options, 1, media_output));
+            .unwrap_or_else(|| AudioLane::attach_to_output(&request, &options, 1, media_output));
         let _ = startup.stage("selection_and_control", started.elapsed().as_secs_f64());
         // Audio output can lag the simulation by both the service's priming
         // lead and the device's output buffer. Retain two seconds of snapshot
@@ -331,6 +349,18 @@ impl PlaybackRuntime {
         audio.continue_from_next_tick()?;
         let bank = audio.published_bgm_bank()?;
         Ok((audio, bank))
+    }
+
+    /// Applied after Pause at a completed Run boundary. Only IOP sound sources
+    /// continue; the existing hold journal preserves snapshot reconstruction.
+    pub(crate) fn settings_music_hold(
+        &self,
+    ) -> Result<Option<crate::audio_lane::SettingsMusicHold>, String> {
+        self.simulation
+            .settings_music()
+            .map_err(|error| error.to_string())?
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|error| format!("Camp music handoff failed: {error}"))?
     }
 
     /// Everything the audio lane did. Call [`Self::finish_audio`] first for the
@@ -455,6 +485,31 @@ impl PlaybackRuntime {
             status.native_save_bgm_state,
         )
     }
+
+    pub fn settings_request(
+        &self,
+    ) -> Option<lycoris_engine::world::game_mode::CampSettingsRequest> {
+        let handle = self.simulation.status_handle();
+        let status = handle.lock().unwrap_or_else(|error| error.into_inner());
+        // Camp's native fade can finish in the same Run that admits its
+        // child. Let the existing presenter handshake paint that black
+        // endpoint before an opaque host menu replaces the caller picture.
+        status.settings_request.filter(|_| {
+            status.transition_picture_pending.is_none()
+                && status.first_picture_pending.is_none()
+                && status.capture_hold_pending.is_none()
+        })
+    }
+
+    pub fn complete_settings(
+        &self,
+        request: lycoris_engine::world::game_mode::CampSettingsRequest,
+        outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
+    ) -> Result<Receiver<Result<(), String>>, String> {
+        self.simulation
+            .complete_settings(request, outcome)
+            .map_err(|error| error.to_string())
+    }
     pub fn encode_native_save(
         &self,
         request: lycoris_engine::normal_save_native::NativeSaveRequest,
@@ -481,6 +536,13 @@ impl PlaybackRuntime {
         }
         self.simulation
             .capture_lycostate()
+            .map_err(|error| error.to_string())
+    }
+
+    /// Redraw the current retained picture after a renderer settings change.
+    pub fn refresh_picture(&self) -> Result<Receiver<Result<(), String>>, String> {
+        self.simulation
+            .refresh_picture()
             .map_err(|error| error.to_string())
     }
 
@@ -513,6 +575,7 @@ impl PlaybackRuntime {
             preview_field_recovery: status.preview_field_recovery.clone(),
             title_flags: status.title_flags,
             title_field_task_readiness: status.title_field_task_readiness,
+            settings_request: status.settings_request,
             phase: status.phase.clone(),
             unsupported_pause: status.unsupported_pause.clone(),
             tick: status.tick,
@@ -611,6 +674,15 @@ impl PlaybackRuntime {
     pub fn set_wide_display(&self, on: bool) -> Result<(), String> {
         self.simulation
             .set_wide_display(on)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn set_dialogue_mode(
+        &self,
+        mode: lycoris_engine::game_state::DialogueMode,
+    ) -> Result<(), String> {
+        self.simulation
+            .set_dialogue_mode(mode)
             .map_err(|error| error.to_string())
     }
 
@@ -1915,6 +1987,8 @@ impl CutsceneState {
         self.audio = AudioOptions::from_settings(&self.settings.audio);
         self.presenter
             .set_texture_filter(self.settings.texture_filter);
+        self.presenter
+            .set_texture_filtering(self.settings.texture_filtering);
         self.presenter.depth_of_field_enabled = self.settings.depth_of_field.enabled();
     }
 
@@ -2447,6 +2521,10 @@ impl CutsceneState {
 
     pub fn request(&self) -> Option<PlayRequest> {
         let path = self.source.clone()?;
+        let primary_voice_source =
+            crate::audio_language::resolve_primary_source(&path, &self.settings.audio)
+                .ok()?
+                .primary_voice_source;
         let rows = self.filtered();
         let row = rows.get(self.selection?)?;
         let mut session_seed = self.profiles.seed_for_play().ok()?;
@@ -2476,6 +2554,7 @@ impl CutsceneState {
             fast_seed: None,
             current_character: self.current_character,
             widescreen: self.presenter.display == DisplayMode::SixteenNine,
+            dialogue_mode: self.settings.dialogue_mode,
             world_clock_start_ticks: crate::playback::world_clock_ticks(
                 self.clock_day,
                 self.clock_hour,
@@ -2499,6 +2578,7 @@ impl CutsceneState {
                 .copied()
                 .filter(|_| self.settings.preload_trigger_map),
             // The Settings > Audio dual-language rows.
+            primary_voice_source,
             voice_source_2: self.settings.audio.voice_source_2.clone(),
             dual_voice_wait: self.settings.audio.dual_voice_wait,
             session_seed: Some(session_seed),
@@ -2542,13 +2622,20 @@ impl CutsceneState {
             self.command(TransportCommand::Play);
             return;
         }
+        let options = match self.audio_options_for_request(&request) {
+            Ok(options) => options,
+            Err(error) => {
+                self.failures.push(error);
+                return;
+            }
+        };
         // One active session: the previous runtime is dropped, which joins both
         // its workers before the new ones start.
         self.stop();
         let mut runtime = PlaybackRuntime::start_with_audio_output(
             request,
             self.build,
-            &self.audio,
+            &options,
             self.movie_bridge.clone(),
             self.media_output.clone(),
         );
@@ -2567,6 +2654,13 @@ impl CutsceneState {
     /// `--play` uses so a measured run plays exactly the event named on the
     /// command line, with no dependence on an index scan finishing first.
     pub fn play_specific(&mut self, request: PlayRequest, build: GameBuild) {
+        let options = match self.audio_options_for_request(&request) {
+            Ok(options) => options,
+            Err(error) => {
+                self.failures.push(error);
+                return;
+            }
+        };
         self.playing_label = request.label();
         self.stop();
         self.presenter.reset_measurements();
@@ -2578,7 +2672,7 @@ impl CutsceneState {
         let mut runtime = PlaybackRuntime::start_with_audio_output(
             request,
             build,
-            &self.audio,
+            &options,
             self.movie_bridge.clone(),
             self.media_output.clone(),
         );
@@ -2589,6 +2683,19 @@ impl CutsceneState {
         }
         runtime.poll(None);
         self.runtime = Some(runtime);
+    }
+
+    fn audio_options_for_request(&self, request: &PlayRequest) -> Result<AudioOptions, String> {
+        let mut options = self.audio.clone();
+        options
+            .primary_voice_source
+            .clone_from(&request.primary_voice_source);
+        options.primary_movie_policy = crate::audio_language::policy_for_primary_source(
+            &request.game_path,
+            request.primary_voice_source.as_deref(),
+        )
+        .map_err(|error| format!("primary audio source cannot start: {error}"))?;
+        Ok(options)
     }
 
     fn poll_scripted_input(&mut self) {

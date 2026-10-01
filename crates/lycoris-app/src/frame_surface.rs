@@ -31,6 +31,7 @@ pub struct FrameSurface {
     composition_probe: Option<DwmCompositionProbe>,
     captures: VecDeque<WindowCapture>,
     saved_capture_ticks: Vec<u64>,
+    suspended_captures: Option<(VecDeque<WindowCapture>, Vec<u64>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +120,7 @@ impl FrameSurface {
             composition_probe,
             captures,
             saved_capture_ticks: Vec::new(),
+            suspended_captures: None,
         };
         result.configure();
         Ok(result)
@@ -188,6 +190,66 @@ impl FrameSurface {
             })
             .collect();
         self.saved_capture_ticks.clear();
+        Ok(())
+    }
+
+    /// Give a modal its own clock's capture requests without losing the caller's
+    /// pending frames or completed acknowledgements. No frame is acquired here.
+    pub fn begin_modal_verification_captures(
+        &mut self,
+        requests: &[WindowCaptureRequest],
+    ) -> Result<(), String> {
+        if self.suspended_captures.is_some() {
+            return Err("window.capture: a modal capture phase is already active".into());
+        }
+        let previous = std::mem::take(&mut self.captures);
+        let saved = std::mem::take(&mut self.saved_capture_ticks);
+        match self.replace_verification_captures(requests) {
+            Ok(()) => {
+                self.suspended_captures = Some((previous, saved));
+                Ok(())
+            }
+            Err(error) => {
+                self.captures = previous;
+                self.saved_capture_ticks = saved;
+                Err(error)
+            }
+        }
+    }
+
+    pub fn end_modal_verification_captures(&mut self) -> Result<(), String> {
+        if self.suspended_captures.is_none() {
+            return Ok(());
+        }
+        if !self.captures.is_empty() {
+            return Err(format!(
+                "window.capture: settings closed before requested captures {:?}",
+                self.pending_capture_ticks()
+            ));
+        }
+        let (previous, saved) = self.suspended_captures.take().unwrap();
+        self.captures = previous;
+        self.saved_capture_ticks = saved;
+        Ok(())
+    }
+
+    /// Reserve readback for a later UI phase before acquiring its first frame.
+    /// No capture request or synthetic picture is created by this operation.
+    pub fn reserve_verification_captures(&mut self) -> Result<(), String> {
+        if self
+            .configuration
+            .usage
+            .contains(wgpu::TextureUsages::COPY_SRC)
+        {
+            return Ok(());
+        }
+        let capabilities = self.surface.get_capabilities(&self.render.adapter);
+        if !capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            return Err("window.capture: acquired surface does not support COPY_SRC".into());
+        }
+        capture_bgra(self.configuration.format)?;
+        self.configuration.usage |= wgpu::TextureUsages::COPY_SRC;
+        self.reconfigure = true;
         Ok(())
     }
 

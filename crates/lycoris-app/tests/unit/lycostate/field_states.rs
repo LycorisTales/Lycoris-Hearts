@@ -135,6 +135,7 @@ fn source_field_enemy_home_positions() -> io::Result<()> {
     ready.state.config.set_startup_script(0, 0);
     let clock = ready.state.config.world_clock().counters[0];
     let request = PlayRequest {
+        dialogue_mode: Default::default(),
         accuracy_preview: true,
         game_path: source,
         file: map,
@@ -163,6 +164,7 @@ fn source_field_enemy_home_positions() -> io::Result<()> {
         window_auto_confirm: Some(-1),
         message_auto_advance: false,
         voice_source_2: None,
+        primary_voice_source: None,
         dual_voice_wait: false,
     };
     let (mut session, _) = start_session(&request, || false)?;

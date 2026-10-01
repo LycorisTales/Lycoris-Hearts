@@ -24,6 +24,8 @@ pub enum SourceKind {
     /// override of automatic game-source extraction. Each file is verified.
     AudioTables,
     MovieDecoder,
+    /// Optional replacement message font; rendering validates the selected file.
+    MessageFont,
     /// Destination for one native save-state container. The suggested path is
     /// passed to the fixed helper as environment data, never script text.
     LycoStateSave,
@@ -48,6 +50,7 @@ impl SourcePicker {
                     SourceKind::TitleSave => "title-save",
                     SourceKind::AudioTables => "audio-tables",
                     SourceKind::MovieDecoder => "movie-decoder",
+                    SourceKind::MessageFont => "message-font",
                     SourceKind::LycoStateSave => "lycostate-save",
                     SourceKind::LycoStateLoad => "lycostate-load",
                 },

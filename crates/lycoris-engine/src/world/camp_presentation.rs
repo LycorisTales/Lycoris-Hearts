@@ -63,7 +63,7 @@ impl CampPresentation {
 
 impl super::World {
     pub fn camp_presentation(&self) -> Option<CampPresentation> {
-        if !self.game_mode.menu.active {
+        if !self.game_mode.menu.active || self.game_mode.menu.settings_child_active() {
             return None;
         }
         let seed = self.session_seed.as_ref()?;

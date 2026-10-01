@@ -1198,6 +1198,7 @@ fn publication(tick: u64, generation: u64, requests: usize) -> EngineAudioPublic
                 kind: lycoris_engine::world::audio::AudioRequestKind::BgmPlay { bank: 2 },
             })
             .collect(),
+        camp_settings_opening_order: None,
         state: lycoris_engine::world::audio::AudioState::default(),
     }
 }

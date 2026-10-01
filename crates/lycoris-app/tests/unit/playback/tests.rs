@@ -328,8 +328,10 @@ fn real_native_title_request() -> io::Result<PlayRequest> {
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH USA source is required"))?;
     Ok(PlayRequest {
+        dialogue_mode: Default::default(),
         accuracy_preview: false,
         voice_source_2: None,
+        primary_voice_source: None,
         dual_voice_wait: false,
         game_path,
         file: 990,
@@ -1829,9 +1831,11 @@ fn real_implicit_map_manifest_contains_501_actor_without_running_a_tick() -> io:
         })?;
     for (file, script) in [(501, 1), (757, 2)] {
         let request = PlayRequest {
+            dialogue_mode: Default::default(),
             accuracy_preview: false,
             // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
             voice_source_2: None,
+            primary_voice_source: None,
             dual_voice_wait: false,
             game_path: game_path.clone(),
             file,
@@ -1901,9 +1905,11 @@ fn real_501_packet15_fades_jack_and_keeps_clive_opaque() -> io::Result<()> {
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH is required"))?;
     let request = PlayRequest {
+        dialogue_mode: Default::default(),
         accuracy_preview: false,
         // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
         voice_source_2: None,
+        primary_voice_source: None,
         dual_voice_wait: false,
         game_path,
         file: 501,
@@ -2665,7 +2671,7 @@ fn transition_endpoint_preserves_the_fade_pictures_due_before_it() -> Result<(),
     let slot = PacketSlot::with_clock(
         Arc::clone(&sets),
         timeline,
-        simulation,
+        Arc::clone(&simulation),
         PictureSelector::default(),
     );
     for tick in [1, 2] {
@@ -2675,6 +2681,10 @@ fn transition_endpoint_preserves_the_fade_pictures_due_before_it() -> Result<(),
         assert!(slot.publish(packet, Instant::now()).is_none());
     }
     for tick in 1..=3 {
+        assert!(
+            !slot.discard_due_unheld_picture(),
+            "a pending movie must retain every due fade picture until its endpoint paints"
+        );
         assert_eq!(slot.newest_due_tick(), Some((7, Tick(tick))));
         let packet = slot.take().ok_or("fade picture was skipped")?;
         assert_eq!(packet.tick, Tick(tick));
@@ -2692,6 +2702,14 @@ fn transition_endpoint_preserves_the_fade_pictures_due_before_it() -> Result<(),
         clock.publish((tick + 1) * 800);
     }
     assert_eq!(slot.dropped(), 0);
+    assert_eq!(sets.free_sets(), 3);
+    simulation.lock().unwrap().transition_picture_pending = None;
+    let mut hidden_event = sets.acquire().ok_or("missing movie-owned fixture set")?;
+    hidden_event.epoch = 7;
+    hidden_event.tick = Tick(4);
+    assert!(slot.publish(hidden_event, Instant::now()).is_none());
+    assert!(slot.discard_due_unheld_picture());
+    assert_eq!(slot.dropped(), 1);
     assert_eq!(sets.free_sets(), 3);
     Ok(())
 }
@@ -2912,9 +2930,11 @@ fn the_playback_clock_input_uses_the_console_counter_units() {
 #[test]
 fn both_playback_aspects_reach_the_engine_policy() {
     let mut request = PlayRequest {
+        dialogue_mode: Default::default(),
         accuracy_preview: false,
         // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
         voice_source_2: None,
+        primary_voice_source: None,
         dual_voice_wait: false,
         game_path: std::path::PathBuf::from("."),
         file: 501,

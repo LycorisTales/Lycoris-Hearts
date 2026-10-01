@@ -104,6 +104,7 @@ fn research_request(source: PathBuf, seed: SessionSeed, json: &Value) -> io::Res
         .active_map
         .ok_or_else(|| invalid("field map absent"))?;
     Ok(PlayRequest {
+        dialogue_mode: Default::default(),
         accuracy_preview: false,
         game_path: source,
         file: map,
@@ -136,6 +137,7 @@ fn research_request(source: PathBuf, seed: SessionSeed, json: &Value) -> io::Res
             .as_bool()
             .ok_or_else(|| invalid("message policy missing"))?,
         voice_source_2: None,
+        primary_voice_source: None,
         dual_voice_wait: false,
     })
 }

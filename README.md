@@ -19,8 +19,9 @@ The game accepts an ISO image or an extracted data directory through
 `--game-path`. Source data is supplied separately and is not included in this
 repository. The startup splash is embedded in the executable.
 Without a selected game, choose **Load Game** on the splash to open an ISO.
-**Remember** opens that game automatically next time; **F1 → Load Folder**
-selects an extracted data directory before a game is opened.
+**Remember** opens that game automatically next time. Use `--game-path` for an
+extracted data directory, or remember an ISO/folder under
+**Settings → Application → Startup** for a future boot.
 
 On an existing checkout with the local dependency cache, use:
 
@@ -37,11 +38,20 @@ captures, data, build output, and archives are excluded by `.gitignore`.
 
 ## Controls
 
-F1 opens game settings. F11 toggles fullscreen. Keyboard controls are arrows,
-Z, X, A, S, Enter, and right Shift. Controller selection and button mappings
-are available in settings.
+F1 opens the shared settings menu; camp and startup also provide Settings.
+New Game opens initial settings before starting. End saves valid changes;
+Back offers Save Changes, Discard Changes, or Keep Editing when needed.
+The Screen, Sound, Controls, Game, and Application tabs share one draft.
+Display changes have a 15-second Keep/Revert preview.
 
-The default window uses a 16:9 presentation. Graphics startup tries Direct3D 12
+F11 toggles fullscreen. Keyboard controls include arrows, Z/X/A/S, Q/E, 1/R,
+F/G, Enter, and right Shift. I/J/K/L and the numeric keypad provide digital
+stick input. Controls offers Simple PS2 mapping and Advanced contextual
+bindings. See [Settings](docs/gameplay/settings.md) and
+[Controllers](docs/gameplay/controllers.md) for navigation and defaults.
+
+The default window uses a 16:9 presentation and honors saved display choices.
+Graphics startup tries Direct3D 12
 and falls back to Vulkan. The viewer accepts `--backend dx12` or `--backend vulkan`.
 
 Application settings are stored in the `Lycoris Tales` configuration directory

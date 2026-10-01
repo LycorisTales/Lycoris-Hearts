@@ -74,3 +74,41 @@ fn endpoints_and_neutral() {
     assert_eq!(normalize_hat(31500), Some(31500));
     assert!(!RawInputState::default().connected);
 }
+
+#[test]
+fn reported_sony_layout_requires_actual_indices_and_preserves_models() {
+    let axes = [0, 1, 2, 3, 4, 5];
+    let buttons: Vec<_> = (0..14).collect();
+    for (pid, kind) in [
+        (0x05c4, DeviceKind::DualShock4),
+        (0x09cc, DeviceKind::DualShock4),
+        (0x0ce6, DeviceKind::DualSense),
+        (0x0df2, DeviceKind::DualSense),
+    ] {
+        assert_eq!(
+            classify_reported_device(0x054c, pid, &axes, &buttons, &[0]),
+            kind
+        );
+        assert_eq!(
+            classify_reported_device(0x054c, pid, &[0, 1, 2, 4, 5, 7], &buttons, &[0]),
+            DeviceKind::Generic
+        );
+        assert_eq!(
+            classify_reported_device(0x054c, pid, &axes, &buttons, &[2]),
+            DeviceKind::Generic
+        );
+    }
+}
+#[test]
+fn native_slot_labels_distinguish_cross_from_x_and_share_from_create() {
+    assert_eq!(DeviceKind::Xbox.button_name(2), Some("X"));
+    assert_eq!(DeviceKind::DualShock4.button_name(1), Some("Cross"));
+    assert_eq!(DeviceKind::DualShock4.button_name(8), Some("Share"));
+    assert_eq!(DeviceKind::DualSense.button_name(8), Some("Create"));
+    assert_eq!(DeviceKind::Xbox.trigger_name(4), Some("LT"));
+    assert_eq!(DeviceKind::DualSense.trigger_name(3), Some("L2"));
+    assert_eq!(DeviceKind::DualSense.stick_axis(5), Some((true, true)));
+    assert_eq!(DeviceKind::DualSense.stick_axis(3), None);
+    assert_eq!(DeviceKind::Generic.button_name(1), None);
+    assert_eq!(DeviceKind::Xbox.button_name(12), None);
+}

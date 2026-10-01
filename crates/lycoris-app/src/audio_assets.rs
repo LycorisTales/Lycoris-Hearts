@@ -192,6 +192,18 @@ impl AssetLoader {
         voice_source_2: Option<PathBuf>,
         delivery: AssetDelivery,
     ) -> io::Result<Self> {
+        Self::spawn_with_voice_sources(game_path, tables, None, voice_source_2, delivery)
+    }
+
+    /// Primary language and explicit recording source have separate routing.
+    /// Only speech follows primary; music and ordinary effects stay active.
+    pub fn spawn_with_voice_sources(
+        game_path: PathBuf,
+        tables: Option<[PathBuf; 3]>,
+        primary_voice_source: Option<PathBuf>,
+        voice_source_2: Option<PathBuf>,
+        delivery: AssetDelivery,
+    ) -> io::Result<Self> {
         let (demand, demands) = mpsc::channel::<AssetDemand>();
         let report = Arc::new(Mutex::new(LoaderReport::default()));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -203,6 +215,7 @@ impl AssetLoader {
                 run_loader(
                     &game_path,
                     tables.as_ref(),
+                    primary_voice_source.as_deref(),
                     voice_source_2.as_deref(),
                     &delivery,
                     &demands,
@@ -268,6 +281,7 @@ fn amend(report: &Mutex<LoaderReport>, edit: impl FnOnce(&mut LoaderReport)) {
 fn run_loader(
     game_path: &std::path::Path,
     table_paths: Option<&[PathBuf; 3]>,
+    primary_voice_source: Option<&std::path::Path>,
     voice_source_2: Option<&std::path::Path>,
     delivery: &AssetDelivery,
     demands: &mpsc::Receiver<AssetDemand>,
@@ -300,6 +314,29 @@ fn run_loader(
         },
         None => None,
     };
+    let primary = primary_voice_source.and_then(|path| match open_source(path, DEFAULT_READ_LIMIT) {
+        Ok(source) => Some(source),
+        Err(error) => {
+            amend(report, |held| held.facts.notes.push(format!(
+                "the selected primary speech source {} could not open: {error}; primary speech is unavailable, with no per-cue language fallback", path.display()
+            )));
+            None
+        }
+    });
+    let primary_index =
+        primary
+            .as_deref()
+            .and_then(|source| match SoundIndex::load(source, SOUND_INDEX_LIMIT) {
+                Ok(index) => Some(index),
+                Err(error) => {
+                    amend(report, |held| {
+                        held.facts
+                            .notes
+                            .push(format!("the primary speech index could not load: {error}"))
+                    });
+                    None
+                }
+            });
     let tables = match resolve_sac_tables(table_paths, Some(game_path)) {
         Ok(resolved) => {
             let notes = resolved.notes;
@@ -385,7 +422,13 @@ fn run_loader(
             }
         }
         let started = Instant::now();
-        let outcome = load_one(source.as_deref(), index.as_ref(), tables.as_ref(), &demand);
+        let outcome = load_one_with_primary(
+            source.as_deref(),
+            index.as_ref(),
+            tables.as_ref(),
+            &demand,
+            primary_voice_source.map(|_| (primary.as_deref(), primary_index.as_ref())),
+        );
         let seconds = started.elapsed().as_secs_f64();
         match outcome {
             Ok(event) => {
@@ -496,6 +539,29 @@ fn load_one(
     tables: Option<&Arc<lycoris_formats::sac::decoder::Tables>>,
     demand: &AssetDemand,
 ) -> Result<AssetEvent, String> {
+    load_one_with_primary(source, index, tables, demand, None)
+}
+
+fn load_one_with_primary(
+    source: Option<&dyn AssetSource>,
+    index: Option<&SoundIndex>,
+    tables: Option<&Arc<lycoris_formats::sac::decoder::Tables>>,
+    demand: &AssetDemand,
+    primary: Option<(Option<&dyn AssetSource>, Option<&SoundIndex>)>,
+) -> Result<AssetEvent, String> {
+    // Native LIP/VSC census confirms every kind1/2 entry is a character
+    // vocal clip (one live sample/one-note sequence), not an ordinary SE bank.
+    let spoken = matches!(
+        demand.key,
+        AssetKey::Voice(_) | AssetKey::FileSe { bank: -2 | -3, .. }
+    ) || demand
+        .bank
+        .is_some_and(|bank| matches!(bank.source, BankSource::Battle { .. }));
+    let (source, index) = if spoken {
+        primary.unwrap_or((source, index))
+    } else {
+        (source, index)
+    };
     let Some(source) = source else {
         return Err("the loader has no source".to_owned());
     };
@@ -539,11 +605,40 @@ fn load_one(
                         .ok_or_else(|| format!("alias {alias} is an empty sound slot"))?;
                     (format!("kind:5/{alias}"), Some(bytes))
                 }
+                BankSource::Battle { kind, alias } => {
+                    if !matches!(kind, 0 | 4) {
+                        return Err(format!("invalid battle voice kind {kind}"));
+                    }
+                    let index = index.ok_or_else(|| "the sound index was not read".to_owned())?;
+                    let bytes = read_sound_entry(source, index, kind, alias)
+                        .map_err(|error| error.to_string())?
+                        .ok_or_else(|| {
+                            format!("battle voice kind{kind}/{alias} is an empty sound slot")
+                        })?;
+                    (format!("battle:{kind}/{alias}"), Some(bytes))
+                }
             };
-            let bank = bytes
+            let mut bank = bytes
                 .map(|bytes| SeBank::load(slot, label, bytes))
                 .transpose()
                 .map_err(|error| error.to_string())?;
+            if let BankSource::Event(alias) = origin
+                && crate::audio_language::EVENT_VOCAL_BANKS.contains(&alias)
+                && let Some((primary_source, primary_index)) = primary
+                && let Some(bank) = bank.as_mut()
+            {
+                let primary_source = primary_source
+                    .ok_or_else(|| "selected primary vocal source is unavailable".to_owned())?;
+                let primary_index = primary_index
+                    .ok_or_else(|| "selected primary vocal index is unavailable".to_owned())?;
+                let other = read_sound_entry(primary_source, primary_index, EVENT_SE_KIND, alias)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| format!("required alternate vocal bank{alias} is missing"))?;
+                let other = SeBank::load(slot, format!("primary vocal:{alias}"), other)
+                    .map_err(|error| error.to_string())?;
+                bank.replace_voice_programs(&other, &crate::audio_language::EVENT_VOCAL_PROGRAMS)
+                    .map_err(|error| error.to_string())?;
+            }
             match demand.bank {
                 Some(load) => Ok(AssetEvent::BankReady {
                     stamp: load.stamp,

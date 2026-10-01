@@ -672,7 +672,7 @@ fn draw_pages(
     raster: Option<&GlyphRaster<'_>>,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<usize> {
-    if !menu.active || menu.page == CampPage::Map {
+    if !menu.active || menu.settings_child_active() || menu.page == CampPage::Map {
         return Ok(0);
     }
 

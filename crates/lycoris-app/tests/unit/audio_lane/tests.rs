@@ -213,9 +213,11 @@ fn a_detached_lane_attaches_nothing_and_says_why() {
 #[test]
 fn audio_off_is_a_named_refusal_not_a_silent_one() {
     let request = PlayRequest {
+        dialogue_mode: Default::default(),
         accuracy_preview: false,
         // The dual-voice lane is off in these fixtures (disabled by default).
         voice_source_2: None,
+        primary_voice_source: None,
         dual_voice_wait: false,
         game_path: PathBuf::from("."),
         file: 757,

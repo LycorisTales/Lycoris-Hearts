@@ -450,6 +450,7 @@ struct MovieBridgeInner {
     requests_tx: SyncSender<lycoris_engine::movie::MovieRequestRecord>,
     requests_rx: Mutex<Receiver<lycoris_engine::movie::MovieRequestRecord>>,
     pending_requests: AtomicUsize,
+    primary_movie_policy: Mutex<crate::audio_language::PrimaryMoviePolicy>,
     feedback_tx: SyncSender<lycoris_engine::movie::MovieFeedback>,
     feedback_rx: Mutex<Receiver<lycoris_engine::movie::MovieFeedback>>,
 }
@@ -467,6 +468,7 @@ impl Default for MovieBridge {
             requests_tx,
             requests_rx: Mutex::new(requests_rx),
             pending_requests: AtomicUsize::new(0),
+            primary_movie_policy: Mutex::new(Default::default()),
             feedback_tx,
             feedback_rx: Mutex::new(feedback_rx),
         }))
@@ -474,6 +476,23 @@ impl Default for MovieBridge {
 }
 
 impl MovieBridge {
+    pub(crate) fn set_primary_movie_policy(
+        &self,
+        policy: crate::audio_language::PrimaryMoviePolicy,
+    ) {
+        if let Ok(mut current) = self.0.primary_movie_policy.lock() {
+            *current = policy;
+        }
+    }
+
+    fn primary_movie_policy(&self) -> crate::audio_language::PrimaryMoviePolicy {
+        self.0
+            .primary_movie_policy
+            .lock()
+            .map(|policy| *policy)
+            .unwrap_or_default()
+    }
+
     /// Called by the simulation worker before publishing an unsupported phase.
     /// The decoder latch and physical movie endpoint are paused in this call.
     pub fn halt_for_accuracy(&self) -> Result<(), String> {
@@ -1113,6 +1132,12 @@ impl MovieWorkspace {
         self.external_picture_paint_ack = true;
     }
 
+    /// Install the validated policy of the newly attached playback session.
+    /// Saving a preference never replaces an active session's movie policy.
+    pub fn set_primary_movie_policy(&mut self, policy: crate::audio_language::PrimaryMoviePolicy) {
+        self.bridge.set_primary_movie_policy(policy);
+    }
+
     pub fn acknowledge_picture_painted(&self, stamp: (u64, egui::TextureId)) {
         if self.picture_stamp() == Some(stamp) {
             self.painted_picture.set(Some(stamp));
@@ -1599,11 +1624,45 @@ impl MovieWorkspace {
     }
 
     pub fn poll_script_requests(&mut self, settings: &AppSettings) {
-        while let Some(record) = self.bridge.take_request() {
+        self.poll_script_requests_when(settings, || true);
+    }
+
+    /// Admit each queued request only after its preceding event picture has
+    /// painted. Read pending ownership first: the producer publishes the
+    /// corresponding event paint hold before announcing the movie request.
+    pub fn poll_script_requests_when(
+        &mut self,
+        settings: &AppSettings,
+        mut can_admit: impl FnMut() -> bool,
+    ) {
+        while self.bridge.has_pending_request() && can_admit() {
+            let Some(record) = self.bridge.take_request() else {
+                break;
+            };
             if self.bridge.accuracy_halted() {
                 continue;
             }
             match record.kind {
+                lycoris_engine::movie::MovieRequestKind::Play(play)
+                    if self.bridge.primary_movie_policy().omits_movie(play.id) =>
+                {
+                    self.stop_movie();
+                    self.script_token = None;
+                    self.script_failure = None;
+                    self.script_natural_end = false;
+                    self.script_terminal_sent = false;
+                    self.script_output_baseline = None;
+                    self.script_presented = 0;
+                    movie_diagnostic(format!(
+                        "movie request omitted generation={} serial={} tick={} movie_id={} reason=validated Japanese primary on USA source; optional USA-only title attract montage has no Japanese asset",
+                        record.generation, record.serial, record.tick, play.id,
+                    ));
+                    let _ = self.bridge.feedback(lycoris_engine::movie::MovieFeedback {
+                        generation: record.generation,
+                        serial: record.serial,
+                        kind: lycoris_engine::movie::MovieFeedbackKind::Omitted,
+                    });
+                }
                 lycoris_engine::movie::MovieRequestKind::Play(play) => {
                     self.script_failure = None;
                     self.script_natural_end = false;

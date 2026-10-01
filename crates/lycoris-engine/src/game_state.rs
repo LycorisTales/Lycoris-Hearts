@@ -95,6 +95,66 @@ pub struct SeedEntry {
     pub hero_posture: [u32; 4],
 }
 
+/// The native Voices setting in config byte0 bits4..5.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DialogueMode {
+    #[default]
+    VoiceAndText,
+    TextOnly,
+    VoiceOnly,
+}
+
+impl DialogueMode {
+    pub const ALL: [Self; 3] = [Self::VoiceOnly, Self::VoiceAndText, Self::TextOnly];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::VoiceAndText => "Voice + Text",
+            Self::TextOnly => "Text Only",
+            Self::VoiceOnly => "Voice Only",
+        }
+    }
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::VoiceAndText => "voice_text",
+            Self::TextOnly => "text_only",
+            Self::VoiceOnly => "voice_only",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(value: &str) -> Option<Self> {
+        match value {
+            "voice_text" => Some(Self::VoiceAndText),
+            "text_only" => Some(Self::TextOnly),
+            "voice_only" => Some(Self::VoiceOnly),
+            _ => None,
+        }
+    }
+
+    /// USA menu tables: Voice+Text=0, TextOnly=1, VoiceOnly=2.
+    #[must_use]
+    pub const fn native_bits(self) -> u8 {
+        match self {
+            Self::VoiceAndText => 0,
+            Self::TextOnly => 1,
+            Self::VoiceOnly => 2,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_native_bits(value: u8) -> Self {
+        match value & 3 {
+            1 => Self::TextOnly,
+            2 => Self::VoiceOnly,
+            _ => Self::VoiceAndText,
+        }
+    }
+}
+
 /// The complete config allocation, retained byte-for-byte. Typed accessors
 /// name only fields whose debug writers/readers have been recovered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +184,15 @@ impl ConfigState {
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    #[must_use]
+    pub fn dialogue_mode(&self) -> DialogueMode {
+        DialogueMode::from_native_bits(self.bytes[0] >> 4)
+    }
+
+    pub fn set_dialogue_mode(&mut self, mode: DialogueMode) {
+        self.bytes[0] = (self.bytes[0] & !0x30) | (mode.native_bits() << 4);
     }
 
     pub fn hero_speed_setting(&self) -> i32 {

@@ -357,6 +357,73 @@ fn saved_message_speed_is_live_and_survives_restore() -> io::Result<()> {
 }
 
 #[test]
+fn text_only_settings_skip_all_rmf_sound_callbacks_and_keep_authored_text_wait() -> io::Result<()> {
+    #[derive(Default)]
+    struct SoundProbe {
+        voices: usize,
+        effects: usize,
+        asked: usize,
+    }
+    impl VoiceSink for SoundProbe {
+        fn play_voice(&mut self, _: u16) -> bool {
+            self.voices += 1;
+            true
+        }
+        fn play_sound(&mut self, _: i32, _: u16) {
+            self.effects += 1;
+        }
+        fn is_playing_se(&mut self) -> u32 {
+            self.asked += 1;
+            slot::ALLOCATED
+        }
+    }
+    let raw = packet_bytes(
+        1,
+        &[],
+        &stream(&[
+            &sentence(0, 1),
+            &speed(0x0100),
+            &play_se(0x1f, 4),
+            &play_se(0, 7),
+            &glyph(0x0060),
+            &wait(5, 3),
+            &END,
+        ]),
+    );
+    let packet = MessagePacket::parse(0, &raw, PageStyle::default(), TOKEN_LIMIT)?;
+    for mode in lycoris_engine::game_state::DialogueMode::ALL {
+        let mut talk = TalkRuntime::new(TalkConfig {
+            message_speed: mode.native_bits(),
+            ..TalkConfig::default()
+        });
+        let mut sound = SoundProbe::default();
+        assert!(talk.start(&packet));
+        for _ in 0..24 {
+            talk.step_with(&packet, &FixedPitch, PadInput::none(), &mut sound)?;
+        }
+        if mode == lycoris_engine::game_state::DialogueMode::TextOnly {
+            assert_eq!((sound.voices, sound.effects, sound.asked), (0, 0, 0));
+            assert_eq!(talk.voice_state(), 0);
+            assert!(
+                !talk.window_open(),
+                "Text Only completes the authored five-frame dwell"
+            );
+        } else {
+            assert_eq!((sound.voices, sound.effects), (1, 1));
+            assert!(sound.asked > 0);
+            assert!(
+                talk.window_open(),
+                "the sounding voice still owns its native wait"
+            );
+            let expected =
+                usize::from(mode == lycoris_engine::game_state::DialogueMode::VoiceAndText);
+            assert_eq!(talk.revealed(), expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn the_confirm_bit_runs_the_reveal_at_four_characters_a_frame() -> io::Result<()> {
     let mut body: Vec<u8> = stream(&[&sentence(0, 12), &speed(0x0300)]);
     for index in 0..12u16 {
@@ -559,6 +626,54 @@ fn a_selection_record_runs_its_state_machine() -> io::Result<()> {
         talk.step(&packet, &FixedPitch, PadInput::none())?;
     }
     assert!(!talk.window_open());
+    Ok(())
+}
+
+#[test]
+fn voice_only_keeps_voiced_choice_options_visible_and_selectable() -> io::Result<()> {
+    let choice = [0x0f, 0x24, 0, 0, 2, 0];
+    let raw = packet_bytes(
+        2,
+        &[],
+        &stream(&[
+            &sentence(0, 2),
+            &speed(0),
+            &play_se(0x1f, 4),
+            &choice,
+            &stream(&[&glyph(0x0060), &END]),
+            &stream(&[&glyph(0x0061), &END]),
+            &wait(1, 0),
+            &END,
+        ]),
+    );
+    let packet = MessagePacket::parse(0, &raw, PageStyle::default(), TOKEN_LIMIT)?;
+    let mut talk = TalkRuntime::new(TalkConfig {
+        message_speed: 2,
+        ..Default::default()
+    });
+    let mut voice = ScriptedSlot::new(vec![slot::ALLOCATED; 64]);
+    assert!(talk.start(&packet));
+    for _ in 0..4 {
+        talk.step_with(&packet, &FixedPitch, PadInput::none(), &mut voice)?;
+    }
+    assert_eq!(talk.voice_state(), 1);
+    assert_eq!(talk.balloon_options().len(), 2);
+    assert!(talk.balloon_options().iter().all(|page| {
+        page.lines
+            .iter()
+            .map(|line| line.glyphs.len())
+            .sum::<usize>()
+            == 1
+    }));
+    for _ in 0..50 {
+        talk.set_balloon_input(Some(lycoris_engine::message::WindowInput::Confirm), None);
+        talk.step_with(&packet, &FixedPitch, PadInput::none(), &mut voice)?;
+        if !talk.balloon.is_live() {
+            break;
+        }
+    }
+    assert!(!talk.balloon.is_live());
+    assert_eq!(talk.selection_result(), 1);
     Ok(())
 }
 

@@ -1,6 +1,81 @@
 use super::*;
 
 #[test]
+fn primary_movie_policy_omits_only_admitted_usa_attract_without_decoder_or_paint()
+-> Result<(), String> {
+    use crate::audio_language::PrimaryMoviePolicy;
+    use lycoris_engine::movie::{MovieFeedbackKind, MovieManager, PlayMovieCommand, PlayOutcome};
+
+    for (policy, id, omitted) in [
+        (PrimaryMoviePolicy::ActiveSource, 6, false),
+        (PrimaryMoviePolicy::OmitUsaAttract, 6, true),
+        (PrimaryMoviePolicy::OmitUsaAttract, 7, false),
+    ] {
+        let mut workspace = MovieWorkspace::default();
+        workspace.set_primary_movie_policy(policy);
+        let bridge = workspace.bridge();
+        let mut manager = MovieManager::default();
+        let PlayOutcome::Started { serial } = manager.play(
+            41,
+            12,
+            PlayMovieCommand {
+                id,
+                x: 0,
+                y: 0,
+                extra: 0,
+            },
+            false,
+            4,
+        ) else {
+            return Err("native movie fixture did not accept its request".into());
+        };
+        let request = manager.take_publication(41, 12, 1.0).requests[0];
+        bridge.publish(request)?;
+        let settings = AppSettings::default();
+        workspace.poll_script_requests_when(&settings, || false);
+        assert!(bridge.has_pending_request());
+        assert!(bridge.take_feedback().is_none());
+        assert!(workspace.service.status().movie_id.is_none());
+
+        workspace.poll_script_requests_when(&settings, || true);
+        assert!(!bridge.has_pending_request());
+        let feedback = bridge
+            .take_feedback()
+            .ok_or("native terminal feedback missing")?;
+        assert_eq!((feedback.generation, feedback.serial), (12, serial));
+        if omitted {
+            assert_eq!(feedback.kind, MovieFeedbackKind::Omitted);
+            assert_eq!(workspace.script_movie_completion(), Ok(false));
+            assert!(workspace.picture_stamp().is_none());
+            assert!(!workspace.has_script_owner());
+            let status = workspace.service.status();
+            assert!(status.movie_id.is_none());
+            assert_eq!(status.decoded_frames, 0);
+            assert_eq!(status.presented_frames, 0);
+            assert_eq!(status.decoded_audio_frames, 0);
+            assert_eq!(workspace.media.counters().movie_frames_submitted, 0);
+        } else {
+            // The fixture has no attached source. Reaching the normal refusal
+            // proves active-language movie 6 and every other id still start.
+            assert_eq!(feedback.kind, MovieFeedbackKind::StartFailed);
+            assert!(
+                workspace
+                    .script_movie_completion()
+                    .unwrap_err()
+                    .contains("source is not attached")
+            );
+        }
+        manager.run(42, 1.0, Default::default(), Some(feedback), 4);
+        assert!(!manager.state().state_4c);
+        assert_eq!(
+            manager.state().presented_5c,
+            lycoris_engine::movie::MOVIE_FINISHED
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn accuracy_halt_waits_for_final_frame_commit_and_rejects_later_frames() {
     let bridge = MovieBridge::default();
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();

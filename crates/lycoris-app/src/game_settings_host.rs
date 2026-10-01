@@ -1,0 +1,2055 @@
+//! Host adapters for the shared settings session. Drawing emits commands only.
+use super::*;
+use crate::native_settings::{NativeSettingsAction, NativeSettingsPicker};
+use crate::settings_service::{
+    CloseIntent, CloseRequest, SettingId, SettingsBundle, SettingsCaller, SettingsEffects,
+    SettingsOutcome,
+};
+use std::{io, path::Path};
+
+pub(super) struct AudioSourceValidation {
+    active: PathBuf,
+    path: PathBuf,
+    edit: Option<SettingId>,
+    reply: Receiver<io::Result<crate::audio_language::ValidatedAudioSource>>,
+}
+
+#[cfg(test)]
+impl AudioSourceValidation {
+    pub(super) fn for_test(
+        active: PathBuf,
+        path: PathBuf,
+        reply: Receiver<io::Result<crate::audio_language::ValidatedAudioSource>>,
+    ) -> Self {
+        Self {
+            active,
+            path,
+            edit: Some(SettingId::AlternateAudioSource),
+            reply,
+        }
+    }
+}
+
+pub(super) fn append_navigation_events(events: &mut Vec<egui::Event>, previous: u16, held: u16) {
+    for (bit, key) in [
+        (16, egui::Key::ArrowUp),
+        (64, egui::Key::ArrowDown),
+        (128, egui::Key::ArrowLeft),
+        (32, egui::Key::ArrowRight),
+        (16384, egui::Key::Enter),
+        (8192, egui::Key::Escape),
+        (1024, egui::Key::PageUp),
+        (2048, egui::Key::PageDown),
+    ] {
+        if (previous ^ held) & bit != 0 {
+            events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: held & bit != 0,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+        }
+    }
+}
+
+fn font_equal(
+    first: &crate::live_message::MessageFontRequest,
+    second: &crate::live_message::MessageFontRequest,
+) -> bool {
+    first.mode == second.mode
+        && first.cut == second.cut
+        && first.path == second.path
+        && first.cell_scale == second.cell_scale
+}
+
+struct HostEffects<'a> {
+    game: &'a mut Game,
+    force_apply: bool,
+    font: Option<(
+        crate::live_message::MessageFontRequest,
+        Arc<crate::live_message::OverlayAssets>,
+    )>,
+    #[cfg(test)]
+    test_effect: Option<Box<dyn FnMut(HostEffectStep, &SettingsBundle) -> io::Result<()> + 'a>>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostEffectStep {
+    Dialogue,
+    WideDisplay,
+    Font,
+    Controller,
+}
+
+impl<'a> HostEffects<'a> {
+    fn new(game: &'a mut Game) -> Self {
+        Self {
+            game,
+            force_apply: false,
+            font: None,
+            #[cfg(test)]
+            test_effect: None,
+        }
+    }
+
+    fn with_effective_known(mut self, known: bool) -> Self {
+        self.force_apply = !known;
+        self
+    }
+
+    #[cfg(test)]
+    fn test_step(
+        &mut self,
+        step: HostEffectStep,
+        target: &SettingsBundle,
+    ) -> Option<io::Result<()>> {
+        self.test_effect.as_mut().map(|effect| effect(step, target))
+    }
+
+    fn set_dialogue(&mut self, target: &SettingsBundle) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(result) = self.test_step(HostEffectStep::Dialogue, target) {
+            return result;
+        }
+        if let Some(runtime) = &self.game.runtime {
+            runtime
+                .set_dialogue_mode(target.app.dialogue_mode)
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    fn set_wide_display(&mut self, target: &SettingsBundle) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(result) = self.test_step(HostEffectStep::WideDisplay, target) {
+            return result;
+        }
+        if let Some(runtime) = &self.game.runtime {
+            runtime
+                .set_wide_display(target.game.aspect_ratio == AspectRatio::Wide16x9)
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    fn set_font(&mut self, target: &SettingsBundle) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(result) = self.test_step(HostEffectStep::Font, target) {
+            return result;
+        }
+        if self.game.runtime.is_none() {
+            return Ok(());
+        }
+        let assets = match self.font.take() {
+            Some((request, assets)) if font_equal(&request, &target.app.message_font) => {
+                Some(assets)
+            }
+            _ => self
+                .game
+                .source
+                .as_deref()
+                .map(|path| {
+                    crate::live_message::OverlayAssets::load_with_font(
+                        path,
+                        &target.app.message_font,
+                    )
+                    .map(Arc::new)
+                })
+                .transpose()?,
+        };
+        let channel = self
+            .game
+            .runtime
+            .as_ref()
+            .map(|runtime| runtime.overlay_channel());
+        self.game.presenter.set_overlay(assets, channel);
+        Ok(())
+    }
+
+    fn select_controller(&mut self, target: &SettingsBundle) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(result) = self.test_step(HostEffectStep::Controller, target) {
+            return result;
+        }
+        if let Some(manager) = &mut self.game.controllers {
+            manager
+                .select_device(target.game.selected_device.clone())
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    fn complete_step(
+        result: io::Result<()>,
+        name: &str,
+        best_effort: bool,
+        errors: &mut Vec<String>,
+    ) -> io::Result<()> {
+        if let Err(error) = result {
+            if !best_effort {
+                return Err(error);
+            }
+            errors.push(format!("{name}: {error}"));
+        }
+        Ok(())
+    }
+
+    fn apply_target(
+        &mut self,
+        target: &SettingsBundle,
+        force: bool,
+        best_effort: bool,
+    ) -> io::Result<()> {
+        let mut errors = Vec::new();
+        let redraw_picture = force
+            || self.game.playback_settings.texture_filter != target.app.texture_filter
+            || self.game.playback_settings.texture_filtering != target.app.texture_filtering
+            || self.game.playback_settings.depth_of_field != target.app.depth_of_field
+            || self.game.settings.aspect_ratio != target.game.aspect_ratio
+            || !font_equal(
+                &self.game.playback_settings.message_font,
+                &target.app.message_font,
+            );
+        Self::complete_step(
+            self.game
+                .media
+                .client()
+                .set_live_settings(&target.app.audio),
+            "audio output",
+            best_effort,
+            &mut errors,
+        )?;
+        if force || self.game.playback_settings.dialogue_mode != target.app.dialogue_mode {
+            Self::complete_step(
+                self.set_dialogue(target),
+                "native dialogue",
+                best_effort,
+                &mut errors,
+            )?;
+        }
+        if force || self.game.settings.aspect_ratio != target.game.aspect_ratio {
+            Self::complete_step(
+                self.set_wide_display(target),
+                "native display",
+                best_effort,
+                &mut errors,
+            )?;
+        }
+        if force
+            || !font_equal(
+                &self.game.playback_settings.message_font,
+                &target.app.message_font,
+            )
+        {
+            Self::complete_step(
+                self.set_font(target),
+                "message font",
+                best_effort,
+                &mut errors,
+            )?;
+        }
+        self.game
+            .presenter
+            .set_texture_filter(target.app.texture_filter);
+        self.game
+            .presenter
+            .set_texture_filtering(target.app.texture_filtering);
+        self.game.presenter.depth_of_field_enabled = target.app.depth_of_field.enabled();
+        self.game.presenter.display = if target.game.aspect_ratio == AspectRatio::Wide16x9 {
+            lycoris_render::view::DisplayMode::SixteenNine
+        } else {
+            lycoris_render::view::DisplayMode::FourThree
+        };
+        if force || self.game.settings.selected_device != target.game.selected_device {
+            Self::complete_step(
+                self.select_controller(target),
+                "controller selection",
+                best_effort,
+                &mut errors,
+            )?;
+            self.game.input_release_gate.block();
+            self.game.controller_applications.clear();
+        }
+        if force || self.game.settings.binding_revision != target.game.binding_revision {
+            self.game.input_release_gate.block();
+        }
+        self.game.settings = target.game.clone();
+        self.game.playback_settings = target.app.clone();
+        self.game.accuracy_preview = target.app.accuracy_preview;
+        if let Some(window) = &self.game.window
+            && window.window.fullscreen().is_some() != target.game.fullscreen
+        {
+            window.window.set_fullscreen(
+                target
+                    .game
+                    .fullscreen
+                    .then_some(Fullscreen::Borderless(None)),
+            );
+        }
+        self.game.ui_redraw_pending = true;
+        if redraw_picture && let Some(runtime) = &self.game.runtime {
+            self.game.settings_refresh_picture =
+                Some((runtime.epoch(), runtime.game_status().tick.0));
+            let result = runtime
+                .refresh_picture()
+                .map_err(io::Error::other)
+                .map(|reply| {
+                    self.game.settings_picture_refresh = Some(reply);
+                });
+            Self::complete_step(result, "paused picture", best_effort, &mut errors)?;
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other(errors.join("; ")))
+        }
+    }
+}
+impl SettingsEffects for HostEffects<'_> {
+    fn preflight(&mut self, previous: &SettingsBundle, target: &SettingsBundle) -> io::Result<()> {
+        if !font_equal(&previous.app.message_font, &target.app.message_font) {
+            let active_replacement =
+                target.app.message_font.mode == lycoris_render::font_glyphs::MessageFont::TektonPro;
+            let changed_path = target.app.message_font.path != previous.app.message_font.path;
+            if let Some(path) = &target.app.message_font.path
+                && (active_replacement || changed_path)
+            {
+                // The explicit file must be readable; the renderer's ordinary
+                // missing-font fallback must not turn an edit into a no-op.
+                let bytes = std::fs::read(path)?;
+                lycoris_render::font_glyphs::GlyphFont::from_bytes(
+                    bytes,
+                    path,
+                    target.app.message_font.cut,
+                )?;
+            }
+            if let Some(path) = &self.game.source {
+                let assets = crate::live_message::OverlayAssets::load_with_font(
+                    path,
+                    &target.app.message_font,
+                )?;
+                if assets.message_font != target.app.message_font.mode {
+                    return Err(io::Error::other(assets.message_font_status));
+                }
+                self.font = Some((target.app.message_font.clone(), Arc::new(assets)));
+            }
+        }
+        if target.app.audio.tables != previous.app.audio.tables
+            && let Some(paths) = &target.app.audio.tables
+        {
+            let status = config::verify_tables(paths);
+            if !status.verified() {
+                return Err(io::Error::other(status.line));
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, target: &SettingsBundle) -> io::Result<()> {
+        self.apply_target(target, self.force_apply, false)
+    }
+    fn rollback(&mut self, previous: &SettingsBundle) -> io::Result<()> {
+        self.font = None;
+        // A failed backend operation may already have mutated actual state
+        // before the cached GameSettings/AppSettings were assigned. Restore
+        // every effect, and keep restoring independent effects after errors.
+        self.apply_target(previous, true, true)
+    }
+}
+
+impl Game {
+    pub(super) fn activate_pending_settings(
+        &mut self,
+    ) -> Result<(), crate::settings_service::SettingsError> {
+        let Some(mut service) = self.settings_service.take() else {
+            return Ok(());
+        };
+        let known = service.effective_is_known;
+        let result = service
+            .promote_pending_with_effects(&mut HostEffects::new(self).with_effective_known(known));
+        self.settings_service = Some(service);
+        result
+    }
+
+    fn settings_world_tick(&self) -> u64 {
+        self.runtime
+            .as_ref()
+            .map_or(0, |runtime| runtime.game_status().tick.0)
+    }
+
+    pub(super) fn open_settings(&mut self, caller: SettingsCaller) {
+        if self.settings_session.is_some() || self.state_io.busy_for_settings() {
+            return;
+        }
+        self.refresh_settings_output_status();
+        let Some(service) = &self.settings_service else {
+            return;
+        };
+        let mut session = service.begin_session(caller);
+        if !service.status.is_empty() && service.status.contains("failed") {
+            session.error = service.status.clone();
+        }
+        self.settings_session = Some(session);
+        self.settings_return_verified = false;
+        // Transfer before modal Pause can pause the retained title owner.
+        let title_audio = (caller == SettingsCaller::NewGame)
+            .then(|| self.retained_title_audio.take())
+            .flatten()
+            .map(|(audio, _)| audio);
+        // Native IOP sources continue even while settings assets are loading.
+        // Keep queued title sounds supplied across this host preparation gap.
+        let _title_preparation = title_audio
+            .as_ref()
+            .and_then(audio_lane::AudioLane::seeker)
+            .map(|audio| audio.host_work());
+        // Freeze the caller before asset/device preparation, which can take
+        // longer than one Run. The first visible menu frame is already modal.
+        self.pause_if_needed();
+        let caller_music = if caller == SettingsCaller::Camp {
+            match self
+                .runtime
+                .as_ref()
+                .map(|runtime| runtime.settings_music_hold())
+                .transpose()
+            {
+                Ok(hold) => hold.flatten(),
+                Err(error) => {
+                    self.settings_session.as_mut().unwrap().error = format!("Camp music: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Err(error) = self.native_settings.set_source(self.source.as_deref()) {
+            self.settings_session.as_mut().unwrap().error =
+                format!("Could not load the original settings artwork: {error}");
+        }
+        self.settings_audio_devices =
+            lycoris_audio::device::output_device_names().unwrap_or_default();
+        self.settings_font_cuts = lycoris_render::font_glyphs::available_cuts()
+            .into_iter()
+            .map(|(cut, _)| cut)
+            .collect();
+        if caller == SettingsCaller::Camp {
+            self.native_settings.open_from_camp();
+        } else {
+            self.native_settings.open();
+        }
+        self.controls_editor = ControlsEditor::new();
+        self.controls_editor.observe_keys(&self.held_keys);
+        self.controls_editor.require_release();
+        self.settings_tick = 0;
+        self.settings_close_intent = CloseIntent::End;
+        self.editor_events.clear();
+        self.editor_keyboard.clear(&mut self.editor_events);
+        append_navigation_events(
+            &mut self.editor_events,
+            self.editor_held | self.settings_scripted_held,
+            0,
+        );
+        self.editor_held = 0;
+        self.settings_scripted_held = 0;
+        self.input_release_gate.block();
+        self.keyboard = 0;
+        self.pad = Ps2PadState::default();
+        self.pad_delivery = PadDelivery::default();
+        self.ui_redraw_pending = true;
+        if !self.settings_captures.is_empty()
+            && let Some(window) = &mut self.window
+            && let Err(error) = window
+                .surface
+                .begin_modal_verification_captures(&self.settings_captures)
+        {
+            self.settings_session.as_mut().unwrap().error = error;
+        }
+        self.pause_if_needed();
+        if let Some(path) = self
+            .settings_session
+            .as_ref()
+            .and_then(|session| session.draft.app.audio.alternate_voice_source.clone())
+        {
+            self.begin_audio_source_validation(path, None);
+        } else {
+            self.settings_alternate_audio = None;
+            self.settings_audio_status = None;
+            self.refresh_settings_language_status();
+        }
+        if let Some(source) = self.source.as_deref() {
+            self.settings_audio = if let Some(audio) = title_audio {
+                match crate::settings_audio::SettingsAudio::from_title_audio(audio) {
+                    Ok(audio) => Some(audio),
+                    Err(error) => {
+                        self.settings_session.as_mut().unwrap().error =
+                            format!("Title audio: {error}");
+                        None
+                    }
+                }
+            } else {
+                Some(crate::settings_audio::SettingsAudio::open(
+                    source,
+                    &audio_lane::AudioOptions::from_settings(&self.playback_settings.audio),
+                    self.media.client(),
+                    caller == SettingsCaller::NewGame,
+                ))
+            };
+            if let Some(audio) = &mut self.settings_audio {
+                audio.retain_caller_music(caller_music);
+            }
+            // Camp's original confirmation stays on the caller lane through
+            // its outgoing fade and the music hold. Opening this child must
+            // not replay it; this lane owns subsequent settings input cues.
+        }
+        // The native fade setter has already produced its creation-frame sample.
+        // Advance the child's next UI/audio Run on the following 60 Hz boundary.
+        self.settings_audio_next_tick = Instant::now() + Duration::from_nanos(16_666_667);
+        eprintln!(
+            "settings.open caller={caller:?} world_tick={} aspect={:?} fullscreen={}",
+            self.settings_world_tick(),
+            self.settings.aspect_ratio,
+            self.settings.fullscreen
+        );
+        if self.settings_open_in_movie {
+            eprintln!(
+                "verification.settings-movie stage=open picture={:?} {}",
+                self.movies.picture_stamp(),
+                self.movies.diagnostic_line()
+            );
+        }
+    }
+
+    pub(super) fn handle_settings_action(&mut self, action: NativeSettingsAction) {
+        use NativeSettingsAction as A;
+        if self.settings_session.is_none() {
+            return;
+        }
+        if let A::Sound(sound) = action {
+            if let Some(audio) = &mut self.settings_audio {
+                audio.queue(sound);
+            }
+            return;
+        }
+        if self.settings_finishing.is_some() || self.settings_completion.is_some() {
+            return;
+        }
+        if matches!(action, A::Close(CloseIntent::Back))
+            && self.settings_audio_validation.take().is_some()
+        {
+            // Dropping this receiver cancels the pending edit. A slow source
+            // read may finish in the background, but can no longer alter the
+            // draft or hold the user inside the menu.
+            if let Some(session) = &mut self.settings_session {
+                session.set_blocking_operation(None);
+                session.error =
+                    "Audio source check cancelled. The source preference is unchanged.".into();
+            }
+            self.refresh_settings_language_status();
+            self.ui_redraw_pending = true;
+            return;
+        }
+        if let A::Pick(picker) = action {
+            self.open_settings_picker(picker);
+            return;
+        }
+        if matches!(action, A::RefreshAudioOutputs) {
+            match lycoris_audio::device::output_device_names() {
+                Ok(devices) => self.settings_audio_devices = devices,
+                Err(error) => self.settings_session.as_mut().unwrap().error = error.to_string(),
+            }
+            return;
+        }
+        if matches!(action, A::BlockInputUntilRelease) {
+            self.input_release_gate.block();
+            return;
+        }
+        let Some(mut service) = self.settings_service.take() else {
+            return;
+        };
+        let Some(mut session) = self.settings_session.take() else {
+            self.settings_service = Some(service);
+            return;
+        };
+        let language_edited = matches!(
+            action,
+            A::Edited(SettingId::AudioLanguage | SettingId::AlternateAudioSource)
+        );
+        let known = service.effective_is_known;
+        let mut close = None;
+        let operation = match action {
+            A::Edited(id) => {
+                if id == SettingId::AlternateAudioSource
+                    && session.draft.app.audio.alternate_voice_source.is_none()
+                {
+                    self.settings_alternate_audio = None;
+                    self.settings_audio_status = None;
+                }
+                session.mark_edited(id);
+                let display = id == SettingId::Fullscreen
+                    && session.draft.game.fullscreen != service.effective().game.fullscreen;
+                let result = if display {
+                    service.preview_display(
+                        &mut session,
+                        Duration::from_secs(15),
+                        &mut HostEffects::new(self).with_effective_known(known),
+                    )
+                } else {
+                    service.preview(
+                        &mut session,
+                        &mut HostEffects::new(self).with_effective_known(known),
+                    )
+                };
+                eprintln!(
+                    "settings.preview id={} world_tick={} aspect={:?} fullscreen={} result={}",
+                    id.stable_id(),
+                    self.settings_world_tick(),
+                    self.settings.aspect_ratio,
+                    self.settings.fullscreen,
+                    if result.is_ok() { "ok" } else { "error" }
+                );
+                self.log_settings_effects();
+                result
+            }
+            A::KeepDisplay => {
+                session.confirm_display();
+                Ok(())
+            }
+            A::RevertDisplay => service.revert_display(
+                &mut session,
+                &mut HostEffects::new(self).with_effective_known(known),
+            ),
+            A::ResetTab(tab) => {
+                if tab == crate::settings_service::SettingsTab::Controls {
+                    self.controls_editor
+                        .restore_controls_defaults(&mut session.draft.game, &self.devices);
+                    session.mark_edited(SettingId::ControllerDevice);
+                    session.mark_edited(SettingId::ControlBindings);
+                } else {
+                    session.reset_tab(tab);
+                }
+                if session.draft.game.fullscreen != service.effective().game.fullscreen {
+                    service.preview_display(
+                        &mut session,
+                        Duration::from_secs(15),
+                        &mut HostEffects::new(self).with_effective_known(known),
+                    )
+                } else {
+                    service.preview(
+                        &mut session,
+                        &mut HostEffects::new(self).with_effective_known(known),
+                    )
+                }
+            }
+            A::ResetAll => {
+                session.reset_all();
+                self.controls_editor
+                    .restore_controls_defaults(&mut session.draft.game, &self.devices);
+                if session.draft.game.fullscreen != service.effective().game.fullscreen {
+                    service.preview_display(
+                        &mut session,
+                        Duration::from_secs(15),
+                        &mut HostEffects::new(self).with_effective_known(known),
+                    )
+                } else {
+                    service.preview(
+                        &mut session,
+                        &mut HostEffects::new(self).with_effective_known(known),
+                    )
+                }
+            }
+            A::Close(intent) => {
+                if self.controls_editor.capturing()
+                    || self.controls_editor.pending_conflict().is_some()
+                    || (intent == CloseIntent::End && self.controls_editor.waiting_for_release())
+                    || self.settings_audio_validation.is_some()
+                    || self.settings_picture_refresh.is_some()
+                    || self.settings_picker.is_some()
+                    || self.settings_completion.is_some()
+                {
+                    session.error =
+                        "Finish or cancel the current input or file selection first.".into();
+                } else {
+                    self.settings_close_intent = intent;
+                    close = Some(session.request_close(intent));
+                }
+                Ok(())
+            }
+            A::ChooseClose(choice) => {
+                close = Some(session.choose_close(choice));
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        let mut completed = None;
+        if operation.is_ok()
+            && let Some(request) = close
+        {
+            match request {
+                CloseRequest::Save(outcome) => {
+                    if service
+                        .save(
+                            &mut session,
+                            &mut HostEffects::new(self).with_effective_known(known),
+                        )
+                        .is_ok()
+                    {
+                        completed = Some(outcome);
+                    }
+                }
+                CloseRequest::Discard(outcome) => {
+                    if service
+                        .discard(
+                            &mut session,
+                            &mut HostEffects::new(self).with_effective_known(known),
+                        )
+                        .is_ok()
+                    {
+                        completed = Some(outcome);
+                    }
+                }
+                CloseRequest::Finish(outcome) => {
+                    if service.effective_is_known && service.persisted_is_known {
+                        completed = Some(outcome);
+                    } else if self.settings_close_intent == CloseIntent::Back {
+                        let result = service.discard(
+                            &mut session,
+                            &mut HostEffects::new(self).with_effective_known(known),
+                        );
+                        if result.is_ok()
+                            && service.effective_is_known
+                            && service.persisted_is_known
+                        {
+                            completed = Some(outcome);
+                        } else if result.is_ok() {
+                            session.error = "Settings recovery is incomplete. Back retries restoring the opening effects and saved preferences.".into();
+                        }
+                    } else {
+                        session.error = "Settings recovery is incomplete. Use Back to restore the opening effects and retry recovery before leaving.".into();
+                    }
+                }
+                CloseRequest::Blocked(reason) => session.error = reason,
+                CloseRequest::Stay | CloseRequest::ConfirmBack => {}
+            }
+        }
+        self.settings_service = Some(service);
+        self.settings_session = Some(session);
+        if language_edited {
+            self.refresh_settings_language_status();
+        }
+        if let Some(outcome) = completed {
+            self.finish_settings(outcome);
+        }
+        self.ui_redraw_pending = true;
+    }
+
+    fn finish_settings(&mut self, outcome: SettingsOutcome) {
+        if self.settings_finishing.is_none() && !self.native_settings.close_ready() {
+            if let Some(audio) = &mut self.settings_audio {
+                audio.close();
+            }
+            self.native_settings.begin_close();
+            self.settings_finishing = Some(outcome);
+            if let Some(session) = &mut self.settings_session {
+                session.set_blocking_operation(Some("Finishing settings…".into()));
+            }
+            return;
+        }
+        if let Some((epoch, request)) = self.camp_settings_request {
+            if self.settings_completion.is_some() {
+                return;
+            }
+            let result = self
+                .runtime
+                .as_ref()
+                .filter(|runtime| runtime.epoch() == epoch)
+                .ok_or_else(|| "The camp settings caller is no longer available.".to_owned())
+                .and_then(|runtime| {
+                    runtime.complete_settings(
+                        request,
+                        match self.settings_close_intent {
+                            CloseIntent::End => {
+                                lycoris_engine::world::game_mode::CampSettingsOutcome::End
+                            }
+                            CloseIntent::Back => {
+                                lycoris_engine::world::game_mode::CampSettingsOutcome::Back
+                            }
+                        },
+                    )
+                });
+            match result {
+                Ok(reply) => self.settings_completion = Some((outcome, reply)),
+                Err(error) => {
+                    self.native_settings.cancel_close();
+                    if let Some(session) = &mut self.settings_session {
+                        session.error = error;
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(window) = &mut self.window
+            && let Err(error) = window.surface.end_modal_verification_captures()
+        {
+            self.native_settings.cancel_close();
+            if let Some(session) = &mut self.settings_session {
+                session.error = error;
+            }
+            return;
+        }
+        let Some(session) = self.settings_session.take() else {
+            return;
+        };
+        eprintln!(
+            "settings.close caller={:?} intent={:?} outcome={outcome:?} world_tick={} aspect={:?} fullscreen={}",
+            session.caller(),
+            self.settings_close_intent,
+            self.settings_world_tick(),
+            self.settings.aspect_ratio,
+            self.settings.fullscreen
+        );
+        self.log_settings_effects();
+        if self.settings_open_in_movie {
+            eprintln!(
+                "verification.settings-movie stage=close picture={:?} {}",
+                self.movies.picture_stamp(),
+                self.movies.diagnostic_line()
+            );
+        }
+        self.settings_picker = None;
+        self.keyboard = 0;
+        self.editor_events.clear();
+        self.editor_keyboard.clear(&mut self.editor_events);
+        append_navigation_events(
+            &mut self.editor_events,
+            self.editor_held | self.settings_scripted_held,
+            0,
+        );
+        self.editor_held = 0;
+        self.settings_scripted_held = 0;
+        self.input_release_gate.block();
+        self.pad = Ps2PadState::default();
+        self.pad_delivery = PadDelivery::default();
+        match outcome {
+            SettingsOutcome::StartNewGame => {
+                self.endpoint = None;
+                self.enter_field(lycoris_engine::game_state::SeedSource::NewGame);
+            }
+            SettingsOutcome::ReturnToTitle => {
+                self.endpoint = None;
+                self.title_resume_flags = self.title_flags_before_cleanup.take();
+                self.boot = BootController::return_from_load_menu();
+                self.logo_visible = false;
+                self.fade = None;
+                self.black = 1.0;
+                self.deferred_boot_picture.clear();
+                self.next_tick = Instant::now();
+            }
+            SettingsOutcome::ReturnToCaller => {}
+        }
+        self.pause_if_needed();
+        self.settings_return_probe = Some(Instant::now() + Duration::from_millis(250));
+    }
+
+    pub(super) fn poll_settings(&mut self) {
+        let now = Instant::now();
+        let refreshed =
+            self.settings_picture_refresh
+                .as_ref()
+                .and_then(|reply| match reply.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => {
+                        Some(Err("Picture refresh worker stopped".into()))
+                    }
+                });
+        if let Some(result) = refreshed {
+            self.settings_picture_refresh = None;
+            self.ui_redraw_pending = true;
+            if let Err(error) = result {
+                if let Some(session) = &mut self.settings_session {
+                    session.error = format!("Could not redraw the paused game: {error}");
+                } else {
+                    self.error = Some(error);
+                }
+            }
+        }
+        if self.settings_return_probe.is_some_and(|due| now >= due) {
+            self.settings_return_probe = None;
+            eprintln!(
+                "settings.return world_tick={} paused={} debug_paused={} field={} phase={:?}",
+                self.settings_world_tick(),
+                self.paused,
+                self.state_io.paused(),
+                self.field_mode,
+                self.runtime
+                    .as_ref()
+                    .map(|runtime| runtime.game_status().phase)
+            );
+            self.settings_return_verified = true;
+            if self.settings_open_in_movie {
+                eprintln!(
+                    "verification.settings-movie stage=return picture={:?} {}",
+                    self.movies.picture_stamp(),
+                    self.movies.diagnostic_line()
+                );
+            }
+        }
+        if self.settings_session.is_some() {
+            self.refresh_settings_output_status();
+            for _ in 0..8 {
+                if now < self.settings_audio_next_tick {
+                    break;
+                }
+                self.native_settings.advance_ui(1.0);
+                if let Some(audio) = &mut self.settings_audio {
+                    if let Err(error) = audio.tick() {
+                        if let Some(session) = &mut self.settings_session {
+                            session.error = format!("Settings audio: {error}");
+                        }
+                        audio.finish();
+                    }
+                }
+                self.settings_audio_next_tick += Duration::from_nanos(16_666_667);
+            }
+        }
+        if self.settings_finishing.is_some()
+            && self.native_settings.close_ready()
+            && self
+                .settings_audio
+                .as_ref()
+                .is_none_or(|audio| audio.is_drained())
+        {
+            if let Some(mut audio) = self.settings_audio.take() {
+                audio.finish();
+            }
+            if let Some(session) = &mut self.settings_session {
+                session.set_blocking_operation(None);
+            }
+            let outcome = self.settings_finishing.take().unwrap();
+            self.finish_settings(outcome);
+        }
+        let completion =
+            self.settings_completion
+                .as_ref()
+                .and_then(|(_, reply)| match reply.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => {
+                        Some(Err("The camp settings completion channel closed.".into()))
+                    }
+                });
+        if let Some(result) = completion {
+            let (outcome, _) = self.settings_completion.take().unwrap();
+            match result {
+                Ok(()) => {
+                    self.completed_camp_settings = self
+                        .camp_settings_request
+                        .take()
+                        .map(|(epoch, request)| (epoch, request));
+                    self.finish_settings(outcome);
+                }
+                Err(error) => {
+                    self.native_settings.cancel_close();
+                    if let Some(session) = &mut self.settings_session {
+                        session.error = error;
+                    }
+                }
+            }
+        }
+        if self.settings_session.is_none()
+            && let Some((epoch, request)) = self.runtime.as_ref().and_then(|runtime| {
+                runtime
+                    .settings_request()
+                    .map(|request| (runtime.epoch(), request))
+            })
+            && self.completed_camp_settings != Some((epoch, request))
+        {
+            self.camp_settings_request = Some((epoch, request));
+            self.open_settings(SettingsCaller::Camp);
+        }
+        if self.settings_open_verification
+            && self.settings_session.is_none()
+            && !self.state_io.busy_for_settings()
+            && (!self.settings_open_in_movie
+                || (self.movies.script_picture_pending_or_owned()
+                    && self.movies.picture_stamp().is_some()))
+            && (self.source.is_none()
+                || (self.field_mode && self.presenter.uploaded_tick().is_some_and(|tick| tick > 0))
+                || (!self.smoke_field
+                    && self.boot.state() == BootState::TitleScript
+                    && self.presenter.uploaded_tick().is_some_and(|tick| tick > 0)))
+        {
+            self.settings_open_verification = false;
+            self.open_settings(if self.source.is_none() {
+                SettingsCaller::Startup
+            } else {
+                SettingsCaller::Application
+            });
+        }
+        self.poll_settings_picker();
+        self.poll_audio_source_validation();
+        if let Some(session) = &mut self.settings_session {
+            self.controls_editor.observe_keys(&self.held_keys);
+            let before = session.draft.game.binding_revision;
+            let changed = self
+                .controls_editor
+                .poll_capture(&mut session.draft.game, &self.devices);
+            if changed || before != session.draft.game.binding_revision {
+                self.handle_settings_action(NativeSettingsAction::Edited(
+                    SettingId::ControlBindings,
+                ));
+            }
+        }
+        if self.settings_service.is_some() && self.settings_session.is_some() {
+            let mut service = self.settings_service.take().unwrap();
+            let mut session = self.settings_session.take().unwrap();
+            let known = service.effective_is_known;
+            let _ = service.expire_display(
+                &mut session,
+                Instant::now(),
+                &mut HostEffects::new(self).with_effective_known(known),
+            );
+            self.settings_service = Some(service);
+            self.settings_session = Some(session);
+        }
+    }
+
+    pub(super) fn persist_startup_preferences(&mut self) {
+        let Some(mut service) = self.settings_service.take() else {
+            return;
+        };
+        let mut session = service.begin_session(SettingsCaller::Startup);
+        session.draft.game.remember_boot_source = self.settings.remember_boot_source;
+        session.draft.game.boot_source = if self.settings.remember_boot_source {
+            self.settings.boot_source.clone()
+        } else {
+            None
+        };
+        session.mark_edited(SettingId::RememberGameSource);
+        session.mark_edited(SettingId::BootSource);
+        let known = service.effective_is_known;
+        let result = service.save(
+            &mut session,
+            &mut HostEffects::new(self).with_effective_known(known),
+        );
+        if let Err(error) = result {
+            self.controller_error = Some(format!("Could not remember the startup choice: {error}"));
+        }
+        self.settings_service = Some(service);
+    }
+
+    fn open_settings_picker(&mut self, picker: NativeSettingsPicker) {
+        use NativeSettingsPicker as P;
+        if self.settings_picker.is_some() {
+            return;
+        }
+        let kind = match picker {
+            P::BootIso | P::AlternateAudioIso | P::SecondVoiceIso => source_picker::SourceKind::Iso,
+            P::BootFolder | P::AlternateAudioFolder | P::SecondVoiceFolder => {
+                source_picker::SourceKind::Folder
+            }
+            P::MessageFont => source_picker::SourceKind::MessageFont,
+            P::MovieDecoder => source_picker::SourceKind::MovieDecoder,
+            P::SacTables => source_picker::SourceKind::AudioTables,
+        };
+        match source_picker::SourcePicker::open(
+            self.source.as_deref().unwrap_or(Path::new("")),
+            kind,
+        ) {
+            Ok(dialog) => self.settings_picker = Some((picker, dialog)),
+            Err(error) => self.settings_session.as_mut().unwrap().error = error.to_string(),
+        }
+        self.input_release_gate.block();
+    }
+
+    fn poll_settings_picker(&mut self) {
+        let result = self.settings_picker.as_mut().and_then(|(kind, picker)| {
+            if *kind == NativeSettingsPicker::SacTables {
+                picker.poll_many()
+            } else {
+                picker
+                    .poll()
+                    .map(|result| result.map(|path| path.into_iter().collect()))
+            }
+        });
+        let Some(result) = result else {
+            return;
+        };
+        let (kind, _) = self.settings_picker.take().unwrap();
+        self.input_release_gate.block();
+        let Some(session) = &mut self.settings_session else {
+            return;
+        };
+        let paths = match result {
+            Ok(paths) => paths,
+            Err(error) => {
+                session.error = error.to_string();
+                return;
+            }
+        };
+        let Some(path) = paths.first().cloned() else {
+            return;
+        };
+        use NativeSettingsPicker as P;
+        let id = match kind {
+            P::BootIso | P::BootFolder => {
+                if let Err(error) = validated_game_build(&path) {
+                    session.error = error.to_string();
+                    return;
+                }
+                session.draft.game.boot_source = Some(path);
+                session.draft.game.remember_boot_source = true;
+                session.mark_edited(SettingId::RememberGameSource);
+                SettingId::BootSource
+            }
+            P::AlternateAudioIso
+            | P::AlternateAudioFolder
+            | P::SecondVoiceIso
+            | P::SecondVoiceFolder => {
+                let id = if matches!(kind, P::AlternateAudioIso | P::AlternateAudioFolder) {
+                    SettingId::AlternateAudioSource
+                } else {
+                    SettingId::SecondVoiceSource
+                };
+                self.begin_audio_source_validation(path, Some(id));
+                return;
+            }
+            P::MessageFont => {
+                session.draft.app.message_font.path = Some(path);
+                SettingId::MessageFontPath
+            }
+            P::MovieDecoder => {
+                session.draft.app.movie_decoder = config::MovieDecoderSetting::Explicit(path);
+                SettingId::MovieDecoder
+            }
+            P::SacTables => {
+                let Ok(paths) = <[PathBuf; 3]>::try_from(paths) else {
+                    session.error =
+                        "Choose exactly three SAC reference tables: pass1, idct, pass3.".into();
+                    return;
+                };
+                // Windows may sort a multi-selection independently of click
+                // order. Identify these three known payloads by their verified
+                // contents, not by file names or picker ordering.
+                let ordered = [
+                    [0, 1, 2],
+                    [0, 2, 1],
+                    [1, 0, 2],
+                    [1, 2, 0],
+                    [2, 0, 1],
+                    [2, 1, 0],
+                ]
+                .into_iter()
+                .find_map(|order| {
+                    let candidate = order.map(|index| paths[index].clone());
+                    config::verify_tables(&candidate)
+                        .verified()
+                        .then_some(candidate)
+                });
+                let Some(paths) = ordered else {
+                    session.error = config::verify_tables(&paths).line;
+                    return;
+                };
+                session.draft.app.audio.tables = Some(paths);
+                SettingId::SacTables
+            }
+        };
+        self.handle_settings_action(NativeSettingsAction::Edited(id));
+    }
+
+    fn refresh_settings_output_status(&mut self) {
+        let client = self.media.client();
+        let Ok(endpoint) = client.endpoint() else {
+            return;
+        };
+        let configured = self
+            .settings_session
+            .as_ref()
+            .and_then(|session| session.draft.app.audio.device.as_deref())
+            .unwrap_or("System default");
+        let description = if endpoint.description.is_empty() {
+            "Not opened yet"
+        } else {
+            &endpoint.description
+        };
+        let mut status = format!("Configured: {configured}. Active output: {description}.");
+        if let Some(note) = endpoint.note {
+            status.push(' ');
+            status.push_str(&note);
+        }
+        self.settings_output_status = Some(status);
+        if endpoint.device_rate != 0
+            && let Ok(device) = client.effective_device_name()
+            && let Some(service) = &mut self.settings_service
+        {
+            service.set_effective_audio_device(device);
+        }
+    }
+
+    fn refresh_settings_language_status(&mut self) {
+        let Some(active) = self
+            .normal_save_build
+            .and_then(crate::audio_language::AudioLanguage::from_build)
+        else {
+            return;
+        };
+        let effective = self
+            .playback_settings
+            .audio
+            .primary_language
+            .unwrap_or(active);
+        let configured = self
+            .settings_session
+            .as_ref()
+            .and_then(|session| session.draft.app.audio.primary_language)
+            .unwrap_or(active);
+        let mut status = format!(
+            "Configured: {}. Playing: {}.",
+            configured.label(),
+            effective.label()
+        );
+        if configured != effective {
+            status.push_str(" Changes apply at the next game session.");
+        }
+        if let Some(source) = &self.settings_alternate_audio {
+            if source.coverage.complete() {
+                status.push_str(
+                    " Both supplied audio sources are verified; game text stays unchanged.",
+                );
+            } else {
+                status.push_str(&format!(
+                    " Alternate audio is unavailable: {}.",
+                    source.coverage.unresolved.join("; ")
+                ));
+            }
+        } else {
+            status.push_str(" Supply the other-language game to enable its audio.");
+        }
+        let policy = self.settings_alternate_audio.as_ref().map_or_else(
+            || crate::audio_language::PrimaryMoviePolicy::for_languages(active, effective),
+            |source| source.coverage.movie_policy,
+        );
+        if let Some(notice) = policy.notice() {
+            status.push(' ');
+            status.push_str(notice);
+        }
+        self.settings_audio_status = Some(status);
+    }
+
+    fn begin_audio_source_validation(&mut self, path: PathBuf, edit: Option<SettingId>) {
+        let Some(active) = self.source.clone() else {
+            if let Some(session) = &mut self.settings_session {
+                session.error =
+                    "Select the main game before adding its other-language audio source.".into();
+            }
+            return;
+        };
+        let (send, reply) = std::sync::mpsc::channel();
+        let validation_active = active.clone();
+        let validation_path = path.clone();
+        let task = std::thread::Builder::new()
+            .name("settings-audio-validation".into())
+            .spawn(move || {
+                let result = crate::audio_language::validate_alternate_source(
+                    &validation_active,
+                    &validation_path,
+                );
+                let _ = send.send(result);
+            });
+        if let Err(error) = task {
+            if let Some(session) = &mut self.settings_session {
+                session.error = error.to_string();
+            }
+            return;
+        }
+        self.settings_audio_status =
+            Some("Validating the other-language game's metadata and audio assets…".into());
+        if edit != Some(SettingId::SecondVoiceSource) {
+            self.settings_alternate_audio = None;
+        }
+        self.settings_audio_validation = Some(AudioSourceValidation {
+            active,
+            path,
+            edit,
+            reply,
+        });
+        if edit.is_some()
+            && let Some(session) = &mut self.settings_session
+        {
+            session.set_blocking_operation(Some("Validating the supplied audio source…".into()));
+        }
+    }
+
+    fn poll_audio_source_validation(&mut self) {
+        let result =
+            self.settings_audio_validation
+                .as_ref()
+                .and_then(|job| match job.reply.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => {
+                        Some(Err(io::Error::other("Audio validation worker stopped")))
+                    }
+                });
+        let Some(result) = result else {
+            return;
+        };
+        let job = self.settings_audio_validation.take().unwrap();
+        if self.source.as_ref() != Some(&job.active) {
+            return;
+        }
+        let Some(session) = &mut self.settings_session else {
+            return;
+        };
+        if job.edit.is_some() {
+            session.set_blocking_operation(None);
+        }
+        match result {
+            Ok(source) => {
+                let complete = source.coverage.complete();
+                let status = if complete {
+                    format!(
+                        "{} audio source verified. Language changes apply at the next session; game text stays unchanged.",
+                        source.language.label()
+                    )
+                } else {
+                    format!(
+                        "{} source identified; audio switching is unavailable: {}",
+                        source.language.label(),
+                        source.coverage.unresolved.join("; ")
+                    )
+                };
+                eprintln!(
+                    "settings.audio-source language={} complete={} dialogue={} battle={} file={}",
+                    source.language.label(),
+                    complete,
+                    source.coverage.dialogue_aliases,
+                    source.coverage.battle_voice_aliases,
+                    source.coverage.file_sound_aliases
+                );
+                if job.edit != Some(SettingId::SecondVoiceSource) {
+                    self.settings_alternate_audio = Some(source);
+                    self.settings_audio_status = Some(status);
+                } else {
+                    self.settings_audio_status = Some("Second recording source verified. Recording stays separate from primary Audio Language.".into());
+                }
+                match job.edit {
+                    Some(SettingId::AlternateAudioSource) => {
+                        session.draft.app.audio.alternate_voice_source = Some(job.path)
+                    }
+                    Some(SettingId::SecondVoiceSource) => {
+                        session.draft.app.audio.voice_source_2 = Some(job.path)
+                    }
+                    _ => {}
+                }
+                if let Some(id) = job.edit {
+                    self.handle_settings_action(NativeSettingsAction::Edited(id));
+                }
+                if job.edit != Some(SettingId::SecondVoiceSource) {
+                    self.refresh_settings_language_status();
+                }
+            }
+            Err(error) => {
+                let playing = self
+                    .playback_settings
+                    .audio
+                    .primary_language
+                    .or_else(|| {
+                        self.normal_save_build
+                            .and_then(crate::audio_language::AudioLanguage::from_build)
+                    })
+                    .map_or("the current game's audio", |language| language.label());
+                let configured = session
+                    .draft
+                    .app
+                    .audio
+                    .primary_language
+                    .map_or("Active game", |language| language.label());
+                let status = format!(
+                    "Configured: {configured}. Playing: {playing}. Locate the other-language game; the saved choice is retained. {error}"
+                );
+                self.settings_audio_status = Some(status.clone());
+                if job.edit.is_some() {
+                    session.error = status;
+                }
+            }
+        }
+        self.ui_redraw_pending = true;
+    }
+
+    fn log_settings_effects(&self) {
+        eprintln!(
+            "settings.effective world_tick={} filter={:?} sampling={:?} dof={} audio_enabled={} mute={} volume={} input_context={:?} pad=0x{:04x} media={}",
+            self.settings_world_tick(),
+            self.presenter.texture_filter,
+            self.presenter.texture_filtering,
+            self.presenter.depth_of_field_enabled,
+            self.playback_settings.audio.enabled,
+            self.playback_settings.audio.mute,
+            self.playback_settings.audio.volume,
+            self.input_context,
+            self.pad.held,
+            self.media.client().diagnostic_line()
+        );
+    }
+}
+
+fn validated_game_build(path: &Path) -> io::Result<lycoris_core::GameBuild> {
+    let source =
+        lycoris_formats::source::open_source(path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
+    let build = lycoris_formats::build::identify(source.as_ref())?.build;
+    if !matches!(
+        build,
+        lycoris_core::GameBuild::Usa | lycoris_core::GameBuild::Japan
+    ) {
+        return Err(io::Error::other(
+            "Select a supported English or Japanese game ISO or extracted folder.",
+        ));
+    }
+    Ok(build)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn isolated_game() -> Game {
+        let args = Args::try_parse_from(["lycoris-game", "--smoke-frames", "1"]).unwrap();
+        Game::with_settings(
+            args,
+            SettingsService::from_settings(
+                GameSettings::default(),
+                config::AppSettings::default(),
+                SettingsOverrides::default(),
+            ),
+        )
+    }
+
+    struct ObservedBackend {
+        actual: SettingsBundle,
+        steps: Vec<HostEffectStep>,
+        fail_controller: bool,
+        fail_dialogue_restore: bool,
+    }
+
+    fn observed_effects<'a>(
+        game: &'a mut Game,
+        observed: &Arc<std::sync::Mutex<ObservedBackend>>,
+    ) -> HostEffects<'a> {
+        let observed = Arc::clone(observed);
+        let mut effects = HostEffects::new(game);
+        effects.test_effect = Some(Box::new(move |step, target| {
+            use lycoris_engine::game_state::DialogueMode;
+            let mut backend = observed.lock().unwrap();
+            backend.steps.push(step);
+            if step == HostEffectStep::Dialogue
+                && target.app.dialogue_mode == DialogueMode::VoiceAndText
+                && backend.fail_dialogue_restore
+            {
+                return Err(io::Error::other("native dialogue restore refused"));
+            }
+            match step {
+                HostEffectStep::Dialogue => {
+                    backend.actual.app.dialogue_mode = target.app.dialogue_mode
+                }
+                HostEffectStep::WideDisplay => {
+                    backend.actual.game.aspect_ratio = target.game.aspect_ratio
+                }
+                HostEffectStep::Font => {
+                    backend.actual.app.message_font = target.app.message_font.clone()
+                }
+                HostEffectStep::Controller => {
+                    // Device opening can fail after the old selection was
+                    // already replaced, as in InputManager::select_device.
+                    backend.actual.game.selected_device = target.game.selected_device.clone();
+                    if target.game.selected_device.is_some() && backend.fail_controller {
+                        backend.fail_controller = false;
+                        return Err(io::Error::other("selected controller could not open"));
+                    }
+                }
+            }
+            Ok(())
+        }));
+        effects
+    }
+
+    fn partial_effect_draft(service: &SettingsService) -> crate::settings_service::SettingsSession {
+        let mut session = service.begin_session(SettingsCaller::Application);
+        session.draft.game.aspect_ratio = AspectRatio::Standard4x3;
+        session.draft.game.selected_device = Some("failed-controller".into());
+        session.draft.app.dialogue_mode = lycoris_engine::game_state::DialogueMode::TextOnly;
+        session.draft.app.message_font.mode = lycoris_render::font_glyphs::MessageFont::TektonPro;
+        session
+    }
+
+    #[test]
+    fn partial_apply_restores_actual_backends_before_shadow_preferences_changed() {
+        let mut game = isolated_game();
+        let mut service = game.settings_service.take().unwrap();
+        let opening = service.effective().clone();
+        let observed = Arc::new(std::sync::Mutex::new(ObservedBackend {
+            actual: opening.clone(),
+            steps: Vec::new(),
+            fail_controller: true,
+            fail_dialogue_restore: false,
+        }));
+        let mut session = partial_effect_draft(&service);
+        let error = service
+            .preview(&mut session, &mut observed_effects(&mut game, &observed))
+            .unwrap_err();
+        assert!(error.effective_is_known);
+        assert!(service.effective_is_known);
+        assert_eq!(service.effective(), &opening);
+        assert_eq!(service.persisted(), &opening);
+        assert_eq!(game.settings, opening.game);
+        assert_eq!(game.playback_settings, opening.app);
+        let backend = observed.lock().unwrap();
+        assert_eq!(backend.actual, opening);
+        assert_eq!(
+            backend.steps,
+            [
+                HostEffectStep::Dialogue,
+                HostEffectStep::WideDisplay,
+                HostEffectStep::Font,
+                HostEffectStep::Controller,
+                HostEffectStep::Dialogue,
+                HostEffectStep::WideDisplay,
+                HostEffectStep::Font,
+                HostEffectStep::Controller,
+            ]
+        );
+        assert!(session.dirty());
+    }
+
+    #[test]
+    fn failed_restore_continues_other_effects_and_unknown_retry_forces_apply() {
+        let mut game = isolated_game();
+        let mut service = game.settings_service.take().unwrap();
+        let opening = service.effective().clone();
+        let observed = Arc::new(std::sync::Mutex::new(ObservedBackend {
+            actual: opening.clone(),
+            steps: Vec::new(),
+            fail_controller: true,
+            fail_dialogue_restore: true,
+        }));
+        let mut session = partial_effect_draft(&service);
+        let error = service
+            .preview(&mut session, &mut observed_effects(&mut game, &observed))
+            .unwrap_err();
+        assert!(!error.effective_is_known);
+        assert!(!service.effective_is_known);
+        assert!(error.recovery_error.is_some());
+        {
+            let mut backend = observed.lock().unwrap();
+            assert_eq!(
+                backend.actual.app.dialogue_mode,
+                lycoris_engine::game_state::DialogueMode::TextOnly
+            );
+            assert_eq!(backend.actual.game.aspect_ratio, opening.game.aspect_ratio);
+            assert!(font_equal(
+                &backend.actual.app.message_font,
+                &opening.app.message_font
+            ));
+            assert_eq!(
+                backend.actual.game.selected_device,
+                opening.game.selected_device
+            );
+            backend.fail_dialogue_restore = false;
+        }
+        // The cached preferences already equal the opening target. Unknown
+        // state must still reissue every effect to repair the actual backend.
+        session.draft = opening.clone();
+        assert_eq!(
+            game.playback_settings.dialogue_mode,
+            opening.app.dialogue_mode
+        );
+        let known = service.effective_is_known;
+        service
+            .preview(
+                &mut session,
+                &mut observed_effects(&mut game, &observed).with_effective_known(known),
+            )
+            .unwrap();
+        assert!(service.effective_is_known);
+        assert_eq!(observed.lock().unwrap().actual, opening);
+    }
+
+    #[test]
+    fn clean_end_cannot_resume_unknown_effects_and_back_retries_restoration() {
+        let mut game = isolated_game();
+        game.open_settings(SettingsCaller::Application);
+        game.controls_editor = ControlsEditor::new();
+        assert!(!game.settings_session.as_ref().unwrap().dirty());
+        game.settings_service.as_mut().unwrap().effective_is_known = false;
+        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::End));
+        let session = game.settings_session.as_ref().unwrap();
+        assert!(session.error.contains("Use Back"));
+        assert!(!game.settings_service.as_ref().unwrap().effective_is_known);
+        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
+        complete_close_after_surface_paint(&mut game);
+        assert!(game.settings_session.is_none());
+        assert!(game.settings_service.as_ref().unwrap().effective_is_known);
+        assert!(!game.field_mode);
+    }
+
+    #[test]
+    fn clean_new_game_end_keeps_unknown_persistence_open() {
+        let mut game = isolated_game();
+        game.open_settings(SettingsCaller::NewGame);
+        game.controls_editor = ControlsEditor::new();
+        game.settings_service.as_mut().unwrap().persisted_is_known = false;
+        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::End));
+        assert!(
+            game.settings_session
+                .as_ref()
+                .unwrap()
+                .error
+                .contains("recovery")
+        );
+        assert!(!game.settings_service.as_ref().unwrap().persisted_is_known);
+        assert!(!game.field_mode);
+        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
+        assert!(
+            game.settings_session
+                .as_ref()
+                .unwrap()
+                .error
+                .contains("Back retries")
+        );
+        assert!(!game.settings_service.as_ref().unwrap().persisted_is_known);
+        assert!(!game.field_mode);
+    }
+
+    #[test]
+    fn original_font_accepts_an_untouched_inactive_missing_path() {
+        use lycoris_render::font_glyphs::MessageFont;
+        let mut game = isolated_game();
+        assert!(game.source.is_none());
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let absent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/test-fixtures/missing-font-{}-{timestamp}.ttf",
+            std::process::id()
+        ));
+        assert!(!absent.exists());
+        let mut previous = game.settings_service.as_ref().unwrap().effective().clone();
+        previous.app.message_font.mode = MessageFont::TektonPro;
+        previous.app.message_font.path = Some(absent.clone());
+        let mut target = previous.clone();
+        target.app.message_font.mode = MessageFont::GameGlyphs;
+        HostEffects::new(&mut game)
+            .preflight(&previous, &target)
+            .unwrap();
+        assert_eq!(target.app.message_font.path, Some(absent.clone()));
+
+        let mut changed = target.clone();
+        changed.app.message_font.path = Some(absent.with_extension("changed.ttf"));
+        assert!(
+            HostEffects::new(&mut game)
+                .preflight(&previous, &changed)
+                .is_err()
+        );
+        assert!(
+            HostEffects::new(&mut game)
+                .preflight(&target, &previous)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn menu_edges_do_not_repeat_or_leave_confirm_down() {
+        let mut events = Vec::new();
+        append_navigation_events(&mut events, 0, 0x4000 | 0x0400);
+        assert_eq!(events.len(), 2);
+        append_navigation_events(&mut events, 0x4000 | 0x0400, 0x4000 | 0x0400);
+        assert_eq!(events.len(), 2);
+        append_navigation_events(&mut events, 0x4000 | 0x0400, 0);
+        assert_eq!(events.len(), 4);
+        assert!(
+            events[2..]
+                .iter()
+                .all(|event| matches!(event, egui::Event::Key { pressed: false, .. }))
+        );
+    }
+
+    fn deliver_navigation(game: &mut Game) {
+        let mut output = game.ctx.run_ui(
+            egui::RawInput {
+                events: std::mem::take(&mut game.editor_events),
+                ..Default::default()
+            },
+            |_| {},
+        );
+        output.textures_delta.clear();
+    }
+
+    fn complete_close_after_surface_paint(game: &mut Game) {
+        assert!(game.settings_finishing.is_some());
+        assert!(game.settings_audio.is_none());
+        game.native_settings.advance_ui(15.0);
+        // Elapsed fade time and an acknowledgement without an emitted frame
+        // cannot release the caller, even when there is no audio owner.
+        game.native_settings.acknowledge_painted();
+        game.poll_settings();
+        assert!(game.settings_session.is_some());
+        assert!(!game.native_settings.close_ready());
+        let ctx = game.ctx.clone();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960.0, 540.0),
+                )),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    game.native_settings.show(
+                        ui,
+                        game.settings_session.as_mut().unwrap(),
+                        &mut game.controls_editor,
+                        &[],
+                        crate::native_settings::NativeSettingsContext::default(),
+                    );
+                });
+            },
+        );
+        assert!(!output.shapes.is_empty());
+        output.textures_delta.clear();
+        assert!(!game.native_settings.close_ready());
+        game.native_settings.acknowledge_painted();
+        game.poll_settings();
+    }
+
+    #[test]
+    fn keyboard_and_controller_confirm_release_across_close_and_reopen() {
+        for keyboard in [true, false] {
+            let mut game = isolated_game();
+            game.open_settings(SettingsCaller::Application);
+            game.controls_editor = ControlsEditor::new();
+            deliver_navigation(&mut game);
+            if keyboard {
+                game.held_keys.push("KeyZ".into());
+                let held = game
+                    .settings
+                    .resolve_keyboard(InputContext::Menus, &game.held_keys)
+                    .held;
+                game.editor_keyboard.update(
+                    &mut game.editor_events,
+                    "KeyZ",
+                    true,
+                    false,
+                    Some(held),
+                );
+            } else {
+                append_navigation_events(&mut game.editor_events, 0, 16384);
+                game.editor_held = 16384;
+            }
+            deliver_navigation(&mut game);
+            assert!(game.ctx.input(|input| input.key_down(egui::Key::Enter)));
+            game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
+            complete_close_after_surface_paint(&mut game);
+            assert!(game.settings_session.is_none());
+            deliver_navigation(&mut game);
+            assert!(!game.ctx.input(|input| input.key_down(egui::Key::Enter)));
+            if keyboard {
+                assert_eq!(game.held_keys, ["KeyZ"]);
+            }
+
+            game.open_settings(SettingsCaller::Application);
+            deliver_navigation(&mut game);
+            assert!(!game.ctx.input(|input| input.key_down(egui::Key::Enter)));
+            assert!(!game.input_release_gate.allows());
+            if keyboard {
+                assert_eq!(game.held_keys, ["KeyZ"]);
+                game.editor_keyboard.update(
+                    &mut game.editor_events,
+                    "KeyZ",
+                    true,
+                    true,
+                    Some(16384),
+                );
+                assert!(game.editor_events.is_empty());
+                game.held_keys.clear();
+                game.editor_keyboard.update(
+                    &mut game.editor_events,
+                    "KeyZ",
+                    true,
+                    false,
+                    Some(16384),
+                );
+            } else {
+                append_navigation_events(&mut game.editor_events, 0, 16384);
+            }
+            deliver_navigation(&mut game);
+            assert!(game.ctx.input(|input| input.key_pressed(egui::Key::Enter)));
+        }
+    }
+
+    #[test]
+    fn opening_settings_releases_old_synthetic_keys_but_keeps_physical_hold() {
+        let mut game = isolated_game();
+        game.held_keys.push("KeyZ".into());
+        game.editor_keyboard
+            .update(&mut game.editor_events, "KeyZ", true, false, Some(16384));
+        append_navigation_events(&mut game.editor_events, 0, 16);
+        game.editor_held = 16;
+        deliver_navigation(&mut game);
+        assert!(game.ctx.input(|input| input.key_down(egui::Key::Enter)));
+        assert!(game.ctx.input(|input| input.key_down(egui::Key::ArrowUp)));
+        game.open_settings(SettingsCaller::Application);
+        deliver_navigation(&mut game);
+        assert!(!game.ctx.input(|input| input.key_down(egui::Key::Enter)));
+        assert!(!game.ctx.input(|input| input.key_down(egui::Key::ArrowUp)));
+        assert_eq!(game.held_keys, ["KeyZ"]);
+        assert!(game.controls_editor.waiting_for_release());
+        let session = game.settings_session.as_mut().unwrap();
+        game.controls_editor
+            .poll_capture(&mut session.draft.game, &[]);
+        assert!(game.controls_editor.waiting_for_release());
+    }
+
+    #[test]
+    fn polling_without_a_menu_keeps_the_settings_authority() {
+        let mut game = isolated_game();
+        game.poll_settings();
+        game.poll_settings();
+        assert!(game.settings_service.is_some());
+        assert!(game.settings_session.is_none());
+    }
+
+    #[test]
+    fn clean_new_game_back_returns_to_title_without_starting_field() {
+        let mut game = isolated_game();
+        game.open_settings(SettingsCaller::NewGame);
+        game.controls_editor = ControlsEditor::new();
+        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
+        complete_close_after_surface_paint(&mut game);
+        assert!(game.settings_session.is_none());
+        assert!(!game.field_mode);
+        assert_eq!(game.boot.state(), BootState::ReturnTitle);
+        assert!(game.input_release_gate.allows() == false);
+    }
+
+    #[test]
+    fn failed_end_keeps_new_game_settings_open_and_preserves_preferences() {
+        let mut game = isolated_game();
+        game.open_settings(SettingsCaller::NewGame);
+        game.controls_editor = ControlsEditor::new();
+        game.settings_session
+            .as_mut()
+            .unwrap()
+            .draft
+            .app
+            .audio
+            .volume = 2.0;
+        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::End));
+        let session = game.settings_session.as_ref().unwrap();
+        assert!(!session.error.is_empty());
+        assert!(!game.field_mode);
+        assert_eq!(
+            game.settings_service
+                .as_ref()
+                .unwrap()
+                .persisted()
+                .app
+                .audio
+                .volume,
+            1.0
+        );
+    }
+
+    #[test]
+    fn ending_startup_settings_never_starts_a_game() {
+        let mut game = isolated_game();
+        game.open_settings(SettingsCaller::Startup);
+        game.controls_editor = ControlsEditor::new();
+        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::End));
+        complete_close_after_surface_paint(&mut game);
+        assert!(game.settings_session.is_none());
+        assert!(!game.field_mode);
+        assert!(game.source.is_none());
+    }
+
+    #[test]
+    fn returning_from_settings_preserves_an_existing_debug_pause() {
+        let mut game = isolated_game();
+        game.toggle_state_pause();
+        game.open_settings(SettingsCaller::Application);
+        game.controls_editor = ControlsEditor::new();
+        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
+        complete_close_after_surface_paint(&mut game);
+        assert!(game.settings_session.is_none());
+        assert!(game.state_io.paused());
+        assert!(game.paused);
+    }
+
+    #[test]
+    fn aspect_preview_needs_no_confirmation_and_survives_fullscreen_revert() {
+        let mut game = isolated_game();
+        game.open_settings(SettingsCaller::Application);
+        game.controls_editor = ControlsEditor::new();
+        game.settings_session
+            .as_mut()
+            .unwrap()
+            .draft
+            .game
+            .aspect_ratio = AspectRatio::Standard4x3;
+        game.handle_settings_action(NativeSettingsAction::Edited(SettingId::AspectRatio));
+        assert_eq!(game.settings.aspect_ratio, AspectRatio::Standard4x3);
+        assert!(
+            game.settings_session
+                .as_ref()
+                .unwrap()
+                .display_confirmation()
+                .is_none()
+        );
+
+        game.settings_session
+            .as_mut()
+            .unwrap()
+            .draft
+            .game
+            .fullscreen = true;
+        game.handle_settings_action(NativeSettingsAction::Edited(SettingId::Fullscreen));
+        assert!(
+            game.settings_session
+                .as_ref()
+                .unwrap()
+                .display_confirmation()
+                .is_some()
+        );
+        game.handle_settings_action(NativeSettingsAction::RevertDisplay);
+        let session = game.settings_session.as_ref().unwrap();
+        assert!(!game.settings.fullscreen);
+        assert_eq!(game.settings.aspect_ratio, AspectRatio::Standard4x3);
+        assert_eq!(session.draft.game.aspect_ratio, AspectRatio::Standard4x3);
+        assert!(session.edited_ids().contains(&SettingId::AspectRatio));
+        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
+        game.handle_settings_action(NativeSettingsAction::ChooseClose(
+            crate::settings_service::CloseChoice::Discard,
+        ));
+        complete_close_after_surface_paint(&mut game);
+        assert!(game.settings_session.is_none());
+        assert_eq!(game.settings.aspect_ratio, AspectRatio::Wide16x9);
+    }
+
+    #[test]
+    fn resetting_aspect_without_changing_fullscreen_needs_no_confirmation() {
+        for reset in [
+            NativeSettingsAction::ResetTab(crate::settings_service::SettingsTab::Screen),
+            NativeSettingsAction::ResetAll,
+        ] {
+            let mut game = isolated_game();
+            game.open_settings(SettingsCaller::Application);
+            game.settings_session
+                .as_mut()
+                .unwrap()
+                .draft
+                .game
+                .aspect_ratio = AspectRatio::Standard4x3;
+            game.handle_settings_action(NativeSettingsAction::Edited(SettingId::AspectRatio));
+            game.handle_settings_action(reset);
+            assert_eq!(game.settings.aspect_ratio, AspectRatio::Wide16x9);
+            assert!(
+                game.settings_session
+                    .as_ref()
+                    .unwrap()
+                    .display_confirmation()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn discard_restores_real_presenter_and_listener_settings() {
+        use crate::materials::{TextureFilter, TextureFiltering};
+        let mut game = isolated_game();
+        game.open_settings(SettingsCaller::Application);
+        game.controls_editor = ControlsEditor::new();
+        let session = game.settings_session.as_mut().unwrap();
+        session.draft.app.texture_filter = TextureFilter::Nearest;
+        session.draft.app.texture_filtering = TextureFiltering::Mipmapped;
+        session.draft.app.depth_of_field = config::DepthOfFieldSetting::Off;
+        session.draft.app.audio.mute = true;
+        session.draft.app.audio.volume = 0.25;
+        for id in [
+            SettingId::TextureFilter,
+            SettingId::TextureSampling,
+            SettingId::DepthOfField,
+            SettingId::AudioMute,
+            SettingId::AudioVolume,
+        ] {
+            game.handle_settings_action(NativeSettingsAction::Edited(id));
+        }
+        assert_eq!(game.presenter.texture_filter, TextureFilter::Nearest);
+        assert_eq!(
+            game.presenter.texture_filtering,
+            TextureFiltering::Mipmapped
+        );
+        assert!(!game.presenter.depth_of_field_enabled);
+        assert!(game.media.client().effective_config().unwrap().mute);
+        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
+        game.handle_settings_action(NativeSettingsAction::ChooseClose(
+            crate::settings_service::CloseChoice::Discard,
+        ));
+        complete_close_after_surface_paint(&mut game);
+        assert!(game.settings_session.is_none());
+        assert_eq!(game.presenter.texture_filter, TextureFilter::Bilinear);
+        assert_eq!(game.presenter.texture_filtering, TextureFiltering::Console);
+        assert!(game.presenter.depth_of_field_enabled);
+        let audio = game.media.client().effective_config().unwrap();
+        assert!(!audio.mute);
+        assert_eq!(audio.volume, audio_lane::volume_scale(1.0));
+    }
+
+    #[test]
+    fn closing_settings_retains_held_keys_until_a_real_release() {
+        let mut game = isolated_game();
+        game.held_keys = vec!["KeyI".into()];
+        game.open_settings(SettingsCaller::Application);
+        game.controls_editor = ControlsEditor::new();
+        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
+        complete_close_after_surface_paint(&mut game);
+        assert!(game.settings_session.is_none());
+        assert_eq!(game.held_keys, vec!["KeyI"]);
+        assert!(!game.input_release_gate.allows_movement());
+    }
+
+    #[test]
+    fn back_cancels_pending_audio_validation_without_accepting_the_source() {
+        let mut game = isolated_game();
+        game.open_settings(SettingsCaller::Application);
+        game.controls_editor = ControlsEditor::new();
+        let (send, reply) = std::sync::mpsc::channel();
+        game.settings_audio_validation = Some(AudioSourceValidation {
+            active: PathBuf::from("active.iso"),
+            path: PathBuf::from("pending.iso"),
+            edit: Some(SettingId::AlternateAudioSource),
+            reply,
+        });
+        game.settings_session
+            .as_mut()
+            .unwrap()
+            .set_blocking_operation(Some("Validating audio".into()));
+        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
+        assert!(game.settings_audio_validation.is_none());
+        assert!(
+            game.settings_session
+                .as_ref()
+                .unwrap()
+                .draft
+                .app
+                .audio
+                .alternate_voice_source
+                .is_none()
+        );
+        assert!(send.send(Err(io::Error::other("late result"))).is_err());
+        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
+        complete_close_after_surface_paint(&mut game);
+        assert!(game.settings_session.is_none());
+    }
+}

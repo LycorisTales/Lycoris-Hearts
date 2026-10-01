@@ -105,7 +105,15 @@ fn legacy_preferences_are_read_but_only_current_preferences_are_written() {
         fs::read(profile.legacy.join("game-settings.json")).unwrap(),
         b"{}"
     );
-    assert!(!profile.current.join("game-settings.json").exists());
+    // The shared adapter stages both stores when migrating preferences. It
+    // creates the current game store while leaving its legacy source intact.
+    assert!(profile.current.join("game-settings.json").is_file());
+    assert_eq!(
+        crate::game_settings::GameSettings::read(&profile.current.join("game-settings.json"))
+            .unwrap()
+            .audio_device,
+        None
+    );
 }
 
 #[test]

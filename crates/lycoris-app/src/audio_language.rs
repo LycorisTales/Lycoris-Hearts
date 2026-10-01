@@ -1,0 +1,494 @@
+//! Primary spoken-audio preferences and validation. Recording uses its own source.
+
+use lycoris_core::GameBuild;
+use lycoris_formats::{
+    build,
+    seqw::{SOUND_KINDS, Seqw, SoundIndex},
+    source::{AssetSource, DEFAULT_READ_LIMIT, open_source},
+};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
+
+type ValidationKey = (
+    lycoris_formats::revision::SourceRevision,
+    lycoris_formats::revision::SourceRevision,
+);
+static VALIDATED: OnceLock<Mutex<HashMap<ValidationKey, ValidatedAudioSource>>> = OnceLock::new();
+
+/// Native event IDs37..40 select these crowd-vocal programs. Contextual
+/// classification and exact selective sample census are documented separately.
+pub const EVENT_VOCAL_PROGRAMS: [u16; 4] = [4133, 4134, 4135, 4136];
+pub const EVENT_VOCAL_BANKS: [u32; 5] = [515060, 654040, 658040, 658060, 658070];
+
+/// Language identified from the supplied game's own release metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioLanguage {
+    English,
+    Japanese,
+}
+
+/// Coverage for admitted native movie requests. The USA-exclusive attract
+/// montage has an inseparable, unmapped foreground and no Japanese asset;
+/// omitting that optional request avoids inventing a translated soundtrack.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrimaryMoviePolicy {
+    #[default]
+    ActiveSource,
+    OmitUsaAttract,
+}
+
+impl PrimaryMoviePolicy {
+    pub const fn for_languages(active: AudioLanguage, effective: AudioLanguage) -> Self {
+        match (active, effective) {
+            (AudioLanguage::English, AudioLanguage::Japanese) => Self::OmitUsaAttract,
+            _ => Self::ActiveSource,
+        }
+    }
+
+    pub const fn omits_movie(self, movie_id: u16) -> bool {
+        matches!(self, Self::OmitUsaAttract) && movie_id == 6
+    }
+
+    pub const fn status(self) -> &'static str {
+        match self {
+            Self::ActiveSource => "active game movie soundtracks",
+            Self::OmitUsaAttract => {
+                "the optional USA-only title attract montage is omitted; gameplay movies and active music remain unchanged"
+            }
+        }
+    }
+
+    pub const fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::ActiveSource => None,
+            Self::OmitUsaAttract => Some("Japanese audio skips the USA-only title-attract movie."),
+        }
+    }
+}
+
+/// Spoken-asset coverage, separate from merely identifying a source region.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AudioLanguageCoverage {
+    pub dialogue_aliases: usize,
+    pub battle_voice_aliases: usize,
+    pub file_sound_aliases: usize,
+    pub event_vocal_banks: usize,
+    pub event_vocal_programs: usize,
+    pub movie_policy: PrimaryMoviePolicy,
+    pub unresolved: Vec<String>,
+}
+
+impl AudioLanguageCoverage {
+    pub fn complete(&self) -> bool {
+        self.unresolved.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidatedAudioSource {
+    pub path: PathBuf,
+    pub build: GameBuild,
+    pub language: AudioLanguage,
+    pub coverage: AudioLanguageCoverage,
+}
+
+/// Configured language is preserved even when the source cannot be used. A
+/// single whole-source fallback is selected before opening a playback session.
+#[derive(Clone, Debug)]
+pub struct ResolvedAudioLanguage {
+    pub active: AudioLanguage,
+    pub configured: AudioLanguage,
+    pub effective: AudioLanguage,
+    pub primary_voice_source: Option<PathBuf>,
+    pub movie_policy: PrimaryMoviePolicy,
+    pub alternate: Option<ValidatedAudioSource>,
+    pub status: String,
+}
+
+pub fn identify_language(path: &Path) -> io::Result<AudioLanguage> {
+    let source = open_source(path, DEFAULT_READ_LIMIT)?;
+    let identity = build::identify(source.as_ref())?;
+    AudioLanguage::from_build(identity.build).ok_or_else(|| io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!("Audio Language supports the English and Japanese releases; this source identifies as {}", identity.product_code),
+    ))
+}
+
+/// Preparation-only policy for a captured request's primary route. Replay and
+/// listening use the same source; newer preferences cannot alter native waits.
+pub fn policy_for_primary_source(
+    active: &Path,
+    primary: Option<&Path>,
+) -> io::Result<PrimaryMoviePolicy> {
+    let Some(primary) = primary else {
+        return Ok(PrimaryMoviePolicy::ActiveSource);
+    };
+    let validated = validate_alternate_source(active, primary)?;
+    if !validated.coverage.complete() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            validated.coverage.unresolved.join("; "),
+        ));
+    }
+    Ok(validated.coverage.movie_policy)
+}
+
+/// Validate metadata, every required alias, bounded SEQW containers and body
+/// extents. File names are never language evidence. Run this on a preparation
+/// worker; source access is deliberately absent from draw/audio callbacks.
+pub fn validate_alternate_source(
+    active: &Path,
+    alternate: &Path,
+) -> io::Result<ValidatedAudioSource> {
+    let active_source = open_source(active, DEFAULT_READ_LIMIT)?;
+    let alternate_source = open_source(alternate, DEFAULT_READ_LIMIT)?;
+    let revision = (active_source.revision()?, alternate_source.revision()?);
+    // All full scans are preparation work. Serialize duplicate in-flight
+    // validation, then reuse the verified pair until either revision changes.
+    let mut cache = VALIDATED
+        .get_or_init(Mutex::default)
+        .lock()
+        .map_err(|_| io::Error::other("Audio Language validation cache was poisoned"))?;
+    if let Some(validated) = cache.get(&revision) {
+        return Ok(validated.clone());
+    }
+    let active_identity = build::identify(active_source.as_ref())?;
+    let alternate_identity = build::identify(alternate_source.as_ref())?;
+    let active_language = AudioLanguage::from_build(active_identity.build).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "The active game's audio language is unsupported",
+        )
+    })?;
+    let language = AudioLanguage::from_build(alternate_identity.build).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "The supplied source is not a supported English or Japanese Radiata Stories release",
+        )
+    })?;
+    if active_language == language {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "The supplied source is also {}; supply the other-language game",
+                language.label()
+            ),
+        ));
+    }
+    let active_index = SoundIndex::load(
+        active_source.as_ref(),
+        crate::audio_assets::SOUND_INDEX_LIMIT,
+    )?;
+    let alternate_index = SoundIndex::load(
+        alternate_source.as_ref(),
+        crate::audio_assets::SOUND_INDEX_LIMIT,
+    )?;
+    let mut coverage = AudioLanguageCoverage::default();
+    for kind in SOUND_KINDS.iter().filter(|kind| kind.kind <= 4) {
+        let expected = live_aliases(active_source.as_ref(), &active_index, kind)?;
+        let supplied = live_aliases(alternate_source.as_ref(), &alternate_index, kind)?;
+        if expected.is_empty() || supplied.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Required sound family {} is empty", kind.kind),
+            ));
+        }
+        for alias in expected.keys() {
+            let range = supplied.get(alias).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "The alternate source is missing required sound family {} alias {alias}",
+                        kind.kind
+                    ),
+                )
+            })?;
+            let bytes = alternate_source.read_range(
+                lycoris_core::DiskIndex(kind.disk),
+                range.start,
+                range.end - range.start,
+            )?;
+            validate_spoken_container(&bytes, kind.kind, *alias)?;
+        }
+        match kind.kind {
+            3 => coverage.dialogue_aliases = expected.len(),
+            0 | 4 => coverage.battle_voice_aliases += expected.len(),
+            1 | 2 => coverage.file_sound_aliases += expected.len(),
+            _ => {}
+        }
+    }
+    validate_event_vocals(
+        active_source.as_ref(),
+        &active_index,
+        alternate_source.as_ref(),
+        &alternate_index,
+        &mut coverage,
+    )?;
+    // Native ending SAC bodies are entirely authored BGM. The other admitted
+    // movie soundtracks match across releases. The exclusive USA title
+    // montage's unmapped foreground is handled by a declared request policy,
+    // never by presenting its original soundtrack as Japanese speech.
+    coverage.movie_policy = PrimaryMoviePolicy::for_languages(active_language, language);
+    let validated = ValidatedAudioSource {
+        path: std::fs::canonicalize(alternate)?,
+        build: alternate_identity.build,
+        language,
+        coverage,
+    };
+    active_source.validate_revision(&revision.0)?;
+    alternate_source.validate_revision(&revision.1)?;
+    if cache.len() >= 8 {
+        cache.clear();
+    }
+    cache.insert(revision, validated.clone());
+    Ok(validated)
+}
+
+fn validate_spoken_container(bytes: &[u8], kind: u32, alias: u32) -> io::Result<()> {
+    let checked = || -> io::Result<()> {
+        let container = Seqw::parse(bytes)?;
+        let end = container.sections().wave_adpcm.end;
+        let mut playable = false;
+        for instrument in container.instruments() {
+            for zone in container.zones(instrument.index)? {
+                let bounded = zone
+                    .sample_offset
+                    .and_then(|offset| offset.checked_add(16))
+                    .is_some_and(|block_end| block_end <= end);
+                if !bounded {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "vocal sample pointer does not contain one bounded ADPCM block",
+                    ));
+                }
+                playable = true;
+            }
+        }
+        if !playable {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "vocal container has no playable sample zone",
+            ));
+        }
+        Ok(())
+    };
+    checked().map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Sound family {kind} alias {alias} is invalid: {error}"),
+        )
+    })
+}
+
+fn validate_event_vocals(
+    active: &dyn AssetSource,
+    active_index: &SoundIndex,
+    alternate: &dyn AssetSource,
+    alternate_index: &SoundIndex,
+    coverage: &mut AudioLanguageCoverage,
+) -> io::Result<()> {
+    let kind = SOUND_KINDS
+        .iter()
+        .find(|kind| kind.kind == 5)
+        .ok_or_else(|| io::Error::other("Native event sound family is missing"))?;
+    let expected = live_aliases(active, active_index, kind)?;
+    let supplied = live_aliases(alternate, alternate_index, kind)?;
+    for alias in EVENT_VOCAL_BANKS {
+        let range = expected.get(&alias).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Active event vocal bank{alias} is missing"),
+            )
+        })?;
+        let active_bytes = active.read_range(
+            lycoris_core::DiskIndex(kind.disk),
+            range.start,
+            range.end - range.start,
+        )?;
+        let active_bank = Seqw::parse(&active_bytes)?;
+        let required: Vec<_> = active_bank
+            .instruments()
+            .iter()
+            .filter(|instrument| EVENT_VOCAL_PROGRAMS.contains(&instrument.program))
+            .collect();
+        if required.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Active event bank{alias} has no required vocal programs"),
+            ));
+        }
+        let range = supplied.get(&alias).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("The alternate source is missing required event vocal bank{alias}"),
+            )
+        })?;
+        let bytes = alternate.read_range(
+            lycoris_core::DiskIndex(kind.disk),
+            range.start,
+            range.end - range.start,
+        )?;
+        let container = Seqw::parse(&bytes)?;
+        for required in &required {
+            let program = container.program(required.program).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "Alternate event bank{alias} lacks required vocal program{}",
+                        required.program
+                    ),
+                )
+            })?;
+            let zones = container.zones(program.index)?;
+            if zones.is_empty()
+                || zones.iter().any(|zone| zone.sample_offset.is_none())
+                || container.body(program.index)?.len() < 16
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "Alternate event bank{alias} program{} has no bounded playable vocal body",
+                        required.program
+                    ),
+                ));
+            }
+        }
+        coverage.event_vocal_banks += 1;
+        coverage.event_vocal_programs += required.len();
+    }
+    Ok(())
+}
+
+fn live_aliases(
+    source: &dyn AssetSource,
+    index: &SoundIndex,
+    kind: &lycoris_formats::seqw::SoundKind,
+) -> io::Result<BTreeMap<u32, std::ops::Range<u64>>> {
+    let table = index.table(kind)?;
+    let bytes = source.size(table.disk())?;
+    let mut result = BTreeMap::new();
+    for slot in 0..table.len() {
+        let Some(range) = table.span(slot, bytes)? else {
+            continue;
+        };
+        if range.is_empty() {
+            continue;
+        }
+        if range.end - range.start > crate::audio_assets::BANK_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "A required sound container exceeds the validation limit",
+            ));
+        }
+        result.entry(table.alias(slot)?).or_insert(range);
+    }
+    Ok(result)
+}
+
+pub fn resolve_primary_source(
+    active: &Path,
+    settings: &crate::config::AudioSettings,
+) -> io::Result<ResolvedAudioLanguage> {
+    let active_language = identify_language(active)?;
+    let configured = settings.primary_language.unwrap_or(active_language);
+    let mut result = ResolvedAudioLanguage {
+        active: active_language,
+        configured,
+        effective: active_language,
+        primary_voice_source: None,
+        movie_policy: PrimaryMoviePolicy::ActiveSource,
+        alternate: None,
+        status: format!("{} audio from the active game", active_language.label()),
+    };
+    let Some(path) = settings.alternate_voice_source.as_deref() else {
+        if configured != active_language {
+            result.status = format!(
+                "{} is configured but its source is unavailable; {} remains effective. Locate the other-language game.",
+                configured.label(),
+                active_language.label()
+            );
+        }
+        return Ok(result);
+    };
+    match validate_alternate_source(active, path) {
+        Ok(source) => {
+            if configured != active_language {
+                if source.coverage.complete() {
+                    result.effective = source.language;
+                    result.primary_voice_source = Some(source.path.clone());
+                    result.movie_policy = source.coverage.movie_policy;
+                    result.status = format!(
+                        "{} primary audio; {}. Source routing applies at the next playback session",
+                        source.language.label(),
+                        result.movie_policy.status()
+                    );
+                } else {
+                    result.status = format!(
+                        "{} is configured; {} remains effective: {}",
+                        configured.label(),
+                        active_language.label(),
+                        source.coverage.unresolved.join("; ")
+                    );
+                }
+            } else if !source.coverage.complete() {
+                result.status = format!(
+                    "{} source validated; alternate routing unavailable: {}",
+                    source.language.label(),
+                    source.coverage.unresolved.join("; ")
+                );
+            }
+            result.alternate = Some(source);
+        }
+        Err(error) => {
+            result.status = format!(
+                "The configured alternate source cannot be used: {error}. {} remains effective; locate the source again.",
+                active_language.label()
+            )
+        }
+    }
+    Ok(result)
+}
+
+impl AudioLanguage {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "english" | "en" => Some(Self::English),
+            "japanese" | "ja" => Some(Self::Japanese),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::English => "english",
+            Self::Japanese => "japanese",
+        }
+    }
+
+    pub const fn setting(self) -> &'static str {
+        self.as_str()
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::English => "English",
+            Self::Japanese => "Japanese",
+        }
+    }
+
+    pub const fn from_build(build: GameBuild) -> Option<Self> {
+        match build {
+            GameBuild::Usa => Some(Self::English),
+            GameBuild::Japan => Some(Self::Japanese),
+            GameBuild::Debug | GameBuild::Unknown => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/audio_language/tests.rs"]
+mod tests;

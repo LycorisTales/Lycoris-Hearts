@@ -139,6 +139,7 @@ pub struct WorldState {
     /// Requests created before the first Run, such as inherited field BGM.
     /// Periodic post-Publication checkpoints naturally capture this empty.
     pub audio_requests: Vec<crate::world::audio::AudioRequestRecord>,
+    pub audio_camp_settings_opening_order: Option<usize>,
 
     pub movie: crate::movie::MovieManager,
     /// The three fade slots. Only slot 0 can hold a `ColorFade`; the dissolve
@@ -246,6 +247,7 @@ impl WorldState {
             faces: world.faces.clone(),
             audio: world.audio.clone(),
             audio_requests: world.audio_requests.clone(),
+            audio_camp_settings_opening_order: world.audio_camp_settings_opening_order,
             movie: world.movie.clone(),
             fade: std::array::from_fn(|index| world.fade.get(index).cloned()),
             dissolve: world.dissolve.clone(),
@@ -346,6 +348,7 @@ impl WorldState {
         world.faces = self.faces.clone();
         world.audio = self.audio.clone();
         world.audio_requests = self.audio_requests.clone();
+        world.audio_camp_settings_opening_order = self.audio_camp_settings_opening_order;
         world.movie = self.movie.clone();
         world.fade = crate::fade::FadeManager::empty();
         for (index, effect) in self.fade.iter().enumerate() {

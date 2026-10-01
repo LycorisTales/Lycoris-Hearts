@@ -1,5 +1,5 @@
 //! Contextual host actions. Native button masks are only a transport detail.
-use crate::game_settings::{ControllerProfile, Ps2Axis, Ps2Button};
+use crate::game_settings::{ControllerDeviceView, ControllerProfile, Ps2Axis, Ps2Button};
 use lycoris_engine::pad::InputContext;
 use serde::{Deserialize, Serialize};
 
@@ -118,6 +118,21 @@ pub(crate) const ACTIONS: &[Action] = &[
     button!("open_map", "Open map", Overworld, 2048, Some("KeyE")),
     axis!("movement_x", "Movement horizontal", Overworld, 0),
     axis!("movement_y", "Movement vertical", Overworld, 1),
+    button!("field_square", "PS2 Square", Overworld, 32768, Some("KeyA")),
+    button!("field_l2", "PS2 L2", Overworld, 256, None),
+    button!("field_r2", "PS2 R2", Overworld, 512, Some("KeyR")),
+    button!("field_l3", "Left stick click", Overworld, 2, None),
+    button!("field_r3", "Right stick click", Overworld, 4, None),
+    button!("field_start", "PS2 Start", Overworld, 8, Some("Enter")),
+    button!(
+        "field_select",
+        "PS2 Select",
+        Overworld,
+        1,
+        Some("ShiftRight")
+    ),
+    axis!("field_right_x", "Right stick horizontal", Overworld, 2),
+    axis!("field_right_y", "Right stick vertical", Overworld, 3),
     button!("menu_up", "Navigate up", Menus, 16, Some("ArrowUp")),
     button!(
         "menu_right",
@@ -146,6 +161,10 @@ pub(crate) const ACTIONS: &[Action] = &[
     button!("menu_r2", "Menu auxiliary 2", Menus, 512, Some("KeyR")),
     axis!("menu_x", "Analog navigation horizontal", Menus, 0),
     axis!("menu_y", "Analog navigation vertical", Menus, 1),
+    button!("menu_l3", "Left stick click", Menus, 2, None),
+    button!("menu_r3", "Right stick click", Menus, 4, None),
+    axis!("menu_right_x", "Right stick horizontal", Menus, 2),
+    axis!("menu_right_y", "Right stick vertical", Menus, 3),
     button!(
         "dialogue_up",
         "Choice up",
@@ -285,6 +304,49 @@ pub(crate) const ACTIONS: &[Action] = &[
         64,
         Some("ArrowDown")
     ),
+    button!(
+        "debug_left",
+        "Title left",
+        DebugEntry,
+        128,
+        Some("ArrowLeft")
+    ),
+    button!(
+        "debug_right",
+        "Title right",
+        DebugEntry,
+        32,
+        Some("ArrowRight")
+    ),
+    button!(
+        "debug_square",
+        "PS2 Square",
+        DebugEntry,
+        32768,
+        Some("KeyA")
+    ),
+    button!(
+        "debug_triangle",
+        "PS2 Triangle",
+        DebugEntry,
+        4096,
+        Some("KeyS")
+    ),
+    button!(
+        "debug_select",
+        "PS2 Select",
+        DebugEntry,
+        1,
+        Some("ShiftRight")
+    ),
+    button!("debug_l1", "PS2 L1", DebugEntry, 1024, None),
+    button!("debug_l2", "PS2 L2", DebugEntry, 256, None),
+    button!("debug_l3", "Left stick click", DebugEntry, 2, None),
+    button!("debug_r3", "Right stick click", DebugEntry, 4, None),
+    axis!("debug_x", "Left stick horizontal", DebugEntry, 0),
+    axis!("debug_y", "Left stick vertical", DebugEntry, 1),
+    axis!("debug_right_x", "Right stick horizontal", DebugEntry, 2),
+    axis!("debug_right_y", "Right stick vertical", DebugEntry, 3),
     app!("settings", "Settings", "F1", Settings),
     app!("save_state", "Save state", "F5", SaveState),
     app!("load_state", "Load state", "F9", LoadState),
@@ -298,10 +360,24 @@ pub(crate) fn action(id: &str) -> Option<&'static Action> {
 pub(crate) enum PhysicalBinding {
     Key(String),
     Button(usize),
-    Hat { index: usize, direction: u16 },
+    Hat {
+        index: usize,
+        direction: u16,
+    },
     Trigger(usize),
-    Axis { index: usize, invert: bool },
-    AxisDirection { index: usize, positive: bool },
+    Axis {
+        index: usize,
+        invert: bool,
+    },
+    AxisDirection {
+        index: usize,
+        positive: bool,
+    },
+    /// Digital stick output is -1/0/+1. Simultaneous opposite keys are neutral.
+    DigitalAxis {
+        negative: Option<String>,
+        positive: Option<String>,
+    },
 }
 impl PhysicalBinding {
     pub fn label(&self) -> String {
@@ -336,10 +412,105 @@ impl PhysicalBinding {
             Self::AxisDirection { index, positive } => {
                 format!("Axis {index} {}", if *positive { "+" } else { "−" })
             }
+            Self::DigitalAxis { negative, positive } => format!(
+                "{} / {} (digital)",
+                negative
+                    .as_ref()
+                    .map(|k| Self::Key(k.clone()).label())
+                    .unwrap_or_else(|| "Unassigned".into()),
+                positive
+                    .as_ref()
+                    .map(|k| Self::Key(k.clone()).label())
+                    .unwrap_or_else(|| "Unassigned".into()),
+            ),
+        }
+    }
+    /// One label provider is shared by assignments, capture, conflict dialogs,
+    /// defaults and live input testing. Never infer a name from a PS2 target.
+    pub fn label_for_device(&self, device: Option<&ControllerDeviceView>) -> String {
+        let Some(device) = device else {
+            return self.label();
+        };
+        match self {
+            Self::Button(index) if device.available_buttons.contains(index) => device
+                .kind
+                .button_name(*index)
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.label()),
+            Self::Hat {
+                index: 0,
+                direction,
+            } if device.kind != lycoris_input_windows::DeviceKind::Generic
+                && device.available_hats.contains(&0) =>
+            {
+                format!(
+                    "D-pad {}",
+                    match direction {
+                        0 => "Up",
+                        9000 => "Right",
+                        18000 => "Down",
+                        27000 => "Left",
+                        _ => return self.label(),
+                    }
+                )
+            }
+            Self::Trigger(index) if device.available_axes.contains(index) => device
+                .kind
+                .trigger_name(*index)
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.label()),
+            Self::Axis { index, invert } if device.available_axes.contains(index) => {
+                if let Some((right, vertical)) = device.kind.stick_axis(*index) {
+                    format!(
+                        "{} Stick {}{}",
+                        if right { "Right" } else { "Left" },
+                        if vertical { "Vertical" } else { "Horizontal" },
+                        if *invert { " (inverted)" } else { "" }
+                    )
+                } else if let Some(trigger) = device.kind.trigger_name(*index) {
+                    format!("{trigger}{}", if *invert { " (inverted)" } else { "" })
+                } else {
+                    self.label()
+                }
+            }
+            Self::AxisDirection { index, positive } if device.available_axes.contains(index) => {
+                if let Some((right, vertical)) = device.kind.stick_axis(*index) {
+                    format!(
+                        "{} Stick - {}",
+                        if right { "Right" } else { "Left" },
+                        match (vertical, positive) {
+                            (true, true) => "Down",
+                            (true, false) => "Up",
+                            (false, true) => "Right",
+                            (false, false) => "Left",
+                        }
+                    )
+                } else {
+                    self.label()
+                }
+            }
+            _ => self.label(),
         }
     }
     pub(crate) fn overlaps(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::DigitalAxis { negative, positive }, Self::Key(key))
+            | (Self::Key(key), Self::DigitalAxis { negative, positive }) => {
+                negative.as_ref() == Some(key) || positive.as_ref() == Some(key)
+            }
+            (
+                Self::DigitalAxis {
+                    negative: an,
+                    positive: ap,
+                },
+                Self::DigitalAxis {
+                    negative: bn,
+                    positive: bp,
+                },
+            ) => [an, ap]
+                .into_iter()
+                .flatten()
+                .any(|a| [bn, bp].into_iter().flatten().any(|b| a == b)),
             (Self::Axis { index: a, .. }, Self::Axis { index: b, .. })
             | (Self::Axis { index: a, .. }, Self::AxisDirection { index: b, .. })
             | (Self::AxisDirection { index: a, .. }, Self::Axis { index: b, .. })
@@ -393,6 +564,11 @@ impl PhysicalBinding {
             Self::AxisDirection { index, positive } => u8::from(
                 axis(*index) * if *positive { 1.0 } else { -1.0 } > stick_deadzone.max(0.5),
             ) as f32,
+            Self::DigitalAxis { negative, positive } => {
+                let negative = negative.as_ref().is_some_and(|k| keys.contains(k));
+                let positive = positive.as_ref().is_some_and(|k| keys.contains(k));
+                i8::from(positive) as f32 - i8::from(negative) as f32
+            }
         }
     }
 }
@@ -453,7 +629,7 @@ pub(crate) fn migrate_controller(profile: &ControllerProfile) -> Vec<ActionBindi
         })
         .collect()
 }
-fn button_for_bit(bit: u16) -> Option<Ps2Button> {
+pub(crate) fn button_for_bit(bit: u16) -> Option<Ps2Button> {
     Some(match bit {
         1 => Ps2Button::Select,
         2 => Ps2Button::L3,
@@ -519,7 +695,7 @@ pub(crate) fn assign(
     }
     Ok(())
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ResolvedInput {
     pub held: u16,
     pub sticks: [f32; 4],
@@ -536,6 +712,82 @@ pub(crate) fn resolve(
     deadzone: f32,
     trigger_deadzone: f32,
 ) -> ResolvedInput {
+    resolve_calibrated(
+        context,
+        bindings,
+        keys,
+        buttons,
+        axes,
+        hats,
+        deadzone,
+        trigger_deadzone,
+        0.5,
+    )
+}
+
+pub(crate) fn physical_value(
+    binding: &PhysicalBinding,
+    keys: &[String],
+    buttons: &[bool],
+    axes: &[f32],
+    hats: &[Option<u16>],
+    stick_deadzone: f32,
+    trigger_deadzone: f32,
+    direction_threshold: f32,
+) -> f32 {
+    if let PhysicalBinding::AxisDirection { index, positive } = binding {
+        let threshold = if direction_threshold.is_finite() {
+            direction_threshold.clamp(0.05, 0.95)
+        } else {
+            0.5
+        };
+        let value = axes
+            .get(*index)
+            .copied()
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+            .clamp(-1.0, 1.0);
+        return u8::from(value * if *positive { 1.0 } else { -1.0 } > threshold) as f32;
+    }
+    binding.value(keys, buttons, axes, hats, stick_deadzone, trigger_deadzone)
+}
+
+pub(crate) fn resolve_calibrated(
+    context: InputContext,
+    bindings: &[ActionBinding],
+    keys: &[String],
+    buttons: &[bool],
+    axes: &[f32],
+    hats: &[Option<u16>],
+    deadzone: f32,
+    trigger_deadzone: f32,
+    direction_threshold: f32,
+) -> ResolvedInput {
+    let mut result = resolve_raw(
+        context,
+        bindings,
+        keys,
+        buttons,
+        axes,
+        hats,
+        deadzone,
+        trigger_deadzone,
+        direction_threshold,
+    );
+    calibrate_sticks(&mut result.sticks, deadzone);
+    result
+}
+pub(crate) fn resolve_raw(
+    context: InputContext,
+    bindings: &[ActionBinding],
+    keys: &[String],
+    buttons: &[bool],
+    axes: &[f32],
+    hats: &[Option<u16>],
+    deadzone: f32,
+    trigger_deadzone: f32,
+    direction_threshold: f32,
+) -> ResolvedInput {
     let mut result = ResolvedInput::default();
     for binding in bindings {
         let Some(a) = action(&binding.action).filter(|a| a.group.active(context)) else {
@@ -545,13 +797,15 @@ pub(crate) fn resolve(
             .bindings
             .iter()
             .map(|p| {
-                p.value(
+                physical_value(
+                    p,
                     keys,
                     buttons,
                     axes,
                     hats,
                     if a.axis.is_some() { 0.0 } else { deadzone },
                     trigger_deadzone,
+                    direction_threshold,
                 )
             })
             .max_by(|a, b| a.abs().total_cmp(&b.abs()))
@@ -560,7 +814,10 @@ pub(crate) fn resolve(
             result.sticks[i] = value;
         } else if value > 0.0 {
             result.held |= a.bit;
-            if let Some(app) = a.application {
+            if let Some(app) = a
+                .application
+                .filter(|app| !result.applications.contains(app))
+            {
                 result.applications.push(app);
             }
         }
@@ -581,21 +838,33 @@ pub(crate) fn resolve(
                         .filter(|v| v.is_finite())
                         .map(|v| (v.clamp(-1.0, 1.0) + 1.0) * 0.5)
                         .unwrap_or(0.0),
-                    _ => p
-                        .value(keys, buttons, axes, hats, deadzone, trigger_deadzone)
-                        .max(0.0),
+                    _ => physical_value(
+                        p,
+                        keys,
+                        buttons,
+                        axes,
+                        hats,
+                        deadzone,
+                        trigger_deadzone,
+                        direction_threshold,
+                    )
+                    .max(0.0),
                 })
                 .fold(0.0_f32, f32::max);
             result.pressure[i] = (pressure * 255.0).round() as u8;
         }
     }
+    result
+}
+
+pub(crate) fn calibrate_sticks(sticks: &mut [f32; 4], deadzone: f32) {
     // Preserve the existing circular-device to native square-gate calibration.
     let deadzone = if deadzone.is_finite() {
         deadzone.clamp(0.0, 0.95)
     } else {
         0.15
     };
-    for pair in result.sticks.chunks_exact_mut(2) {
+    for pair in sticks.chunks_exact_mut(2) {
         let magnitude = pair[0].hypot(pair[1]);
         if magnitude <= deadzone {
             pair.fill(0.0);
@@ -606,7 +875,6 @@ pub(crate) fn resolve(
             pair[1] *= scale;
         }
     }
-    result
 }
 
 /// Desktop keyboard adaptation for both native free-cursor consumers.
@@ -688,13 +956,25 @@ impl InputReleaseGate {
         allowed
     }
 }
-/// Prompt providers can select a later device atlas without changing script font tiles.
+/// Plain-text prompt metadata preserves the exposed controller model while
+/// native script glyphs remain owned by the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DeviceFamily {
     Keyboard,
-    PlayStation,
+    DualShock4,
+    DualSense,
     Xbox,
     Generic,
+}
+impl From<lycoris_input_windows::DeviceKind> for DeviceFamily {
+    fn from(kind: lycoris_input_windows::DeviceKind) -> Self {
+        match kind {
+            lycoris_input_windows::DeviceKind::Xbox => Self::Xbox,
+            lycoris_input_windows::DeviceKind::DualShock4 => Self::DualShock4,
+            lycoris_input_windows::DeviceKind::DualSense => Self::DualSense,
+            lycoris_input_windows::DeviceKind::Generic => Self::Generic,
+        }
+    }
 }
 #[derive(Clone, Debug)]
 pub(crate) struct ActionPrompt {

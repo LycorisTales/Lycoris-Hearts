@@ -54,6 +54,9 @@ impl StateIo {
     pub(super) fn paused(&self) -> bool {
         self.manual_pause || self.busy
     }
+    pub(super) fn busy_for_settings(&self) -> bool {
+        self.busy || self.startup.is_some()
+    }
 }
 impl Game {
     pub(super) fn toggle_state_pause(&mut self) {
@@ -68,7 +71,7 @@ impl Game {
         self.ui_redraw_pending = true;
     }
     pub(super) fn begin_state_save(&mut self) {
-        if self.state_io.busy || self.editor.is_open() {
+        if self.state_io.busy || self.settings_session.is_some() {
             return;
         }
         let Some(runtime) = &self.runtime else {
@@ -90,7 +93,7 @@ impl Game {
         self.ui_redraw_pending = true;
     }
     pub(super) fn begin_state_load(&mut self) {
-        if self.state_io.busy || self.editor.is_open() {
+        if self.state_io.busy || self.settings_session.is_some() {
             return;
         }
         self.state_io.was_paused = self.state_io.manual_pause;
@@ -342,19 +345,48 @@ impl Game {
         };
         let overlay = crate::live_message::OverlayAssets::load_with_font(
             &request.game_path,
-            &crate::live_message::MessageFontRequest::default(),
+            &self.playback_settings.message_font,
         )
         .map_err(|e| e.to_string())?;
+        // A development snapshot resumes its recorded spoken samples and
+        // timing together; current listening preferences remain configured
+        // for the next fresh session. Validate before retiring the caller.
+        let mut audio_options =
+            audio_lane::AudioOptions::from_settings(&self.playback_settings.audio);
+        audio_options.primary_voice_source = request.primary_voice_source.clone();
+        audio_options.voice_source_2 = request.voice_source_2.clone();
+        let active_language = crate::audio_language::AudioLanguage::from_build(build);
+        let restored_language = request
+            .primary_voice_source
+            .as_deref()
+            .map(crate::audio_language::identify_language)
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .or(active_language);
+        if let Some(path) = request.primary_voice_source.as_deref() {
+            let validated =
+                crate::audio_language::validate_alternate_source(&request.game_path, path)
+                    .map_err(|error| {
+                        format!("The snapshot's spoken source is unavailable: {error}")
+                    })?;
+            if !validated.coverage.complete() {
+                return Err(format!(
+                    "The snapshot's spoken source has incomplete coverage: {}",
+                    validated.coverage.unresolved.join("; ")
+                ));
+            }
+            audio_options.primary_movie_policy = validated.coverage.movie_policy;
+        }
         // Validate the media leaves before retiring the current session.
-        let mut presenter = game_presenter(if host.widescreen {
-            AspectRatio::Wide16x9
-        } else {
-            AspectRatio::Standard4x3
-        });
+        let mut presenter = game_presenter(self.settings.aspect_ratio);
+        presenter.set_texture_filter(self.playback_settings.texture_filter);
+        presenter.set_texture_filtering(self.playback_settings.texture_filtering);
+        presenter.depth_of_field_enabled = self.playback_settings.depth_of_field.enabled();
         let mut movies = movie_view::MovieWorkspace::default();
         movies.set_media_output(self.media.client());
         movies.require_picture_paint_ack();
         movies.attach_source(request.game_path.clone());
+        movies.set_primary_movie_policy(audio_options.primary_movie_policy);
         movies.stage_media_restore(media.movie)?;
         if let Some(window) = &self.window {
             presenter
@@ -379,11 +411,8 @@ impl Game {
         self.logo_visible = host.logo_visible;
         self.fade = host.fade;
         self.black = host.black;
-        self.settings.aspect_ratio = if host.widescreen {
-            AspectRatio::Wide16x9
-        } else {
-            AspectRatio::Standard4x3
-        };
+        // The saved aspect belongs to the historical replay. Host display,
+        // devices, bindings and other preferences remain owned by settings.
         self.deferred_boot_picture.clear();
         self.error = None;
         self.smoke_field = false;
@@ -394,10 +423,31 @@ impl Game {
         self.last_movie_picture = None;
         self.pad = Ps2PadState::default();
         self.pad_delivery = PadDelivery::default();
+        if let (Some(active), Some(effective)) = (active_language, restored_language) {
+            let configured = self
+                .playback_settings
+                .audio
+                .primary_language
+                .unwrap_or(active);
+            let effective_choice = if configured == effective {
+                self.playback_settings.audio.primary_language
+            } else {
+                Some(effective)
+            };
+            if let Some(service) = &mut self.settings_service {
+                service.set_effective_primary_language(effective_choice);
+            }
+            self.playback_settings.audio.primary_language = effective_choice;
+            self.settings_audio_status = Some(format!(
+                "Restored session plays {} with its recorded voice timing. Configured {} applies to the next fresh game session.",
+                effective.label(),
+                configured.label()
+            ));
+        }
         let runtime = cutscene_view::PlaybackRuntime::start_with_lycostate(
             request,
             build,
-            &audio_lane::AudioOptions::from_settings(&self.playback_settings.audio),
+            &audio_options,
             self.movies.bridge(),
             self.media.client(),
             transcript,
@@ -414,6 +464,8 @@ impl Game {
         );
         self.presenter
             .set_overlay(Some(Arc::new(overlay)), Some(runtime.overlay_channel()));
+        self.settings_refresh_picture = None;
+        self.settings_picture_refresh = None;
         self.runtime = Some(runtime);
         self.state_io.restoring = Some(host.media);
         self.state_io.message = Some("Restoring saved session…".into());
@@ -582,6 +634,21 @@ impl Game {
                     status.tick.0,
                     runtime.status().last_digest
                 );
+                // Reapply the host choice only after the replay has verified
+                // its historical boundary, so save loading never changes it.
+                if let Err(error) =
+                    runtime.set_wide_display(self.settings.aspect_ratio == AspectRatio::Wide16x9)
+                {
+                    self.state_io.was_paused = true;
+                    self.finish_state_io(format!("Could not restore display preference: {error}"));
+                    return;
+                }
+                if let Err(error) = runtime.set_dialogue_mode(self.playback_settings.dialogue_mode)
+                {
+                    self.state_io.was_paused = true;
+                    self.finish_state_io(format!("Could not restore dialogue preference: {error}"));
+                    return;
+                }
                 self.finish_state_io(if resume {
                     format!("Loaded tick {} · Running", status.tick.0)
                 } else {

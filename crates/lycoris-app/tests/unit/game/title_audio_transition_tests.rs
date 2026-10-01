@@ -55,7 +55,7 @@ fn title_transition_rejects_warmup_stale_epoch_and_unpublished_camera() {
     assert!(!title_picture_ready(None, 4, Some(1), true));
 }
 #[test]
-fn only_interactive_continue_retains_audio_at_title_script_eof() {
+fn new_game_and_interactive_continue_retain_audio_at_title_script_eof() {
     let flags = lycoris_engine::boot::TitleScriptFlags {
         progress: 3,
         selection: 1,
@@ -71,12 +71,23 @@ fn only_interactive_continue_retains_audio_at_title_script_eof() {
     assert!(retains_title_menu_audio(false, flags, None));
     assert!(!retains_title_menu_audio(true, flags, None));
     assert!(!retains_title_menu_audio(false, flags, Some(1)));
-    assert!(!retains_title_menu_audio(
-        false,
-        lycoris_engine::boot::TitleScriptFlags {
+    for selection in [0, 3] {
+        let new_game = lycoris_engine::boot::TitleScriptFlags {
             progress: 3,
-            selection: 0
-        },
-        None
-    ));
+            selection,
+        };
+        assert!(retains_title_menu_audio(false, new_game, None));
+        assert!(retains_title_menu_audio(false, new_game, Some(1)));
+        assert!(!retains_title_menu_audio(true, new_game, None));
+    }
+    for progress in [0, 1, 2] {
+        assert!(!retains_title_menu_audio(
+            false,
+            lycoris_engine::boot::TitleScriptFlags {
+                progress,
+                selection: 0
+            },
+            None
+        ));
+    }
 }

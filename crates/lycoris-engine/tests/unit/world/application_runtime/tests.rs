@@ -192,9 +192,13 @@ fn nondeferred_camp_children_stop_before_blank_page_transition() {
     }
 }
 #[test]
-fn unsupported_settings_preview_keeps_top_working_strict_refuses() -> io::Result<()> {
+fn camp_settings_uses_native_fades_clear_and_top_init_for_both_results() -> io::Result<()> {
+    use super::super::game_mode::{CampSettingsOutcome, CampSettingsStage};
     use crate::accuracy::AccuracyPolicy;
-    for accuracy in [AccuracyPolicy::Strict, AccuracyPolicy::Preview] {
+    for (accuracy, outcome) in [
+        (AccuracyPolicy::Strict, CampSettingsOutcome::End),
+        (AccuracyPolicy::Preview, CampSettingsOutcome::Back),
+    ] {
         let mut world = World::new_session(
             GameBuild::Usa,
             PlaybackPolicy {
@@ -214,33 +218,254 @@ fn unsupported_settings_preview_keeps_top_working_strict_refuses() -> io::Result
             pressed: held,
             ..Default::default()
         };
-        let result = world.run_application_mode(&mut interpreter, press(crate::pad::CROSS), 1.0);
+        for _ in 0..8 {
+            world.run_application_mode(&mut interpreter, press(0), 1.0)?;
+        }
+        world.run_application_mode(&mut interpreter, press(crate::pad::CROSS), 1.0)?;
         assert_eq!(world.game_mode.menu.page, CampPage::Top);
         assert_eq!(world.game_mode.menu.selection, 5);
-        assert_eq!(world.game_mode.menu.request, None);
-        if accuracy == AccuracyPolicy::Strict {
-            assert!(result.unwrap_err().to_string().contains("FL02"));
-        } else {
-            result?;
+        assert_eq!(world.game_mode.menu.request, Some(CampRequest::Settings));
+        assert_eq!(
+            world.game_mode.menu.settings_stage,
+            Some(CampSettingsStage::FadingOut)
+        );
+        assert!(world.camp_settings_request().is_none());
+        assert!(!world.game_mode.menu.settings_child_active());
+        assert!(world.game_mode.menu.cursor_point().is_some());
+        assert!(world.game_mode.menu.admit_settings(world.tick, 0).is_none());
+        assert!(world.game_mode.menu.admit_settings(world.tick, 1).is_none());
+        let opening = world.take_audio_publication(1, 1.0);
+        let opening_order = opening
+            .camp_settings_opening_order
+            .expect("native Camp confirm cue was not qualified for diagnostics");
+        assert_eq!(opening.requests[opening_order].order, opening_order);
+        assert!(matches!(
+            opening.requests[opening_order].kind,
+            crate::world::audio::AudioRequestKind::SePlay {
+                bank: 0,
+                id: 1,
+                packed: 0,
+                positional: false,
+                spatial: None,
+                params: crate::world::audio::SeParams {
+                    p5: 0,
+                    p6: 112,
+                    p7: 64,
+                    p8: 0,
+                },
+            }
+        ));
+        let mut native_digest = Vec::new();
+        opening.fold_digest(&mut |word| native_digest.push(word));
+        let mut without_handoff = opening.clone();
+        without_handoff.camp_settings_opening_order = None;
+        let mut unchanged_digest = Vec::new();
+        without_handoff.fold_digest(&mut |word| unchanged_digest.push(word));
+        assert_eq!(native_digest, unchanged_digest);
+
+        let mut outgoing_alpha = Vec::new();
+        for frame in 0..20 {
+            world.run_fade(1.0)?;
+            outgoing_alpha.push(world.fade_colors[0].unwrap()[0] >> 24);
+            assert_eq!(world.game_mode.menu.selection, 5);
+            assert!(!world.game_mode.menu.cancel());
+            assert!(!world.game_mode.menu.exit_shortcut());
+            assert!(!world.game_mode.menu.select_tag(6));
+            assert!(world.game_mode.menu.take_request().is_none());
+            if frame < 19 {
+                assert_eq!(world.fade.get(0).unwrap().working(), 1);
+                world.run_application_mode(
+                    &mut interpreter,
+                    press(crate::pad::CROSS | crate::pad::TRIANGLE | crate::pad::DOWN),
+                    1.0,
+                )?;
+                assert!(world.camp_settings_request().is_none());
+            }
+        }
+        assert_eq!(outgoing_alpha.first(), Some(&0));
+        assert!(outgoing_alpha.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(world.fade.get(0).unwrap().working(), 3);
+        world.tick = 21;
+        world.run_application_mode(&mut interpreter, press(crate::pad::CROSS), 1.0)?;
+        world.run_fade(1.0)?;
+        assert_eq!(world.fade_colors[0], Some([0x8000_0000; 4]));
+        let request = world.camp_settings_request().unwrap();
+        assert_eq!(request.opened_tick, 21);
+        assert!(world.game_mode.menu.settings_child_active());
+        assert!(world.game_mode.menu.cursor_point().is_none());
+        assert!(world.game_mode.menu.native_cursor.position().is_none());
+        assert!(
+            world
+                .game_mode
+                .menu
+                .top_row_windows
+                .iter()
+                .all(Option::is_none)
+        );
+        assert!(
+            world
+                .game_mode
+                .menu
+                .party_card_windows
+                .iter()
+                .all(Option::is_none)
+        );
+        assert!(!world.game_mode.menu.row_points_initialized);
+        let retained = world.game_mode.menu.clone();
+        for input in [crate::pad::DOWN, crate::pad::TRIANGLE, crate::pad::CIRCLE] {
             assert!(
                 world
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.message.contains("decline Camp Settings")
-                        && d.message.contains("preview-fallback-not-engine-accurate"))
+                    .run_application_mode(&mut interpreter, press(input), 100.0)?
+                    .is_empty()
             );
-            for _ in 0..8 {
-                world.run_application_mode(&mut interpreter, press(0), 1.0)?;
-            }
-            world.run_application_mode(&mut interpreter, press(crate::pad::DOWN), 1.0)?;
-            assert_eq!(world.game_mode.menu.selection, 6);
-            for _ in 0..8 {
-                world.run_application_mode(&mut interpreter, press(0), 1.0)?;
-            }
-            world.run_application_mode(&mut interpreter, press(crate::pad::CIRCLE), 1.0)?;
-            assert_eq!(world.game_mode.menu.request, Some(CampRequest::Exit));
+            assert_eq!(world.game_mode.menu, retained);
         }
+        let held_audio = world.take_audio_publication(1, 1.0);
+        assert!(held_audio.requests.is_empty());
+        assert_eq!(held_audio.camp_settings_opening_order, None);
+        let stale = super::super::game_mode::CampSettingsRequest {
+            sequence: request.sequence.wrapping_add(1),
+            ..request
+        };
+        assert!(
+            world
+                .game_mode
+                .menu
+                .complete_settings(stale, super::super::game_mode::CampSettingsOutcome::End,)
+                .is_err()
+        );
+        assert_eq!(world.game_mode.menu, retained);
+        world.game_mode.menu.complete_settings(request, outcome)?;
+        assert!(world.game_mode.menu.active);
+        assert_eq!(world.game_mode.menu.selection, 5);
+        assert!(world.game_mode.menu.settings_child_active());
+        world.run_application_mode(&mut interpreter, press(crate::pad::CROSS), 1.0)?;
+        assert!(world.game_mode.menu.settings_release_pending);
+        assert_eq!(world.camp_settings_request(), None);
+        assert_eq!(
+            world.game_mode.menu.settings_stage,
+            Some(CampSettingsStage::Returning)
+        );
+        assert!(!world.game_mode.menu.settings_child_active());
+        assert!(world.game_mode.menu.row_points_initialized);
+        assert_eq!(world.game_mode.menu.entry_clock(), 1.0);
+        assert_eq!(world.game_mode.menu.selection_clock(), 1.0);
+        assert_eq!(world.fade.get(0).unwrap().working(), 1);
+        assert!(world.take_audio_publication(1, 1.0).requests.is_empty());
+        let mut incoming_alpha = Vec::new();
+        for _ in 0..15 {
+            world.run_fade(1.0)?;
+            incoming_alpha.push(world.fade_colors[0].unwrap()[0] >> 24);
+            world.run_application_mode(&mut interpreter, press(crate::pad::TRIANGLE), 1.0)?;
+            assert_eq!(world.game_mode.menu.selection, 5);
+            assert!(world.game_mode.menu.request.is_none());
+            assert_eq!(
+                world.game_mode.menu.settings_stage,
+                Some(CampSettingsStage::Returning)
+            );
+        }
+        assert_eq!(incoming_alpha.first(), Some(&128));
+        assert!(incoming_alpha.windows(2).all(|pair| pair[0] > pair[1]));
+        world.run_fade(1.0)?;
+        assert_eq!(world.fade.get(0).unwrap().working(), 0);
+        assert_eq!(world.fade_colors[0], None);
+        world.run_application_mode(&mut interpreter, press(crate::pad::DOWN), 1.0)?;
+        assert_eq!(world.game_mode.menu.settings_stage, None);
+        assert_eq!(world.game_mode.menu.selection, 5);
+        world.run_application_mode(&mut interpreter, press(0), 1.0)?;
+        assert!(!world.game_mode.menu.settings_release_pending);
+        world.run_application_mode(&mut interpreter, press(crate::pad::DOWN), 1.0)?;
+        assert_eq!(world.game_mode.menu.selection, 6);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires read-only original USA PAF5"]
+fn actual_usa_settings_return_recreates_native_top_rows_and_cursor() -> io::Result<()> {
+    use crate::world::{camp_cursor_layout::CampCursorLayout, game_mode::CampSettingsOutcome};
+    use lycoris_formats::{paf, source};
+    use std::{path::Path, sync::Arc};
+    let path = std::env::var_os("LYCORIS_GAME_SOURCE")
+        .ok_or_else(|| io::Error::other("LYCORIS_GAME_SOURCE required"))?;
+    let source = source::open_source(Path::new(&path), source::DEFAULT_READ_LIMIT)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let archive = paf::read_archive(source.as_ref(), 5, 32 * 1024 * 1024)?
+        .ok_or_else(|| io::Error::other("original USA PAF5 missing"))?;
+    let layout = Arc::new(CampCursorLayout::load(&archive)?);
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    world.camp_cursor_layout = Some(Arc::clone(&layout));
+    assert!(world.game_mode.menu.start(3));
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let press = |input| Ps2PadState {
+        connected: true,
+        held: input,
+        pressed: input,
+        ..Default::default()
+    };
+    for _ in 0..40 {
+        world.run_application_mode(&mut interpreter, press(0), 1.0)?;
+    }
+    assert!(world.game_mode.menu.select_tag(5));
+    for _ in 0..10 {
+        world.run_application_mode(&mut interpreter, press(0), 1.0)?;
+    }
+    let row_x = |world: &World| {
+        world.game_mode.menu.top_row_windows[4]
+            .as_ref()
+            .unwrap()
+            .pose()
+            .evaluate(0.0, [0, 0])
+            .primitives[2]
+            .position
+            .unwrap()[0]
+    };
+    let focused_x = row_x(&world);
+    assert!(world.game_mode.menu.native_cursor.position().is_some());
+    world.run_application_mode(&mut interpreter, press(crate::pad::CROSS), 1.0)?;
+    for _ in 0..20 {
+        world.run_fade(1.0)?;
+        world.run_application_mode(&mut interpreter, press(0), 1.0)?;
+    }
+    let request = world.camp_settings_request().unwrap();
+    assert!(
+        world
+            .game_mode
+            .menu
+            .top_row_windows
+            .iter()
+            .all(Option::is_none)
+    );
+    assert!(world.game_mode.menu.native_cursor.position().is_none());
+    world
+        .game_mode
+        .menu
+        .complete_settings(request, CampSettingsOutcome::End)?;
+    world.run_application_mode(&mut interpreter, press(0), 1.0)?;
+    assert_eq!(world.game_mode.menu.selection, 5);
+    assert!(world.game_mode.menu.native_cursor.position().is_some());
+    assert!(Arc::ptr_eq(
+        &layout,
+        world.camp_cursor_layout.as_ref().unwrap()
+    ));
+    assert!(
+        row_x(&world) < focused_x,
+        "new rows start their authored entry PAF"
+    );
+    for _ in 0..20 {
+        world.run_fade(1.0)?;
+        world.run_application_mode(&mut interpreter, press(0), 1.0)?;
+    }
+    assert_eq!(
+        row_x(&world),
+        focused_x,
+        "original selected-row PAF settles again"
+    );
+    assert!(world.game_mode.menu.native_cursor.position().is_some());
+    assert!(!world.game_mode.menu.native_cursor.moving());
     Ok(())
 }
 

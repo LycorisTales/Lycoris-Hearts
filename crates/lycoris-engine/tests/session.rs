@@ -305,6 +305,7 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             generation: 1,
             sync: 1.0,
             requests: Vec::new(),
+            camp_settings_opening_order: None,
             state: lycoris_engine::world::AudioState::default(),
         },
     }

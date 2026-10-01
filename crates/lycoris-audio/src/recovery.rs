@@ -269,6 +269,7 @@ struct Live {
 /// One logical audio session over however many devices it takes.
 pub struct DeviceSession {
     config: SessionConfig,
+    listener: crate::device::ListenerControl,
     live: Option<Live>,
     converter: RateConverter,
     ratio: RateRatio,
@@ -291,7 +292,14 @@ pub struct DeviceSession {
 impl DeviceSession {
     /// Open the first device and build the converter for its rate.
     pub fn open(config: SessionConfig) -> io::Result<Self> {
-        let (live, device_rate) = open_live(&config, config.requested_device_rate)?;
+        Self::open_with_listener(config, crate::device::ListenerControl::default())
+    }
+
+    pub fn open_with_listener(
+        config: SessionConfig,
+        listener: crate::device::ListenerControl,
+    ) -> io::Result<Self> {
+        let (live, device_rate) = open_live(&config, config.requested_device_rate, &listener)?;
         let converter = RateConverter::try_new(config.timeline_rate, device_rate)?;
         let ratio = converter.ratio();
         let scratch_frames = usize::try_from(
@@ -302,6 +310,7 @@ impl DeviceSession {
         .map_err(|_| io::Error::other("audio block converts to an unrepresentable frame count"))?;
         Ok(Self {
             config,
+            listener,
             live: Some(live),
             converter,
             ratio,
@@ -320,6 +329,10 @@ impl DeviceSession {
 
     pub fn device_rate(&self) -> u32 {
         self.device_rate
+    }
+
+    pub fn listener_control(&self) -> crate::device::ListenerControl {
+        self.listener.clone()
     }
     pub fn device_name(&self) -> Option<&str> {
         self.live
@@ -535,7 +548,11 @@ impl DeviceSession {
         let mut last_error: Option<io::Error> = None;
         while attempts < self.config.policy.max_attempts.max(1) {
             attempts += 1;
-            match open_live(&self.config, self.config.requested_device_rate) {
+            match open_live(
+                &self.config,
+                self.config.requested_device_rate,
+                &self.listener,
+            ) {
                 Ok(live) => {
                     opened = Some(live);
                     break;
@@ -543,7 +560,7 @@ impl DeviceSession {
                 Err(error) => last_error = Some(error),
             }
             if self.config.allow_rate_fallback && self.config.requested_device_rate.is_some() {
-                match open_live(&self.config, None) {
+                match open_live(&self.config, None, &self.listener) {
                     Ok(live) => {
                         opened = Some(live);
                         break;
@@ -624,11 +641,15 @@ pub fn resume_position(
     u64::try_from(aligned).unwrap_or(u64::MAX)
 }
 
-fn open_live(config: &SessionConfig, rate: Option<u32>) -> io::Result<(Live, u32)> {
+fn open_live(
+    config: &SessionConfig,
+    rate: Option<u32>,
+    listener: &crate::device::ListenerControl,
+) -> io::Result<(Live, u32)> {
     let (producer, consumer, control) =
         transport::channel(config.queue_frames).map_err(transport_error)?;
     let generation = control.generation();
-    let device = open_device(config, rate, consumer)?;
+    let device = open_device(config, rate, consumer, listener.clone())?;
     let device_rate = device.metadata.sample_rate;
     Ok((
         Live {
@@ -645,14 +666,16 @@ fn open_device(
     config: &SessionConfig,
     rate: Option<u32>,
     consumer: Consumer,
+    listener: crate::device::ListenerControl,
 ) -> io::Result<OutputDevice> {
-    OutputDevice::open_converted(
+    OutputDevice::open_converted_with_listener(
         &DeviceRequest {
             requested_rate: rate,
             timestamp_capacity: config.timestamp_capacity,
             device_name: config.device_name.clone(),
         },
         consumer,
+        listener,
     )
 }
 

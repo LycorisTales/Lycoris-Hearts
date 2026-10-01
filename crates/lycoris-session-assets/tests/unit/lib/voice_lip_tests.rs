@@ -1,5 +1,50 @@
 use super::*;
 
+#[test]
+fn primary_voice_duration_follows_selected_release_while_lip_and_recording_stay_independent()
+-> io::Result<()> {
+    let (Some(usa), Some(japan)) = (
+        std::env::var_os("LYCORIS_USA_ISO"),
+        std::env::var_os("LYCORIS_JAPAN_ISO"),
+    ) else {
+        eprintln!("skipped: set both supplied source paths for primary timing checks");
+        return Ok(());
+    };
+    let usa = std::path::PathBuf::from(usa);
+    let japan = std::path::PathBuf::from(japan);
+    let alias = 10_101_001;
+    for (active, selected) in [(&usa, &japan), (&japan, &usa)] {
+        let (mut assets, _, _) = SourceAssets::open(active)?;
+        let mut other = voice_source::SecondaryVoiceSource::open(selected)?;
+        let selected_length = other
+            .length(alias)?
+            .ok_or_else(|| io::Error::other("selected voice length missing"))?;
+        let active_length = assets
+            .voice_length(alias)?
+            .ok_or_else(|| io::Error::other("active voice length missing"))?;
+        let active_lip = assets.voice_lip(alias)?;
+        assert_ne!(
+            active_length.samples, selected_length.samples,
+            "fixture must exercise different real durations"
+        );
+        assets.attach_primary_voice_source(selected)?;
+        assert_eq!(assets.voice_length(alias)?, Some(selected_length));
+        assert_eq!(
+            assets.voice_lip(alias)?,
+            active_lip,
+            "active script/lip provenance stays unchanged"
+        );
+        assert!(
+            assets.voice_length_secondary(alias)?.is_none(),
+            "primary choice never enables recording or dual waits"
+        );
+        assets.attach_second_voice_source(active)?;
+        assert_eq!(assets.voice_length_secondary(alias)?, Some(active_length));
+        assert_eq!(assets.voice_length(alias)?, Some(selected_length));
+    }
+    Ok(())
+}
+
 fn lip_container() -> Vec<u8> {
     let count = 4u32;
     let key_offset = 16u32;

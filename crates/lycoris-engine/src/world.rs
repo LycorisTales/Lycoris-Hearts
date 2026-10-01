@@ -2523,6 +2523,7 @@ pub struct World {
     /// drained by the publication phase. Bounded by
     /// [`WorldLimits::audio_requests`]; a Run past the bound reports itself.
     pub audio_requests: Vec<AudioRequestRecord>,
+    pub(crate) audio_camp_settings_opening_order: Option<usize>,
     /// The session generation the requests of this Run belong to. The session
     /// writes it before the Run; a batch carrying a retired generation is what
     /// a playback service refuses after a seek
@@ -2874,6 +2875,7 @@ impl World {
             subsystems: SubsystemStats::default(),
             audio: AudioState::default(),
             audio_requests: Vec::new(),
+            audio_camp_settings_opening_order: None,
             audio_generation: 1,
             audio_notes: Vec::new(),
             audio_requests_dropped: 0,
@@ -8677,7 +8679,10 @@ impl World {
             option_page = LaidPage::default();
         }
         let text_metrics = window::BoxTextMetrics::for_build(
-            self.build, main_block, option_block, [main_page.extent[1], option_page.extent[1]],
+            self.build,
+            main_block,
+            option_block,
+            [main_page.extent[1], option_page.extent[1]],
         );
         let layout = window::message_box_layout_with_metrics(
             main_block,
@@ -9922,6 +9927,16 @@ impl World {
         match audio::decode(command, identity) {
             audio::Decoded::Requests(requests) => {
                 for mut kind in requests {
+                    if let AudioRequestKind::LoadBank {
+                        slot: slot @ 1..=7,
+                        alias,
+                    } = kind
+                        && self.audio.battle_bank_aliases[(slot - 1) as usize] == Some(alias)
+                    {
+                        // LoadBattleVoiceFile returns before stopping or
+                        // loading an already resident alias (USA2DE788).
+                        continue;
+                    }
                     if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
                         && command.opcode == 0x75
                         && command.argument >> 6 == 2
@@ -10005,28 +10020,6 @@ impl World {
                         "opcode {opcode:#04x}: calc3 d volume's law is recovered and its inputs are not — the listener is a live hierarchical object, the four speaker angles and [+0x1398]/[+0x34C] are runtime fields no shipped constant supplies (D005, se-synthesis.md §5.1). The command is decoded and no level or pan is derived from it"
                     ),
                     Some(opcode),
-                );
-                self.diagnosed();
-            }
-            audio::Decoded::LoadModeUntranscribed { mode, alias } => {
-                if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
-                    let mut fault = crate::accuracy::UnsupportedBehavior::new(
-                        "IN01",
-                        format!("opcode 0x74 selector {mode} native load admission unavailable"),
-                        self.tick,
-                    );
-                    fault.opcode = Some(0x74);
-                    fault.offset = Some(command.offset);
-                    return Err(fault.into_error());
-                }
-                self.audio.unresolved_commands = self.audio.unresolved_commands.saturating_add(1);
-                self.note_once_dynamic(
-                    format!("session.audio.load_mode:{mode}"),
-                    "session.audio.load_mode",
-                    format!(
-                        "opcode 0x74 selector {mode} with alias {alias}: only mode 9 (load event se file, get sound datas kind 5) and mode 31 (the page-voice base) are transcribed; the battle-voice and no-op loads name no bank slot this port can state"
-                    ),
-                    Some(0x74),
                 );
                 self.diagnosed();
             }
@@ -10119,6 +10112,7 @@ impl World {
             generation,
             sync,
             requests,
+            camp_settings_opening_order: self.audio_camp_settings_opening_order.take(),
             state: self.audio.clone(),
         }
     }
@@ -10395,7 +10389,9 @@ impl World {
         let persisted_message_speed = self
             .session_seed
             .as_ref()
-            .map_or(0, |seed| (seed.state.config.bytes()[0] >> 4) & 3);
+            .map_or(self.talk.runtime.config.message_speed, |seed| {
+                (seed.state.config.bytes()[0] >> 4) & 3
+            });
         let mut resume_target: Option<Option<u32>> = None;
         let mut jump_count = 0usize;
         loop {

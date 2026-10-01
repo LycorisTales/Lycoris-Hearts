@@ -9,6 +9,96 @@ pub enum DeviceKind {
     Generic,
 }
 
+impl DeviceKind {
+    /// Family names describe the exposed input layout, not unobserved hardware
+    /// behind a virtual XInput device.
+    pub fn friendly_name(self) -> &'static str {
+        match self {
+            Self::Xbox => "Xbox Controller",
+            Self::DualShock4 => "DualShock 4",
+            Self::DualSense => "DualSense",
+            Self::Generic => "Controller",
+        }
+    }
+
+    /// Indices are the RawInputState slots emitted by native.rs: XInput's
+    /// explicit mask table, or the verified Sony DirectInput object instances.
+    /// Callers must also check that discovery actually reports the control.
+    pub fn button_name(self, index: usize) -> Option<&'static str> {
+        let names: &[&str] = match self {
+            Self::Xbox => &[
+                "A",
+                "B",
+                "X",
+                "Y",
+                "LB",
+                "RB",
+                "View / Back",
+                "Menu / Start",
+                "Left Stick Click",
+                "Right Stick Click",
+            ],
+            Self::DualShock4 => &[
+                "Square",
+                "Cross",
+                "Circle",
+                "Triangle",
+                "L1",
+                "R1",
+                "L2",
+                "R2",
+                "Share",
+                "Options",
+                "L3",
+                "R3",
+                "PS",
+                "Touchpad Click",
+            ],
+            Self::DualSense => &[
+                "Square",
+                "Cross",
+                "Circle",
+                "Triangle",
+                "L1",
+                "R1",
+                "L2",
+                "R2",
+                "Create",
+                "Options",
+                "L3",
+                "R3",
+                "PS",
+                "Touchpad Click",
+                "Mute",
+            ],
+            Self::Generic => return None,
+        };
+        names.get(index).copied()
+    }
+
+    pub fn stick_axis(self, index: usize) -> Option<(bool, bool)> {
+        // (right stick, vertical). DirectInput slots 3/4 are Sony triggers;
+        // right-stick vertical is Rz (slot 5), not a contiguous fourth axis.
+        match (self, index) {
+            (Self::Xbox | Self::DualShock4 | Self::DualSense, 0) => Some((false, false)),
+            (Self::Xbox | Self::DualShock4 | Self::DualSense, 1) => Some((false, true)),
+            (Self::Xbox | Self::DualShock4 | Self::DualSense, 2) => Some((true, false)),
+            (Self::Xbox, 3) | (Self::DualShock4 | Self::DualSense, 5) => Some((true, true)),
+            _ => None,
+        }
+    }
+
+    pub fn trigger_name(self, index: usize) -> Option<&'static str> {
+        match (self, index) {
+            (Self::Xbox, 4) => Some("LT"),
+            (Self::Xbox, 5) => Some("RT"),
+            (Self::DualShock4 | Self::DualSense, 3) => Some("L2"),
+            (Self::DualShock4 | Self::DualSense, 4) => Some("R2"),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub id: String,
@@ -64,6 +154,23 @@ pub fn classify_device(vid: u16, pid: u16, axes: usize, buttons: usize, hats: us
         0x0ce6 | 0x0df2 => DeviceKind::DualSense,
         _ => DeviceKind::Generic,
     }
+}
+/// The native data format uses stable GUID/object slots. A count alone cannot
+/// prove that a recognized Sony layout occupies those slots on this driver.
+pub fn classify_reported_device(
+    vid: u16,
+    pid: u16,
+    axes: &[usize],
+    buttons: &[usize],
+    hats: &[usize],
+) -> DeviceKind {
+    if !(0..6).all(|i| axes.contains(&i))
+        || !(0..12).all(|i| buttons.contains(&i))
+        || !hats.contains(&0)
+    {
+        return DeviceKind::Generic;
+    }
+    classify_device(vid, pid, axes.len(), buttons.len(), hats.len())
 }
 pub fn normalize_signed(value: i32, min: i32, max: i32) -> f32 {
     if min >= max {

@@ -99,6 +99,7 @@ fn source_request(source: PathBuf) -> io::Result<PlayRequest> {
     ready.state.config.set_hero_posture(posture);
     let world_clock_start_ticks = ready.state.config.world_clock().counters[0];
     Ok(PlayRequest {
+        dialogue_mode: Default::default(),
         accuracy_preview: false,
         game_path: source,
         file: 524,
@@ -127,6 +128,7 @@ fn source_request(source: PathBuf) -> io::Result<PlayRequest> {
         window_auto_confirm: Some(-1),
         message_auto_advance: false,
         voice_source_2: None,
+        primary_voice_source: None,
         dual_voice_wait: false,
     })
 }

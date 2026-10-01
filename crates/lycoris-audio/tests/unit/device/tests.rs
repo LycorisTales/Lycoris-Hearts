@@ -1,6 +1,96 @@
 use super::*;
 use crate::transport;
 
+#[test]
+fn listener_preview_changes_already_queued_pcm_without_moving_completion_or_clock()
+-> Result<(), transport::Error> {
+    let (mut tx, mut rx, control) = transport::channel(32)?;
+    let generation = control.generation();
+    tx.try_push(generation, &[[1200, -400]; 12])?;
+    tx.finish(generation)?;
+    let stats = DeviceStats::default();
+    let committed = stats.listener.settings();
+    stats.listener.set(ListenerSettings {
+        speaker_mode: 1,
+        volume: crate::recovery::UNITY_VOLUME / 2,
+        ..committed
+    });
+    let mut output = [0i16; 8];
+    fill(&mut rx, &mut output, &stats);
+    assert_eq!(output, [200; 8]);
+    assert_eq!(stats.rendered_frames.load(Ordering::Relaxed), 4);
+    stats.listener.set(ListenerSettings {
+        mute: true,
+        ..committed
+    });
+    fill(&mut rx, &mut output, &stats);
+    assert_eq!(output, [0; 8]);
+    assert_eq!(stats.rendered_frames.load(Ordering::Relaxed), 8);
+    stats.listener.set(committed);
+    fill(&mut rx, &mut output, &stats);
+    assert_eq!(output, [1200, -400, 1200, -400, 1200, -400, 1200, -400]);
+    assert_eq!(stats.rendered_frames.load(Ordering::Relaxed), 12);
+    assert_eq!(stats.missing_frames.load(Ordering::Relaxed), 0);
+    // An EOF marker exactly past a full callback is observed on the next.
+    fill(&mut rx, &mut output, &stats);
+    assert_eq!(output, [0; 8]);
+    assert_eq!(stats.rendered_frames.load(Ordering::Relaxed), 12);
+    assert_eq!(stats.missing_frames.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        stats.completion_generation.load(Ordering::Acquire),
+        generation.value()
+    );
+    Ok(())
+}
+
+#[test]
+fn listener_disabled_is_silent_and_mono_handles_full_scale_without_overflow() {
+    assert_eq!(
+        ListenerSettings {
+            enabled: false,
+            ..ListenerSettings::default()
+        }
+        .process([i16::MAX, i16::MIN]),
+        [0; 2]
+    );
+    let mono = ListenerSettings {
+        speaker_mode: 1,
+        ..ListenerSettings::default()
+    };
+    assert_eq!(mono.process([i16::MAX; 2]), [i16::MAX; 2]);
+    assert_eq!(mono.process([i16::MIN; 2]), [i16::MIN; 2]);
+    assert_eq!(mono.process([i16::MAX, i16::MIN]), [0; 2]);
+}
+
+#[test]
+fn native_event_mode_is_not_folded_again_while_movie_pcm_and_menu_preview_are_independent() {
+    let movie = ListenerControl::default();
+    movie.set(ListenerSettings {
+        speaker_mode: 1,
+        ..Default::default()
+    });
+    let event = movie.fork_pcm_stage(false);
+    // Unequal zone speaker factors from Csm must stay unequal; Csd only
+    // averages stream PCM. Both endpoint-local stages share listener edits.
+    assert_eq!(event.settings().speaker_mode, 1);
+    assert_eq!(event.callback_settings().process([1200, 400]), [1200, 400]);
+    assert_eq!(movie.callback_settings().process([1200, 400]), [800, 800]);
+    event.set(ListenerSettings {
+        mute: true,
+        speaker_mode: 3,
+        ..Default::default()
+    });
+    assert!(movie.settings().mute);
+    assert_eq!(movie.settings().speaker_mode, 3);
+    assert_eq!(movie.callback_settings().process([1200, 400]), [0, 0]);
+    event.set(ListenerSettings {
+        speaker_mode: 1,
+        ..Default::default()
+    });
+    assert_eq!(event.callback_settings().process([1200, 400]), [1200, 400]);
+    assert_eq!(movie.callback_settings().process([1200, 400]), [800, 800]);
+}
+
 fn fill<T: DeviceSample>(consumer: &mut Consumer, output: &mut [T], stats: &DeviceStats) {
     fill_with_completion(consumer, output, stats, |_, _| {});
 }

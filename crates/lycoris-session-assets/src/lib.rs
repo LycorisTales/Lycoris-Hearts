@@ -955,6 +955,9 @@ pub struct SourceAssets {
     font: Option<lycoris_engine::message::FontMetrics>,
     /// Kind-3 dialogue voice body lengths, resolved at most once each.
     voices: VoiceLengths,
+    /// Primary spoken source selected before session start; ordinary dialogue
+    /// waits use its duration. It never changes active scripts/text/lip data.
+    voices_primary: Option<voice_source::SecondaryVoiceSource>,
     /// The dual-language recording mode's **second** voice source: the other
     /// release, opened read-only as a folder or an ISO. `None` — the default —
     /// makes [`EventAssets::voice_length_secondary`] answer `Ok(None)` for
@@ -1583,6 +1586,13 @@ impl SourceAssets {
         Ok(describe)
     }
 
+    /// Attach a preflight-validated primary spoken source. Primary dialogue
+    /// duration follows this source without enabling the recording dual wait.
+    pub fn attach_primary_voice_source(&mut self, path: &Path) -> io::Result<()> {
+        self.voices_primary = Some(voice_source::SecondaryVoiceSource::open(path)?);
+        Ok(())
+    }
+
     /// Whether a second voice source is attached.
     #[must_use]
     pub fn has_second_voice_source(&self) -> bool {
@@ -1760,6 +1770,7 @@ impl SourceAssets {
             rmf: BTreeMap::new(),
             font: None,
             voices: VoiceLengths::new(),
+            voices_primary: None,
             voices_secondary: None,
             build,
             event_script_hits: 0,
@@ -5666,6 +5677,9 @@ impl EventAssets for SourceAssets {
         &mut self,
         alias: u32,
     ) -> io::Result<Option<lycoris_engine::world::VoiceLength>> {
+        if let Some(primary) = self.voices_primary.as_mut() {
+            return primary.length(alias);
+        }
         let Self { source, voices, .. } = self;
         voices.length(source.as_ref(), alias)
     }

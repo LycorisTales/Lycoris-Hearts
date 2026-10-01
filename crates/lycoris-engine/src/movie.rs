@@ -126,9 +126,15 @@ impl MovieInput {
 pub enum MovieFeedbackKind {
     Started,
 
-    Presented { frames: u32 },
+    Presented {
+        frames: u32,
+    },
 
     NaturalEnd,
+
+    /// The host's explicit source-qualified policy omitted this request before
+    /// opening a decoder. No decoded or painted movie frame is claimed.
+    Omitted,
 
     StartFailed,
 }
@@ -349,7 +355,9 @@ impl MovieManager {
                     MovieFeedbackKind::Presented { frames } => {
                         self.state.presented_5c = i32::try_from(frames).unwrap_or(i32::MAX - 1);
                     }
-                    MovieFeedbackKind::NaturalEnd | MovieFeedbackKind::StartFailed => {
+                    MovieFeedbackKind::NaturalEnd
+                    | MovieFeedbackKind::Omitted
+                    | MovieFeedbackKind::StartFailed => {
                         self.settle();
                     }
                 }

@@ -151,7 +151,7 @@ fn camp_waits_for_real_task_and_fade_status_then_restores() {
 }
 
 #[test]
-fn six_tag_menu_enters_native_pages_and_deferred_requests_can_cancel() {
+fn six_tag_menu_enters_native_pages_and_settings_requires_child_completion() {
     let mut menu = CampMenu::default();
     assert!(!menu.start(4));
     assert!(menu.start(3));
@@ -173,17 +173,73 @@ fn six_tag_menu_enters_native_pages_and_deferred_requests_can_cancel() {
     assert!(menu.confirm());
     assert_eq!(menu.page, CampPage::Dictionary);
     assert!(menu.cancel());
-    assert!(menu.select_tag(5));
-    assert!(menu.confirm());
-    assert_eq!(menu.request, Some(CampRequest::Settings));
-    assert!(menu.cancel());
-    assert_eq!(menu.request, None);
     assert!(menu.select_tag(6));
     assert!(menu.confirm());
     assert_eq!(menu.request, Some(CampRequest::Load));
     assert!(menu.cancel());
     assert!(menu.cancel());
     assert_eq!(menu.request, Some(CampRequest::Exit));
+
+    assert!(menu.start(3));
+    assert!(menu.select_tag(5));
+    assert!(menu.confirm());
+    assert_eq!(menu.request, Some(CampRequest::Settings));
+    assert!(!menu.cancel());
+    assert!(menu.admit_settings(20, 1).is_none());
+    let request = menu.admit_settings(21, 3).unwrap();
+    assert!(!menu.cancel());
+    menu.complete_settings(request, CampSettingsOutcome::Back)
+        .unwrap();
+    assert_eq!(menu.request, None);
+    assert!(!menu.cancel());
+    assert!(menu.initialize_settings_return());
+    assert_eq!(menu.selection, 5);
+    assert_eq!(menu.settings_stage, Some(CampSettingsStage::Returning));
+}
+
+#[test]
+fn settings_clear_preserves_provider_indices_and_top_init_only_falls_back_if_tag_missing() {
+    for missing in [false, true] {
+        let mut menu = CampMenu::default();
+        assert!(menu.start(3));
+        let mut flags = crate::flags::EventFlags::from_words([0; 256]);
+        menu.refresh_tag_states(Some(&flags));
+        assert!(menu.select_tag(5));
+        menu.party_provider_selection = 2;
+        menu.party_card_selection = 1;
+        menu.run_idle(0, CAMP_IDLE_START_FRAMES);
+        assert!(menu.ctrl_info.is_some());
+        menu.native_cursor.run(Some((5, [30.0, 80.0])), 1.0);
+        assert!(menu.confirm());
+        let request = menu.admit_settings(21, 3).unwrap();
+        assert_eq!(menu.selection, 5);
+        assert_eq!(menu.party_provider_selection, 2);
+        assert_eq!(menu.party_card_selection, 1);
+        assert!(menu.ctrl_info.is_none());
+        assert!(menu.native_cursor.position().is_none());
+        assert!(menu.cursor_point().is_none());
+        menu.complete_settings(request, CampSettingsOutcome::End)
+            .unwrap();
+        if missing {
+            flags.set(447, true); // Settings tag5 state1: now omitted.
+        }
+        menu.refresh_tag_states(Some(&flags));
+        assert!(!menu.row_points_initialized, "state_Init precedes TopInit");
+        assert!(menu.initialize_settings_return());
+        assert_eq!(menu.selection, if missing { 1 } else { 5 });
+        assert_eq!(menu.party_provider_selection, 2);
+        assert_eq!(
+            menu.party_card_selection, 2,
+            "recreated list reads its provider"
+        );
+        assert!(menu.row_points_initialized);
+        assert_eq!(menu.entry_clock(), 0.0);
+        assert_eq!(menu.selection_clock(), 0.0);
+        assert_eq!(menu.idle_clock(), 0.0);
+        assert!(menu.cursor_point().is_some());
+        assert!(!menu.confirm());
+        assert!(!menu.exit_shortcut());
+    }
 }
 
 #[test]

@@ -188,6 +188,9 @@ pub struct Presenter {
     pub display: DisplayMode,
     /// Filtering used by ordinary 3-D map, actor and particle materials.
     pub texture_filter: crate::materials::TextureFilter,
+    /// Explicit sampling policy for this presenter; settings previews must not
+    /// rely on a process-global default or a subsequently constructed viewer.
+    pub texture_filtering: crate::materials::TextureFiltering,
     /// When the uploaded scene is replaced. See [`PoseUploadPolicy`].
     pub pose_upload: PoseUploadPolicy,
     /// Whether the map's scene shadow pass is prepared and submitted.
@@ -506,6 +509,7 @@ impl Default for Presenter {
             camera_mode: CameraMode::Free,
             display: DisplayMode::FourThree,
             texture_filter: crate::materials::TextureFilter::default(),
+            texture_filtering: crate::materials::TextureFiltering::active(),
             pose_upload: PoseUploadPolicy::default(),
             map_shadows_enabled: true,
             depth_of_field_enabled: true,
@@ -586,6 +590,12 @@ impl Presenter {
     pub fn set_texture_filter(&mut self, filter: crate::materials::TextureFilter) {
         if self.texture_filter != filter {
             self.texture_filter = filter;
+            self.runtime_reset_pending = true;
+        }
+    }
+    pub fn set_texture_filtering(&mut self, filtering: crate::materials::TextureFiltering) {
+        if self.texture_filtering != filtering {
+            self.texture_filtering = filtering;
             self.runtime_reset_pending = true;
         }
     }
@@ -2410,9 +2420,9 @@ impl Presenter {
                             .map(|packets| packets.packet(field, 0))
                             .transpose()
                             .map(|asset| {
-                                asset.flatten().map(|asset| {
-                                    (asset.packet.to_vec(), asset.local_tiles.clone())
-                                })
+                                asset
+                                    .flatten()
+                                    .map(|asset| (asset.packet.to_vec(), asset.local_tiles.clone()))
                             }),
                         Some(lycoris_engine::world::game_mode::MapName::Point(point)) => menu
                             .map_region
@@ -2732,6 +2742,7 @@ impl Presenter {
                 CaptureTarget::default(),
                 SceneOptions {
                     texture_filter: self.texture_filter,
+                    texture_filtering: self.texture_filtering,
                     fog,
                     ..SceneOptions::default()
                 },

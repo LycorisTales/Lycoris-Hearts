@@ -3,6 +3,7 @@ use crate::{
     movie_service::{MovieAudioBlock, MovieAudioCodec},
 };
 use lycoris_audio::{
+    device::{ListenerControl, ListenerSettings},
     playback_service::{BlockSink, SimulatedSink, SinkGap, SinkSubmit, SinkTotals},
     recovery::{DeviceSession, LossCause, RecoveryPolicy, SessionConfig, UNITY_VOLUME},
     sequencer::Diagnostic,
@@ -41,7 +42,9 @@ fn selector_tag(kind: u64, token: u64) -> u64 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaOutputConfig {
     pub enabled: bool,
+    pub keep_endpoint_open: bool,
     pub mute: bool,
+    pub output_mode: crate::audio_lane::AudioOutputMode,
     pub requested_device_rate: Option<u32>,
     pub volume: u16,
 
@@ -52,7 +55,9 @@ impl Default for MediaOutputConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            keep_endpoint_open: false,
             mute: false,
+            output_mode: crate::audio_lane::AudioOutputMode::Stereo,
             requested_device_rate: None,
             volume: UNITY_VOLUME,
             device_name: None,
@@ -65,10 +70,41 @@ impl MediaOutputConfig {
     pub fn from_settings(settings: &AudioSettings) -> Self {
         Self {
             enabled: settings.enabled,
+            keep_endpoint_open: true,
             mute: settings.mute,
+            output_mode: settings.output_mode,
             requested_device_rate: None,
             volume: crate::audio_lane::volume_scale(settings.volume),
             device_name: settings.device.as_deref().map(Arc::from),
+        }
+    }
+
+    fn listener_settings(&self) -> ListenerSettings {
+        ListenerSettings {
+            enabled: self.enabled,
+            mute: self.mute,
+            volume: self.volume,
+            speaker_mode: self.output_mode.native_mode(),
+        }
+    }
+}
+
+/// Reversible listener preview. Endpoint identity remains a deferred preference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioPreviewSnapshot {
+    enabled: bool,
+    mute: bool,
+    volume: u16,
+    output_mode: crate::audio_lane::AudioOutputMode,
+}
+
+impl From<&MediaOutputConfig> for AudioPreviewSnapshot {
+    fn from(config: &MediaOutputConfig) -> Self {
+        Self {
+            enabled: config.enabled,
+            mute: config.mute,
+            volume: config.volume,
+            output_mode: config.output_mode,
         }
     }
 }
@@ -420,8 +456,11 @@ struct MovieRoute {
 
 struct Core {
     sink: Option<Box<dyn BlockSink>>,
+    listener: ListenerControl,
     config: Option<MediaOutputConfig>,
     endpoint: MediaEndpoint,
+    effective_device_name: Option<String>,
+    physical_device_name: Option<String>,
     selected: MediaSelector,
     event: Option<EventRoute>,
     movie: Option<MovieRoute>,
@@ -437,8 +476,11 @@ impl Default for Core {
     fn default() -> Self {
         Self {
             sink: None,
+            listener: ListenerControl::default(),
             config: None,
             endpoint: MediaEndpoint::default(),
+            effective_device_name: None,
+            physical_device_name: None,
             selected: MediaSelector::None,
             event: None,
             movie: None,
@@ -506,6 +548,85 @@ impl std::fmt::Debug for MediaOutputClient {
 }
 
 impl MediaOutputClient {
+    /// Shared with the explicit recording endpoint. It remains the same
+    /// handle across loss/recovery and producer ownership changes.
+    pub fn listener_control(&self) -> io::Result<ListenerControl> {
+        Ok(lock_core(self.shared()?)?.listener.clone())
+    }
+
+    /// Preview only reversible listener controls, without flushing PCM or
+    /// changing event/movie pause ownership. Restoring uses the exact snapshot.
+    pub fn preview_settings(&self, settings: &AudioSettings) -> io::Result<AudioPreviewSnapshot> {
+        let mut core = lock_core(self.shared()?)?;
+        let previous = core.config.clone().unwrap_or_default();
+        let snapshot = AudioPreviewSnapshot::from(&previous);
+        core.apply_listener(AudioPreviewSnapshot::from(
+            &MediaOutputConfig::from_settings(settings),
+        ))?;
+        Ok(snapshot)
+    }
+
+    pub fn restore_preview(&self, snapshot: AudioPreviewSnapshot) -> io::Result<()> {
+        lock_core(self.shared()?)?.apply_listener(snapshot)
+    }
+
+    pub fn set_live_settings(&self, settings: &AudioSettings) -> io::Result<()> {
+        let _ = self.preview_settings(settings)?;
+        Ok(())
+    }
+
+    /// Snapshot of effective endpoint and listener choices. Device selection
+    /// may differ from the configured next-boot preference.
+    pub fn effective_config(&self) -> io::Result<MediaOutputConfig> {
+        Ok(lock_core(self.shared()?)?
+            .config
+            .clone()
+            .unwrap_or_default())
+    }
+
+    pub fn endpoint(&self) -> io::Result<MediaEndpoint> {
+        Ok(lock_core(self.shared()?)?.endpoint.clone())
+    }
+
+    /// Effective logical selection: None is the system-default choice,
+    /// including fallback. The physical device is named in endpoint().
+    pub fn effective_device_name(&self) -> io::Result<Option<String>> {
+        Ok(lock_core(self.shared()?)?.effective_device_name.clone())
+    }
+
+    /// Menu sounds use a child stream on the effective endpoint. The paused
+    /// caller keeps its producer token and queued samples; no movie re-prime,
+    /// selector change or pending device preference is applied here.
+    pub fn menu_event_sink(
+        &self,
+        fallback: MediaOutputConfig,
+        generation: u64,
+    ) -> io::Result<(MediaEventSink, MediaEndpoint)> {
+        let (child, config) = self.menu_child(fallback)?;
+        child.event_sink(config, generation)
+    }
+
+    fn menu_child(&self, fallback: MediaOutputConfig) -> io::Result<(Self, MediaOutputConfig)> {
+        let shared = self.shared()?;
+        let core = lock_core(shared)?;
+        let mut config = core.config.clone().unwrap_or(fallback);
+        config.device_name = core.physical_device_name.as_deref().map(Arc::from);
+        let listener = core.listener.fork_pcm_stage(false);
+        drop(core);
+        let child = Arc::new(Shared {
+            core: Mutex::new(Core {
+                listener,
+                ..Core::default()
+            }),
+            ..Shared::default()
+        });
+        Ok((
+            MediaOutputClient {
+                shared: Some(child),
+            },
+            config,
+        ))
+    }
     /// Portable snapshot of the actual shared route and applied settings.
     pub fn diagnostic_line(&self) -> String {
         let Ok(shared) = self.shared() else {
@@ -515,8 +636,16 @@ impl MediaOutputClient {
             return "media output state unavailable".to_owned();
         };
         format!(
-            "route={:?} config={:?} endpoint={:?} movie={:?}",
-            core.selected, core.config, core.endpoint, core.movie,
+            "route={:?} config={:?} endpoint={:?} event={:?} movie={:?} sink_cursor={:?} sink_consumed={:?}",
+            core.selected,
+            core.config,
+            core.endpoint,
+            core.event,
+            core.movie,
+            core.sink.as_ref().map(|sink| sink.cursor()),
+            core.sink
+                .as_ref()
+                .map(|sink| sink.consumed_timeline_sample()),
         )
     }
 
@@ -541,12 +670,15 @@ impl MediaOutputClient {
         let shared = self.shared()?;
         let token = shared.next_event_token.fetch_add(1, Ordering::AcqRel);
         let mut core = lock_core(shared)?;
-        core.configure(config)?;
         if let Some(old) = core.event
             && core.selected == (MediaSelector::Event { token: old.token })
         {
             core.select(shared, MediaSelector::None, 0)?;
         }
+        // A new event claim is the session boundary. Retire the old token
+        // before opening the configured endpoint, even if its worker has not
+        // yet dropped its stale handle. Movies still inherit a live endpoint.
+        core.configure(config)?;
         core.event = Some(EventRoute {
             token,
             generation,
@@ -942,6 +1074,14 @@ impl MediaEventSink {
 }
 
 impl BlockSink for MediaEventSink {
+    fn listener_control(&self) -> Option<ListenerControl> {
+        self.shared
+            .core
+            .lock()
+            .ok()
+            .map(|core| core.listener.clone())
+    }
+
     fn advance(&mut self) {
         let _ = self.with_core(Core::advance);
     }
@@ -1231,8 +1371,19 @@ impl Drop for MediaEventSink {
 }
 
 impl Core {
+    fn apply_listener(&mut self, snapshot: AudioPreviewSnapshot) -> io::Result<()> {
+        let config = self.config.get_or_insert_with(MediaOutputConfig::default);
+        config.enabled = snapshot.enabled;
+        config.mute = snapshot.mute;
+        config.volume = snapshot.volume.min(UNITY_VOLUME);
+        config.output_mode = snapshot.output_mode;
+        self.listener.set(config.listener_settings());
+        Ok(())
+    }
+
     fn configure(&mut self, config: MediaOutputConfig) -> io::Result<()> {
         if self.config.as_ref() == Some(&config) && self.sink.is_some() {
+            self.listener.set(config.listener_settings());
             return Ok(());
         }
         if self.selected != MediaSelector::None && self.sink.is_some() {
@@ -1241,7 +1392,7 @@ impl Core {
             // edit here would require overlapping or replacing a live stream.
             // Settings are applied on the next idle claim, matching the
             // existing Settings panel's next-Play contract.
-            return Ok(());
+            return self.apply_listener(AudioPreviewSnapshot::from(&config));
         }
         if let Some(sink) = self.sink.as_mut() {
             let _ = sink.pause();
@@ -1262,9 +1413,34 @@ impl Core {
             volume: UNITY_VOLUME,
             policy: RecoveryPolicy::default(),
         };
-        let opened = config.enabled.then(|| DeviceSession::open(session_config));
+        self.listener.set(config.listener_settings());
+        let mut opened = (config.enabled || config.keep_endpoint_open).then(|| {
+            DeviceSession::open_with_listener(session_config.clone(), self.listener.clone())
+        });
+        let mut fallback_note = None;
+        if config.keep_endpoint_open
+            && config.device_name.is_some()
+            && let Some(Err(error)) = &opened
+        {
+            fallback_note = Some(format!(
+                "Configured output {} is unavailable ({error}); using the system default for this session. The device preference is retained.",
+                config.device_name.as_deref().unwrap_or("unknown")
+            ));
+            let mut fallback_config = session_config;
+            fallback_config.device_name = None;
+            opened = Some(DeviceSession::open_with_listener(
+                fallback_config,
+                self.listener.clone(),
+            ));
+        }
+        self.effective_device_name = None;
+        self.physical_device_name = None;
         let (sink, endpoint): (Box<dyn BlockSink>, MediaEndpoint) = match opened {
             Some(Ok(session)) => {
+                self.physical_device_name = session.device_name().map(str::to_owned);
+                if fallback_note.is_none() {
+                    self.effective_device_name = config.device_name.as_deref().map(str::to_owned);
+                }
                 let endpoint = MediaEndpoint {
                     audible: true,
                     description: format!(
@@ -1278,7 +1454,7 @@ impl Core {
                         }
                     ),
                     device_rate: session.device_rate(),
-                    note: None,
+                    note: fallback_note,
                 };
                 (Box::new(session), endpoint)
             }
@@ -1357,20 +1533,16 @@ impl Core {
     fn submit_scaled(&mut self, block: &[StereoFrame]) -> io::Result<SinkSubmit> {
         self.scratch.clear();
         self.scratch.extend_from_slice(block);
-        let config = self.config.clone().unwrap_or_default();
-        if config.mute {
-            self.scratch.fill([0; 2]);
-        } else if config.volume < UNITY_VOLUME {
-            let gain = i32::from(config.volume);
-            for frame in &mut self.scratch {
-                for sample in frame {
-                    *sample = ((i32::from(*sample) * gain) / i32::from(UNITY_VOLUME)) as i16;
-                }
-            }
+        let listener = self.listener.callback_settings();
+        for frame in &mut self.scratch {
+            *frame = listener.process(*frame);
         }
         let generation = self.sink_ref()?.generation();
         let scratch = std::mem::take(&mut self.scratch);
-        let report = self.sink_mut()?.submit(generation, &scratch);
+        let callback_controls = self.sink_ref()?.listener_control().is_some();
+        let report = self
+            .sink_mut()?
+            .submit(generation, if callback_controls { block } else { &scratch });
         self.scratch = scratch;
         // The last point the application owns these samples: mute and volume
         // are applied above, and the sink converts them to the device rate.
@@ -1412,6 +1584,8 @@ impl Core {
             self.sink_pristine = false;
         }
         self.selected = next;
+        self.listener
+            .set_streamed_pcm(matches!(next, MediaSelector::Movie { .. }));
         self.counters.selector = next;
         self.counters.owner_switches = self.counters.owner_switches.saturating_add(1);
         self.attribution_baseline = self.sink_ref()?.totals();

@@ -85,6 +85,7 @@ fn settings_carry_the_mute_the_tables_and_the_device_into_the_lane() {
             std::path::PathBuf::from("pass3"),
         ]),
         device: Some("Speakers (Realtek(R) Audio)".to_owned()),
+        ..Default::default()
     };
     let options = AudioOptions::from_settings(&settings);
     assert!(options.enabled && options.mute);
@@ -113,7 +114,9 @@ fn both_producers_carry_the_same_chosen_endpoint() {
     let options = AudioOptions::from_settings(&settings);
     let lane = MediaOutputConfig {
         enabled: options.enabled,
+        keep_endpoint_open: options.live_controls,
         mute: options.mute,
+        output_mode: options.output_mode,
         requested_device_rate: options.rate,
         volume: options.volume,
         device_name: options.device.as_deref().map(std::sync::Arc::from),

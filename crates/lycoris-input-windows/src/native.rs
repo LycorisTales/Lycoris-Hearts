@@ -8,7 +8,7 @@ use windows::{
         Devices::HumanInterfaceDevice::*,
         Foundation::{HINSTANCE, HWND},
         System::LibraryLoader::GetModuleHandleW,
-        UI::Input::XboxController::{XINPUT_STATE, XInputGetState},
+        UI::Input::XboxController::{XINPUT_GAMEPAD, XINPUT_STATE, XInputGetState},
         UI::Input::{
             GetRawInputDeviceInfoW, GetRawInputDeviceList, RAWINPUTDEVICELIST, RIDI_DEVICENAME,
         },
@@ -300,18 +300,17 @@ fn discover_devices(direct: &mut IDirectInput8W) -> Result<Vec<Entry>, InputErro
         let axes = controls.axes.len();
         let buttons = controls.buttons.len();
         let hats = controls.hats.len();
-        let sony_layout = (0..6).all(|i| controls.axes.contains(&i))
-            && (0..12).all(|i| controls.buttons.contains(&i))
-            && controls.hats.contains(&0);
         entries.push(Entry {
             info: DeviceInfo {
                 id: format!("directinput:{:?}", instance.guidInstance),
                 name: String::from_utf16_lossy(&instance.tszInstanceName[..len]),
-                kind: if sony_layout {
-                    classify_device(vid, pid, axes, buttons, hats)
-                } else {
-                    DeviceKind::Generic
-                },
+                kind: classify_reported_device(
+                    vid,
+                    pid,
+                    &controls.axes,
+                    &controls.buttons,
+                    &controls.hats,
+                ),
                 vendor_id: Some(vid),
                 product_id: Some(pid),
                 axis_count: axes.min(8),
@@ -494,7 +493,10 @@ fn xbox(slot: u32) -> RawInputState {
     if unsafe { XInputGetState(slot, &mut state) } != 0 {
         return RawInputState::default();
     }
-    let pad = state.Gamepad;
+    decode_xinput_pad(&state.Gamepad)
+}
+
+fn decode_xinput_pad(pad: &XINPUT_GAMEPAD) -> RawInputState {
     let mut result = RawInputState {
         connected: true,
         ..Default::default()

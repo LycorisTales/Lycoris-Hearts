@@ -199,6 +199,10 @@ pub struct AudioPublication {
     pub generation: u64,
     pub sync: f32,
     pub requests: Vec<AudioRequestRecord>,
+    /// Provenance of the native Camp TopConfirm cue. The caller renders this
+    /// request through its fade and Settings audio hold; it is never replayed
+    /// by the child. This diagnostic annotation is outside the engine digest.
+    pub camp_settings_opening_order: Option<usize>,
     pub state: AudioState,
 }
 
@@ -343,10 +347,6 @@ pub enum Decoded {
         opcode: u8,
     },
 
-    LoadModeUntranscribed {
-        mode: u8,
-        alias: u32,
-    },
     /// The operand stream is shorter than the handler reads.
     Truncated {
         opcode: u8,
@@ -498,12 +498,20 @@ pub fn decode(command: &DecodedCommand, identity: ScriptIdentity) -> Decoded {
         0x74 => {
             let alias = word(0).unwrap_or(0);
             match argument & 0x1f {
+                // USA Command_74 2D9330: selectors1..7 name native resident
+                // banks1..7. Bank7 loads sound-data kind4; banks1..6 kind0.
+                mode @ 1..=7 => Decoded::Requests(vec![AudioRequestKind::LoadBank {
+                    slot: i32::from(mode),
+                    alias,
+                }]),
                 9 => Decoded::Requests(vec![AudioRequestKind::LoadBank { slot: 9, alias }]),
                 31 => Decoded::Requests(vec![AudioRequestKind::VoiceBase {
                     word: alias,
                     base: alias.saturating_mul(VOICE_BASE_MULTIPLIER),
                 }]),
-                mode => Decoded::LoadModeUntranscribed { mode, alias },
+                // Mode0 returns immediately. Other selectors reach the
+                // native bounds failure; Command_74 ignores its return.
+                _ => Decoded::Requests(Vec::new()),
             }
         }
         0x75 => {
@@ -713,6 +721,7 @@ pub struct AudioState {
     pub voice_base_word: Option<u32>,
 
     pub event_bank_alias: Option<u32>,
+    pub battle_bank_aliases: [Option<u32>; 7],
 
     pub voice_key: u32,
     pub voice: VoiceChannelState,
@@ -768,6 +777,12 @@ impl AudioState {
         word(self.voice_base.unwrap_or(u32::MAX));
         word(self.voice_base_word.unwrap_or(u32::MAX));
         word(self.event_bank_alias.unwrap_or(u32::MAX));
+        if self.battle_bank_aliases.iter().any(Option::is_some) {
+            word(0x4241_4e4b);
+            for alias in self.battle_bank_aliases {
+                word(alias.unwrap_or(u32::MAX));
+            }
+        }
         word(self.voice_key);
         word(self.voice.alias.unwrap_or(u32::MAX));
         word(u32::from(self.voice_state));
@@ -828,10 +843,19 @@ impl AudioState {
                 self.se_stops = self.se_stops.saturating_add(1);
                 true
             }
-            AudioRequestKind::LoadBank { alias, .. } => {
+            AudioRequestKind::LoadBank { slot, alias } => {
                 self.bank_loads = self.bank_loads.saturating_add(1);
-                self.event_bank_alias = Some(alias);
-                true
+                match slot {
+                    1..=7 => {
+                        self.battle_bank_aliases[(slot - 1) as usize] = Some(alias);
+                        true
+                    }
+                    9 => {
+                        self.event_bank_alias = Some(alias);
+                        true
+                    }
+                    _ => false,
+                }
             }
             AudioRequestKind::VoiceBase { word, base } => {
                 self.bank_loads = self.bank_loads.saturating_add(1);

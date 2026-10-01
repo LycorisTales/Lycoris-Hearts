@@ -9,6 +9,7 @@
 //! [`verify_tables`] validates their payload identities. Without an override,
 //! audio preparation reads the tables from the selected game source.
 use std::{
+    collections::BTreeSet,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -42,10 +43,13 @@ pub fn config_dir() -> Option<PathBuf> {
 /// Read a legacy preference only when the current file is absent. Saving
 /// always uses [`config_dir`]; this lookup never creates or moves files.
 pub(crate) fn read_config_path(name: &str) -> Option<PathBuf> {
-    config_dir().map(|dir| read_config_path_in(&dir, name))
+    config_dir().map(|dir| {
+        let _ = crate::settings_service::recover_preferences(&dir);
+        read_config_path_in(&dir, name)
+    })
 }
 
-fn read_config_path_in(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn read_config_path_in(dir: &Path, name: &str) -> PathBuf {
     let file = dir.join(name);
     if matches!(fs::symlink_metadata(&file), Err(error) if error.kind() == io::ErrorKind::NotFound)
         && let Some(parent) = dir.parent()
@@ -338,6 +342,12 @@ pub struct AudioSettings {
     /// (`PlaybackPolicy::dual_voice_wait`). Off by default: it deliberately
     /// departs from console timing, so with it off every digest is unchanged.
     pub dual_voice_wait: bool,
+    /// Primary listening language. `None` follows the active game's language.
+    /// This never enables the simultaneous recording lane.
+    pub primary_language: Option<crate::audio_language::AudioLanguage>,
+    /// User-supplied other-language source, revalidated when it is opened.
+    pub alternate_voice_source: Option<PathBuf>,
+    pub output_mode: crate::audio_lane::AudioOutputMode,
 }
 
 impl Default for AudioSettings {
@@ -351,6 +361,9 @@ impl Default for AudioSettings {
             voice_source_2: None,
             device_2: None,
             dual_voice_wait: false,
+            primary_language: None,
+            alternate_voice_source: None,
+            output_mode: crate::audio_lane::AudioOutputMode::Stereo,
         }
     }
 }
@@ -463,9 +476,10 @@ impl DepthOfFieldSetting {
 ///
 /// [`Default`] is written out rather than derived because two rows default to
 /// the console's own behaviour rather than to `false`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AppSettings {
     pub audio: AudioSettings,
+    pub dialogue_mode: lycoris_engine::game_state::DialogueMode,
     pub movie_decoder: MovieDecoderSetting,
     /// Filtering for ordinary 3-D map, actor and particle materials.
     pub texture_filter: crate::materials::TextureFilter,
@@ -490,14 +504,36 @@ pub struct AppSettings {
     /// file 26's own tiles — is the default and the console's picture.
     pub message_font: crate::live_message::MessageFontRequest,
     file: Option<PathBuf>,
+    /// Canonical values at load/save time, used to merge only this editor's
+    /// changes into a file another settings presentation may have updated.
+    baseline: Option<String>,
+    session_overrides: BTreeSet<crate::settings_service::SettingId>,
     /// What happened on the last load or save, shown in the settings panel.
     pub status: String,
+}
+
+impl PartialEq for AppSettings {
+    fn eq(&self, other: &Self) -> bool {
+        self.audio == other.audio
+            && self.dialogue_mode == other.dialogue_mode
+            && self.movie_decoder == other.movie_decoder
+            && self.texture_filter == other.texture_filter
+            && self.texture_filtering == other.texture_filtering
+            && self.depth_of_field == other.depth_of_field
+            && self.preload_trigger_map == other.preload_trigger_map
+            && self.accuracy_preview == other.accuracy_preview
+            && self.message_font.mode == other.message_font.mode
+            && self.message_font.cut == other.message_font.cut
+            && self.message_font.cell_scale == other.message_font.cell_scale
+            && self.message_font.path == other.message_font.path
+    }
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             audio: AudioSettings::default(),
+            dialogue_mode: lycoris_engine::game_state::DialogueMode::VoiceAndText,
             movie_decoder: MovieDecoderSetting::default(),
             texture_filter: crate::materials::TextureFilter::default(),
             texture_filtering: crate::materials::TextureFiltering::default(),
@@ -506,6 +542,8 @@ impl Default for AppSettings {
             accuracy_preview: false,
             message_font: crate::live_message::MessageFontRequest::default(),
             file: None,
+            baseline: None,
+            session_overrides: BTreeSet::new(),
             status: String::new(),
         }
     }
@@ -517,10 +555,11 @@ impl AppSettings {
         Self::load_from_dir(config_dir())
     }
 
-    fn load_from_dir(dir: Option<PathBuf>) -> Self {
+    pub(crate) fn load_from_dir(dir: Option<PathBuf>) -> Self {
         let Some(dir) = dir else {
             return Self {
                 audio: AudioSettings::default(),
+                dialogue_mode: lycoris_engine::game_state::DialogueMode::VoiceAndText,
                 movie_decoder: MovieDecoderSetting::default(),
                 texture_filter: crate::materials::TextureFilter::default(),
                 texture_filtering: crate::materials::TextureFiltering::default(),
@@ -529,12 +568,15 @@ impl AppSettings {
                 accuracy_preview: false,
                 message_font: crate::live_message::MessageFontRequest::default(),
                 file: None,
+                baseline: None,
+                session_overrides: BTreeSet::new(),
                 status: "no config directory in the environment; settings are session-only".into(),
             };
         };
         let file = dir.join(SETTINGS_FILE_NAME);
         let mut result = Self {
             audio: AudioSettings::default(),
+            dialogue_mode: lycoris_engine::game_state::DialogueMode::VoiceAndText,
             movie_decoder: MovieDecoderSetting::default(),
             texture_filter: crate::materials::TextureFilter::default(),
             texture_filtering: crate::materials::TextureFiltering::default(),
@@ -544,10 +586,17 @@ impl AppSettings {
             message_font: crate::live_message::MessageFontRequest::default(),
             status: format!("settings: {}", file.display()),
             file: Some(file.clone()),
+            baseline: None,
+            session_overrides: BTreeSet::new(),
         };
-        match Self::read(&read_config_path_in(&dir, SETTINGS_FILE_NAME)) {
+        if let Err(error) = crate::settings_service::recover_preferences(&dir) {
+            result.status = format!("settings recovery failed: {error}");
+            return result;
+        }
+        match crate::settings_service::load_app_snapshot(&dir) {
             Ok(settings) => {
                 result.audio = settings.audio;
+                result.dialogue_mode = settings.dialogue_mode;
                 result.movie_decoder = settings.movie_decoder;
                 result.texture_filter = settings.texture_filter;
                 result.texture_filtering = settings.texture_filtering;
@@ -559,6 +608,7 @@ impl AppSettings {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => result.status = format!("settings unreadable: {error}"),
         }
+        result.refresh_baseline();
         result
     }
 
@@ -566,7 +616,7 @@ impl AppSettings {
     /// rather than failing the load: a settings file is a convenience, and a
     /// viewer that refused to start over one would be worse than one that
     /// starts with its defaults and says so.
-    fn read(file: &Path) -> io::Result<AppSettings> {
+    pub(crate) fn read(file: &Path) -> io::Result<AppSettings> {
         let size = fs::metadata(file)?.len();
         if size > MAX_FILE_BYTES {
             return Err(io::Error::new(
@@ -588,20 +638,86 @@ impl AppSettings {
         }
     }
 
-    fn write(&self) -> io::Result<()> {
-        let Some(file) = &self.file else {
+    fn write(&mut self) -> io::Result<()> {
+        let Some(file) = self.file.clone() else {
             return Ok(());
         };
-        if let Some(parent) = file.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut handle = fs::File::create(file)?;
+        let parent = file.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "settings path has no parent")
+        })?;
+        let mut merged = crate::settings_service::save_app_changes(self, parent)?;
+        merged.file = Some(file);
+        merged.refresh_baseline();
+        *self = merged;
+        Ok(())
+    }
+
+    pub(crate) fn storage_baseline(&self) -> AppSettings {
+        self.baseline
+            .as_deref()
+            .map(parse_app_settings)
+            .unwrap_or_default()
+    }
+
+    /// Call after explicit CLI values are installed, before a viewer starts.
+    /// Later GUI saves own edits from this effective snapshot and retain the
+    /// other overrides only for this process.
+    pub(crate) fn mark_session_overrides(&mut self) {
+        let baseline = self.storage_baseline();
+        let changed = crate::settings_service::changed_app_ids(&baseline, self);
+        self.mark_session_overrides_for(changed);
+    }
+
+    /// Explicit CLI ownership also matters when its value equals the stored
+    /// value: another editor may change that preference before this one saves.
+    pub(crate) fn mark_session_overrides_for(
+        &mut self,
+        ids: impl IntoIterator<Item = crate::settings_service::SettingId>,
+    ) {
+        self.session_overrides.extend(ids);
+        self.refresh_baseline();
+    }
+
+    pub(crate) fn session_override_ids(&self) -> &BTreeSet<crate::settings_service::SettingId> {
+        &self.session_overrides
+    }
+
+    pub(crate) fn set_session_override_ids(
+        &mut self,
+        ids: BTreeSet<crate::settings_service::SettingId>,
+    ) {
+        self.session_overrides = ids;
+    }
+
+    pub(crate) fn attach_storage(&mut self, dir: Option<&Path>) {
+        self.file = dir.map(|dir| dir.join(SETTINGS_FILE_NAME));
+        self.refresh_baseline();
+    }
+
+    fn refresh_baseline(&mut self) {
+        self.baseline = self
+            .serialized()
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+    }
+
+    /// Serialize the existing text format without changing the filesystem.
+    pub(crate) fn serialized(&self) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.write_to(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn write_to(&self, mut handle: impl Write) -> io::Result<()> {
         writeln!(handle, "audio_enabled = {}", self.audio.enabled)?;
         writeln!(handle, "audio_mute = {}", self.audio.mute)?;
         writeln!(handle, "audio_volume = {}", self.audio.volume)?;
-        if let Some(device) = &self.audio.device {
-            writeln!(handle, "audio_device = {device}")?;
-        }
+        writeln!(handle, "dialogue_mode = {}", self.dialogue_mode.key())?;
+        writeln!(
+            handle,
+            "audio_device = {}",
+            self.audio.device.as_deref().unwrap_or("")
+        )?;
         if let Some(device) = &self.audio.device_2 {
             writeln!(handle, "audio_device_2 = {device}")?;
         }
@@ -617,6 +733,21 @@ impl AppSettings {
                 "off"
             }
         )?;
+        writeln!(
+            handle,
+            "audio_output_mode = {}",
+            self.audio.output_mode.setting()
+        )?;
+        writeln!(
+            handle,
+            "audio_primary_language = {}",
+            self.audio
+                .primary_language
+                .map_or("auto", |language| language.setting())
+        )?;
+        if let Some(path) = &self.audio.alternate_voice_source {
+            writeln!(handle, "audio_alternate_voice_source = {}", path.display())?;
+        }
         match &self.movie_decoder {
             MovieDecoderSetting::SearchPath(program) => {
                 writeln!(handle, "movie_decoder_path_name = {program}")?;
@@ -677,6 +808,7 @@ impl AppSettings {
 #[must_use]
 pub fn parse_app_settings(text: &str) -> AppSettings {
     let mut audio = AudioSettings::default();
+    let mut dialogue_mode = lycoris_engine::game_state::DialogueMode::VoiceAndText;
     let mut movie_decoder = MovieDecoderSetting::default();
     let mut texture_filter = crate::materials::TextureFilter::default();
     let mut texture_filtering = crate::materials::TextureFiltering::default();
@@ -698,6 +830,11 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
             continue;
         }
         match key {
+            "dialogue_mode" => {
+                if let Some(mode) = lycoris_engine::game_state::DialogueMode::from_key(value) {
+                    dialogue_mode = mode;
+                }
+            }
             "audio_enabled" => {
                 if let Ok(parsed) = value.parse::<bool>() {
                     audio.enabled = parsed;
@@ -724,6 +861,17 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
                 "off" | "false" | "0" => audio.dual_voice_wait = false,
                 _ => {}
             },
+            "audio_output_mode" => {
+                if let Some(mode) = crate::audio_lane::AudioOutputMode::parse(value) {
+                    audio.output_mode = mode;
+                }
+            }
+            "audio_primary_language" => {
+                audio.primary_language = crate::audio_language::AudioLanguage::parse(value);
+            }
+            "audio_alternate_voice_source" => {
+                audio.alternate_voice_source = (!value.is_empty()).then(|| PathBuf::from(value));
+            }
             "audio_volume" => {
                 if let Ok(parsed) = value.parse::<f32>()
                     && parsed.is_finite()
@@ -801,6 +949,7 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
     };
     AppSettings {
         audio,
+        dialogue_mode,
         movie_decoder,
         texture_filter,
         texture_filtering,
@@ -809,6 +958,8 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
         accuracy_preview,
         message_font,
         file: None,
+        baseline: None,
+        session_overrides: BTreeSet::new(),
         status: String::new(),
     }
 }

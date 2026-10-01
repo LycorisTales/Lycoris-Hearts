@@ -401,6 +401,16 @@ impl<'a> AudioTimeline<'a> {
         &self.se_synth
     }
 
+    /// Listener speaker mode changes only the native IOP SE pan law. Source
+    /// positions, EE requests and logical clocks are unchanged.
+    pub fn set_speaker_mode(&mut self, mode: u8) {
+        self.se_synth.speaker_mode = mode & 3;
+        self.voices.set_speaker_mode(mode);
+        if let Some(lane) = self.secondary.as_mut() {
+            lane.voices.set_speaker_mode(mode);
+        }
+    }
+
     pub fn stop_bank_type_se(&mut self, slot: i32) {
         self.se_synth.stop_bank_type_se(slot, 0);
     }
@@ -917,7 +927,13 @@ impl<'a> AudioTimeline<'a> {
             sounding: usize::from(decoded > 0),
             ..SourceLevels::default()
         };
-        for frame in block.iter() {
+        for frame in block.iter_mut() {
+            // Csd_ 0x2014: only streamed PCM uses the Mono arithmetic mean.
+            // SE/dialogue already used Csm's native per-voice speaker factors.
+            if self.se_synth.speaker_mode == 1 {
+                let mean = ((i32::from(frame[0]) + i32::from(frame[1])) / 2) as i16;
+                *frame = [mean; 2];
+            }
             for sample in frame {
                 let value = i32::from(*sample);
                 levels.peak = levels.peak.max(value.abs());

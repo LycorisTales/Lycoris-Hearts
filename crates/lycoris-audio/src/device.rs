@@ -17,9 +17,117 @@ pub struct DeviceMetadata {
     pub sample_format: cpal::SampleFormat,
 }
 
+/// Listener processing applied to PCM after it leaves the queue. It changes
+/// neither source playback, completion fences nor the endpoint clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListenerSettings {
+    pub enabled: bool,
+    pub mute: bool,
+    pub volume: u16,
+    /// Original IOP mode: Stereo=0, Mono=1, Headphones=3. Headphones changes
+    /// the SE synthesis pan law; streamed music/movie PCM remains stereo.
+    pub speaker_mode: u8,
+}
+
+impl Default for ListenerSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mute: false,
+            volume: crate::recovery::UNITY_VOLUME,
+            speaker_mode: 0,
+        }
+    }
+}
+
+impl ListenerSettings {
+    pub fn process(self, frame: StereoFrame) -> StereoFrame {
+        if !self.enabled || self.mute {
+            return [0; 2];
+        }
+        let mut values = [i32::from(frame[0]), i32::from(frame[1])];
+        if self.speaker_mode == 1 {
+            let mean = (values[0] + values[1]) / 2;
+            values = [mean; 2];
+        }
+        let volume = i32::from(self.volume.min(crate::recovery::UNITY_VOLUME));
+        if volume != i32::from(crate::recovery::UNITY_VOLUME) {
+            for value in &mut values {
+                *value = *value * volume / i32::from(crate::recovery::UNITY_VOLUME);
+            }
+        }
+        [values[0] as i16, values[1] as i16]
+    }
+}
+
+/// One atomic setting snapshot per output callback; no lock or allocation is
+/// needed to preview mute/volume against samples that are already queued.
+#[derive(Clone, Debug)]
+pub struct ListenerControl {
+    settings: Arc<AtomicU64>,
+    /// Endpoint-local stage. Event PCM already used the IOP SE/BGM mode;
+    /// raw movie PCM needs Csd's streamed Mono fold at the endpoint.
+    streamed_pcm: Arc<AtomicBool>,
+}
+
+impl Default for ListenerControl {
+    fn default() -> Self {
+        Self {
+            settings: Arc::new(AtomicU64::new(Self::encode(ListenerSettings::default()))),
+            streamed_pcm: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+impl ListenerControl {
+    fn encode(settings: ListenerSettings) -> u64 {
+        u64::from(settings.volume.min(crate::recovery::UNITY_VOLUME))
+            | (u64::from(settings.enabled) << 16)
+            | (u64::from(settings.mute) << 17)
+            | (u64::from(settings.speaker_mode & 3) << 18)
+    }
+
+    pub fn settings(&self) -> ListenerSettings {
+        let value = self.settings.load(Ordering::Acquire);
+        ListenerSettings {
+            volume: (value & 0xffff) as u16,
+            enabled: value & (1 << 16) != 0,
+            mute: value & (1 << 17) != 0,
+            speaker_mode: ((value >> 18) & 3) as u8,
+        }
+    }
+
+    pub fn set(&self, settings: ListenerSettings) {
+        self.settings
+            .store(Self::encode(settings), Ordering::Release);
+    }
+
+    /// Share listener preferences while retaining each physical queue's PCM
+    /// provenance (a paused movie and a menu SE lane can coexist).
+    pub fn fork_pcm_stage(&self, streamed_pcm: bool) -> Self {
+        Self {
+            settings: Arc::clone(&self.settings),
+            streamed_pcm: Arc::new(AtomicBool::new(streamed_pcm)),
+        }
+    }
+
+    pub fn set_streamed_pcm(&self, streamed_pcm: bool) {
+        self.streamed_pcm.store(streamed_pcm, Ordering::Release);
+    }
+
+    pub fn callback_settings(&self) -> ListenerSettings {
+        let mut settings = self.settings();
+        if !self.streamed_pcm.load(Ordering::Acquire) && settings.speaker_mode == 1 {
+            settings.speaker_mode = 0;
+        }
+        settings
+    }
+}
+
 /// Independently sampled counters; concurrent reads are not a coherent snapshot.
 #[derive(Default)]
 pub struct DeviceStats {
+    pub listener: ListenerControl,
     pub callbacks: AtomicU64,
     pub rendered_frames: AtomicU64,
     pub missing_frames: AtomicU64,
@@ -550,6 +658,14 @@ impl OutputDevice {
     }
 
     pub fn open_converted(request: &DeviceRequest, consumer: Consumer) -> io::Result<Self> {
+        Self::open_converted_with_listener(request, consumer, ListenerControl::default())
+    }
+
+    pub fn open_converted_with_listener(
+        request: &DeviceRequest,
+        consumer: Consumer,
+        listener: ListenerControl,
+    ) -> io::Result<Self> {
         let (device, name) = select_device(request.device_name.as_deref())?;
         let supported = choose_config(&device, &name, request.requested_rate)?;
         validate_config(
@@ -564,9 +680,10 @@ impl OutputDevice {
             channels: supported.channels(),
             sample_format: supported.sample_format(),
         };
-        let stats = Arc::new(DeviceStats::with_timestamp_capacity(
-            request.timestamp_capacity,
-        ));
+        let stats = Arc::new(DeviceStats {
+            listener,
+            ..DeviceStats::with_timestamp_capacity(request.timestamp_capacity)
+        });
         open_stream(&device, &supported, metadata, consumer, stats)
     }
 
@@ -755,6 +872,7 @@ fn fill_with_completion<T: DeviceSample>(
     stats: &DeviceStats,
     mut completed: impl FnMut(Generation, usize),
 ) {
+    let listener = stats.listener.callback_settings();
     // A malformed device buffer cannot consume half a stereo frame.
     if !output.len().is_multiple_of(2) {
         output.fill_with(|| T::from_pcm(0));
@@ -783,8 +901,9 @@ fn fill_with_completion<T: DeviceSample>(
             .completion_silence_frames
             .fetch_add(report.completion_silence_frames as u64, Ordering::Relaxed);
         for (source, target) in scratch[..frames].iter().zip(chunk.as_chunks_mut::<2>().0) {
-            target[0] = T::from_pcm(source[0]);
-            target[1] = T::from_pcm(source[1]);
+            let frame = listener.process(*source);
+            target[0] = T::from_pcm(frame[0]);
+            target[1] = T::from_pcm(frame[1]);
         }
         stats
             .rendered_frames

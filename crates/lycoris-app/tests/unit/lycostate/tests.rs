@@ -75,10 +75,22 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
         boundaries: vec![ReplayBoundary {
             tick: 12,
             movie_input: MovieInput::new(0),
-            movie_feedback: None,
+            movie_feedback: Some(MovieFeedback {
+                generation: 7,
+                serial: 3,
+                kind: MovieFeedbackKind::Omitted,
+            }),
             pad: None,
             dissolve_capture: None,
             wide_display: None,
+            dialogue_mode: Some(lycoris_engine::game_state::DialogueMode::TextOnly),
+            settings_completion: Some(lycoris_engine::world::game_mode::CampSettingsCompletion {
+                request: lycoris_engine::world::game_mode::CampSettingsRequest {
+                    sequence: 7,
+                    opened_tick: 11,
+                },
+                outcome: lycoris_engine::world::game_mode::CampSettingsOutcome::End,
+            }),
             window_inputs: Vec::new(),
             save_load_events: Vec::new(),
             prepare_normal_save: true,
@@ -117,6 +129,7 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
             leaf_hint: Some(PathBuf::from("fixture")),
         },
         launch: LaunchDto {
+            dialogue_mode: 2,
             file: 650,
             script: 1,
             mode: 1,
@@ -144,6 +157,7 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
             window_auto_confirm: None,
             message_auto_advance: false,
             voice_source_2: None,
+            primary_voice_source: Some(PathBuf::from("fixture-japanese")),
             dual_voice_wait: false,
         },
         transcript: transcript.clone().into(),
@@ -158,8 +172,23 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
     let restored = read(&path)?;
     assert_eq!(restored.transcript()?, transcript);
     assert_eq!(restored.media(), &serde_json::json!({"frame": 12}));
+    assert_eq!(restored.launch.dialogue_mode, 2);
+    assert_eq!(
+        restored.launch.primary_voice_source,
+        state.launch.primary_voice_source
+    );
+    let mut malformed = BoundaryDto::from(transcript.boundaries[0].clone());
+    malformed.dialogue_mode = Some(3);
+    assert_eq!(
+        ReplayBoundary::try_from(malformed).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
 
     let mut legacy_json = serde_json::to_value(&state).map_err(io::Error::other)?;
+    if let Some(launch) = legacy_json.get_mut("launch").and_then(Value::as_object_mut) {
+        launch.remove("dialogue_mode");
+        launch.remove("primary_voice_source");
+    }
     legacy_json
         .get_mut("source")
         .and_then(Value::as_object_mut)
@@ -182,10 +211,22 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
         .and_then(Value::as_array_mut)
         .and_then(|boundaries| boundaries.first_mut())
         .and_then(Value::as_object_mut)
-        .and_then(|boundary| boundary.remove("prepare_normal_save"));
+        .map(|boundary| {
+            boundary.remove("prepare_normal_save");
+            boundary.remove("dialogue_mode");
+            boundary.remove("settings_completion");
+        });
     let legacy: LycoState = serde_json::from_value(legacy_json).map_err(io::Error::other)?;
     assert_eq!(legacy.transcript()?.initial_playtime, None);
     assert!(!legacy.transcript()?.boundaries[0].prepare_normal_save);
+    assert_eq!(legacy.launch.dialogue_mode, 0);
+    assert!(legacy.launch.primary_voice_source.is_none());
+    assert!(legacy.transcript()?.boundaries[0].dialogue_mode.is_none());
+    assert!(
+        legacy.transcript()?.boundaries[0]
+            .settings_completion
+            .is_none()
+    );
     assert_eq!(
         legacy.transcript()?.seed_source_revision.as_deref(),
         Some("fixture-revision")

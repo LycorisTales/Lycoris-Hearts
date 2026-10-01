@@ -395,7 +395,7 @@ fn unsupported_background_property_query_requires_a_node_hit() -> io::Result<()>
 
 #[test]
 fn unowned_audio_selectors_stop_with_unknown_native_admission() {
-    for (opcode, argument, operands) in [(0x74, 0, vec![4]), (0x7a, 0, vec![])] {
+    for (opcode, argument, operands) in [(0x7a, 0, vec![])] {
         let mut world = strict_world();
         let error = world
             .execute(
@@ -408,6 +408,47 @@ fn unowned_audio_selectors_stop_with_unknown_native_admission() {
             .unwrap_err();
         assert_eq!(finding(&error), "IN01");
     }
+}
+
+#[test]
+fn recovered_voice_residency_settings_selectors_keep_native_bank_ownership() -> io::Result<()> {
+    let mut world = strict_world();
+    for selector in [0, 8, 10, 30] {
+        world.execute(
+            &mut OwnerAssets::default(),
+            EngineRequest::Audio(AudioCommand {
+                origin: origin(),
+                command: command(0x74, selector, &[4]),
+            }),
+        )?;
+    }
+    assert_eq!(world.audio.bank_loads, 0);
+    for selector in 1..=7 {
+        let request = EngineRequest::Audio(AudioCommand {
+            origin: origin(),
+            command: command(0x74, selector, &[u32::from(selector) + 10]),
+        });
+        world.execute(&mut OwnerAssets::default(), request.clone())?;
+        world.execute(&mut OwnerAssets::default(), request)?;
+        assert_eq!(
+            world.audio.battle_bank_aliases[usize::from(selector - 1)],
+            Some(u32::from(selector) + 10)
+        );
+    }
+    assert_eq!(world.audio.bank_loads, 7, "resident aliases do not reload");
+    assert_eq!(
+        world.audio.event_bank_alias, None,
+        "battle banks do not replace event bank9"
+    );
+    world.execute(
+        &mut OwnerAssets::default(),
+        EngineRequest::Audio(AudioCommand {
+            origin: origin(),
+            command: command(0x74, 9, &[99]),
+        }),
+    )?;
+    assert_eq!(world.audio.event_bank_alias, Some(99));
+    Ok(())
 }
 
 #[test]

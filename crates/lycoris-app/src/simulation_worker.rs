@@ -282,6 +282,16 @@ pub struct PresentationStatus {
     pub transition_picture_pending: Option<(Tick, TransitionPicture)>,
 }
 
+impl PresentationStatus {
+    /// An event picture must reach the surface before another picture owner
+    /// can hide it. These holds are released only by the actual paint path.
+    pub fn picture_paint_pending(&self) -> bool {
+        self.first_picture_pending.is_some()
+            || self.capture_hold_pending.is_some()
+            || self.transition_picture_pending.is_some()
+    }
+}
+
 fn acknowledge_step_application(status: &mut SimulationStatus, step_budget: u32, count: u32) {
     status.step_runs_pending = status.step_runs_pending.saturating_sub(u64::from(count));
     status.step_target_runs = Some(
@@ -324,6 +334,7 @@ pub struct SimulationStatus {
     pub session_state: Option<SessionState>,
     pub title_flags: lycoris_engine::boot::TitleScriptFlags,
     pub save_load: Option<lycoris_engine::message::window_manager::SaveLoadRuntime>,
+    pub settings_request: Option<lycoris_engine::world::game_mode::CampSettingsRequest>,
     pub native_save_bgm_state: u16,
 
     pub title_field_task_readiness: Option<u8>,
@@ -468,6 +479,7 @@ impl Default for SimulationStatus {
             session_state: None,
             title_flags: Default::default(),
             save_load: None,
+            settings_request: None,
             native_save_bgm_state: u16::MAX,
             title_field_task_readiness: None,
             session_result: None,
@@ -558,6 +570,7 @@ enum WorkerCommand {
     MovieSkip,
 
     WideDisplay(bool),
+    DialogueMode(lycoris_engine::game_state::DialogueMode),
     Prepared {
         epoch: u64,
         result: Result<(), String>,
@@ -583,12 +596,26 @@ enum WorkerCommand {
         event: lycoris_engine::session::SaveLoadHostEvent,
         reply: SyncSender<Result<(), String>>,
     },
+    CompleteSettings {
+        epoch: u64,
+        request: lycoris_engine::world::game_mode::CampSettingsRequest,
+        outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
+        reply: SyncSender<Result<(), String>>,
+    },
+    SettingsMusic {
+        epoch: u64,
+        reply: SyncSender<Result<Option<crate::audio_lane::SettingsMusicHold>, String>>,
+    },
     EncodeNativeSave {
         request: lycoris_engine::normal_save_native::NativeSaveRequest,
         reply: SyncSender<Result<Vec<u8>, String>>,
     },
     CaptureLycoState {
         reply: SyncSender<Result<ReplayTranscript, String>>,
+    },
+    RefreshPicture {
+        epoch: u64,
+        reply: SyncSender<Result<(), String>>,
     },
     TransitionPicture {
         epoch: u64,
@@ -646,6 +673,13 @@ impl SimulationWorker {
                 TrySendError::Full(_) => TransportError::QueueFull,
                 TrySendError::Disconnected(_) => TransportError::Gone,
             })
+    }
+
+    pub fn set_dialogue_mode(
+        &self,
+        mode: lycoris_engine::game_state::DialogueMode,
+    ) -> Result<(), TransportError> {
+        self.enqueue(WorkerCommand::DialogueMode(mode))
     }
     /// Start the worker with the audio lane attached.
     ///
@@ -822,6 +856,34 @@ impl SimulationWorker {
         self.enqueue(WorkerCommand::SaveLoadEvent { event, reply })?;
         Ok(receiver)
     }
+
+    pub fn complete_settings(
+        &self,
+        request: lycoris_engine::world::game_mode::CampSettingsRequest,
+        outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
+    ) -> Result<Receiver<Result<(), String>>, TransportError> {
+        let (reply, receiver) = sync_channel(1);
+        self.enqueue(WorkerCommand::CompleteSettings {
+            epoch: self.epoch(),
+            request,
+            outcome,
+            reply,
+        })?;
+        Ok(receiver)
+    }
+    pub(crate) fn settings_music(
+        &self,
+    ) -> Result<
+        Receiver<Result<Option<crate::audio_lane::SettingsMusicHold>, String>>,
+        TransportError,
+    > {
+        let (reply, receiver) = sync_channel(1);
+        self.enqueue(WorkerCommand::SettingsMusic {
+            epoch: self.epoch(),
+            reply,
+        })?;
+        Ok(receiver)
+    }
     pub fn encode_native_save(
         &self,
         request: lycoris_engine::normal_save_native::NativeSaveRequest,
@@ -850,6 +912,17 @@ impl SimulationWorker {
             self.freeze_for_capture.store(false, Ordering::Release);
             return Err(error);
         }
+        Ok(receiver)
+    }
+
+    /// Republish the retained current picture without changing transport or
+    /// executing a Run. Settings previews use this after retiring a GPU view.
+    pub fn refresh_picture(&self) -> Result<Receiver<Result<(), String>>, TransportError> {
+        let (reply, receiver) = sync_channel(1);
+        self.enqueue(WorkerCommand::RefreshPicture {
+            epoch: self.epoch(),
+            reply,
+        })?;
         Ok(receiver)
     }
 
@@ -1112,6 +1185,33 @@ struct Worker {
 }
 
 impl Worker {
+    fn settings_music(
+        &self,
+        epoch: u64,
+    ) -> Result<Option<crate::audio_lane::SettingsMusicHold>, String> {
+        if epoch != self.epoch.load(Ordering::Acquire) || self.session.is_none() {
+            return Err("the Camp music caller is no longer available".into());
+        }
+        if self.playing || self.step_budget > 0 {
+            return Err("the Camp caller must be paused before retaining its music".into());
+        }
+        if self.strict_paused || self.audio_lifecycle_fault.is_some() {
+            return Err("the Camp audio service stopped at an unsupported operation".into());
+        }
+        let hold = self
+            .audio
+            .seek
+            .as_ref()
+            .map(crate::audio_lane::AudioSeek::settings_music_hold)
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        eprintln!(
+            "settings.audio stage=caller-music-hold epoch={epoch} world_tick={} attached={}",
+            self.session.as_ref().unwrap().tick().0,
+            hold.is_some(),
+        );
+        Ok(hold)
+    }
     /// The assertion behind `calibrated`.
     ///
     /// Called from every worker entry point that is *not* the Run itself. If
@@ -1166,6 +1266,44 @@ impl Worker {
         });
     }
 
+    fn settings_pending(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.camp_settings_request().is_some())
+    }
+
+    fn complete_settings(
+        &mut self,
+        epoch: u64,
+        request: lycoris_engine::world::game_mode::CampSettingsRequest,
+        outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
+    ) -> Result<(), String> {
+        self.outside_the_run_window();
+        if epoch != self.epoch.load(Ordering::Acquire) {
+            return Err("settings completion belongs to an expired runtime".into());
+        }
+        if self.strict_paused {
+            return Err("cannot complete settings while accuracy-paused".into());
+        }
+        self.session
+            .as_mut()
+            .ok_or_else(|| "no active camp settings session".to_owned())?
+            .complete_camp_settings(request, outcome)
+            .map_err(|error| error.to_string())?;
+        self.update(|status| status.settings_request = None);
+        self.resync = true;
+        if self.playing
+            && self.awaiting_preparation.is_none()
+            && self.awaiting_first_picture.is_none()
+            && self.awaiting_capture.is_none()
+            && self.awaiting_transition_picture.is_none()
+            && let Some(audio) = self.audio.seek.as_ref()
+        {
+            audio.resume();
+        }
+        Ok(())
+    }
+
     fn run(&mut self, commands: &Receiver<WorkerCommand>) {
         let mut last = Instant::now();
         loop {
@@ -1180,7 +1318,7 @@ impl Worker {
                         true
                     }
                     WorkerCommand::MovieSkip => {
-                        if self.strict_paused {
+                        if self.strict_paused || self.settings_pending() {
                             continue;
                         }
                         if let Some(session) = self.session.as_mut() {
@@ -1196,6 +1334,15 @@ impl Worker {
                         }
                         if let Some(session) = self.session.as_mut() {
                             session.set_wide_display(on);
+                        }
+                        true
+                    }
+                    WorkerCommand::DialogueMode(mode) => {
+                        if self.strict_paused {
+                            continue;
+                        }
+                        if let Some(session) = self.session.as_mut() {
+                            session.set_dialogue_mode(mode);
                         }
                         true
                     }
@@ -1280,6 +1427,20 @@ impl Worker {
                         let _ = reply.try_send(result);
                         true
                     }
+                    WorkerCommand::CompleteSettings {
+                        epoch,
+                        request,
+                        outcome,
+                        reply,
+                    } => {
+                        let result = self.complete_settings(epoch, request, outcome);
+                        let _ = reply.try_send(result);
+                        true
+                    }
+                    WorkerCommand::SettingsMusic { epoch, reply } => {
+                        let _ = reply.try_send(self.settings_music(epoch));
+                        true
+                    }
                     WorkerCommand::EncodeNativeSave { request, reply } => {
                         if self.pending_native_save_reply.is_some() {
                             let _ = reply.try_send(Err(
@@ -1314,6 +1475,10 @@ impl Worker {
                     }
                     WorkerCommand::CaptureLycoState { reply } => {
                         self.capture_lycostate(reply);
+                        true
+                    }
+                    WorkerCommand::RefreshPicture { epoch, reply } => {
+                        let _ = reply.try_send(self.refresh_picture(epoch));
                         true
                     }
                     WorkerCommand::TransitionPicture {
@@ -1352,6 +1517,13 @@ impl Worker {
             self.expire_first_picture(now);
             self.expire_capture_hold(now);
             self.expire_transition_picture(now);
+            if self.settings_pending() {
+                // A settings child is a host modal hold. Keep transport pause
+                // ownership and accrue no playback debt, even during Step.
+                self.resync = true;
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
             if self.awaiting_preparation.is_some()
                 || self.awaiting_first_picture.is_some()
                 || self.awaiting_capture.is_some()
@@ -1482,7 +1654,8 @@ impl Worker {
     /// One engine Run, timed and published. Returns false when the session can
     /// no longer run.
     fn execute_one(&mut self) -> bool {
-        if self.awaiting_preparation.is_some()
+        if self.settings_pending()
+            || self.awaiting_preparation.is_some()
             || self.awaiting_first_picture.is_some()
             || self.awaiting_capture.is_some()
             || self.awaiting_transition_picture.is_some()
@@ -1652,11 +1825,6 @@ impl Worker {
         let generation = outcome.generation;
         let refusal = outcome.publication_refused;
         let finished = outcome.finished;
-        for request in outcome.movie.requests.iter().copied() {
-            if let Err(message) = self.movie.publish(request) {
-                eprintln!("{message}");
-            }
-        }
         let executed = self.clock.executed();
         let limit_reached = self
             .request
@@ -1695,6 +1863,7 @@ impl Worker {
         let newly_opaque_fade = opaque_fade && !self.previous_opaque_fade;
         self.previous_opaque_fade = opaque_fade;
         let save_load = session.world().messages.windows.save_load_snapshot();
+        let settings_request = session.camp_settings_request();
         let native_save_bgm_state = session.world().native_save_bgm_state();
         let result_boundary = finished || limit_reached || !self.playing;
         let session_result = result_boundary
@@ -1824,6 +1993,18 @@ impl Worker {
         // an older picture. Audio must come from the Run itself: publishing
         // that old lease repeats its batch and loses the new sound commands.
         let mut audio_refused = None;
+        if let Some(order) = outcome.audio.camp_settings_opening_order {
+            let caller_copy = outcome
+                .audio
+                .requests
+                .iter()
+                .filter(|r| r.order == order)
+                .count();
+            eprintln!(
+                "settings.audio stage=camp-entry tick={} order={order} retained=1 caller_copy={caller_copy} replayed_confirm=0",
+                outcome.audio.tick,
+            );
+        }
         if let Some(sender) = self.audio.sender.as_ref()
             && let Err(error) =
                 sender.publish_with_map(&outcome.audio, session.world().map.displayed)
@@ -1961,6 +2142,7 @@ impl Worker {
             status.session_state = Some(state);
             status.title_flags = title_flags;
             status.save_load = save_load;
+            status.settings_request = settings_request;
             status.native_save_bgm_state = native_save_bgm_state;
             status.title_field_task_readiness = title_field_task_readiness;
             control_changed = status.input_context != input_context;
@@ -2016,6 +2198,14 @@ impl Worker {
                 };
             }
         });
+        // A movie request can share its Run with the opaque fade endpoint.
+        // Publish its paint hold first: the host must paint that event picture
+        // before consuming this request and giving the surface to the movie.
+        for request in outcome.movie.requests.iter().copied() {
+            if let Err(message) = self.movie.publish(request) {
+                eprintln!("{message}");
+            }
+        }
         // Emit only control transitions, after releasing the shared status
         // lock. This measures source input readiness without capturing every
         // frame or putting diagnostic I/O inside a simulation critical section.
@@ -2024,6 +2214,14 @@ impl Worker {
                 "field_control",
                 &format!("{},{input_context:?},{map:?},{gates:?}", tick.0,),
             );
+        }
+        if settings_request.is_some() {
+            self.step_budget = 0;
+            self.resync = true;
+            if let Some(audio) = self.audio.seek.as_ref() {
+                audio.pause();
+            }
+            return false;
         }
         if self.freeze_for_capture.load(Ordering::Acquire) {
             self.playing = false;
@@ -2074,6 +2272,16 @@ impl Worker {
             }
             return true;
         }
+        if self.settings_pending()
+            && let TransportCommand::Step(count) = command
+        {
+            self.update(|status| {
+                status.step_runs_pending =
+                    status.step_runs_pending.saturating_sub(u64::from(count));
+                status.step_target_runs = None;
+            });
+            return true;
+        }
         match command {
             TransportCommand::FinishAudioOnCompletion => {
                 self.finish_audio_on_completion = true;
@@ -2107,6 +2315,7 @@ impl Worker {
                     // paused session's device stops consuming rather than
                     // draining its queue into an underrun.
                     if self.awaiting_preparation.is_none()
+                        && !self.settings_pending()
                         && self.awaiting_first_picture.is_none()
                         && self.awaiting_capture.is_none()
                         && self.awaiting_transition_picture.is_none()
@@ -2265,6 +2474,7 @@ impl Worker {
             status.live_state = None;
             status.title_flags = Default::default();
             status.save_load = None;
+            status.settings_request = None;
             status.native_save_bgm_state = u16::MAX;
             status.title_field_task_readiness = None;
             status.input_context = Default::default();
@@ -2521,6 +2731,7 @@ impl Worker {
         let title_flags =
             lycoris_engine::boot::TitleScriptFlags::from_event_flags(&session.interpreter().flags);
         let save_load = session.world().messages.windows.save_load_snapshot();
+        let settings_request = session.camp_settings_request();
         let native_save_bgm_state = session.world().native_save_bgm_state();
         let title_field_task_readiness = session
             .world()
@@ -2571,6 +2782,7 @@ impl Worker {
             status.session_state = Some(session_state);
             status.title_flags = title_flags;
             status.save_load = save_load;
+            status.settings_request = settings_request;
             status.native_save_bgm_state = native_save_bgm_state;
             status.title_field_task_readiness = title_field_task_readiness;
             status.input_context = input_context;
@@ -2690,6 +2902,7 @@ impl Worker {
         self.step_budget = 0;
         self.update(|status| {
             status.session_state = None;
+            status.settings_request = None;
             // Keep the last session's policy as report evidence until start().
             status.preparation_pending = false;
             status.visual_map_ids.clear();
@@ -2704,6 +2917,30 @@ impl Worker {
             status.parsed_clip_cache = None;
             status.particle_cache = None;
         });
+    }
+
+    fn refresh_picture(&mut self, epoch: u64) -> Result<(), String> {
+        self.outside_the_run_window();
+        if epoch != self.epoch.load(Ordering::Acquire) {
+            return Err("picture refresh belongs to an expired runtime".into());
+        }
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| "there is no active playback picture to refresh".to_owned())?;
+        let tick = session.tick();
+        let lease = session
+            .lease(tick)
+            .ok_or_else(|| format!("tick {} has no retained picture to refresh", tick.0))?;
+        self.mailbox.retire(session.generation(), epoch);
+        if let (Some(channel), Some(page)) =
+            (self.overlay.as_ref(), live_page_at(session, epoch, tick))
+        {
+            channel.publish(page);
+        }
+        self.mailbox
+            .offer(lease, epoch)
+            .map_err(|error| format!("tick {} picture refresh was refused: {error:?}", tick.0))
     }
 
     fn capture_lycostate(&mut self, reply: SyncSender<Result<ReplayTranscript, String>>) {
@@ -3387,7 +3624,7 @@ pub(crate) fn report_field_camera(world: &lycoris_engine::world::World, tick: u6
     if world.game_mode.menu.active {
         let menu = &world.game_mode.menu;
         eprintln!(
-            "FIELD_CAMP_CURSOR_CAPTURE tick={tick} page={:?} selection={} point={:?} position={:?} rounded={:?} moving={} line_clock={} orbit={:?}",
+            "FIELD_CAMP_CURSOR_CAPTURE tick={tick} page={:?} selection={} point={:?} position={:?} rounded={:?} moving={} line_clock={} orbit={:?} settings_stage={:?}",
             menu.page,
             menu.selection,
             menu.cursor_point(),
@@ -3399,7 +3636,8 @@ pub(crate) fn report_field_camera(world: &lycoris_engine::world::World, tick: u6
                 .orbit
                 .orbit
                 .segments()
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>(),
+            menu.settings_stage
         );
         if let Some(map) = &menu.map {
             eprintln!(

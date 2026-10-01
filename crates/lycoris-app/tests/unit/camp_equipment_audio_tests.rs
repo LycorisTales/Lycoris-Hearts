@@ -15,8 +15,10 @@ fn source_request() -> io::Result<PlayRequest> {
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH original USA source required"))?;
     Ok(PlayRequest {
+        dialogue_mode: Default::default(),
         accuracy_preview: false,
         voice_source_2: None,
+        primary_voice_source: None,
         dual_voice_wait: false,
         game_path,
         file: 990,

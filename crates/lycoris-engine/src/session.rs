@@ -2445,7 +2445,7 @@ pub enum SessionState {
     Closed,
 }
 
-pub const REPLAY_TRANSCRIPT_VERSION: u32 = 61;
+pub const REPLAY_TRANSCRIPT_VERSION: u32 = 62;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapReadiness {
@@ -2538,6 +2538,8 @@ pub struct ReplayBoundary {
     pub pad: Option<crate::pad::Ps2PadState>,
     pub dissolve_capture: Option<u64>,
     pub wide_display: Option<bool>,
+    pub dialogue_mode: Option<crate::game_state::DialogueMode>,
+    pub settings_completion: Option<crate::world::game_mode::CampSettingsCompletion>,
     pub window_inputs: Vec<crate::message::WindowInput>,
     pub save_load_events: Vec<SaveLoadHostEvent>,
     /// Native save-screen admission performed after this Run's script writes.
@@ -2607,6 +2609,9 @@ pub struct PlaybackSession {
     pending_pad_state: Option<crate::pad::Ps2PadState>,
     pending_dissolve_capture: Option<u64>,
     pending_wide_display: Option<bool>,
+    pending_dialogue_mode: Option<crate::game_state::DialogueMode>,
+    pending_settings_completion: Option<crate::world::game_mode::CampSettingsCompletion>,
+    settings_input_release: bool,
     pending_window_inputs: Vec<crate::message::WindowInput>,
     pending_save_load_events: Vec<SaveLoadHostEvent>,
     pending_normal_save: bool,
@@ -2823,6 +2828,9 @@ impl PlaybackSession {
             pending_movie_feedback: None,
             pending_dissolve_capture: None,
             pending_wide_display: None,
+            pending_dialogue_mode: None,
+            pending_settings_completion: None,
+            settings_input_release: false,
             pending_window_inputs: Vec::new(),
             pending_save_load_events: Vec::new(),
             pending_normal_save: false,
@@ -3514,7 +3522,47 @@ impl PlaybackSession {
     }
 
     pub fn push_window_input(&mut self, input: crate::message::WindowInput) {
+        if self.camp_settings_request().is_some() || self.settings_input_release {
+            return;
+        }
         self.pending_window_inputs.push(input);
+    }
+
+    #[must_use]
+    pub fn camp_settings_request(&self) -> Option<crate::world::game_mode::CampSettingsRequest> {
+        if self.pending_settings_completion.is_some() {
+            None
+        } else {
+            self.world.camp_settings_request()
+        }
+    }
+
+    /// Accept a matching host result while simulation is frozen. The result
+    /// is consumed and journalled at the next Sync; accepting it never runs or
+    /// resumes a debug-paused session.
+    pub fn complete_camp_settings(
+        &mut self,
+        request: crate::world::game_mode::CampSettingsRequest,
+        outcome: crate::world::game_mode::CampSettingsOutcome,
+    ) -> io::Result<()> {
+        if self.transcript_replay
+            || self.silent
+            || matches!(self.state, SessionState::Closed | SessionState::Failed)
+            || self.pending_settings_completion.is_some()
+            || self.world.camp_settings_request() != Some(request)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "settings completion requires its matching live camp request",
+            ));
+        }
+        self.pending_settings_completion =
+            Some(crate::world::game_mode::CampSettingsCompletion { request, outcome });
+        self.settings_input_release = true;
+        self.pending_window_inputs.clear();
+        self.field_pad = crate::pad::Ps2PadState::default();
+        self.flush_pad_state();
+        Ok(())
     }
 
     pub fn set_config_event_flag(&mut self, index: u32, value: bool) -> bool {
@@ -3687,6 +3735,9 @@ impl PlaybackSession {
     }
 
     pub fn set_movie_input(&mut self, input: MovieInput) {
+        if self.camp_settings_request().is_some() || self.settings_input_release {
+            return;
+        }
         self.pending_movie_input = input;
     }
     /// Queue an active-high physical pad sample for the next native Run.
@@ -3696,6 +3747,20 @@ impl PlaybackSession {
     }
 
     pub fn set_pad_state(&mut self, pad: crate::pad::Ps2PadState) {
+        if self.camp_settings_request().is_some() {
+            return;
+        }
+        if self.settings_input_release {
+            if pad.held == 0
+                && pad.pressed == 0
+                && pad.sticks.iter().all(|axis| axis.abs_diff(128) <= 32)
+                && pad.pressure.iter().all(|pressure| *pressure == 0)
+            {
+                self.settings_input_release = false;
+            }
+            self.pending_pad_state = Some(crate::pad::Ps2PadState::default());
+            return;
+        }
         if let Some(pending) = &mut self.pending_pad_state {
             pending.accumulate_sample(pad);
         } else {
@@ -3711,6 +3776,34 @@ impl PlaybackSession {
 
     pub fn set_wide_display(&mut self, on: bool) {
         self.pending_wide_display = Some(on);
+    }
+
+    /// A native configuration choice, applied and retained in the ordinary
+    /// host-boundary journal so changing preferences cannot alter a replay.
+    pub fn set_dialogue_mode(&mut self, mode: crate::game_state::DialogueMode) {
+        self.pending_dialogue_mode = Some(mode);
+    }
+
+    /// The source-qualified launch baseline owns the entry configuration.
+    /// Install it before an initial picture or Run so a tick-zero seek cannot
+    /// discard it as a later live preference. Portable launch DTOs retain it.
+    pub fn configure_entry_dialogue_mode(
+        &mut self,
+        mode: crate::game_state::DialogueMode,
+    ) -> io::Result<()> {
+        if self.interpreter.tick() != 0
+            || self.transcript_replay
+            || self.silent
+            || matches!(self.state, SessionState::Closed | SessionState::Failed)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "entry dialogue mode requires a fresh playback session",
+            ));
+        }
+        self.world.set_dialogue_mode(mode);
+        self.refresh_initial_checkpoint();
+        Ok(())
     }
 
     /// Queue one native save-screen admission for the next completed Run.
@@ -3800,6 +3893,9 @@ impl PlaybackSession {
         self.pending_movie_feedback = None;
         self.pending_dissolve_capture = None;
         self.pending_wide_display = None;
+        self.pending_dialogue_mode = None;
+        self.pending_settings_completion = None;
+        self.settings_input_release = false;
         self.pending_window_inputs.clear();
         self.pending_save_load_events.clear();
         self.pending_normal_save = false;
@@ -3892,6 +3988,8 @@ impl PlaybackSession {
             self.pending_pad_state,
             self.pending_dissolve_capture,
             self.pending_wide_display,
+            self.pending_dialogue_mode,
+            self.pending_settings_completion,
             self.pending_window_inputs.clone(),
             self.pending_save_load_events.clone(),
             self.pending_normal_save,
@@ -3903,6 +4001,7 @@ impl PlaybackSession {
             self.replay_pad_directions,
             self.replaying_recorded_inputs,
             self.field_pad,
+            self.settings_input_release,
         );
         let boundaries = self.movie_boundaries.clone();
         let map_readiness = self.map_readiness.clone();
@@ -3913,6 +4012,8 @@ impl PlaybackSession {
             || self.pending_pad_state.is_some()
             || self.pending_dissolve_capture.is_some()
             || self.pending_wide_display.is_some()
+            || self.pending_dialogue_mode.is_some()
+            || self.pending_settings_completion.is_some()
             || !self.pending_window_inputs.is_empty()
             || !self.pending_save_load_events.is_empty()
             || self.pending_normal_save
@@ -3949,6 +4050,8 @@ impl PlaybackSession {
                     self.pending_pad_state,
                     self.pending_dissolve_capture,
                     self.pending_wide_display,
+                    self.pending_dialogue_mode,
+                    self.pending_settings_completion,
                     self.pending_window_inputs,
                     self.pending_save_load_events,
                     self.pending_normal_save,
@@ -3962,6 +4065,7 @@ impl PlaybackSession {
                     self.replay_pad_directions,
                     self.replaying_recorded_inputs,
                     self.field_pad,
+                    self.settings_input_release,
                 ) = replay;
                 self.movie_boundaries = boundaries;
                 self.map_readiness = map_readiness;
@@ -3997,6 +4101,27 @@ impl PlaybackSession {
                 io::ErrorKind::InvalidInput,
                 "a closed or failed session refuses further Runs",
             ));
+        }
+        if let Some(request) = self.world.camp_settings_request() {
+            let recorded_completion =
+                (self.transcript_replay || self.silent || self.replaying_recorded_inputs)
+                    .then(|| {
+                        self.movie_boundaries
+                            .iter()
+                            .find(|record| record.tick == self.tick().0.saturating_add(1))
+                            .and_then(|record| record.settings_completion)
+                    })
+                    .flatten();
+            if self
+                .pending_settings_completion
+                .or(recorded_completion)
+                .is_none_or(|completion| completion.request != request)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "camp settings is waiting for its host completion",
+                ));
+            }
         }
         // `MapLoadRequested` is raised by a completed Run (or by initial field
         // entry before tick one). Prepare its complete map archive here, at the
@@ -4200,6 +4325,8 @@ impl PlaybackSession {
                             && self.pending_pad_state.is_none()
                             && self.pending_dissolve_capture.is_none()
                             && self.pending_wide_display.is_none()
+                            && self.pending_dialogue_mode.is_none()
+                            && self.pending_settings_completion.is_none()
                             && self.pending_window_inputs.is_empty()
                             && self.pending_save_load_events.is_empty()
                             && !self.pending_normal_save
@@ -4215,6 +4342,8 @@ impl PlaybackSession {
                         let pad = self.pending_pad_state.take();
                         let dissolve_capture = self.pending_dissolve_capture.take();
                         let wide_display = self.pending_wide_display.take();
+                        let dialogue_mode = self.pending_dialogue_mode.take();
+                        let settings_completion = self.pending_settings_completion.take();
                         let window_inputs = std::mem::take(&mut self.pending_window_inputs);
                         let save_load_events = std::mem::take(&mut self.pending_save_load_events);
                         if input != MovieInput::default()
@@ -4222,6 +4351,8 @@ impl PlaybackSession {
                             || pad.is_some()
                             || dissolve_capture.is_some()
                             || wide_display.is_some()
+                            || dialogue_mode.is_some()
+                            || settings_completion.is_some()
                             || !window_inputs.is_empty()
                             || !save_load_events.is_empty()
                             || self.pending_normal_save
@@ -4241,6 +4372,8 @@ impl PlaybackSession {
                                 pad,
                                 dissolve_capture,
                                 wide_display,
+                                dialogue_mode,
+                                settings_completion,
                                 window_inputs,
                                 save_load_events,
                                 prepare_normal_save: false,
@@ -4264,6 +4397,27 @@ impl PlaybackSession {
                     }
                     if let Some(on) = boundary.as_ref().and_then(|record| record.wide_display) {
                         self.world.set_wide_display(on);
+                    }
+                    if let Some(mode) = boundary.as_ref().and_then(|record| record.dialogue_mode) {
+                        self.world.set_dialogue_mode(mode);
+                    }
+                    if let Some(completion) = boundary
+                        .as_ref()
+                        .and_then(|record| record.settings_completion)
+                    {
+                        self.world
+                            .game_mode
+                            .menu
+                            .complete_settings(completion.request, completion.outcome)?;
+                        // Reset the native held/repeat state at the recorded
+                        // Sync, equally for live, seek and portable replay.
+                        // Clearing it on host acknowledgment would leave
+                        // replay's original confirm held after child return.
+                        self.world.pad.held = 0;
+                        self.world.pad.edge = 0;
+                        self.world.pad.window_repeat_held = 0;
+                        self.world.pad.window_repeat_delay = 0;
+                        self.world.pad.window_repeat_interval = 0;
                     }
                     if let Some(boundary) = &boundary {
                         for event in &boundary.save_load_events {
@@ -4610,6 +4764,8 @@ impl PlaybackSession {
                                     && record.pad.is_none()
                                     && record.dissolve_capture.is_none()
                                     && record.wide_display.is_none()
+                                    && record.dialogue_mode.is_none()
+                                    && record.settings_completion.is_none()
                                     && record.window_inputs.is_empty()
                                     && record.save_load_events.is_empty()
                                     && record.native_save.is_none()
@@ -4816,6 +4972,8 @@ impl PlaybackSession {
                     && self.pending_pad_state.is_none()
                     && self.pending_dissolve_capture.is_none()
                     && self.pending_wide_display.is_none()
+                    && self.pending_dialogue_mode.is_none()
+                    && self.pending_settings_completion.is_none()
                     && self.pending_window_inputs.is_empty()
                     && self.pending_save_load_events.is_empty()
                     && !self.pending_normal_save
@@ -5143,6 +5301,12 @@ impl PlaybackSession {
             ));
         }
         self.generation = SessionGeneration(transcript.generation);
+        // A fresh launch can carry current host preferences. Captured replay
+        // boundaries own configuration until verification finishes; discard
+        // launch-time pending preferences instead of applying them afterward.
+        self.pending_dialogue_mode = None;
+        self.pending_settings_completion = None;
+        self.settings_input_release = false;
         if let Some(source_revision) = transcript.seed_source_revision.as_ref()
             && let Some(seed) = self.world.session_seed.as_mut()
         {
@@ -5259,11 +5423,18 @@ impl PlaybackSession {
             self.pending_pad_state,
             self.pending_dissolve_capture,
             self.pending_wide_display,
+            self.pending_dialogue_mode,
+            self.pending_settings_completion,
             self.pending_window_inputs.clone(),
             self.pending_save_load_events.clone(),
             self.pending_map_loads.clone(),
         );
-        let replay = (self.replaying_recorded_inputs, self.field_pad, self.silent);
+        let replay = (
+            self.replaying_recorded_inputs,
+            self.field_pad,
+            self.silent,
+            self.settings_input_release,
+        );
         let readiness = (self.map_readiness.clone(), self.map_readiness_tip);
         let limits = self.history.limits();
         let mut history = std::mem::replace(&mut self.history, TickHistory::new(limits));
@@ -5282,11 +5453,18 @@ impl PlaybackSession {
                     self.pending_pad_state,
                     self.pending_dissolve_capture,
                     self.pending_wide_display,
+                    self.pending_dialogue_mode,
+                    self.pending_settings_completion,
                     self.pending_window_inputs,
                     self.pending_save_load_events,
                     self.pending_map_loads,
                 ) = pending;
-                (self.replaying_recorded_inputs, self.field_pad, self.silent) = replay;
+                (
+                    self.replaying_recorded_inputs,
+                    self.field_pad,
+                    self.silent,
+                    self.settings_input_release,
+                ) = replay;
                 (self.map_readiness, self.map_readiness_tip) = readiness;
                 self.assets.reset_map_preparation();
                 self.assets.set_packing_files(&self.world.packing_files);
@@ -5378,6 +5556,9 @@ impl PlaybackSession {
         self.pending_movie_feedback = None;
         self.pending_dissolve_capture = None;
         self.pending_wide_display = None;
+        self.pending_dialogue_mode = None;
+        self.pending_settings_completion = None;
+        self.settings_input_release = false;
         self.pending_window_inputs.clear();
         self.pending_save_load_events.clear();
         self.pending_normal_save = false;
@@ -6140,3 +6321,7 @@ mod native_save_tests;
 #[cfg(test)]
 #[path = "../tests/unit/session_save_load_events.rs"]
 mod save_load_event_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/session_settings.rs"]
+mod settings_tests;

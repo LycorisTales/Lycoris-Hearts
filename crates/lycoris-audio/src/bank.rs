@@ -71,6 +71,7 @@ pub struct SeBank {
     programs: Vec<BankProgram>,
     adpcm_offset: usize,
     adpcm_end: usize,
+    voice_areas: Vec<std::ops::Range<usize>>,
 }
 
 /// One instrument record of a loaded bank with its zone chain already walked.
@@ -108,6 +109,7 @@ impl SeBank {
             programs,
             adpcm_offset,
             adpcm_end,
+            voice_areas: Vec::new(),
         })
     }
     pub fn slot(&self) -> i32 {
@@ -132,15 +134,70 @@ impl SeBank {
     pub fn program(&self, program: u16) -> Option<&BankProgram> {
         self.programs.iter().find(|entry| entry.program == program)
     }
+
+    /// Replace only explicitly classified vocal programs. The active bank's
+    /// sequence commands, other instruments and original ADPCM area remain
+    /// intact. Remapped alternate zone pointers own a separate bounded area.
+    pub fn replace_voice_programs(
+        &mut self,
+        alternate: &SeBank,
+        selected: &[u16],
+    ) -> io::Result<usize> {
+        let append_at = self.bytes.len();
+        let mut replacements = Vec::new();
+        for (index, program) in self.programs.iter().enumerate() {
+            if !selected.contains(&program.program) {
+                continue;
+            }
+            let other = alternate.program(program.program).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("alternate vocal program{} is missing", program.program),
+                )
+            })?;
+            let mut zones = other.zones.clone();
+            for zone in &mut zones {
+                if let Some(offset) = zone.sample_offset {
+                    if !(alternate.adpcm_offset..alternate.adpcm_end).contains(&offset) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "alternate vocal zone points outside ADPCM",
+                        ));
+                    }
+                    zone.sample_offset = Some(append_at + offset - alternate.adpcm_offset);
+                }
+            }
+            replacements.push((index, zones));
+        }
+        if replacements.is_empty() {
+            return Ok(0);
+        }
+        let area = &alternate.bytes[alternate.adpcm_offset..alternate.adpcm_end];
+        if append_at.saturating_add(area.len()) > 128 * 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "localized bank exceeds byte budget",
+            ));
+        }
+        self.bytes.try_reserve(area.len())?;
+        self.bytes.extend_from_slice(area);
+        self.voice_areas.push(append_at..self.bytes.len());
+        let count = replacements.len();
+        for (index, zones) in replacements {
+            self.programs[index].zones = zones;
+        }
+        Ok(count)
+    }
     /// A zone's stored block chain: from its sample offset to the end of the
     /// declared ADPCM area. Where the chain stops is the flag byte's business,
     /// which [`crate::adpcm::Span`] reports and the voice decides.
     pub fn zone_body(&self, zone: &lycoris_formats::seqw::Zone) -> Option<&[u8]> {
         let start = zone.sample_offset?;
-        if start < self.adpcm_offset || start >= self.adpcm_end {
-            return None;
+        if (self.adpcm_offset..self.adpcm_end).contains(&start) {
+            return self.bytes.get(start..self.adpcm_end);
         }
-        self.bytes.get(start..self.adpcm_end)
+        let area = self.voice_areas.iter().find(|area| area.contains(&start))?;
+        self.bytes.get(start..area.end)
     }
 }
 

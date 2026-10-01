@@ -1,6 +1,162 @@
 use super::movie_cycle_failure;
 
 #[test]
+fn supplied_sources_transition_on_the_same_game_and_retire_old_validation() -> std::io::Result<()> {
+    use crate::audio_language::AudioLanguage;
+    use crate::settings_service::{SettingsCaller, SettingsOverrides, SettingsService};
+    use clap::Parser;
+    use lycoris_core::GameBuild;
+    use lycoris_render::font_glyphs::MessageFont;
+    use std::path::PathBuf;
+    let (Some(usa), Some(japan)) = (
+        std::env::var_os("LYCORIS_USA_ISO"),
+        std::env::var_os("LYCORIS_JAPAN_ISO"),
+    ) else {
+        eprintln!(
+            "skipped: supply both regional ISO paths for the in-process source transition test"
+        );
+        return Ok(());
+    };
+    let usa = PathBuf::from(usa);
+    let japan = PathBuf::from(japan);
+    let save_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/test-fixtures/source-transitions")
+        .join(format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    for with_alternate in [true, false] {
+        let args = super::Args::try_parse_from([
+            "lycoris-game",
+            "--smoke-frames",
+            "1",
+            "--save-dir",
+            save_root.to_str().unwrap(),
+        ])
+        .unwrap();
+        let mut app = crate::config::AppSettings::default();
+        app.audio.enabled = false;
+        app.audio.volume = 0.25;
+        app.message_font.mode = MessageFont::TektonPro;
+        if with_alternate {
+            app.audio.primary_language = Some(AudioLanguage::English);
+            app.audio.alternate_voice_source = Some(japan.clone());
+        }
+        let service = SettingsService::from_settings(
+            super::GameSettings::default(),
+            app,
+            SettingsOverrides::default(),
+        );
+        let mut game = super::Game::with_settings(args, service);
+        game.attach(usa.clone());
+        game.pending_source_setup = None;
+        game.finish_source_setup(usa.clone());
+        assert!(game.error.is_none(), "{:?}", game.error);
+        assert_eq!(game.normal_save_build, Some(GameBuild::Usa));
+        assert_eq!(
+            game.playback_settings.message_font.mode,
+            MessageFont::TektonPro
+        );
+        assert_eq!(
+            game.playback_settings.audio.primary_language,
+            Some(AudioLanguage::English)
+        );
+        let mut old_session = game
+            .settings_service
+            .as_ref()
+            .unwrap()
+            .begin_session(SettingsCaller::Application);
+        old_session.set_blocking_operation(Some("old source validation".into()));
+        game.settings_session = Some(old_session);
+        let (send, reply) = std::sync::mpsc::channel();
+        game.settings_audio_validation =
+            Some(super::settings_host::AudioSourceValidation::for_test(
+                usa.clone(),
+                japan.clone(),
+                reply,
+            ));
+        let old_result = game.settings_alternate_audio.clone();
+        game.attach(japan.clone());
+        assert!(game.settings_audio_validation.is_none());
+        assert!(game.settings_session.is_none());
+        assert!(game.settings_audio_status.is_none());
+        assert!(game.settings_alternate_audio.is_none());
+        assert!(
+            send.send(old_result.ok_or_else(|| std::io::Error::other("old source result")))
+                .is_err()
+        );
+        game.pending_source_setup = None;
+        game.finish_source_setup(japan.clone());
+        assert!(game.error.is_none(), "{:?}", game.error);
+        assert_eq!(game.normal_save_build, Some(GameBuild::Japan));
+        assert_eq!(
+            game.playback_settings.message_font.mode,
+            MessageFont::GameGlyphs
+        );
+        assert_eq!(
+            game.playback_settings.audio.primary_language,
+            Some(AudioLanguage::Japanese)
+        );
+        assert_eq!(game.playback_settings.audio.alternate_voice_source, None);
+        assert!(game.settings_alternate_audio.is_none());
+        let service = game.settings_service.as_ref().unwrap();
+        assert_eq!(service.configured().app.audio.primary_language, None);
+        assert_eq!(
+            service.persisted().app.message_font.mode,
+            MessageFont::TektonPro
+        );
+        assert_eq!(service.persisted().app.audio.alternate_voice_source, None);
+        let session = service.begin_session(SettingsCaller::Application);
+        assert_eq!(session.draft.app.message_font.mode, MessageFont::GameGlyphs);
+        assert!(!session.dirty());
+        let resolution =
+            crate::audio_language::resolve_primary_source(&japan, &service.configured().app.audio)?;
+        assert_eq!(resolution.configured, AudioLanguage::Japanese);
+        assert_eq!(resolution.effective, AudioLanguage::Japanese);
+        assert_eq!(resolution.primary_voice_source, None);
+        let overlay = crate::live_message::OverlayAssets::load_with_font(
+            &japan,
+            &game.playback_settings.message_font,
+        )?;
+        assert_eq!(overlay.message_font, MessageFont::GameGlyphs);
+
+        game.attach(usa.clone());
+        game.pending_source_setup = None;
+        game.finish_source_setup(usa.clone());
+        assert!(game.error.is_none(), "{:?}", game.error);
+        assert_eq!(
+            game.playback_settings.message_font.mode,
+            MessageFont::TektonPro
+        );
+        assert_eq!(
+            game.playback_settings.audio.primary_language,
+            Some(AudioLanguage::English)
+        );
+        assert_eq!(game.playback_settings.audio.alternate_voice_source, None);
+        assert_eq!(
+            game.settings_service
+                .as_ref()
+                .unwrap()
+                .persisted()
+                .app
+                .audio
+                .primary_language,
+            None
+        );
+        assert_eq!(game.playback_settings.audio.volume, 0.25);
+        assert!(
+            !save_root.exists(),
+            "setup must not create normal saves or live preference files"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn late_startup_failure_restores_source_selection_and_retry_restarts_boot() {
     use clap::Parser;
     use lycoris_engine::boot::{BootController, BootRequest, BootState};

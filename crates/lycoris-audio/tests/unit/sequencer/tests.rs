@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn native_headphone_and_mono_pan_laws_change_live_voice_registers() {
+    let mut synth = Synth::new();
+    synth.voices[0] = VoiceRecord {
+        track: 0,
+        velocity: 127,
+        volume_left: 64,
+        volume_right: 64,
+        art_level: 127,
+        level_factor: 127,
+        art_pan: 64,
+        ..Default::default()
+    };
+    // Shared level after the original three truncating stages is119.
+    assert_eq!(synth.volumes(0), (7497, 7616));
+    synth.speaker_mode = 3;
+    // Original table entries T[63]=179 and T[64]=181.
+    assert_eq!(synth.volumes(0), (10_650, 10_769));
+    synth.tracks[0].pan = 0;
+    assert_eq!(synth.volumes(0), (15_172, 0));
+    synth.speaker_mode = 1;
+    assert_eq!(synth.volumes(0), (10_710, 10_710));
+    synth.speaker_mode = 0;
+    assert_eq!(synth.volumes(0), (15_113, 0));
+}
+
+#[test]
 fn tempo_increment_matches_the_magic_division() -> io::Result<()> {
     for tempo in 1u8..=255 {
         let expected = (u32::from(tempo) * TICK_UNIT) / TEMPO_REFERENCE;

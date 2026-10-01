@@ -1023,6 +1023,11 @@ pub struct SinkTotals {
 /// service can be exercised — including its underrun path — on a machine with
 /// no audio endpoint, not so that a second real backend can be slipped in.
 pub trait BlockSink: Send {
+    /// Physical output listener control. Model sinks process listener settings
+    /// before submission instead, so their submitted PCM remains inspectable.
+    fn listener_control(&self) -> Option<crate::device::ListenerControl> {
+        None
+    }
     /// Bring the sink's own bookkeeping up to now.
     ///
     /// Called once per pass of the service's loop, before anything is read off
@@ -1099,6 +1104,9 @@ pub trait BlockSink: Send {
 }
 
 impl BlockSink for DeviceSession {
+    fn listener_control(&self) -> Option<crate::device::ListenerControl> {
+        Some(DeviceSession::listener_control(self))
+    }
     fn generation(&self) -> u64 {
         self.session_generation()
     }
@@ -1997,6 +2005,11 @@ pub enum BankSource {
     Keep,
     Map(u32),
     Event(u32),
+    /// Native LoadBattleVoiceFile: selectors1..6 use kind0; selector7 kind4.
+    Battle {
+        kind: u32,
+        alias: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2166,12 +2179,12 @@ impl AssetDemandSender {
         for record in &publication.requests {
             let (key, alias, hold_ticks) = match record.kind {
                 EngineAudioRequestKind::LoadBank { slot, alias } => {
-                    self.declare_bank(
-                        record.tick,
-                        generation,
-                        slot,
-                        Some(BankSource::Event(alias)),
-                    );
+                    let source = match slot {
+                        1..=6 => BankSource::Battle { kind: 0, alias },
+                        7 => BankSource::Battle { kind: 4, alias },
+                        _ => BankSource::Event(alias),
+                    };
+                    self.declare_bank(record.tick, generation, slot, Some(source));
                     continue;
                 }
                 EngineAudioRequestKind::SePlay { bank, id, .. } if matches!(bank, -2 | -3) => {
@@ -2246,6 +2259,7 @@ impl AssetDemandSender {
             BankSource::Keep => lycoris_formats::seqw::KEEP_SE_DISK,
             BankSource::Map(map) => map,
             BankSource::Event(alias) => alias,
+            BankSource::Battle { alias, .. } => alias,
         };
         let _ = self.demand.send(AssetDemand {
             tick,
@@ -2269,9 +2283,20 @@ pub struct HostAudioHold {
     pub frames: u64,
 }
 
+/// Real PCM rendered while an EE boundary was held; music counts exclude silence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostAudioProgress {
+    pub frames: u64,
+    pub music_frames: u64,
+    pub music_energy: u64,
+}
+
 #[derive(Debug, Default)]
 struct HostAudioState {
     active: AtomicBool,
+    frames: AtomicU64,
+    music_frames: AtomicU64,
+    music_energy: AtomicU64,
     journal: Mutex<Vec<HostAudioHold>>,
     // Physical output ranges; logical picture time is constant within each.
     output: Mutex<Vec<(u64, u64)>>,
@@ -2290,7 +2315,13 @@ impl HostAudioState {
                 .sum::<u64>(),
         )
     }
-    fn record(&self, tick: u64, start: u64, frames: u64) {
+    fn record(&self, tick: u64, start: u64, frames: u64, music: crate::timeline::SourceLevels) {
+        self.frames.fetch_add(frames, Ordering::Relaxed);
+        if music.energy > 0 {
+            self.music_frames
+                .fetch_add(music.frames as u64, Ordering::Relaxed);
+            self.music_energy.fetch_add(music.energy, Ordering::Relaxed);
+        }
         let mut journal = self
             .journal
             .lock()
@@ -2321,6 +2352,10 @@ impl HostAudioState {
 #[derive(Debug)]
 enum ServiceCommand {
     Pause,
+    EffectsCompleteAfter {
+        tick: u64,
+        complete: Sender<()>,
+    },
     HostHolds(Sender<Vec<HostAudioHold>>),
     Resume,
     Seek {
@@ -2357,6 +2392,13 @@ impl ServiceControl {
     pub fn set_host_hold(&self, active: bool) {
         self.host.active.store(active, Ordering::Release);
     }
+    pub fn host_audio_progress(&self) -> HostAudioProgress {
+        HostAudioProgress {
+            frames: self.host.frames.load(Ordering::Relaxed),
+            music_frames: self.host.music_frames.load(Ordering::Relaxed),
+            music_energy: self.host.music_energy.load(Ordering::Relaxed),
+        }
+    }
     pub fn host_holds(&self) -> io::Result<Vec<HostAudioHold>> {
         let (reply, receive) = mpsc::channel();
         self.send(ServiceCommand::HostHolds(reply))?;
@@ -2374,6 +2416,16 @@ impl ServiceControl {
     }
     pub fn resume(&self) -> io::Result<()> {
         self.send(ServiceCommand::Resume)
+    }
+    /// Observe completion of every SE already published through `tick`,
+    /// including released SPU voices. The producer must keep supplying its
+    /// own audio ticks until this completes. This advances no caller timeline
+    /// and does not finish or pause the endpoint. A dropped receiver means
+    /// the service stopped before acknowledging completion.
+    pub fn effects_complete_after(&self, tick: u64) -> io::Result<Receiver<()>> {
+        let (complete, receiver) = mpsc::channel();
+        self.send(ServiceCommand::EffectsCompleteAfter { tick, complete })?;
+        Ok(receiver)
     }
     /// Seek to `tick` under a **new** session generation. See
     /// [`AudioPlaybackService::seek`]; a generation that is not newer is
@@ -3555,6 +3607,7 @@ where
     let mut published_through: Option<u64> = None;
     let mut state = ServiceState::Priming;
     let mut reconstruction: Option<(u64, Sender<io::Result<()>>)> = None;
+    let mut effects_completions: Vec<(u64, Sender<()>)> = Vec::new();
     let mut reconstruction_holds: VecDeque<HostAudioHold> = VecDeque::new();
     let mut started_device = false;
     let mut end_marked = false;
@@ -3614,6 +3667,9 @@ where
         loop {
             match commands.try_recv() {
                 Ok(ServiceCommand::Stop) => break 'outer,
+                Ok(ServiceCommand::EffectsCompleteAfter { tick, complete }) => {
+                    effects_completions.push((tick, complete));
+                }
                 Ok(ServiceCommand::Reconstruct {
                     tick,
                     holds,
@@ -4067,6 +4123,9 @@ where
                 stall_spent = true;
             }
             let tick = timeline.clock().tick();
+            if let Some(listener) = sink.listener_control() {
+                timeline.set_speaker_mode(listener.settings().speaker_mode);
+            }
             if reconstruction.is_some() {
                 if let Some(hold) = reconstruction_holds
                     .front()
@@ -4284,7 +4343,7 @@ where
                 if let Ok(report) = &result {
                     shared
                         .host
-                        .record(tick, sink.cursor(), report.frames as u64);
+                        .record(tick, sink.cursor(), report.frames as u64, report.bgm);
                 }
                 result
             } else {
@@ -4458,6 +4517,24 @@ where
         notes.extend(timeline.take_reports());
         notes.extend(sink.take_reports());
         notes.truncate(4_096);
+
+        // This is a render fence, followed by the ordinary endpoint drain
+        // fence when the owner closes its publication stream. A sequence may
+        // finish before its final released SPU voice, so both must be idle.
+        if pending.is_none()
+            && timeline.se_synth().playing() == 0
+            && timeline.se_synth().busy_voices() == 0
+            && !held.iter().any(|request| request.domain == HoldDomain::Se)
+        {
+            effects_completions.retain(|(tick, complete)| {
+                if timeline.clock().tick() > *tick {
+                    let _ = complete.send(());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
 
         if config.stop_when_source_finishes
             && !shared.host.active.load(Ordering::Acquire)

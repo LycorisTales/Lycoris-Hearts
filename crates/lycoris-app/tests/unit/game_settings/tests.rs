@@ -23,7 +23,7 @@ fn action_profile_migration_round_trip_and_section_reset() -> io::Result<()> {
         serde_json::to_vec(&legacy).map_err(io::Error::other)?,
     )?;
     let mut settings = GameSettings::read(&path)?;
-    assert_eq!(settings.binding_version, 2);
+    assert_eq!(settings.binding_version, 3);
     let profile = settings.selected_profile().unwrap();
     assert_eq!(profile.stick_deadzone, 0.31);
     assert_eq!(profile.trigger_deadzone, 0.23);
@@ -51,34 +51,28 @@ fn action_profile_migration_round_trip_and_section_reset() -> io::Result<()> {
             .bindings
             .is_empty()
     );
-    game_actions::assign(
-        &mut settings.keyboard_actions,
-        "settings",
+    settings.selected_device = None;
+    settings.keyboard_mode = ControlsMode::Advanced;
+    let mut editor = ControlsEditor::new();
+    editor.assign(
+        &mut settings,
+        BindingEditTarget::Advanced("settings".into()),
+        BindingSource::Keyboard,
         Some(PhysicalBinding::Key("KeyZ".into())),
-        true,
-    )
-    .unwrap();
-    reset_section(
-        &mut settings.keyboard_actions,
-        &game_actions::keyboard_defaults(),
-        ActionGroup::Overworld,
+        false,
     );
+    editor.resolve_conflict(&mut settings, true);
+    editor.reset_group(&mut settings, ActionGroup::Overworld);
     assert!(
         settings
-            .keyboard_actions
-            .iter()
-            .find(|b| b.action == "settings")
-            .unwrap()
-            .bindings
+            .action_assignment("settings", BindingSource::Keyboard)
+            .0
             .is_empty()
     );
     assert_eq!(
         settings
-            .keyboard_actions
-            .iter()
-            .find(|b| b.action == "kick")
-            .unwrap()
-            .bindings,
+            .action_assignment("kick", BindingSource::Keyboard)
+            .0,
         vec![PhysicalBinding::Key("KeyZ".into())]
     );
     fs::remove_file(path)?;
@@ -96,17 +90,16 @@ fn saved_bindings_gain_actions_added_later() -> io::Result<()> {
         .retain(|binding| binding.action != "open_camp" && binding.action != "open_map");
     std::fs::write(&path, serde_json::to_vec(&old).map_err(io::Error::other)?)?;
     let loaded = GameSettings::read(&path)?;
-    let camp = loaded
-        .keyboard_actions
-        .iter()
-        .find(|binding| binding.action == "open_camp")
-        .ok_or_else(|| io::Error::other("open_camp not migrated"))?;
-    assert_eq!(camp.bindings, vec![PhysicalBinding::Key("KeyS".into())]);
-    assert!(
+    let camp = loaded.resolve_keyboard(InputContext::Overworld, &["KeyS".into()]);
+    assert_eq!(
+        camp.held & Ps2Button::Triangle.bit(),
+        Ps2Button::Triangle.bit()
+    );
+    assert_eq!(
         loaded
-            .keyboard_actions
-            .iter()
-            .any(|binding| binding.action == "open_map")
+            .action_assignment("open_map", BindingSource::Keyboard)
+            .0,
+        vec![PhysicalBinding::Key("KeyE".into())]
     );
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
@@ -336,33 +329,1212 @@ fn remembered_source_toggle_and_game_audio_defaults() {
     let old: Result<GameSettings, _> = serde_json::from_str("{}");
     assert!(old.is_ok_and(|s| s.remember_boot_source && s.audio_device.is_none()));
 }
+
+fn controller_fixture(kind: DeviceKind) -> ControllerDeviceView {
+    let (id, name, axes, buttons, vendor, product) = match kind {
+        DeviceKind::Xbox => (
+            "xinput:0",
+            "XInput Controller 1",
+            vec![0, 1, 2, 3, 4, 5],
+            (0..10).collect(),
+            None,
+            None,
+        ),
+        DeviceKind::DualShock4 => (
+            "directinput:ds4",
+            "Wireless Controller",
+            vec![0, 1, 2, 3, 4, 5],
+            (0..14).collect(),
+            Some(0x054c),
+            Some(0x09cc),
+        ),
+        DeviceKind::DualSense => (
+            "directinput:dualsense",
+            "Wireless Controller",
+            vec![0, 1, 2, 3, 4, 5],
+            (0..15).collect(),
+            Some(0x054c),
+            Some(0x0ce6),
+        ),
+        DeviceKind::Generic => (
+            "directinput:sparse",
+            "Custom Pad",
+            vec![0, 5],
+            vec![7],
+            None,
+            None,
+        ),
+    };
+    let mut raw_axes = vec![0.0; 8];
+    for index in &axes {
+        if kind.trigger_name(*index).is_some() {
+            raw_axes[*index] = -1.0;
+        }
+    }
+    ControllerDeviceView {
+        id: id.into(),
+        name: name.into(),
+        kind,
+        vendor_id: vendor,
+        product_id: product,
+        connected: true,
+        buttons: vec![false; 128],
+        axes: raw_axes,
+        hats: vec![None; 4],
+        available_axes: axes,
+        available_buttons: buttons,
+        available_hats: if kind == DeviceKind::Generic {
+            vec![2]
+        } else {
+            vec![0]
+        },
+    }
+}
+fn settings_with_controller(device: &ControllerDeviceView) -> GameSettings {
+    GameSettings {
+        selected_device: Some(device.id.clone()),
+        profiles: vec![ControllerProfile::for_device(device)],
+        ..Default::default()
+    }
+}
 #[test]
-fn saved_profile_takes_precedence_and_cancel_reopens_saved_mapping() {
-    let mut custom = ControllerProfile::unmapped("recognized".into());
-    custom.buttons[6].button = Some(42);
-    let saved = GameSettings {
-        selected_device: Some("recognized".into()),
-        profiles: vec![custom],
+fn fresh_controller_initialization_uses_the_standard_simple_ps2_profile_once() {
+    for kind in [
+        DeviceKind::Xbox,
+        DeviceKind::DualShock4,
+        DeviceKind::DualSense,
+    ] {
+        let mut device = controller_fixture(kind);
+        // Discovery membership establishes attachment before the host has
+        // selected/polled this device and set its live connected flag.
+        device.connected = false;
+        let mut settings = GameSettings::default();
+        assert!(!settings.controls_initialized);
+        assert!(settings.initialize_connected_controller(std::slice::from_ref(&device)));
+        assert!(settings.controls_initialized);
+        assert_eq!(
+            settings.selected_device.as_deref(),
+            Some(device.id.as_str())
+        );
+        assert_eq!(settings.controls_mode(), ControlsMode::Simple);
+        assert_eq!(
+            settings.selected_profile().unwrap(),
+            &ControllerProfile::for_device(&device)
+        );
+        assert_eq!(
+            settings
+                .resolve_keyboard(InputContext::Menus, &["KeyZ".into()])
+                .held,
+            Ps2Button::Cross.bit()
+        );
+        let retained = settings.clone();
+        let another = controller_fixture(DeviceKind::Generic);
+        assert!(!settings.initialize_connected_controller(&[another]));
+        assert!(!settings.initialize_connected_controller(&[]));
+        assert_eq!(settings, retained);
+    }
+}
+#[test]
+fn fresh_keyboard_only_settings_wait_for_the_first_attached_controller() {
+    let mut settings = GameSettings::default();
+    let keyboard = settings.clone();
+    assert!(!settings.initialize_connected_controller(&[]));
+    assert_eq!(settings, keyboard);
+    assert_eq!(settings.controls_mode(), ControlsMode::Simple);
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyI".into()])
+            .sticks[1],
+        -1.0
+    );
+    let device = controller_fixture(DeviceKind::Xbox);
+    assert!(settings.initialize_connected_controller(&[device]));
+}
+#[test]
+fn initialization_preserves_explicit_keyboard_only_and_existing_custom_profiles() {
+    let device = controller_fixture(DeviceKind::Xbox);
+    let mut editor = ControlsEditor::new();
+    let mut keyboard_only = GameSettings::default();
+    assert!(editor.select_device(&mut keyboard_only, None));
+    assert!(keyboard_only.controls_initialized);
+    let preserved = keyboard_only.clone();
+    assert!(!keyboard_only.initialize_connected_controller(std::slice::from_ref(&device)));
+    assert_eq!(keyboard_only, preserved);
+    let bytes = serde_json::to_vec(&keyboard_only).unwrap();
+    let mut reloaded = GameSettings::from_json_bytes(&bytes).unwrap();
+    assert!(!reloaded.initialize_connected_controller(std::slice::from_ref(&device)));
+    assert_eq!(reloaded, keyboard_only);
+
+    let mut customized = settings_with_controller(&device);
+    customized.profiles[0].mode = ControlsMode::Advanced;
+    customized.profiles[0].keyboard_overrides = vec![ActionBinding {
+        action: "menu_confirm".into(),
+        bindings: vec![PhysicalBinding::Key("KeyV".into())],
+    }];
+    let preserved = customized.clone();
+    let other = controller_fixture(DeviceKind::DualSense);
+    assert!(!customized.initialize_connected_controller(&[other]));
+    assert_eq!(customized, preserved);
+    assert_eq!(
+        customized.selected_device.as_deref(),
+        Some(device.id.as_str())
+    );
+
+    let mut custom_keys = GameSettings::default();
+    custom_keys.keyboard_mode = ControlsMode::Advanced;
+    custom_keys.keyboard_actions = customized.profiles[0].keyboard_overrides.clone();
+    let preserved = custom_keys.clone();
+    assert!(!custom_keys.initialize_connected_controller(&[device]));
+    assert_eq!(custom_keys, preserved);
+}
+#[test]
+fn older_saved_none_selection_is_established_instead_of_auto_initialized() {
+    let mut old = serde_json::to_value(GameSettings::default()).unwrap();
+    old.as_object_mut().unwrap().remove("controls_initialized");
+    let mut settings = GameSettings::from_json_bytes(&serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(settings.controls_initialized);
+    assert!(!settings.initialize_connected_controller(&[controller_fixture(DeviceKind::Xbox)]));
+    assert!(settings.selected_device.is_none());
+}
+#[test]
+fn restore_controls_defaults_selects_simple_ps2_and_keeps_inactive_overrides() {
+    let mut device = controller_fixture(DeviceKind::DualSense);
+    device.connected = false;
+    let mut settings = settings_with_controller(&device);
+    let retained_controller = vec![ActionBinding {
+        action: "kick".into(),
+        bindings: vec![PhysicalBinding::Button(3)],
+    }];
+    let retained_keyboard = vec![ActionBinding {
+        action: "menu_confirm".into(),
+        bindings: vec![PhysicalBinding::Key("KeyV".into())],
+    }];
+    {
+        let profile = settings.selected_profile_mut().unwrap();
+        profile.mode = ControlsMode::Advanced;
+        profile.actions = Some(retained_controller.clone());
+        profile.keyboard_overrides = retained_keyboard.clone();
+        profile.base_mapping.as_mut().unwrap().buttons[0].keyboard = Some("KeyC".into());
+        profile.stick_deadzone = 0.8;
+        profile.trigger_deadzone = 0.7;
+        profile.direction_threshold = 0.6;
+    }
+    let another = controller_fixture(DeviceKind::Xbox);
+    settings
+        .profiles
+        .push(ControllerProfile::for_device(&another));
+    let retained_other = settings.profiles[1].clone();
+    let mut editor = ControlsEditor::new();
+    assert!(editor.restore_controls_defaults(&mut settings, &[another, device.clone()]));
+    assert_eq!(
+        settings.selected_device.as_deref(),
+        Some(device.id.as_str())
+    );
+    assert!(settings.controls_initialized);
+    assert_eq!(settings.controls_mode(), ControlsMode::Simple);
+    let expected = ControllerProfile::for_device(&device);
+    let profile = settings.selected_profile().unwrap();
+    assert_eq!(profile.base_mapping, expected.base_mapping);
+    assert_eq!(profile.stick_deadzone, expected.stick_deadzone);
+    assert_eq!(profile.trigger_deadzone, expected.trigger_deadzone);
+    assert_eq!(profile.direction_threshold, expected.direction_threshold);
+    assert_eq!(profile.actions, Some(retained_controller));
+    assert_eq!(profile.keyboard_overrides, retained_keyboard);
+    assert_eq!(settings.profiles[1], retained_other);
+    assert!(editor.waiting_for_release());
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Menus, &["KeyZ".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Menus, &["KeyV".into()])
+            .held,
+        0
+    );
+}
+#[test]
+fn restore_controls_defaults_uses_an_attached_controller_and_recovers_missing_base() {
+    let device = controller_fixture(DeviceKind::Xbox);
+    let mut settings = GameSettings {
+        controls_initialized: true,
+        keyboard_mode: ControlsMode::Advanced,
+        selected_device: Some("missing-controller".into()),
         ..Default::default()
     };
-    let mut editor = GameSettingsEditor::new(saved);
-    editor.open();
+    let mut editor = ControlsEditor::new();
+    assert!(editor.restore_controls_defaults(&mut settings, std::slice::from_ref(&device)));
     assert_eq!(
-        editor
-            .draft_settings()
-            .selected_profile()
-            .and_then(|p| p.buttons[6].button),
-        Some(42)
+        settings.selected_device.as_deref(),
+        Some(device.id.as_str())
     );
-    editor.draft.profiles[0].buttons[6].button = Some(7);
-    editor.cancel();
-    assert!(!editor.is_open());
-    editor.open();
     assert_eq!(
-        editor
-            .draft_settings()
-            .selected_profile()
-            .and_then(|p| p.buttons[6].button),
-        Some(42)
+        settings.selected_profile().unwrap(),
+        &ControllerProfile::for_device(&device)
     );
+    assert_eq!(settings.controls_mode(), ControlsMode::Simple);
+    assert!(!settings.initialize_connected_controller(&[]));
+    assert_eq!(
+        settings.selected_device.as_deref(),
+        Some(device.id.as_str())
+    );
+    let profile = settings.selected_profile_mut().unwrap();
+    profile.mode = ControlsMode::Advanced;
+    profile.base_mapping = None;
+    assert!(editor.restore_controls_defaults(&mut settings, &[device.clone()]));
+    assert_eq!(
+        settings.selected_profile().unwrap().base_mapping,
+        ControllerProfile::for_device(&device).base_mapping
+    );
+    assert_eq!(settings.controls_mode(), ControlsMode::Simple);
+
+    let mut keyboard = GameSettings::default();
+    keyboard.keyboard_mode = ControlsMode::Advanced;
+    keyboard.keyboard_base = None;
+    assert!(editor.restore_controls_defaults(&mut keyboard, &[]));
+    assert!(keyboard.selected_device.is_none());
+    assert_eq!(keyboard.controls_mode(), ControlsMode::Simple);
+    assert_eq!(keyboard.keyboard_base, Some(Ps2Mapping::keyboard_default()));
+}
+#[test]
+fn unknown_controller_defaults_never_dispatch_keyboard_columns_as_controller_inputs() {
+    let device = controller_fixture(DeviceKind::Generic);
+    let mut settings = GameSettings::default();
+    let mut editor = ControlsEditor::new();
+    assert!(editor.restore_controls_defaults(&mut settings, std::slice::from_ref(&device)));
+    assert_eq!(settings.controls_mode(), ControlsMode::Simple);
+    let base = settings.controls_base().unwrap();
+    assert!(base.buttons.iter().all(|row| row.controller.is_none()));
+    assert!(base.axes.iter().all(|row| row.controller.is_none()));
+    let mut raw_buttons = device.buttons.clone();
+    raw_buttons[7] = true;
+    let input = settings.resolve_controller(
+        InputContext::Menus,
+        &raw_buttons,
+        &[1.0, 0.0, 0.0, 0.0, 0.0, -1.0],
+        &[None, None, Some(0)],
+    );
+    assert_eq!(input.held, 0);
+    assert_eq!(input.sticks, [0.0; 4]);
+    assert_eq!(input.pressure, [0; 12]);
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Menus, &["KeyZ".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+}
+#[test]
+fn simple_keyboard_covers_the_entire_pad_in_every_context() {
+    let settings = GameSettings::default();
+    let keys: Vec<_> = settings
+        .keyboard_base
+        .as_ref()
+        .unwrap()
+        .buttons
+        .iter()
+        .filter_map(|b| b.keyboard.clone())
+        .collect();
+    for context in [
+        InputContext::Overworld,
+        InputContext::Menus,
+        InputContext::FreeCursor,
+        InputContext::DialogueEvents,
+        InputContext::DebugEntry,
+    ] {
+        assert_eq!(settings.resolve_keyboard(context, &keys).held, u16::MAX);
+        for axis in Ps2Axis::ALL {
+            let row = settings
+                .keyboard_base
+                .as_ref()
+                .unwrap()
+                .axes
+                .iter()
+                .find(|a| a.target == axis)
+                .unwrap();
+            let negative = row.negative_key.clone().unwrap();
+            let positive = row.positive_key.clone().unwrap();
+            assert_eq!(
+                settings
+                    .resolve_keyboard(context, &[negative.clone()])
+                    .sticks[axis.index()],
+                -1.0
+            );
+            assert_eq!(
+                settings
+                    .resolve_keyboard(context, &[positive.clone()])
+                    .sticks[axis.index()],
+                1.0
+            );
+            assert_eq!(
+                settings
+                    .resolve_keyboard(context, &[negative, positive])
+                    .sticks[axis.index()],
+                0.0
+            );
+        }
+    }
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["F1".into()])
+            .applications,
+        vec![game_actions::ApplicationAction::Settings]
+    );
+    assert_eq!(Ps2Target::all().len(), 28);
+}
+#[test]
+fn controller_base_uses_reported_layout_and_continuous_trigger_pressure() {
+    for kind in [
+        DeviceKind::Xbox,
+        DeviceKind::DualShock4,
+        DeviceKind::DualSense,
+    ] {
+        let mut device = controller_fixture(kind);
+        let settings = settings_with_controller(&device);
+        let cross = if kind == DeviceKind::Xbox { 0 } else { 1 };
+        device.buttons[cross] = true;
+        let right_y = if kind == DeviceKind::Xbox { 3 } else { 5 };
+        device.axes[right_y] = -1.0;
+        let left_trigger = if kind == DeviceKind::Xbox { 4 } else { 3 };
+        device.axes[left_trigger] = -0.9;
+        for context in [
+            InputContext::Overworld,
+            InputContext::Menus,
+            InputContext::DialogueEvents,
+            InputContext::DebugEntry,
+        ] {
+            let resolved =
+                settings.resolve_controller(context, &device.buttons, &device.axes, &device.hats);
+            assert_eq!(resolved.held, Ps2Button::Cross.bit());
+            assert_eq!(resolved.sticks[3], -1.0);
+            assert_eq!(resolved.pressure[6], 255);
+            assert!(resolved.pressure[10] > 0);
+        }
+    }
+}
+#[test]
+fn modes_retain_overrides_and_simple_edits_update_only_inherited_actions() {
+    let device = controller_fixture(DeviceKind::Xbox);
+    let mut settings = settings_with_controller(&device);
+    let mut editor = ControlsEditor::new();
+    assert!(editor.set_mode(&mut settings, ControlsMode::Advanced));
+    assert!(editor.assign(
+        &mut settings,
+        BindingEditTarget::Advanced("kick".into()),
+        BindingSource::Keyboard,
+        Some(PhysicalBinding::Key("KeyV".into())),
+        false
+    ));
+    let custom = settings
+        .selected_profile()
+        .unwrap()
+        .keyboard_overrides
+        .clone();
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyV".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyZ".into()])
+            .held,
+        0
+    );
+    assert!(editor.set_mode(&mut settings, ControlsMode::Simple));
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyV".into()])
+            .held,
+        0
+    );
+    assert!(editor.assign(
+        &mut settings,
+        BindingEditTarget::Simple(Ps2Target::Button(Ps2Button::Cross)),
+        BindingSource::Keyboard,
+        Some(PhysicalBinding::Key("KeyC".into())),
+        false
+    ));
+    assert_eq!(
+        settings.action_assignment("menu_confirm", BindingSource::Keyboard),
+        (vec![PhysicalBinding::Key("KeyC".into())], true)
+    );
+    assert_eq!(
+        settings.action_assignment("kick", BindingSource::Keyboard),
+        (vec![PhysicalBinding::Key("KeyV".into())], false)
+    );
+    assert_eq!(
+        settings.selected_profile().unwrap().keyboard_overrides,
+        custom
+    );
+    assert!(editor.set_mode(&mut settings, ControlsMode::Advanced));
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyV".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Menus, &["KeyC".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+}
+#[test]
+fn advanced_multiple_bindings_conflict_replacement_and_inheritance_are_contextual() {
+    let mut settings = GameSettings::default();
+    let mut editor = ControlsEditor::new();
+    editor.set_mode(&mut settings, ControlsMode::Advanced);
+    let target = BindingEditTarget::Advanced("kick".into());
+    assert!(editor.assign(
+        &mut settings,
+        target.clone(),
+        BindingSource::Keyboard,
+        Some(PhysicalBinding::Key("KeyV".into())),
+        false
+    ));
+    assert!(editor.assign(
+        &mut settings,
+        target.clone(),
+        BindingSource::Keyboard,
+        Some(PhysicalBinding::Key("KeyB".into())),
+        true
+    ));
+    assert_eq!(
+        settings
+            .action_assignment("kick", BindingSource::Keyboard)
+            .0
+            .len(),
+        2
+    );
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyV".into(), "KeyB".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+    assert!(!editor.assign(
+        &mut settings,
+        target,
+        BindingSource::Keyboard,
+        Some(PhysicalBinding::Key("KeyX".into())),
+        false
+    ));
+    assert_eq!(
+        editor.pending_conflict().unwrap().conflicts,
+        vec![BindingEditTarget::Advanced("interact".into())]
+    );
+    assert!(editor.resolve_conflict(&mut settings, true));
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyX".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Menus, &["KeyX".into()])
+            .held,
+        Ps2Button::Circle.bit()
+    );
+    assert!(
+        !settings
+            .action_assignment("interact", BindingSource::Keyboard)
+            .1
+    );
+    assert!(editor.inherit(&mut settings, "kick", BindingSource::Keyboard));
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyZ".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+}
+#[test]
+fn group_and_mode_resets_preserve_the_other_mapping_layer() {
+    let device = controller_fixture(DeviceKind::Xbox);
+    let mut settings = settings_with_controller(&device);
+    let mut editor = ControlsEditor::new();
+    editor.assign(
+        &mut settings,
+        BindingEditTarget::Simple(Ps2Target::Button(Ps2Button::Cross)),
+        BindingSource::Keyboard,
+        Some(PhysicalBinding::Key("KeyC".into())),
+        false,
+    );
+    let base = settings.controls_base().cloned();
+    editor.set_mode(&mut settings, ControlsMode::Advanced);
+    editor.assign(
+        &mut settings,
+        BindingEditTarget::Advanced("kick".into()),
+        BindingSource::Keyboard,
+        Some(PhysicalBinding::Key("KeyV".into())),
+        false,
+    );
+    editor.assign(
+        &mut settings,
+        BindingEditTarget::Advanced("menu_confirm".into()),
+        BindingSource::Keyboard,
+        Some(PhysicalBinding::Key("KeyB".into())),
+        false,
+    );
+    editor.reset_group(&mut settings, ActionGroup::Overworld);
+    assert!(
+        settings
+            .action_assignment("kick", BindingSource::Keyboard)
+            .1
+    );
+    assert!(
+        !settings
+            .action_assignment("menu_confirm", BindingSource::Keyboard)
+            .1
+    );
+    assert_eq!(settings.controls_base().cloned(), base);
+    let advanced = settings
+        .selected_profile()
+        .unwrap()
+        .keyboard_overrides
+        .clone();
+    editor.set_mode(&mut settings, ControlsMode::Simple);
+    editor.reset_current_mode(&mut settings, Some(&device));
+    assert_eq!(
+        settings.selected_profile().unwrap().keyboard_overrides,
+        advanced
+    );
+    editor.set_mode(&mut settings, ControlsMode::Advanced);
+    settings.reset_current_controls_mode();
+    assert!(
+        settings
+            .selected_profile()
+            .unwrap()
+            .keyboard_overrides
+            .is_empty()
+    );
+    assert!(settings.controls_base().is_some());
+}
+#[test]
+fn legacy_custom_contexts_migrate_without_inventing_a_missing_base() {
+    let mut profile = ControllerProfile::unmapped("legacy".into());
+    profile.base_mapping = None;
+    profile.actions = Some(vec![ActionBinding {
+        action: "kick".into(),
+        bindings: vec![PhysicalBinding::Button(42)],
+    }]);
+    let old = serde_json::json!({"binding_version":2,"selected_device":"legacy","profiles":[profile],"keyboard_actions":game_actions::keyboard_defaults()});
+    let loaded = GameSettings::from_json_bytes(&serde_json::to_vec(&old).unwrap()).unwrap();
+    assert_eq!(loaded.controls_mode(), ControlsMode::Advanced);
+    assert!(loaded.controls_base().is_none());
+    assert_eq!(
+        loaded
+            .resolve_keyboard(InputContext::Overworld, &["KeyZ".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+    assert_eq!(
+        loaded
+            .resolve_keyboard(InputContext::Overworld, &["KeyJ".into()])
+            .sticks,
+        [0.0; 4]
+    );
+    let mut buttons = vec![false; 128];
+    buttons[42] = true;
+    assert_eq!(
+        loaded
+            .resolve_controller(InputContext::Overworld, &buttons, &[], &[])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+    let mut draft = loaded.clone();
+    let mut editor = ControlsEditor::new();
+    let _rows = editor.advanced_rows(&draft, ActionGroup::Overworld, None);
+    assert_eq!(draft, loaded);
+    assert!(!editor.set_mode(&mut draft, ControlsMode::Simple));
+    assert_eq!(draft, loaded);
+    editor.choose_base_preset(&mut draft, None);
+    assert!(editor.set_mode(&mut draft, ControlsMode::Simple));
+    editor.set_mode(&mut draft, ControlsMode::Advanced);
+    assert_eq!(
+        draft
+            .resolve_controller(InputContext::Overworld, &buttons, &[], &[])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+}
+#[test]
+fn current_mapping_layers_round_trip_and_keyboard_customization_is_profile_specific() {
+    let device = controller_fixture(DeviceKind::DualSense);
+    let mut settings = settings_with_controller(&device);
+    let mut editor = ControlsEditor::new();
+    editor.set_mode(&mut settings, ControlsMode::Advanced);
+    editor.assign(
+        &mut settings,
+        BindingEditTarget::Advanced("kick".into()),
+        BindingSource::Keyboard,
+        Some(PhysicalBinding::Key("KeyV".into())),
+        false,
+    );
+    let bytes = serde_json::to_vec(&settings).unwrap();
+    let loaded = GameSettings::from_json_bytes(&bytes).unwrap();
+    assert_eq!(loaded, settings);
+    editor.select_device(&mut settings, None);
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyZ".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyV".into()])
+            .held,
+        0
+    );
+    editor.select_device(&mut settings, Some(&device));
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyV".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+}
+#[test]
+fn capture_requires_neutral_and_release_and_disconnect_never_commits_a_binding() {
+    let mut device = controller_fixture(DeviceKind::Xbox);
+    let mut settings = settings_with_controller(&device);
+    let mut editor = ControlsEditor::new();
+    let target = BindingEditTarget::Simple(Ps2Target::Button(Ps2Button::Cross));
+    editor.begin_capture(target.clone(), BindingSource::Controller, false);
+    device.buttons[0] = true;
+    assert!(!editor.poll_capture(&mut settings, &[device.clone()]));
+    assert!(editor.waiting_for_release());
+    device.buttons[0] = false;
+    editor.poll_capture(&mut settings, &[device.clone()]);
+    device.buttons[0] = true;
+    assert!(editor.poll_capture(&mut settings, &[device.clone()]));
+    assert!(editor.waiting_for_release());
+    assert!(!editor.poll_capture(&mut settings, &[device.clone()]));
+    device.buttons[0] = false;
+    editor.poll_capture(&mut settings, &[device.clone()]);
+    assert!(!editor.waiting_for_release());
+    let before = settings.clone();
+    editor.begin_capture(target, BindingSource::Controller, false);
+    device.connected = false;
+    assert!(!editor.poll_capture(&mut settings, &[device]));
+    assert!(!editor.capturing());
+    assert_eq!(settings, before);
+    assert!(editor.error.contains("disconnected"));
+}
+#[test]
+fn held_keyboard_and_escape_capture_remain_recoverable() {
+    let mut settings = GameSettings::default();
+    let mut editor = ControlsEditor::new();
+    let before = settings.clone();
+    editor.observe_keys(&["KeyC".into()]);
+    editor.begin_capture(
+        BindingEditTarget::Simple(Ps2Target::Button(Ps2Button::Cross)),
+        BindingSource::Keyboard,
+        false,
+    );
+    editor.poll_capture(&mut settings, &[]);
+    assert!(!editor.capture_keyboard(&mut settings, "KeyC".into()));
+    assert_eq!(settings, before);
+    editor.observe_keys(&[]);
+    editor.poll_capture(&mut settings, &[]);
+    assert!(editor.capture_keyboard(&mut settings, "KeyC".into()));
+    assert!(editor.waiting_for_release());
+    editor.observe_keys(&[]);
+    editor.poll_capture(&mut settings, &[]);
+    let changed = settings.clone();
+    editor.begin_capture(
+        BindingEditTarget::Simple(Ps2Target::Button(Ps2Button::Cross)),
+        BindingSource::Keyboard,
+        false,
+    );
+    editor.capture_keyboard(&mut settings, "Escape".into());
+    assert!(!editor.capturing());
+    assert_eq!(settings, changed);
+    assert!(!editor.assign(
+        &mut settings,
+        BindingEditTarget::Simple(Ps2Target::Button(Ps2Button::Circle)),
+        BindingSource::Keyboard,
+        Some(PhysicalBinding::Key("F1".into())),
+        false
+    ));
+    assert!(editor.error.contains("reserved"));
+}
+#[test]
+fn physical_labels_use_exposed_layout_never_the_assigned_ps2_target() {
+    let xbox = controller_fixture(DeviceKind::Xbox);
+    let ds4 = controller_fixture(DeviceKind::DualShock4);
+    let ds = controller_fixture(DeviceKind::DualSense);
+    assert_eq!(
+        PhysicalBinding::Button(2).label_for_device(Some(&xbox)),
+        "X"
+    );
+    assert_eq!(
+        PhysicalBinding::Button(1).label_for_device(Some(&ds)),
+        "Cross"
+    );
+    assert_eq!(
+        PhysicalBinding::Button(8).label_for_device(Some(&ds4)),
+        "Share"
+    );
+    assert_eq!(
+        PhysicalBinding::Button(8).label_for_device(Some(&ds)),
+        "Create"
+    );
+    assert_eq!(
+        PhysicalBinding::Button(9).label_for_device(Some(&ds)),
+        "Options"
+    );
+    assert_eq!(
+        PhysicalBinding::Axis {
+            index: 5,
+            invert: false
+        }
+        .label_for_device(Some(&ds)),
+        "Right Stick Vertical"
+    );
+    assert_eq!(
+        PhysicalBinding::Axis {
+            index: 3,
+            invert: false
+        }
+        .label_for_device(Some(&ds)),
+        "L2"
+    );
+    let generic = controller_fixture(DeviceKind::Generic);
+    assert_eq!(
+        PhysicalBinding::Button(7).label_for_device(Some(&generic)),
+        "Button 7"
+    );
+    assert_eq!(
+        PhysicalBinding::Hat {
+            index: 2,
+            direction: 9000
+        }
+        .label_for_device(Some(&generic)),
+        "Hat 2 right"
+    );
+    let mut sparse = ds.clone();
+    sparse.available_buttons = vec![42];
+    sparse.available_axes = vec![7];
+    assert_eq!(
+        PhysicalBinding::Button(1).label_for_device(Some(&sparse)),
+        "Button 1"
+    );
+    assert_eq!(
+        PhysicalBinding::Axis {
+            index: 3,
+            invert: false
+        }
+        .label_for_device(Some(&sparse)),
+        "Axis 3"
+    );
+    let mut settings = settings_with_controller(&xbox);
+    let mut editor = ControlsEditor::new();
+    assert!(!editor.assign(
+        &mut settings,
+        BindingEditTarget::Simple(Ps2Target::Button(Ps2Button::Cross)),
+        BindingSource::Controller,
+        Some(PhysicalBinding::Button(2)),
+        false
+    ));
+    editor.resolve_conflict(&mut settings, true);
+    let cross = editor
+        .simple_rows(&settings, Some(&xbox))
+        .into_iter()
+        .find(|r| r.target == BindingEditTarget::Simple(Ps2Target::Button(Ps2Button::Cross)))
+        .unwrap();
+    assert_eq!(cross.controller, "X");
+    assert_eq!(cross.label, "Cross");
+}
+#[test]
+fn sony_trigger_capture_keeps_real_pressure_threshold_and_noise_is_ignored() {
+    let mut device = controller_fixture(DeviceKind::DualShock4);
+    let mut settings = settings_with_controller(&device);
+    let mut editor = ControlsEditor::new();
+    editor.begin_capture(
+        BindingEditTarget::Simple(Ps2Target::Button(Ps2Button::L2)),
+        BindingSource::Controller,
+        false,
+    );
+    editor.poll_capture(&mut settings, &[device.clone()]);
+    device.axes[0] = 0.1;
+    assert!(!editor.poll_capture(&mut settings, &[device.clone()]));
+    device.buttons[6] = true;
+    device.axes[3] = 0.4;
+    assert!(editor.poll_capture(&mut settings, &[device.clone()]));
+    assert_eq!(
+        settings
+            .controls_base()
+            .unwrap()
+            .binding(Ps2Target::Button(Ps2Button::L2), BindingSource::Controller),
+        Some(PhysicalBinding::Trigger(3))
+    );
+}
+#[test]
+fn calibration_axis_override_is_applied_once_and_threshold_is_real() {
+    let mut device = controller_fixture(DeviceKind::Xbox);
+    let mut settings = settings_with_controller(&device);
+    let mut editor = ControlsEditor::new();
+    editor.set_mode(&mut settings, ControlsMode::Advanced);
+    assert!(editor.assign(
+        &mut settings,
+        BindingEditTarget::Advanced("movement_y".into()),
+        BindingSource::Controller,
+        Some(PhysicalBinding::Axis {
+            index: 6,
+            invert: true
+        }),
+        false
+    ));
+    assert!(editor.set_calibration(&mut settings, 0.3, 0.2, 0.7));
+    device.axes[0] = 0.4;
+    device.axes[6] = 0.5;
+    let result = settings.resolve_controller(
+        InputContext::Overworld,
+        &device.buttons,
+        &device.axes,
+        &device.hats,
+    );
+    let mut expected = [0.4, -0.5, 0.0, 0.0];
+    game_actions::calibrate_sticks(&mut expected, 0.3);
+    assert_eq!(result.sticks, expected);
+    assert!(editor.assign(
+        &mut settings,
+        BindingEditTarget::Advanced("field_l1".into()),
+        BindingSource::Controller,
+        Some(PhysicalBinding::AxisDirection {
+            index: 7,
+            positive: true
+        }),
+        false
+    ));
+    device.axes[7] = 0.65;
+    assert_eq!(
+        settings
+            .resolve_controller(
+                InputContext::Overworld,
+                &device.buttons,
+                &device.axes,
+                &device.hats
+            )
+            .held
+            & Ps2Button::L1.bit(),
+        0
+    );
+    device.axes[7] = 0.8;
+    assert_eq!(
+        settings
+            .resolve_controller(
+                InputContext::Overworld,
+                &device.buttons,
+                &device.axes,
+                &device.hats
+            )
+            .held
+            & Ps2Button::L1.bit(),
+        Ps2Button::L1.bit()
+    );
+    assert!(!editor.set_calibration(&mut settings, f32::NAN, 0.1, 0.5));
+}
+#[test]
+fn generic_sparse_controls_offer_only_reported_slots_and_duplicate_names_are_distinguished() {
+    let generic = controller_fixture(DeviceKind::Generic);
+    let choices = physical_choices(&generic, false);
+    assert!(choices.contains(&PhysicalBinding::Button(7)));
+    assert!(!choices.contains(&PhysicalBinding::Button(0)));
+    assert!(choices.contains(&PhysicalBinding::Hat {
+        index: 2,
+        direction: 0
+    }));
+    let analog = physical_choices(&generic, true);
+    assert!(analog.contains(&PhysicalBinding::Axis {
+        index: 5,
+        invert: true
+    }));
+    assert!(!analog.contains(&PhysicalBinding::Axis {
+        index: 1,
+        invert: false
+    }));
+    let first = controller_fixture(DeviceKind::DualSense);
+    let mut second = first.clone();
+    second.id = "directinput:second-pad".into();
+    assert_eq!(first.friendly_name(), "DualSense");
+    assert_ne!(
+        first.display_name(&[first.clone(), second.clone()]),
+        second.display_name(&[first.clone(), second.clone()])
+    );
+}
+
+#[test]
+fn explicit_reselection_of_a_missing_profile_creates_it_and_preserves_keyboard_preferences() {
+    let device = controller_fixture(DeviceKind::Xbox);
+    let mut settings = GameSettings {
+        selected_device: Some(device.id.clone()),
+        keyboard_mode: ControlsMode::Advanced,
+        keyboard_actions: vec![ActionBinding {
+            action: "kick".into(),
+            bindings: vec![PhysicalBinding::Key("KeyV".into())],
+        }],
+        ..Default::default()
+    };
+    let mut editor = ControlsEditor::new();
+    let snapshot = settings.clone();
+    let _rows = editor.simple_rows(&settings, Some(&device));
+    assert_eq!(settings, snapshot);
+    assert!(editor.select_device(&mut settings, Some(&device)));
+    assert!(settings.selected_profile().is_some());
+    assert_eq!(settings.controls_mode(), ControlsMode::Advanced);
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyV".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+    let mut missing = GameSettings {
+        selected_device: Some("disconnected".into()),
+        ..Default::default()
+    };
+    editor.choose_base_preset(&mut missing, None);
+    assert!(missing.selected_profile().is_some());
+}
+#[test]
+fn legacy_aliases_and_advanced_mode_are_preserved_without_view_conversion() {
+    let mut profile = ControllerProfile::built_in("legacy-alias".into(), true, false);
+    let cross = profile
+        .buttons
+        .iter_mut()
+        .find(|b| b.target == Ps2Button::Cross)
+        .unwrap();
+    cross.hat_direction = Some(0);
+    profile.actions = Some(game_actions::migrate_controller(&profile));
+    let legacy = serde_json::json!({"binding_version":2,"selected_device":"legacy-alias","profiles":[profile],"keyboard_actions":game_actions::keyboard_defaults()});
+    let settings = GameSettings::from_json_bytes(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert_eq!(settings.controls_mode(), ControlsMode::Advanced);
+    let (cross, inherited) = settings.action_assignment("kick", BindingSource::Controller);
+    assert!(!inherited);
+    assert_eq!(
+        cross,
+        vec![
+            PhysicalBinding::Button(0),
+            PhysicalBinding::Hat {
+                index: 0,
+                direction: 0
+            }
+        ]
+    );
+    assert_eq!(
+        settings
+            .resolve_controller(InputContext::Overworld, &[], &[], &[Some(0)])
+            .held,
+        Ps2Button::Up.bit() | Ps2Button::Cross.bit()
+    );
+    let mut editor = ControlsEditor::new();
+    let snapshot = settings.clone();
+    let mut draft = settings;
+    for _ in 0..3 {
+        let _ = editor.simple_rows(&draft, None);
+        let _ = editor.advanced_rows(&draft, ActionGroup::Overworld, None);
+    }
+    assert_eq!(draft, snapshot);
+    editor.set_mode(&mut draft, ControlsMode::Simple);
+    editor.set_mode(&mut draft, ControlsMode::Advanced);
+    assert_eq!(
+        draft.action_assignment("kick", BindingSource::Controller).0,
+        cross
+    );
+}
+#[test]
+fn resetting_application_defaults_replaces_conflicting_custom_actions_without_changing_base() {
+    let mut settings = GameSettings::default();
+    let mut editor = ControlsEditor::new();
+    editor.set_mode(&mut settings, ControlsMode::Advanced);
+    let base = settings.controls_base().cloned();
+    assert!(!editor.assign(
+        &mut settings,
+        BindingEditTarget::Advanced("kick".into()),
+        BindingSource::Keyboard,
+        Some(PhysicalBinding::Key("F1".into())),
+        false
+    ));
+    editor.resolve_conflict(&mut settings, true);
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["F1".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+    editor.reset_group(&mut settings, ActionGroup::Application);
+    let result = settings.resolve_keyboard(InputContext::Overworld, &["F1".into()]);
+    assert_eq!(result.held, 0);
+    assert_eq!(
+        result.applications,
+        vec![game_actions::ApplicationAction::Settings]
+    );
+    assert_eq!(settings.controls_base().cloned(), base);
+}
+#[test]
+fn digital_axis_capture_preserves_opposite_key_and_replaces_only_conflicting_direction() {
+    let mut settings = GameSettings::default();
+    let mut editor = ControlsEditor::new();
+    editor.set_mode(&mut settings, ControlsMode::Advanced);
+    editor.begin_axis_key_capture("movement_x".into(), false);
+    editor.observe_keys(&[]);
+    editor.poll_capture(&mut settings, &[]);
+    assert!(!editor.capture_keyboard(&mut settings, "KeyK".into()));
+    assert_eq!(
+        editor.pending_conflict().unwrap().conflicts,
+        vec![BindingEditTarget::Advanced("movement_y".into())]
+    );
+    editor.resolve_conflict(&mut settings, true);
+    assert_eq!(
+        settings
+            .action_assignment("movement_x", BindingSource::Keyboard)
+            .0,
+        vec![PhysicalBinding::DigitalAxis {
+            negative: Some("KeyK".into()),
+            positive: Some("KeyL".into())
+        }]
+    );
+    assert_eq!(
+        settings
+            .action_assignment("movement_y", BindingSource::Keyboard)
+            .0,
+        vec![PhysicalBinding::DigitalAxis {
+            negative: Some("KeyI".into()),
+            positive: None
+        }]
+    );
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyK".into(), "KeyL".into()])
+            .sticks,
+        [0.0; 4]
+    );
+}
+#[test]
+fn draft_validation_rejects_invalid_mapping_shapes_and_nonfinite_calibration() {
+    let device = controller_fixture(DeviceKind::Xbox);
+    let mut settings = settings_with_controller(&device);
+    assert!(settings.validate().is_ok());
+    settings.profiles[0].direction_threshold = f32::INFINITY;
+    assert!(settings.validate().is_err());
+    settings.profiles[0].direction_threshold = 0.5;
+    settings.profiles[0].base_mapping.as_mut().unwrap().axes[0].target = Ps2Axis::LeftY;
+    assert!(settings.validate().is_err());
+}
+
+#[test]
+fn customized_legacy_keyboard_keeps_unassigned_sticks_and_context_overrides() {
+    let mut legacy = game_actions::keyboard_defaults();
+    game_actions::assign(
+        &mut legacy,
+        "kick",
+        Some(PhysicalBinding::Key("KeyV".into())),
+        false,
+    )
+    .unwrap();
+    let old = serde_json::json!({"binding_version":2,"keyboard_actions":legacy});
+    let settings = GameSettings::from_json_bytes(&serde_json::to_vec(&old).unwrap()).unwrap();
+    assert_eq!(settings.controls_mode(), ControlsMode::Advanced);
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyV".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Menus, &["KeyZ".into()])
+            .held,
+        Ps2Button::Cross.bit()
+    );
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyJ".into(), "Numpad6".into()])
+            .sticks,
+        [0.0; 4]
+    );
+}
+
+#[test]
+fn live_feedback_and_assignment_highlights_share_the_same_physical_labels() {
+    let mut device = controller_fixture(DeviceKind::Xbox);
+    let settings = settings_with_controller(&device);
+    let mut editor = ControlsEditor::new();
+    device.buttons[0] = true;
+    device.axes[4] = 0.3;
+    editor.observe_keys(&["KeyJ".into()]);
+    let feedback = editor.pressed_inputs(&device);
+    assert!(feedback.contains(&"A".into()));
+    assert!(feedback.contains(&"LT - 65%".into()));
+    assert_eq!(editor.pressed_keyboard_inputs(), vec!["J".to_owned()]);
+    let rows = editor.simple_rows(&settings, Some(&device));
+    let cross = rows
+        .iter()
+        .find(|row| row.target == BindingEditTarget::Simple(Ps2Target::Button(Ps2Button::Cross)))
+        .unwrap();
+    assert_eq!(cross.controller, "A");
+    assert!(cross.controller_active);
+    assert!(!cross.keyboard_active);
+    let left_x = rows
+        .iter()
+        .find(|row| row.target == BindingEditTarget::Simple(Ps2Target::Axis(Ps2Axis::LeftX)))
+        .unwrap();
+    assert!(left_x.keyboard_active);
+    editor.observe_keys(&["KeyJ".into(), "KeyL".into()]);
+    assert!(
+        !editor
+            .simple_rows(&settings, Some(&device))
+            .iter()
+            .find(|row| row.target == BindingEditTarget::Simple(Ps2Target::Axis(Ps2Axis::LeftX)))
+            .unwrap()
+            .keyboard_active
+    );
+    let mut first = controller_fixture(DeviceKind::DualSense);
+    first.id = "first-common-suffix".into();
+    let mut second = first.clone();
+    second.id = "second-common-suffix".into();
+    assert_ne!(
+        first.display_name(&[first.clone(), second.clone()]),
+        second.display_name(&[first.clone(), second.clone()])
+    );
+}
+
+#[test]
+fn generic_nonzero_axis_rest_does_not_trap_capture_or_accept_an_unmoved_axis() {
+    let mut device = controller_fixture(DeviceKind::Generic);
+    device.axes[5] = -1.0;
+    let mut settings = settings_with_controller(&device);
+    let mut editor = ControlsEditor::new();
+    editor.require_release();
+    editor.poll_capture(&mut settings, &[device.clone()]);
+    assert!(!editor.waiting_for_release());
+    editor.begin_capture(
+        BindingEditTarget::Simple(Ps2Target::Axis(Ps2Axis::RightY)),
+        BindingSource::Controller,
+        false,
+    );
+    editor.poll_capture(&mut settings, &[device.clone()]);
+    assert!(!editor.poll_capture(&mut settings, &[device.clone()]));
+    assert!(editor.capturing());
+    device.axes[5] = 1.0;
+    assert!(editor.poll_capture(&mut settings, &[device.clone()]));
+    assert!(editor.waiting_for_release());
+    device.axes[5] = -1.0;
+    editor.poll_capture(&mut settings, &[device.clone()]);
+    assert!(!editor.waiting_for_release());
+    editor.begin_capture(
+        BindingEditTarget::Simple(Ps2Target::Button(Ps2Button::Cross)),
+        BindingSource::Keyboard,
+        false,
+    );
+    editor.poll_capture(&mut settings, &[device.clone()]);
+    assert!(editor.capture_keyboard(&mut settings, "KeyC".into()));
 }

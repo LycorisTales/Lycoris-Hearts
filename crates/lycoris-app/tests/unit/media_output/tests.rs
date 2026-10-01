@@ -190,6 +190,105 @@ fn movie_block(epoch: u64, start_sample: u64, value: i16) -> MovieAudioBlock {
     movie_frames_block(epoch, start_sample, 1, value, MovieAudioCodec::Pcm, false)
 }
 
+#[test]
+fn listener_preview_and_rollback_preserve_event_position_and_completion() -> io::Result<()> {
+    let facts = Arc::new(FakeFacts::default());
+    let output = MediaOutput::with_sink(
+        FakeSink::new(Arc::clone(&facts), 4096),
+        MediaOutputConfig::default(),
+    );
+    let client = output.client();
+    let (mut event, _) = client.event_sink(MediaOutputConfig::default(), 1)?;
+    let selector = client.selector();
+    let mut settings = AudioSettings {
+        mute: true,
+        ..AudioSettings::default()
+    };
+    let original = client.preview_settings(&settings)?;
+    assert!(event.submit(1, &[[1000, -500]])?.accepted());
+    assert_eq!(event.cursor(), 1);
+    settings.mute = false;
+    settings.enabled = false;
+    client.set_live_settings(&settings)?;
+    assert!(event.submit(1, &[[1000, -500]])?.accepted());
+    settings.enabled = true;
+    settings.volume = 0.5;
+    client.set_live_settings(&settings)?;
+    assert!(event.submit(1, &[[1000, -500]])?.accepted());
+    client.restore_preview(original)?;
+    assert!(event.submit(1, &[[1000, -500]])?.accepted());
+    assert_eq!(
+        &*facts.samples.lock().unwrap(),
+        &[[0, 0], [0, 0], [500, -250], [1000, -500]]
+    );
+    assert_eq!(event.cursor(), 4);
+    assert_eq!(event.generation(), 1);
+    assert_eq!(client.selector(), selector);
+    assert_eq!(facts.pause_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(facts.start_calls.load(Ordering::Relaxed), 0);
+    assert!(event.finish()?);
+    assert!(event.drained()?);
+    assert_eq!(event.consumed_timeline_sample(), 4);
+    Ok(())
+}
+
+#[test]
+fn menu_child_close_and_equal_listener_reset_preserve_paused_caller_queue() -> io::Result<()> {
+    let facts = Arc::new(FakeFacts::default());
+    let output = MediaOutput::with_sink(
+        FakeSink::new(Arc::clone(&facts), 4096),
+        MediaOutputConfig::default(),
+    );
+    let client = output.client();
+    let (mut event, _) = client.event_sink(MediaOutputConfig::default(), 1)?;
+    assert!(event.submit(1, &[[1200, -600]; 1024])?.accepted());
+    event.start()?;
+    event.pause()?;
+    let caller_selector = client.selector();
+    let caller_position = event.consumed_timeline_sample();
+    let child_facts = Arc::new(FakeFacts::default());
+    let (child_client, config) = client.menu_child(MediaOutputConfig::default())?;
+    {
+        let mut child = lock_core(child_client.shared()?)?;
+        child.config = Some(config.clone());
+        child.endpoint.device_rate = 48_000;
+        child.sink = Some(Box::new(FakeSink::new(Arc::clone(&child_facts), 4096)));
+    }
+    let (mut menu, _) = child_client.event_sink(config, 1)?;
+    let preview = client.preview_settings(&AudioSettings {
+        mute: true,
+        ..AudioSettings::default()
+    })?;
+    assert!(menu.submit(1, &[[500, 500]; 800])?.accepted());
+    menu.start()?;
+    assert!(menu.finish()?);
+    drop(menu);
+    drop(child_client);
+    client.restore_preview(preview)?;
+    client.set_live_settings(&AudioSettings::default())?;
+    assert_eq!(client.selector(), caller_selector);
+    assert_eq!(event.cursor(), 1024);
+    assert_eq!(event.consumed_timeline_sample(), caller_position);
+    assert_eq!(facts.finishes.load(Ordering::Relaxed), 0);
+    assert_eq!(facts.pause_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(facts.start_calls.load(Ordering::Relaxed), 1);
+    assert!(
+        child_facts
+            .samples
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|frame| *frame == [0, 0])
+    );
+    event.start()?;
+    assert_eq!(facts.start_calls.load(Ordering::Relaxed), 2);
+    assert!(event.submit(1, &[[600, -300]; 800])?.accepted());
+    assert!(event.finish()?);
+    assert!(event.drained()?);
+    assert_eq!(event.consumed_timeline_sample(), 1824);
+    Ok(())
+}
+
 fn movie_frames_block(
     epoch: u64,
     start_sample: u64,

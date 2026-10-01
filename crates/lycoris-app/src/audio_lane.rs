@@ -16,11 +16,66 @@ pub const BLOCK_FRAMES: usize = 800;
 /// Per-frame clock samples retained. 32,768 covers nine minutes at 60 Hz.
 const MAX_SAMPLES: usize = 32_768;
 
+/// Native speaker mode: Mono, Stereo or the original SE headphone pan law.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioOutputMode {
+    Mono,
+    #[default]
+    Stereo,
+    Headphones,
+}
+
+impl AudioOutputMode {
+    pub const fn native_mode(self) -> u8 {
+        match self {
+            Self::Mono => 1,
+            Self::Stereo => 0,
+            Self::Headphones => 3,
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "mono" => Some(Self::Mono),
+            "stereo" => Some(Self::Stereo),
+            "headphones" => Some(Self::Headphones),
+            _ => None,
+        }
+    }
+
+    pub const fn setting(self) -> &'static str {
+        match self {
+            Self::Mono => "mono",
+            Self::Stereo => "stereo",
+            Self::Headphones => "headphones",
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        self.setting()
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mono => "Mono",
+            Self::Stereo => "Stereo",
+            Self::Headphones => "Headphones",
+        }
+    }
+}
+
 /// What the operator asked the audio lane to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AudioOptions {
     /// `--play-audio on|off`. Off attaches nothing and the report says so.
     pub enabled: bool,
+    /// Ordinary GUI playback retains a processing lane and silent endpoint
+    /// when disabled so Enable can preview without replaying a session.
+    pub live_controls: bool,
+    pub output_mode: AudioOutputMode,
+    /// Validated primary spoken source. Music/effects remain on game_path.
+    pub primary_voice_source: Option<PathBuf>,
+    pub primary_movie_policy: crate::audio_language::PrimaryMoviePolicy,
     /// Optional local SAC reference files in Pass1, IDCT, Pass3 order.
     /// Otherwise preparation reads verified tables from the selected game source.
     pub tables: Option<[PathBuf; 3]>,
@@ -51,6 +106,10 @@ impl Default for AudioOptions {
     fn default() -> Self {
         Self {
             enabled: false,
+            live_controls: false,
+            output_mode: AudioOutputMode::Stereo,
+            primary_voice_source: None,
+            primary_movie_policy: crate::audio_language::PrimaryMoviePolicy::ActiveSource,
             tables: None,
             mute: false,
             rate: None,
@@ -77,6 +136,10 @@ impl AudioOptions {
     pub fn from_settings(settings: &crate::config::AudioSettings) -> Self {
         Self {
             enabled: settings.enabled,
+            live_controls: true,
+            output_mode: settings.output_mode,
+            primary_voice_source: None,
+            primary_movie_policy: crate::audio_language::PrimaryMoviePolicy::ActiveSource,
             tables: settings.tables.clone(),
             mute: settings.mute,
             rate: None,
@@ -172,6 +235,10 @@ impl<K: BlockSink, S: BlockSink> DualLaneSink<K, S> {
 }
 
 impl<K: BlockSink, S: BlockSink> BlockSink for DualLaneSink<K, S> {
+    fn listener_control(&self) -> Option<lycoris_audio::device::ListenerControl> {
+        self.primary.listener_control()
+    }
+
     fn advance(&mut self) {
         self.primary.advance();
         if let Some(secondary) = self.secondary.as_mut() {
@@ -309,6 +376,7 @@ impl<K: BlockSink, S: BlockSink> BlockSink for DualLaneSink<K, S> {
 /// Open the second lane's endpoint, or say in one sentence why there is none.
 fn open_secondary_device(
     options: &AudioOptions,
+    listener: lycoris_audio::device::ListenerControl,
     notes: &mut Vec<String>,
 ) -> Option<lycoris_audio::recovery::DeviceSession> {
     let name = options.device_2.as_deref()?;
@@ -319,12 +387,15 @@ fn open_secondary_device(
         block_frames: BLOCK_FRAMES,
         timestamp_capacity: 4_096,
         allow_rate_fallback: true,
-        mute: options.mute,
-        volume: options.volume,
+        mute: false,
+        volume: lycoris_audio::recovery::UNITY_VOLUME,
         device_name: Some(std::sync::Arc::from(name)),
         policy: lycoris_audio::recovery::RecoveryPolicy::default(),
     };
-    match lycoris_audio::recovery::DeviceSession::open(config) {
+    match lycoris_audio::recovery::DeviceSession::open_with_listener(
+        config,
+        listener.fork_pcm_stage(false),
+    ) {
         Ok(session) => {
             notes.push(format!(
                 "the second audio lane opened {name:?} (audio_device_2 / --audio-device-2): \
@@ -658,10 +729,14 @@ impl AudioLane {
         generation: u64,
         output: MediaOutputClient,
     ) -> Self {
+        // This captured source also supplies native page waits. A later host
+        // preference must not make the listening lane use a different clip.
+        let mut options = options.clone();
+        options.primary_voice_source = request.primary_voice_source.clone();
         Self::attach_source_to_output(
             &request.game_path,
             request.accuracy_preview,
-            options,
+            &options,
             generation,
             output,
         )
@@ -675,7 +750,44 @@ impl AudioLane {
         generation: u64,
         output: MediaOutputClient,
     ) -> Self {
-        if !options.enabled {
+        Self::attach_source_to_output_inner(
+            game_path,
+            accuracy_preview,
+            options,
+            generation,
+            output,
+            false,
+        )
+    }
+
+    /// Source-backed menu sounds while preserving a paused caller's complete
+    /// event/movie output queue and route identity.
+    pub fn attach_menu_source_to_output(
+        game_path: &std::path::Path,
+        accuracy_preview: bool,
+        options: &AudioOptions,
+        generation: u64,
+        output: MediaOutputClient,
+    ) -> Self {
+        Self::attach_source_to_output_inner(
+            game_path,
+            accuracy_preview,
+            options,
+            generation,
+            output,
+            true,
+        )
+    }
+
+    fn attach_source_to_output_inner(
+        game_path: &std::path::Path,
+        accuracy_preview: bool,
+        options: &AudioOptions,
+        generation: u64,
+        output: MediaOutputClient,
+        menu: bool,
+    ) -> Self {
+        if !options.enabled && !options.live_controls {
             return Self::detached(
                 "--play-audio off: no audio service was attached, picture selection uses the wall \
                  clock and every audio counter below is absent rather than zero"
@@ -684,9 +796,10 @@ impl AudioLane {
         }
         let mut notes = Vec::new();
         let (delivery, inbox) = asset_channel();
-        let loader = match AssetLoader::spawn_with_second_voice_source(
+        let loader = match AssetLoader::spawn_with_voice_sources(
             game_path.to_path_buf(),
             options.tables.clone(),
+            options.primary_voice_source.clone(),
             options.voice_source_2.clone(),
             delivery.clone(),
         ) {
@@ -722,7 +835,9 @@ impl AudioLane {
         };
         let output_config = MediaOutputConfig {
             enabled: options.enabled,
+            keep_endpoint_open: options.live_controls,
             mute: options.mute,
+            output_mode: options.output_mode,
             requested_device_rate: options.rate,
             volume: options.volume,
             device_name: options.device.as_deref().map(std::sync::Arc::from),
@@ -740,7 +855,6 @@ impl AudioLane {
                 path.display()
             ));
         }
-        let secondary_device = open_secondary_device(options, &mut notes);
         let (sender, source, link) = session_publication_channel(generation);
         // The demand is declared on the producer's thread, before the batch
         // whose requests need it is sent, so the hold is in force first.
@@ -755,8 +869,22 @@ impl AudioLane {
         } else {
             MediaOutput::default().client()
         };
+        let secondary_device = match output.listener_control() {
+            Ok(listener) => open_secondary_device(options, listener, &mut notes),
+            Err(error) => {
+                notes.push(format!(
+                    "second endpoint listener controls unavailable: {error}"
+                ));
+                None
+            }
+        };
         let media_baseline = output.counters();
-        let (service, describe, rate, master) = match output.event_sink(output_config, generation) {
+        let sink = if menu {
+            output.menu_event_sink(output_config, generation)
+        } else {
+            output.event_sink(output_config, generation)
+        };
+        let (service, describe, rate, master) = match sink {
             Ok((sink, endpoint)) => {
                 if let Some(note) = endpoint.note.as_ref() {
                     notes.push(note.clone());
@@ -1007,6 +1135,49 @@ impl AudioLane {
         }
     }
 
+    /// Observe the actual menu effects renderer without starting, seeking or
+    /// resuming any stream. No attached/working output requires no wait.
+    pub(crate) fn effects_complete_after(
+        &self,
+        tick: u64,
+    ) -> io::Result<Option<std::sync::mpsc::Receiver<()>>> {
+        let Some(service) = self.service.as_ref() else {
+            return Ok(None);
+        };
+        if matches!(
+            service.state(),
+            ServiceState::Stopped | ServiceState::Failed
+        ) {
+            return Ok(None);
+        }
+        let service_tick = tick
+            .checked_add(self.tick_origin)
+            .ok_or_else(|| io::Error::other("settings effects tick overflow"))?;
+        service
+            .control()
+            .effects_complete_after(service_tick)
+            .map(Some)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_service(
+        service: AudioPlaybackService,
+        sender: SessionPublicationSender,
+        link: PublicationLink,
+    ) -> Self {
+        let mut lane = Self::detached("isolated test output".to_owned());
+        lane.clock = Some(service.clock());
+        lane.service = Some(service);
+        lane.sender = Some(sender);
+        lane.link = Some(link);
+        lane
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_service_report(&self) -> Option<&ServiceReport> {
+        self.report.as_ref()
+    }
+
     /// Natural EOF has reached the endpoint's predicted final-sample fence,
     /// or the service failed (the final report retains the error).
     #[must_use]
@@ -1255,6 +1426,48 @@ pub struct AudioHostWork {
     control: lycoris_audio::playback_service::ServiceControl,
     retained: bool,
 }
+
+/// Camp retains its global music decoder and output while the EE stays paused.
+/// Releasing this scope pauses that service before the caller's Play command,
+/// so an already debug-paused caller also keeps its original transport state.
+pub(crate) struct SettingsMusicHold {
+    control: lycoris_audio::playback_service::ServiceControl,
+    baseline: lycoris_audio::playback_service::HostAudioProgress,
+}
+
+impl SettingsMusicHold {
+    pub(crate) fn progress(&self) -> lycoris_audio::playback_service::HostAudioProgress {
+        let current = self.control.host_audio_progress();
+        lycoris_audio::playback_service::HostAudioProgress {
+            frames: current.frames.saturating_sub(self.baseline.frames),
+            music_frames: current
+                .music_frames
+                .saturating_sub(self.baseline.music_frames),
+            music_energy: current
+                .music_energy
+                .saturating_sub(self.baseline.music_energy),
+        }
+    }
+    pub(crate) fn set_paused(&self, paused: bool) {
+        let _ = if paused {
+            self.control.pause()
+        } else {
+            self.control.resume()
+        };
+    }
+}
+
+impl Drop for SettingsMusicHold {
+    fn drop(&mut self) {
+        let _ = self.control.pause();
+        self.control.set_host_hold(false);
+        let progress = self.progress();
+        eprintln!(
+            "settings.audio stage=caller-music-return held_frames={} music_frames={} music_energy={}",
+            progress.frames, progress.music_frames, progress.music_energy,
+        );
+    }
+}
 impl AudioHostWork {
     pub fn retain(&mut self) {
         self.retained = true;
@@ -1269,6 +1482,18 @@ impl Drop for AudioHostWork {
 }
 
 impl AudioSeek {
+    pub(crate) fn settings_music_hold(&self) -> io::Result<SettingsMusicHold> {
+        let baseline = self.control.host_audio_progress();
+        self.control.set_host_hold(true);
+        if let Err(error) = self.control.resume() {
+            self.control.set_host_hold(false);
+            return Err(error);
+        }
+        Ok(SettingsMusicHold {
+            control: self.control.clone(),
+            baseline,
+        })
+    }
     /// A reached audio consumer gap reported before its PCM block was submitted.
     pub fn unsupported(&self) -> Option<lycoris_audio::timeline::UnsupportedAudioEffect> {
         self.control.unsupported()

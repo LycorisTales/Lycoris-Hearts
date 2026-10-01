@@ -182,9 +182,11 @@ fn clock() -> FixedStepClock {
 
 fn play_request(preview: bool) -> PlayRequest {
     PlayRequest {
+        dialogue_mode: Default::default(),
         accuracy_preview: preview,
         // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
         voice_source_2: None,
+        primary_voice_source: None,
         dual_voice_wait: false,
         game_path: std::path::PathBuf::new(),
         file: 0,
@@ -230,6 +232,20 @@ fn preparing_worker_with_policy(
     terminal_script: bool,
     preview: bool,
 ) -> std::io::Result<Worker> {
+    let payload: Vec<u8> = [0x0144_5645u32, 0, 0]
+        .into_iter()
+        .chain(std::iter::repeat_n(0x0f, 20))
+        .chain(terminal_script.then_some(0x00))
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    preparing_worker_with_payload(epoch, payload, preview)
+}
+
+fn preparing_worker_with_payload(
+    epoch: u64,
+    payload: Vec<u8>,
+    preview: bool,
+) -> std::io::Result<Worker> {
     use lycoris_core::GameBuild;
     use lycoris_engine::{
         flags::EventFlags,
@@ -239,12 +255,6 @@ fn preparing_worker_with_policy(
     };
     struct EmptyAssets;
     impl EventAssets for EmptyAssets {}
-    let payload: Vec<u8> = [0x0144_5645u32, 0, 0]
-        .into_iter()
-        .chain(std::iter::repeat_n(0x0f, 20))
-        .chain(terminal_script.then_some(0x00))
-        .flat_map(u32::to_le_bytes)
-        .collect();
     let prepared = PreparedEvent {
         identity: PreparedIdentity {
             source_revision: "loading-test".to_owned(),
@@ -327,6 +337,78 @@ fn preparing_worker_with_policy(
         restore_audio_holds: Vec::new(),
         preparation: None,
     })
+}
+
+#[test]
+fn settings_picture_refresh_preserves_tick_digest_and_transport_ownership() -> io::Result<()> {
+    for (playing, strict_paused) in [(false, false), (true, false), (false, true)] {
+        let mut worker = preparing_worker(31)?;
+        worker.awaiting_preparation = None;
+        worker.session.as_mut().unwrap().run()?;
+        worker.playing = playing;
+        worker.strict_paused = strict_paused;
+        worker.step_budget = 2;
+        let tick = worker.session.as_ref().unwrap().tick();
+        worker.awaiting_capture = Some((31, tick));
+        let before = worker.session.as_ref().unwrap().export_replay_transcript();
+        worker.refresh_picture(31).map_err(io::Error::other)?;
+        let first = worker.mailbox.take_exact_in_epoch(tick, 31).unwrap();
+        assert_eq!(first.tick(), tick);
+        drop(first);
+        let offered = worker.mailbox.stats().offered;
+        assert!(worker.refresh_picture(30).is_err());
+        assert_eq!(worker.mailbox.stats().offered, offered);
+        worker.refresh_picture(31).map_err(io::Error::other)?;
+        let redrawn = worker.mailbox.take_exact_in_epoch(tick, 31).unwrap();
+        assert_eq!(redrawn.tick(), tick);
+        assert_eq!(
+            worker.session.as_ref().unwrap().export_replay_transcript(),
+            before
+        );
+        assert_eq!(worker.playing, playing);
+        assert_eq!(worker.strict_paused, strict_paused);
+        assert_eq!(worker.step_budget, 2);
+        assert_eq!(worker.awaiting_capture, Some((31, tick)));
+        assert_eq!(worker.epoch.load(Ordering::Acquire), 31);
+    }
+    Ok(())
+}
+
+#[test]
+fn camp_music_handoff_requires_a_paused_matching_boundary_without_executing_a_run() -> io::Result<()>
+{
+    let mut worker = preparing_worker(31)?;
+    worker.awaiting_preparation = None;
+    worker.session.as_mut().unwrap().run()?;
+    assert!(
+        worker.settings_music(31).is_err(),
+        "a live caller cannot lend audio"
+    );
+    worker.apply(TransportCommand::Pause);
+    let before = worker.session.as_ref().unwrap().export_replay_transcript();
+    let executed = worker.clock.executed();
+    let status = worker.status.lock().unwrap().clone();
+    assert!(
+        worker.settings_music(30).is_err(),
+        "a stale caller cannot lend audio"
+    );
+    assert!(
+        worker.settings_music(31).unwrap().is_none(),
+        "detached audio requires no hold"
+    );
+    assert_eq!(
+        worker.session.as_ref().unwrap().export_replay_transcript(),
+        before
+    );
+    assert_eq!(worker.clock.executed(), executed);
+    assert_eq!(worker.status.lock().unwrap().phase, status.phase);
+    assert!(!worker.playing);
+    worker.strict_paused = true;
+    assert!(
+        worker.settings_music(31).is_err(),
+        "accuracy stop cannot restart sound"
+    );
+    Ok(())
 }
 
 #[test]
@@ -1181,6 +1263,99 @@ fn map_picture_hold_stops_runs_and_debt_until_exact_acknowledgement() -> std::io
 #[test]
 fn opaque_fade_hold_stops_runs_and_debt_until_exact_acknowledgement() -> std::io::Result<()> {
     assert_transition_picture_hold(TransitionPicture::OpaqueFade)
+}
+
+#[test]
+fn movie_request_exposes_its_same_run_opaque_fade_before_picture_ownership() -> io::Result<()> {
+    let payload = [
+        0x0144_5645u32,
+        0,
+        0,
+        // Instant held black, then authored movie 6 in the same Run.
+        0x8000_0267,
+        0x0113_0000,
+        0,
+        0x0000_037c,
+        6,
+        0,
+        0,
+        0x0f,
+        0x0f,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    let mut worker = preparing_worker_with_payload(7, payload, false)?;
+    let mut movies = crate::movie_view::MovieWorkspace::default();
+    worker.movie = movies.bridge();
+    worker
+        .mailbox
+        .retire(worker.session.as_ref().unwrap().generation(), 7);
+    worker.first_picture_policy = FirstPicturePolicy::WaitForPresenter;
+    worker.finish_preparation(7, Ok(()));
+    worker.execute_one();
+    assert!(movies.script_picture_pending_or_owned());
+    assert_eq!(
+        worker.session.as_ref().unwrap().movie_state().active_id,
+        Some(6)
+    );
+    let status = worker.status.lock().unwrap().clone();
+    let tick = status.tick;
+    assert_eq!(
+        status.transition_picture_pending,
+        Some((tick, TransitionPicture::OpaqueFade))
+    );
+    let status_handle = Arc::clone(&worker.status);
+    let settings = crate::config::AppSettings::default();
+    let can_admit = || {
+        status_handle
+            .lock()
+            .unwrap()
+            .transition_picture_pending
+            .is_none()
+    };
+    movies.poll_script_requests_when(&settings, can_admit);
+    assert!(movies.script_picture_pending_or_owned());
+    assert!(!movies.has_script_owner());
+    assert_eq!(movies.script_movie_completion(), Ok(false));
+    let lease = worker.mailbox.take_exact_in_epoch(tick, 7).ok_or_else(|| {
+        io::Error::other("the movie handoff omitted its event fade picture lease")
+    })?;
+    assert_eq!(lease.tick(), tick);
+    assert!(
+        lease
+            .snapshot()
+            .fade
+            .iter()
+            .flatten()
+            .any(|corners| { corners.iter().all(|colour| colour >> 24 >= 128) })
+    );
+    let before = worker.session.as_ref().unwrap().export_replay_transcript();
+    assert!(
+        !worker.execute_one(),
+        "a movie request cannot release its fade hold"
+    );
+    assert_eq!(
+        worker.session.as_ref().unwrap().export_replay_transcript(),
+        before
+    );
+    worker.finish_transition_picture(6, tick, Ok(()));
+    assert!(worker.awaiting_transition_picture.is_some());
+    worker.finish_transition_picture(7, tick, Ok(()));
+    assert!(worker.awaiting_transition_picture.is_none());
+    movies.poll_script_requests_when(&settings, can_admit);
+    assert!(!movies.script_picture_pending_or_owned());
+    // No source was attached to this fixture. Reaching that real startup
+    // refusal proves the request was admitted only after its fade painted.
+    assert!(
+        movies
+            .script_movie_completion()
+            .unwrap_err()
+            .contains("source is not attached")
+    );
+    worker.execute_one();
+    assert!(worker.session.as_ref().unwrap().tick().0 > tick.0);
+    Ok(())
 }
 
 fn assert_transition_picture_hold(boundary: TransitionPicture) -> std::io::Result<()> {

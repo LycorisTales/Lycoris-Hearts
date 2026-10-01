@@ -1545,6 +1545,13 @@ impl TalkRuntime {
                 Ok((result::TERMINATE, false))
             }
             0x28 => {
+                // USA CTalk::_CbPlaySe 2F1440: cfg[0] voices bit0 (mode1)
+                // returns before every RMF PlaySe, including ordinary banks.
+                // No SE slot is armed, so existing authored text/wait rules
+                // remain authoritative instead of inventing a silent voice.
+                if self.config.message_speed & 1 != 0 {
+                    return Ok((0, false));
+                }
                 let channel = token.byte(2).unwrap_or(0);
                 let id = token.half(4).unwrap_or(0);
                 let speaker = self.speaker_index;

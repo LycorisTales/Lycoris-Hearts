@@ -1883,14 +1883,37 @@ impl Synth {
         };
         let placed = (i32::from(track.p7) + skew - 0x40).clamp(0, 0x7f);
         if self.speaker_mode == 3 {
-            // The surround path multiplies through a curve at `.rodata 0x5C38`;
-            // every savestate reads speaker mode 0, so it is not ported.
-            return (0, 0);
+            // Csm_ 0x1778..0x181C: Headphones uses the original 128-entry
+            // per-voice pan curve at0x5C38, with /128 instead of Stereo's /64.
+            // Packed positional volumes above bypass this curve, as native.
+            return (
+                shift_toward_zero(
+                    i32::from(HEADPHONE_PAN_TABLE[(0x7f - placed) as usize])
+                        * i32::from(voice.volume_left)
+                        * level,
+                    7,
+                )
+                .min(0x3fff) as i16,
+                shift_toward_zero(
+                    i32::from(HEADPHONE_PAN_TABLE[placed as usize])
+                        * i32::from(voice.volume_right)
+                        * level,
+                    7,
+                )
+                .min(0x3fff) as i16,
+            );
         }
-        let left = shift_toward_zero((0x7f - placed) * i32::from(voice.volume_left) * level, 6)
+        // Csm_ 0x1650: ordinary Mono uses fixed90 for each speaker factor,
+        // rather than retaining the Stereo pan or using its centre position.
+        let (pan_left, pan_right) = if self.speaker_mode == 1 {
+            (90, 90)
+        } else {
+            (0x7f - placed, placed)
+        };
+        let left = shift_toward_zero(pan_left * i32::from(voice.volume_left) * level, 6).min(0x3fff)
+            as i16;
+        let right = shift_toward_zero(pan_right * i32::from(voice.volume_right) * level, 6)
             .min(0x3fff) as i16;
-        let right =
-            shift_toward_zero(placed * i32::from(voice.volume_right) * level, 6).min(0x3fff) as i16;
         (left, right)
     }
 }
@@ -1898,3 +1921,15 @@ impl Synth {
 #[cfg(test)]
 #[path = "../tests/unit/sequencer/tests.rs"]
 mod tests;
+
+/// Retail Csm_ .rodata0x5C38, identical in English/Japanese releases.
+/// Extraction/IOP command audit: docs/native_settings_iop_output_audit.json.
+const HEADPHONE_PAN_TABLE: [u8; 128] = [
+    0, 3, 6, 9, 12, 15, 18, 22, 25, 28, 31, 34, 37, 40, 43, 47, 50, 53, 56, 59, 62, 65, 68, 71, 74,
+    77, 80, 83, 86, 89, 92, 95, 98, 101, 104, 106, 109, 112, 115, 118, 121, 123, 126, 129, 132,
+    134, 137, 140, 142, 145, 147, 150, 152, 155, 157, 160, 162, 165, 167, 170, 172, 174, 176, 179,
+    181, 183, 185, 187, 190, 192, 194, 196, 198, 200, 202, 204, 205, 207, 209, 211, 213, 214, 216,
+    218, 219, 221, 222, 224, 225, 227, 228, 230, 231, 232, 234, 235, 236, 237, 238, 239, 240, 241,
+    242, 243, 244, 245, 246, 247, 247, 248, 249, 250, 250, 251, 251, 252, 252, 253, 253, 253, 254,
+    254, 254, 254, 254, 254, 254, 255,
+];

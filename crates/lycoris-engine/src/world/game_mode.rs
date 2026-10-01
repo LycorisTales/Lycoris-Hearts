@@ -807,6 +807,37 @@ pub enum CampRequest {
     Exit,
 }
 
+/// Host-owned settings child admitted from the camp top menu. The request
+/// remains live until its matching completion; it never replaces camp state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CampSettingsRequest {
+    pub sequence: u64,
+    pub opened_tick: u64,
+}
+
+/// Camp ConfigLoop retains the parent while its native fade and child run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CampSettingsStage {
+    FadingOut,
+    Active,
+    Reinitializing,
+    Returning,
+}
+
+/// The two explicit ways to finish settings. Both return to camp; the host's
+/// New Game caller uses these outcomes separately to start or cancel setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CampSettingsOutcome {
+    End,
+    Back,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CampSettingsCompletion {
+    pub request: CampSettingsRequest,
+    pub outcome: CampSettingsOutcome,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FriendsDictionaryWrapper {
     /// Wrapper constructed after the black fade held (camp windows cleared).
@@ -1282,6 +1313,10 @@ pub struct CampMenu {
 
     party_back_clock_bits: u32,
     pub request: Option<CampRequest>,
+    pub settings_request: Option<CampSettingsRequest>,
+    pub settings_stage: Option<CampSettingsStage>,
+    settings_sequence: u64,
+    pub settings_release_pending: bool,
     pub load_started: bool,
     pub load_wait_bits: u32,
 
@@ -1342,6 +1377,10 @@ impl CampMenu {
             child_rows_clock_bits: 0.0f32.to_bits(),
             party_back_clock_bits: 0.0f32.to_bits(),
             request: None,
+            settings_request: None,
+            settings_stage: None,
+            settings_sequence: self.settings_sequence,
+            settings_release_pending: false,
             load_started: false,
             load_wait_bits: 0,
             idle_clock_bits: 0.0f32.to_bits(),
@@ -1411,6 +1450,7 @@ impl CampMenu {
     /// Cursor tag is supplied by the native-style menu input owner.
     pub fn select_tag(&mut self, tag: u8) -> bool {
         if !self.active
+            || self.settings_stage.is_some()
             || self.page != CampPage::Top
             || !(1..=6).contains(&tag)
             || self.tag_visible(tag) == Some(false)
@@ -1436,6 +1476,7 @@ impl CampMenu {
         if self.active
             && self.page == CampPage::Top
             && !self.row_points_initialized
+            && !self.settings_child_active()
             && flags.is_some()
         {
             self.reset_top_row_points();
@@ -1602,8 +1643,10 @@ impl CampMenu {
         if !self.active
             || self.kind != 3
             || self.exit_stage != 0
+            || self.settings_stage.is_some()
             || self.request == Some(CampRequest::Exit)
             || self.request == Some(CampRequest::Load)
+            || self.request == Some(CampRequest::Settings)
             || self.dictionary.is_some_and(|wrapper| wrapper.constructed)
         {
             return false;
@@ -1621,6 +1664,7 @@ impl CampMenu {
     pub fn confirm(&mut self) -> bool {
         if !self.active
             || self.request.is_some()
+            || self.settings_stage.is_some()
             || self.selected_tag_state() == Some(2)
             || self.tag_visible(self.selection) == Some(false)
         {
@@ -1649,7 +1693,10 @@ impl CampMenu {
                     state: 0,
                 });
             }
-            5 => self.request = Some(CampRequest::Settings),
+            5 => {
+                self.request = Some(CampRequest::Settings);
+                self.settings_stage = Some(CampSettingsStage::FadingOut);
+            }
             6 => self.request = Some(CampRequest::Load),
             other => self.request = Some(CampRequest::Tag(other)),
         }
@@ -1663,6 +1710,93 @@ impl CampMenu {
             self.delete_party_cards();
         }
         true
+    }
+
+    /// USA40F818 waits for IsWorkingFade(0)&2 before Clear(true) and child
+    /// construction. An in-progress or absent fade cannot publish a request.
+    pub fn admit_settings(&mut self, tick: u64, fade_state: u8) -> Option<CampSettingsRequest> {
+        if !self.active || self.request != Some(CampRequest::Settings) {
+            return None;
+        }
+        if let Some(request) = self.settings_request {
+            return Some(request);
+        }
+        if self.settings_stage != Some(CampSettingsStage::FadingOut) || fade_state & 2 == 0 {
+            return None;
+        }
+        // Clear(true) deletes windows and the cursor, while retaining the
+        // selected tag and party providers for state_Init's return.
+        self.ctrl_info = None;
+        self.ctrl_info_exit = None;
+        self.top_row_windows = Default::default();
+        self.top_row_requests.clear();
+        self.top_row_focus = None;
+        self.row_points = Default::default();
+        self.row_points_initialized = false;
+        self.party_card_windows = Default::default();
+        self.party_card_requests.clear();
+        self.native_cursor = Default::default();
+        self.cursor_moves = [None; 4];
+        self.cursor_frame_bits = 0;
+        self.settings_sequence = self.settings_sequence.wrapping_add(1).max(1);
+        let request = CampSettingsRequest {
+            sequence: self.settings_sequence,
+            opened_tick: tick,
+        };
+        self.settings_request = Some(request);
+        self.settings_stage = Some(CampSettingsStage::Active);
+        Some(request)
+    }
+
+    /// The cleared Camp window manager has no presentation while the child
+    /// owns it, including the return resource-registration boundary.
+    #[must_use]
+    pub fn settings_child_active(&self) -> bool {
+        matches!(
+            self.settings_stage,
+            Some(CampSettingsStage::Active | CampSettingsStage::Reinitializing)
+        )
+    }
+
+    /// ConfigLoop returns through state_Init/Loading and TopInit. The prepared
+    /// Camp PAF sources remain owned by the session, so rebuilding these
+    /// windows does not load or replace the field.
+    pub(crate) fn initialize_settings_return(&mut self) -> bool {
+        if self.settings_stage != Some(CampSettingsStage::Reinitializing) {
+            return false;
+        }
+        self.page = CampPage::Top;
+        self.recreate_party_cards();
+        self.idle_clock_bits = 0.0f32.to_bits();
+        self.entry_clock_bits = 0.0f32.to_bits();
+        self.selection_clock_bits = 0.0f32.to_bits();
+        self.child_rows_clock_bits = 0.0f32.to_bits();
+        self.party_back_clock_bits = 0.0f32.to_bits();
+        self.reset_top_row_points();
+        self.settings_stage = Some(CampSettingsStage::Returning);
+        true
+    }
+
+    pub fn complete_settings(
+        &mut self,
+        request: CampSettingsRequest,
+        _outcome: CampSettingsOutcome,
+    ) -> std::io::Result<()> {
+        if self.settings_request != Some(request)
+            || self.request != Some(CampRequest::Settings)
+            || self.settings_stage != Some(CampSettingsStage::Active)
+            || !self.active
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "settings completion does not match the active camp request",
+            ));
+        }
+        self.settings_request = None;
+        self.request = None;
+        self.settings_stage = Some(CampSettingsStage::Reinitializing);
+        self.settings_release_pending = true;
+        Ok(())
     }
 
     /// Party child Init obtains count and current cursor from its +C8
@@ -2047,7 +2181,8 @@ impl CampMenu {
         true
     }
     pub fn cancel(&mut self) -> bool {
-        if !self.active || self.request == Some(CampRequest::Exit) {
+        if !self.active || self.request == Some(CampRequest::Exit) || self.settings_stage.is_some()
+        {
             return false;
         }
         if self.request.take().is_some() {
@@ -2431,6 +2566,32 @@ impl CampMenu {
         });
         fold(u32::from(self.load_started));
         fold(self.load_wait_bits);
+        if self.settings_sequence != 0
+            || self.settings_request.is_some()
+            || self.settings_stage.is_some()
+            || self.settings_release_pending
+        {
+            // Preserve existing digests until this new host-modal owner is
+            // first used, then retain its token and neutral-release state.
+            fold(0x5345_5454);
+            fold(u32::from(self.settings_request.is_some()));
+            if let Some(request) = self.settings_request {
+                fold(request.sequence as u32);
+                fold((request.sequence >> 32) as u32);
+                fold(request.opened_tick as u32);
+                fold((request.opened_tick >> 32) as u32);
+            }
+            fold(self.settings_sequence as u32);
+            fold((self.settings_sequence >> 32) as u32);
+            fold(u32::from(self.settings_release_pending));
+            fold(match self.settings_stage {
+                None => 0,
+                Some(CampSettingsStage::FadingOut) => 1,
+                Some(CampSettingsStage::Active) => 2,
+                Some(CampSettingsStage::Reinitializing) => 3,
+                Some(CampSettingsStage::Returning) => 4,
+            });
+        }
         fold(match self.request {
             None => 0,
             Some(CampRequest::Tag(tag)) => 1 + u32::from(tag),
@@ -2458,7 +2619,7 @@ impl CampMenu {
     /// the ordinary camp owns it (dictionary, exit, map camp).
     #[must_use]
     pub fn cursor_point(&self) -> Option<CampCursorPoint> {
-        if !self.active || self.kind != 3 {
+        if !self.active || self.kind != 3 || self.settings_child_active() {
             return None;
         }
         match self.page {
@@ -2558,6 +2719,9 @@ impl CampMenu {
         true
     }
     pub fn take_request(&mut self) -> Option<CampRequest> {
+        if self.settings_stage.is_some() {
+            return None;
+        }
         self.request.take()
     }
 }

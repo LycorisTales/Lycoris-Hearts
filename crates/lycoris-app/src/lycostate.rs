@@ -71,6 +71,8 @@ struct LaunchDto {
     accuracy_preview: bool,
     current_character: u16,
     widescreen: bool,
+    #[serde(default)]
+    dialogue_mode: u8,
     world_clock_start_ticks: i32,
     ticks: Option<u64>,
     witness: Option<u64>,
@@ -92,6 +94,8 @@ struct LaunchDto {
     player_attached: bool,
     window_auto_confirm: Option<i64>,
     message_auto_advance: bool,
+    #[serde(default)]
+    primary_voice_source: Option<PathBuf>,
     voice_source_2: Option<PathBuf>,
     dual_voice_wait: bool,
 }
@@ -153,12 +157,60 @@ struct BoundaryDto {
     dissolve_capture: Option<u64>,
     wide_display: Option<bool>,
     #[serde(default)]
+    dialogue_mode: Option<u8>,
+    #[serde(default)]
+    settings_completion: Option<SettingsCompletionDto>,
+    #[serde(default)]
     prepare_normal_save: bool,
     #[serde(default)]
     native_save: Option<NativeSaveDto>,
     window_inputs: Vec<WindowInputDto>,
     #[serde(default)]
     save_load_events: Vec<SaveLoadHostEventDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SettingsCompletionDto {
+    sequence: u64,
+    opened_tick: u64,
+    outcome: SettingsOutcomeDto,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SettingsOutcomeDto {
+    End,
+    Back,
+}
+
+impl From<lycoris_engine::world::game_mode::CampSettingsCompletion> for SettingsCompletionDto {
+    fn from(value: lycoris_engine::world::game_mode::CampSettingsCompletion) -> Self {
+        use lycoris_engine::world::game_mode::CampSettingsOutcome;
+        Self {
+            sequence: value.request.sequence,
+            opened_tick: value.request.opened_tick,
+            outcome: match value.outcome {
+                CampSettingsOutcome::End => SettingsOutcomeDto::End,
+                CampSettingsOutcome::Back => SettingsOutcomeDto::Back,
+            },
+        }
+    }
+}
+
+impl From<SettingsCompletionDto> for lycoris_engine::world::game_mode::CampSettingsCompletion {
+    fn from(value: SettingsCompletionDto) -> Self {
+        use lycoris_engine::world::game_mode::{CampSettingsOutcome, CampSettingsRequest};
+        Self {
+            request: CampSettingsRequest {
+                sequence: value.sequence,
+                opened_tick: value.opened_tick,
+            },
+            outcome: match value.outcome {
+                SettingsOutcomeDto::End => CampSettingsOutcome::End,
+                SettingsOutcomeDto::Back => CampSettingsOutcome::Back,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -331,6 +383,7 @@ enum MovieFeedbackKindDto {
     Started,
     Presented(u32),
     NaturalEnd,
+    Omitted,
     StartFailed,
 }
 
@@ -503,6 +556,7 @@ impl LaunchDto {
             accuracy_preview: request.accuracy_preview,
             current_character: request.current_character,
             widescreen: request.widescreen,
+            dialogue_mode: request.dialogue_mode.native_bits(),
             world_clock_start_ticks: request.world_clock_start_ticks,
             ticks: request.ticks,
             witness: request.witness,
@@ -523,6 +577,7 @@ impl LaunchDto {
             player_attached: request.player_attached,
             window_auto_confirm: request.window_auto_confirm,
             message_auto_advance: request.message_auto_advance,
+            primary_voice_source: request.primary_voice_source.clone(),
             voice_source_2: request.voice_source_2.clone(),
             dual_voice_wait: request.dual_voice_wait,
         })
@@ -544,6 +599,7 @@ impl LaunchDto {
             fast_seed: self.fast_seed,
             current_character: self.current_character,
             widescreen: self.widescreen,
+            dialogue_mode: decode_dialogue_mode(self.dialogue_mode)?,
             world_clock_start_ticks: self.world_clock_start_ticks,
             ticks: self.ticks,
             witness: self.witness,
@@ -567,6 +623,7 @@ impl LaunchDto {
             player_attached: self.player_attached,
             window_auto_confirm: self.window_auto_confirm,
             message_auto_advance: self.message_auto_advance,
+            primary_voice_source: self.primary_voice_source.clone(),
             voice_source_2: self.voice_source_2.clone(),
             dual_voice_wait: self.dual_voice_wait,
         })
@@ -689,6 +746,8 @@ impl From<ReplayBoundary> for BoundaryDto {
             pad: value.pad.map(Into::into),
             dissolve_capture: value.dissolve_capture,
             wide_display: value.wide_display,
+            dialogue_mode: value.dialogue_mode.map(|mode| mode.native_bits()),
+            settings_completion: value.settings_completion.map(Into::into),
             prepare_normal_save: value.prepare_normal_save,
             native_save: value.native_save.map(Into::into),
             window_inputs: value.window_inputs.into_iter().map(Into::into).collect(),
@@ -706,6 +765,8 @@ impl TryFrom<BoundaryDto> for ReplayBoundary {
             pad: value.pad.map(Into::into),
             dissolve_capture: value.dissolve_capture,
             wide_display: value.wide_display,
+            dialogue_mode: value.dialogue_mode.map(decode_dialogue_mode).transpose()?,
+            settings_completion: value.settings_completion.map(Into::into),
             prepare_normal_save: value.prepare_normal_save,
             native_save: value.native_save.map(Into::into),
             window_inputs: value.window_inputs.into_iter().map(Into::into).collect(),
@@ -750,6 +811,7 @@ impl From<MovieFeedback> for MovieFeedbackDto {
                 MovieFeedbackKind::Started => MovieFeedbackKindDto::Started,
                 MovieFeedbackKind::Presented { frames } => MovieFeedbackKindDto::Presented(frames),
                 MovieFeedbackKind::NaturalEnd => MovieFeedbackKindDto::NaturalEnd,
+                MovieFeedbackKind::Omitted => MovieFeedbackKindDto::Omitted,
                 MovieFeedbackKind::StartFailed => MovieFeedbackKindDto::StartFailed,
             },
         }
@@ -764,6 +826,7 @@ impl From<MovieFeedbackDto> for MovieFeedback {
                 MovieFeedbackKindDto::Started => MovieFeedbackKind::Started,
                 MovieFeedbackKindDto::Presented(frames) => MovieFeedbackKind::Presented { frames },
                 MovieFeedbackKindDto::NaturalEnd => MovieFeedbackKind::NaturalEnd,
+                MovieFeedbackKindDto::Omitted => MovieFeedbackKind::Omitted,
                 MovieFeedbackKindDto::StartFailed => MovieFeedbackKind::StartFailed,
             },
         }
@@ -999,6 +1062,15 @@ fn take_u64(bytes: &[u8], cursor: &mut usize) -> io::Result<u64> {
             .map_err(io::Error::other)?,
     ))
 }
+fn decode_dialogue_mode(value: u8) -> io::Result<lycoris_engine::game_state::DialogueMode> {
+    if value > 2 {
+        return Err(invalid(format!("invalid saved dialogue mode {value}")));
+    }
+    Ok(lycoris_engine::game_state::DialogueMode::from_native_bits(
+        value,
+    ))
+}
+
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }

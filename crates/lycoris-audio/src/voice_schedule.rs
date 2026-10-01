@@ -273,6 +273,10 @@ impl VoiceStream {
     pub fn current(&self) -> Option<VoiceStarted> {
         self.current
     }
+
+    pub fn set_speaker_mode(&mut self, mode: u8) {
+        self.synth.speaker_mode = mode & 3;
+    }
     pub fn started(&self) -> u64 {
         self.started
     }
