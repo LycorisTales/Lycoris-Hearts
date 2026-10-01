@@ -43,6 +43,8 @@ use std::{
 mod actor_material_gap;
 mod actor_particles;
 mod background_nodes;
+#[cfg(feature = "step2-debug")]
+mod debug_tools;
 #[cfg(test)]
 #[path = "../tests/unit/dialogue_source_tests.rs"]
 mod dialogue_source_tests;
@@ -2895,6 +2897,19 @@ fn kods_member_slice(bytes: &[u8], member: u32) -> io::Result<Option<&[u8]>> {
 }
 
 impl EventAssets for SourceAssets {
+    #[cfg(feature = "step2-debug")]
+    fn debug_map_exists(&mut self, map: u16) -> io::Result<bool> {
+        Ok(self
+            .source
+            .size(DiskIndex(catalog::MAP_BASE + u32::from(map)))
+            .is_ok_and(|bytes| bytes != 0))
+    }
+    #[cfg(feature = "step2-debug")]
+    fn debug_editor_source(
+        &mut self,
+    ) -> io::Result<Option<lycoris_engine::debug_editors::DebugEditorSource>> {
+        self.load_debug_editor_source().map(Some)
+    }
     fn camp_technique_costs(
         &mut self,
         character: u16,

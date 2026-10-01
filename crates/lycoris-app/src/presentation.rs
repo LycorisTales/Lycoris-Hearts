@@ -2280,6 +2280,59 @@ impl Presenter {
         }
 
         self.composite_debug_text(&assets, packet, &mut composed);
+        #[cfg(feature = "step2-debug")]
+        if let (Some(frame), Some(font)) = (
+            packet.overlay.debug_free_camera.as_ref(),
+            assets.debug_font.as_ref(),
+        ) {
+            let (items, images) = crate::debug_free_camera::compose_hud(font, frame);
+            composed.items.extend(items);
+            composed.images.extend(images);
+        }
+        if let Some(sprite) = packet.overlay.in_game_pause {
+            if let Some(artwork) = assets.pause.as_ref() {
+                match artwork.compose(sprite, 24576) {
+                    Ok((item, image)) => {
+                        composed.items.push(item);
+                        composed.images.push(image);
+                    }
+                    Err(error) => self.note_once(
+                        "overlay.pause-draw-failed",
+                        format!("overlay.pause-draw-failed: {error}"),
+                    ),
+                }
+            } else {
+                self.note_once(
+                    "overlay.pause-artwork-unavailable",
+                    "The original pause atlas is unavailable for this source.".to_owned(),
+                );
+            }
+        }
+        #[cfg(feature = "step2-debug")]
+        if let Some(frame) = packet.overlay.debug_menu.as_ref() {
+            match crate::debug_menu::compose(
+                &assets.font,
+                assets.debug_font.as_ref(),
+                frame,
+                self.display,
+            ) {
+                Ok((items, images)) => {
+                    composed.items.extend(items);
+                    composed.images.extend(images);
+                }
+                Err(error) => self.note_once(
+                    "overlay.debug-menu-draw-failed",
+                    format!("overlay.debug-menu-draw-failed: {error}"),
+                ),
+            }
+            if assets.debug_font.is_none() {
+                self.note_once(
+                    "overlay.debug-font-unavailable",
+                    "The original small debug font in disc file4 is unavailable for this source."
+                        .to_owned(),
+                );
+            }
+        }
         if let Some(menu) = packet.overlay.camp_menu.as_ref() {
             match assets.camp_menu.as_ref() {
                 Some(page) => {
@@ -3117,6 +3170,12 @@ pub(crate) fn compose_scene<'a>(
             node_colour_rates: &placement.node_colour_rates,
             shadow_colour_rate: placement.shadow_colour_rate,
         }));
+    }
+    #[cfg(feature = "step2-debug")]
+    if let Some(frame) = packet.overlay.debug_free_camera.as_ref() {
+        let (marker, placement) = crate::debug_free_camera::marker(frame);
+        packages.push(marker);
+        live.push(placement);
     }
     (packages, live)
 }

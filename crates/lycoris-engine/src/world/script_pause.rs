@@ -117,7 +117,7 @@ impl ScriptPauseFloat {
 }
 
 impl super::World {
-    pub(super) fn native_pause_gate(&self) -> PauseGate {
+    pub(crate) fn native_pause_gate(&self) -> PauseGate {
         PauseGate {
             app_flags_176: self
                 .application

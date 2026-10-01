@@ -192,6 +192,24 @@ pub struct AudioRequestRecord {
     pub kind: AudioRequestKind,
 }
 
+/// Native scene pause holds EE sound control, while IOP playback keeps running.
+/// USA `PauseProcess` (0x002C47A8) ducks core-1 master to 0x17FF;
+/// scene Run (0x002C50B0) restores 0x3FFF after the final pause bit clears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InGameAudioPause {
+    pub scene_held: bool,
+    pub master_volume: u16,
+}
+
+impl Default for InGameAudioPause {
+    fn default() -> Self {
+        Self {
+            scene_held: false,
+            master_volume: 0x3fff,
+        }
+    }
+}
+
 /// Everything one Run published, plus the logical state it left behind.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AudioPublication {
@@ -203,6 +221,7 @@ pub struct AudioPublication {
     /// request through its fade and Settings audio hold; it is never replayed
     /// by the child. This diagnostic annotation is outside the engine digest.
     pub camp_settings_opening_order: Option<usize>,
+    pub pause: InGameAudioPause,
     pub state: AudioState,
 }
 
@@ -327,6 +346,8 @@ impl AudioPublication {
                 }
             }
         }
+        word(u32::from(self.pause.scene_held));
+        word(u32::from(self.pause.master_volume));
         self.state.fold_digest(word);
     }
 }

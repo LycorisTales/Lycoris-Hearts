@@ -214,6 +214,11 @@ fn snapshot(tick: u64) -> TickSnapshot {
         audio: lycoris_engine::world::AudioPublication::default(),
         face: lycoris_engine::face::FacePublication::default(),
         debug_text: lycoris_engine::debug_text::DebugTextState::default(),
+        in_game_pause: None,
+        #[cfg(feature = "step2-debug")]
+        debug_menu: None,
+        #[cfg(feature = "step2-debug")]
+        debug_free_camera: None,
         camera: CameraPresentation {
             position: lycoris_engine::placement::Vector3::ZERO,
             target: lycoris_engine::placement::Vector3::ZERO,

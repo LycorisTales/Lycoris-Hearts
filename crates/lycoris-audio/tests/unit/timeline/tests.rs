@@ -276,3 +276,204 @@ fn a_checkpoint_restore_reproduces_the_same_blocks() -> io::Result<()> {
     assert_eq!(first, second);
     Ok(())
 }
+
+#[test]
+fn native_master_follows_saturation_and_covers_both_voice_lanes() -> io::Result<()> {
+    let mut timeline = AudioTimeline::try_new(48_000, 60, 1, 1).map_err(clock_error)?;
+    timeline.arm_secondary_voice_lane();
+    timeline.se_block[..2].copy_from_slice(&[20_000, -20_000]);
+    timeline.voice_block[..2].copy_from_slice(&[20_000, -20_000]);
+    timeline.bgm_block[0] = [20_000, -20_000];
+    timeline.secondary.as_mut().unwrap().block[..2].copy_from_slice(&[20_000, -20_000]);
+    timeline.in_game_pause = InGameAudioPause {
+        scene_held: true,
+        master_volume: 0x17ff,
+    };
+    let mut first = [0; 2];
+    let mut second = [0; 2];
+    let levels = timeline.mix(2, &mut first);
+    timeline.mix_secondary(2, Some(&mut second))?;
+    // Static SPU2 volume 0x17ff becomes signed Q15 0x2ffe. The input
+    // saturates before the final master multiply, including the negative floor.
+    assert_eq!(first, [12_285, -12_286]);
+    assert_eq!(second, first);
+    assert_eq!(levels.peak, 12_286);
+    assert_eq!(levels.clipped, 2);
+    assert_eq!(levels.energy, 301_867_021);
+    timeline.in_game_pause = InGameAudioPause::default();
+    timeline.mix(2, &mut first);
+    assert_eq!(first, [32_765, -32_766]);
+    Ok(())
+}
+
+#[test]
+fn pause_state_waits_for_its_tick_and_holds_ee_fades_through_restore() -> io::Result<()> {
+    let banks = SeBankSet::new();
+    let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
+    let mut out = vec![0; DEFAULT_BLOCK_FRAMES * 2];
+    for (order, request) in [
+        BgmRequest::Set(crate::bgm_schedule::BgmInfo {
+            bank: 2,
+            music: 25,
+            volume: 25_000,
+            ..Default::default()
+        }),
+        BgmRequest::Play { bank: 2 },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        timeline.submit_bgm(ScheduledBgm {
+            tick: 0,
+            order,
+            request,
+        });
+    }
+    timeline.submit_bgm(ScheduledBgm {
+        tick: 1,
+        order: 0,
+        request: BgmRequest::Volume {
+            bank: 2,
+            volume: 8_000,
+            time: 20,
+        },
+    });
+    let held = InGameAudioPause {
+        scene_held: true,
+        master_volume: 0x17ff,
+    };
+    timeline.submit_tick_state(2, 1.0, held);
+    timeline.submit_tick_state(7, 2.0, InGameAudioPause::default());
+    for _ in 0..2 {
+        timeline.render_tick(&banks, &mut out)?;
+        assert_eq!(timeline.in_game_pause(), InGameAudioPause::default());
+    }
+    let ramp = timeline.bgm_state().ramp();
+    let register = timeline.bgm_state().register();
+    assert!(ramp.running());
+    assert_eq!(ramp.elapsed, 1.0);
+    timeline.render_tick(&banks, &mut out)?;
+    let checkpoint = timeline.checkpoint();
+    for _ in 0..2 {
+        for expected_tick in 3..7 {
+            let report = timeline.render_tick(&banks, &mut out)?;
+            assert_eq!(report.tick, expected_tick);
+            assert_eq!(timeline.in_game_pause(), held);
+            assert_eq!(timeline.bgm_state().ramp(), ramp);
+            assert_eq!(timeline.bgm_state().register(), register);
+            assert_eq!(timeline.clock().sample(), (expected_tick + 1) * 800);
+        }
+        timeline.render_tick(&banks, &mut out)?;
+        assert_eq!(timeline.in_game_pause(), InGameAudioPause::default());
+        assert_eq!(timeline.bgm_state().ramp().elapsed, 3.0);
+        timeline.restore(&checkpoint)?;
+        assert_eq!(timeline.clock().tick(), 3);
+        assert_eq!(timeline.in_game_pause(), held);
+        assert_eq!(timeline.bgm_state().ramp(), ramp);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_late_publication_cannot_change_another_runs_master() -> io::Result<()> {
+    let banks = SeBankSet::new();
+    let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
+    let mut out = vec![0; DEFAULT_BLOCK_FRAMES * 2];
+    let held = InGameAudioPause {
+        scene_held: true,
+        master_volume: 0x17ff,
+    };
+    assert!(timeline.submit_tick_state(0, 1.0, held));
+    timeline.render_tick(&banks, &mut out)?;
+    assert!(!timeline.submit_tick_state(0, 1.0, InGameAudioPause::default()));
+    timeline.render_tick(&banks, &mut out)?;
+    assert_eq!(timeline.in_game_pause(), held);
+    assert_eq!(timeline.clock().tick(), 2);
+    Ok(())
+}
+
+#[test]
+fn an_already_issued_bgm_request_is_retained_until_ee_admission_resumes() -> io::Result<()> {
+    let banks = SeBankSet::new();
+    let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
+    let mut out = vec![0; DEFAULT_BLOCK_FRAMES * 2];
+    timeline.submit_tick_state(
+        0,
+        1.0,
+        InGameAudioPause {
+            scene_held: true,
+            master_volume: 0x17ff,
+        },
+    );
+    timeline.submit_tick_state(5, 1.0, InGameAudioPause::default());
+    for (order, request) in [
+        BgmRequest::Set(crate::bgm_schedule::BgmInfo {
+            bank: 2,
+            music: 25,
+            volume: 25_000,
+            ..Default::default()
+        }),
+        BgmRequest::Play { bank: 2 },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        timeline.submit_bgm(ScheduledBgm {
+            tick: 2,
+            order,
+            request,
+        });
+    }
+    for tick in 0..5 {
+        timeline.render_tick(&banks, &mut out)?;
+        assert_eq!(timeline.bgm_state().playing(), -1);
+        assert_eq!(timeline.bgm_state().pending().is_some(), tick >= 2);
+    }
+    timeline.render_tick(&banks, &mut out)?;
+    assert_eq!(timeline.bgm_state().playing(), 2);
+    assert!(timeline.bgm_state().pending().is_none());
+    assert_eq!(timeline.diagnostics().bgm_music_unavailable, 1);
+    Ok(())
+}
+
+#[test]
+fn a_direct_bgm_volume_command_is_applied_without_advancing_a_held_fade() -> io::Result<()> {
+    let mut schedule =
+        crate::bgm_schedule::BgmSchedule::try_new(48_000, 60, 1).map_err(clock_error)?;
+    for (order, request) in [
+        BgmRequest::Set(crate::bgm_schedule::BgmInfo {
+            bank: 2,
+            music: 25,
+            volume: 25_000,
+            ..Default::default()
+        }),
+        BgmRequest::Play { bank: 2 },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        schedule.submit(ScheduledBgm {
+            tick: 0,
+            order,
+            request,
+        });
+    }
+    schedule.tick(0, 1.0);
+    schedule.submit(ScheduledBgm {
+        tick: 1,
+        order: 0,
+        request: BgmRequest::Volume {
+            bank: 2,
+            volume: 8_000,
+            time: 0,
+        },
+    });
+    let held = schedule.tick_held(1);
+    assert_eq!(
+        held.volume,
+        Some(crate::bgm_schedule::music_volume_register(8_000, 0x4000))
+    );
+    assert!(held.action.is_none());
+    assert!(!schedule.state().ramp().running());
+    Ok(())
+}

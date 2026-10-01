@@ -48,6 +48,13 @@ mod console_compare;
 mod console_particles;
 mod cursor_orbit_draw;
 mod cutscene_view;
+#[cfg(feature = "step2-debug")]
+mod debug_free_camera;
+#[cfg(all(test, feature = "step2-debug"))]
+#[path = "../tests/unit/debug_free_camera_packet_tests.rs"]
+mod debug_free_camera_packet_tests;
+#[cfg(feature = "step2-debug")]
+mod debug_menu;
 mod debug_text_draw;
 mod display_alpha;
 mod dissolve_pass;
@@ -97,6 +104,7 @@ mod overlay_pass;
 #[path = "../tests/unit/party_window_art_tests.rs"]
 mod party_window_art_tests;
 mod party_window_decor;
+mod pause_draw;
 mod picture_placement;
 mod picture_worker;
 mod playback;

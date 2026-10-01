@@ -29,6 +29,10 @@ pub(crate) mod draw_tests;
 #[path = "../tests/unit/scene_interpolation_tests.rs"]
 mod interpolation_tests;
 
+#[cfg(all(test, feature = "step2-debug"))]
+#[path = "../tests/unit/debug_free_camera/content_tests.rs"]
+mod debug_free_camera_content_tests;
+
 #[cfg(test)]
 #[path = "../tests/unit/scene_pass_bundle.rs"]
 mod bundle;
@@ -6436,8 +6440,29 @@ fn content_limits() -> model::Limits {
 /// rebuilt. `false` means the paint list, its triangles and its pipeline states
 /// are exactly what they were and only the vertices they index moved, which is
 /// the ordinary per-tick case and the one the caller's splice can skip work for.
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn prepare_package_content(
+    gpu: Option<(&wgpu::Device, &wgpu::Queue, &mut MaterialLibrary)>,
+    package: &ScenePackage<'_>,
+    placement: Option<&LivePlacement<'_>>,
+    context: &mut ContentContext<'_>,
+    diagnostics: &mut Vec<String>,
+    build: &mut PackageBuild,
+) -> io::Result<bool> {
+    let scene_lights = context.lights;
+    #[cfg(feature = "step2-debug")]
+    {
+        context.lights = crate::debug_free_camera::lighting(package.model_index, scene_lights);
+    }
+    let result =
+        prepare_package_content_inner(gpu, package, placement, context, diagnostics, build);
+    // Restore on both success and decoder failure, before another package can
+    // reuse this context. The marker's fallback must never shade its peers.
+    context.lights = scene_lights;
+    result
+}
+
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+fn prepare_package_content_inner(
     gpu: Option<(&wgpu::Device, &wgpu::Queue, &mut MaterialLibrary)>,
     package: &ScenePackage<'_>,
     placement: Option<&LivePlacement<'_>>,
@@ -6838,6 +6863,12 @@ fn shade_only_rows(
     colours: &mut [Vec<[u8; 4]>],
     scratch: &mut Vec<[u8; 4]>,
 ) -> io::Result<()> {
+    let lights = context.lights;
+    #[cfg(feature = "step2-debug")]
+    let lights = crate::debug_free_camera::lighting(
+        plan.items.first().map_or(0, |item| item.model_index),
+        lights,
+    );
     // Every one of these is a property the full write established. A build that
     // cannot answer for all of them is rewritten whole rather than patched: a
     // wrong offset here would paint one record's colours onto another's
@@ -6847,7 +6878,7 @@ fn shade_only_rows(
             "a colour-lane rewrite was asked of a package no full write has finished",
         ));
     }
-    if build.shade.lit_scene != context.lights.is_some() {
+    if build.shade.lit_scene != lights.is_some() {
         return Err(other(
             "a colour-lane rewrite was asked across a scene that gained or lost its light manager",
         ));
@@ -6878,7 +6909,7 @@ fn shade_only_rows(
     // full write assembles it - from the same mask and the same world position,
     // which the geometry half of the key says have not moved.
     let mut object_states: Vec<Option<materials::ObjectLightState>> = Vec::new();
-    if let Some(bindings) = context.lights {
+    if let Some(bindings) = lights {
         object_states
             .try_reserve_exact(build.shade.objects.len())
             .map_err(other)?;

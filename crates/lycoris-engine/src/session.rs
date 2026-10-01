@@ -1601,6 +1601,11 @@ pub struct TickSnapshot {
     pub message: MessageSnapshot,
 
     pub debug_text: crate::debug_text::DebugTextState,
+    pub in_game_pause: Option<crate::world::pause::PauseSprite>,
+    #[cfg(feature = "step2-debug")]
+    pub debug_menu: Option<crate::debug_menu::DebugMenuFrame>,
+    #[cfg(feature = "step2-debug")]
+    pub debug_free_camera: Option<crate::debug_actions::DebugFreeCameraFrame>,
     pub map: MapPresentation,
     /// The three fade slots' published colours.
     pub fade: [Option<[u32; 4]>; 3],
@@ -1647,7 +1652,15 @@ impl TickSnapshot {
     /// comparable, tick for tick, with the owned-vector representation it
     /// replaces.
     pub fn bytes(&self) -> usize {
+        #[cfg(feature = "step2-debug")]
+        let debug_bytes = self
+            .debug_menu
+            .as_ref()
+            .map_or(0, |frame| frame.retained_bytes());
+        #[cfg(not(feature = "step2-debug"))]
+        let debug_bytes = 0;
         std::mem::size_of::<Self>()
+            + debug_bytes
             + self.actors.len() * std::mem::size_of::<ActorPresentation>()
             + self
                 .actors
@@ -1713,6 +1726,20 @@ impl TickSnapshot {
         word((self.tick.0 >> 32) as u32);
         word(self.generation.0 as u32);
         word(self.sync.to_bits());
+        if let Some(pause) = &self.in_game_pause {
+            word(0x5041_5553);
+            pause.fold_digest(&mut word);
+        }
+        #[cfg(feature = "step2-debug")]
+        if let Some(menu) = &self.debug_menu {
+            word(0x4442_474d);
+            menu.fold_digest(&mut word);
+        }
+        #[cfg(feature = "step2-debug")]
+        if let Some(camera) = self.debug_free_camera {
+            word(0x4442_4643);
+            camera.fold_digest(&mut word);
+        }
         self.script_files.fold_digest(&mut word);
         word(self.script_file_ready_tick as u32);
         word((self.script_file_ready_tick >> 32) as u32);
@@ -2445,7 +2472,7 @@ pub enum SessionState {
     Closed,
 }
 
-pub const REPLAY_TRANSCRIPT_VERSION: u32 = 63;
+pub const REPLAY_TRANSCRIPT_VERSION: u32 = 65;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapReadiness {
@@ -4280,6 +4307,7 @@ impl PlaybackSession {
         let mut recorded_normal_save = false;
         let mut native_save = None;
         let mut recorded_native_save = false;
+        let mut simulation_held = false;
         // Host diagnostics only, like `LYCORIS_ANIMATION_PROBE`: read once,
         // bounded, never part of a Run's state, a report or a digest. The
         // value is a millisecond threshold; a phase slower than it names
@@ -4293,13 +4321,28 @@ impl PlaybackSession {
                 .and_then(|value| value.parse::<f64>().ok())
         });
         for phase in RUN_ORDER {
+            // Native scene pause keeps the outer frame/input/publication loop
+            // alive. No gameplay task receives a zero delta: its Run is skipped.
+            if simulation_held
+                && !matches!(
+                    phase,
+                    RunPhase::Sync | RunPhase::ModelResources | RunPhase::Publication
+                )
+            {
+                timer.charge(phase.stage());
+                continue;
+            }
             let phase_started = phase_probe.map(|_| Instant::now());
             let mut publication_probe = None;
             match phase {
                 RunPhase::Sync => {
+                    // Elapsed playtime belongs to CPSTask::VSyncHandler,
+                    // outside the scene's pause gate (USA 0x12CBFC..0x12CC38).
                     if let Some(clock) = self.world.playtime.as_mut() {
                         clock.advance();
                     }
+                    // CRadiScene samples Random before IsPause; that outer
+                    // scene sample still occurs while gameplay is suspended.
                     self.interpreter.refresh_scene_random();
 
                     sync = self.world.game_speed * self.world.policy.frame_scale;
@@ -4516,43 +4559,111 @@ impl PlaybackSession {
                         .field_pad
                         .native_stick_position()
                         .map(|axis| axis as i16);
+                    self.world.run_pause_watcher(sync);
+                    #[cfg(feature = "step2-debug")]
+                    let debug_clears_input_pulses = self.world.debug_menu.clears_input_pulses();
+                    #[cfg(feature = "step2-debug")]
+                    let debug_held = {
+                        let can_open = self.world.application.flags_176 & 0x10 != 0
+                            && self.world.native_pause_gate().admission()
+                                == crate::world::script_pause::PauseAdmission::Allowed
+                            && self.world.system_parameters.app_flags_177() & 0x80 == 0;
+                        self.world.debug_menu_run_pad(
+                            self.assets.as_mut(),
+                            &mut self.interpreter,
+                            self.field_pad,
+                            can_open,
+                        )?
+                    };
+                    #[cfg(not(feature = "step2-debug"))]
+                    let debug_held = false;
+                    #[cfg(feature = "step2-debug")]
+                    if debug_clears_input_pulses {
+                        // TaskEnd clears both pads' pressed/repeat words after
+                        // ReadPad. Held buttons, analog axes and held history
+                        // survive; a held Start must not synthesize a new edge.
+                        self.field_pad.pressed = 0;
+                        self.world.pad.edge = 0;
+                        self.world.run_input = None;
+                        camp_window_directions = 0;
+                        camp_window_edges = 0;
+                        while self.world.messages.windows.take_input().is_some() {}
+                        self.world.messages.windows.set_save_load_pad(0, 0);
+                    }
+                    let pause = self.world.run_native_pause(
+                        self.field_pad.connected && self.field_pad.pressed & crate::pad::START != 0,
+                    );
+                    simulation_held = pause.holds_simulation() || debug_held;
+                    #[cfg(feature = "step2-debug")]
+                    if simulation_held {
+                        self.world.debug_menu_latch_field_step();
+                    }
                     if let Some(id) = boundary.as_ref().and_then(|record| record.dissolve_capture)
                         && let Some(effect) = self.world.dissolve.as_mut()
                     {
                         effect.capture_ready(id);
                     }
+                    // The movie/data-center tail is outside IsPause in the
+                    // native scene handler; host completion remains live.
                     let feedback = boundary.as_ref().and_then(|record| record.movie_feedback);
                     self.world.run_movie_boundary(sync, input, feedback);
-
-                    self.world.fill_camp_technique_costs(self.assets.as_mut())?;
-                    self.world.fill_map_camp_points(self.assets.as_mut())?;
-                    self.world.prepare_camp_equipment_return_with_scripts(
-                        self.assets.as_mut(),
-                        Some(&mut self.interpreter),
-                    )?;
-                    self.world.run_application_mode_with_repeat(
-                        &mut self.interpreter,
-                        self.field_pad,
-                        camp_window_directions,
-                        camp_window_edges,
-                        sync,
-                    )?;
-                    if let Some(seed) = self.world.session_seed.as_mut() {
-                        seed.state
-                            .set_hero_speed_setting(self.interpreter.values.global[52] as i32);
-                        seed.state
-                            .set_config_event_flag(914, self.interpreter.flags.get(914));
+                    if simulation_held {
+                        // ReadPad still samples and repeats during native
+                        // pause, but the frozen window owners cannot buffer
+                        // those pulses for their next Run. The semantic queue
+                        // only bridges the viewer and Run clocks; discard its
+                        // paused inputs while retaining the live pad state.
+                        self.world.run_input = None;
+                        while self.world.messages.windows.take_input().is_some() {}
+                        self.world.messages.windows.set_save_load_pad(0, 0);
+                        #[cfg(feature = "step2-debug")]
+                        let stand_preview = self.world.debug_runtime.stand_preview_pending;
+                        #[cfg(not(feature = "step2-debug"))]
+                        let stand_preview = false;
+                        if !stand_preview {
+                            self.interpreter.set_tick(self.world.tick());
+                            report.tick = self.world.tick();
+                            report.active = self.interpreter.active_slots();
+                        }
+                        #[cfg(feature = "step2-debug")]
+                        if stand_preview {
+                            report = self.world.run_debug_stand_preview(
+                                self.assets.as_mut(),
+                                &mut self.interpreter,
+                                sync,
+                            )?;
+                        }
+                    } else {
+                        self.world.fill_camp_technique_costs(self.assets.as_mut())?;
+                        self.world.fill_map_camp_points(self.assets.as_mut())?;
+                        self.world.prepare_camp_equipment_return_with_scripts(
+                            self.assets.as_mut(),
+                            Some(&mut self.interpreter),
+                        )?;
+                        self.world.run_application_mode_after_watcher(
+                            &mut self.interpreter,
+                            self.field_pad,
+                            camp_window_directions,
+                            camp_window_edges,
+                            sync,
+                        )?;
+                        if let Some(seed) = self.world.session_seed.as_mut() {
+                            seed.state
+                                .set_hero_speed_setting(self.interpreter.values.global[52] as i32);
+                            seed.state
+                                .set_config_event_flag(914, self.interpreter.flags.get(914));
+                        }
+                        self.world.commit_camp_equipment_with_scripts(
+                            self.assets.as_mut(),
+                            Some(&mut self.interpreter),
+                        )?;
+                        if let Some(seed) = self.world.session_seed.as_ref() {
+                            self.interpreter.values.global[52] = seed.state.global_values[52];
+                            self.interpreter.flags.set(914, seed.state.flags.get(914));
+                        }
+                        self.world
+                            .advance_world_clock_gated(sync, &self.interpreter.flags);
                     }
-                    self.world.commit_camp_equipment_with_scripts(
-                        self.assets.as_mut(),
-                        Some(&mut self.interpreter),
-                    )?;
-                    if let Some(seed) = self.world.session_seed.as_ref() {
-                        self.interpreter.values.global[52] = seed.state.global_values[52];
-                        self.interpreter.flags.set(914, seed.state.flags.get(914));
-                    }
-                    self.world
-                        .advance_world_clock_gated(sync, &self.interpreter.flags);
                 }
                 RunPhase::EquipmentEffects => {
                     self.world.run_field_equipment_effects(
@@ -4597,6 +4708,8 @@ impl PlaybackSession {
                     self.world.pending_event_values.clear();
                 }
                 RunPhase::Background => {
+                    #[cfg(feature = "step2-debug")]
+                    self.world.debug_menu_latch_field_step();
                     self.world
                         .run_time_transition_scripts(&mut self.interpreter, self.assets.as_mut())?;
 
@@ -4650,6 +4763,8 @@ impl PlaybackSession {
                             ..
                         } = self;
                         if self.field_active {
+                            #[cfg(feature = "step2-debug")]
+                            world.poll_debug_map_change();
                             world.refresh_person_script_ownership(interpreter);
                             world.sync_session_seed(&interpreter.flags, interpreter.values.global);
 
@@ -4708,6 +4823,8 @@ impl PlaybackSession {
                     if !world.time_transition_camera_halted() {
                         world.run_camera(assets.as_mut(), sync)?;
                     }
+                    #[cfg(feature = "step2-debug")]
+                    world.publish_debug_camera_output(sync)?;
                     world.update_spatial_audio(assets.as_mut())?;
                 }
                 RunPhase::PrimitiveAnimation => self.world.script_sprites.run(sync)?,
@@ -4727,10 +4844,20 @@ impl PlaybackSession {
                     .world
                     .run_shared_model_resources(self.assets.as_mut())?,
                 RunPhase::Publication => {
+                    #[cfg(feature = "step2-debug")]
+                    {
+                        // Task list: SceneAfter3, CGame3, FreeCamera3, Target12.
+                        // Camera/listener consumed the pre-control copy above.
+                        self.world.run_debug_free_camera(self.field_pad, sync);
+                        self.world.run_debug_free_camera_target()?;
+                        self.world.publish_debug_camera_output(sync)?;
+                    }
                     publication_probe = PublicationPhaseProbe::start(self.interpreter.tick());
 
-                    self.world
-                        .run_event_leave_field(self.interpreter.flags.get(0));
+                    if !simulation_held {
+                        self.world
+                            .run_event_leave_field(self.interpreter.flags.get(0));
+                    }
                     if let Some(probe) = &mut publication_probe {
                         probe.mark(0);
                     }
@@ -4804,8 +4931,10 @@ impl PlaybackSession {
                     if let Some(probe) = &mut publication_probe {
                         probe.mark(2);
                     }
-                    self.world
-                        .refresh_camp_presentations(Some(&self.interpreter.flags))?;
+                    if !simulation_held {
+                        self.world
+                            .refresh_camp_presentations(Some(&self.interpreter.flags))?;
+                    }
                     let snapshot = self.publish(sync, &report, publication_probe.as_mut());
                     if let Some(fault) = &self.world.accuracy_fault {
                         return Err(fault.clone().into_error());
@@ -5130,6 +5259,8 @@ impl PlaybackSession {
         report: &RunReport,
         mut probe: Option<&mut PublicationPhaseProbe>,
     ) -> TickSnapshot {
+        #[cfg(feature = "step2-debug")]
+        self.world.debug_menu_refresh_processing(&self.interpreter);
         let particle_state = particles(&self.world, self.world.limits.particle_sprites);
         if let Some(probe) = &mut probe {
             probe.mark(3);
@@ -5157,6 +5288,11 @@ impl PlaybackSession {
             camera_frame: self.world.camera_system.frame,
             message: self.world.talk.snapshot.clone(),
             debug_text: self.world.debug_text.clone(),
+            in_game_pause: self.world.in_game_pause.snapshot(),
+            #[cfg(feature = "step2-debug")]
+            debug_menu: self.world.debug_menu_frame(),
+            #[cfg(feature = "step2-debug")]
+            debug_free_camera: self.world.debug_free_camera_frame(),
             face: self.world.face_publication().clone(),
             camp_menu: self
                 .world
@@ -5200,7 +5336,16 @@ impl PlaybackSession {
 
                 focus: match self.world.camera_system.frame.as_ref() {
                     Some(frame) => crate::depth_of_field::FocusDepthState::from_lens(
-                        self.world.camera_system.system.lens(),
+                        {
+                            #[cfg(feature = "step2-debug")]
+                            {
+                                self.world.active_camera_lens()
+                            }
+                            #[cfg(not(feature = "step2-debug"))]
+                            {
+                                self.world.camera_system.system.lens()
+                            }
+                        },
                         frame.scale_x,
                         frame.viewport_290[2],
                     ),
@@ -6325,3 +6470,7 @@ mod save_load_event_tests;
 #[cfg(test)]
 #[path = "../tests/unit/session_settings.rs"]
 mod settings_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/session_native_controls.rs"]
+mod native_controls_tests;

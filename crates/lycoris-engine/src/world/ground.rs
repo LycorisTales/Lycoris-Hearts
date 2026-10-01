@@ -12,6 +12,8 @@ pub struct AssetGround<'a> {
     assets: &'a mut dyn EventAssets,
     map: Option<u32>,
     landscape: bool,
+    #[cfg(feature = "step2-debug")]
+    debug_walk_freely: bool,
     /// Lookups the provider did not answer.
     pub height_misses: u32,
     pub cross_misses: u32,
@@ -25,10 +27,19 @@ impl<'a> AssetGround<'a> {
             assets,
             map,
             landscape,
+            #[cfg(feature = "step2-debug")]
+            debug_walk_freely: false,
             height_misses: 0,
             cross_misses: 0,
             height_hits: 0,
         }
+    }
+
+    /// Debug GetCrossVector288124..190 clears the destination rejection
+    /// marker and payload bit7 before accepting its queried height.
+    #[cfg(feature = "step2-debug")]
+    pub(crate) fn set_debug_walk_freely(&mut self, enabled: bool) {
+        self.debug_walk_freely = enabled;
     }
 
     #[must_use]
@@ -39,25 +50,34 @@ impl<'a> AssetGround<'a> {
 
 impl GroundQuery for AssetGround<'_> {
     fn height(&mut self, point: [f32; 3]) -> io::Result<GroundHit> {
-        match self.assets.ground_height(self.map, point)? {
+        let hit = match self.assets.ground_height(self.map, point)? {
             Some(hit) => {
                 self.height_hits = self.height_hits.saturating_add(1);
-                Ok(hit)
+                hit
             }
             None => {
                 self.height_misses = self.height_misses.saturating_add(1);
-
-                Ok(GroundHit {
+                GroundHit {
                     height: point[1],
                     accepted: false,
                     payload: 0,
                     group: 0,
-
                     land_event: 0,
                     camera_payload: 0,
-                })
+                }
             }
-        }
+        };
+        #[cfg(feature = "step2-debug")]
+        let hit = if self.debug_walk_freely {
+            GroundHit {
+                accepted: true,
+                payload: hit.payload & !0x80,
+                ..hit
+            }
+        } else {
+            hit
+        };
+        Ok(hit)
     }
 
     fn cross_line(

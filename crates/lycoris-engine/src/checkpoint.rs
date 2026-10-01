@@ -100,6 +100,13 @@ pub struct WorldState {
     >,
     pub talk_resources: crate::world::talk_resources::TalkResources,
     pub script_pause: crate::world::script_pause::ScriptPauseFloat,
+    pub in_game_pause: crate::world::pause::PauseState,
+    #[cfg(feature = "step2-debug")]
+    pub debug_runtime: crate::debug_actions::DebugRuntimeState,
+    #[cfg(feature = "step2-debug")]
+    pub debug_menu: crate::debug_menu::DebugMenuState,
+    #[cfg(feature = "step2-debug")]
+    pub debug_editors: crate::debug_editors::DebugEditorState,
     pub application: crate::world::application::ApplicationTasks,
     pub game_mode: crate::world::game_mode::GameMode,
     pub playtime: Option<crate::playtime::PlayTime>,
@@ -224,6 +231,13 @@ impl WorldState {
             action_bindings: world.action_bindings.clone(),
             talk_resources: world.talk_resources.clone(),
             script_pause: world.script_pause,
+            in_game_pause: world.in_game_pause,
+            #[cfg(feature = "step2-debug")]
+            debug_runtime: world.debug_runtime.clone(),
+            #[cfg(feature = "step2-debug")]
+            debug_menu: world.debug_menu.clone(),
+            #[cfg(feature = "step2-debug")]
+            debug_editors: world.debug_editors.clone(),
             application: world.application.clone(),
             game_mode: world.game_mode.clone(),
             playtime: world.playtime,
@@ -325,6 +339,13 @@ impl WorldState {
         world.action_bindings = self.action_bindings.clone();
         world.talk_resources = self.talk_resources.clone();
         world.script_pause = self.script_pause;
+        world.in_game_pause = self.in_game_pause;
+        #[cfg(feature = "step2-debug")]
+        {
+            world.debug_runtime = self.debug_runtime.clone();
+            world.debug_menu = self.debug_menu.clone();
+            world.debug_editors = self.debug_editors.clone();
+        }
         world.application = self.application.clone();
         world.game_mode = self.game_mode.clone();
         world.playtime = self.playtime;
@@ -398,7 +419,14 @@ impl WorldState {
     /// per-actor `Vec` is counted the day it is added rather than the day
     /// someone notices the budget drifting.
     pub fn retained_bytes(&self) -> usize {
+        #[cfg(feature = "step2-debug")]
+        let debug_bytes = self.debug_runtime.retained_bytes()
+            + self.debug_menu.retained_bytes()
+            + self.debug_editors.retained_bytes();
+        #[cfg(not(feature = "step2-debug"))]
+        let debug_bytes = 0;
         std::mem::size_of::<Self>()
+            + debug_bytes
             + self.actors.retained_bytes()
             + self.event_leave.retained_bytes()
             + self

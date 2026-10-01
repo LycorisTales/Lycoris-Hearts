@@ -3200,6 +3200,12 @@ impl Picture {
         packet.overlay.camp_menu = snapshot.camp_menu.clone();
         packet.overlay.camp_presentation = snapshot.camp_presentation.clone();
         packet.overlay.debug_text = snapshot.debug_text.clone();
+        packet.overlay.in_game_pause = snapshot.in_game_pause;
+        #[cfg(feature = "step2-debug")]
+        {
+            packet.overlay.debug_menu = snapshot.debug_menu.clone();
+            packet.overlay.debug_free_camera = snapshot.debug_free_camera;
+        }
 
         // The map the actors stand on, before them in the packet exactly as it
         // is before them in the paint order.

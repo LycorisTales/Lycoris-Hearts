@@ -1273,6 +1273,8 @@ impl super::World {
                     )?;
                     self.fade.replace(0, effect)?;
                 }
+                // Debug3B7DA0..DC0 clears the application request mode.
+                self.application.flags_174 &= !0x0c;
                 // USA38452C clears fast on successful state12 completion.
                 self.model_resources.set_fast(false);
 

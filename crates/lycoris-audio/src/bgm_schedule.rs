@@ -704,7 +704,7 @@ impl BgmSchedule {
         late
     }
 
-    pub fn tick(&mut self, tick: u64, sync_count: f32) -> BgmStep {
+    fn admit_requests(&mut self, tick: u64) {
         self.reached = if self.started {
             self.reached.max(tick)
         } else {
@@ -733,7 +733,24 @@ impl BgmSchedule {
                 }
             }
         }
+    }
+
+    pub fn tick(&mut self, tick: u64, sync_count: f32) -> BgmStep {
+        self.admit_requests(tick);
         self.state.run(sync_count)
+    }
+
+    /// Requests already issued by an earlier EE Run can land during an
+    /// in-game hold. Preserve them and any IOP Push, but do not run the
+    /// CRadiSound fade or pending stream admission while SceneAfter is held.
+    pub(crate) fn tick_held(&mut self, tick: u64) -> BgmStep {
+        let previous_register = self.state.register();
+        self.admit_requests(tick);
+        BgmStep {
+            action: None,
+            volume: (self.state.register() != previous_register).then_some(self.state.register()),
+            push: std::mem::take(&mut self.state.push_requested),
+        }
     }
 }
 

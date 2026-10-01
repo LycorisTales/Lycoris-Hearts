@@ -54,6 +54,7 @@ use crate::transport::StereoFrame;
 use crate::voice_schedule::{ScheduledVoice, VoiceRequest};
 use lycoris_engine::world::audio::{
     AudioPublication as EngineAudioPublication, AudioRequestKind as EngineAudioRequestKind,
+    InGameAudioPause,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -127,6 +128,8 @@ pub struct TickAudioRequests {
     pub generation: u64,
     /// `gfSyncCount` for this Run.
     pub sync_count: f32,
+    /// Native scene hold and final SPU2 master for this particular Run.
+    pub pause: InGameAudioPause,
     pub requests: Vec<TickAudioRequest>,
 }
 
@@ -137,6 +140,7 @@ impl TickAudioRequests {
             tick,
             generation,
             sync_count: 1.0,
+            pause: InGameAudioPause::default(),
             requests: Vec::new(),
         }
     }
@@ -314,6 +318,7 @@ pub fn session_batch(publication: &EngineAudioPublication) -> TickAudioRequests 
         tick: publication.tick,
         generation: publication.generation,
         sync_count: publication.sync,
+        pause: publication.pause,
         requests,
     }
 }
@@ -555,7 +560,9 @@ impl PublishedBgmManager {
                 }
             }
         }
-        self.state.run(batch.sync_count);
+        if !batch.pause.scene_held {
+            self.state.run(batch.sync_count);
+        }
         self.tick = Some(batch.tick);
         true
     }
@@ -2654,10 +2661,28 @@ struct Retained<'a> {
     checkpoint: AudioCheckpoint<'a>,
 }
 
-/// A request the seek log holds, with the serial that survives pruning.
+/// An executed request or changed per-tick sound state in the seek log.
 struct LoggedRequest {
     serial: u64,
-    request: TickAudioRequest,
+    event: LoggedAudioEvent,
+}
+
+enum LoggedAudioEvent {
+    Request(TickAudioRequest),
+    TickState {
+        tick: u64,
+        sync_count: f32,
+        pause: InGameAudioPause,
+    },
+}
+
+impl LoggedAudioEvent {
+    fn tick(&self) -> u64 {
+        match self {
+            Self::Request(request) => request.tick,
+            Self::TickState { tick, .. } => *tick,
+        }
+    }
 }
 
 fn clock_error(error: ClockError) -> io::Error {
@@ -2731,7 +2756,48 @@ fn submit_and_log(
     if log.len() < limit {
         log.push(LoggedRequest {
             serial: *next_serial,
-            request,
+            event: LoggedAudioEvent::Request(request),
+        });
+        *next_serial += 1;
+    } else {
+        shared
+            .counters
+            .request_log_dropped
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn submit_tick_state_and_log(
+    timeline: &mut AudioTimeline<'_>,
+    shared: &Shared,
+    log: &mut Vec<LoggedRequest>,
+    next_serial: &mut u64,
+    limit: usize,
+    last: &mut Option<(u64, u32, InGameAudioPause)>,
+    batch: &TickAudioRequests,
+) {
+    // Requests in an older batch can still take the existing late-request
+    // path. Its watermark control must not rewind the newer published state.
+    if last.is_some_and(|(tick, _, _)| batch.tick <= tick)
+        || !timeline.submit_tick_state(batch.tick, batch.sync_count, batch.pause)
+    {
+        return;
+    }
+    let previous = last.map(|(_, sync, pause)| (sync, pause));
+    let current = (batch.sync_count.to_bits(), batch.pause);
+    *last = Some((batch.tick, current.0, current.1));
+    if previous == Some(current) {
+        return;
+    }
+    if log.len() < limit {
+        log.push(LoggedRequest {
+            serial: *next_serial,
+            event: LoggedAudioEvent::TickState {
+                tick: batch.tick,
+                sync_count: batch.sync_count,
+                pause: batch.pause,
+            },
         });
         *next_serial += 1;
     } else {
@@ -3598,6 +3664,7 @@ where
     let mut retained: Vec<Retained<'_>> = Vec::new();
     let mut log: Vec<LoggedRequest> = Vec::new();
     let mut next_serial = 0u64;
+    let mut last_tick_state = None;
     let mut ticks: Vec<TickRecord> = Vec::new();
     let mut seeks: Vec<SeekRecord> = Vec::new();
     let mut recoveries: Vec<RecoveryRecord> = Vec::new();
@@ -3798,7 +3865,8 @@ where
                     // destination is the old generation's; the session replays
                     // and re-emits it. A checkpoint past the destination
                     // describes a future the new generation may not repeat.
-                    log.retain(|entry| entry.request.tick < tick);
+                    log.retain(|entry| entry.event.tick() < tick);
+                    last_tick_state = None;
                     retained.retain(|entry| entry.tick <= tick);
                     if retained.is_empty() {
                         retained.push(Retained {
@@ -4016,7 +4084,15 @@ where
                     probe.add_assets(started.elapsed().as_micros() as u64);
                 }
                 for batch in staged {
-                    timeline.set_sync_count(batch.sync_count);
+                    submit_tick_state_and_log(
+                        &mut timeline,
+                        shared,
+                        &mut log,
+                        &mut next_serial,
+                        config.request_log_limit,
+                        &mut last_tick_state,
+                        &batch,
+                    );
                     for request in batch.requests {
                         se_output_probe.request("received", &request, timeline.clock().tick());
                         let key = request_asset(&request);
@@ -4892,11 +4968,22 @@ fn perform_seek<'a, K: BlockSink>(
         // destination, have to be handed to the timeline again — and only
         // those: the session re-emits everything from the destination onwards.
         for logged in log {
-            if logged.serial < entry.log_serial || logged.request.tick >= target {
+            if logged.serial < entry.log_serial || logged.event.tick() >= target {
                 continue;
             }
-            submit_request(timeline, context.shared, &logged.request);
-            replayed_requests += 1;
+            match &logged.event {
+                LoggedAudioEvent::Request(request) => {
+                    submit_request(timeline, context.shared, request);
+                    replayed_requests += 1;
+                }
+                LoggedAudioEvent::TickState {
+                    tick,
+                    sync_count,
+                    pause,
+                } => {
+                    timeline.submit_tick_state(*tick, *sync_count, *pause);
+                }
+            }
         }
     }
 
@@ -4913,6 +5000,8 @@ fn perform_seek<'a, K: BlockSink>(
         context.previous_generation,
         backwards,
     )?;
+
+    timeline.discard_tick_states_from(target);
 
     let destination = tick_to_sample(
         target,

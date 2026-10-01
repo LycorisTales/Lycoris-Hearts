@@ -3332,6 +3332,9 @@ pub const BALLOON_TEXT_PRIORITY: u16 = overlay::priority::DIALOGUE_TEXT;
 /// was left out and why.
 pub struct OverlayAssets {
     pub font: Font,
+    pub(crate) pause: Option<crate::pause_draw::PauseArtwork>,
+    #[cfg(feature = "step2-debug")]
+    pub(crate) debug_font: Option<crate::debug_menu::DebugFont>,
     pub roster: Option<RosterNames>,
     pub plate: Option<PlatePage>,
     pub cursor: Option<CursorPage>,
@@ -3709,8 +3712,26 @@ impl OverlayAssets {
                 None
             }
         };
+        let pause = match crate::pause_draw::PauseArtwork::load(source.as_ref(), build) {
+            Ok(page) => Some(page),
+            Err(error) => {
+                notes.push(format!("overlay.pause-artwork-unreadable: {error}"));
+                None
+            }
+        };
+        #[cfg(feature = "step2-debug")]
+        let debug_font = match crate::debug_menu::DebugFont::load(source.as_ref()) {
+            Ok(page) => Some(page),
+            Err(error) => {
+                notes.push(format!("overlay.debug-font-unreadable: {error}"));
+                None
+            }
+        };
         Ok(Self {
             font,
+            pause,
+            #[cfg(feature = "step2-debug")]
+            debug_font,
             roster,
             plate,
             cursor,

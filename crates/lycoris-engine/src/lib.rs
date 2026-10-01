@@ -28,7 +28,13 @@ pub mod complement;
 pub mod condition;
 pub mod control;
 pub mod cursor_orbit;
+#[cfg(feature = "step2-debug")]
+pub mod debug_actions;
 pub mod debug_block;
+#[cfg(feature = "step2-debug")]
+pub mod debug_editors;
+#[cfg(feature = "step2-debug")]
+pub mod debug_menu;
 pub mod debug_text;
 pub mod defaults;
 pub mod depth_of_field;

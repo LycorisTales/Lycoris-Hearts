@@ -6,6 +6,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+[features]
+step2-debug = ["lycoris-engine/step2-debug"]
+
 
 # The one implementation of `lycoris_engine::world::EventAssets`.
 #

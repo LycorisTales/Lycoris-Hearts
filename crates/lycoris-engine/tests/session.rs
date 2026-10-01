@@ -264,6 +264,11 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
         },
         camera_frame: None,
         debug_text: lycoris_engine::debug_text::DebugTextState::default(),
+        in_game_pause: None,
+        #[cfg(feature = "step2-debug")]
+        debug_menu: None,
+        #[cfg(feature = "step2-debug")]
+        debug_free_camera: None,
         message: lycoris_engine::message::TalkRuntime::default().snapshot(tick),
         face: lycoris_engine::face::FacePublication::default(),
         camp_menu: None,
@@ -306,6 +311,7 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             sync: 1.0,
             requests: Vec::new(),
             camp_settings_opening_order: None,
+            pause: Default::default(),
             state: lycoris_engine::world::AudioState::default(),
         },
     }

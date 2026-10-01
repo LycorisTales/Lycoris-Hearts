@@ -37,7 +37,8 @@ use crate::transport::StereoFrame;
 use crate::voice_schedule::{
     LateVoice, ScheduledVoice, VoiceLibrary, VoiceSchedule, VoiceStream, VoiceStreamSnapshot,
 };
-use std::io;
+use lycoris_engine::world::audio::InGameAudioPause;
+use std::{collections::BTreeMap, io};
 
 pub const DEFAULT_SYNC_COUNT: f32 = 1.0;
 
@@ -225,6 +226,8 @@ pub struct AudioTimeline<'a> {
     clock: AudioClock,
     block_frames: usize,
     sync_count: f32,
+    in_game_pause: InGameAudioPause,
+    tick_states: BTreeMap<u64, (f32, InGameAudioPause)>,
     se_schedule: SeSchedule,
     se_synth: Synth,
     se_mixer: Mixer,
@@ -284,6 +287,8 @@ impl<'a> AudioTimeline<'a> {
             clock: AudioClock::try_new(sample_rate, tick_rate_numerator, tick_rate_denominator)?,
             block_frames,
             sync_count: DEFAULT_SYNC_COUNT,
+            in_game_pause: InGameAudioPause::default(),
+            tick_states: BTreeMap::new(),
             se_schedule: SeSchedule::try_new(
                 sample_rate,
                 tick_rate_numerator,
@@ -439,6 +444,41 @@ impl<'a> AudioTimeline<'a> {
         };
     }
 
+    /// Native scene state for a published Run. Kept on its tick so lookahead
+    /// cannot duck an earlier block; checkpoints and seek replay retain it.
+    /// Returns false if that Run has already rendered; a late publication
+    /// cannot change the master of a different Run.
+    pub fn submit_tick_state(&mut self, tick: u64, sync: f32, pause: InGameAudioPause) -> bool {
+        if tick < self.clock.tick() {
+            return false;
+        }
+        self.tick_states.insert(tick, (sync, pause));
+        true
+    }
+
+    pub fn in_game_pause(&self) -> InGameAudioPause {
+        self.in_game_pause
+    }
+
+    /// A new generation re-publishes controls at and after its seek boundary.
+    pub fn discard_tick_states_from(&mut self, tick: u64) {
+        self.tick_states.retain(|key, _| *key < tick);
+    }
+
+    fn apply_tick_state(&mut self, tick: u64) {
+        while self
+            .tick_states
+            .first_key_value()
+            .is_some_and(|(key, _)| *key <= tick)
+        {
+            let Some((_, (sync, pause))) = self.tick_states.pop_first() else {
+                break;
+            };
+            self.set_sync_count(sync);
+            self.in_game_pause = pause;
+        }
+    }
+
     fn report(&mut self, code: &'static str, detail: String) {
         if self.reports.len() < 4096 {
             self.reports.push(Diagnostic { code, detail });
@@ -509,6 +549,7 @@ impl<'a> AudioTimeline<'a> {
             ));
         }
 
+        self.apply_tick_state(tick);
         let strict_checkpoint = self.accuracy_strict.then(|| self.checkpoint());
         self.step_bgm(tick)?;
         let se = self.step_se(banks, samples);
@@ -638,7 +679,14 @@ impl<'a> AudioTimeline<'a> {
         if let Some(stream) = self.bgm.as_mut() {
             stream.run_pop_ramp_vblank()?;
         }
-        let step = self.bgm_schedule.tick(tick, self.sync_count);
+        // USA SceneAfter branch 0x002C4C08 bypasses CRadiSound::Run.
+        // Already-issued requests can still reach the IOP during that hold;
+        // only the EE manager fade/admission step stops advancing.
+        let step = if self.in_game_pause.scene_held {
+            self.bgm_schedule.tick_held(tick)
+        } else {
+            self.bgm_schedule.tick(tick, self.sync_count)
+        };
         if step.push
             && let Some(stream) = self.bgm.as_ref().filter(|stream| !stream.ended())
         {
@@ -952,6 +1000,7 @@ impl<'a> AudioTimeline<'a> {
             secondary,
             se_block,
             bgm_block,
+            in_game_pause,
             ..
         } = self;
         let (Some(out), Some(lane)) = (out, secondary.as_mut()) else {
@@ -964,23 +1013,25 @@ impl<'a> AudioTimeline<'a> {
             ));
         }
         let (accumulator, block) = (&mut lane.accumulator, &lane.block);
-        mix_into(
+        mix_into_master(
             &mut accumulator[..samples],
             &se_block[..samples],
             &block[..samples],
             &bgm_block[..samples / 2],
             out,
+            in_game_pause.master_volume,
         );
         Ok(())
     }
 
     fn mix(&mut self, samples: usize, out: &mut [i16]) -> SourceLevels {
-        mix_into(
+        mix_into_master(
             &mut self.accumulator[..samples],
             &self.se_block[..samples],
             &self.voice_block[..samples],
             &self.bgm_block[..samples / 2],
             out,
+            self.in_game_pause.master_volume,
         )
     }
 
@@ -1006,6 +1057,9 @@ impl<'a> AudioTimeline<'a> {
         AudioCheckpoint {
             positions: self.positions(),
             clock: self.clock,
+            sync_count: self.sync_count,
+            in_game_pause: self.in_game_pause,
+            tick_states: self.tick_states.clone(),
             se_schedule: self.se_schedule.clone(),
             se_synth: self.se_synth.clone(),
             se_mixer: self.se_mixer.clone(),
@@ -1028,6 +1082,9 @@ impl<'a> AudioTimeline<'a> {
     /// Restore a checkpoint taken from this timeline's own libraries.
     pub fn restore(&mut self, checkpoint: &AudioCheckpoint<'a>) -> io::Result<()> {
         self.clock = checkpoint.clock;
+        self.sync_count = checkpoint.sync_count;
+        self.in_game_pause = checkpoint.in_game_pause;
+        self.tick_states = checkpoint.tick_states.clone();
         self.se_schedule = checkpoint.se_schedule.clone();
         self.se_synth = checkpoint.se_synth.clone();
         self.se_mixer = checkpoint.se_mixer.clone();
@@ -1121,10 +1178,37 @@ pub fn mix_into(
     levels
 }
 
+/// The native core-1 master follows the saturated output sum. It changes
+/// emitted PCM, never the gain/envelopes or positions of individual sources.
+fn mix_into_master(
+    accumulator: &mut [i32],
+    se: &[i16],
+    voice: &[i16],
+    bgm: &[StereoFrame],
+    out: &mut [i16],
+    master_volume: u16,
+) -> SourceLevels {
+    let mut levels = mix_into(accumulator, se, voice, bgm, out);
+    let gain = i32::from(crate::voice::volume_register(master_volume as i16));
+    levels.peak = 0;
+    levels.energy = 0;
+    for sample in &mut out[..levels.frames * 2] {
+        let value = (i32::from(*sample) * gain) >> 15;
+        *sample = value as i16;
+        levels.peak = levels.peak.max(value.abs());
+        levels.energy += (i64::from(value) * i64::from(value)) as u64;
+    }
+    levels.sounding = usize::from(levels.peak > 0);
+    levels
+}
+
 /// A timeline resume point. Logical only: no device, stream or queue state.
 pub struct AudioCheckpoint<'a> {
     positions: AudioPositions,
     clock: AudioClock,
+    sync_count: f32,
+    in_game_pause: InGameAudioPause,
+    tick_states: BTreeMap<u64, (f32, InGameAudioPause)>,
     se_schedule: SeSchedule,
     se_synth: Synth,
     se_mixer: Mixer,

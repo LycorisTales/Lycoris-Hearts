@@ -50,6 +50,25 @@ stick input. Controls offers Simple PS2 mapping and Advanced contextual
 bindings. See [Settings](docs/gameplay/settings.md) and
 [Controllers](docs/gameplay/controllers.md) for navigation and defaults.
 
+Start pauses eligible gameplay with the original animated sign and reduced
+audio volume. Pause admission follows the USA game: title, camp, active movies,
+and blocked transitions retain their original input behavior.
+
+The temporary `step2-debug` feature is enabled by default, including in release
+builds. Processing status starts on in the field. Select opens its native debug
+menu during eligible gameplay. Use the
+D-pad to navigate, Left/Right or L1/R1 to change pages, Cross to select, Circle
+to cancel a number editor, and Select to close. Numeric editors use Up/Down;
+hold R1 for tens or R2 for hundreds. The menu includes processing status,
+field/camera controls, clock controls, script controls, the selected native
+parameter editors, and event flag/value checkers. Entries fill fourteen rows
+per page. Free camera includes the native target marker and contextual camera
+text; processing status includes FieldStep during field transitions. See
+[Native pause and debug tools](docs/gameplay/native-pause-debug.md) for controls
+and source evidence. The original inert healing callbacks are omitted.
+Build without this temporary tooling using
+`cargo build -p lycoris-app --release --locked --no-default-features`.
+
 The default window uses a 16:9 presentation and honors saved display choices.
 Graphics startup tries Direct3D 12
 and falls back to Vulkan. The viewer accepts `--backend dx12` or `--backend vulkan`.

@@ -27,6 +27,12 @@ pub mod card_cursor_layout;
 pub mod chara_put_groups;
 pub mod clock;
 mod conditions;
+#[cfg(feature = "step2-debug")]
+mod debug_actions;
+#[cfg(feature = "step2-debug")]
+mod debug_editors;
+#[cfg(feature = "step2-debug")]
+mod debug_native_actions;
 mod equipment_effects;
 pub(crate) mod equipment_fade;
 mod equipment_lookup;
@@ -65,6 +71,7 @@ mod p10_eye_rng_tests;
 pub mod packing_files;
 pub mod pad;
 pub mod party;
+pub mod pause;
 mod person_actors;
 mod person_form;
 mod person_reaction;
@@ -513,6 +520,16 @@ pub struct ParticleCacheStats {
 /// simulation calls these only for the small, bounded lookups a nested start
 /// and a character creation need.
 pub trait EventAssets {
+    #[cfg(feature = "step2-debug")]
+    fn debug_map_exists(&mut self, map: u16) -> io::Result<bool> {
+        Ok(self.map_display_pack(u32::from(map))?.is_some())
+    }
+    #[cfg(feature = "step2-debug")]
+    fn debug_editor_source(
+        &mut self,
+    ) -> io::Result<Option<crate::debug_editors::DebugEditorSource>> {
+        Ok(None)
+    }
     fn packing_file_size(&mut self, _file: u16) -> io::Result<Option<u64>> {
         Ok(None)
     }
@@ -2431,6 +2448,13 @@ pub struct World {
     pub(crate) action_bindings: std::collections::BTreeMap<ActorId, action_files::ActionBinding>,
     pub talk_resources: talk_resources::TalkResources,
     pub script_pause: script_pause::ScriptPauseFloat,
+    pub in_game_pause: pause::PauseState,
+    #[cfg(feature = "step2-debug")]
+    pub debug_runtime: crate::debug_actions::DebugRuntimeState,
+    #[cfg(feature = "step2-debug")]
+    pub debug_menu: crate::debug_menu::DebugMenuState,
+    #[cfg(feature = "step2-debug")]
+    pub debug_editors: crate::debug_editors::DebugEditorState,
     pub application: application::ApplicationTasks,
     pub game_mode: game_mode::GameMode,
     pub(crate) camp_cursor_layout: Option<Arc<camp_cursor_layout::CampCursorLayout>>,
@@ -2813,6 +2837,13 @@ impl World {
             action_bindings: std::collections::BTreeMap::new(),
             talk_resources: talk_resources::TalkResources::default(),
             script_pause: script_pause::ScriptPauseFloat::default(),
+            in_game_pause: pause::PauseState::default(),
+            #[cfg(feature = "step2-debug")]
+            debug_runtime: Default::default(),
+            #[cfg(feature = "step2-debug")]
+            debug_menu: Default::default(),
+            #[cfg(feature = "step2-debug")]
+            debug_editors: Default::default(),
             application: application::ApplicationTasks::default(),
             game_mode: game_mode::GameMode::default(),
             camp_technique_costs: std::collections::BTreeMap::new(),
@@ -3018,6 +3049,34 @@ impl World {
             hasher.finish_hex()
         } else {
             snapshot_digest
+        };
+        let base = if self.in_game_pause.is_pristine() {
+            base
+        } else {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-native-pause-v1\0");
+            hasher.update(base.as_bytes());
+            self.in_game_pause
+                .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        };
+        #[cfg(feature = "step2-debug")]
+        let base = if self.debug_runtime.is_pristine()
+            && self.debug_menu.is_pristine()
+            && self.debug_editors.is_pristine()
+        {
+            base
+        } else {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-step2-debug-v1\0");
+            hasher.update(base.as_bytes());
+            self.debug_runtime
+                .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            self.debug_menu
+                .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            self.debug_editors
+                .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
         };
         let base = if self.actors.iter().any(|actor| {
             actor.anim.play_speed().to_bits() != 1.0f32.to_bits()
@@ -4489,13 +4548,33 @@ impl World {
         &mut self,
         assets: &mut dyn EventAssets,
         sync: f32,
-        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
     ) -> io::Result<()> {
-        self.complete_ready_model_reads();
+        self.run_actor_stages(
+            assets,
+            sync,
+            interpreter,
+            &crate::animation_driver::ENGINE_STAGES,
+            true,
+        )
+    }
 
-        let mut event_leave = std::mem::take(&mut self.event_leave);
-        event_leave.character_run(&mut self.actors, sync);
-        self.event_leave = event_leave;
+    /// Shared native stage bodies. The debug StandPos callback invokes
+    /// AllAnimationProcess before FuncRun, then CharacterManager::Run after it.
+    pub(crate) fn run_actor_stages(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+        stages: &[AnimationStage],
+        character_setup: bool,
+    ) -> io::Result<()> {
+        if character_setup {
+            self.complete_ready_model_reads();
+            let mut event_leave = std::mem::take(&mut self.event_leave);
+            event_leave.character_run(&mut self.actors, sync);
+            self.event_leave = event_leave;
+        }
         // Script/message face controls can draw while handling a command. Hand
         // that resulting global word to the actor tasks before their ordered
         // walk. Face-specific draws are not charged to particle diagnostics.
@@ -4518,7 +4597,7 @@ impl World {
             .is_ok();
         self.animation.accuracy = self.policy.accuracy;
         self.animation.accuracy_tick = self.tick;
-        for stage in crate::animation_driver::ENGINE_STAGES {
+        for &stage in stages {
             let started = probe.then(std::time::Instant::now);
             match stage {
                 AnimationStage::AllAnimationProcess => {
@@ -4794,6 +4873,9 @@ impl World {
                             }
                         }
                     }
+                }
+
+                AnimationStage::Move => {
                     // Native per-actor LoadCheck -> equipment boundary, with
                     // admission captured before load-check can attach a handler.
                     self.equipment_loadcheck_stage_timed(
@@ -4818,9 +4900,8 @@ impl World {
                         ]);
                         actor.billboards.compensate(root_rotation);
                     }
+                    self.move_stage(assets, sync)?;
                 }
-
-                AnimationStage::Move => self.move_stage(assets, sync)?,
 
                 AnimationStage::Rotate => self.rotate_stage(sync),
 
@@ -8791,6 +8872,10 @@ impl World {
     #[must_use]
     pub fn input_context(&self) -> crate::pad::InputContext {
         use crate::pad::InputContext;
+        #[cfg(feature = "step2-debug")]
+        if self.debug_menu.is_open() {
+            return InputContext::Menus;
+        }
         if self.game_mode.menu.active && self.game_mode.menu.map.is_some()
             || self.messages.windows.get(18).is_some_and(|process| {
                 matches!(&process.state, crate::message::WindowProcessState::CampStyle(window)
@@ -9412,7 +9497,12 @@ impl World {
                     missing_name_sort |= name_sort.is_none();
                     rows.push(crate::message::friend_dictionary_window::DictionaryRow {
                         character,
-                        state: (bytes[0x11] >> 3) & 3,
+                        state: {
+                            let state = (bytes[0x11] >> 3) & 3;
+                            #[cfg(feature = "step2-debug")]
+                            let state = self.debug_friend_dictionary_state(state);
+                            state
+                        },
                         name_sort: name_sort.unwrap_or(u16::MAX),
                         race_sort: (u32::from(bytes[0x55]) << 16) | u32::from(bytes[0x57]),
                     });
@@ -9609,7 +9699,12 @@ impl World {
             self.apply_party_mutation(party::PartyMutation::Selection(party))?;
         }
         let dictionary_reflections = self.messages.windows.take_friend_dictionary_reflections();
-        if !dictionary_reflections.is_empty()
+        #[cfg(feature = "step2-debug")]
+        let reflect_dictionary = !self.debug_show_all_friends();
+        #[cfg(not(feature = "step2-debug"))]
+        let reflect_dictionary = true;
+        if reflect_dictionary
+            && !dictionary_reflections.is_empty()
             && let Some(seed) = self.session_seed.as_mut()
         {
             for (character, state) in dictionary_reflections {
@@ -10127,6 +10222,10 @@ impl World {
             tick: self.tick,
             generation,
             sync,
+            pause: audio::InGameAudioPause {
+                scene_held: self.in_game_pause.last_mask != 0,
+                master_volume: self.in_game_pause.master_volume_word,
+            },
             requests,
             camp_settings_opening_order: self.audio_camp_settings_opening_order.take(),
             state: self.audio.clone(),

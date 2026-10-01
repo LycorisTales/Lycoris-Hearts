@@ -21,10 +21,13 @@ path = "src/bin/lycoris-game.rs"
 # The predicate every gate uses is `any(debug_assertions, feature = "debug-ui")`,
 # so it is **on** for the `debug` profile and **off** for `release` with no
 # runtime flag anywhere; a release build that wants the tooling asks for it
-# explicitly with `--features debug-ui`. There is deliberately no default
-# feature: `default = ["debug-ui"]` would put the tooling back into every
-# ordinary `--release` build, which is exactly what this split removes.
+# explicitly with `--features debug-ui`. This inspector feature remains
+# opt-in; the temporary native step2_99 menu below is a separate feature.
 [features]
+default = ["step2-debug"]
+# Temporary native step2_99 test tools, including optimized release builds.
+# Shipping builds can remove these with --no-default-features.
+step2-debug = ["lycoris-engine/step2-debug", "lycoris-session-assets/step2-debug"]
 debug-ui = []
 
 [dependencies]

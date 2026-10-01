@@ -1,5 +1,89 @@
 use super::*;
 
+#[test]
+fn published_pause_metadata_holds_the_bgm_manager_fade() {
+    let mut publication = EngineAudioPublication {
+        tick: 2,
+        generation: 1,
+        sync: 3.0,
+        pause: InGameAudioPause {
+            scene_held: true,
+            master_volume: 0x17ff,
+        },
+        ..Default::default()
+    };
+    let batch = session_batch(&publication);
+    assert_eq!(batch.pause, publication.pause);
+    let mut manager = PublishedBgmManager::new(1);
+    manager.state.set_bgm(crate::bgm_schedule::BgmInfo {
+        bank: 2,
+        music: 25,
+        volume: 25_000,
+        ..Default::default()
+    });
+    manager.state.play_bgm(2);
+    manager.state.run(1.0);
+    manager.state.set_bgm_volume(2, 8_000, 20);
+    let ramp = manager.state.ramp();
+    assert!(manager.apply(&batch));
+    assert_eq!(manager.state.ramp(), ramp);
+    assert_eq!(manager.state.playing(), 2);
+    publication.tick += 1;
+    publication.pause = InGameAudioPause::default();
+    assert!(manager.apply(&session_batch(&publication)));
+    assert_eq!(manager.state.ramp().elapsed, 3.0);
+}
+
+#[test]
+fn late_batch_controls_cannot_rewind_pause_or_its_seek_journal() -> io::Result<()> {
+    let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
+    let shared = Shared {
+        host: Arc::new(HostAudioState::default()),
+        cell: Arc::new(ClockCell::default()),
+        counters: Arc::new(Counters::default()),
+        unsupported: Arc::new(Mutex::new(None)),
+    };
+    let mut log = Vec::new();
+    let mut serial = 0;
+    let mut last = None;
+    for (tick, held) in [
+        (0, false),
+        (4, true),
+        (3, false),
+        (5, true),
+        (8, false),
+        (8, true),
+    ] {
+        let mut batch = TickAudioRequests::empty(tick, 1);
+        batch.pause = InGameAudioPause {
+            scene_held: held,
+            master_volume: if held { 0x17ff } else { 0x3fff },
+        };
+        submit_tick_state_and_log(
+            &mut timeline,
+            &shared,
+            &mut log,
+            &mut serial,
+            100,
+            &mut last,
+            &batch,
+        );
+    }
+    assert_eq!(
+        log.iter()
+            .map(|entry| entry.event.tick())
+            .collect::<Vec<_>>(),
+        [0, 4, 8]
+    );
+    let banks = SeBankSet::new();
+    let mut out = vec![0; 1_600];
+    for tick in 0..9 {
+        timeline.render_tick(&banks, &mut out)?;
+        assert_eq!(timeline.in_game_pause().scene_held, (4..8).contains(&tick));
+    }
+    Ok(())
+}
+
 fn residency_bank(slot: i32, label: &str) -> io::Result<SeBank> {
     let mut bytes = vec![0u8; 0x40];
     bytes[..4].copy_from_slice(b"SEQW");

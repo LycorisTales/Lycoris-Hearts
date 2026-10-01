@@ -245,6 +245,7 @@ fn bgm_batches(ticks: u64, generation: u64, from: u64) -> io::Result<Vec<TickAud
             tick,
             generation,
             sync_count: 1.0,
+            pause: Default::default(),
             requests,
         });
     }
@@ -378,6 +379,7 @@ fn requests_are_scheduled_by_the_tick_that_ran_them() -> io::Result<()> {
             tick,
             generation: 1,
             sync_count: 1.0,
+            pause: Default::default(),
             requests: if tick == 17 || tick == 80 {
                 vec![TickAudioRequest {
                     tick,
@@ -395,6 +397,7 @@ fn requests_are_scheduled_by_the_tick_that_ran_them() -> io::Result<()> {
         tick: 5,
         generation: 1,
         sync_count: 1.0,
+        pause: Default::default(),
         requests: vec![TickAudioRequest {
             tick: 5,
             order: 1,
@@ -549,6 +552,7 @@ fn bgm_admission_does_not_delay_a_concurrent_se() -> io::Result<()> {
             tick,
             generation: 1,
             sync_count: 1.0,
+            pause: Default::default(),
             requests: if tick == se_tick {
                 vec![TickAudioRequest {
                     tick,
@@ -779,6 +783,7 @@ fn a_stale_generation_is_refused_and_never_played() -> io::Result<()> {
         tick: 40,
         generation: 7,
         sync_count: 1.0,
+        pause: Default::default(),
         requests: vec![
             TickAudioRequest {
                 tick: 40,
@@ -872,6 +877,7 @@ fn a_late_request_is_not_an_underrun() -> io::Result<()> {
             tick,
             generation: 1,
             sync_count: 1.0,
+            pause: Default::default(),
             requests: vec![TickAudioRequest {
                 tick,
                 order: 0,
@@ -974,6 +980,7 @@ fn strict_active_modulation_stops_before_pcm_submit() -> io::Result<()> {
             tick: 0,
             generation: 1,
             sync_count: 1.0,
+            pause: Default::default(),
             requests: vec![TickAudioRequest {
                 tick: 0,
                 order: 0,
@@ -1017,6 +1024,7 @@ fn strict_wet_voice_stops_before_pcm_submit() -> io::Result<()> {
             tick: 0,
             generation: 1,
             sync_count: 1.0,
+            pause: Default::default(),
             requests: vec![TickAudioRequest {
                 tick: 0,
                 order: 0,
@@ -1063,6 +1071,7 @@ fn a_retried_primary_block_delivers_its_current_secondary_mix_exactly_once() -> 
                     tick,
                     generation: 1,
                     sync_count: 1.0,
+                    pause: Default::default(),
                     requests: vec![TickAudioRequest {
                         tick,
                         order: 0,
@@ -1199,6 +1208,7 @@ fn publication(tick: u64, generation: u64, requests: usize) -> EngineAudioPublic
             })
             .collect(),
         camp_settings_opening_order: None,
+        pause: Default::default(),
         state: lycoris_engine::world::audio::AudioState::default(),
     }
 }
@@ -1396,6 +1406,7 @@ fn batches_with(ticks: u64, placed: &[(u64, AudioRequestKind)]) -> Vec<TickAudio
             tick,
             generation: 1,
             sync_count: 1.0,
+            pause: Default::default(),
             requests: placed
                 .iter()
                 .filter(|(at, _)| *at == tick)
@@ -1767,6 +1778,10 @@ fn cold_reconstruction_discards_history_and_resumes_identical_pcm() -> io::Resul
 }
 
 fn host_hold_test_bank() -> io::Result<SeBank> {
+    looping_test_bank([0x77; 3])
+}
+
+fn looping_test_bank(wave: [u8; 3]) -> io::Result<SeBank> {
     let mut bytes = vec![0u8; 0xb0];
     bytes[..4].copy_from_slice(b"SEQW");
     for (at, value) in [
@@ -1784,9 +1799,8 @@ fn host_hold_test_bank() -> io::Result<SeBank> {
     ] {
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
-    // Tempo 75 advances one sequence tick on the first engine frame. A gate
-    // of four avoids keying off before the first PCM block is rendered; the
-    // three-block ADPCM body still finishes within that first PCM block.
+    // Tempo 75 advances one sequence tick on the first engine frame. The
+    // long note keeps this three-block ADPCM loop sounding across many Runs.
     bytes[0x30..0x34].copy_from_slice(&[64, 1, 75, 1]); // priority/tracks/tempo/gate mode
     bytes[0x38..0x3f].copy_from_slice(&[60, 127, 127, 0xb0, 0, 0x7f, 0]);
     bytes[0x40..0x44].copy_from_slice(b"WAV ");
@@ -1794,7 +1808,7 @@ fn host_hold_test_bank() -> io::Result<SeBank> {
     bytes[0x64..0x66].copy_from_slice(&(-1i16).to_le_bytes()); // final zone
     bytes[0x6c..0x72].copy_from_slice(&[0, 127, 0, 127, 64, 64]);
     for (index, block) in bytes[0x80..].as_chunks_mut::<16>().0.iter_mut().enumerate() {
-        block.fill(0x77);
+        block.fill(wave[index]);
         block[0] = 0; // predictor 0, shift 0: audibly nonzero
         block[1] = if index == 0 {
             4
@@ -1802,9 +1816,180 @@ fn host_hold_test_bank() -> io::Result<SeBank> {
             3
         } else {
             0
-        }; // final block ends the sample
+        }; // final block repeats from the first block
     }
     SeBank::load(9, "dual retry fixture", bytes)
+}
+
+fn in_game_pause_batches(total: u64, generation: u64, from: u64) -> Vec<TickAudioRequests> {
+    let mut batches = batches_with(total, &[(0, play_se(0))]);
+    for batch in &mut batches {
+        batch.generation = generation;
+        batch.pause = lycoris_engine::world::audio::InGameAudioPause {
+            scene_held: (4..16).contains(&batch.tick),
+            master_volume: if (4..12).contains(&batch.tick) {
+                0x17ff
+            } else {
+                0x3fff
+            },
+        };
+    }
+    batches.into_iter().skip(from as usize).collect()
+}
+
+fn in_game_pause_assets() -> io::Result<AudioAssets> {
+    let mut assets = AudioAssets::default();
+    assets.banks.insert(looping_test_bank([0x77, 0x25, 0xb3])?);
+    Ok(assets)
+}
+
+#[test]
+fn already_issued_se_and_voice_commands_execute_during_in_game_pause() -> io::Result<()> {
+    let voice = VoiceRequest::new(340_201, 1).ok_or_else(|| other("voice alias overflow"))?;
+    let bank = looping_test_bank([0x77, 0x25, 0xb3])?;
+    let mut assets = AudioAssets::default();
+    assets.voices.push((voice.alias, bank.bytes().to_vec()));
+    assets.banks.insert(bank);
+    let mut batches = batches_with(12, &[(6, play_se(0)), (7, AudioRequestKind::Voice(voice))]);
+    for batch in &mut batches {
+        batch.pause = lycoris_engine::world::audio::InGameAudioPause {
+            scene_held: true,
+            master_volume: 0x17ff,
+        };
+    }
+    let source = RecordedRequestSource::new(batches, ENGINE_TICK_RATE, 1).free_running();
+    let (sink, pcm) =
+        RecordingSink::new(SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(40));
+    let report = AudioPlaybackService::start(fast_config(800), assets, source, sink)?.join()?;
+    assert_eq!(report.diagnostics.blocks_submitted, 12);
+    assert_eq!(report.ticks[5].mix_rms, 0);
+    assert!(
+        report.ticks[6].se_rms > 0,
+        "an already-issued SE must reach the IOP during pause"
+    );
+    assert!(
+        report.ticks[7].voice_rms > 0,
+        "an already-issued dialogue must reach the IOP during pause"
+    );
+    assert!(
+        report.ticks[8].voice_rms > 0,
+        "dialogue playback must continue after its paused start"
+    );
+    let pcm = locked(&pcm)?;
+    assert!(pcm[6].1.iter().any(|frame| *frame != [0, 0]));
+    assert!(pcm[7].1.iter().any(|frame| *frame != [0, 0]));
+    Ok(())
+}
+
+#[test]
+fn a_seek_into_in_game_pause_reproduces_continuing_pcm() -> io::Result<()> {
+    let total = 24;
+    let target = 8;
+    let make_sink = || -> io::Result<(RecordingSink, SubmissionLog)> {
+        Ok(RecordingSink::new(
+            SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(40),
+        ))
+    };
+    let (sink, reference) = make_sink()?;
+    let source =
+        RecordedRequestSource::new(in_game_pause_batches(total, 1, 0), ENGINE_TICK_RATE, 1)
+            .free_running();
+    AudioPlaybackService::start(fast_config(800), in_game_pause_assets()?, source, sink)?.join()?;
+
+    let (sender, source) = channel_source();
+    let (sink, restored) = make_sink()?;
+    let service =
+        AudioPlaybackService::start(fast_config(800), in_game_pause_assets()?, source, sink)?;
+    for batch in in_game_pause_batches(18, 1, 0) {
+        sender.send(batch)?;
+    }
+    wait_for("paused PCM to render before a backward seek", || {
+        service.diagnostics().blocks_rendered >= 18
+    })?;
+    service.seek(target, 2)?;
+    wait_for("the seek into pause to complete", || {
+        service.diagnostics().seeks == 1
+    })?;
+    for batch in in_game_pause_batches(total, 2, target) {
+        sender.send(batch)?;
+    }
+    sender.close();
+    let report = service.join()?;
+    let expected = locked(&reference)?;
+    let actual = locked(&restored)?;
+    assert_eq!(
+        actual
+            .iter()
+            .filter(|(generation, _)| *generation == 2)
+            .map(|(_, block)| block)
+            .collect::<Vec<_>>(),
+        expected
+            .iter()
+            .skip(target as usize)
+            .map(|(_, block)| block)
+            .collect::<Vec<_>>(),
+    );
+    for (_, block) in &expected[4..16] {
+        assert!(
+            block.iter().any(|frame| *frame != [0, 0]),
+            "scene hold must continue existing SE"
+        );
+    }
+    assert!(
+        expected[4].1 != expected[5].1,
+        "the loop must advance during scene hold"
+    );
+    assert_eq!(report.seeks[0].replayed_ticks, target);
+    assert_eq!(report.seeks[0].replayed_requests, 1);
+    Ok(())
+}
+
+#[test]
+fn cold_reconstruction_into_in_game_pause_preserves_duck_and_source_position() -> io::Result<()> {
+    let total = 24;
+    let target = 8;
+    let batches = in_game_pause_batches(total, 1, 0);
+    let make_sink = || -> io::Result<(RecordingSink, SubmissionLog)> {
+        Ok(RecordingSink::new(
+            SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(40),
+        ))
+    };
+    let (sink, reference) = make_sink()?;
+    let source = RecordedRequestSource::new(batches.clone(), ENGINE_TICK_RATE, 1).free_running();
+    AudioPlaybackService::start(fast_config(800), in_game_pause_assets()?, source, sink)?.join()?;
+
+    let (sender, source, _) = session_publication_channel(1);
+    let (sink, reconstructed) = make_sink()?;
+    let service =
+        AudioPlaybackService::start(fast_config(800), in_game_pause_assets()?, source, sink)?;
+    let complete = service.control().reconstruct_until(target)?;
+    for batch in batches.iter().take(target as usize) {
+        sender.send_batch(batch.clone())?;
+    }
+    complete
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|error| other(error.to_string()))??;
+    assert!(locked(&reconstructed)?.is_empty());
+    for batch in batches.into_iter().skip(target as usize) {
+        sender.send_batch(batch)?;
+    }
+    sender.close();
+    service.resume()?;
+    let report = service.join()?;
+    assert_eq!(report.diagnostics.blocks_replayed_silently, target);
+    assert_eq!(report.diagnostics.blocks_submitted, total - target);
+    assert_eq!(
+        locked(&reconstructed)?
+            .iter()
+            .map(|(_, block)| block)
+            .collect::<Vec<_>>(),
+        locked(&reference)?
+            .iter()
+            .skip(target as usize)
+            .map(|(_, block)| block)
+            .collect::<Vec<_>>(),
+    );
+    Ok(())
 }
 
 #[test]

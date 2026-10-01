@@ -1516,6 +1516,11 @@ pub struct CameraPlan {
 /// The overlay half: fades and the message runtime's own publication.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OverlayPlan {
+    pub in_game_pause: Option<lycoris_engine::world::pause::PauseSprite>,
+    #[cfg(feature = "step2-debug")]
+    pub debug_menu: Option<lycoris_engine::debug_menu::DebugMenuFrame>,
+    #[cfg(feature = "step2-debug")]
+    pub debug_free_camera: Option<lycoris_engine::debug_actions::DebugFreeCameraFrame>,
     pub camp_menu: Option<lycoris_engine::world::game_mode::CampMenu>,
     pub camp_presentation: Option<lycoris_engine::world::camp_presentation::CampPresentation>,
     /// The three fade slots' published colours, as the engine's own words.
@@ -1656,6 +1661,12 @@ impl FramePacket {
         self.overlay.camp_menu = None;
         self.overlay.camp_presentation = None;
         self.overlay.debug_text = lycoris_engine::debug_text::DebugTextState::default();
+        self.overlay.in_game_pause = None;
+        #[cfg(feature = "step2-debug")]
+        {
+            self.overlay.debug_menu = None;
+            self.overlay.debug_free_camera = None;
+        }
         self.camera.frame = None;
         self.buffering = 0;
         self.preparation_ms = 0.0;
@@ -1691,6 +1702,10 @@ impl FramePacket {
                 placement.selector,
                 placement.tree_segment,
             ));
+        }
+        #[cfg(feature = "step2-debug")]
+        if self.overlay.debug_free_camera.is_some() {
+            out.push((crate::debug_free_camera::MODEL_INDEX, u32::MAX, None, 0));
         }
     }
 
@@ -1797,6 +1812,18 @@ impl FramePacket {
                     fold(lane.to_bits());
                 }
             }
+        }
+        #[cfg(feature = "step2-debug")]
+        if let Some(camera) = self.overlay.debug_free_camera.as_ref() {
+            fold(crate::debug_free_camera::MODEL_INDEX);
+            for value in camera
+                .marker_position
+                .into_iter()
+                .chain(camera.marker_quaternion)
+            {
+                fold(value.to_bits());
+            }
+            fold(camera.marker_alpha.to_bits());
         }
         // The tick's particles, which are drawn from the same buffers as the
         // placements and change on ticks where nothing else does.

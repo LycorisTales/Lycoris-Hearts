@@ -634,7 +634,13 @@ impl World {
         self.collect_unhalted_slot_order();
         let ids = std::mem::take(&mut self.stage_ids);
         let map = self.map.data_map();
+        #[cfg(feature = "step2-debug")]
+        let (walk_freely, avoid_enemies) = (self.debug_walk_freely(), self.debug_avoid_enemies());
+        #[cfg(not(feature = "step2-debug"))]
+        let (walk_freely, avoid_enemies) = (false, false);
         let mut query = AssetGround::new(assets, map);
+        #[cfg(feature = "step2-debug")]
+        query.set_debug_walk_freely(walk_freely);
 
         let landscape_owned = query.landscape();
         let mut outcomes: Vec<(ActorId, crate::movement::Diagnostics)> = Vec::new();
@@ -643,7 +649,9 @@ impl World {
             .actors
             .iter()
             .filter(|actor| {
-                actor.render.drawn(actor.data_attached) && actor.floor.attribute & 1 != 0
+                !avoid_enemies
+                    && actor.render.drawn(actor.data_attached)
+                    && actor.floor.attribute & 1 != 0
             })
             .filter_map(|actor| {
                 let volume = actor.camera_walk?.volume();
@@ -700,6 +708,7 @@ impl World {
                 && landscape_owned
                 && follow
                 && landscape_selector != 0
+                && !walk_freely
             {
                 let fault = crate::accuracy::UnsupportedBehavior::new(
                     "AM09",

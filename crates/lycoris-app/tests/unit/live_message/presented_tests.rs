@@ -6,6 +6,9 @@ use lycoris_engine::message::{NameWindow, PageStyle};
 fn assets(font: Font) -> OverlayAssets {
     OverlayAssets {
         font,
+        pause: None,
+        #[cfg(feature = "step2-debug")]
+        debug_font: None,
         roster: None,
         plate: None,
         cursor: None,

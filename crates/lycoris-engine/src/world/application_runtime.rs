@@ -987,6 +987,11 @@ impl World {
         }
         self.application.installed = true;
         self.application.flags_176 |= 0x20;
+        // Debug step1_01 CGame::Step1 0x3B8D94..8DAC enables Select here.
+        #[cfg(feature = "step2-debug")]
+        {
+            self.application.flags_176 |= 0x10;
+        }
         if self.map.displayed.is_some() {
             self.application.flags_176 |= 0x08;
         }
@@ -1214,6 +1219,32 @@ impl World {
         fresh_directions: u16,
         sync: f32,
     ) -> io::Result<Vec<ModeEffect>> {
+        self.run_pause_watcher(sync);
+        self.run_application_mode_after_watcher(
+            interpreter,
+            pad,
+            directions,
+            fresh_directions,
+            sync,
+        )
+    }
+
+    /// The application watcher is outside the scene's IsPause branch.
+    /// Sessions invoke it before reading the pause mask, including held frames.
+    pub(crate) fn run_pause_watcher(&mut self, sync: f32) {
+        if self.application.installed {
+            self.script_pause.watcher_tick(sync);
+        }
+    }
+
+    pub(crate) fn run_application_mode_after_watcher(
+        &mut self,
+        interpreter: &mut Interpreter,
+        pad: Ps2PadState,
+        directions: u16,
+        fresh_directions: u16,
+        sync: f32,
+    ) -> io::Result<Vec<ModeEffect>> {
         if self.game_mode.menu.settings_request.is_some() {
             return Ok(Vec::new());
         }
@@ -1395,9 +1426,6 @@ impl World {
         } else {
             None
         };
-        if self.application.installed {
-            self.script_pause.watcher_tick(sync);
-        }
         self.game_mode.menu.tick_animation(sync);
         self.game_mode.menu.run_idle(pad.held, sync);
 
@@ -1824,6 +1852,10 @@ impl World {
                 }
                 ModeEffect::RestoreField => {
                     self.application.flags_176 |= 0x20;
+                    #[cfg(feature = "step2-debug")]
+                    {
+                        self.application.flags_176 |= 0x10;
+                    }
                     self.fade
                         .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
                     interpreter.flags.set(0, false);

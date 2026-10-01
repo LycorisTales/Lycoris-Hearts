@@ -104,6 +104,19 @@ impl World {
         pad: Ps2PadState,
         interpreter: &mut Interpreter,
     ) -> io::Result<()> {
+        // step1_01 CharacterControlByJoyPad3BC8E0 clears held and edge while
+        // CDebugFreeCameraTask owns gDebugFlag bit23. Native analog radius
+        // and connected state are still read at3BCD58; preserve those lanes.
+        #[cfg(feature = "step2-debug")]
+        let pad = if self.debug_runtime.native_flags & crate::debug_actions::FREE_CAMERA_FLAG != 0 {
+            Ps2PadState {
+                held: 0,
+                pressed: 0,
+                ..pad
+            }
+        } else {
+            pad
+        };
         let invalidated = interpreter.flags.get(0) || interpreter.flags.get(99);
         let clock_invalidated = invalidated || self.talk_action_running;
         let lucky = self.lottery_lucky_effect();

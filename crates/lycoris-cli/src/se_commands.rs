@@ -2677,6 +2677,7 @@ pub fn service_run(
         tick,
         generation,
         sync_count: 1.0,
+        pause: Default::default(),
         requests: requests
             .iter()
             .filter(|entry| entry.tick == tick)
