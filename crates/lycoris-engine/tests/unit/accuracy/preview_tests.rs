@@ -74,3 +74,42 @@ fn semantic_refusal_uses_the_same_preview_journal_and_strict_latch() {
         );
     }
 }
+
+#[test]
+fn overflow_counter_reports_its_shared_scope_without_relabeling_existing_forms() {
+    let mut journal = PreviewLimitations::default();
+    for index in 0..1024 {
+        journal
+            .encounter(
+                AccuracyPolicy::Preview,
+                UnsupportedBehavior::new("SC17", format!("distinct condition {index}"), 1),
+                Some(754),
+                "hold unsupported query",
+            )
+            .unwrap();
+    }
+    for (form, expected) in [("new condition A", 1), ("new condition B", 2)] {
+        let line = journal
+            .encounter(
+                AccuracyPolicy::Preview,
+                UnsupportedBehavior::new("SC17", form, 2),
+                Some(754),
+                "hold unsupported query",
+            )
+            .unwrap()
+            .unwrap();
+        assert!(line.contains(&format!("count={expected} counter_scope=shared_overflow")));
+        assert!(line.contains(&format!("reason={form} continuation=")));
+    }
+    let existing = journal
+        .encounter(
+            AccuracyPolicy::Preview,
+            UnsupportedBehavior::new("SC17", "distinct condition 0", 3),
+            Some(754),
+            "hold unsupported query",
+        )
+        .unwrap()
+        .unwrap();
+    assert!(existing.contains("count=2 counter_scope=form"));
+    assert_eq!(journal.counts().len(), 1025);
+}

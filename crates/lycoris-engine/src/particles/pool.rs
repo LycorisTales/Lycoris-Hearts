@@ -3,6 +3,12 @@ use std::io;
 
 const BITS_PER_WORD: usize = 64;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TrailVertex {
+    pub position: Vector,
+    pub colour: Vector,
+}
+
 /// The engine's own cap on `Alloc`. A pool larger than this is a finding, not a
 /// silent success: nothing on the disc authors one and the DMA packet the
 /// engine builds per pass is bounded.
@@ -32,6 +38,9 @@ pub struct Pool {
     pub colour: Vec<Vector>,
 
     pub previous_colour: Vec<Vector>,
+    /// Native stream tails: `connection - 1` for POINT, one for the owned
+    /// BROADLINE segment. Preprocedure shifts position/alpha, keeping birth RGB.
+    pub trails: Vec<Vec<TrailVertex>>,
     pub velocity: Vec<Vector>,
     pub acceleration: Vec<Vector>,
     pub travel: Vec<Vector>,
@@ -84,6 +93,7 @@ impl Pool {
             previous: vector()?,
             colour: vector()?,
             previous_colour: vector()?,
+            trails: vec![Vec::new(); capacity],
             velocity: vector()?,
             acceleration: vector()?,
             travel: vector()?,
@@ -101,6 +111,39 @@ impl Pool {
 
     pub fn capacity(&self) -> usize {
         self.capacity
+    }
+
+    pub fn configure_trails(&mut self, count: usize) -> io::Result<()> {
+        for trail in &mut self.trails {
+            trail.try_reserve_exact(count).map_err(io::Error::other)?;
+            trail.resize(count, TrailVertex::default());
+        }
+        Ok(())
+    }
+
+    pub fn initialize_trail(&mut self, slot: usize) {
+        let vertex = TrailVertex {
+            position: self.position[slot],
+            colour: self.colour[slot],
+        };
+        self.trails[slot].fill(vertex);
+    }
+
+    /// Shift from the tail towards the head, as native Preprocedure does.
+    /// Each copied alpha loses `ordinal * alpha_step`; RGB is not shifted.
+    pub fn advance_trail(&mut self, slot: usize, alpha_step: f32) {
+        let head = TrailVertex {
+            position: self.position[slot],
+            colour: self.colour[slot],
+        };
+        let trail = &mut self.trails[slot];
+        for index in (0..trail.len()).rev() {
+            let source = if index == 0 { head } else { trail[index - 1] };
+            let mut vertex = trail[index];
+            vertex.position = source.position;
+            vertex.colour[3] = (source.colour[3] - (index + 1) as f32 * alpha_step).max(0.0);
+            trail[index] = vertex;
+        }
     }
     pub fn cursor(&self) -> usize {
         self.cursor

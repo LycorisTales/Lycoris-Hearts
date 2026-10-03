@@ -44,7 +44,11 @@ pub fn command_gap(command: &DecodedCommand) -> Option<(&'static str, &'static s
         }
         0x57 if arg & 3 != 0 => Some(("CB02", "camera/target vibration request")),
         0x67 if arg >> 4 == 2 => Some(("CB06", "battle-in fade")),
-        0x68 if arg & 3 != 0 => Some(("CB10d", "antialias/object visual store")),
+        0x68 if arg & 2 != 0 => Some(("CB10d", "CPersistence render owner")),
+        0x68 if arg & 1 != 0 => Some((
+            "CB10d",
+            "native AA video admission and retained display history",
+        )),
         0x6a if arg >> 4 <= 4 && command.operands.len() >= 4 => {
             let parameter = (word0 >> 16) as u16;
             let last = command.operands[3];
@@ -108,8 +112,26 @@ pub fn command_gap_in_world(
     if command.opcode == 0x0a && world.map.transition.is_some() {
         return None;
     }
-    if command.opcode == 0x68 && command.argument & 1 == 0 {
-        return None; // bit 1 needs a resolved visual object; bit 0 stores globally.
+    if command.opcode == 0x4c {
+        return None; // The 4C owner checks raw-pointer admission and selected actual consumers.
+    }
+    if command.opcode == 0x68 && command.argument & 3 == 0 {
+        return None; // Both native mutation selectors are clear.
+    }
+    if command.opcode == 0x68
+        && command.argument & 3 == 1
+        && world.build == lycoris_core::GameBuild::Usa
+        && world.global_visual.source_qualified_video()
+        && command.operands.len() >= 2
+        && world.global_visual.config.is_some_and(|config| {
+            crate::world::global_visual::CopyPlan::compile(config, command.operands[0], 1, 0)
+                .is_ok()
+        })
+    {
+        // Only the exact source-qualified ordinary provider has the FIFO,
+        // native S/H consumer and drained restore. CPersistence and other
+        // coefficient/configuration domains retain their separate refusal.
+        return None;
     }
     if command.opcode == 0x6a {
         return None; // Script-sprite owner validates slot, mode and quantization.
@@ -118,17 +140,18 @@ pub fn command_gap_in_world(
         return None; // Camera owner validates decoded manager selections.
     }
     if matches!(command.opcode, 0x7a | 0x80..=0x83) {
-        return None; // Native stack/sequence admission state has no owner yet.
+        return None; // Stack/sequence owners validate their reached source and state.
     }
     let actor_form = match command.opcode {
         0x24 => command_gap(command),
         0x2a => match (command.argument >> 4) & 0x0f {
-            4 | 7 => Some(("AM02", "unowned connect/fall controller")),
+            4 => Some(("AM02", "unowned connect controller")),
             _ => None,
         },
-        0xa0 if matches!(command.argument & 0x3f, 1 | 4 | 5) => {
-            Some(("AM02", "unowned fall/landing command"))
-        }
+        // Command2A/7 and A0/1,/4,/5 have ordered Fall consumers. Their
+        // actual Move/Collision/parent/flag/query dependencies are checked
+        // there, including private animation SCR_DATA callers. A stateless
+        // actor-present guard must not preempt their native early returns.
         _ => return command_gap(command),
     }?;
     let (number, variant) = if command.opcode == 0xa0 || command.argument & 1 == 0 {
@@ -182,6 +205,7 @@ pub fn known_native_noop(command: &DecodedCommand) -> bool {
             .operands
             .first()
             .is_some_and(|word| word & 0x0e == 0),
+        0x68 => command.argument & 3 == 0,
         _ => false,
     }
 }

@@ -132,6 +132,43 @@ fn voice_at(pitch: u16) -> Voice {
     })
 }
 
+fn future_words(voice: &Voice) -> Vec<u32> {
+    let mut words = Vec::new();
+    voice.fold_future(&mut |word| words.push(word));
+    words
+}
+
+#[test]
+fn physical_voice_fingerprint_tracks_decoder_interpolator_and_release_future() {
+    let body = [block(0, 4, 0x77), block(0, 0, 0x25), block(0, 3, 0xb3)].concat();
+    let mut voice = voice_at(0x0801);
+    let mut pcm = vec![0; 74];
+    voice.render_into(&body, &mut pcm);
+    let checkpoint = voice.clone();
+    let fingerprint = future_words(&voice);
+    // Voice mixes additively. Each continuation must start with the same
+    // empty accumulator, independent of the already rendered prefix.
+    let mut expected = vec![0; 74];
+    voice.render_into(&body, &mut expected);
+    assert_ne!(future_words(&voice), fingerprint);
+    let mut restored = checkpoint.clone();
+    assert_eq!(future_words(&restored), fingerprint);
+    pcm.fill(0);
+    restored.render_into(&body, &mut pcm);
+    assert_eq!(pcm, expected);
+    assert_eq!(future_words(&restored), future_words(&voice));
+    for changed in 0..4 {
+        let mut altered = checkpoint.clone();
+        match changed {
+            0 => altered.sp ^= 1,
+            1 => altered.fifo[altered.read % FIFO] ^= 1,
+            2 => altered.repeat_block += 1,
+            _ => altered.key_off(),
+        }
+        assert_ne!(future_words(&altered), fingerprint);
+    }
+}
+
 #[test]
 fn a_repeating_end_returns_to_the_marker_and_a_plain_end_stops() -> io::Result<()> {
     // Three blocks: a plain one, a marked one, then a repeating end.

@@ -11,6 +11,7 @@ use std::sync::Arc;
 #[derive(Default)]
 struct Assets {
     requested: Vec<(u16, u16, u16, u8)>,
+    extra_talk: Option<(u16, u16, u16)>,
 }
 
 impl EventAssets for Assets {
@@ -25,7 +26,8 @@ impl EventAssets for Assets {
         assert_eq!(script, None);
         self.requested.push((character, variant, action, member));
         Ok(
-            (character == 264 && variant == 100 && action == 1 && matches!(member, 4 | 5))
+            ((character == 264 && variant == 100 && action == 1 && matches!(member, 4 | 5))
+                || (self.extra_talk == Some((character, variant, action)) && member == 4))
                 .then(|| Arc::from(&b"EVD\x01"[..])),
         )
     }
@@ -209,6 +211,41 @@ fn cross_does_not_dispatch_a_reaction_without_kick_contact() -> io::Result<()> {
     )?;
     assert!(!started);
     assert!(assets.requested.is_empty());
+    assert!(world.pending_script_starts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn circle_dispatches_a_loaded_talk_member_above_the_old_entity_bound() -> io::Result<()> {
+    let (mut world, hero) = blackjack_world(135.0)?;
+    let target = world.actors.find(264, 100).unwrap();
+    world.actors.get_mut(target).unwrap().number = 4296;
+    let mut assets = Assets {
+        extra_talk: Some((4296, 100, 1)),
+        ..Assets::default()
+    };
+    assert!(world.start_talk_interaction(&mut assets, hero, None)?);
+    assert_eq!(assets.requested, vec![(4296, 100, 1, 4)]);
+    assert_eq!(
+        world.pending_script_starts,
+        vec![PendingScriptStart {
+            mode: TALK_MODE,
+            script: 0,
+            character: 4296,
+            variant: 100,
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn high_entity_without_a_loaded_talk_member_remains_noninteractive() -> io::Result<()> {
+    let (mut world, hero) = blackjack_world(135.0)?;
+    let target = world.actors.find(264, 100).unwrap();
+    world.actors.get_mut(target).unwrap().number = 4296;
+    let mut assets = Assets::default();
+    assert!(!world.start_talk_interaction(&mut assets, hero, None)?);
+    assert_eq!(assets.requested, vec![(4296, 100, 1, 4)]);
     assert!(world.pending_script_starts.is_empty());
     Ok(())
 }

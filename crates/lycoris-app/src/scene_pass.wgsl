@@ -10,10 +10,10 @@
 // is where a float shader stops matching the GS's fixed-point Gouraud walk.
 // The GS walks RGBA in screen space; the inspection camera's equal W used to
 // hide that a game camera's unequal W made default perspective interpolation
-// wrong. The other two documented deviations are in scene_pass.rs: the
-// source-alpha blend factor saturates at 1.0 where the GS allows 255/128, and
-// the premultiplied source term is rounded once at framebuffer write instead
-// of being truncated by >>7 before D is added.
+// wrong. Add and Subtract quantize their source contributions before hardware
+// blending. Alpha reads the preceding destination through fs_feedback and
+// performs its signed GS shift before adding D. The historical As/128 target
+// alpha convention is retained for the existing downstream effect consumers.
 
 struct Camera {
     clip_rows: array<vec4<f32>, 4>,
@@ -25,6 +25,9 @@ struct Camera {
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var image: texture_2d<f32>;
 @group(1) @binding(1) var image_sampler: sampler;
+// Source and output attachments are distinct. The host specializes these
+// placeholders for a plain or multisampled destination, matching the target.
+@group(2) @binding(0) var destination: GS_DESTINATION_TEXTURE;
 
 // PRIM.TME: this record samples a texture at all.
 const FLAG_TEXTURED: u32 = 1u;
@@ -41,6 +44,10 @@ const FLAG_FOGGED: u32 = 8u;
 const FLAG_SPHERE_MAP: u32 = 16u;
 // Native Add truncates its source contribution before ONE+ONE blending.
 const FLAG_GS_ADD_TRUNCATE: u32 = 32u;
+// floor(-Cs*As/128) is -ceil(Cs*As/128), including non-integral products.
+const FLAG_GS_SUBTRACT_CEIL: u32 = 64u;
+// Program 3 emits GS POINT. Host triangles cover its one native raster pixel.
+const FLAG_PARTICLE_POINT: u32 = 128u;
 
 // 128 is the GS 1.0. 255 is the byte ceiling every stage clamps to.
 const GS_ONE: f32 = 128.0;
@@ -77,6 +84,17 @@ fn vs_main(
     var output: VertexOutput;
     output.clip = vec4(dot(camera.clip_rows[0], v), dot(camera.clip_rows[1], v),
                        dot(camera.clip_rows[2], v), dot(camera.clip_rows[3], v));
+    if (flags & FLAG_PARTICLE_POINT) != 0u && output.clip.w > 0.0 {
+        // The GS POINT raster drops XY's four fractional bits. Snap once at
+        // the native 576x416 draw grid, then emit its pixel's corners; camera
+        // distance, SSFPARTICLE width and texture scale cannot enlarge it.
+        let half_size = vec2<f32>(288.0, 208.0);
+        let ndc = output.clip.xy / output.clip.w;
+        let pixel = floor(vec2<f32>(ndc.x + 1.0, 1.0 - ndc.y) * half_size);
+        let corner = (pixel + normal_world.xy) / half_size;
+        output.clip.x = (corner.x - 1.0) * output.clip.w;
+        output.clip.y = (1.0 - corner.y) * output.clip.w;
+    }
 
     output.colour = vec4<f32>(colour);
     output.uv = uv;
@@ -121,8 +139,8 @@ fn resolved_texture_coordinate(input: VertexOutput) -> vec2<f32> {
     return input.uv;
 }
 
-@fragment
-fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+// Source colour and alpha after texture, fog, and tests, still in GS bytes.
+fn shade_fragment(input: VertexOutput) -> vec4<f32> {
     let cf = input.colour;
     var rgb: vec3<f32>;
     var alpha_byte: f32;
@@ -158,19 +176,42 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if (input.flags & FLAG_ALPHA_TEST) != 0u && alpha_byte < 1.0 {
         discard;
     }
-    // As on the 1.0 = 128 scale. Values above 1.0 are real GS over-bright and
-    // are clamped by the Rgba8Unorm target; that clamp is the measured
-    // deviation recorded in docs/migration/scene-pass.md.
-    let source_alpha = alpha_byte / GS_ONE;
-    var out_rgb = rgb / GS_MAX;
+    return vec4(rgb, alpha_byte);
+}
+
+@fragment
+fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let source = shade_fragment(input);
+    // Existing target-alpha convention; RGB Alpha uses fs_feedback below.
+    let source_alpha = source.a / GS_ONE;
+    var out_rgb = source.rgb / GS_MAX;
     if (input.flags & FLAG_PREMULTIPLY) != 0u {
         if (input.flags & FLAG_GS_ADD_TRUNCATE) != 0u {
             // GS Add truncates the integer-byte source contribution before
             // fixed-function ONE+ONE adds the destination.
-            out_rgb = floor(rgb * alpha_byte / GS_ONE) / GS_MAX;
+            out_rgb = floor(source.rgb * source.a / GS_ONE) / GS_MAX;
+        } else if (input.flags & FLAG_GS_SUBTRACT_CEIL) != 0u {
+            // ReverseSubtract then computes Cd - ceil(Cs*As/128), which is
+            // Cd + ((-Cs*As)>>7). Clipping a contribution above 255 at the
+            // normalized source input is equivalent to the final zero clamp.
+            out_rgb = ceil(source.rgb * source.a / GS_ONE) / GS_MAX;
         } else {
             out_rgb = out_rgb * source_alpha;
         }
     }
     return vec4(out_rgb, source_alpha);
+}
+
+@fragment
+fn fs_feedback(input: VertexOutput GS_SAMPLE_PARAM) -> @location(0) vec4<f32> {
+    let source = shade_fragment(input);
+    let previous = textureLoad(destination, vec2<i32>(input.clip.xy), GS_SAMPLE_INDEX);
+    // Rgba8Unorm stores whole destination bytes. Round only the normalized
+    // texture decode; the GS multiply itself uses a signed arithmetic shift.
+    let cs = vec3<i32>(source.rgb);
+    let cd = vec3<i32>(round(previous.rgb * GS_MAX));
+    let alpha = i32(source.a);
+    let product = (cs - cd) * vec3<i32>(alpha);
+    let rgb = clamp((product >> vec3<u32>(7u)) + cd, vec3<i32>(0), vec3<i32>(255));
+    return vec4(vec3<f32>(rgb) / GS_MAX, source.a / GS_ONE);
 }

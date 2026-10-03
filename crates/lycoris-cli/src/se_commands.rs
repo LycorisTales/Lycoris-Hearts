@@ -2683,6 +2683,7 @@ pub fn service_run(
             .filter(|entry| entry.tick == tick)
             .cloned()
             .collect(),
+        ..TickAudioRequests::empty(tick, generation)
     };
     let mut batches: Vec<TickAudioRequests> = Vec::new();
     if let (Some(at), Some(to)) = (seek_at, seek_to) {

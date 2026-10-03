@@ -23,6 +23,83 @@ fn field_placement_rearms_native_forever_capture_without_enabled_axes() -> io::R
 }
 
 struct FieldEz;
+
+#[test]
+fn explicit_hero_placement_fall_clear_retains_native_unwritten_state() -> io::Result<()> {
+    use crate::fall_control::{FallController, NativeQuad};
+    for move_present in [false, true] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        let CreateOutcome::Created(id) = world.actors.create(1, 0, None, 0)? else {
+            return Err(io::Error::other("hero creation refused"));
+        };
+        let actor = world.actors.get_mut(id).unwrap();
+        if move_present {
+            actor.attach_move_collision_classes().unwrap();
+            let fall = actor.fall.as_mut().unwrap();
+            fall.section = 12;
+            fall.flags = 63;
+            fall.clock_bits = 0.75f32.to_bits();
+            fall.accumulated = NativeQuad([1, 2, 3, 4]);
+            fall.definition_mask = 7;
+            fall.jump_speed_bits = 2.0f32.to_bits();
+            fall.jump_term_bits = 0.5f32.to_bits();
+            fall.gravity_scale_bits = 3.0f32.to_bits();
+            fall.drag_scale_bits = 4.0f32.to_bits();
+        }
+        actor.fall_character_bits = 0x421;
+        actor.kick_contact = true;
+        actor.animation.motion_speed.fall = 0.75;
+        actor.animation.motion_speed.restore = 0.6;
+        actor.animation.motion_speed.applied = true;
+        actor.floor.climb_limit = 7.0;
+        actor.animation.root_delta = [4.0, 5.0, 6.0];
+        actor.animation.root_delta_world_space = true;
+        actor.animation.root_delta_native_frame = true;
+        world.reset_native_field_placement(&mut NoAssets)?;
+        let actor = world.actors.get(id).unwrap();
+        assert_eq!(actor.animation.root_delta, [0.0; 3]);
+        assert!(
+            !actor.animation.root_delta_world_space && !actor.animation.root_delta_native_frame
+        );
+        assert_eq!(
+            actor.floor.climb_limit, 7.0,
+            "FallClear does not ChangeSection(0)"
+        );
+        assert_eq!(actor.animation.motion_speed.restore, 0.6);
+        assert!(actor.animation.motion_speed.applied);
+        if move_present {
+            let fall = actor.fall.as_ref().unwrap();
+            let fresh = FallController::fresh();
+            assert_eq!((fall.section, fall.flags, fall.clock_bits), (0, 0, 0));
+            assert_eq!(fall.output, fresh.output);
+            assert_eq!(fall.inertia, fresh.inertia);
+            assert_eq!(fall.velocity, fresh.velocity);
+            assert_eq!(fall.duration_bits, fresh.duration_bits);
+            assert_eq!(fall.accumulated, NativeQuad([1, 2, 3, 4]));
+            assert_eq!(fall.definition_mask, 7);
+            assert_eq!(
+                (fall.jump_speed_bits, fall.jump_term_bits),
+                (2.0f32.to_bits(), 0.5f32.to_bits())
+            );
+            assert_eq!(
+                (fall.gravity_scale_bits, fall.drag_scale_bits),
+                (3.0f32.to_bits(), 4.0f32.to_bits())
+            );
+            assert_eq!(actor.animation.motion_speed.fall, 0.0);
+            assert_eq!(actor.fall_flags_0c(), 0x404);
+        } else {
+            assert!(actor.fall.is_none());
+            assert_eq!(actor.animation.motion_speed.fall, 0.75);
+            assert_eq!(
+                actor.fall_flags_0c(),
+                0x425,
+                "missing Move does not synthesize FallClear"
+            );
+        }
+    }
+    Ok(())
+}
+
 impl EventAssets for FieldEz {
     fn ez_motion(
         &mut self,

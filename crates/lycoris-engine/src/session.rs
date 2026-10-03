@@ -24,6 +24,9 @@
 //! different bytes for them, so resizing a window changed simulation output.
 //! Nothing in [`SessionOptions`] is a display value, and there is no method
 //! that accepts one.
+#[path = "session_bgm.rs"]
+mod bgm;
+
 use crate::{
     actors::{ActorId, ActorStore, FaceState},
     animation_driver::{
@@ -258,8 +261,15 @@ pub enum RunPhase {
     Message,
     /// The fade manager's three ordered slots.
     Fade,
+    /// USA CRadiSound::Run, after Message/Fade and before shared resources.
+    /// Scene pause skips this EE controller, while credited IOP work continues.
+    Sound,
     /// USA SceneAfter tail: shared model development, including while paused.
     ModelResources,
+    /// Native CGame task, inserted directly after SceneAfter at level3.
+    FieldControl,
+    /// Independent native vibration task, after model resources even on scene hold.
+    Vibration,
     /// Copy the dynamic presentation inputs into a `TickSnapshot`.
     Publication,
 }
@@ -285,7 +295,10 @@ impl RunPhase {
             | Self::PrimitiveAnimation
             | Self::Message
             | Self::Fade
-            | Self::ModelResources => RunStage::ScriptWorld,
+            | Self::Sound
+            | Self::ModelResources
+            | Self::FieldControl
+            | Self::Vibration => RunStage::ScriptWorld,
             Self::Actors => RunStage::AnimationDynamics,
             Self::Publication => RunStage::Publication,
         }
@@ -293,7 +306,7 @@ impl RunPhase {
 }
 
 /// The Run order, walked by index.
-pub const RUN_ORDER: [RunPhase; 11] = [
+pub const RUN_ORDER: [RunPhase; 14] = [
     RunPhase::Sync,
     RunPhase::EquipmentEffects,
     RunPhase::Script,
@@ -303,7 +316,10 @@ pub const RUN_ORDER: [RunPhase; 11] = [
     RunPhase::PrimitiveAnimation,
     RunPhase::Message,
     RunPhase::Fade,
+    RunPhase::Sound,
     RunPhase::ModelResources,
+    RunPhase::FieldControl,
+    RunPhase::Vibration,
     RunPhase::Publication,
 ];
 
@@ -325,7 +341,7 @@ pub struct PreparedIdentity {
     pub layout_version: u32,
 }
 
-pub const LAYOUT_VERSION: u32 = 10;
+pub const LAYOUT_VERSION: u32 = 11;
 
 /// Which script a session starts.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1442,6 +1458,7 @@ pub struct CameraPresentation {
     pub fov: f32,
     pub selected: Option<u32>,
     pub widescreen: bool,
+    pub rail_busy: bool,
 }
 
 /// The message half of a snapshot, as the pre-runtime session published it.
@@ -1467,6 +1484,8 @@ pub struct MapPresentation {
     pub slots: [(u16, u16); 4],
 
     pub clock: crate::world::clock::WorldClock,
+    pub background_owner: Option<crate::world::MapResource>,
+    pub environment_phases: Option<crate::world::background_global::EnvironmentPhases>,
 
     pub animation: crate::world::map_animation::MapAnimationClock,
     pub object_display: Vec<(usize, f32)>,
@@ -1490,6 +1509,11 @@ impl MapPresentation {
     #[must_use]
     pub fn day_frame(&self) -> f32 {
         self.clock.day_frame()
+    }
+
+    #[must_use]
+    pub fn background_phase(&self) -> Option<f32> {
+        self.environment_phases.map(|phases| phases.background)
     }
 
     #[must_use]
@@ -1584,6 +1608,10 @@ pub struct TickSnapshot {
     pub generation: SessionGeneration,
     /// The `gfSyncCount` this Run executed at.
     pub sync: f32,
+    /// Retained global visual stores and any explicitly admitted native copy plan.
+    pub global_visual: crate::world::global_visual::GlobalVisualState,
+    /// The native background query payload and the source that last wrote it.
+    pub background_query: crate::world::fall_ground::BackgroundQueryState,
     /// Live actors in character-slot index order.
     pub actors: Vec<ActorPresentation>,
     /// The posed node state of every actor the animation stage sampled this
@@ -1726,6 +1754,14 @@ impl TickSnapshot {
         word((self.tick.0 >> 32) as u32);
         word(self.generation.0 as u32);
         word(self.sync.to_bits());
+        if !self.global_visual.is_pristine() {
+            word(0x4756_5331);
+            self.global_visual.fold_digest(&mut word);
+        }
+        if !self.background_query.is_pristine() {
+            word(0x4247_5131);
+            self.background_query.fold_digest(&mut word);
+        }
         if let Some(pause) = &self.in_game_pause {
             word(0x5041_5553);
             pause.fold_digest(&mut word);
@@ -1773,6 +1809,18 @@ impl TickSnapshot {
             .is_some_and(|window| window.equipment_pending)
         {
             word(0x5348_4551);
+        }
+        if let Some(window) = &self.message.windows.item_select {
+            for (tag, detail) in [
+                (0x5348_4454, window.detail),
+                (0x5348_4458, window.detail_exit),
+            ] {
+                if let Some(detail) = detail {
+                    word(tag);
+                    word(u32::from(detail.item));
+                    word(detail.clock().to_bits());
+                }
+            }
         }
         word(0x4343_5552);
         word(self.message.windows.card_cursors.len() as u32);
@@ -2089,6 +2137,7 @@ impl TickSnapshot {
         word(self.camera.fov.to_bits());
         word(self.camera.selected.unwrap_or(u32::MAX));
         word(u32::from(self.camera.widescreen));
+        word(u32::from(self.camera.rail_busy));
         // The camera frame in full: every matrix element, the projection
         // fields and the three derived scales, as bit patterns.
         match &self.camera_frame {
@@ -2252,6 +2301,21 @@ impl TickSnapshot {
             word(u32::from(op.slot) | (u32::from(op.kind) << 8) | (u32::from(op.id) << 16));
             word(u32::from(op.hidden));
         }
+        word(0x4247_5031);
+        word(self.map.background_owner.is_some() as u32);
+        if let Some(resource) = self.map.background_owner {
+            word(resource.map);
+            word(resource.serial as u32);
+            word((resource.serial >> 32) as u32);
+            word(resource.disk.is_some() as u32);
+            if let Some(disk) = resource.disk {
+                word(disk.0);
+            }
+        }
+        word(self.map.environment_phases.is_some() as u32);
+        if let Some(phases) = self.map.environment_phases {
+            phases.fold_digest(&mut word);
+        }
         if let Some(digest) = self.map.field_landscape_digest {
             word(0x5445_5252);
             for bytes in digest.chunks_exact(4) {
@@ -2297,6 +2361,8 @@ impl TickSnapshot {
             for value in element
                 .position
                 .into_iter()
+                .chain(element.previous)
+                .chain(element.previous_colour)
                 .chain(element.quad)
                 .chain(element.element_colour)
                 .chain(element.colour)
@@ -2430,6 +2496,8 @@ pub struct RunOutcome {
     pub tick: Tick,
     /// This Run's audio remains deliverable even when picture history is full.
     pub audio: crate::world::AudioPublication,
+    /// Final retained motor request after this Run commits. Host eligibility is separate.
+    pub vibration: crate::vibration::MotorPair,
     pub generation: SessionGeneration,
     pub report: RunReport,
     /// The digest of the snapshot this Run published.
@@ -2472,7 +2540,12 @@ pub enum SessionState {
     Closed,
 }
 
-pub const REPLAY_TRANSCRIPT_VERSION: u32 = 65;
+// Version 70 includes the Playtest 3 native audio, field-camera, window and
+// particle changes. These change future state and retained presentation even
+// when the original controller input history is identical.
+// Older input histories keep their archived executable instead of being replayed
+// with new semantics; their production identity and digest remain unchanged.
+pub const REPLAY_TRANSCRIPT_VERSION: u32 = 70;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapReadiness {
@@ -2485,7 +2558,12 @@ struct PreparedMapAdmissions {
     tick: u64,
     replay: bool,
     owns: bool,
-    resources: Vec<crate::world::MapResource>,
+    recorded: Vec<MapReadiness>,
+    observations: Vec<(
+        crate::world::MapResource,
+        bool,
+        crate::world::MapPreparation,
+    )>,
 }
 
 pub fn validate_map_readiness(records: &[MapReadiness], target: u64) -> io::Result<()> {
@@ -2579,6 +2657,9 @@ pub struct ReplayBoundary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayTranscript {
     pub map_readiness: Vec<MapReadiness>,
+    /// Exact portable IOP/DMA inputs, losslessly encoded across ordinary Runs
+    /// and fixed-EE host holds. Source work must still execute during replay.
+    pub bgm_credits: Vec<crate::bgm_service::BgmCreditSpan>,
     pub accuracy_stop: Option<crate::accuracy::UnsupportedBehavior>,
     pub version: u32,
     /// Session ownership token used by movie/audio/dissolve publications.
@@ -2650,6 +2731,19 @@ pub struct PlaybackSession {
     movie_boundaries: Vec<MovieBoundaryRecord>,
     map_readiness: Vec<MapReadiness>,
     map_readiness_tip: u64,
+    bgm_service: Option<std::sync::Arc<dyn crate::bgm_service::BgmServicePort>>,
+    bgm_run_base: Option<crate::bgm_service::BgmFrozenCut>,
+    bgm_staged_run: Option<crate::bgm_service::BgmStagedRun>,
+    bgm_control_step: Option<crate::bgm_control::BgmControlStep>,
+    bgm_replay_credits: Option<crate::bgm_service::BgmCreditJournal>,
+    bgm_last_run_credit: u64,
+    bgm_attachment: u64,
+    bgm_reserved_attachment: Option<u64>,
+    bgm_branch_pending: bool,
+    bgm_replay_sink:
+        Option<Arc<dyn Fn(&crate::bgm_service::BgmCommittedBatch) -> io::Result<()> + Send + Sync>>,
+    bgm_replay_delivery_error: Option<String>,
+    bgm_host_error: Option<String>,
     /// A field session survives the map initialization script ending.
     field_active: bool,
     field_pad: crate::pad::Ps2PadState,
@@ -2810,6 +2904,22 @@ impl PlaybackSession {
             interpreter.values.set(*id, *value, None);
         }
         let mut world = World::new_session(build, policy);
+        // The standalone title retains its separately owned legacy route.
+        // A field/event provider explicitly opts in after source qualification.
+        let bgm_service = if title_map == Some(u32::from(crate::boot::TITLE_MAP)) {
+            None
+        } else {
+            assets.bgm_service_port()?
+        };
+        if let Some(port) = &bgm_service {
+            world.audio.native_bgm = Some(
+                crate::bgm_control::BgmController::new(port.profile()).map_err(io::Error::other)?,
+            );
+            let cut = port.freeze(crate::bgm_service::BgmBarrierKind::Checkpoint)?;
+            port.restore(cut.clone(), 1)?;
+            world.bgm_work = Some(cut.clone());
+            port.resume(cut.cut)?;
+        }
         if assets.owns_map_readiness() {
             world.policy.map_load_completes_immediately = false;
         }
@@ -2869,6 +2979,18 @@ impl PlaybackSession {
             movie_boundaries: Vec::new(),
             map_readiness: Vec::new(),
             map_readiness_tip: 0,
+            bgm_attachment: u64::from(bgm_service.is_some()),
+            bgm_reserved_attachment: None,
+            bgm_branch_pending: false,
+            bgm_service,
+            bgm_run_base: None,
+            bgm_staged_run: None,
+            bgm_control_step: None,
+            bgm_replay_credits: None,
+            bgm_last_run_credit: 0,
+            bgm_replay_sink: None,
+            bgm_replay_delivery_error: None,
+            bgm_host_error: None,
             field_active,
             field_pad: crate::pad::Ps2PadState::default(),
             pending_map_loads: Vec::new(),
@@ -3490,6 +3612,7 @@ impl PlaybackSession {
             world.run_message_with_interpreter(self.assets.as_mut(), sync, &mut interpreter)?;
             world.run_fade(sync)?;
             world.run_shared_model_resources(self.assets.as_mut())?;
+            world.run_vibration(sync, interpreter.tick())?;
         }
         Ok(EntryVisibilityReconstruction::Refused(
             "map script 0 did not finish inside the 64-Run reconstruction policy bound",
@@ -3513,6 +3636,19 @@ impl PlaybackSession {
     }
     pub fn world(&self) -> &World {
         &self.world
+    }
+    /// Install source-qualified ordinary virtual video before the first Run.
+    /// It changes no pad, audio, timer or physical host cadence input.
+    pub fn configure_native_visual(&mut self, identity: [u8; 32]) -> io::Result<()> {
+        if self.interpreter.tick() != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "native visual qualification requires an unrun session",
+            ));
+        }
+        self.world.global_visual.install_virtual_gs(identity)?;
+        self.refresh_initial_checkpoint();
+        Ok(())
     }
     /// Install ordinary game playtime before the first Run; retained in replay.
     pub fn set_initial_playtime(&mut self, seconds: u32) -> io::Result<()> {
@@ -3572,6 +3708,17 @@ impl PlaybackSession {
         request: crate::world::game_mode::CampSettingsRequest,
         outcome: crate::world::game_mode::CampSettingsOutcome,
     ) -> io::Result<()> {
+        self.complete_camp_settings_with_vibration(request, outcome, None)
+    }
+
+    /// Record the final host settings choice at the same validated Sync as its
+    /// modal completion. Host device access never mutates the native player.
+    pub fn complete_camp_settings_with_vibration(
+        &mut self,
+        request: crate::world::game_mode::CampSettingsRequest,
+        outcome: crate::world::game_mode::CampSettingsOutcome,
+        vibration: Option<crate::world::game_mode::NativeVibrationOption>,
+    ) -> io::Result<()> {
         if self.transcript_replay
             || self.silent
             || matches!(self.state, SessionState::Closed | SessionState::Failed)
@@ -3583,8 +3730,11 @@ impl PlaybackSession {
                 "settings completion requires its matching live camp request",
             ));
         }
-        self.pending_settings_completion =
-            Some(crate::world::game_mode::CampSettingsCompletion { request, outcome });
+        self.pending_settings_completion = Some(crate::world::game_mode::CampSettingsCompletion {
+            request,
+            outcome,
+            vibration,
+        });
         self.settings_input_release = true;
         self.pending_window_inputs.clear();
         self.field_pad = crate::pad::Ps2PadState::default();
@@ -3999,8 +4149,29 @@ impl PlaybackSession {
         if let Some(fault) = &self.accuracy_stop {
             return Err(fault.clone().into_error());
         }
+        if let Some(reason) = self.bgm_service.as_ref().and_then(|port| port.failure()) {
+            self.freeze_bgm_for_host()?;
+            let fault = crate::accuracy::UnsupportedBehavior::new(
+                "SC17",
+                format!("native music source service: {reason}"),
+                self.tick().0.saturating_add(1),
+            );
+            self.halt_for_accuracy(fault.clone());
+            return Err(fault.into_error());
+        }
+        if let Some(error) = &self.bgm_host_error {
+            return Err(self.bgm_dependency(format!(
+                "BGM service is frozen after a committed Run: {error}"
+            )));
+        }
         if self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Preview {
-            return self.run_once_inner();
+            let result = self.run_once_inner();
+            if result.is_err() {
+                self.abort_native_bgm_run()?;
+            } else {
+                self.finish_native_bgm_run()?;
+            }
+            return result;
         }
         let transaction_started = Instant::now();
         // Immutable provider caches may grow during a trial Run. All simulation,
@@ -4046,7 +4217,7 @@ impl PlaybackSession {
             || self.pending_normal_save
             || self.pending_native_save.is_some();
         let checkpoints = (self.tick().0 == 0
-            || (branching
+            || ((branching || (self.bgm_service.is_some() && self.replaying_recorded_inputs))
                 && self
                     .checkpoints
                     .ticks()
@@ -4102,9 +4273,11 @@ impl PlaybackSession {
                     self.checkpoints = checkpoints;
                 }
                 self.accuracy_stop = Some(fault.clone());
+                self.abort_native_bgm_run()?;
                 Err(fault.into_error())
             }
             Ok((outcome, mut timings)) => {
+                self.finish_native_bgm_run()?;
                 drop((
                     world,
                     interpreter,
@@ -4118,7 +4291,10 @@ impl PlaybackSession {
                 timings.total = timings.total.saturating_add(overhead);
                 Ok((outcome, timings))
             }
-            result => result,
+            result => {
+                self.abort_native_bgm_run()?;
+                result
+            }
         }
     }
 
@@ -4295,7 +4471,16 @@ impl PlaybackSession {
         }
         // No readiness input commits until every pre-Sync provider operation
         // has succeeded. A transient IO retry cannot lose an admission.
+        self.prepare_and_stage_bgm_run()?;
         self.commit_map_readiness(map_admissions)?;
+        if self.world.global_visual.source_qualified_video() {
+            // Host source preparation can fail before a Run. Commit the
+            // early native header only once those admissions succeed, still
+            // before Sync/task callbacks and the published prepared list.
+            self.world
+                .global_visual
+                .begin_main_loop(&mut self.world.application.flags_174)?;
+        }
         let mut timer = RunTimer::start();
         let mut report = RunReport::default();
         let mut sync = 1.0f32;
@@ -4326,7 +4511,10 @@ impl PlaybackSession {
             if simulation_held
                 && !matches!(
                     phase,
-                    RunPhase::Sync | RunPhase::ModelResources | RunPhase::Publication
+                    RunPhase::Sync
+                        | RunPhase::ModelResources
+                        | RunPhase::Vibration
+                        | RunPhase::Publication
                 )
             {
                 timer.charge(phase.stage());
@@ -4373,7 +4561,8 @@ impl PlaybackSession {
                             && self.pending_window_inputs.is_empty()
                             && self.pending_save_load_events.is_empty()
                             && !self.pending_normal_save
-                            && self.pending_native_save.is_none())
+                            && self.pending_native_save.is_none()
+                            && !self.bgm_branch_pending)
                     {
                         self.movie_boundaries
                             .binary_search_by_key(&boundary_tick, |record| record.tick)
@@ -4400,6 +4589,7 @@ impl PlaybackSession {
                             || !save_load_events.is_empty()
                             || self.pending_normal_save
                             || self.pending_native_save.is_some()
+                            || self.bgm_branch_pending
                         {
                             self.replaying_recorded_inputs = false;
                             let keep = self
@@ -4452,6 +4642,10 @@ impl PlaybackSession {
                             .game_mode
                             .menu
                             .complete_settings(completion.request, completion.outcome)?;
+                        if let Some(option) = completion.vibration {
+                            self.world
+                                .set_native_vibration_option(option.enabled, option.confirmation);
+                        }
                         // Reset the native held/repeat state at the recorded
                         // Sync, equally for live, seek and portable replay.
                         // Clearing it on host acknowledgment would leave
@@ -4763,6 +4957,57 @@ impl PlaybackSession {
                             ..
                         } = self;
                         if self.field_active {
+                            // Derive script ownership before the actor manager consumes it.
+                            world.refresh_person_script_ownership(interpreter);
+                            world.sync_session_seed(&interpreter.flags, interpreter.values.global);
+                        } else if world.persons.requested_refresh
+                            || world.persons.rebuild_stage != 0
+                        {
+                            crate::person::run_selection(world, assets.as_mut(), interpreter)?;
+                        }
+                        world.run_actors_with_scripts(assets.as_mut(), sync, Some(interpreter))?;
+                    }
+                    // Collision's immediate map starts precede CGame's pad control.
+                    self.drain_pending_script_starts()?;
+                }
+                RunPhase::Camera => {
+                    let Self { world, assets, .. } = self;
+                    if !world.time_transition_camera_halted() {
+                        world.run_camera(assets.as_mut(), sync)?;
+                    }
+                    #[cfg(feature = "step2-debug")]
+                    world.publish_debug_camera_output(sync)?;
+                    world.update_spatial_audio(assets.as_mut())?;
+                }
+                RunPhase::PrimitiveAnimation => self.world.script_sprites.run(sync)?,
+                RunPhase::Message => {
+                    let Self {
+                        world,
+                        assets,
+                        interpreter,
+                        ..
+                    } = self;
+                    world.run_message_with_interpreter(assets.as_mut(), sync, interpreter)?;
+
+                    world.run_experience(assets.as_mut(), sync)?;
+                }
+                RunPhase::Fade => self.world.run_fade(sync)?,
+                RunPhase::Sound => self.run_native_bgm_sound(sync)?,
+                RunPhase::ModelResources => self
+                    .world
+                    .run_shared_model_resources(self.assets.as_mut())?,
+                RunPhase::FieldControl => {
+                    {
+                        let Self {
+                            world,
+                            assets,
+                            interpreter,
+                            ..
+                        } = self;
+                        // USA GameTaskWatcher2B5174..5190 inserts CGame after
+                        // SceneAfter. In particular, Collision's map script gets
+                        // the Circle edge before CheckAround can start an NPC.
+                        if self.field_active {
                             #[cfg(feature = "step2-debug")]
                             world.poll_debug_map_change();
                             world.refresh_person_script_ownership(interpreter);
@@ -4777,13 +5022,7 @@ impl PlaybackSession {
                             world.refresh_person_script_ownership(interpreter);
                             crate::person::run(world, assets.as_mut(), interpreter)?;
                             world.sync_session_seed(&interpreter.flags, interpreter.values.global);
-                        } else if world.persons.requested_refresh
-                            || world.persons.rebuild_stage != 0
-                        {
-                            // Event playback owns C5 MakeAll, but not field actor spawning.
-                            crate::person::run_selection(world, assets.as_mut(), interpreter)?;
                         }
-
                         if self.field_active {
                             let hero = u32::from(world.policy.current_character);
                             if let Some(player) = world.actors.find_any_variant(hero) {
@@ -4812,37 +5051,10 @@ impl PlaybackSession {
                                 interpreter.flags.set(flag, value);
                             }
                         }
-                        world.run_actors_with_scripts(assets.as_mut(), sync, Some(interpreter))?;
-                        world.reap_field_kick_effects(assets.as_mut())?;
                     }
-
                     self.drain_pending_script_starts()?;
                 }
-                RunPhase::Camera => {
-                    let Self { world, assets, .. } = self;
-                    if !world.time_transition_camera_halted() {
-                        world.run_camera(assets.as_mut(), sync)?;
-                    }
-                    #[cfg(feature = "step2-debug")]
-                    world.publish_debug_camera_output(sync)?;
-                    world.update_spatial_audio(assets.as_mut())?;
-                }
-                RunPhase::PrimitiveAnimation => self.world.script_sprites.run(sync)?,
-                RunPhase::Message => {
-                    let Self {
-                        world,
-                        assets,
-                        interpreter,
-                        ..
-                    } = self;
-                    world.run_message_with_interpreter(assets.as_mut(), sync, interpreter)?;
-
-                    world.run_experience(assets.as_mut(), sync)?;
-                }
-                RunPhase::Fade => self.world.run_fade(sync)?,
-                RunPhase::ModelResources => self
-                    .world
-                    .run_shared_model_resources(self.assets.as_mut())?,
+                RunPhase::Vibration => self.world.run_vibration(sync, self.interpreter.tick())?,
                 RunPhase::Publication => {
                     #[cfg(feature = "step2-debug")]
                     {
@@ -4935,10 +5147,13 @@ impl PlaybackSession {
                         self.world
                             .refresh_camp_presentations(Some(&self.interpreter.flags))?;
                     }
-                    let snapshot = self.publish(sync, &report, publication_probe.as_mut());
+                    self.world
+                        .validate_background_environment(self.assets.as_mut())?;
+                    let mut snapshot = self.publish(sync, &report, publication_probe.as_mut())?;
                     if let Some(fault) = &self.world.accuracy_fault {
                         return Err(fault.clone().into_error());
                     }
+                    self.commit_native_bgm_run(&mut snapshot.audio)?;
                     audio = snapshot.audio.clone();
                     if let Some(probe) = &mut publication_probe {
                         probe.mark(7);
@@ -5036,6 +5251,7 @@ impl PlaybackSession {
             RunOutcome {
                 tick: Tick(tick),
                 audio,
+                vibration: self.world.committed_vibration_pair(),
                 generation: self.generation,
                 report,
                 digest,
@@ -5111,7 +5327,8 @@ impl PlaybackSession {
             tick,
             replay,
             owns: false,
-            resources: Vec::new(),
+            recorded: Vec::new(),
+            observations: Vec::new(),
         };
         let mut live: Vec<_> = self
             .world
@@ -5138,22 +5355,6 @@ impl PlaybackSession {
         } else {
             Vec::new()
         };
-        for record in &recorded {
-            if !live.iter().any(|(resource, status)| {
-                resource.map == record.map
-                    && resource.serial == record.serial
-                    && status & 3 != 0
-                    && !self.world.map.ready_maps.contains(resource)
-            }) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "map readiness at Run {tick} has no pending owner {}/{}",
-                        record.map, record.serial
-                    ),
-                ));
-            }
-        }
         for (resource, status) in live {
             let already_ready = status & 3 == 0 || self.world.map.ready_maps.contains(&resource);
             let scheduled = recorded
@@ -5165,35 +5366,26 @@ impl PlaybackSession {
                 .assets
                 .poll_map_preparation(resource, already_ready || scheduled)?;
             admissions.owns |= answer != MapPreparation::Unowned;
-            match answer {
-                MapPreparation::Pending => {
-                    if already_ready || scheduled {
-                        return Err(io::Error::other(
-                            "map preparation did not settle its required replay/restore boundary",
-                        ));
-                    }
-                }
-                MapPreparation::Unowned => {
-                    if scheduled {
-                        return Err(io::Error::other("recorded map readiness has no provider"));
-                    }
-                }
-                MapPreparation::Ready if !already_ready && (!replay || scheduled) => {
-                    admissions.resources.push(resource);
-                }
-                _ => {}
-            }
+            admissions
+                .observations
+                .push((resource, already_ready, answer));
         }
+        admissions.recorded = recorded;
         Ok(admissions)
     }
 
     fn commit_map_readiness(&mut self, admissions: PreparedMapAdmissions) -> io::Result<()> {
+        use crate::world::MapPreparation;
         let PreparedMapAdmissions {
             tick,
             replay,
             owns,
-            resources,
+            recorded,
+            observations,
         } = admissions;
+        // A held music credit can fork the clock while immutable map I/O is
+        // in progress. Select eligibility only after that service has joined.
+        let replay = replay && !self.bgm_branch_pending;
         let live: Vec<_> = self
             .world
             .map
@@ -5202,10 +5394,49 @@ impl PlaybackSession {
             .iter()
             .filter_map(|s| s.resource)
             .collect();
-        if resources.iter().any(|resource| !live.contains(resource)) {
+        if observations
+            .iter()
+            .any(|(resource, _, _)| !live.contains(resource))
+        {
             return Err(io::Error::other(
                 "map admission owner changed during host preparation",
             ));
+        }
+        if replay {
+            for record in &recorded {
+                if !observations.iter().any(|(resource, ready, _)| {
+                    resource.map == record.map && resource.serial == record.serial && !ready
+                }) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "map readiness at Run {tick} has no pending owner {}/{}",
+                            record.map, record.serial
+                        ),
+                    ));
+                }
+            }
+        }
+        let mut resources = Vec::new();
+        for (resource, already_ready, answer) in observations {
+            let scheduled = replay
+                && recorded
+                    .iter()
+                    .any(|record| record.serial == resource.serial);
+            match answer {
+                MapPreparation::Pending if already_ready || scheduled => {
+                    return Err(io::Error::other(
+                        "map preparation did not settle its required replay/restore boundary",
+                    ));
+                }
+                MapPreparation::Unowned if scheduled => {
+                    return Err(io::Error::other("recorded map readiness has no provider"));
+                }
+                MapPreparation::Ready if !already_ready && (!replay || scheduled) => {
+                    resources.push(resource)
+                }
+                _ => {}
+            }
         }
         let keep = self.map_readiness.partition_point(|r| r.tick < tick);
         if !replay && keep + resources.len() > 262_144 {
@@ -5230,6 +5461,8 @@ impl PlaybackSession {
             self.world.complete_map_request(resource);
             self.assets.map_preparation_admitted(resource, tick);
         }
+        self.world
+            .restore_background_globals(self.assets.as_mut())?;
         Ok(())
     }
 
@@ -5258,7 +5491,7 @@ impl PlaybackSession {
         sync: f32,
         report: &RunReport,
         mut probe: Option<&mut PublicationPhaseProbe>,
-    ) -> TickSnapshot {
+    ) -> io::Result<TickSnapshot> {
         #[cfg(feature = "step2-debug")]
         self.world.debug_menu_refresh_processing(&self.interpreter);
         let particle_state = particles(&self.world, self.world.limits.particle_sprites);
@@ -5282,9 +5515,11 @@ impl PlaybackSession {
             tick: Tick(self.interpreter.tick()),
             generation: self.generation,
             sync,
+            global_visual: self.world.global_visual.clone(),
+            background_query: self.world.background_query.clone(),
             actors,
             poses,
-            camera: camera(&self.world.camera),
+            camera: camera(&self.world.camera, &self.world.camera_system.system),
             camera_frame: self.world.camera_system.frame,
             message: self.world.talk.snapshot.clone(),
             debug_text: self.world.debug_text.clone(),
@@ -5317,6 +5552,12 @@ impl PlaybackSession {
                         .map_or((0, 0), |slot| (slot.map, slot.status))
                 }),
                 clock: self.world.map.world_clock,
+                background_owner: self
+                    .world
+                    .map
+                    .primary_background_owner()?
+                    .map(|owner| owner.resource),
+                environment_phases: self.world.map.environment_phases()?,
                 animation: self.world.map.animation,
                 object_display: self.world.map.object_display.alphas(),
                 object_animation: self.world.map.object_animation.clone(),
@@ -5371,7 +5612,7 @@ impl PlaybackSession {
         if let Some(probe) = &mut probe {
             probe.mark(6);
         }
-        snapshot
+        Ok(snapshot)
     }
 
     /// Export every external Run-boundary observation needed to reconstruct the
@@ -5385,11 +5626,12 @@ impl PlaybackSession {
                 .filter(|record| record.tick <= self.interpreter.tick())
                 .copied()
                 .collect(),
+            bgm_credits: self.export_bgm_credits(),
             accuracy_stop: self.accuracy_stop.clone(),
             version: REPLAY_TRANSCRIPT_VERSION,
             generation: self.generation.0,
             target_tick: self.interpreter.tick(),
-            target_digest: self.last_digest.clone(),
+            target_digest: self.bgm_current_digest(),
             seed_source_revision: self
                 .world
                 .session_seed
@@ -5445,6 +5687,17 @@ impl PlaybackSession {
                 "replay transcript generation must be nonzero",
             ));
         }
+        if transcript
+            .initial_config_flags
+            .iter()
+            .any(|(index, _)| *index >= 8192)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "replay transcript config flag is outside 0..8192",
+            ));
+        }
+        self.install_bgm_replay_credits(&transcript.bgm_credits, transcript.target_tick)?;
         self.generation = SessionGeneration(transcript.generation);
         // A fresh launch can carry current host preferences. Captured replay
         // boundaries own configuration until verification finishes; discard
@@ -5484,9 +5737,14 @@ impl PlaybackSession {
             // A stopped first Run may have published only its unchanged entry
             // picture for inspection. Rebuild that picture before comparing.
             if !transcript.target_digest.is_empty() && self.last_digest.is_empty() {
-                self.seek(Tick(0), |_| false)?;
+                self.publish_initial_picture()?;
             }
-            if transcript.target_digest != self.last_digest {
+            self.transcript_replay = true;
+            let held_result = self.replay_bgm_held_credits();
+            self.transcript_replay = false;
+            held_result?;
+            self.check_bgm_replay_delivery()?;
+            if transcript.target_digest != self.bgm_current_digest() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "tick-zero replay transcript digest does not match the fresh session",
@@ -5517,9 +5775,20 @@ impl PlaybackSession {
         }
         self.transcript_replay = true;
         let result = self.run();
+        if result
+            .as_ref()
+            .is_ok_and(|outcome| outcome.tick.0 == target)
+        {
+            if let Err(error) = self.replay_bgm_held_credits() {
+                self.transcript_replay = false;
+                return Err(error);
+            }
+        }
         self.transcript_replay = false;
-        let outcome = result?;
+        let mut outcome = result?;
+        self.check_bgm_replay_delivery()?;
         if outcome.tick.0 == target {
+            outcome.digest = self.bgm_current_digest();
             if outcome.digest != expected {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -5549,14 +5818,22 @@ impl PlaybackSession {
     /// leaves neither a duplicate history nor a duplicate report; the
     /// destination tick is published once, at the end.
     ///
-    /// `cancel` is polled once per replayed Run so a long seek stays
-    /// cancellable, as plan section 3 requires.
+    /// `cancel` is polled at replay boundaries, including after the final Run's
+    /// finite service work, before replacing the visible timeline.
     pub fn seek(&mut self, tick: Tick, cancel: impl FnMut(u64) -> bool) -> io::Result<SeekReport> {
         if let Some(fault) = &self.accuracy_stop
             && !(tick.0 == 0 && self.tick().0 == 0)
         {
             return Err(fault.clone().into_error());
         }
+        self.prepare_bgm_seek()?;
+        let bgm_rollback_journal = self
+            .bgm_service
+            .as_ref()
+            .zip(self.world.bgm_work.as_ref())
+            .map(|(port, cut)| port.journal_through(cut.cut.accepted_credit))
+            .transpose()?;
+        let bgm_last_run_credit = self.bgm_last_run_credit;
         let world = self.world.clone();
         let interpreter = self.interpreter.clone();
         let checkpoints = self.checkpoints.clone();
@@ -5588,6 +5865,8 @@ impl PlaybackSession {
                 // A refused replay must not replace the visible complete timeline
                 // with an empty history or a partially reconstructed world.
                 self.world = world;
+                self.restore_bgm_checkpoint_with_journal(bgm_rollback_journal.as_deref())?;
+                self.bgm_last_run_credit = bgm_last_run_credit;
                 self.interpreter = interpreter;
                 self.checkpoints = checkpoints;
                 self.state = state;
@@ -5650,7 +5929,13 @@ impl PlaybackSession {
         // boundaries while that preceding checkpoint is retained. Under
         // budget eviction it can replay farther from the unconditionally
         // retained initial state, affecting time but never correctness.
-        let checkpoint_target = tick.0.saturating_sub(1);
+        let checkpoint_target = if self.bgm_service.is_some() {
+            // Until engine/audio checkpoint cuts are co-indexed, reconstruct
+            // the exact bounded native PCM/resampler prefix from its origin.
+            0
+        } else {
+            tick.0.saturating_sub(1)
+        };
         let Some(mut checkpoint) = self
             .checkpoints
             .nearest_at_or_before(checkpoint_target)
@@ -5682,6 +5967,7 @@ impl PlaybackSession {
         }
         let from = checkpoint.tick;
         checkpoint.restore(&mut self.interpreter, &mut self.world)?;
+        self.restore_bgm_checkpoint()?;
         self.assets.reset_map_preparation();
         self.world.warp_preparation_owner = None;
         self.assets.set_packing_files(&self.world.packing_files);
@@ -5719,43 +6005,20 @@ impl PlaybackSession {
         self.history.retire();
         self.interpreter.clear_trace();
         if tick.0 == 0 {
-            // Tick zero has no Run to replay. Build the same immutable
-            // presentation shape Publication would produce, tagged with zero
-            // sync and the restored slots, and append it only because the seek
-            // explicitly requested this picture. No script, RNG, audio clock
-            // or simulation phase advances.
-            let initial_report = RunReport {
-                tick: 0,
-                active: self.interpreter.active_slots(),
-                ..RunReport::default()
-            };
-            self.world
-                .refresh_camp_presentations(Some(&self.interpreter.flags))?;
-            let snapshot = self.publish(0.0, &initial_report, None);
-            // Tick zero has no Run. Publishing its picture drains the restored
-            // entry queue, so put that same immutable batch back for Run 1.
-            // Otherwise Run 1's snapshot and digest would depend on whether a
-            // seek-to-zero happened first. The audio service's seek journal is
-            // the host boundary that rejects an already-consumed historical
-            // request; simulation always republishes deterministic Run state.
-            let pending_audio = snapshot.audio.requests.clone();
-            let digest = self
-                .interpreter
-                .signal_digest(self.world.seeded_digest(snapshot.digest()));
-            self.last_digest = digest.clone();
-            self.history.append(snapshot).map_err(|error| {
-                io::Error::other(format!(
-                    "initial seek picture publication refused: {error:?}"
-                ))
-            })?;
-            self.world.audio_requests = pending_audio;
-            return Ok(SeekReport {
-                target: Tick(0),
-                from: Tick(from),
-                replayed: 0,
-                digest,
-                generation: self.generation,
-            });
+            if cancel(self.interpreter.tick()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "the seek to tick 0 was cancelled",
+                ));
+            }
+            let report = self.publish_initial_picture()?;
+            if cancel(self.interpreter.tick()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "the seek to tick 0 was cancelled",
+                ));
+            }
+            return Ok(report);
         }
         // Replay silently to the tick *before* the destination; the
         // destination's own Run then executes normally and publishes itself, so
@@ -5776,6 +6039,10 @@ impl PlaybackSession {
             }
             match self.run() {
                 Ok(outcome) => {
+                    if let Err(error) = self.check_bgm_replay_delivery() {
+                        result = Err(error);
+                        break;
+                    }
                     replayed += 1;
                     if outcome.finished {
                         terminal_digest = Some(outcome.digest);
@@ -5790,14 +6057,30 @@ impl PlaybackSession {
         }
         self.silent = false;
         result?;
+        if cancel(self.interpreter.tick()) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                format!("the seek to tick {} was cancelled", tick.0),
+            ));
+        }
         let digest =
             if self.interpreter.tick() < tick.0 && matches!(self.state, SessionState::Running) {
                 let outcome = self.run()?;
+                self.check_bgm_replay_delivery()?;
                 replayed += 1;
                 outcome.digest
             } else {
                 terminal_digest.unwrap_or_else(|| checkpoint.digest.clone())
             };
+        // The final Run may have joined a source/IOP job while a host cancel
+        // arrived. Its provisional picture and service cut must still roll
+        // back with the rest of this seek, just like an earlier replay Run.
+        if cancel(self.interpreter.tick()) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                format!("the seek to tick {} was cancelled", tick.0),
+            ));
+        }
         Ok(SeekReport {
             target: Tick(self.interpreter.tick()),
             from: Tick(from),
@@ -5817,19 +6100,30 @@ impl PlaybackSession {
         if let Some(on) = self.pending_wide_display {
             self.world.set_wide_display(on);
         }
-        let checkpoint =
+        let mut checkpoint =
             SessionCheckpoint::capture(self.generation, &self.interpreter, &self.world, "");
+        // Held IOP work before Run 1 is replay input, not a replacement for
+        // the source origin needed to reconstruct that input.
+        if let Some(origin) = self
+            .checkpoints
+            .nearest_at_or_before(0)
+            .and_then(|checkpoint| checkpoint.world.bgm_work.as_ref())
+            && origin.cut.accepted_credit == 0
+        {
+            checkpoint.world.bgm_work = Some(origin.clone());
+        }
         self.checkpoints.refresh_initial(checkpoint);
     }
 }
 
-fn camera(state: &CameraState) -> CameraPresentation {
+fn camera(state: &CameraState, system: &crate::camera_runtime::CameraSystem) -> CameraPresentation {
     CameraPresentation {
         position: state.position,
         target: state.target,
         fov: state.fov,
         selected: state.selected,
         widescreen: state.widescreen,
+        rail_busy: system.rail_busy(),
     }
 }
 
@@ -6357,19 +6651,60 @@ impl PublicationCache {
             && cached.actor == id
             && cached.page.tracks.len() == published
             && cached.page.tracks.iter().enumerate().all(|(track, row)| {
-                pose.row(track) == Some(row.pose) && pose.raw_name(track) == row.name
+                pose.row(track).is_some_and(|current| {
+                    // Compare the page's encoded lanes. Application-only
+                    // colour_rate_lanes is not part of that encoding.
+                    current.link_parent_name == row.pose.link_parent_name
+                        && current.lanes().map(|lane| lane.map(f32::to_bits))
+                            == row.pose.lanes().map(|lane| lane.map(f32::to_bits))
+                }) && pose.raw_name(track) == row.name
             })
-            && cached.page.morph_writes.iter().copied().eq(pose
-                .morph_writes()
+            && cached
+                .page
+                .morph_writes
                 .iter()
-                .filter(|write| write.track < published)
-                .copied())
+                .map(|write| {
+                    (
+                        write.track,
+                        write.channel,
+                        write.target_id,
+                        write.weight.to_bits(),
+                    )
+                })
+                .eq(pose
+                    .morph_writes()
+                    .iter()
+                    .filter(|write| write.track < published)
+                    .map(|write| {
+                        (
+                            write.track,
+                            write.channel,
+                            write.target_id,
+                            write.weight.to_bits(),
+                        )
+                    }))
             && cached
                 .page
                 .local_transforms
                 .iter()
-                .copied()
-                .eq(retained_local_transforms(actor))
+                .map(|local| {
+                    (
+                        local.object,
+                        local.name,
+                        local.position.map(f32::to_bits),
+                        local.rotation.map(f32::to_bits),
+                        local.scale.map(f32::to_bits),
+                    )
+                })
+                .eq(retained_local_transforms(actor).map(|local| {
+                    (
+                        local.object,
+                        local.name,
+                        local.position.map(f32::to_bits),
+                        local.rotation.map(f32::to_bits),
+                        local.scale.map(f32::to_bits),
+                    )
+                }))
         {
             self.stats.pages_reused = self.stats.pages_reused.saturating_add(1);
             return Some(Arc::clone(&cached.page));
@@ -6454,6 +6789,10 @@ pub type SessionCharacterAnim = CharacterAnim;
 #[cfg(test)]
 #[path = "../tests/unit/session/persistent_colour_publication_tests.rs"]
 mod persistent_colour_publication_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/session/background_query_publication_tests.rs"]
+mod background_query_publication_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/session/palette_record_presentation_tests.rs"]

@@ -223,6 +223,9 @@ pub struct AudioPublication {
     pub camp_settings_opening_order: Option<usize>,
     pub pause: InGameAudioPause,
     pub state: AudioState,
+    /// Native mode carries committed logical DMA output. The physical adapter
+    /// must not also dispatch these raw BGM request rows to its legacy decoder.
+    pub bgm_dispatch: crate::bgm_service::BgmDispatch,
 }
 
 impl AudioPublication {
@@ -230,6 +233,12 @@ impl AudioPublication {
     pub fn retained_bytes(&self) -> usize {
         self.requests.capacity() * std::mem::size_of::<AudioRequestRecord>()
             + self.state.spatial.retained_bytes()
+            + self
+                .state
+                .native_bgm
+                .as_ref()
+                .map_or(0, |owner| owner.retained_bytes())
+            + self.bgm_dispatch.retained_bytes()
     }
 
     /// Fold this publication into a snapshot digest, in declaration order.
@@ -766,6 +775,9 @@ pub struct AudioState {
 
     pub bgm_playing_bank: Option<i32>,
     pub bgm: [BgmBankState; 3],
+    /// None is the explicit compatibility path for providers without native
+    /// source qualification. Only this retained owner may answer wait13.
+    pub native_bgm: Option<crate::bgm_control::BgmController>,
     pub spatial: super::spatial_audio::State,
 }
 
@@ -795,6 +807,10 @@ impl AudioState {
             word((value >> 32) as u32);
         }
         self.spatial.fold_digest(word);
+        if let Some(controller) = &self.native_bgm {
+            word(0x4247_4d43);
+            controller.fold_digest(word);
+        }
         word(self.voice_base.unwrap_or(u32::MAX));
         word(self.voice_base_word.unwrap_or(u32::MAX));
         word(self.event_bank_alias.unwrap_or(u32::MAX));
@@ -854,6 +870,12 @@ impl AudioState {
     /// which is reported rather than silently dropped.
     pub fn apply(&mut self, request: &AudioRequestKind) -> bool {
         self.requests_published = self.requests_published.saturating_add(1);
+        if self.native_bgm.is_some() && request.family() == AudioFamily::Bgm {
+            // World supplies producer tick and caller order to the native
+            // request owner. Its Sound phase publishes the bank mirrors.
+            self.bgm_requests = self.bgm_requests.saturating_add(1);
+            return true;
+        }
         match *request {
             AudioRequestKind::SePlay { .. } => {
                 self.se_plays = self.se_plays.saturating_add(1);
@@ -976,17 +998,6 @@ pub enum AudioNote {
         base_word: u32,
         page_voice: u16,
     },
-    /// A live dialogue voice was logically stopped but no physical stop was
-    /// published to the voice playback schedule.
-    VoiceStopUnpublished {
-        alias: u32,
-    },
-    /// A new dialogue voice replaced one still playing; the physical stream
-    /// hard-cuts instead of retaining the native six-frame stop tail.
-    VoiceReplacementHardCut {
-        old_alias: u32,
-        new_alias: u32,
-    },
     /// The provider answered no body length for the alias, so the Run at which
     /// the console's channel-status callback would end the hold is unknown.
     VoiceLengthUnavailable {
@@ -1071,15 +1082,6 @@ impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
             });
             return false;
         };
-        if self.state.voice.playing() {
-            if let Some(old_alias) = self.state.voice.alias {
-                self.note(AudioNote::VoiceReplacementHardCut {
-                    old_alias,
-                    new_alias: alias,
-                });
-            }
-        }
-
         self.state.voice_key = self.state.voice_key.wrapping_add(1) & 0xff;
         let key = 0x2000_0000 | self.state.voice_key;
         self.publish(AudioRequestKind::Voice {
@@ -1196,10 +1198,10 @@ impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
     }
 
     fn stop_voice(&mut self) {
+        // USA dialogue StopVoice always calls StopTypeSe(2, 6), even after
+        // logical body timing has ended. A physical sequence may still tail.
+        self.publish(stop_type_se(2, 6));
         if self.state.voice.playing() || self.state.voice_secondary.playing() {
-            if let Some(alias) = self.state.voice.alias.or(self.state.voice_secondary.alias) {
-                self.note(AudioNote::VoiceStopUnpublished { alias });
-            }
             self.state.voices_cut = self.state.voices_cut.saturating_add(1);
         }
         self.state.voice.alias = None;

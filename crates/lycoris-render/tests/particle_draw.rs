@@ -288,7 +288,7 @@ fn an_unmeasured_layer_refuses_its_engine_by_name() -> io::Result<()> {
 
 #[test]
 fn a_node_whose_renderer_has_no_material_draws_nothing_and_says_so() -> io::Result<()> {
-    let pack = pack_with(1, [0, 3, 3], [ADDITIVE_INDEX; 3], [false, false, true])?;
+    let pack = pack_with(1, [5, 3, 3], [ADDITIVE_INDEX; 3], [false, false, true])?;
     let prepared = particle_draw::prepare_pack(&pack)?;
     assert!(prepared.entries[0].is_none());
     assert!(
@@ -307,6 +307,175 @@ fn a_node_whose_renderer_has_no_material_draws_nothing_and_says_so() -> io::Resu
     assert_eq!(sibling.node_index, 39);
     assert!(sibling.textured);
     assert!(sibling.image.is_some());
+    Ok(())
+}
+
+#[test]
+fn a_point_draws_its_pool_colour_without_a_texture_or_sprite_record() -> io::Result<()> {
+    let mut pack = pack_with(1, [0, 3, 3], [ADDITIVE_INDEX; 3], [false, false, true])?;
+    Arc::make_mut(&mut pack).tree[0].sequence.clear();
+    let prepared = particle_draw::prepare_pack(&pack)?;
+    let entry = prepared.entries[0]
+        .as_ref()
+        .ok_or_else(|| io::Error::other("POINT has no draw consumer"))?;
+    assert_eq!(entry.shape, particle_draw::ElementShape::Point);
+    assert_eq!(entry.blend, BlendMode::Add);
+    assert!(!entry.textured);
+    assert!(entry.image.is_none());
+    let mut point = element(0, 0, [10.0, 20.0, 30.0, 1.0], [100.0; 4]);
+    point.record = 999; // POINT never dereferences a FISP record.
+    point.element_colour = [10.0, 20.0, 30.0, 64.0];
+    point.colour = [255.0; 4];
+    let draws =
+        particle_draw::map_draws(&pack, &prepared, &[(0, 0)], &[point], 0, &mut Vec::new())?;
+    assert_eq!(draws[0].elements[0].colour, point.element_colour);
+    assert_eq!(draws[0].elements[0].record_rgba, [1.0; 4]);
+    assert_eq!(
+        draws[0].elements[0]
+            .quad_for(entry.shape, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])
+            .corners,
+        [[10.0, 20.0, 30.0]; 4]
+    );
+    assert!(
+        prepared.entries[2]
+            .as_ref()
+            .is_some_and(|entry| entry.textured)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_broad_line_uses_native_width_and_historical_colour_without_a_texture() -> io::Result<()> {
+    let mut pack = pack_with(1, [2, 3, 3], [ADDITIVE_INDEX; 3], [false, false, true])?;
+    let node = &mut Arc::make_mut(&mut pack).tree[0];
+    node.sequence.clear();
+    node.parameters.connection = 2;
+    node.parameters.width = 2.0;
+    node.parameters.extend_line = 1.0;
+    node.parameters.tail_alpha_step = 64.0;
+    let prepared = particle_draw::prepare_pack(&pack)?;
+    let entry = prepared.entries[0]
+        .as_ref()
+        .ok_or_else(|| io::Error::other("broad line has no draw consumer"))?;
+    assert!(!entry.textured);
+    assert!(entry.image.is_none());
+    assert!(matches!(
+        entry.shape,
+        particle_draw::ElementShape::BroadLine {
+            vertices: 2,
+            width: 2.0,
+            ..
+        }
+    ));
+    let mut head = element(0, 0, [10.0, 20.0, 30.0, 1.0], [100.0; 4]);
+    head.previous = [10.0, 15.0, 30.0, 1.0];
+    head.element_colour = [123.0, 100.0, 50.0, 120.0];
+    head.previous_colour = [80.0, 70.0, 60.0, 100.0];
+    let draws = particle_draw::map_draws(&pack, &prepared, &[(0, 0)], &[head], 0, &mut Vec::new())?;
+    let quad = draws[0].elements[0].quad_for(entry.shape, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    assert_eq!(
+        quad.corners,
+        [
+            [12.0, 20.0, 30.0],
+            [8.0, 20.0, 30.0],
+            [12.0, 15.0, 30.0],
+            [8.0, 15.0, 30.0]
+        ]
+    );
+    assert_eq!(quad.colours[..2], [head.element_colour; 2]);
+    assert_eq!(quad.colours[2..], [[80.0, 70.0, 60.0, 36.0]; 2]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires original USA game source through LYCORIS_GAME_PATH"]
+fn playtest3_source_point_and_broadline_nodes_reach_real_draw_consumers() -> io::Result<()> {
+    use lycoris_engine::{particles::ParticleWorld, world::EventAssets};
+    use lycoris_session_assets::SourceAssets;
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH required"))?;
+    let (mut assets, build, _) = SourceAssets::open(std::path::Path::new(&path))?;
+    assert_eq!(build, lycoris_core::GameBuild::Usa);
+    for (map, source, nodes) in [
+        (400, "606/3~0", vec![(101, 0), (102, 2), (103, 2)]),
+        (402, "608/3~0", vec![(40, 0), (41, 2)]),
+        (409, "615/3~0", vec![(48, 0), (49, 2), (52, 2)]),
+        (423, "629/3~0", vec![(13, 0), (14, 2)]),
+    ] {
+        let pack = assets
+            .map_particle_pack(map)?
+            .ok_or_else(|| io::Error::other("source particle pack missing"))?;
+        assert_eq!(pack.source_address, source);
+        let prepared = particle_draw::prepare_pack(&pack)?;
+        let mut world = ParticleWorld::new(11, 12);
+        let emitters = world.add_tree(&pack.tree)?;
+        let mut bindings = Vec::new();
+        for &(node_index, renderer) in &nodes {
+            let slot = pack
+                .tree
+                .iter()
+                .position(|node| node.node_index == node_index)
+                .ok_or_else(|| io::Error::other("source particle node missing"))?;
+            let node = &pack.tree[slot];
+            assert_eq!(node.parameters.renderer, renderer);
+            assert_eq!(node.parameters.kind, if renderer == 0 { 1 } else { 4 });
+            assert_eq!(
+                node.parameters.connection,
+                if renderer == 0 { 3 } else { 2 }
+            );
+            assert!(node.sequence.is_empty());
+            assert!(pack.materials[slot].is_none());
+            let entry = prepared.entries[slot]
+                .as_ref()
+                .ok_or_else(|| io::Error::other("source primitive still has no consumer"))?;
+            assert!(!entry.textured && entry.image.is_none());
+            assert!(if renderer == 0 {
+                entry.shape == particle_draw::ElementShape::Point
+            } else {
+                matches!(
+                    entry.shape,
+                    particle_draw::ElementShape::BroadLine { vertices: 2, .. }
+                )
+            });
+            assert!(world.emit_now(emitters[slot], 1, None) > 0);
+            bindings.push((world.emitters[emitters[slot]].engine, slot));
+        }
+        world.tick(1.0 / 60.0);
+        let mut sprites = Vec::new();
+        world.world_sprite_elements(10_000, &mut sprites);
+        let rng = world.random().parts();
+        let draws = particle_draw::map_draws_of(
+            &pack,
+            &prepared,
+            &bindings,
+            &sprites,
+            0,
+            &mut Vec::new(),
+            false,
+        )?;
+        assert_eq!(
+            world.random().parts(),
+            rng,
+            "draw preparation consumed simulation RNG"
+        );
+        for &(node, renderer) in &nodes {
+            let draw = draws
+                .iter()
+                .find(|draw| draw.node_index as usize == node)
+                .ok_or_else(|| io::Error::other("source node produced no draw"))?;
+            assert!(!draw.elements.is_empty());
+            if renderer == 0 {
+                assert!(draw.elements.len() >= 3);
+            } else {
+                assert!(draw.elements.iter().all(|element| element.tail.is_some()));
+            }
+            eprintln!(
+                "PLAYTEST3PARTICLE map={map} node={node} renderer={renderer} entries={} blend={:?}",
+                draw.elements.len(),
+                draw.blend
+            );
+        }
+    }
     Ok(())
 }
 

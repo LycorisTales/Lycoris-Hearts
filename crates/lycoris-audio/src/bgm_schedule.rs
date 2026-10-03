@@ -4,37 +4,11 @@ use crate::transport::StereoFrame;
 use lycoris_formats::sac::{arithmetic::Portable, decoder};
 use std::io;
 
-pub const MUSIC_COUNT: u32 = 134;
-
-pub const MUSIC_DISK_BASE: u32 = 41;
-
-/// The disk file one music id loads, or `None` for "no music" / out of range.
-pub fn music_disk_index(music: u32) -> Option<u32> {
-    (1..=MUSIC_COUNT)
-        .contains(&music)
-        .then_some(MUSIC_DISK_BASE + music)
-}
-
-pub const MUSIC_MASTER_VOLUME: i32 = 0x4000;
-
-pub fn music_volume_register(volume: i32, master: i32) -> i32 {
-    let x = master.wrapping_mul(volume);
-    let hi = (i64::from(0x8001_0003u32 as i32) * i64::from(x)) >> 32;
-    let value = ((hi + i64::from(x)) >> 14) + i64::from((x as u32) >> 31);
-    if value < 0 {
-        0
-    } else if value >= 0x8000 {
-        0x7fff
-    } else {
-        value as i32
-    }
-}
-
-/// `Csd_ 0x4ae0`/`0x4ae8`: the second decoder control ramps 0 -> 127.
-pub const PLAYBACK_RAMP_TARGET: i32 = 127;
-/// `Csd_ 0x2c18`-`0x2c44`: the two controls are multiplied and divided by 128
-/// toward zero into both channel headers at `+4`/`+0x804`.
-pub const PLAYBACK_RAMP_DIVISOR: i32 = 128;
+pub use lycoris_engine::bgm_control::{
+    BgmBank, BgmInfo, BgmPending, BgmRequest, MUSIC_COUNT, MUSIC_DISK_BASE, MUSIC_MASTER_VOLUME,
+    PLAYBACK_RAMP_DIVISOR, PLAYBACK_RAMP_TARGET, VolumeRamp, music_disk_index,
+    music_volume_register, stream_header_gain,
+};
 
 /// The fixed SAC mixer rate used by the shipped IOP driver.
 pub const NATIVE_SAC_SAMPLE_RATE: u32 = 48_000;
@@ -69,153 +43,7 @@ pub fn native_sac_fresh_start_frames(sample_rate: u32) -> Result<u64, ClockError
         .target_frames(NATIVE_SAC_FRESH_START_FRAMES)
 }
 
-/// The SAC frame-header gain produced by stream volume and playback ramp. At a completed ramp,
-/// initial control 32767 yields 32511. Script volume 25000 maps to register 12500 and gain 12402.
-pub fn stream_header_gain(register: i32, ramp: i32) -> i16 {
-    let product = i64::from(register) * i64::from(ramp);
-    let value = product / i64::from(PLAYBACK_RAMP_DIVISOR.max(1));
-    value.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
-}
-
-// --- requests ---------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct BgmInfo {
-    pub bank: i32,
-    /// `sp+0x14`, `word0 & 0xFFFF`.
-    pub music: u32,
-    /// `sp+0x16`, `(word0 >> 16) & 0x7FFF`.
-    pub volume: i32,
-    /// `sp+0x18`, `word1 & 0xFFFF`. A fade/ramp time in engine frames.
-    pub field_08: u32,
-    /// `sp+0x1C`, `word1 >> 16`.
-    pub field_0c: u32,
-
-    pub flags: u32,
-}
-
-/// One decoded BGM command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BgmRequest {
-    Set(BgmInfo),
-
-    Play { bank: i32 },
-
-    Stop { bank: i32, fade: u32 },
-
-    Pause { bank: i32, fade: u32 },
-
-    Volume { bank: i32, volume: i32, time: i32 },
-}
-
-impl BgmRequest {
-    /// Decode one audio-family command. Returns `None` for an opcode outside
-    /// `0x70`-`0x73` or an operand stream shorter than the handler reads.
-    pub fn decode(opcode: u8, argument: u8, operands: &[i64]) -> Option<Self> {
-        let bank = i32::from(argument & 3);
-        let word = |index: usize| -> Option<u32> { operands.get(index).map(|value| *value as u32) };
-        match opcode {
-            0x70 => {
-                let word0 = word(0)?;
-                let word1 = word(1).unwrap_or(0);
-                Some(Self::Set(BgmInfo {
-                    bank,
-                    music: word0 & 0xffff,
-                    volume: ((word0 >> 16) & 0x7fff) as i32,
-                    field_08: word1 & 0xffff,
-                    field_0c: word1 >> 16,
-                    flags: u32::from(argument & 0x40 != 0) | (u32::from(argument & 0x80 != 0) << 1),
-                }))
-            }
-            0x71 => Some(Self::Play { bank }),
-            0x72 => {
-                let fade = word(0)? & 0xffff;
-                Some(if argument & 0x80 != 0 {
-                    Self::Pause { bank, fade }
-                } else {
-                    Self::Stop { bank, fade }
-                })
-            }
-            0x73 => {
-                let word0 = word(0)?;
-                Some(Self::Volume {
-                    bank,
-                    volume: (word0 & 0xffff) as i32,
-                    time: (word0 >> 16) as i32,
-                })
-            }
-            _ => None,
-        }
-    }
-
-    pub fn opcode(&self) -> u8 {
-        match self {
-            Self::Set(_) => 0x70,
-            Self::Play { .. } => 0x71,
-            Self::Stop { .. } | Self::Pause { .. } => 0x72,
-            Self::Volume { .. } => 0x73,
-        }
-    }
-}
-
-// --- the engine state machine ----------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct BgmBank {
-    pub flags: u32,
-    /// `+0x04`.
-    pub music: u32,
-    /// `+0x06`.
-    pub volume: i32,
-    /// `+0x08`.
-    pub field_08: u32,
-    /// `+0x0C`.
-    pub field_0c: u32,
-
-    pub paused: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BgmPending {
-    pub bank: i32,
-    pub music: u32,
-    pub volume: i32,
-    pub field_08: u32,
-    pub field_0c: u32,
-    pub flags: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct VolumeRamp {
-    /// `+0x58`. Negative means no ramp is running.
-    pub elapsed: f32,
-    /// `+0x5C`.
-    pub duration: f32,
-    /// `+0x60`.
-    pub from: f32,
-    /// `+0x64`.
-    pub to: f32,
-
-    pub from_register: bool,
-}
-
-impl Default for VolumeRamp {
-    fn default() -> Self {
-        Self {
-            elapsed: -1.0,
-            duration: 0.0,
-            from: 0.0,
-            to: 0.0,
-            from_register: false,
-        }
-    }
-}
-
-impl VolumeRamp {
-    pub fn running(&self) -> bool {
-        self.elapsed >= 0.0
-    }
-}
+// --- the legacy output state machine ---------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BgmAction {

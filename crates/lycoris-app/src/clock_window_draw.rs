@@ -247,7 +247,7 @@ fn rotate_hand(
         images.push(OverlayImage {
             key,
             dimensions,
-            pixels,
+            pixels: pixels.into(),
             sdf: None,
         });
     }

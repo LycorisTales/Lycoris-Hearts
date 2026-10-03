@@ -550,14 +550,14 @@ fn actual_usa_party_cards_apply_native_wide_aliases_and_keep_base_members() -> i
             image.key.id
         );
     }
-    let card_atlas_base = crate::live_message::PAGE_FIRST_KEY + 0x0010_0000 + 13 * 0x1000;
+    let card_atlas_base = crate::live_message::PAGE_FIRST_KEY + 0x0100_0000 + 13 * 0x10000;
     for variant in [
         law::PARTY_SELECT_FRIENDS_VARIANT,
         law::PARTY_SELECT_CURRENT_PARTY_VARIANT,
         law::PARTY_SELECT_INFO_VARIANT,
         law::PARTY_SELECT_CONFIRM_VARIANT,
     ] {
-        let expected = card_atlas_base + u64::from(variant) * 0x100;
+        let expected = card_atlas_base + u64::from(variant) * 0x1000;
         assert!(
             image_ids.contains(&expected),
             "shared batch lost window 13 variant {variant}'s atlas key {expected:#x}"

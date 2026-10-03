@@ -1,4 +1,5 @@
 use super::*;
+use lycoris_formats::sac::{idct, pass1, pass3};
 
 fn scratch() -> io::Result<PathBuf> {
     static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

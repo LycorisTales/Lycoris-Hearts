@@ -136,6 +136,36 @@ where
             word(&mut hash, u32::from(draw.bucket));
             bytes(&mut hash, draw.blend.name().as_bytes());
             word(&mut hash, u32::from(draw.textured));
+            match draw.shape {
+                ElementShape::Point => word(&mut hash, 0),
+                ElementShape::Sprite => word(&mut hash, 1),
+                ElementShape::Sprite3D => word(&mut hash, 2),
+                ElementShape::BroadLine {
+                    vertices,
+                    extend_line,
+                    width,
+                    tail_alpha_step,
+                }
+                | ElementShape::Line {
+                    vertices,
+                    extend_line,
+                    width,
+                    tail_alpha_step,
+                } => {
+                    word(
+                        &mut hash,
+                        if matches!(draw.shape, ElementShape::BroadLine { .. }) {
+                            3
+                        } else {
+                            4
+                        },
+                    );
+                    word(&mut hash, u32::from(vertices));
+                    float(&mut hash, extend_line);
+                    float(&mut hash, width);
+                    float(&mut hash, tail_alpha_step);
+                }
+            }
             for lane in draw.programmable_colour_rate {
                 float(&mut hash, lane);
             }
@@ -220,6 +250,16 @@ impl BoundsInputs {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ElementShape {
+    /// Program 3 emits one GS POINT per published stream vertex. The scene
+    /// shader expands its raster pixel after projection, with no texture.
+    Point,
+    /// Program 5 emits an untextured TRISTRIP on the stream's head and tail.
+    BroadLine {
+        vertices: u8,
+        extend_line: f32,
+        width: f32,
+        tail_alpha_step: f32,
+    },
     /// `vu1_spriteparticle_renderer`: the camera-facing quad
     /// `R(theta)·diag(Sx, Sy)` builds around the element's own point.
     Sprite,
@@ -248,6 +288,16 @@ impl ElementShape {
         tail_alpha_step: f32,
     ) -> (Self, Option<String>) {
         match Renderer::from_byte(renderer) {
+            Some(Renderer::Dot) => (Self::Point, None),
+            Some(Renderer::BroadLine) => (
+                Self::BroadLine {
+                    vertices: connection,
+                    extend_line,
+                    width,
+                    tail_alpha_step,
+                },
+                None,
+            ),
             Some(Renderer::SpriteLine) if connection >= 2 => (
                 Self::Line {
                     vertices: connection,
@@ -412,9 +462,15 @@ impl DrawElement {
     #[must_use]
     pub fn quad_for(&self, shape: ElementShape, right: [f32; 3], up: [f32; 3]) -> SpriteQuad {
         match (shape, self.tail) {
-            (ElementShape::Line { width, .. }, Some(tail)) => {
-                self.line_quad(tail, width, right, up)
-            }
+            (
+                ElementShape::Line { width, .. } | ElementShape::BroadLine { width, .. },
+                Some(tail),
+            ) => self.line_quad(tail, width, right, up),
+            (ElementShape::Point, _) => SpriteQuad {
+                corners: [self.centre; 4],
+                uvs: [[0.0; 2]; 4],
+                colours: [self.colour; 4],
+            },
             (ElementShape::Sprite3D, _) => SpriteQuad {
                 corners: crate::particle_sprite3d::quad_corners(
                     self.centre,
@@ -522,12 +578,55 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
             entries.push(None);
             continue;
         }
+        if matches!(node.parameters.renderer, 0 | 2) {
+            // These native classes attach no FISP/FIS. SetAttribute's own
+            // ALPHA table is their material, and TME remains clear.
+            let state = facts
+                .get(index)
+                .and_then(|entry| entry.blend)
+                .ok_or_else(|| invalid(format!("particle node {node_index} has no authored blend")))
+                .and_then(blend_mode);
+            let (bucket, blend) = match (sprites::bucket(node.parameters.layer), state) {
+                (Ok(bucket), Ok(blend)) => (bucket, blend),
+                (bucket, blend) => {
+                    notes.push(format!(
+                        "particles.primitive-state-unowned: {} node {node_index}: bucket {bucket:?}, blend {blend:?}; its engine draws nothing",
+                        pack.source_address
+                    ));
+                    entries.push(None);
+                    continue;
+                }
+            };
+            let (shape, _) = ElementShape::classify(
+                node.parameters.renderer,
+                node.parameters.connection,
+                node.parameters.extend_line,
+                node.parameters.width,
+                node.parameters.tail_alpha_step,
+            );
+            let extent = node.parameters.extent;
+            entries.push(Some(PackEntry {
+                node_index,
+                bucket,
+                blend,
+                textured: false,
+                image: None,
+                bounds: BoundsInputs::with_width(
+                    0.0,
+                    extent[0].max(extent[1]).max(extent[2]),
+                    node.parameters.width,
+                ),
+                shape,
+                passes: 1,
+            }));
+            continue;
+        }
         let Some(material) = pack.materials.get(index).and_then(Option::as_ref) else {
             // The provider refused this node's renderer by type and installed
             // no material for it; the tree is still simulated and the draw is
             // named rather than invented.
             notes.push(format!(
-                "particles.renderer-unowned: {} node {node_index} has no material (create particles debug renderer {}); modes 0/1/2 attach no texture at all and mode 5 is the frame-buffer filter renderer, and their primitives — POINT, LINESTRIP+IIP and TRISTRIP+IIP with NREG 2 (set attribute debug) — are expanded by VU1 programs 3/4/5 at micro-entries 220/259, which an integer disassembler cannot read. Its engine draws nothing rather than a guessed primitive",
+                "particles.renderer-unowned: {} node {node_index} has no material for renderer {}; native renderer1 LINESTRIP and renderer5 framebuffer filtering retain missing consumers, and textured renderers require their authored FISP material. This engine has no prepared draw",
                 pack.source_address, node.parameters.renderer
             ));
             entries.push(None);
@@ -822,7 +921,7 @@ pub fn map_draws_of(
             let record = usize::try_from(element.record)
                 .ok()
                 .filter(|i| *i < sequence);
-            if record.is_none() {
+            if entry.textured && record.is_none() {
                 return Err(invalid(format!(
                     "{} node {}: sprite record {} is outside its {sequence}-record sequence (birth index)",
                     pack.source_address, entry.node_index, element.record
@@ -841,18 +940,28 @@ pub fn map_draws_of(
             // multiplies. `sprite_elements` already folded it into `colour`;
             // it is carried separately so `apply_colour_rate` can insert the
             // engine's rate between the two, where the microcode's clamp is.
-            let record_rgba = record
-                .and_then(|index| node.and_then(|node| node.sequence.get(index)))
-                .map_or([1.0; 4], |record| record.rgba);
+            let record_rgba = if entry.textured {
+                record
+                    .and_then(|index| node.and_then(|node| node.sequence.get(index)))
+                    .map_or([1.0; 4], |record| record.rgba)
+            } else {
+                [1.0; 4]
+            };
 
             let tail = match entry.shape {
-                ElementShape::Line { extend_line, .. } => Some(std::array::from_fn(|lane| {
-                    centre[lane] + extend_line * (element.previous[lane] - centre[lane])
-                })),
+                ElementShape::Line { extend_line, .. }
+                | ElementShape::BroadLine { extend_line, .. } => {
+                    Some(std::array::from_fn(|lane| {
+                        centre[lane] + extend_line * (element.previous[lane] - centre[lane])
+                    }))
+                }
                 _ => None,
             };
             let tail_element_colour = match entry.shape {
                 ElementShape::Line {
+                    tail_alpha_step, ..
+                }
+                | ElementShape::BroadLine {
                     tail_alpha_step, ..
                 } => Some(line_tail_element_colour(
                     element.previous_colour,
@@ -870,7 +979,11 @@ pub fn map_draws_of(
                 centre,
                 tail,
                 rotation: [element.quad[0], element.quad[1], element.quad[2]],
-                colour: element.colour,
+                colour: if entry.textured {
+                    element.colour
+                } else {
+                    element.element_colour
+                },
                 tail_colour,
                 element_colour: element.element_colour,
                 tail_element_colour,

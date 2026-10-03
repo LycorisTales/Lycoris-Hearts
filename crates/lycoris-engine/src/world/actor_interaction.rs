@@ -185,10 +185,10 @@ impl World {
 }
 
 /// Person id/variant zero goes through the person manager reaction gates.
-/// Alternate person variants (Blackjack is 264/100) and non-person field
-/// entities below the retail upper bound use direct authored action dispatch.
+/// Other live entities use their loaded action's talk member. USA CheckAround
+/// (0x3878c4) asks for member 4 without an entity-number upper bound.
 fn uses_direct_action_dispatch(character: u16, variant: u16) -> bool {
-    character < 0x08cb && (character >= 0x0131 || variant != 0)
+    character >= 0x0131 || variant != 0
 }
 
 fn angle_distance(left: f32, right: f32) -> f32 {

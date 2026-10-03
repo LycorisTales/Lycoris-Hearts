@@ -1198,7 +1198,7 @@ pub fn field_locomotion_plan(
     let row = (!keep_cycle)
         .then(|| transition_row(if flags & 1 != 0 { 0 } else { now }, wanted))
         .flatten();
-    let (mut row, mut group) = (row?, group);
+    let (mut row, group) = (row?, group);
 
     if row.start_motion == 2 && current_presence & 0xf0 == 0 {
         row = TransitionRow {
@@ -1210,40 +1210,62 @@ pub fn field_locomotion_plan(
     if row.start_motion == 4 && next_presence & 3 == 2 {
         row.start_motion = 3;
     }
-    if row.start_motion == 5 || row.start_motion == 6 {
-        match (current_presence >> 2) & 3 {
-            0 => {
-                row = TransitionRow {
-                    start_motion: 1,
-                    blend_flags: 2,
-                    blend_frames: 10,
-                };
-                group = 0;
-            }
-            1 => {
-                row = TransitionRow {
-                    start_motion: 5,
-                    blend_flags: 1,
-                    blend_frames: 10,
-                };
-                group = now_group;
-            }
-            2 if row.blend_flags & 4 == 0 => {
-                row = TransitionRow {
-                    start_motion: 6,
-                    blend_flags: 0,
-                    blend_frames: 0,
-                };
-                group = now_group;
-            }
-            3 if row.blend_flags & 4 == 0 => group = now_group,
-            _ => {}
-        }
-    }
+    let FieldMotionPlan { row, group } =
+        field_stop_presence_plan(FieldMotionPlan { row, group }, now_group, current_presence);
     if row.start_motion == now && group == now_group && flags & 1 == 0 && row.blend_flags & 8 == 0 {
         return None;
     }
     Some(FieldMotionPlan { row, group })
+}
+
+/// USA MotionFinished2BCFAC..2BCFD0 releases the held transition before
+/// CheckNoMotion_MoveStop selects the stop from the live field presence byte.
+pub fn field_stop_finished_plan(
+    mut plan: FieldMotionPlan,
+    now_group: u8,
+    current_presence: u8,
+) -> FieldMotionPlan {
+    plan.row.blend_flags &= !4;
+    field_stop_presence_plan(plan, now_group, current_presence)
+}
+
+fn field_stop_presence_plan(
+    mut plan: FieldMotionPlan,
+    now_group: u8,
+    current_presence: u8,
+) -> FieldMotionPlan {
+    let row = &mut plan.row;
+    if row.start_motion == 5 || row.start_motion == 6 {
+        match (current_presence >> 2) & 3 {
+            0 => {
+                *row = TransitionRow {
+                    start_motion: 1,
+                    blend_flags: 2,
+                    blend_frames: 10,
+                };
+                plan.group = 0;
+            }
+            1 => {
+                *row = TransitionRow {
+                    start_motion: 5,
+                    blend_flags: 1,
+                    blend_frames: 10,
+                };
+                plan.group = now_group;
+            }
+            2 if row.blend_flags & 4 == 0 => {
+                *row = TransitionRow {
+                    start_motion: 6,
+                    blend_flags: 0,
+                    blend_frames: 0,
+                };
+                plan.group = now_group;
+            }
+            3 if row.blend_flags & 4 == 0 => plan.group = now_group,
+            _ => {}
+        }
+    }
+    plan
 }
 
 pub const FIELD_MOTION_SUBTABLES: [[TransitionRow; 7]; 12] = {

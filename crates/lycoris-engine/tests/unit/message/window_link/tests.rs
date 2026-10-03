@@ -5,6 +5,63 @@ fn flags() -> EventFlags {
 }
 
 #[test]
+fn source_link_sound_callbacks_cover_navigation_denial_detail_and_rank() {
+    let mut flags = flags();
+    let mut link = LinkState::from_flags(&flags);
+    let sound = |link: &mut LinkState, flags: &mut EventFlags, pressed| {
+        link.run_input_with_sound(pressed, flags).unwrap().1
+    };
+    assert_eq!(sound(&mut link, &mut flags, RIGHT), Some(CampSound::Cursor));
+    assert_eq!(
+        sound(&mut link, &mut flags, RIGHT),
+        None,
+        "stationary cursor"
+    );
+    assert_eq!(
+        sound(&mut link, &mut flags, SQUARE),
+        Some(CampSound::Warning)
+    );
+    write_bits(&mut flags, SLOT_FIRST_FLAG + 16, 8, 1);
+    assert_eq!(sound(&mut link, &mut flags, SQUARE), Some(CampSound::Ok));
+    assert_eq!(link.detail_id, Some(1));
+    assert_eq!(sound(&mut link, &mut flags, DOWN), None);
+    assert_eq!(link.slot, 2, "dismissal does not move the retained cursor");
+    assert_eq!(sound(&mut link, &mut flags, SQUARE), Some(CampSound::Ok));
+    assert_eq!(sound(&mut link, &mut flags, CIRCLE), Some(CampSound::Ok));
+    assert_eq!(
+        link.stage,
+        LinkStage::Navi,
+        "detail dismissal is not Navi cancel"
+    );
+    assert_eq!(sound(&mut link, &mut flags, CROSS), Some(CampSound::Ok));
+    assert_eq!(sound(&mut link, &mut flags, UP), Some(CampSound::Cursor));
+    link.list_equipped_id = 0;
+    link.list_cursor = link.list_rows.len() as u8;
+    assert_eq!(
+        sound(&mut link, &mut flags, CROSS),
+        Some(CampSound::Warning)
+    );
+    assert_eq!(
+        sound(&mut link, &mut flags, SQUARE),
+        Some(CampSound::Warning)
+    );
+    assert_eq!(
+        sound(&mut link, &mut flags, CIRCLE),
+        Some(CampSound::Cancel)
+    );
+    assert_eq!(sound(&mut link, &mut flags, CROSS), None, "released child");
+    link.stage = LinkStage::Rank;
+    link.rank_cursor = 0;
+    assert_eq!(sound(&mut link, &mut flags, CROSS), Some(CampSound::Ok));
+    assert_eq!(sound(&mut link, &mut flags, DOWN), Some(CampSound::Cursor));
+    assert_eq!(sound(&mut link, &mut flags, CROSS), Some(CampSound::Ok));
+    assert_eq!(
+        sound(&mut link, &mut flags, CIRCLE),
+        Some(CampSound::Cancel)
+    );
+}
+
+#[test]
 fn list_projection_uses_source_bitfields_and_unlocks() {
     let mut flags = flags();
     for (slot, id) in [0u32, 2, 15, 11, 2, 14, 1, 0, 3, 10]

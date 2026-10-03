@@ -60,6 +60,8 @@ pub struct EnvironmentControls {
     /// `0..120` world-clock day frame. Selects the schedule band and, through
     /// `lycoris_render::ambient`, the manager ambient.
     pub day_frame: f64,
+    /// Immutable per-picture native frames. Viewer clock controls leave this None.
+    pub environment_phases: Option<lycoris_engine::world::background_global::EnvironmentPhases>,
     /// Which `RLF2` group kinds this build contributes.
     pub groups: GroupSelection,
     /// Which slot-2 script supplies the spawn visibility overrides.
@@ -74,6 +76,7 @@ impl Default for EnvironmentControls {
     fn default() -> Self {
         Self {
             day_frame: lycoris_render::ambient::DEFAULT_DAY_FRAME,
+            environment_phases: None,
             groups: GroupSelection::all(),
             script_visibility: ScriptVisibility::default(),
             background: BackgroundColour::default(),
@@ -571,10 +574,31 @@ impl PreparedMap {
     ) -> io::Result<()> {
         debug_assert!(!self.controls.requires_preparation(&controls));
         let day_frame = controls.day_frame;
-        let ambient = self.live_ambient_at(day_frame)?;
-        let live_lights =
-            self.live_light_rates_with_objects_for_day(day_frame, map_animation_frame, objects)?;
-        let pose = self.map_pose_with_objects_for_day(day_frame, map_animation_frame, objects)?;
+        let (ambient, live_lights, pose) = if let Some(phases) = controls.environment_phases {
+            (
+                self.live_ambient_at_frame(day_frame, phases.ambient)?,
+                self.live_light_rates_with_objects_at_frame(
+                    phases.background,
+                    map_animation_frame,
+                    objects,
+                )?,
+                self.map_pose_with_objects_at_frame(
+                    phases.background,
+                    map_animation_frame,
+                    objects,
+                )?,
+            )
+        } else {
+            (
+                self.live_ambient_at(day_frame)?,
+                self.live_light_rates_with_objects_for_day(
+                    day_frame,
+                    map_animation_frame,
+                    objects,
+                )?,
+                self.map_pose_with_objects_for_day(day_frame, map_animation_frame, objects)?,
+            )
+        };
 
         self.ambient = ambient;
         self.live_lights = Some(live_lights);
@@ -657,6 +681,51 @@ impl PreparedMap {
         .map(Some)
     }
 
+    pub fn live_ambient_at_frame(
+        &self,
+        clock_day: f64,
+        frame: f32,
+    ) -> io::Result<Option<MapAmbient>> {
+        let Some(live) = self.live_day.as_ref() else {
+            return Ok(None);
+        };
+        let channel = lycoris_render::ambient::sample_channels_at_frame(
+            self.animation.as_deref(),
+            NODE_LIMIT,
+            lycoris_formats::fas::Limits::default(),
+            frame,
+        )?;
+        MapAmbient::resolve_with_channel(
+            live.ambient_seed.clone(),
+            live.ambient_writer.clone(),
+            &live.schedules,
+            clock_day,
+            channel,
+        )
+        .map(Some)
+    }
+    pub fn live_fog_at_frames(
+        &self,
+        distance: f32,
+        colour_control: Option<f32>,
+    ) -> io::Result<Option<lycoris_render::fog::FogState>> {
+        let Some(live) = self.live_day.as_ref() else {
+            return Ok(None);
+        };
+        let channels = lycoris_render::fog::sample_fog_at_frames(
+            self.animation.as_deref(),
+            NODE_LIMIT,
+            lycoris_formats::fas::Limits::default(),
+            distance,
+            colour_control,
+        )?;
+        lycoris_render::fog::FogState::resolve(
+            lycoris_render::fog::record_from_seed(&live.ambient_seed),
+            channels,
+        )
+        .map(Some)
+    }
+
     pub fn live_fog_at(&self, day_frame: f64) -> io::Result<Option<lycoris_render::fog::FogState>> {
         let Some(live) = self.live_day.as_ref() else {
             return Ok(None);
@@ -721,6 +790,49 @@ impl PreparedMap {
             self.animation.as_deref(),
             day_frame,
             map_animation_frame,
+            objects,
+        )
+    }
+
+    pub fn live_light_rates_with_objects_at_frame(
+        &self,
+        frame: f32,
+        map_frame: Option<f32>,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+    ) -> io::Result<lycoris_render::lighting::LiveLightRates> {
+        let names: Vec<_> = self
+            .lights
+            .iter()
+            .filter_map(|light| light.name.as_deref())
+            .collect();
+        lycoris_render::lighting::sample_live_light_rates_with_objects_at_frame(
+            self.animation.as_deref(),
+            NODE_LIMIT,
+            lycoris_formats::fas::Limits::default(),
+            frame,
+            map_frame,
+            objects,
+            &names,
+        )
+    }
+    pub fn map_pose_with_objects_at_frame(
+        &self,
+        frame: f32,
+        map_frame: Option<f32>,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+    ) -> io::Result<Option<lycoris_render::map_pose::MapPose>> {
+        if std::env::var_os("LYCORIS_MAP_POSE")
+            .is_some_and(|value| value.to_string_lossy().eq_ignore_ascii_case("off"))
+        {
+            return Ok(None);
+        }
+        lycoris_render::map_pose::sample_map_pose_with_objects_at_frame(
+            &self.scene,
+            self.animation.as_deref(),
+            NODE_LIMIT,
+            lycoris_formats::fas::Limits::default(),
+            frame,
+            map_frame,
             objects,
         )
     }

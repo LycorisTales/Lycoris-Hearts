@@ -50,11 +50,13 @@ fn world(strict: bool) -> io::Result<World> {
     let CreateOutcome::Created(id) = world.actors.create(7, 0, None, 0)? else {
         return Err(io::Error::other("actor creation refused"));
     };
-    world
+    let actor = world
         .actors
         .get_mut(id)
-        .ok_or_else(|| io::Error::other("actor absent"))?
-        .data_attached = true;
+        .ok_or_else(|| io::Error::other("actor absent"))?;
+    // Explicit native mask1 classes in this constructed attached fixture.
+    actor.attach_move_collision_classes().unwrap();
+    actor.data_attached = true;
     Ok(world)
 }
 

@@ -90,20 +90,21 @@ impl PreviewLimitations {
             "{}:{map:?}:{:?}:{}:{action}",
             fault.finding, fault.opcode, fault.form
         );
-        let key = if self.counts.len() >= 1024 && !self.counts.contains_key(&key) {
+        let shared_overflow = self.counts.len() >= 1024 && !self.counts.contains_key(&key);
+        let key = if shared_overflow {
             "diagnostic-capacity-overflow".to_owned()
         } else {
             key
         };
         let count = self.counts.entry(key).or_default();
         *count = count.saturating_add(1);
-        // First and powers of two avoid per-frame console/file I/O. Exact
-        // recurrence counts remain available in the bounded journal.
+        // First and powers of two avoid per-frame console/file I/O. The shared
+        // overflow count cannot be attributed to the currently reported form.
         if !count.is_power_of_two() {
             return Ok(None);
         }
         Ok(Some(format!(
-            "accuracy limitation mode=preview code={} tick={} map={map:?} opcode={:?} offset={:?} slot={:?} script={:?} count={} reason={} continuation={} qualification=preview-fallback-not-engine-accurate",
+            "accuracy limitation mode=preview code={} tick={} map={map:?} opcode={:?} offset={:?} slot={:?} script={:?} count={} counter_scope={} reason={} continuation={} qualification=preview-fallback-not-engine-accurate",
             fault.finding,
             fault.tick,
             fault.opcode,
@@ -111,6 +112,11 @@ impl PreviewLimitations {
             fault.slot,
             fault.script,
             count,
+            if shared_overflow {
+                "shared_overflow"
+            } else {
+                "form"
+            },
             fault.form,
             action,
         )))

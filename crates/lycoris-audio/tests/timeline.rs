@@ -2,15 +2,15 @@
 //! hand-computed expectations. Source-backed cases read configured game files and SAC tables. Tests
 //! never open an audio device.
 use lycoris_audio::{
-    bank::SeBankSet,
+    bank::{SeBank, SeBankSet},
     bgm_schedule::{
         BgmAction, BgmRequest, BgmSchedule, BgmSource, BgmStream, MUSIC_MASTER_VOLUME,
         NATIVE_BGM_EE_ADMISSION_RUNS, NATIVE_SAC_FRESH_START_FRAMES, PLAYBACK_RAMP_TARGET,
         ScheduledBgm, music_disk_index, music_volume_register, stream_header_gain,
     },
     mixer::DEFAULT_BLOCK_FRAMES,
-    se_schedule::ENGINE_TICK_RATE,
-    sequencer::VoiceEvent,
+    se_schedule::{AudioRequest, ENGINE_TICK_RATE, ScheduledRequest},
+    sequencer::{PlaySe, VoiceEvent},
     timeline::{AudioClock, AudioTimeline, SourceLevels, mix_into},
     voice_schedule::{
         ScheduledVoice, VOICE_BANK_SLOT, VOICE_P6, VOICE_P7, VoiceRequest, VoiceStream,
@@ -18,7 +18,7 @@ use lycoris_audio::{
 };
 use lycoris_formats::{
     sac::{EncodedStream, decoder},
-    seqw::{SOUND_KINDS, SoundIndex},
+    seqw::{SOUND_KINDS, Seqw, SoundIndex},
     source::{DEFAULT_READ_LIMIT, open_source},
 };
 use std::{io, path::PathBuf};
@@ -399,10 +399,12 @@ fn a_real_voice_body_keys_on_at_the_engines_own_level() -> io::Result<()> {
         .span(slot, disk_bytes)?
         .ok_or_else(|| io::Error::other("the voice entry is an empty slot"))?;
     let container = source.read_range(table.disk(), range.start, range.end - range.start)?;
+    let record = Seqw::parse(&container)?.sequence_record(0)?;
+    assert_eq!((record.field_06, record.field_08), (0x0300, 25));
 
     let mut stream = VoiceStream::new(DEFAULT_BLOCK_FRAMES);
     stream.begin_frame();
-    assert!(stream.start(request, container)?);
+    assert!(stream.start(request, container.clone())?);
     let started = stream
         .current()
         .ok_or_else(|| io::Error::other("the voice did not start"))?;
@@ -454,15 +456,33 @@ fn a_real_voice_body_keys_on_at_the_engines_own_level() -> io::Result<()> {
     let range = table
         .span(slot, disk_bytes)?
         .ok_or_else(|| io::Error::other("the second voice entry is empty"))?;
-    let container = source.read_range(table.disk(), range.start, range.end - range.start)?;
+    let next_container = source.read_range(table.disk(), range.start, range.end - range.start)?;
+    let next_record = Seqw::parse(&next_container)?.sequence_record(0)?;
+    assert_eq!((next_record.field_06, next_record.field_08), (0x0300, 25));
     stream.begin_frame();
-    assert!(stream.start(next, container)?);
+    let outgoing = stream.current().unwrap();
+    assert_eq!(stream.stop(0x2000_0000, 0x7000_0000, 6), 1);
+    let stopped = stream.sequence_info(outgoing.slot).unwrap();
+    assert_eq!(stopped.volume, 127);
+    assert!(stopped.stopping);
+    assert!(stream.start(next, next_container)?);
     assert_eq!(stream.cut(), 1);
-    // The cut takes the old voice's slot away immediately and the new line
-    // keys on in the same frame, on the next index of the free ring.
+    // Both source records have kind 0x300 and priority 25. Same-kind admission
+    // permits only one and marks the equal-priority predecessor for teardown,
+    // even while its explicitly requested six-frame stop ramp is running.
     let stats = stream.render(&mut block);
     assert_eq!(stats.sounding, 1);
-    let cut: Vec<usize> = stream
+    assert!(stream.sequence_info(outgoing.slot).is_none());
+    assert_eq!(stream.sources().len(), 1);
+    assert_eq!(stream.live().len(), 1);
+    assert_eq!(stream.current().map(|voice| voice.alias), Some(next.alias));
+    let successor = stream
+        .sequence_info(stream.current().unwrap().slot)
+        .unwrap();
+    assert_eq!((successor.kind, successor.priority), (0x0300, 25));
+    assert_eq!(successor.volume, 127);
+    assert!(!successor.stopping);
+    let displaced: Vec<_> = stream
         .events()
         .iter()
         .filter_map(|event| match event {
@@ -470,13 +490,216 @@ fn a_real_voice_body_keys_on_at_the_engines_own_level() -> io::Result<()> {
             _ => None,
         })
         .collect();
-    assert_eq!(cut, vec![0]);
-    assert_eq!(stream.current().map(|voice| voice.alias), Some(next.alias));
+    assert_eq!(displaced, vec![0]);
+    assert!(stream.events().iter().any(|event| matches!(
+        event,
+        VoiceEvent::SequenceEnd { sequence } if *sequence == outgoing.slot
+    )));
+
+    // Real alias 10101001 has native kind 0x305. Its outgoing body therefore
+    // retains all six controller steps while alias 340201001 keys on.
+    let long =
+        VoiceRequest::new(10_101, 1).ok_or_else(|| io::Error::other("voice alias overflowed"))?;
+    let range = table
+        .span(table.slot_of(long.alias)?, disk_bytes)?
+        .ok_or_else(|| io::Error::other("the long voice entry is empty"))?;
+    let long_container = source.read_range(table.disk(), range.start, range.end - range.start)?;
+    let long_record = Seqw::parse(&long_container)?.sequence_record(0)?;
+    assert_eq!((long_record.field_06, long_record.field_08), (0x0305, 25));
+    let mut retained = VoiceStream::new(DEFAULT_BLOCK_FRAMES);
+    retained.begin_frame();
+    assert!(retained.start(long, long_container)?);
+    assert_eq!(retained.render(&mut block).sounding, 1);
+    let outgoing = retained.current().unwrap();
+    retained.begin_frame();
+    assert_eq!(retained.stop(0x2000_0000, 0x7000_0000, 6), 1);
+    assert!(retained.start(request, container)?);
+    let successor = retained.current().unwrap();
+    assert_ne!(outgoing.bank, successor.bank);
+    assert_ne!(outgoing.slot, successor.slot);
+    assert_eq!(retained.cut(), 1);
+    for (frame, volume) in [106, 85, 64, 43, 22, 0].into_iter().enumerate() {
+        if frame != 0 {
+            retained.begin_frame();
+        }
+        assert_eq!(retained.render(&mut block).sounding, 2);
+        let tail = retained.sequence_info(outgoing.slot).unwrap();
+        assert_eq!((tail.kind, tail.priority), (0x0305, 25));
+        assert_eq!(tail.volume, volume);
+        assert!(tail.stopping);
+        let incoming = retained.sequence_info(successor.slot).unwrap();
+        assert_eq!((incoming.kind, incoming.priority), (0x0300, 25));
+        assert_eq!(incoming.volume, 127);
+        assert!(!incoming.stopping);
+        assert_eq!(retained.sources().len(), 2);
+        assert_eq!(retained.live().len(), 2);
+        assert!(
+            !retained
+                .events()
+                .iter()
+                .any(|event| matches!(event, VoiceEvent::Stolen { .. }))
+        );
+    }
+    retained.begin_frame();
+    assert_eq!(retained.render(&mut block).sounding, 1);
+    assert!(retained.sequence_info(outgoing.slot).is_none());
+    assert_eq!(retained.sources().len(), 1);
+    assert_eq!(retained.live().len(), 1);
+    assert_eq!(
+        retained.current().map(|voice| voice.alias),
+        Some(request.alias)
+    );
     Ok(())
 }
 
-/// A voice on the timeline mixes with SE and reaches the same block, and the
-/// engine-fixed operands survive the trip.
+#[test]
+fn real_voice_key_class_and_all_stops_preserve_unrelated_looping_se_and_dual_checkpoint_pcm()
+-> io::Result<()> {
+    let Some(game) = usa_release() else {
+        println!("skipped: no USA release; set LYCORIS_GAME_PATH to run this");
+        return Ok(());
+    };
+    let source = open_source(&game, DEFAULT_READ_LIMIT)?;
+    let revision = source.revision()?;
+    let index = SoundIndex::load(source.as_ref(), 8 * 1024 * 1024)?;
+    let kind = SOUND_KINDS.iter().find(|kind| kind.kind == 3).unwrap();
+    let table = index.table(kind)?;
+    let disk_bytes = source.size(table.disk())?;
+    let mut requests = [
+        VoiceRequest::new(10_101, 1).unwrap(),
+        VoiceRequest::new(340_201, 1).unwrap(),
+    ];
+    requests[0].key = 0x2123_4567;
+    requests[1].key = 0x2000_0008;
+    let mut containers = Vec::new();
+    for request in requests {
+        let range = table
+            .span(table.slot_of(request.alias)?, disk_bytes)?
+            .unwrap();
+        containers.push(source.read_range(table.disk(), range.start, range.end - range.start)?);
+    }
+    let ambient = match lycoris_formats::seqw::map_bank(source.as_ref(), 6, 64 * 1024 * 1024)? {
+        lycoris_formats::seqw::MapSlot::Bank(bytes) => bytes,
+        other => {
+            return Err(io::Error::other(format!(
+                "qualified map6 ambience missing: {other:?}"
+            )));
+        }
+    };
+    source.validate_revision(&revision)?;
+    let mut banks = SeBankSet::new();
+    banks.insert(SeBank::load(8, "source map6 ambience", ambient)?);
+    for (key, mask, affected) in [
+        (0x2123_4567, 0x7fff_ffff, [true, false, false]),
+        (0x2000_0000, 0x7000_0000, [true, true, false]),
+        (0, 0, [true, true, true]),
+        (0x3000_0000, 0x7000_0000, [false, false, false]),
+    ] {
+        let mut timeline =
+            AudioTimeline::engine_default().map_err(|error| io::Error::other(error.to_string()))?;
+        for (request, container) in requests.iter().zip(&containers) {
+            timeline
+                .voice_library_mut()
+                .insert(request.alias, container.clone());
+            timeline
+                .arm_secondary_voice_lane()
+                .insert(request.alias, container.clone());
+        }
+        timeline.submit_se(ScheduledRequest {
+            tick: 0,
+            order: 0,
+            request: AudioRequest::PlaySe(PlaySe {
+                bank: 8,
+                id: 259,
+                packed: 0x1000_0001,
+                params: requests[0].params,
+                positional: false,
+                spatial: None,
+            }),
+        });
+        for (order, request) in requests.iter().enumerate() {
+            timeline.submit_voice(ScheduledVoice {
+                tick: 0,
+                order: order + 1,
+                request: *request,
+            });
+        }
+        timeline.submit_se(ScheduledRequest {
+            tick: 1,
+            order: 0,
+            request: AudioRequest::StopSe { key, mask, fade: 6 },
+        });
+        let mut first = vec![0; 1600];
+        let mut second = vec![0; 1600];
+        let initial = timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+        assert!(initial.se.peak > 0 && initial.voice.peak > 0);
+        let mut checkpoint = None;
+        let mut following = Vec::new();
+        for (frame, volume) in [106, 85, 64, 43, 22, 0].into_iter().enumerate() {
+            let report = timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+            let state = timeline.voice_future_inspection();
+            for lane in [&state.primary, state.secondary.as_ref().unwrap()] {
+                for (index, request) in requests.iter().enumerate() {
+                    let info = lane
+                        .sequences
+                        .iter()
+                        .find(|(_, info)| info.key == (request.key | 0x8000_0000))
+                        .unwrap()
+                        .1;
+                    assert_eq!(info.volume, if affected[index] { volume } else { 127 });
+                    assert_eq!(info.stopping, affected[index]);
+                }
+            }
+            let info = timeline.se_synth().sequence_info(0).unwrap();
+            assert_eq!(info.volume, if affected[2] { volume } else { 127 });
+            if !affected[2] {
+                assert!(
+                    report.se.peak > 0,
+                    "class/key dialogue stop must preserve actual ambience"
+                );
+            }
+            if frame == 2 {
+                checkpoint = Some((timeline.checkpoint(), timeline.voice_future_digest()));
+            }
+            if frame > 2 {
+                following.push((
+                    first.clone(),
+                    second.clone(),
+                    timeline.voice_future_digest(),
+                ));
+            }
+        }
+        let report = timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+        following.push((
+            first.clone(),
+            second.clone(),
+            timeline.voice_future_digest(),
+        ));
+        assert_eq!(
+            timeline.voice_future_inspection().primary.sources.len(),
+            2 - usize::from(affected[0]) - usize::from(affected[1])
+        );
+        if !affected[2] {
+            assert!(report.se.peak > 0);
+        }
+        if affected == [true, true, true] {
+            assert!(first.iter().all(|sample| *sample == 0));
+        }
+        let (checkpoint, future) = checkpoint.unwrap();
+        timeline.restore(&checkpoint)?;
+        assert_eq!(timeline.voice_future_digest(), future);
+        for (expected_first, expected_second, expected_future) in following {
+            timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+            assert_eq!(first, expected_first);
+            assert_eq!(second, expected_second);
+            assert_eq!(timeline.voice_future_digest(), expected_future);
+        }
+    }
+    Ok(())
+}
+
+/// A real voice reaches the mixed block through the native core-1 master, and
+/// the engine-fixed operands survive the trip.
 #[test]
 fn a_voice_on_the_timeline_reaches_the_mixed_block() -> io::Result<()> {
     let Some(game) = usa_release() else {
@@ -503,12 +726,15 @@ fn a_voice_on_the_timeline_reaches_the_mixed_block() -> io::Result<()> {
     let mut timeline = AudioTimeline::engine_default().map_err(error)?;
     timeline
         .voice_library_mut()
-        .insert(request.alias, container);
+        .insert(request.alias, container.clone());
     timeline.submit_voice(ScheduledVoice {
         tick: 2,
         order: 0,
         request,
     });
+    let mut reference = VoiceStream::new(DEFAULT_BLOCK_FRAMES);
+    let mut source_pcm = vec![0i16; DEFAULT_BLOCK_FRAMES * 2];
+    let mut expected = vec![0i16; DEFAULT_BLOCK_FRAMES * 2];
     let mut out = vec![0i16; DEFAULT_BLOCK_FRAMES * 2];
     let mut sounding = 0;
     let mut audible = 0;
@@ -516,18 +742,41 @@ fn a_voice_on_the_timeline_reaches_the_mixed_block() -> io::Result<()> {
     // samples; at pitch 0x0801 that is about 16,340 output frames, a little
     // over twenty engine ticks after it starts.
     for tick in 0..20u64 {
+        reference.begin_frame();
+        if tick == 2 {
+            assert!(reference.start(request, container.clone())?);
+        }
+        let reference_stats = reference.render(&mut source_pcm);
+        // Fixed-volume master 0x3fff applies 0x7ffe/32768 after the saturated
+        // source sum. Arithmetic shift rounds negative samples downward;
+        // neither source peak nor energy must equal the resulting output.
+        for (target, sample) in expected.iter_mut().zip(&source_pcm) {
+            *target = ((i32::from(*sample) * 0x7ffe) >> 15) as i16;
+        }
         let report = timeline.render_tick(&banks, &mut out)?;
         assert_eq!(report.tick, tick);
         assert_eq!(report.se.peak, 0);
         assert_eq!(report.bgm.peak, 0);
+        assert_eq!(out, expected, "native master PCM at tick {tick}");
+        assert_eq!(
+            report.mix,
+            levels_of(&expected),
+            "mixed levels at tick {tick}"
+        );
+        assert_eq!(
+            report.voice,
+            SourceLevels {
+                sounding: reference_stats.sounding,
+                clipped: reference_stats.clipped,
+                ..levels_of(&source_pcm)
+            },
+            "source levels at tick {tick}"
+        );
         if tick < 2 {
             assert_eq!(report.mix.peak, 0);
             assert_eq!(report.voice.sounding, 0);
         } else {
             assert_eq!(report.voice.sounding, 1, "tick {tick} fell silent early");
-            // Only the voice is playing, so the mix is exactly the voice.
-            assert_eq!(report.mix.peak, report.voice.peak);
-            assert_eq!(report.mix.energy, report.voice.energy);
             assert_eq!(report.mix.clipped, 0);
             sounding += 1;
             audible += usize::from(report.voice.peak > 0);

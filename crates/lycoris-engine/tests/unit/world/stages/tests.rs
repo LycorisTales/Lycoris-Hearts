@@ -593,3 +593,298 @@ fn floor_correction_keeps_animation_root_velocity_local() -> io::Result<()> {
     assert_eq!(actor.anim.root_delta(), [0.0, 0.0, 8.0]);
     Ok(())
 }
+
+fn native_collision_actor(
+    world: &mut World,
+    number: u32,
+    x: f32,
+    priority: i8,
+) -> io::Result<ActorId> {
+    let CreateOutcome::Created(id) = world.actors.create(number, 0, None, 0)? else {
+        return Err(io::Error::other("collision actor creation refused"));
+    };
+    let actor = world
+        .actors
+        .get_mut(id)
+        .ok_or_else(|| io::Error::other("collision actor missing"))?;
+    actor.data_attached = true;
+    actor.collision_present = true;
+    actor.render.differential_motion = true;
+    actor.run_priority = priority;
+    actor.placement.position.x = x;
+    actor.floor.attribute = 1;
+    actor.floor.landscape_follow = false;
+    actor.camera_walk = Some(crate::character_display::CharacterWalk {
+        height: 10.0,
+        radius: 2.0,
+        half_x: 0.0,
+        half_z: 0.0,
+        kind: 1,
+        centre_x: 0.0,
+        centre_z: 0.0,
+    });
+    Ok(id)
+}
+
+#[test]
+fn collision_first_setting_precedes_null_class_but_clears_only_present_touched_rows()
+-> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let without_class = native_collision_actor(&mut world, 1, 0.0, 0)?;
+    let with_class = native_collision_actor(&mut world, 2, 10.0, 0)?;
+    world
+        .actors
+        .get_mut(without_class)
+        .unwrap()
+        .collision_present = false;
+    for id in [without_class, with_class] {
+        world.actors.get_mut(id).unwrap().floor.touched = true;
+    }
+    let mut frame = CollisionFrame::default();
+    // USA2A2520 runs FirstSetting before row2594/null branch26F8. Null
+    // class skips reciprocal/query work but still owns the cache boundary.
+    world.floor_stage_selected(&mut NoAssets, 0.0, Some(without_class), &mut frame)?;
+    assert!(frame.initialized);
+    assert_eq!(world.subsystems.ground_casts, 0);
+    assert_eq!(frame.candidates.len(), 1);
+    assert_eq!(frame.candidates[0].slot, usize::from(with_class.index));
+    assert!(!world.actors.get(with_class).unwrap().floor.touched);
+    assert!(world.actors.get(without_class).unwrap().floor.touched);
+    world.actors.get_mut(with_class).unwrap().floor.touched = true;
+    world.floor_stage_selected(&mut NoAssets, 1.0, Some(with_class), &mut frame)?;
+    assert!(
+        world.actors.get(with_class).unwrap().floor.touched,
+        "a later Collision call must not clear FirstSetting's shared touched rows again"
+    );
+    Ok(())
+}
+
+#[test]
+fn collision_refreshes_previous_geometry_without_repeating_initial_visibility_admission()
+-> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let hero = native_collision_actor(&mut world, 1, 0.0, 0)?;
+    let follower = native_collision_actor(&mut world, 2, 10.0, 0)?;
+    let mut frame = CollisionFrame::default();
+    world.floor_stage_selected(&mut NoAssets, 1.0, Some(hero), &mut frame)?;
+    let actor = world.actors.get_mut(hero).unwrap();
+    actor.placement.position.x = 6.0;
+    actor.render.no_render = true;
+    actor.floor.attribute = 0;
+    world.actors.get_mut(follower).unwrap().animation.root_delta = [-1.0, 0.0, 0.0];
+    world.floor_stage_selected(&mut NoAssets, 1.0, Some(follower), &mut frame)?;
+    let cached = frame
+        .candidates
+        .iter()
+        .find(|row| row.slot == usize::from(hero.index))
+        .unwrap();
+    assert_eq!(cached.centre, [6.0, 0.0, 0.0]);
+    assert_eq!(
+        world.actors.get(follower).unwrap().animation.root_delta,
+        [0.0; 3]
+    );
+    assert!(world.actors.get(follower).unwrap().floor.touched);
+    Ok(())
+}
+
+#[test]
+fn native_actor_walk_reflects_prior_priority_actor_before_later_collision_and_preserves_touch()
+-> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    // Slot0 runs second. The native priority list, rather than slot order,
+    // owns both the completed pose and the previous collider cache edge.
+    let follower = native_collision_actor(&mut world, 2, 10.0, 2)?;
+    let hero = native_collision_actor(&mut world, 1, 0.0, 0)?;
+    let last = native_collision_actor(&mut world, 3, 50.0, 3)?;
+    for (id, step) in [(hero, 6.0), (follower, -1.0)] {
+        world.actors.get_mut(id).unwrap().movement.straight_move(
+            crate::movement::straight_set_param([step, 0.0, 0.0, 1.0], None, None, None, 100.0),
+        );
+    }
+    world.run_character_motion_walk(&mut NoAssets, 1.0, None)?;
+    assert_eq!(world.actors.get(hero).unwrap().placement.position.x, 6.0);
+    assert_eq!(
+        world.actors.get(follower).unwrap().placement.position.x,
+        10.0,
+        "slot0 sees the hero's reflected x6 collider; x9 would overlap it"
+    );
+    assert!(
+        world.actors.get(follower).unwrap().floor.touched,
+        "last character's Collision must not repeat FirstSetting"
+    );
+    assert_eq!(world.actors.get(last).unwrap().placement.position.x, 50.0);
+    assert!(!world.actors.manager_run_active());
+    let saved = crate::checkpoint::WorldState::capture(&world);
+    world.run_character_motion_walk(&mut NoAssets, 1.0, None)?;
+    let future = world.seeded_digest("native actor walk".into());
+    saved.restore(&mut world)?;
+    world.run_character_motion_walk(&mut NoAssets, 1.0, None)?;
+    assert_eq!(world.seeded_digest("native actor walk".into()), future);
+    Ok(())
+}
+
+#[test]
+fn native_actor_walk_failure_keeps_completed_prior_pose_and_terminal_cursor() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let first = native_collision_actor(&mut world, 1, 0.0, 0)?;
+    let failing = native_collision_actor(&mut world, 2, 100.0, 1)?;
+    world.actors.get_mut(first).unwrap().movement.straight_move(
+        crate::movement::straight_set_param([6.0, 0.0, 0.0, 1.0], None, None, None, 100.0),
+    );
+    let actor = world.actors.get_mut(failing).unwrap();
+    actor.fall = Some(crate::fall_control::FallController::fresh());
+    actor.option_qualified = false;
+    let error = world
+        .run_character_motion_walk(&mut NoAssets, 1.0, None)
+        .unwrap_err();
+    assert!(error.to_string().contains("SettingCharacter facts"));
+    assert_eq!(world.actors.get(first).unwrap().placement.position.x, 6.0);
+    assert!(world.actors.manager_run_active());
+    let saved = crate::checkpoint::WorldState::capture(&world);
+    let failed = world.seeded_digest("failed native actor walk".into());
+    assert!(
+        world
+            .run_character_motion_walk(&mut NoAssets, 1.0, None)
+            .is_err()
+    );
+    assert_eq!(
+        world.seeded_digest("failed native actor walk".into()),
+        failed
+    );
+    saved.restore(&mut world)?;
+    assert!(
+        world
+            .run_character_motion_walk(&mut NoAssets, 1.0, None)
+            .is_err()
+    );
+    assert_eq!(
+        world.seeded_digest("failed native actor walk".into()),
+        failed
+    );
+    Ok(())
+}
+
+#[test]
+fn native_actor_walk_option_rng_follows_actor_priority() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let later_slot0 = native_collision_actor(&mut world, 1, 0.0, 2)?;
+    let earlier_slot1 = native_collision_actor(&mut world, 2, 100.0, 0)?;
+    for id in [later_slot0, earlier_slot1] {
+        let eye = &mut world.actors.get_mut(id).unwrap().head_look.eye;
+        eye.binding_initialized = true;
+        eye.enabled = true;
+        eye.bound = true;
+        eye.bound_node = Some(0);
+        eye.model_morph_node = Some(0);
+        eye.model_morph_object = Some(crate::animation_colour::ColourObjectId {
+            tree_offset: 0,
+            node: 0,
+        });
+        // Around always draws magnitudes and signs; Normal may legitimately
+        // leave both eyes unchanged after its probabilistic trigger draws.
+        eye.set_eye_move_type(2);
+    }
+    // The USA Option process draws the shared Knuth stream at29CEB8 in each
+    // completed character turn. Use the native eye controller directly as an
+    // independent reference for the priority1-before-slot0 sequence.
+    let mut expected_random = crate::rng::EngineRandom::from_seed(17);
+    let mut expected_first = world
+        .actors
+        .get(earlier_slot1)
+        .unwrap()
+        .head_look
+        .eye
+        .clone();
+    let mut expected_last = world.actors.get(later_slot0).unwrap().head_look.eye.clone();
+    expected_first.process(Some(&mut expected_random));
+    expected_last.process(Some(&mut expected_random));
+    assert_ne!(
+        expected_first, expected_last,
+        "fixture must distinguish the two random recipients"
+    );
+    let mut scripts = crate::interpreter::Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(17),
+    );
+    world.run_character_motion_walk(&mut NoAssets, 1.0, Some(&mut scripts))?;
+    assert_eq!(
+        world.actors.get(earlier_slot1).unwrap().head_look.eye,
+        expected_first
+    );
+    assert_eq!(
+        world.actors.get(later_slot0).unwrap().head_look.eye,
+        expected_last
+    );
+    assert_eq!(scripts.random, expected_random);
+    Ok(())
+}
+
+#[test]
+fn native_reflect_differ_keeps_admission_captured_before_live_visibility_and_halt_writes()
+-> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let id = native_collision_actor(&mut world, 1, 0.0, 0)?;
+    let actor = world.actors.get_mut(id).unwrap();
+    // A same-turn script callback may change these after CharacterManager's
+    // captured admission. ReflectCharaDiffer28AE74/88 does not reread them.
+    actor.render.no_render = true;
+    actor.halt_mask = 8;
+    actor.animation.root_delta = [6.0, 0.0, 0.0];
+    world.animation.reflect_actor_differ(&mut world.actors, id);
+    assert_eq!(world.actors.get(id).unwrap().placement.position.x, 6.0);
+    world.actors.get_mut(id).unwrap().animation.root_delta = [7.0, 0.0, 0.0];
+    world.animation.reflect_differ(&mut world.actors);
+    assert_eq!(
+        world.actors.get(id).unwrap().placement.position.x,
+        6.0,
+        "a separate manager admission still rejects the now-hidden/halted actor"
+    );
+    Ok(())
+}
+
+#[test]
+fn collision_live_class_retirement_prunes_only_its_cache_and_new_classes_wait_for_next_run()
+-> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let hero = native_collision_actor(&mut world, 1, 0.0, 0)?;
+    let peer = native_collision_actor(&mut world, 2, 20.0, 0)?;
+    let removed = native_collision_actor(&mut world, 3, 100.0, 0)?;
+    let mut frame = CollisionFrame::default();
+    world.floor_stage_selected(&mut NoAssets, 1.0, Some(hero), &mut frame)?;
+    assert_eq!(frame.candidates.len(), 3);
+    world.actors.get_mut(peer).unwrap().floor.touched = true;
+    world.actors.remove(removed);
+    let replacement = native_collision_actor(&mut world, 4, 100.0, 0)?;
+    assert_eq!(replacement.index, removed.index);
+    assert_ne!(replacement, removed);
+    world.floor_stage_selected(&mut NoAssets, 1.0, Some(peer), &mut frame)?;
+    assert_eq!(frame.candidates.len(), 2);
+    assert!(
+        world.actors.get(peer).unwrap().floor.touched,
+        "live-list creation must not run FirstSetting again"
+    );
+    assert!(
+        !frame
+            .candidates
+            .iter()
+            .any(|row| row.slot == usize::from(replacement.index))
+    );
+    // Actor-slot identity remains equal, but native mask1 recreates Collision.
+    let generation = world.actors.get(hero).unwrap().collision_generation;
+    let actor = world.actors.get_mut(hero).unwrap();
+    actor.detach_move_collision_option_classes()?;
+    actor.attach_move_collision_classes()?;
+    actor.floor.attribute = 1;
+    actor.floor.landscape_follow = false;
+    assert!(actor.collision_generation > generation);
+    world.floor_stage_selected(&mut NoAssets, 1.0, Some(peer), &mut frame)?;
+    assert_eq!(frame.candidates.len(), 1);
+    assert_eq!(frame.candidates[0].slot, usize::from(peer.index));
+    assert!(world.actors.get(peer).unwrap().floor.touched);
+    // The next manager Run's FirstSetting admits both new allocations.
+    let mut next = CollisionFrame::default();
+    world.floor_stage_selected(&mut NoAssets, 1.0, Some(peer), &mut next)?;
+    assert_eq!(next.candidates.len(), 3);
+    assert!(!world.actors.get(peer).unwrap().floor.touched);
+    Ok(())
+}

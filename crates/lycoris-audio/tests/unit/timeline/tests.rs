@@ -74,6 +74,346 @@ use crate::bgm_schedule::BgmRequest;
 use crate::sequencer::{PlaySe, SeParams};
 use std::io;
 
+fn voice_timeline() -> io::Result<AudioTimeline<'static>> {
+    AudioTimeline::try_new(48_000, 60, 1, 800).map_err(clock_error)
+}
+
+fn fixture_voice(page: u32, key: u32) -> crate::voice_schedule::VoiceRequest {
+    let mut request = crate::voice_schedule::VoiceRequest::new(1, page).unwrap();
+    request.key = key;
+    request
+}
+
+fn prepare_dual(timeline: &mut AudioTimeline<'_>, page: u32) {
+    let alias = fixture_voice(page, 0).alias;
+    timeline.voice_library_mut().insert(
+        alias,
+        crate::voice_schedule::tests::looping_container([0x77, 0x25, 0xb3]),
+    );
+    timeline.arm_secondary_voice_lane().insert(
+        alias,
+        crate::voice_schedule::tests::looping_container([0x31, 0x43, 0x65]),
+    );
+}
+
+#[test]
+fn same_tick_voice_play_and_stop_use_producer_order_in_both_lanes() -> io::Result<()> {
+    for play_first in [true, false] {
+        let mut timeline = voice_timeline()?;
+        prepare_dual(&mut timeline, 1);
+        let play = ScheduledVoice {
+            tick: 0,
+            order: usize::from(!play_first),
+            request: fixture_voice(1, 0x2123_4567),
+        };
+        let stop = ScheduledRequest {
+            tick: 0,
+            order: usize::from(play_first),
+            request: AudioRequest::StopSe {
+                key: 0x2123_4567,
+                mask: 0x7fff_ffff,
+                fade: 6,
+            },
+        };
+        // Submission order deliberately differs from producer order.
+        timeline.submit_se(stop);
+        timeline.submit_voice(play);
+        let mut first = vec![0; 1600];
+        let mut second = vec![0; 1600];
+        timeline.render_tick_dual(&SeBankSet::new(), &mut first, Some(&mut second))?;
+        assert!(first.iter().any(|sample| *sample != 0));
+        assert!(second.iter().any(|sample| *sample != 0));
+        let state = timeline.voice_future_inspection();
+        for lane in [&state.primary, state.secondary.as_ref().unwrap()] {
+            assert_eq!(lane.admissions[0].key, 0x2123_4567);
+            assert_eq!(lane.sequences[0].1.key, 0xa123_4567);
+            assert_eq!(
+                lane.sequences[0].1.volume,
+                if play_first { 106 } else { 127 }
+            );
+            assert_eq!(lane.sequences[0].1.stopping, play_first);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dual_pending_source_and_fade_checkpoint_restore_exact_future_and_pcm() -> io::Result<()> {
+    let mut timeline = voice_timeline()?;
+    for page in 1..=3 {
+        prepare_dual(&mut timeline, page);
+    }
+    timeline.submit_voice(ScheduledVoice {
+        tick: 0,
+        order: 0,
+        request: fixture_voice(1, 0x2000_0001),
+    });
+    timeline.submit_se(ScheduledRequest {
+        tick: 1,
+        order: 0,
+        request: AudioRequest::StopSe {
+            key: 0x2000_0001,
+            mask: 0x7fff_ffff,
+            fade: 6,
+        },
+    });
+    timeline.submit_voice(ScheduledVoice {
+        tick: 1,
+        order: 1,
+        request: fixture_voice(2, 0x2000_0002),
+    });
+    timeline.submit_se(ScheduledRequest {
+        tick: 4,
+        order: 0,
+        request: AudioRequest::StopSe {
+            key: 0x2000_0002,
+            mask: 0x7fff_ffff,
+            fade: 6,
+        },
+    });
+    let mut third = fixture_voice(3, 0x2000_0003);
+    third.params = SeParams {
+        p5: 19,
+        p6: 87,
+        p7: 21,
+        p8: -7,
+    };
+    timeline.submit_voice(ScheduledVoice {
+        tick: 4,
+        order: 1,
+        request: third,
+    });
+    let banks = SeBankSet::new();
+    let mut first = vec![0; 1600];
+    let mut second = vec![0; 1600];
+    for _ in 0..2 {
+        timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+    }
+    let before = timeline.voice_future_inspection();
+    assert_eq!(before.pending.len(), 2);
+    assert_eq!(before.primary.sources.len(), 2);
+    assert_eq!(before.secondary.as_ref().unwrap().sources.len(), 2);
+    assert!(
+        before
+            .primary
+            .sequences
+            .iter()
+            .any(|(_, info)| info.stopping && info.volume == 106)
+    );
+    let checkpoint = timeline.checkpoint();
+    let mut expected = Vec::new();
+    for _ in 0..12 {
+        timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+        expected.push((
+            first.clone(),
+            second.clone(),
+            timeline.voice_future_inspection(),
+        ));
+    }
+    // Later cache preparation must not replace a checkpoint's already prepared
+    // pending source on either lane.
+    timeline.voice_library_mut().insert(third.alias, vec![0; 8]);
+    timeline
+        .arm_secondary_voice_lane()
+        .insert(third.alias, vec![0; 8]);
+    timeline.restore(&checkpoint)?;
+    assert_eq!(timeline.voice_future_inspection(), before);
+    for (expected_first, expected_second, expected_state) in expected {
+        timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+        assert_eq!(first, expected_first);
+        assert_eq!(second, expected_second);
+        assert_eq!(timeline.voice_future_inspection(), expected_state);
+    }
+    Ok(())
+}
+
+#[test]
+fn host_hold_advances_existing_fades_without_consuming_pending_operations() -> io::Result<()> {
+    let mut timeline = voice_timeline()?;
+    prepare_dual(&mut timeline, 1);
+    prepare_dual(&mut timeline, 2);
+    timeline.submit_voice(ScheduledVoice {
+        tick: 0,
+        order: 0,
+        request: fixture_voice(1, 0x2000_0001),
+    });
+    timeline.submit_se(ScheduledRequest {
+        tick: 1,
+        order: 0,
+        request: AudioRequest::StopSe {
+            key: 0x2000_0000,
+            mask: 0x7000_0000,
+            fade: 6,
+        },
+    });
+    timeline.submit_voice(ScheduledVoice {
+        tick: 2,
+        order: 0,
+        request: fixture_voice(2, 0x2000_0002),
+    });
+    let mut first = vec![0; 1600];
+    let mut second = vec![0; 1600];
+    let banks = SeBankSet::new();
+    for _ in 0..2 {
+        timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+    }
+    let pending = timeline.voice_future_inspection().pending;
+    for volume in [85, 64, 43, 22, 0] {
+        timeline.render_host_hold_dual(&banks, &mut first, Some(&mut second))?;
+        let state = timeline.voice_future_inspection();
+        assert_eq!(state.next_tick, 2);
+        assert_eq!(state.pending, pending);
+        assert_eq!(state.primary.sequences[0].1.volume, volume);
+        assert_eq!(
+            state.secondary.as_ref().unwrap().sequences[0].1.volume,
+            volume
+        );
+    }
+    timeline.render_host_hold_dual(&banks, &mut first, Some(&mut second))?;
+    let state = timeline.voice_future_inspection();
+    assert!(state.primary.sources.is_empty());
+    assert!(state.secondary.as_ref().unwrap().sources.is_empty());
+    assert_eq!(state.pending, pending);
+    timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+    assert_eq!(timeline.voices().current().unwrap().alias, 1002);
+    Ok(())
+}
+
+#[test]
+fn unavailable_secondary_successor_keeps_its_outgoing_tail() -> io::Result<()> {
+    for malformed in [false, true] {
+        let mut timeline = voice_timeline()?;
+        prepare_dual(&mut timeline, 1);
+        timeline.voice_library_mut().insert(
+            1002,
+            crate::voice_schedule::tests::looping_container([0x22, 0x35, 0x46]),
+        );
+        if malformed {
+            timeline.arm_secondary_voice_lane().insert(1002, vec![0; 8]);
+        }
+        timeline.submit_voice(ScheduledVoice {
+            tick: 0,
+            order: 0,
+            request: fixture_voice(1, 0x2000_0001),
+        });
+        timeline.submit_se(ScheduledRequest {
+            tick: 1,
+            order: 0,
+            request: AudioRequest::StopSe {
+                key: 0x2000_0000,
+                mask: 0x7000_0000,
+                fade: 6,
+            },
+        });
+        timeline.submit_voice(ScheduledVoice {
+            tick: 1,
+            order: 1,
+            request: fixture_voice(2, 0x2000_0002),
+        });
+        let mut first = vec![0; 1600];
+        let mut second = vec![0; 1600];
+        let banks = SeBankSet::new();
+        timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+        for volume in [106, 85, 64, 43, 22, 0] {
+            timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+            let state = timeline.voice_future_inspection();
+            let secondary = state.secondary.as_ref().unwrap();
+            assert_eq!(secondary.sequences[0].1.volume, volume);
+            assert_eq!(secondary.sources.len(), 1);
+            if volume > 0 {
+                assert!(second.iter().any(|sample| *sample != 0));
+            }
+        }
+        timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+        assert!(
+            timeline
+                .voice_future_inspection()
+                .secondary
+                .unwrap()
+                .sources
+                .is_empty()
+        );
+        assert!(second.iter().all(|sample| *sample == 0));
+        assert!(first.iter().any(|sample| *sample != 0));
+    }
+    Ok(())
+}
+
+#[test]
+fn voice_future_hash_covers_full_pending_keys_params_sources_and_epoch_normalization()
+-> io::Result<()> {
+    let mut baseline = voice_timeline()?;
+    prepare_dual(&mut baseline, 1);
+    let request = fixture_voice(1, 0x2123_4567);
+    let stamp = VoiceProducerStamp {
+        tick: 3,
+        order: 5,
+        generation: 7,
+        serial: 10,
+    };
+    baseline.submit_voice_stamped(
+        ScheduledVoice {
+            tick: 4,
+            order: 5,
+            request,
+        },
+        stamp,
+    );
+    let digest = baseline.voice_future_digest();
+    let mut normalized = voice_timeline()?;
+    prepare_dual(&mut normalized, 1);
+    normalized.submit_voice_stamped(
+        ScheduledVoice {
+            tick: 4,
+            order: 5,
+            request,
+        },
+        VoiceProducerStamp {
+            generation: 88,
+            serial: 9000,
+            ..stamp
+        },
+    );
+    assert_eq!(normalized.voice_future_digest(), digest);
+    assert_ne!(
+        normalized.voice_future_inspection().pending,
+        baseline.voice_future_inspection().pending
+    );
+    let checkpoint = baseline.checkpoint();
+    baseline
+        .voice_library_mut()
+        .insert(request.alias, vec![0; 8]);
+    assert_ne!(baseline.voice_future_digest(), digest);
+    baseline.restore(&checkpoint)?;
+    assert_eq!(baseline.voice_future_digest(), digest);
+    for changed in 0..5 {
+        let mut timeline = voice_timeline()?;
+        prepare_dual(&mut timeline, 1);
+        let mut altered = request;
+        match changed {
+            0 => altered.key ^= 1,
+            1 => altered.params.p5 += 1,
+            2 => altered.params.p6 -= 1,
+            3 => altered.params.p7 -= 1,
+            _ => altered.params.p8 += 1,
+        }
+        timeline.submit_voice_stamped(
+            ScheduledVoice {
+                tick: 4,
+                order: 5,
+                request: altered,
+            },
+            stamp,
+        );
+        assert_ne!(
+            timeline.voice_future_digest(),
+            digest,
+            "field {changed} is part of the pending future"
+        );
+    }
+    Ok(())
+}
+
 fn clock_error(error: ClockError) -> io::Error {
     io::Error::other(error.to_string())
 }

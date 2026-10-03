@@ -72,6 +72,25 @@ impl Mixer {
         self.voices.iter().filter(|slot| slot.is_some()).count()
     }
 
+    pub(crate) fn references_bank(&self, bank: usize) -> bool {
+        self.voices
+            .iter()
+            .flatten()
+            .any(|voice| voice.key().body_bank == bank)
+    }
+
+    pub(crate) fn fold_future(&self, word: &mut dyn FnMut(u32)) {
+        crate::voice::fold_usize(word, self.block_frames);
+        crate::voice::fold_usize(word, self.voices.len());
+        for voice in &self.voices {
+            word(u32::from(voice.is_some()));
+            if let Some(voice) = voice {
+                voice.fold_future(word);
+            }
+        }
+        // Render overwrites accumulator/retired scratch before using either.
+    }
+
     /// Apply one frame's events, in the order the interpreter emitted them.
     pub fn apply(&mut self, events: &[VoiceEvent]) {
         for event in events {

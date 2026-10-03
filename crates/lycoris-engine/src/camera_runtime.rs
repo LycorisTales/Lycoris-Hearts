@@ -1416,6 +1416,8 @@ pub struct CameraSystem {
     pub orbit: orbit::OrbitCamera,
     /// `+0x01`.
     suspend: u8,
+    /// USA rail byte+5 bit4, also camera-system+0x10D: pending selection.
+    rail_busy: bool,
 
     moving: u16,
     /// `+0x04`, the zoom base.
@@ -1456,6 +1458,7 @@ impl Default for CameraSystem {
             mode: CameraMode::None,
             orbit: orbit::OrbitCamera::default(),
             suspend: 0,
+            rail_busy: false,
             moving: 0,
             zoom_base: 1.0,
 
@@ -1510,6 +1513,29 @@ impl CameraSystem {
     #[must_use]
     pub fn mode(&self) -> CameraMode {
         self.mode
+    }
+
+    #[must_use]
+    pub fn rail_busy(&self) -> bool {
+        self.rail_busy
+    }
+
+    #[must_use]
+    pub fn is_suspended(&self) -> bool {
+        self.suspend != 0
+    }
+
+    /// USA type5/flag1: Animation, any of eight scalar/vector slots, or
+    /// Rail with the retained pending-selection bit. Mode alone never holds.
+    #[must_use]
+    pub fn is_movement_waiting(&self) -> bool {
+        self.mode == CameraMode::Animation
+            || self.slots.iter().any(Option::is_some)
+            || (self.mode == CameraMode::Rail && self.rail_busy)
+    }
+
+    pub fn release_rail_interpolator(&mut self) {
+        self.rail_busy = false;
     }
 
     pub fn play_fog_colour_anim(
@@ -1667,13 +1693,22 @@ impl CameraSystem {
         self.slots[1] = None;
     }
 
-    pub fn move_camera_rail(&mut self, started: bool) {
+    pub fn move_camera_rail(&mut self, started: bool, duration: f32) -> io::Result<()> {
+        if !duration.is_finite() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "native rail start has an unqualified nonfinite duration",
+            ));
+        }
         if started {
+            self.release_rail_interpolator();
+            self.rail_busy = duration != 0.0;
             self.mode = CameraMode::Rail;
             self.moving = 0;
             self.slots[0] = None;
             self.slots[1] = None;
         }
+        Ok(())
     }
 
     pub fn move_camera_etc(&mut self, kind: MoveKind, flags: MoveFlags, records: &[MoveRecord]) {
@@ -2604,3 +2639,7 @@ pub fn decode_camera_command(
     }
     Ok(requests)
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/camera_runtime/sc12_rail_tests.rs"]
+mod sc12_rail_tests;

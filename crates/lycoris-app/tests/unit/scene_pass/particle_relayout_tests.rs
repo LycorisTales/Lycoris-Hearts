@@ -67,6 +67,83 @@ fn coloured_pixels(pixels: &[u8]) -> usize {
         .count()
 }
 
+#[test]
+#[ignore = "requires GPU"]
+fn native_point_particle_covers_one_raster_pixel_at_every_camera_distance()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut particles = stationary_particle();
+    let draw = &mut particles.sources[0].draws[0];
+    draw.shape = ElementShape::Point;
+    draw.sphere.radius = 0.0;
+    draw.elements[0].centre = [0.1234, -0.2317, 0.5];
+    // These sprite-only lanes deliberately describe a huge quad. Program 3
+    // must use only position and RGBA, with its one-pixel GS POINT primitive.
+    draw.elements[0].rotation = [2.0, 400.0, 500.0];
+    draw.elements[0].corners = [
+        [-1000.0; 2],
+        [1000.0, -1000.0],
+        [-1000.0, 1000.0],
+        [1000.0; 2],
+    ];
+    let centre = draw.elements[0].centre;
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let mut prepared = PreparedSceneContent::default();
+    prepared.prepare_with_particles(&[], &[], None, Some(&particles))?;
+    let target = CaptureTarget::console_draw_target();
+    let view = GeometryView::new_with_scene_content(
+        &device,
+        &queue,
+        &[],
+        &[],
+        target,
+        SceneOptions::default(),
+        None,
+        Some(&prepared),
+    )?;
+    for distance in [1.0, 4.0, 16.0] {
+        let mut clip = identity;
+        clip[3][3] = distance;
+        let frame = FrameRequest {
+            clip,
+            view: identity,
+            viewport: None,
+            background: wgpu::Color::BLACK,
+            shadows: &[],
+            camera: None,
+            focus: None,
+            shadow_clip: None,
+        };
+        view.render_frame(&device, &queue, &frame)?;
+        let pixels = view.read_pixels(&device, &queue)?;
+        let lit: Vec<_> = pixels
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[..3].iter().any(|lane| *lane != 0))
+            .collect();
+        assert_eq!(
+            lit.len(),
+            1,
+            "POINT at clip W={distance} expanded beyond one native raster pixel"
+        );
+        let x = ((centre[0] / distance + 1.0) * target.width as f32 / 2.0).floor() as usize;
+        let y = ((1.0 - centre[1] / distance) * target.height as f32 / 2.0).floor() as usize;
+        assert_eq!(
+            lit[0].0,
+            y * target.width as usize + x,
+            "native XY truncation selected the wrong pixel"
+        );
+    }
+    Ok(())
+}
+
 /// The package stays registered while an ordinary node visibility change
 /// shrinks, then restores, its vertex range. Particle content and camera stay
 /// fixed throughout: replacing the flat buffer must still upload their

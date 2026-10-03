@@ -50,6 +50,18 @@ stick input. Controls offers Simple PS2 mapping and Advanced contextual
 bindings. See [Settings](docs/gameplay/settings.md) and
 [Controllers](docs/gameplay/controllers.md) for navigation and defaults.
 
+For an exploratory playtest, launch `Start Playtest.cmd` or pass `--playtest`.
+F7 starts/stops recording and F8 marks a moment for investigation. The recorder
+collects distinct accuracy issues, remembers existing evidence, and saves bounded
+replay captures with the matching executable. See
+[Playtest recording](docs/gameplay/playtest-recording.md).
+
+Latest repair build: [Playtest3-Fixes-2026-10-03.zip](release/Playtest3-Fixes-2026-10-03.zip).
+See the [Playtest 3 issue status](docs/gameplay/playtest3-fixes.md) and
+[delivery receipt](docs/private/playtest3-2026-10-02/receipt.md) for verified fixes
+and remaining limits. Normal rendering retains 1280×720 with 4× MSAA; unfinished
+native display-history work is not enabled in this release.
+
 Start pauses eligible gameplay with the original animated sign and reduced
 audio volume. Pause admission follows the USA game: title, camp, active movies,
 and blocked transitions retain their original input behavior.
@@ -71,7 +83,11 @@ Build without this temporary tooling using
 
 The default window uses a 16:9 presentation and honors saved display choices.
 Graphics startup tries Direct3D 12
-and falls back to Vulkan. The viewer accepts `--backend dx12` or `--backend vulkan`.
+and falls back to Vulkan. The game and viewer accept `--backend dx12` or
+`--backend vulkan` for an explicit choice on that launch. The game coalesces
+interactive window resizes and suspends rendering at zero size. Reported GPU
+failures stop rendering and write `diagnostics/graphics-*.log` in the application
+configuration directory, including adapter/driver details and recent surface events.
 
 Application settings are stored in the `Lycoris Tales` configuration directory
 (`%APPDATA%\Lycoris Tales` on Windows). Saves use `.lycorissave` files under

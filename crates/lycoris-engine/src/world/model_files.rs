@@ -87,7 +87,7 @@ impl World {
             )?;
             self.require_loadcheck_actor(id)?;
             self.detach_shared_actor_model_resource(id);
-            let model_detached = self.detach_actor_model(id);
+            let model_detached = self.detach_actor_model(id)?;
             if model_detached {
                 self.actors.get_mut(id).unwrap().modelling_selector = None;
             }
@@ -527,12 +527,13 @@ impl World {
         let Some(actor) = self.actors.get(id) else {
             return Ok(false);
         };
+        // USA281DC8..DDC refuses an existing handler before mask1 callbacks.
+        if actor.data_attached {
+            return Ok(false);
+        }
         let shared = actor.shared_model_load.is_some();
         let selector = actor.modelling_selector.unwrap_or(0);
         if shared {
-            if actor.data_attached {
-                return Ok(false);
-            }
             let key = Key {
                 character: actor.number as u16,
                 selector: u16::from(selector),
@@ -552,6 +553,7 @@ impl World {
         if let Some(entry) = self.actors.get_mut(id) {
             entry.reset_model_face();
             entry.data_attached = true;
+            entry.attach_move_collision_classes()?;
 
             entry.anim.set_data_attached();
             entry.render.no_render = no_render;
@@ -561,6 +563,7 @@ impl World {
         }
         self.faces.detach_model(id);
         self.install_package_facts(assets, id)?;
+        self.ensure_actor_particle_tree(assets, id)?;
         if shared {
             let slot_attached = self.attach_shared_actor_animation_with_scripts(
                 assets,
@@ -585,6 +588,10 @@ impl World {
         // USA sorted submanager callbacks: equipment2800 then AutoRate3000.
         self.equipment_fade_attach(assets, id)?;
         self.event_leave_character_attach(id);
+        // USA282048 follows every sorted mask1 submanager callback.
+        if let Some(actor) = self.actors.get_mut(id) {
+            actor.setting_option_class();
+        }
         Ok(true)
     }
 }

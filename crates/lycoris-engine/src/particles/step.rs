@@ -16,7 +16,21 @@ pub enum DeathCause {
     Distance,
 
     Alpha,
+    Plane,
     InvalidParameter,
+}
+
+/// Runtime life 5 (authored life 4): the updated engine-local position is
+/// transformed by `particleObject+0x60`, then its world Y is compared with
+/// the life parameter. USA `0x00261CD0..0x00261D10` uses `vf0.w`, so the
+/// position's age/auxiliary W must not scale the frame's translation.
+pub fn plane_death(
+    position: super::Vector,
+    matrix: &super::Matrix,
+    life_param: f32,
+) -> Option<DeathCause> {
+    let world = super::math::transform([position[0], position[1], position[2], 1.0], matrix);
+    (life_param <= world[1]).then_some(DeathCause::Plane)
 }
 
 /// The frame walk's own bound. The engine's loop is unbounded; a sequence of

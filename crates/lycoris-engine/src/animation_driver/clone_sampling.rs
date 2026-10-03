@@ -113,6 +113,7 @@ impl ActorAnimation {
             self.sub_overlay = Overlay::default();
         } else {
             self.clip = None;
+            self.field_pending_stop = None;
             self.main_pose.reset_controller_apply_state();
         }
     }
@@ -208,6 +209,7 @@ impl AnimationDriver {
         actor.animation.field_immediate = None;
         actor.animation.field_deferred = None;
         actor.animation.field_lasting = None;
+        actor.animation.field_pending_stop = None;
         actor.animation.direct_motion_count = 0;
         actor.animation.motion_status = 0;
         if actor.anim.defer_script_stop() {

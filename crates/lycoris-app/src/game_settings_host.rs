@@ -384,10 +384,27 @@ impl Game {
             return;
         }
         self.refresh_settings_output_status();
+        self.stop_motor_output(false);
+        let native_vibration = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.game_status().native_vibration);
+        let vibration_available = self.native_vibration_available();
+        if let Some(service) = &mut self.settings_service {
+            service.set_capability(SettingId::Vibration, if vibration_available {
+                crate::settings_service::SettingCapability::live()
+            } else {
+                crate::settings_service::SettingCapability::unsupported(
+                    "Vibration requires a native Camp caller and a selected controller with two-motor output.")
+            });
+        }
         let Some(service) = &self.settings_service else {
             return;
         };
         let mut session = service.begin_session(caller);
+        if let Some(enabled) = native_vibration {
+            session.bind_native_vibration(enabled);
+        }
         if !service.status.is_empty() && service.status.contains("failed") {
             session.error = service.status.clone();
         }
@@ -765,7 +782,7 @@ impl Game {
                 .filter(|runtime| runtime.epoch() == epoch)
                 .ok_or_else(|| "The camp settings caller is no longer available.".to_owned())
                 .and_then(|runtime| {
-                    runtime.complete_settings(
+                    runtime.complete_settings_with_vibration(
                         request,
                         match self.settings_close_intent {
                             CloseIntent::End => {
@@ -774,6 +791,19 @@ impl Game {
                             CloseIntent::Back => {
                                 lycoris_engine::world::game_mode::CampSettingsOutcome::Back
                             }
+                        },
+                        if self.settings_close_intent == CloseIntent::End {
+                            self.settings_session
+                                .as_ref()
+                                .filter(|s| s.native_vibration_changed())
+                                .map(|session| {
+                                    lycoris_engine::world::game_mode::NativeVibrationOption {
+                                        enabled: session.draft.game.vibration,
+                                        confirmation: true,
+                                    }
+                                })
+                        } else {
+                            None
                         },
                     )
                 });

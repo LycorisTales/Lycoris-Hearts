@@ -14,6 +14,8 @@ struct MapAssets {
 }
 
 impl EventAssets for MapAssets {
+    // This script-only fixture has no raw/header or environment controllers.
+    common::background::empty_controller_fixture!();
     fn packing_file_size(&mut self, _: u16) -> io::Result<Option<u64>> {
         Ok(Some(0))
     }

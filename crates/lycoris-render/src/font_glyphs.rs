@@ -3,6 +3,9 @@ use ab_glyph::{Font as _, FontVec, PxScale, point};
 use lycoris_formats::font::{TILE_HEIGHT, TILE_WIDTH, TilePage};
 use std::{collections::HashMap, io, path::Path, path::PathBuf, sync::LazyLock};
 
+mod atlas_cache;
+use atlas_cache::AtlasCache;
+
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
@@ -46,7 +49,7 @@ pub const FILL_GREY: u8 = 255;
 /// it; the alpha ramp below 8 is the outline's antialiasing.
 pub const OPAQUE_ALPHA: u8 = 128;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BankPalette {
     /// Index 8 — the ring's own colour at its solid end.
     pub outline: [u8; 4],
@@ -78,15 +81,6 @@ impl BankPalette {
             fill_low: entry(Self::FILL_LOW_INDEX, Self::DIALOGUE.fill_low),
             fill_high: entry(Self::FILL_HIGH_INDEX, Self::DIALOGUE.fill_high),
         }
-    }
-
-    /// A cache tag: two palettes with the same tag paint the same cell.
-    #[must_use]
-    fn tag(&self) -> u32 {
-        let word = |rgba: [u8; 4]| u32::from_le_bytes(rgba);
-        word(self.outline)
-            ^ word(self.fill_low).rotate_left(11)
-            ^ word(self.fill_high).rotate_left(22)
     }
 }
 
@@ -1231,6 +1225,7 @@ pub struct GlyphFont {
     font: FontVec,
     path: PathBuf,
     cut: Option<TektonCut>,
+    source_identity: [u8; 32],
     /// `PxScale::y` that makes the font's own cap height exactly one cell unit.
     cap_scale: f32,
     /// The cut's fitted horizontal scale (see [`CutFit::x_scale`]).
@@ -1243,7 +1238,8 @@ pub struct GlyphFont {
     /// process without a revert build.
     per_glyph: bool,
 
-    cache: HashMap<(char, u32, u32, u32, CellFormat), Option<Cell>>,
+    cache: HashMap<(char, u32, u32, BankPalette, CellFormat), Option<Cell>>,
+    atlases: Option<AtlasCache>,
     /// Glyphs whose silhouette overflowed the 32-unit cell and were squeezed
     /// further to fit, with the worst factor applied.
     clamped: usize,
@@ -1283,6 +1279,9 @@ impl GlyphFont {
 
     /// Calibrate an already-read font file.
     pub fn from_bytes(bytes: Vec<u8>, path: &Path, cut: Option<TektonCut>) -> io::Result<Self> {
+        let mut source_digest = lycoris_core::sha256::Sha256::new();
+        source_digest.update(&bytes);
+        let source_identity = source_digest.finish();
         let font = FontVec::try_from_vec(bytes).map_err(|error| {
             invalid(format!("{} is not a usable font: {error}", path.display()))
         })?;
@@ -1310,11 +1309,13 @@ impl GlyphFont {
             font,
             path: path.to_path_buf(),
             cut,
+            source_identity,
             cap_scale: probe / cap,
             x_scale,
             grow,
             per_glyph: true,
             cache: HashMap::new(),
+            atlases: Some(AtlasCache::default()),
             clamped: 0,
             worst_clamp: 1.0,
         })
@@ -1331,6 +1332,33 @@ impl GlyphFont {
     pub fn without_per_glyph_fit(mut self) -> Self {
         self.per_glyph = false;
         self.cache.clear();
+        if let Some(atlases) = &mut self.atlases {
+            atlases.clear();
+        }
+        self
+    }
+
+    /// Pixel identity for shared atlas publication. A file path is not an
+    /// identity: different bytes or fit rules must invalidate retained texels.
+    #[must_use]
+    pub fn pixel_identity(&self) -> [u8; 32] {
+        let mut digest = lycoris_core::sha256::Sha256::new();
+        digest.update(b"lycoris-outline-font-pixels-v1\0");
+        digest.update(&self.source_identity);
+        digest.update(&self.cap_scale.to_bits().to_le_bytes());
+        digest.update(&self.x_scale.to_bits().to_le_bytes());
+        digest.update(&self.grow.to_bits().to_le_bytes());
+        digest.update(&[u8::from(self.per_glyph)]);
+        digest.update(&self.cut.map_or(0, |cut| cut as u32 + 1).to_le_bytes());
+        digest.finish()
+    }
+
+    /// Compose each requested atlas without retaining its pixels. Glyph cells
+    /// still cache normally, providing the original assembly path for memory
+    /// and performance comparisons against atlas reuse in the same process.
+    #[must_use]
+    pub fn without_atlas_cache(mut self) -> Self {
+        self.atlases = None;
         self
     }
 
@@ -1380,6 +1408,45 @@ impl GlyphFont {
             .count()
     }
 
+    /// Prepare the bounded mapped repertoire while its font assets load.
+    /// Uses the same cells as an atlas request, including absent-outline
+    /// entries, so the first animated window does not rasterise new glyphs.
+    pub fn prepare_mapped_cells(
+        &mut self,
+        scale: [u32; 2],
+        palette: BankPalette,
+        format: CellFormat,
+    ) -> io::Result<usize> {
+        if scale.iter().any(|&axis| axis == 0 || axis > MAX_CELL_SCALE) {
+            return Err(invalid("prepared cell scale is outside the atlas limit"));
+        }
+        let mut chars: Vec<_> = GLYPH_CHARS.iter().map(|&(_, ch)| ch).collect();
+        chars.sort_unstable();
+        chars.dedup();
+        if chars.len() > MAX_CACHED_CELLS {
+            return Err(invalid("mapped repertoire exceeds the glyph-cell cache"));
+        }
+        let cached_palette = match format {
+            CellFormat::Colour => palette,
+            CellFormat::SignedDistance => BankPalette::DIALOGUE,
+        };
+        let missing = chars
+            .iter()
+            .filter(|&&ch| {
+                !self
+                    .cache
+                    .contains_key(&(ch, scale[0], scale[1], cached_palette, format))
+            })
+            .count();
+        if self.cache.len() + missing > MAX_CACHED_CELLS {
+            self.cache.clear();
+        }
+        for ch in &chars {
+            self.cell(*ch, scale, palette, format)?;
+        }
+        Ok(chars.len())
+    }
+
     /// Rasterise one character into a `32*scale[0]` by `32*scale[1]` cell.
     ///
     /// `None` is a character this font has no outline for — a space, or a mark
@@ -1391,7 +1458,14 @@ impl GlyphFont {
         palette: BankPalette,
         format: CellFormat,
     ) -> io::Result<Option<&Cell>> {
-        let key = (ch, scale[0], scale[1], palette.tag(), format);
+        // A field's texels do not contain colour: its palette travels with
+        // the atlas and is reconstructed by the shader. Colour cells retain
+        // the complete palette rather than a lossy palette tag.
+        let cached_palette = match format {
+            CellFormat::Colour => palette,
+            CellFormat::SignedDistance => BankPalette::DIALOGUE,
+        };
+        let key = (ch, scale[0], scale[1], cached_palette, format);
         if !self.cache.contains_key(&key) {
             if self.cache.len() >= MAX_CACHED_CELLS {
                 self.cache.clear();
@@ -1919,6 +1993,29 @@ pub fn font_page_atlas_scaled(
     request: &AtlasRequest,
     glyphs: Option<&mut GlyphFont>,
 ) -> io::Result<(OverlayImage, Vec<CellSource>)> {
+    let Some(font) = glyphs else {
+        return assemble_font_page_atlas(tiles, clut, request, None);
+    };
+    if let Some(atlas) = font
+        .atlases
+        .as_mut()
+        .and_then(|cache| cache.get(tiles, clut, request))
+    {
+        return Ok(atlas);
+    }
+    let (image, sources) = assemble_font_page_atlas(tiles, clut, request, Some(font))?;
+    if let Some(cache) = &mut font.atlases {
+        cache.insert(tiles, clut, request, &image, &sources);
+    }
+    Ok((image, sources))
+}
+
+fn assemble_font_page_atlas(
+    tiles: &TilePage,
+    clut: &lycoris_formats::font::Clut,
+    request: &AtlasRequest,
+    glyphs: Option<&mut GlyphFont>,
+) -> io::Result<(OverlayImage, Vec<CellSource>)> {
     let &AtlasRequest {
         bank,
         first,
@@ -2026,7 +2123,7 @@ pub fn font_page_atlas_scaled(
         OverlayImage {
             key,
             dimensions: [width, height],
-            pixels,
+            pixels: pixels.into(),
             sdf,
         },
         sources,

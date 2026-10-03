@@ -5,7 +5,7 @@ use crate::{
     game_state::SessionSeed,
     normal_save_native::{NativeSaveRequest, NativeSaveTimestamp},
     playtime::PlayTime,
-    world::{NoAssets, application::ProcessTask},
+    world::{application::ProcessTask, background_global::EmptyMapFixtureAssets},
 };
 use lycoris_formats::save::{SaveEncoding, TitleSave};
 
@@ -14,9 +14,15 @@ fn fixture() -> io::Result<PlaybackSession> {
 }
 
 fn fixture_with_opcode(first_opcode: u32) -> io::Result<PlaybackSession> {
+    fixture_with_commands(&[first_opcode])
+}
+
+fn fixture_with_commands(commands: &[u32]) -> io::Result<PlaybackSession> {
     // Several actual yielding EVD commands keep the session live across seeks.
-    let payload: Arc<[u8]> = [0x0144_5645u32, 0, 0, first_opcode, 0x0f, 0x0f, 0x0f, 0]
+    let payload: Arc<[u8]> = [0x0144_5645u32, 0, 0]
         .into_iter()
+        .chain(commands.iter().copied())
+        .chain([0x0f, 0x0f, 0x0f, 0])
         .flat_map(u32::to_le_bytes)
         .collect::<Vec<_>>()
         .into();
@@ -41,7 +47,7 @@ fn fixture_with_opcode(first_opcode: u32) -> io::Result<PlaybackSession> {
     let mut options =
         SessionOptions::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(1));
     options.policy.particle_fast_seed = 0x12345678;
-    let mut session = PlaybackSession::start(prepared, Box::new(NoAssets), options)?;
+    let mut session = PlaybackSession::start(prepared, Box::new(EmptyMapFixtureAssets), options)?;
     let SessionSeed::Ready(mut seed) = SessionSeed::blank(
         GameBuild::Usa,
         "native-save-test".into(),
@@ -199,19 +205,18 @@ fn rejected_native_save_leaves_same_run_state_and_no_success_marker() -> io::Res
 
 #[test]
 fn unsupported_run_rolls_back_pending_native_save_without_publication() -> io::Result<()> {
-    // Actual vibration opcode reaches the existing strict MA01 guard before
-    // a completed Run can encode. This is not an injected mock save failure.
-    let mut session = fixture_with_opcode(0x80)?;
+    // Command80 has its required source-number operand, but USA DataIndex
+    // member8 has no qualified positive source. It reaches MA01 before save.
+    let mut session = fixture_with_commands(&[0x0000_0180, 0])?;
     let before = session
         .world
         .seeded_digest("native-save-rollback".to_owned());
     let initial = session.world.particles.random().parts().0.seed();
     let request = request();
     session.request_native_save(request)?;
-    assert_eq!(
-        session.run().unwrap_err().kind(),
-        io::ErrorKind::Unsupported
-    );
+    let error = session.run().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert!(error.to_string().contains("MA01"));
     assert_eq!(session.tick(), Tick(0));
     assert_eq!(session.world.particles.random().parts().0.seed(), initial);
     assert_eq!(

@@ -10,9 +10,47 @@ fn row(character: u16, state: u8, name_sort: u16, race_sort: u32) -> DictionaryR
 }
 
 #[test]
+fn completed_extra_precedes_both_sorts_and_preserves_selected_friend() {
+    let mut window = FriendDictionaryWindow::default();
+    window.set_rows(&[row(2, 2, 10, 2), row(1, 2, 20, 0)]);
+    assert_eq!(
+        window
+            .rows
+            .iter()
+            .map(|row| row.character)
+            .collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert_eq!(window.rows[0].state, 0xfe);
+    window.cursor = 2;
+    window.sort_mode = 0;
+    window.rebuild_rows();
+    assert_eq!(
+        window
+            .rows
+            .iter()
+            .map(|row| row.character)
+            .collect::<Vec<_>>(),
+        [0, 2, 1]
+    );
+    assert_eq!(window.rows[window.cursor].character, 2);
+    window.sort_mode = 1;
+    window.rebuild_rows();
+    assert_eq!(
+        window.rows[0].state, 0xfe,
+        "Extra also precedes zero race key"
+    );
+    assert_eq!(window.rows[window.cursor].character, 2);
+    assert_eq!(
+        window.rows.iter().filter(|row| row.state == 0xfe).count(),
+        1
+    );
+}
+
+#[test]
 fn rows_sort_open_detail_and_return_to_list() {
     let mut window = FriendDictionaryWindow::default();
-    window.set_rows(&[row(2, 1, 20, 1), row(1, 2, 10, 2)]);
+    window.set_rows(&[row(2, 1, 20, 1), row(1, 2, 10, 2), row(3, 0, 30, 3)]);
     window.send(super::super::window::message::OPEN);
     window.run(1.0, None);
     window.run(TRANSITION_FRAMES, None);
@@ -72,13 +110,15 @@ fn detail_pages_with_up_down_and_clears_new_on_leaving() {
     window.run(1.0, Some(WindowInput::Cancel));
     assert_eq!(window.phase, DictionaryPhase::List);
     assert_eq!(window.rows[window.cursor].state, 2);
-    // All known: the appended completion row is not a page.
+    // All known: the leading completion row is not a detail page.
     let mut complete = FriendDictionaryWindow::default();
     complete.set_rows(&[row(1, 2, 1, 1), row(2, 2, 2, 2)]);
-    assert_eq!(complete.rows.last().map(|row| row.state), Some(0xfe));
+    assert_eq!(complete.rows.first().map(|row| row.state), Some(0xfe));
     complete.send(super::super::window::message::OPEN);
     complete.run(1.0, None);
     complete.run(TRANSITION_FRAMES, None);
+    complete.run(1.0, Some(WindowInput::Down));
+    complete.run(CURSOR_MOVE_FRAMES, None);
     complete.run(1.0, Some(WindowInput::Down));
     complete.run(CURSOR_MOVE_FRAMES, None);
     complete.run(1.0, Some(WindowInput::Confirm));

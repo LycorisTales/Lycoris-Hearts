@@ -165,6 +165,7 @@ impl World {
         directions: u16,
         fresh_directions: u16,
         flags: &crate::flags::EventFlags,
+        sync: f32,
     ) -> io::Result<()> {
         use super::game_mode::CampItemsFocus;
         use crate::message::window_items::ItemTab;
@@ -287,7 +288,20 @@ impl World {
                             },
                         )?;
                         if facts.can_use || facts.can_discard {
+                            let selection = if facts.can_use {
+                                Some(self.capture_camp_use_selection(row.inventory_index, flags)?)
+                            } else {
+                                None
+                            };
                             opened = self.game_mode.menu.start_items_action(facts);
+                            if opened {
+                                self.game_mode
+                                    .menu
+                                    .items_action
+                                    .as_mut()
+                                    .unwrap()
+                                    .use_source = selection;
+                            }
                         }
                     }
 
@@ -332,15 +346,11 @@ impl World {
                     if action.selected == 2 {
                         self.game_mode.menu.start_items_count();
                     } else if action.facts.can_use {
-                        // This boundary precedes target admission, effect execution
-                        // and inventory mutation. Preview may refuse the operation
-                        // while retaining the working action menu; Strict must stop.
-                        self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new(
-                            "FL02",
-                            format!("camp item Use item={} effect={} requires an unimplemented special-effect executor",
-                                action.facts.item, action.facts.effect),
-                            self.tick,
-                        ), "decline item Use before target/effect admission; retain the action menu and inventory unchanged")?;
+                        if let Err(error) = self.start_camp_item_use(flags, sync) {
+                            self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new(
+                                "FL02", format!("Camp Use admission item={} effect={:04x}: {error}", action.facts.item, action.facts.effect), self.tick),
+                                "decline item Use before target/effect admission; retain the Action menu and inventory unchanged")?;
+                        }
                     }
                 }
             }
@@ -411,6 +421,9 @@ impl World {
             | CampItemsFocus::CountResult
             | CampItemsFocus::ActionResult => {
                 // advance_camp_items_parent consumes these before input.
+            }
+            CampItemsFocus::Use => {
+                self.run_camp_use_input(pad, directions, sync);
             }
         }
         Ok(())
@@ -869,8 +882,26 @@ impl World {
         Ok(false)
     }
 
-    fn advance_camp_items_parent(&mut self, interpreter: &mut Interpreter) -> io::Result<bool> {
+    fn advance_camp_items_parent(
+        &mut self,
+        interpreter: &mut Interpreter,
+        sync: f32,
+    ) -> io::Result<bool> {
         use super::game_mode::CampItemsFocus;
+        if self.game_mode.menu.items_use.is_some() {
+            match self.advance_camp_item_use(&mut interpreter.flags, sync) {
+                Ok(advanced) => {
+                    if advanced || self.game_mode.menu.items_focus == Some(CampItemsFocus::Use) {
+                        return Ok(advanced);
+                    }
+                }
+                Err(error) => {
+                    self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new("FL02", format!("Camp Use Work transaction: {error}"), self.tick),
+                        "retain the owned Use receipt and refuse the unqualified recovery/consume boundary")?;
+                    return Ok(true);
+                }
+            }
+        }
         match self.game_mode.menu.items_focus {
             Some(CampItemsFocus::AskResult) => {
                 self.game_mode.menu.items_focus = Some(CampItemsFocus::CountResult);
@@ -1274,6 +1305,9 @@ impl World {
             (directions, fresh_directions)
         };
         self.game_mode.menu.advance_window_primitives(sync);
+        if self.game_mode.menu.active && self.game_mode.menu.kind == 3 {
+            self.capture_camp_use_provider()?;
+        }
         if self.game_mode.menu.active {
             self.game_mode
                 .menu
@@ -1297,6 +1331,9 @@ impl World {
                 || self.game_mode.menu.settings_stage.is_some()
                 || settings_releasing
                 || self.fade.get(0).is_some_and(|fade| fade.working() == 1));
+        if !camp_cursor_locked && pad.connected && pad.pressed & crate::pad::TRIANGLE != 0 {
+            self.cancel_camp_item_use_for_owner_change("Camp Triangle exit")?;
+        }
         let exit_shortcut = !camp_cursor_locked
             && pad.connected
             && pad.pressed & crate::pad::TRIANGLE != 0
@@ -1310,7 +1347,7 @@ impl World {
             fresh_directions = 0;
         }
         let items_parent_advanced = if child == CampPage::Items {
-            self.advance_camp_items_parent(interpreter)?
+            self.advance_camp_items_parent(interpreter, sync)?
         } else {
             false
         };
@@ -1410,7 +1447,14 @@ impl World {
                 )
                 .into_error()
             })?;
-            let count = facts.party.iter().take_while(|card| card.is_some()).count();
+            // USA411430..4114B4 stops the Camp provider at four config
+            // slots; its +14 count feeds Status Init's provider vtable+20.
+            let count = facts
+                .party
+                .iter()
+                .take(4)
+                .take_while(|card| card.is_some())
+                .count();
             if count == 0 {
                 return Err(crate::accuracy::UnsupportedBehavior::new(
                     "FL02",
@@ -1609,7 +1653,8 @@ impl World {
                 let Some(link) = self.game_mode.menu.link.as_mut() else {
                     unreachable!("Link child was checked before input")
                 };
-                link.run_input(pad.pressed, &mut interpreter.flags)
+                let (_, sound) = link
+                    .run_input_with_sound(pad.pressed, &mut interpreter.flags)
                     .map_err(|gap| {
                         crate::accuracy::UnsupportedBehavior::new(
                             "FL02",
@@ -1618,8 +1663,17 @@ impl World {
                         )
                         .into_error()
                     })?;
+                if let Some(sound) = sound {
+                    self.play_camp_sound(sound);
+                }
             } else if child == CampPage::Items {
-                self.run_camp_items_browse(pad, directions, fresh_directions, &interpreter.flags)?;
+                self.run_camp_items_browse(
+                    pad,
+                    directions,
+                    fresh_directions,
+                    &interpreter.flags,
+                    sync,
+                )?;
             } else if child == CampPage::Dictionary {
             } else if self.game_mode.menu.selection_clock() < TOP_CURSOR_MOVE_FRAMES {
             } else if pad.pressed & crate::pad::CIRCLE != 0 {
@@ -1714,6 +1768,9 @@ impl World {
                 "CB10c",
                 "Camp item footer has no admitted finite animation source",
             );
+        }
+        if let Some(child) = self.game_mode.menu.items_use.as_mut() {
+            child.run_windows(sync);
         }
         self.game_mode.menu.track_cursor(sync);
         if let Some(layout) = &self.camp_cursor_layout

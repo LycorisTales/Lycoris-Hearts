@@ -177,7 +177,7 @@ impl World {
         let frames = assets.sample_map_particles(
             &owner.pack,
             self.map.animation.evaluated_frame(),
-            self.map.world_clock.day_frame(),
+            self.map.background_phase()?,
             &self.map.object_animation.frames,
             &mut owner.locals,
             &mut owner.euler,

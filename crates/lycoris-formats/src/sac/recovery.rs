@@ -39,6 +39,12 @@ pub struct Recovery {
 }
 
 impl Recovery {
+    pub fn from_snapshot(awaiting_independent: bool) -> Self {
+        Self {
+            awaiting_independent,
+        }
+    }
+
     pub fn awaiting_independent(&self) -> bool {
         self.awaiting_independent
     }

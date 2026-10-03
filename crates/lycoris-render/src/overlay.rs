@@ -1,6 +1,6 @@
 use crate::blend::{BlendMode, GsAlpha};
 use lycoris_formats::fis::{AlphaScale, RgbaImage};
-use std::io;
+use std::{io, sync::Arc};
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -457,7 +457,8 @@ pub struct TextureRef {
 pub struct OverlayImage {
     pub key: TextureKey,
     pub dimensions: [u32; 2],
-    pub pixels: Vec<[u8; 4]>,
+    /// Immutable pixel storage shared by retained atlases and frame publications.
+    pub pixels: Arc<[[u8; 4]]>,
     /// Set when some of this atlas's cells carry a **signed distance field**
     /// in their red channel instead of colour ([`SdfAtlas`]). `None` — every
     /// image but the optional outline-font atlas — is a plain colour texture
@@ -528,7 +529,7 @@ impl OverlayImage {
         Ok(Self {
             key,
             dimensions: image.dimensions,
-            pixels,
+            pixels: pixels.into(),
             sdf: None,
         })
     }
@@ -942,7 +943,7 @@ pub fn font_page_atlas(
     Ok(OverlayImage {
         key,
         dimensions: [width, height],
-        pixels,
+        pixels: pixels.into(),
         sdf: None,
     })
 }

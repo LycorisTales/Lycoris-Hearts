@@ -8,6 +8,9 @@ use crate::{
     rng::EngineRandom,
 };
 
+#[path = "playtest_vibration_tests.rs"]
+mod playtest_vibration;
+
 struct Assets;
 impl EventAssets for Assets {}
 
@@ -482,44 +485,59 @@ fn held_confirm_does_not_interrupt_native_wait() -> io::Result<()> {
 }
 
 #[test]
-fn detach_after_unowned_vibration_continues_only_in_preview() -> io::Result<()> {
+fn detach_uses_retained_vibration_descriptor_in_strict_and_preview() -> io::Result<()> {
+    use crate::vibration::{MotorPair, VibDescriptor, VibState};
+
     for accuracy in [
         crate::accuracy::AccuracyPolicy::Strict,
         crate::accuracy::AccuracyPolicy::Preview,
     ] {
-        let mut world = World::new(
-            GameBuild::Usa,
-            PlaybackPolicy {
-                accuracy,
-                ..Default::default()
-            },
-        );
-        let CreateOutcome::Created(id) = world.actors.create(7, 2, None, 0)? else {
-            panic!()
-        };
-        world.map.displayed = Some(320);
-        world.stats.family_seen[family_index(CommandFamily::Vibration)] = 1;
-        world.actors.get_mut(id).unwrap().movement.straight_move(
-            crate::movement::straight_set_param([1., 0., 0., 1.], None, None, None, 10.),
-        );
-        let mut interpreter =
-            Interpreter::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(1));
-        let result =
-            world.stop_character_for_detach_with_scripts(&mut Assets, Some(&mut interpreter), id);
-        if accuracy == crate::accuracy::AccuracyPolicy::Strict {
-            assert!(result.unwrap_err().to_string().contains("MA01"));
-            assert_ne!(world.actors.get(id).unwrap().movement.state(), 0);
-        } else {
-            result?;
+        for matching in [false, true] {
+            let mut world = World::new(
+                GameBuild::Usa,
+                PlaybackPolicy {
+                    accuracy,
+                    ..Default::default()
+                },
+            );
+            let CreateOutcome::Created(id) = world.actors.create(7, 2, None, 0)? else {
+                panic!()
+            };
+            world.map.displayed = Some(320);
+            // A historical command count cannot stand in for the retained owner.
+            world.stats.family_seen[family_index(CommandFamily::Vibration)] = 1;
+            world.vibration.player.descriptor = VibDescriptor {
+                kind: 1,
+                identity: 7,
+                variant: if matching { 2 } else { 3 },
+            };
+            world.vibration.set_option(true);
+            world.vibration.direct_play(10, 200, 0);
+            world.vibration.run(1.0)?;
+            let prior_vibration = world.vibration.clone();
+            world.actors.get_mut(id).unwrap().movement.straight_move(
+                crate::movement::straight_set_param([1., 0., 0., 1.], None, None, None, 10.),
+            );
+            let mut interpreter =
+                Interpreter::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(1));
+            world.stop_character_for_detach_with_scripts(
+                &mut Assets,
+                Some(&mut interpreter),
+                id,
+            )?;
             assert_eq!(world.actors.get(id).unwrap().movement.state(), 0);
-            let warning = world
-                .diagnostics()
-                .iter()
-                .find(|d| d.code == "accuracy.preview.fallback")
-                .unwrap();
-            assert!(warning.message.contains("character 7 variant 2"));
-            assert!(warning.message.contains("map=Some(320)"));
-            assert!(warning.message.contains("omit unowned motor cleanup"));
+            if matching {
+                assert_eq!(world.vibration.player.state, VibState::Stopped);
+                assert_eq!(world.vibration.requested_pair(), MotorPair::default());
+            } else {
+                assert_eq!(world.vibration, prior_vibration);
+            }
+            assert!(
+                !world
+                    .diagnostics()
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == "accuracy.preview.fallback")
+            );
         }
     }
     Ok(())

@@ -99,7 +99,12 @@ impl PreparedFogColour {
     /// word. A selected but unsupported controller is an explicit Run error;
     /// it is never silently replaced with a host-arithmetic or absent answer.
     pub(crate) fn sample(&self, day_ticks: u32) -> io::Result<[f32; 3]> {
-        let frame = fog_profile_day_frame(day_ticks);
+        self.sample_at_frame(fog_profile_day_frame(day_ticks))
+    }
+
+    /// Direct colour/control phase supplied by the retained primary owner.
+    /// An out-of-domain exact evaluator remains an explicit qualification error.
+    pub(crate) fn sample_at_frame(&self, frame: f32) -> io::Result<[f32; 3]> {
         sample_vector_channel_fog_profile(&self.channel, frame).map_err(io::Error::from)
     }
 

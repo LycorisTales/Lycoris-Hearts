@@ -11,7 +11,9 @@ fn headless_preparation_and_seek_preserve_known_strict_boundaries() -> io::Resul
     for (event, stop_tick, finding) in [
         ("500/13", 7, "SC17"),
         ("757/2", 2, "SC04"),
-        ("501/1", 10, "CB10c"),
+        // The source0x4C writer now completes; the next native room-manager
+        // request remains an explicit independent Strict boundary.
+        ("501/1", 11, "IN01"),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_lycoris"))
             .args(["session-run", "--game-path"])

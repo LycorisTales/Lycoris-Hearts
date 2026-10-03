@@ -1,6 +1,98 @@
 use super::*;
 
 #[test]
+fn actual_usa_emitted_camp_pages_are_required_but_suppressed_pages_are_not() -> io::Result<()> {
+    let Some(path) = std::env::var_os("LYCORIS_GAME_SOURCE")
+        .or_else(|| std::env::var_os("LYCORIS_GAME_PATH"))
+        .or_else(|| std::env::var_os("LYCORIS_USA_ISO"))
+        .map(std::path::PathBuf::from)
+    else {
+        eprintln!("skipped: set LYCORIS_GAME_SOURCE, LYCORIS_GAME_PATH or LYCORIS_USA_ISO");
+        return Ok(());
+    };
+    let source =
+        lycoris_formats::source::open_source(&path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
+    let mut page = CampMenuPage::load(source.as_ref(), GameBuild::Usa)?;
+    let archive = paf::read_archive(source.as_ref(), 5, MAX_PAGE_BYTES)?.unwrap();
+    let card = archive.member(252, &paf::Limits::default())?.unwrap();
+    let evaluated = card.evaluate(0.0, [0, 0]);
+    let visible = evaluated
+        .primitives
+        .iter()
+        .position(|primitive| primitive.page().is_some() && !primitive.hidden(paf::SEED_ATTRIBUTE))
+        .expect("source card has an emitted textured primitive");
+    let hidden = evaluated
+        .primitives
+        .iter()
+        .position(|primitive| primitive.page().is_some() && primitive.hidden(paf::SEED_ATTRIBUTE))
+        .expect("source card has a hidden textured primitive");
+    for (slot, _) in &mut page.pages {
+        *slot = u16::MAX;
+    }
+    let emit = |shown: &[usize], suppressed: &[usize]| {
+        emit_source_member(
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &page,
+            &card,
+            252,
+            &mut 0,
+            900,
+            [0, 0],
+            view::DisplayMode::FourThree,
+            shown,
+            suppressed,
+            &mut Vec::new(),
+        )
+    };
+    let all: Vec<_> = (0..evaluated.primitives.len()).collect();
+    emit(&[], &all)?;
+    let only_hidden: Vec<_> = all
+        .iter()
+        .copied()
+        .filter(|index| *index != hidden)
+        .collect();
+    emit(&[], &only_hidden)?;
+    assert!(
+        emit(&[hidden], &only_hidden)
+            .unwrap_err()
+            .to_string()
+            .contains("requires missing")
+    );
+    let only_visible: Vec<_> = all
+        .iter()
+        .copied()
+        .filter(|index| *index != visible)
+        .collect();
+    assert!(
+        emit(&[], &only_visible)
+            .unwrap_err()
+            .to_string()
+            .contains("requires missing")
+    );
+    assert!(
+        emit_line_sprite(
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &page,
+            &page.cursor_line,
+            [0, 0],
+            [0, 0],
+            [1.0, 1.0],
+            None,
+            900,
+            view::DisplayMode::FourThree,
+            &mut 0,
+            &mut Vec::new(),
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("cursor line requires missing")
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires game data and LYCORIS_RESEARCH_OUT"]
 fn source_leader_texture_diagnostics() -> io::Result<()> {
     let path = |key| {

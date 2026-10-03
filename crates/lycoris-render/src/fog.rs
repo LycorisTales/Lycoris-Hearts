@@ -145,6 +145,8 @@ pub struct FogDayChannels {
     /// The frame the channels were evaluated at, through
     /// [`crate::ambient::ambient_channel_frame`].
     pub frame: f32,
+    /// Independent native fog colour/control argument.
+    pub colour_control_frame: Option<f32>,
     pub colour: ChannelValue,
     pub near_rate: ChannelValue,
     pub far_rate: ChannelValue,
@@ -155,6 +157,7 @@ impl FogDayChannels {
     pub fn none(frame: f32) -> Self {
         Self {
             frame,
+            colour_control_frame: Some(frame),
             colour: ChannelValue::Absent,
             near_rate: ChannelValue::Absent,
             far_rate: ChannelValue::Absent,
@@ -177,7 +180,7 @@ fn track_named(track: &fas::Track<'_>, name: &str) -> bool {
 fn sample_slot(
     animation: &fas::Animation<'_>,
     scratch: &mut lycoris_assets::animation::Scratch,
-    frame: f32,
+    frame: Option<f32>,
     name: &str,
     kind: u8,
 ) -> ChannelValue {
@@ -190,6 +193,11 @@ fn sample_slot(
             if channel.slot != kind || channel.axis & 0xf != 0 {
                 continue;
             }
+            let Some(frame) = frame else {
+                return ChannelValue::Refused(format!(
+                    "{name}: native playing-animation slot zero is unavailable"
+                ));
+            };
             return match sample_channel(channel, frame, scratch) {
                 Ok(Sample::Scalar(value)) => ChannelValue::Scalar(value),
                 Ok(Sample::Vector(value)) => ChannelValue::Vector(value),
@@ -208,7 +216,7 @@ fn sample_slot(
 /// camera/environment bytes. That conversion exposes the supplied PCSX2
 /// profile's per-operation rounding, so it uses the shared finite vector
 /// evaluator rather than the general host-arithmetic animation sampler.
-fn sample_colour_slot(animation: &fas::Animation<'_>, frame: f32) -> ChannelValue {
+fn sample_colour_slot(animation: &fas::Animation<'_>, frame: Option<f32>) -> ChannelValue {
     use lycoris_assets::animation::{SampleError, sample_vector_channel_fog_profile};
     for track in &animation.tracks {
         if !track_named(track, "FogColor") {
@@ -218,6 +226,11 @@ fn sample_colour_slot(animation: &fas::Animation<'_>, frame: f32) -> ChannelValu
             if channel.slot != KIND_FOG_COLOR || channel.axis & 0xf != 0 {
                 continue;
             }
+            let Some(frame) = frame else {
+                return ChannelValue::Refused(
+                    "FogColor: native playing-animation slot zero is unavailable".into(),
+                );
+            };
             return match sample_vector_channel_fog_profile(channel, frame) {
                 Ok(value) => ChannelValue::Vector(value),
                 Err(SampleError::Refused(reason)) => ChannelValue::Refused(reason.to_string()),
@@ -242,20 +255,56 @@ pub fn sample_day_fog(
     let host_frame = crate::ambient::ambient_channel_frame(day_frame)?;
     let ticks = (f64::from(host_frame) * crate::map_scene::DAY_FRAME_TICKS).round() as u32;
     let frame = lycoris_assets::animation::fog_profile_day_frame(ticks);
+    sample_fog_at_frames(slot4, segment_limit, limits, frame, frame)
+}
+
+/// Keep native distance and colour/control frames distinct. The colour
+/// evaluator retains its explicit qualified domain; no wrapped fallback.
+pub fn sample_fog_at_frames(
+    slot4: Option<&[u8]>,
+    segment_limit: usize,
+    limits: fas::Limits,
+    distance_frame: f32,
+    colour_control_frame: impl Into<Option<f32>>,
+) -> io::Result<FogDayChannels> {
+    let colour_control_frame = colour_control_frame.into();
+    if !distance_frame.is_finite() || colour_control_frame.is_some_and(|f| !f.is_finite()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "fog controller frame is nonfinite",
+        ));
+    }
+    let absent = || FogDayChannels {
+        colour_control_frame,
+        ..FogDayChannels::none(distance_frame)
+    };
     let Some(bytes) = slot4 else {
-        return Ok(FogDayChannels::none(frame));
+        return Ok(absent());
     };
     let animation = match fas::parse(bytes, segment_limit, limits) {
         Ok(Some(animation)) => animation,
-        Ok(None) | Err(_) => return Ok(FogDayChannels::none(frame)),
+        Ok(None) | Err(_) => return Ok(absent()),
     };
     let mut scratch = lycoris_assets::animation::Scratch::new();
     scratch.prepare(&animation)?;
     Ok(FogDayChannels {
-        frame,
-        colour: sample_colour_slot(&animation, frame),
-        near_rate: sample_slot(&animation, &mut scratch, frame, "FogNear", KIND_FOG_NEAR),
-        far_rate: sample_slot(&animation, &mut scratch, frame, "FogFar", KIND_FOG_FAR),
+        frame: distance_frame,
+        colour_control_frame,
+        colour: sample_colour_slot(&animation, colour_control_frame),
+        near_rate: sample_slot(
+            &animation,
+            &mut scratch,
+            colour_control_frame,
+            "FogNear",
+            KIND_FOG_NEAR,
+        ),
+        far_rate: sample_slot(
+            &animation,
+            &mut scratch,
+            colour_control_frame,
+            "FogFar",
+            KIND_FOG_FAR,
+        ),
     })
 }
 

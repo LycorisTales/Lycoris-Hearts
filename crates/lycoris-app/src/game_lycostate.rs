@@ -4,6 +4,47 @@ use crate::lycostate::LycoState;
 use lycoris_engine::session::ReplayTranscript;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+const AUTOMATIC_CAPTURE_TIMEOUT: Duration = Duration::from_secs(12);
+const AUTOMATIC_WRITE_EXIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(super) struct AutomaticStateArtifact {
+    pub(super) path: PathBuf,
+    pub(super) tick: u64,
+    pub(super) digest: String,
+    pub(super) boundary: crate::playtest_log::BoundaryContext,
+}
+
+pub(super) struct AutomaticStateResult {
+    pub(super) id: u64,
+    pub(super) result: Result<AutomaticStateArtifact, String>,
+}
+
+struct AutomaticCapture {
+    id: u64,
+    path: PathBuf,
+    max_bytes: u64,
+    epoch: u64,
+    generation: u64,
+    was_running: bool,
+    started: Instant,
+    previous_message: Option<String>,
+}
+
+struct AutomaticWrite {
+    id: u64,
+    result: Receiver<Result<AutomaticStateArtifact, String>>,
+}
+
+struct PreparedAutomaticWrite {
+    capture: AutomaticCapture,
+    transcript: ReplayTranscript,
+    request: PlayRequest,
+    media: serde_json::Value,
+    wait_for_resume: bool,
+    prepared_at: Instant,
+    boundary: crate::playtest_log::BoundaryContext,
+}
+
 pub(super) struct StateIo {
     manual_pause: bool,
     busy: bool,
@@ -23,6 +64,12 @@ pub(super) struct StateIo {
     read: Option<Receiver<Result<(LycoState, PlayRequest, lycoris_core::GameBuild), String>>>,
     write: Option<Receiver<Result<PathBuf, String>>>,
     restoring: Option<serde_json::Value>,
+    restoring_title_picture: bool,
+    automatic_capture: Option<AutomaticCapture>,
+    automatic_write: Option<AutomaticWrite>,
+    automatic_result: Option<AutomaticStateResult>,
+    automatic_resume: Option<(u64, u64)>,
+    automatic_prepared_write: Option<PreparedAutomaticWrite>,
 }
 impl StateIo {
     pub(super) fn new(
@@ -49,17 +96,51 @@ impl StateIo {
             read: None,
             write: None,
             restoring: None,
+            restoring_title_picture: false,
+            automatic_capture: None,
+            automatic_write: None,
+            automatic_result: None,
+            automatic_resume: None,
+            automatic_prepared_write: None,
         }
     }
     pub(super) fn paused(&self) -> bool {
-        self.manual_pause || self.busy
+        self.manual_pause || (self.busy && self.automatic_capture.is_none())
     }
     pub(super) fn busy_for_settings(&self) -> bool {
         self.busy || self.startup.is_some()
     }
+    /// Automatic snapshots hold host time and media without clearing input or
+    /// changing the user's Pause selection. Compression is outside this hold.
+    pub(super) fn automatic_snapshot_pending(&self) -> bool {
+        self.automatic_capture.is_some()
+    }
+    pub(super) fn automatic_active(&self) -> bool {
+        self.automatic_capture.is_some()
+            || self.automatic_write.is_some()
+            || self.automatic_result.is_some()
+            || self.automatic_resume.is_some()
+            || self.automatic_prepared_write.is_some()
+    }
+    /// Warm-up Paused is not a transport owner: title startup can still have
+    /// Play queued. Only an explicit user/accuracy pause admits a paused save.
+    pub(super) fn automatic_boundary_ready(
+        &self,
+        phase: &PlaybackPhase,
+        accuracy_paused: bool,
+        title_picture_pending: bool,
+    ) -> bool {
+        (matches!(phase, PlaybackPhase::Paused) && (self.manual_pause || accuracy_paused))
+            || (!title_picture_pending
+                && matches!(
+                    phase,
+                    PlaybackPhase::Playing | PlaybackPhase::Buffering { .. }
+                ))
+    }
 }
 impl Game {
     pub(super) fn toggle_state_pause(&mut self) {
+        self.stop_motor_output(false);
         if self.state_io.busy {
             return;
         }
@@ -71,7 +152,9 @@ impl Game {
         self.ui_redraw_pending = true;
     }
     pub(super) fn begin_state_save(&mut self) {
-        if self.state_io.busy || self.settings_session.is_some() {
+        self.stop_motor_output(false);
+        if self.state_io.busy || self.state_io.automatic_active() || self.settings_session.is_some()
+        {
             return;
         }
         let Some(runtime) = &self.runtime else {
@@ -93,7 +176,9 @@ impl Game {
         self.ui_redraw_pending = true;
     }
     pub(super) fn begin_state_load(&mut self) {
-        if self.state_io.busy || self.settings_session.is_some() {
+        self.stop_motor_output(true);
+        if self.state_io.busy || self.state_io.automatic_active() || self.settings_session.is_some()
+        {
             return;
         }
         self.state_io.was_paused = self.state_io.manual_pause;
@@ -116,6 +201,10 @@ impl Game {
         self.ui_redraw_pending = true;
     }
     fn finish_state_io(&mut self, message: String) {
+        if self.state_io.automatic_capture.is_some() {
+            self.finish_automatic_state_capture(message);
+            return;
+        }
         eprintln!("lycostate: {message}");
         self.state_io.busy = false;
         self.state_io.manual_pause = self.state_io.was_paused;
@@ -147,7 +236,13 @@ impl Game {
         });
     }
     pub(super) fn poll_state_io(&mut self) {
+        self.poll_automatic_state_write();
+        self.poll_automatic_state_resume();
+        if let Some(error) = self.automatic_capture_error() {
+            self.finish_automatic_state_capture(error);
+        }
         if !self.state_io.busy
+            && !self.state_io.automatic_active()
             && self.field_mode
             && let Some((_, tick)) = &self.state_io.automatic
             && self
@@ -176,7 +271,25 @@ impl Game {
         {
             self.state_io.capture = None;
             match result {
-                Ok(transcript) => self.state_io.frozen = Some(transcript),
+                Ok(transcript) => {
+                    let different_generation = self
+                        .state_io
+                        .automatic_capture
+                        .as_ref()
+                        .is_some_and(|capture| {
+                            capture.generation != 0 && capture.generation != transcript.generation
+                        });
+                    if different_generation {
+                        self.finish_automatic_state_capture(
+                            "The playback generation changed before the automatic snapshot; no state was written.".into(),
+                        );
+                    } else {
+                        if let Some(capture) = &mut self.state_io.automatic_capture {
+                            capture.generation = transcript.generation;
+                        }
+                        self.state_io.frozen = Some(transcript);
+                    }
+                }
                 Err(error) => self.finish_state_io(format!("Could not save state: {error}")),
             }
         }
@@ -254,6 +367,8 @@ struct HostState {
     black: f32,
     endpoint: Option<bool>,
     widescreen: bool,
+    #[serde(default)]
+    title_picture_pending: bool,
     media: serde_json::Value,
 }
 impl Game {
@@ -270,6 +385,7 @@ impl Game {
                 .endpoint
                 .map(|e| matches!(e, TitleEndpoint::ContinueSelectionRequired)),
             widescreen: self.settings.aspect_ratio == AspectRatio::Wide16x9,
+            title_picture_pending: self.title_picture_epoch.is_some(),
             media,
         }
     }
@@ -379,6 +495,7 @@ impl Game {
         }
         // Validate the media leaves before retiring the current session.
         let mut presenter = game_presenter(self.settings.aspect_ratio);
+        presenter.stage_native_media(media.native_visual.clone(), transcript.target_tick)?;
         presenter.set_texture_filter(self.playback_settings.texture_filter);
         presenter.set_texture_filtering(self.playback_settings.texture_filtering);
         presenter.depth_of_field_enabled = self.playback_settings.depth_of_field.enabled();
@@ -392,7 +509,9 @@ impl Game {
             presenter
                 .import_dissolve_media(window.surface.render_state(), media.dissolve.as_ref())?;
         }
+        self.stop_motor_output(true);
         self.runtime.take();
+        self.publish_playtest_boundary();
         if let Some(window) = &self.window {
             self.presenter.retire(Some(window.surface.render_state()));
         }
@@ -414,6 +533,8 @@ impl Game {
         // The saved aspect belongs to the historical replay. Host display,
         // devices, bindings and other preferences remain owned by settings.
         self.deferred_boot_picture.clear();
+        self.title_picture_epoch = None;
+        self.state_io.restoring_title_picture = host.title_picture_pending;
         self.error = None;
         self.smoke_field = false;
         if !scripted_continuation {
@@ -466,7 +587,9 @@ impl Game {
             .set_overlay(Some(Arc::new(overlay)), Some(runtime.overlay_channel()));
         self.settings_refresh_picture = None;
         self.settings_picture_refresh = None;
+        self.runtime_generation = self.runtime_generation.saturating_add(1);
         self.runtime = Some(runtime);
+        self.publish_playtest_boundary();
         self.state_io.restoring = Some(host.media);
         self.state_io.message = Some("Restoring saved session…".into());
         self.ui_redraw_pending = true;
@@ -476,18 +599,499 @@ impl Game {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct MediaEnvelope {
+    #[serde(default)]
+    native_visual: Option<crate::native_visual::NativeMediaState>,
     dissolve: Option<presentation::DissolveMediaState>,
     movie: Option<movie_view::MovieMediaState>,
     #[serde(default)]
     audio_holds: Vec<(u64, u64)>,
 }
 impl Game {
+    pub(super) fn begin_automatic_state_save(
+        &mut self,
+        id: u64,
+        path: PathBuf,
+        max_bytes: u64,
+    ) -> Result<(), String> {
+        if self.state_io.busy || self.state_io.automatic_active() {
+            return Err("Another saved-state operation is still active.".into());
+        }
+        if self.settings_session.is_some()
+            || self.title_load_menu.is_some()
+            || self.field_save_menu.is_some()
+        {
+            return Err("The game is inside a host menu; no portable snapshot was taken.".into());
+        }
+        if self.state_io.startup.is_some() || self.window.is_none() {
+            return Err("The game window or startup state is not ready for a snapshot.".into());
+        }
+        if self.error.is_some() {
+            return Err("The game has failed; no automatic snapshot was taken.".into());
+        }
+        if !self.field_mode && self.boot.state() != BootState::TitleScript {
+            return Err("There is no active field or title-script boundary to capture.".into());
+        }
+        if max_bytes == 0 {
+            return Err("The playtest capture byte budget is exhausted.".into());
+        }
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or("There is no playback session to capture.")?;
+        let status = runtime.status();
+        if status.preparation_pending
+            || status.first_picture_pending.is_some()
+            || status.settings_request.is_some()
+            || !self.state_io.automatic_boundary_ready(
+                &status.phase,
+                status.unsupported_pause.is_some(),
+                !self.field_mode && self.title_picture_epoch.is_some(),
+            )
+        {
+            return Err(format!(
+                "The playback boundary is unavailable for an automatic snapshot: {:?}.",
+                status.phase
+            ));
+        }
+        let reply = runtime.capture_lycostate()?;
+        let capture = AutomaticCapture {
+            id,
+            path,
+            max_bytes,
+            epoch: runtime.epoch(),
+            generation: status.generation.0,
+            was_running: matches!(
+                status.phase,
+                PlaybackPhase::Playing | PlaybackPhase::Buffering { .. }
+            ),
+            started: Instant::now(),
+            previous_message: self.state_io.message.take(),
+        };
+        self.state_io.save_request = Some(runtime.request.clone());
+        self.state_io.capture = Some(reply);
+        self.state_io.automatic_capture = Some(capture);
+        self.state_io.busy = true;
+        self.state_io.saving = true;
+        self.state_io.message = Some("Capturing a playtest checkpoint…".into());
+        self.movies.sync_script_phase(Some(&PlaybackPhase::Paused));
+        self.ui_redraw_pending = true;
+        Ok(())
+    }
+
+    pub(super) fn take_automatic_state_result(&mut self) -> Option<AutomaticStateResult> {
+        self.state_io.automatic_result.take()
+    }
+
+    /// The exit path cannot paint a pending snapshot. Completed media is written
+    /// on its existing worker; unfinished snapshot/write work is reported honestly.
+    pub(super) fn finish_automatic_state_on_exit(&mut self) {
+        if self.state_io.automatic_capture.is_some() {
+            self.finish_automatic_state_capture(
+                "The game closed before the transcript and media snapshot completed; no state was written.".into(),
+            );
+        }
+        let resume_deadline = Instant::now() + Duration::from_secs(1);
+        while self.state_io.automatic_prepared_write.is_some() && Instant::now() < resume_deadline {
+            self.poll_prepared_automatic_state_write();
+            if self.state_io.automatic_prepared_write.is_some() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        if let Some(prepared) = self.state_io.automatic_prepared_write.take() {
+            self.state_io.automatic_result = Some(AutomaticStateResult {
+                id: prepared.capture.id,
+                result: Err("The game closed before playback confirmed its automatic snapshot was released; no state was written.".into()),
+            });
+        }
+        if let Some(write) = self.state_io.automatic_write.take() {
+            let result = match write.result.recv_timeout(AUTOMATIC_WRITE_EXIT_TIMEOUT) {
+                Ok(result) => result,
+                Err(mpsc::RecvTimeoutError::Timeout) => Err(
+                    "The game closed while the automatic state file worker was unfinished; capture completion is unconfirmed.".into(),
+                ),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err("The automatic state file worker disconnected before completion.".into())
+                }
+            };
+            self.state_io.automatic_result = Some(AutomaticStateResult {
+                id: write.id,
+                result,
+            });
+        }
+    }
+
+    fn automatic_capture_error(&self) -> Option<String> {
+        let capture = self.state_io.automatic_capture.as_ref()?;
+        if capture.started.elapsed() >= AUTOMATIC_CAPTURE_TIMEOUT {
+            return Some(format!(
+                "The automatic snapshot timed out after {} seconds while waiting for its transcript or exact picture/media; no state was written.",
+                AUTOMATIC_CAPTURE_TIMEOUT.as_secs()
+            ));
+        }
+        let Some(runtime) = &self.runtime else {
+            return Some(
+                "The playback session ended before the automatic snapshot; no state was written."
+                    .into(),
+            );
+        };
+        if runtime.epoch() != capture.epoch {
+            return Some(
+                "The playback runtime changed before the automatic snapshot; no state was written."
+                    .into(),
+            );
+        }
+        match runtime.game_status().phase {
+            PlaybackPhase::Failed { message } => Some(format!(
+                "Playback failed before the automatic snapshot: {message}; no state was written."
+            )),
+            PlaybackPhase::Stopped | PlaybackPhase::Completed | PlaybackPhase::Seeking { .. } => {
+                Some("Playback left the captured boundary before the automatic snapshot; no state was written.".into())
+            }
+            _ => None,
+        }
+    }
+
+    fn release_automatic_snapshot(&mut self, capture: &AutomaticCapture) -> Result<bool, String> {
+        self.state_io.busy = false;
+        self.state_io.capture = None;
+        self.state_io.frozen = None;
+        self.state_io.save_request = None;
+        self.state_io.save_media = None;
+        self.state_io.message = capture.previous_message.clone();
+        self.ui_redraw_pending = true;
+        let Some(runtime) = &self.runtime else {
+            return Ok(false);
+        };
+        let status = runtime.game_status();
+        let same_runtime =
+            runtime.epoch() == capture.epoch && runtime.status().generation.0 == capture.generation;
+        if same_runtime {
+            self.next_tick = Instant::now();
+        }
+        if automatic_resume_allowed(
+            capture.was_running,
+            same_runtime,
+            self.state_io.manual_pause,
+            self.settings_session.is_some() || self.error.is_some(),
+            status.unsupported_pause.is_some(),
+            &status.phase,
+        ) {
+            if let Err(error) = runtime.send(TransportCommand::Play) {
+                self.state_io.automatic_resume = Some((capture.epoch, capture.generation));
+                return Err(format!(
+                    "The automatic snapshot could not resume its playback: {error}"
+                ));
+            }
+            self.movies.sync_script_phase(Some(&PlaybackPhase::Playing));
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn poll_automatic_state_resume(&mut self) {
+        let Some((epoch, generation)) = self.state_io.automatic_resume else {
+            return;
+        };
+        let Some(runtime) = &self.runtime else {
+            self.state_io.automatic_resume = None;
+            return;
+        };
+        let status = runtime.game_status();
+        if runtime.epoch() != epoch
+            || runtime.status().generation.0 != generation
+            || status.unsupported_pause.is_some()
+            || matches!(
+                status.phase,
+                PlaybackPhase::Failed { .. }
+                    | PlaybackPhase::Stopped
+                    | PlaybackPhase::Completed
+                    | PlaybackPhase::Seeking { .. }
+                    | PlaybackPhase::Preparing
+                    | PlaybackPhase::Idle
+            )
+        {
+            self.state_io.automatic_resume = None;
+            return;
+        }
+        if self.state_io.manual_pause || self.settings_session.is_some() || self.error.is_some() {
+            self.state_io.automatic_resume = None;
+            return;
+        }
+        if runtime.send(TransportCommand::Play).is_ok() {
+            self.state_io.automatic_resume = None;
+            self.movies.sync_script_phase(Some(&PlaybackPhase::Playing));
+        }
+    }
+
+    fn finish_automatic_state_capture(&mut self, mut error: String) {
+        let Some(capture) = self.state_io.automatic_capture.take() else {
+            return;
+        };
+        if let Err(resume_error) = self.release_automatic_snapshot(&capture) {
+            error.push_str(&format!(" {resume_error}"));
+        }
+        eprintln!("playtest capture: {error}");
+        self.state_io.automatic_result = Some(AutomaticStateResult {
+            id: capture.id,
+            result: Err(error),
+        });
+    }
+
+    fn write_automatic_frozen_state(&mut self) {
+        let Some(capture) = self.state_io.automatic_capture.as_ref() else {
+            return;
+        };
+        let Some(runtime) = &self.runtime else {
+            self.finish_automatic_state_capture(
+                "The playback session disappeared before writing its snapshot.".into(),
+            );
+            return;
+        };
+        let status = runtime.status();
+        if runtime.epoch() != capture.epoch || status.generation.0 != capture.generation {
+            self.finish_automatic_state_capture("The runtime or playback generation changed while snapshot media was frozen; no state was written.".into());
+            return;
+        }
+        let (Some(transcript), Some(request), Some(mut media)) = (
+            self.state_io.frozen.take(),
+            self.state_io.save_request.take(),
+            self.state_io.save_media.take(),
+        ) else {
+            self.finish_automatic_state_capture(
+                "The automatic snapshot is missing its transcript, launch request, or host media."
+                    .into(),
+            );
+            return;
+        };
+        let mut boundary = self.playtest_boundary_context();
+        boundary.tick = Some(transcript.target_tick);
+        if status.boundary_map_tick.map(|tick| tick.0) != Some(transcript.target_tick) {
+            boundary.map = None;
+            boundary.map_tick = None;
+        }
+        media["playtest_capture"] = serde_json::json!({
+            "request_id": capture.id,
+            "epoch": capture.epoch,
+            "generation": transcript.generation,
+            "tick": transcript.target_tick,
+            "digest": transcript.target_digest,
+            "current_event": status.current_event,
+            "boundary_context": boundary,
+            "boundary_map": boundary.map,
+            "boundary_map_tick": boundary.map_tick,
+            "timing": "next_safe_boundary",
+        });
+        let Some(capture) = self.state_io.automatic_capture.take() else {
+            return;
+        };
+        // Release transport and media before hashing sources, compression,
+        // file creation, or any other state-file work begins.
+        let wait_for_resume = match self.release_automatic_snapshot(&capture) {
+            Ok(resuming) => resuming,
+            Err(error) => {
+                self.state_io.automatic_result = Some(AutomaticStateResult {
+                    id: capture.id,
+                    result: Err(error),
+                });
+                return;
+            }
+        };
+        self.state_io.automatic_prepared_write = Some(PreparedAutomaticWrite {
+            capture,
+            transcript,
+            request,
+            media,
+            wait_for_resume,
+            prepared_at: Instant::now(),
+            boundary,
+        });
+        self.poll_prepared_automatic_state_write();
+    }
+
+    fn poll_prepared_automatic_state_write(&mut self) {
+        let Some(prepared) = &self.state_io.automatic_prepared_write else {
+            return;
+        };
+        let resumed_or_stopped = !prepared.wait_for_resume
+            || self.state_io.manual_pause
+            || self.settings_session.is_some()
+            || self.error.is_some()
+            || self.runtime.as_ref().is_none_or(|runtime| {
+                if runtime.epoch() != prepared.capture.epoch {
+                    return true;
+                }
+                let status = runtime.game_status();
+                status.unsupported_pause.is_some()
+                    || matches!(
+                        status.phase,
+                        PlaybackPhase::Playing
+                            | PlaybackPhase::Buffering { .. }
+                            | PlaybackPhase::Failed { .. }
+                            | PlaybackPhase::Stopped
+                            | PlaybackPhase::Completed
+                    )
+            });
+        if !resumed_or_stopped {
+            if prepared.prepared_at.elapsed() >= AUTOMATIC_CAPTURE_TIMEOUT {
+                let Some(prepared) = self.state_io.automatic_prepared_write.take() else {
+                    return;
+                };
+                self.state_io.automatic_result = Some(AutomaticStateResult {
+                    id: prepared.capture.id,
+                    result: Err("Playback did not confirm its automatic snapshot pause was released within 12 seconds; no state file was written.".into()),
+                });
+            }
+            return;
+        }
+        let Some(prepared) = self.state_io.automatic_prepared_write.take() else {
+            return;
+        };
+        let PreparedAutomaticWrite {
+            capture,
+            transcript,
+            request,
+            media,
+            boundary,
+            ..
+        } = prepared;
+        let id = capture.id;
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("lycoris-playtest-state".into())
+            .spawn(move || {
+                let result = (|| -> std::io::Result<AutomaticStateArtifact> {
+                    let tick = transcript.target_tick;
+                    let digest = transcript.target_digest.clone();
+                    let state = LycoState::capture(&request, transcript, media)?;
+                    write_automatic_state(&capture.path, &state, capture.max_bytes)?;
+                    Ok(AutomaticStateArtifact {
+                        path: capture.path,
+                        tick,
+                        digest,
+                        boundary,
+                    })
+                })()
+                .map_err(|error| error.to_string());
+                let _ = tx.send(result);
+            });
+        match worker {
+            Ok(_) => self.state_io.automatic_write = Some(AutomaticWrite { id, result: rx }),
+            Err(error) => {
+                self.state_io.automatic_result = Some(AutomaticStateResult {
+                    id,
+                    result: Err(format!(
+                        "The automatic state file worker could not start: {error}"
+                    )),
+                })
+            }
+        }
+    }
+
+    fn poll_automatic_state_write(&mut self) {
+        self.poll_prepared_automatic_state_write();
+        let completed = self.state_io.automatic_write.as_ref().and_then(|write| {
+            match write.result.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => {
+                    Some(Err("The automatic state file worker disconnected.".into()))
+                }
+            }
+        });
+        if let Some(result) = completed {
+            let Some(write) = self.state_io.automatic_write.take() else {
+                return;
+            };
+            self.state_io.automatic_result = Some(AutomaticStateResult {
+                id: write.id,
+                result,
+            });
+            self.ui_redraw_pending = true;
+        }
+    }
+}
+
+fn automatic_resume_allowed(
+    was_running: bool,
+    same_epoch: bool,
+    manual_pause: bool,
+    host_blocked: bool,
+    accuracy_paused: bool,
+    phase: &PlaybackPhase,
+) -> bool {
+    was_running
+        && same_epoch
+        && !manual_pause
+        && !host_blocked
+        && !accuracy_paused
+        && matches!(
+            phase,
+            PlaybackPhase::Playing | PlaybackPhase::Paused | PlaybackPhase::Buffering { .. }
+        )
+}
+
+/// Publish a valid standard state once, without an overwrite or a partial
+/// destination. Its fresh staging directory is the only cleanup scope.
+fn write_automatic_state(
+    path: &std::path::Path,
+    state: &LycoState,
+    max_bytes: u64,
+) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("Automatic state path has no parent"))?;
+    if path.try_exists()? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "Automatic state path already exists; it will not be replaced",
+        ));
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(std::io::Error::other)?
+        .as_nanos();
+    let directory = parent.join(format!(
+        ".playtest-state-{}-{stamp}-{}",
+        std::process::id(),
+        STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&directory)?;
+    let staged = directory.join("state.lycostate");
+    let result = crate::lycostate::write(&staged, state)
+        .and_then(|()| publish_automatic_state(&staged, path, max_bytes));
+    // No recursive deletion: an unexpected file keeps its directory intact.
+    let _ = std::fs::remove_file(&staged);
+    let _ = std::fs::remove_dir(&directory);
+    result
+}
+
+fn publish_automatic_state(
+    staged: &std::path::Path,
+    path: &std::path::Path,
+    max_bytes: u64,
+) -> std::io::Result<()> {
+    let bytes = std::fs::metadata(staged)?.len();
+    if bytes > max_bytes {
+        return Err(std::io::Error::other(format!(
+            "Automatic state uses {bytes} bytes, exceeding its remaining {max_bytes}-byte budget"
+        )));
+    }
+    std::fs::hard_link(staged, path).map_err(|error| std::io::Error::new(error.kind(), format!("Could not atomically create the automatic state file (destination must be new and filesystem must support hard links): {error}")))
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/game_lycostate/tests.rs"]
+mod automatic_state_tests;
+
+impl Game {
     fn open_frozen_state_picker(&mut self) {
         let Some(transcript) = &self.state_io.frozen else {
             return;
         };
         let target = transcript.target_tick;
-        if !self.movies.script_picture_pending_or_owned()
+        if (!self.movies.script_picture_pending_or_owned() || self.presenter.native_video_active())
             && self.presenter.uploaded_tick() != Some(target)
         {
             if let Some(error) = self.presenter.picture_failure(target) {
@@ -496,10 +1100,21 @@ impl Game {
                     let _ =
                         runtime.fail_first_picture(self.presenter.epoch(), target, message.clone());
                 }
-                self.state_io.was_paused = true;
+                if self.state_io.automatic_capture.is_none() {
+                    self.state_io.was_paused = true;
+                }
                 self.finish_state_io(message);
                 return;
             }
+            self.ui_redraw_pending = true;
+            return;
+        }
+        if self.state_io.automatic_capture.is_some()
+            && self
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.game_status().first_picture_pending.is_some())
+        {
             self.ui_redraw_pending = true;
             return;
         }
@@ -509,6 +1124,12 @@ impl Game {
                 .presenter
                 .export_dissolve_media(window.surface.render_state())?;
             let movie = self.movies.capture_media_state()?;
+            if self.state_io.automatic_capture.is_some()
+                && self.movies.script_picture_pending_or_owned()
+                && movie.is_none()
+            {
+                return Err("The active script movie has no portable presented media snapshot; no movie frame was fabricated.".into());
+            }
             let audio_holds = self
                 .runtime
                 .as_ref()
@@ -519,6 +1140,9 @@ impl Game {
                 .map(|hold| (hold.tick, hold.frames))
                 .collect();
             let media = serde_json::to_value(MediaEnvelope {
+                native_visual: self
+                    .presenter
+                    .export_native_media(window.surface.render_state(), target)?,
                 dissolve,
                 movie,
                 audio_holds,
@@ -530,6 +1154,10 @@ impl Game {
             Err(error) => self.finish_state_io(format!("Could not capture state: {error}")),
             Ok(media) => {
                 self.state_io.save_media = Some(media);
+                if self.state_io.automatic_capture.is_some() {
+                    self.write_automatic_frozen_state();
+                    return;
+                }
                 if let Some(path) = self.state_io.automatic_destination.take() {
                     self.write_frozen_state(path);
                     return;
@@ -596,7 +1224,8 @@ impl Game {
                     self.ui_redraw_pending = true;
                     return;
                 }
-                if !self.movies.script_picture_pending_or_owned()
+                if (!self.movies.script_picture_pending_or_owned()
+                    || self.presenter.native_video_active())
                     && self.presenter.uploaded_tick() != Some(status.tick.0)
                 {
                     if let Some(error) = self.presenter.picture_failure(status.tick.0) {
@@ -626,6 +1255,9 @@ impl Game {
                     return;
                 }
                 self.state_io.restoring = None;
+                self.title_picture_epoch =
+                    std::mem::take(&mut self.state_io.restoring_title_picture)
+                        .then_some(runtime.epoch());
                 let resume = std::mem::take(&mut self.state_io.resume_startup)
                     && status.unsupported_pause.is_none();
                 self.state_io.was_paused = !resume;

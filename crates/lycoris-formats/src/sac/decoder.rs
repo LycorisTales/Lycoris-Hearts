@@ -1,5 +1,5 @@
 //! Frame-stage orchestration with explicit arithmetic and VU boundary state.
-use super::{EntropyHistory, Frame, ProbabilityModel, pass1, pass3};
+use super::{EntropyHistory, ExpandedChannels, Frame, ProbabilityModel, pass1, pass3};
 use std::io;
 
 pub struct Tables {
@@ -10,7 +10,7 @@ pub struct Tables {
 
 /// Values must come from verified host/VU setup. They are not stream-header
 /// defaults. Cross-channel register continuity remains the caller's obligation.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameParameters {
     pub gain: i16,
     pub pass1_entry_vf1: [[u32; 4]; 2],
@@ -23,6 +23,7 @@ pub struct State {
     pub synthesis: pass3::History,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedFrame {
     pub sequence: u16,
     /// Original packed channel blocks. No interleaving or device conversion.
@@ -72,6 +73,24 @@ impl State {
     ) -> io::Result<DecodedFrame> {
         let mut next = self.clone();
         let expanded = next.entropy.decode(model, *frame)?;
+        let result =
+            next.reconstruct_expanded(frame.sequence, &expanded, tables, parameters, arithmetic)?;
+        *self = next;
+        Ok(result)
+    }
+
+    /// Reuse the same reconstruction stages for an actually prepared producer
+    /// frame. Entropy is already owned by that producer and is not decoded again.
+    /// Both synthesis channels commit after success; arithmetic is caller-owned.
+    pub fn reconstruct_expanded(
+        &mut self,
+        sequence: u16,
+        expanded: &ExpandedChannels,
+        tables: &Tables,
+        parameters: &FrameParameters,
+        arithmetic: &mut impl pass3::VuPass3Arithmetic,
+    ) -> io::Result<DecodedFrame> {
+        let mut synthesis = self.synthesis.clone();
         let mut channels = [[0; 2048]; 2];
         for (channel, output) in channels.iter_mut().enumerate() {
             let mut zero = parameters.pass1_entry_vf1[channel];
@@ -93,18 +112,18 @@ impl State {
             let gain = super::gain::prepare(parameters.gain, arithmetic)?;
             let result = pass3::process(
                 &idct,
-                &next.synthesis.channels[channel],
+                &synthesis.channels[channel],
                 &tables.pass3,
                 gain,
                 parameters.pass3_entry_vf2[channel],
                 arithmetic,
             )?;
             *output = super::output::pack_channel(&result.words);
-            next.synthesis.channels[channel] = result.history;
+            synthesis.channels[channel] = result.history;
         }
-        *self = next;
+        self.synthesis = synthesis;
         Ok(DecodedFrame {
-            sequence: frame.sequence,
+            sequence,
             channels,
             entropy_bytes_consumed: expanded.entropy_bytes_consumed,
         })

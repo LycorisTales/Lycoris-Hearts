@@ -5,6 +5,155 @@ use std::{io, path::Path};
 
 #[test]
 #[ignore = "requires original USA game source through LYCORIS_GAME_PATH"]
+fn playtest3_map404_mist_relative_colour_acceleration_matches_native_storage() -> io::Result<()> {
+    use lycoris_engine::particles::{parameters::ColourAcceleration, step::FRAME_DT};
+
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH required"))?;
+    let (mut assets, build, _) = SourceAssets::open(Path::new(&path))?;
+    assert_eq!(build, lycoris_core::GameBuild::Usa);
+    let pack = assets
+        .map_particle_pack(404)?
+        .ok_or_else(|| io::Error::other("map404 particle source missing"))?;
+    assert_eq!(pack.source_address, "610/3~0");
+    let tree_slot = pack
+        .tree
+        .iter()
+        .position(|node| node.node_index == 70)
+        .ok_or_else(|| io::Error::other("map404 fog emitter missing"))?;
+    let parameters = &pack.tree[tree_slot].parameters;
+    assert_eq!((parameters.kind, parameters.renderer), (2, 3));
+    assert_eq!(
+        parameters.colour_accel_mode,
+        ColourAcceleration::RelativeToInitialSpeed
+    );
+    assert_eq!(parameters.colour_speed[3], 115.2);
+    assert_eq!(parameters.colour_accel[3], -1.92);
+    let mut world = ParticleWorld::new(31, 32);
+    let emitters = world.add_tree(&pack.tree)?;
+    for emitter in &mut world.emitters {
+        emitter.parameters.rate = 0.0;
+    }
+    let emitter = emitters[tree_slot];
+    let engine = world.emitters[emitter].engine;
+    assert_eq!(world.emit_now(emitter, 1, None), 1);
+    let slot = world.engines[engine].pool.live_slots().next().unwrap();
+    // Original Map404.p2s: native ColourTexture object15DBA0, element+70.w.
+    // This value is the coefficient multiplied by the sampled birth speed.
+    assert_eq!(
+        world.engines[engine].pool.colour_accel[slot][3].to_bits(),
+        0xc35d_2f19
+    );
+    let mut restored = world.clone();
+    let mut peak_alpha = 0.0_f32;
+    let mut death_tick = None;
+    for tick in 1..=120 {
+        world.tick(FRAME_DT);
+        restored.tick(FRAME_DT);
+        assert_eq!(world.report().events, restored.report().events);
+        assert_eq!(world.random().parts(), restored.random().parts());
+        assert_eq!(
+            world.engines[engine].pool.colour,
+            restored.engines[engine].pool.colour
+        );
+        peak_alpha = peak_alpha.max(world.engines[engine].pool.colour[slot][3]);
+        if !world.engines[engine].pool.is_alive(slot) {
+            death_tick = Some(tick);
+            break;
+        }
+    }
+    assert!((30.0..32.0).contains(&peak_alpha));
+    assert!(death_tick.is_some_and(|tick| (60..=64).contains(&tick)));
+    eprintln!(
+        "PLAYTEST3PARTICLE map=404 node=70 native_alpha_accel=-221.18398 peak_alpha={peak_alpha} death_tick={death_tick:?}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires original USA game source through LYCORIS_GAME_PATH"]
+fn playtest3_map404_plane_life_retires_at_the_world_boundary_after_motion() -> io::Result<()> {
+    use lycoris_engine::particles::{ParticleEvent, parameters::Life, step::DeathCause};
+
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH required"))?;
+    let (mut assets, build, _) = SourceAssets::open(Path::new(&path))?;
+    assert_eq!(build, lycoris_core::GameBuild::Usa);
+    let pack = assets
+        .map_particle_pack(404)?
+        .ok_or_else(|| io::Error::other("map404 particle source missing"))?;
+    assert_eq!(pack.source_address, "610/3~0");
+    let tree_slot = pack
+        .tree
+        .iter()
+        .position(|node| node.node_index == 68)
+        .ok_or_else(|| io::Error::other("map404 plane emitter missing"))?;
+    let node = &pack.tree[tree_slot];
+    assert_eq!(node.parameters.life, Life::Plane);
+    assert_eq!(node.parameters.life_param, 1438.0);
+    assert!(node.parameters.follow_node);
+    assert!(node.engine_matrix[3][1] < -670.0);
+    let mut world = ParticleWorld::new(31, 32);
+    let emitters = world.add_tree(&pack.tree)?;
+    for emitter in &mut world.emitters {
+        emitter.parameters.rate = 0.0;
+    }
+    let emitter = emitters[tree_slot];
+    let engine = world.emitters[emitter].engine;
+    assert_eq!(world.emit_now(emitter, 1, None), 1);
+    let slot = world.engines[engine]
+        .pool
+        .live_slots()
+        .next()
+        .ok_or_else(|| io::Error::other("plane source emitted no element"))?;
+    let world_y = |world: &ParticleWorld| {
+        let point = world.engines[engine].pool.position[slot];
+        let matrix = &world.engines[engine].matrix;
+        point[0] * matrix[0][1] + point[1] * matrix[1][1] + point[2] * matrix[2][1] + matrix[3][1]
+    };
+    assert!(world_y(&world) < node.parameters.life_param);
+
+    // Restore the full particle owner during the flight; both continuations
+    // must consume the same RNG and retire the same native slot.
+    for _ in 0..60 {
+        world.tick(1.0 / 60.0);
+    }
+    assert!(world.engines[engine].pool.is_alive(slot));
+    let mut restored = world.clone();
+    let mut crossed = None;
+    for tick in 61..=360 {
+        let previous_y = world_y(&world);
+        world.tick(1.0 / 60.0);
+        restored.tick(1.0 / 60.0);
+        assert_eq!(world.report().events, restored.report().events);
+        assert_eq!(world.random().parts(), restored.random().parts());
+        assert_eq!(world_y(&world), world_y(&restored));
+        let current_y = world_y(&world);
+        if world.report().events.iter().any(|event| {
+            matches!(event,
+            ParticleEvent::Died { engine: owner, slot: dead, cause: DeathCause::Plane }
+                if *owner == engine && *dead == slot)
+        }) {
+            assert!(previous_y < node.parameters.life_param);
+            assert!(current_y >= node.parameters.life_param);
+            assert!(!world.engines[engine].pool.is_alive(slot));
+            assert_eq!(world.engines[engine].pool.live(), 0);
+            crossed = Some((tick, previous_y, current_y));
+            break;
+        }
+        assert!(world.engines[engine].pool.is_alive(slot));
+        assert!(current_y < node.parameters.life_param);
+    }
+    let (tick, previous_y, current_y) = crossed
+        .ok_or_else(|| io::Error::other("native plane source never reached its death boundary"))?;
+    eprintln!(
+        "PLAYTEST3PARTICLE map=404 node=68 plane=1438 death_tick={tick} previous_world_y={previous_y} world_y={current_y}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires original USA game source through LYCORIS_GAME_PATH"]
 fn map_six_constructs_the_console_fireplace_pair() -> io::Result<()> {
     let path = std::env::var("LYCORIS_GAME_PATH").map_err(io::Error::other)?;
     let (mut assets, _, _) = SourceAssets::open(Path::new(&path))?;

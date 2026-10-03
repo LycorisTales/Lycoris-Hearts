@@ -425,6 +425,16 @@ pub(crate) struct SettingsSession {
 }
 
 impl SettingsSession {
+    pub fn bind_native_vibration(&mut self, enabled: bool) {
+        self.draft.game.vibration = enabled;
+        self.baseline.game.vibration = enabled;
+        self.configured_baseline.game.vibration = enabled;
+        self.opened_effective.game.vibration = enabled;
+        self.touched.remove(&SettingId::Vibration);
+    }
+    pub fn native_vibration_changed(&self) -> bool {
+        self.draft.game.vibration != self.baseline.game.vibration
+    }
     pub fn dirty(&self) -> bool {
         self.draft != self.baseline
             || self
@@ -1505,7 +1515,8 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
             target.app.preload_trigger_map = source.app.preload_trigger_map
         }
         SettingId::AccuracyPreview => target.app.accuracy_preview = source.app.accuracy_preview,
-        SettingId::Vibration | SettingId::BattleCamera => {}
+        SettingId::Vibration => target.game.vibration = source.game.vibration,
+        SettingId::BattleCamera => {}
     }
 }
 
@@ -1539,9 +1550,9 @@ fn default_capability(id: SettingId) -> SettingCapability {
         | SettingId::MessageFontPath => SettingCapability::deferred(
             "This preference applies when the next playback session is prepared.",
         ),
-        SettingId::Vibration => {
-            SettingCapability::unsupported("Controller motor support is not implemented.")
-        }
+        SettingId::Vibration => SettingCapability::unsupported(
+            "Vibration requires a native Camp caller and a selected controller with two-motor output.",
+        ),
         SettingId::BattleCamera => SettingCapability::unsupported(
             "Native battle-camera mode switching is not implemented.",
         ),

@@ -420,7 +420,7 @@ fn selector_8_matches_retained_ethereal_queen_gif_vertices() {
 #[ignore = "requires a DX12 wgpu adapter; run explicitly in the GPU gate"]
 fn production_scene_rgba_is_screen_linear_while_uv_remains_perspective_corrected()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut source = include_str!("../../src/scene_pass.wgsl").to_owned();
+    let mut source = super::scene_shader_source(1).into_owned();
     source.push_str(PROBE_FRAGMENT);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::DX12,

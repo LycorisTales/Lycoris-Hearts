@@ -78,6 +78,7 @@ use parameters::offsets as off;
 /// a spawn is the colour's.
 fn point_emitter() -> Payload {
     Payload::new()
+        .byte(off::KIND, 2) // ColorMove; volume is independently Point.
         .byte(off::RANGE_MODE, 0)
         .byte(off::LAUNCH_MODE, 0)
         .byte(off::ACCEL_MODE, 0)
@@ -383,6 +384,60 @@ fn colour_is_drawn_before_the_velocity_and_the_acceleration_after_it() -> io::Re
         parameters::ColourMode::Constant
     );
     assert_eq!(random.counts().fast, 10);
+    Ok(())
+}
+
+#[test]
+fn colour_acceleration_modes_use_sampled_initial_speed_without_extra_random_draws() -> io::Result<()>
+{
+    use parameters::ColourAcceleration;
+
+    let speed = [10.0, -20.0, 0.0, 115.2];
+    let ranges = [2.0, 4.0, 0.0, 0.0];
+    let coefficients = [-2.0, 3.0, 5.0, -1.92];
+    let seed = 0x2468_1357;
+    let mut reference = ReferenceLcg(seed);
+    let expected_speed: [f32; 4] =
+        std::array::from_fn(|lane| reference.ranged(speed[lane], ranges[lane]));
+    for (authored_mode, decoded_mode, expected_accel) in [
+        (0, ColourAcceleration::Constant, coefficients),
+        (
+            1,
+            ColourAcceleration::RelativeToInitialSpeed,
+            [
+                f32::from_bits(0xc1aa_e632),
+                f32::from_bits(0xc283_f6b2),
+                0.0,
+                // Supplied native Map404 element+70.w: scalar mul.s RTZ.
+                f32::from_bits(0xc35d_2f19),
+            ],
+        ),
+        (7, ColourAcceleration::ConstructorDefault, [0.0; 4]),
+    ] {
+        let parameters = point_emitter()
+            .byte(off::COLOUR_SPEED_MODE, 1)
+            .byte(off::COLOUR_ACCEL_MODE, authored_mode)
+            .vector(off::COLOUR_SPEED, speed)
+            .vector(off::COLOUR_SPEED_RANGE, ranges)
+            .vector(off::COLOUR_ACCEL, coefficients)
+            .decode()?;
+        assert_eq!(parameters.colour_accel_mode, decoded_mode);
+        let mut random = ParticleRandom::new(seed, 3);
+        let mut diagnostics = Vec::new();
+        let spawned = spawn::finish(
+            &parameters,
+            &spawn::BirthFrame::default(),
+            [0.0; 4],
+            [0.0; 4],
+            &mut random,
+            &mut diagnostics,
+        );
+        assert_eq!(spawned.colour_speed, expected_speed);
+        assert_eq!(spawned.colour_accel, expected_accel);
+        assert_eq!(random.counts(), DrawCounts { fast: 4, knuth: 0 });
+        assert_eq!(spawn::spawn_fast_draws(&parameters), 4);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
     Ok(())
 }
 
@@ -890,6 +945,247 @@ fn a_full_pool_reports_a_drop_in_order() -> io::Result<()> {
             },
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn plane_life_uses_world_y_and_includes_the_boundary() {
+    use lycoris_engine::particles::math::IDENTITY;
+    assert_eq!(
+        step::plane_death([0.0, -0.25, 0.0, 99.0], &IDENTITY, 0.0),
+        None
+    );
+    assert_eq!(
+        step::plane_death([0.0, 0.0, 0.0, 99.0], &IDENTITY, 0.0),
+        Some(DeathCause::Plane)
+    );
+    assert_eq!(
+        step::plane_death([0.0, 0.25, 0.0, 99.0], &IDENTITY, 0.0),
+        Some(DeathCause::Plane)
+    );
+    // USA 261CE4..261CF0 multiplies XYZ and adds the frame translation
+    // with vf0.w. Local Y and the position's auxiliary W are not the test.
+    let matrix = [
+        [0.0, 3.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 2.0, 0.0, 1.0],
+    ];
+    assert_eq!(
+        step::plane_death([2.0, -100.0, 0.0, 99.0], &matrix, 8.0),
+        Some(DeathCause::Plane)
+    );
+    assert_eq!(
+        step::plane_death([1.0, 100.0, 0.0, 99.0], &matrix, 8.0),
+        None
+    );
+    assert_eq!(
+        step::plane_death([0.0, f32::NAN, 0.0, 1.0], &IDENTITY, 0.0),
+        None
+    );
+}
+
+#[test]
+fn plane_death_runs_after_motion_and_releases_the_pool_slot() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::LIFE_MODE, 4)
+        .word(off::POOL_SIZE, 1)
+        .float(off::LIFE_PARAM, 102.0)
+        .vector(off::LAUNCH_BASE, [0.0, 120.0, 0.0, 0.0])
+        .decode()?;
+    let mut world = ParticleWorld::new(11, 12);
+    world.add_emitter(parameters, Vec::new(), LoopMode::Restart)?;
+    world.engines[0].matrix[3][1] = 100.0;
+    for _ in 0..2 {
+        assert_eq!(
+            world.tick(DT).events,
+            [
+                ParticleEvent::Born {
+                    engine: 0,
+                    emitter: 0,
+                    slot: 0
+                },
+                ParticleEvent::Died {
+                    engine: 0,
+                    slot: 0,
+                    cause: DeathCause::Plane
+                },
+            ]
+        );
+        assert_eq!(world.engines[0].pool.live(), 0);
+        assert_eq!(world.engines[0].pool.position[0][1], 2.0);
+    }
+    assert!(!world.diagnostics().contains(&Diagnostic::PlaneLifeUnported));
+    Ok(())
+}
+
+#[test]
+fn plane_death_frees_its_slot_before_a_same_pool_inherit_birth() -> io::Result<()> {
+    use lycoris_engine::particles::InheritBinding;
+    let parameters = point_emitter()
+        .byte(off::LIFE_MODE, 4)
+        .word(off::POOL_SIZE, 1)
+        .float(off::RATE, 0.0)
+        .float(off::LIFE_PARAM, 2.0)
+        .vector(off::LAUNCH_BASE, [0.0, 120.0, 0.0, 0.0])
+        .decode()?;
+    let mut world = ParticleWorld::new(11, 12);
+    world.add_emitter(parameters, Vec::new(), LoopMode::Restart)?;
+    world.engines[0].inherit = Some(InheritBinding {
+        emitter: 0,
+        count: 1,
+        flags: parameters::Inherit::POSITION,
+        cycle: 0.0,
+        speed_rate: 1.0,
+    });
+    assert_eq!(world.emit_now(0, 1, None), 1);
+    let events = world.tick(DT).events.clone();
+    assert!(events.contains(&ParticleEvent::Died {
+        engine: 0,
+        slot: 0,
+        cause: DeathCause::Plane
+    }));
+    assert!(events.contains(&ParticleEvent::Born {
+        engine: 0,
+        emitter: 0,
+        slot: 0
+    }));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ParticleEvent::Dropped { .. }))
+    );
+    assert_eq!(world.engines[0].pool.live(), 1);
+    assert_eq!(world.engines[0].pool.position[0][1], 2.0);
+    assert_eq!(
+        world.engines[0].pool.travel[0][3], 0.0,
+        "the inherited replacement must not run motion in its parent's pass"
+    );
+    let saved = world.clone();
+    let next = world.tick(DT).events.clone();
+    let expected = world.engines[0].pool.position[0];
+    world = saved;
+    assert_eq!(world.tick(DT).events, next);
+    assert_eq!(world.engines[0].pool.position[0], expected);
+    assert_eq!(world.engines[0].pool.live(), 1);
+    Ok(())
+}
+
+#[test]
+fn three_point_stream_vertices_keep_native_history_and_restore_it() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::RENDERER, 0)
+        .byte(off::CONNECTION, 3)
+        .word(off::POOL_SIZE, 1)
+        .float(off::LIFE_PARAM, 100.0)
+        .float(off::TAIL_ALPHA_STEP, 10.0)
+        .vector(off::COLOUR, [100.0, 120.0, 140.0, 128.0])
+        .vector(off::LAUNCH_BASE, [60.0, 0.0, 0.0, 0.0])
+        .decode()?;
+    let mut world = ParticleWorld::new(11, 12);
+    world.add_emitter(parameters, Vec::new(), LoopMode::Restart)?;
+    world.engines[0].matrix[3][0] = 10.0;
+    world.tick(DT);
+    world.tick(DT);
+    let mut stream = Vec::new();
+    world.world_sprite_elements(20, &mut stream);
+    assert_eq!(stream.len(), 3);
+    assert_eq!(
+        stream.iter().map(|p| p.position[0]).collect::<Vec<_>>(),
+        [12.0, 11.0, 10.0]
+    );
+    // Preprocedure copies old tail1 alpha, then decrements tail2 by 2*step.
+    assert_eq!(
+        stream.iter().map(|p| p.colour[3]).collect::<Vec<_>>(),
+        [128.0, 118.0, 98.0]
+    );
+    let retained = world.clone();
+    let first = world.tick(DT).events.clone();
+    world.world_sprite_elements(20, &mut stream);
+    let expected = stream.clone();
+    world = retained;
+    assert_eq!(world.tick(DT).events, first);
+    world.world_sprite_elements(20, &mut stream);
+    assert_eq!(stream, expected);
+    Ok(())
+}
+
+#[test]
+fn native_point_history_shifts_alpha_and_position_but_keeps_birth_rgb() -> io::Result<()> {
+    let mut pool = Pool::new(1)?;
+    pool.configure_trails(2)?;
+    let slot = pool
+        .allocate()
+        .ok_or_else(|| io::Error::other("empty pool did not allocate"))?;
+    pool.position[slot] = [1.0, 2.0, 3.0, 1.0];
+    pool.colour[slot] = [10.0, 20.0, 30.0, 128.0];
+    pool.initialize_trail(slot);
+    pool.advance_trail(slot, 10.0);
+    pool.position[slot] = [4.0, 5.0, 6.0, 1.0];
+    pool.colour[slot] = [100.0, 110.0, 120.0, 80.0];
+    pool.advance_trail(slot, 10.0);
+    assert_eq!(pool.trails[slot][0].position, [4.0, 5.0, 6.0, 1.0]);
+    assert_eq!(pool.trails[slot][1].position, [1.0, 2.0, 3.0, 1.0]);
+    assert_eq!(pool.trails[slot][0].colour, [10.0, 20.0, 30.0, 70.0]);
+    assert_eq!(pool.trails[slot][1].colour, [10.0, 20.0, 30.0, 98.0]);
+    Ok(())
+}
+
+#[test]
+fn move_only_point_elements_ignore_authored_colour_speed_and_acceleration() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::KIND, 1)
+        .byte(off::RENDERER, 0)
+        .byte(off::CONNECTION, 3)
+        .word(off::POOL_SIZE, 1)
+        .float(off::LIFE_PARAM, 100.0)
+        .vector(off::COLOUR, [100.0, 120.0, 140.0, 128.0])
+        .vector(off::COLOUR_SPEED, [60.0, 120.0, 180.0, -240.0])
+        .vector(off::COLOUR_ACCEL, [1000.0; 4])
+        .decode()?;
+    let mut world = ParticleWorld::new(11, 12);
+    world.add_emitter(parameters, Vec::new(), LoopMode::Restart)?;
+    assert!(!world.engines[0].has_colour);
+    for _ in 0..3 {
+        world.tick(DT);
+    }
+    assert_eq!(
+        world.engines[0].pool.colour[0],
+        [100.0, 120.0, 140.0, 128.0]
+    );
+    assert_eq!(
+        world.engines[0].pool.colour_speed[0],
+        [60.0, 120.0, 180.0, -240.0]
+    );
+    Ok(())
+}
+
+#[test]
+fn broad_line_history_keeps_birth_rgb_while_head_integrates_colour() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::RENDERER, 2)
+        .byte(off::CONNECTION, 2)
+        .word(off::POOL_SIZE, 1)
+        .float(off::LIFE_PARAM, 100.0)
+        .vector(off::COLOUR, [10.0, 20.0, 30.0, 128.0])
+        .vector(off::COLOUR_SPEED, [60.0, 120.0, 180.0, -60.0])
+        .decode()?;
+    let mut world = ParticleWorld::new(31, 32);
+    world.add_emitter(parameters, Vec::new(), LoopMode::Restart)?;
+    world.tick(DT);
+    let retained = world.clone();
+    let events = world.tick(DT).events.clone();
+    let mut stream = Vec::new();
+    world.world_sprite_elements(20, &mut stream);
+    assert_eq!(stream.len(), 1, "a BROADLINE tail belongs to its head row");
+    assert_eq!(stream[0].element_colour, [12.0, 24.0, 36.0, 126.0]);
+    assert_eq!(stream[0].previous_colour, [10.0, 20.0, 30.0, 127.0]);
+    assert_eq!(world.engines[0].pool.trails[0].len(), 1);
+    let expected = stream.clone();
+    world = retained;
+    assert_eq!(world.tick(DT).events, events);
+    world.world_sprite_elements(20, &mut stream);
+    assert_eq!(stream, expected);
     Ok(())
 }
 

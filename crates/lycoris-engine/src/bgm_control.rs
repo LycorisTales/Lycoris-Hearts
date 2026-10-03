@@ -1,0 +1,2116 @@
+//! Pure USA CRadiSound/CSoundManager BGM control. Source work is receipt-owned;
+//! neither an endpoint nor elapsed EE Runs can manufacture played readiness.
+
+use crate::bgm_source::{BgmBoundary, BgmBoundaryKind, BgmToken};
+use crate::camera_runtime::r5900;
+use std::{fmt, mem};
+
+pub const MUSIC_COUNT: u32 = 134;
+pub const MUSIC_DISK_BASE: u32 = 41;
+pub const MUSIC_MASTER_VOLUME: i32 = 0x4000;
+pub const PLAYBACK_RAMP_TARGET: i32 = 127;
+pub const PLAYBACK_RAMP_DIVISOR: i32 = 128;
+pub const MAX_BGM_COMMANDS: usize = 32;
+pub const MAX_BGM_EFFECTS: usize = 32;
+pub const MAX_BGM_RETIRED: usize = 32;
+
+pub fn music_disk_index(music: u32) -> Option<u32> {
+    (1..=MUSIC_COUNT)
+        .contains(&music)
+        .then_some(MUSIC_DISK_BASE + music)
+}
+
+pub fn music_volume_register(volume: i32, master: i32) -> i32 {
+    let x = master.wrapping_mul(volume);
+    let hi = (i64::from(0x8001_0003u32 as i32) * i64::from(x)) >> 32;
+    let value = ((hi + i64::from(x)) >> 14) + i64::from((x as u32) >> 31);
+    value.clamp(0, 0x7fff) as i32
+}
+
+/// USA 2DD390 reads the selected WorldClock counter as an unsigned word.
+/// The -1 result outside both strict windows is a native sentinel: idle
+/// leaves the register alone, while an accepted phase6 Play uses full volume.
+/// No sampled clock/factor is retained by CRadiSound; WorldClock owns it.
+pub fn music_world_clock_factor(selected_clock_word: u32) -> f32 {
+    let minute = (selected_clock_word % crate::world::clock::DAY_TICKS as u32)
+        / crate::world::clock::MINUTE_TICKS as u32;
+    let delta = if minute > 390 && minute < 420 {
+        minute - 390
+    } else if minute > 1080 && minute < 1110 {
+        minute - 1080
+    } else {
+        return -1.0;
+    };
+    // The soft-double comparisons/subtraction are exact for these integers.
+    // 2DD490/2DD4A4 and 2DD538/2DD53C then use separate EE mul.s/sub.s.
+    r5900::sub(1.0, r5900::mul(f32::from_bits(0x3d08_8889), delta as f32)).max(0.0)
+}
+
+fn factor_volume(volume: i32, factor: f32) -> i32 {
+    // Both consumers load the bank/pending volume with lhu, followed by
+    // cvt.s.w, mul.s and truncating cvt.w.s. All results fit signed i32.
+    r5900::mul(f32::from(volume as u16), factor) as i32
+}
+
+pub fn stream_header_gain(register: i32, ramp: i32) -> i16 {
+    let product = i64::from(register) * i64::from(ramp);
+    (product / i64::from(PLAYBACK_RAMP_DIVISOR.max(1)))
+        .clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BgmInfo {
+    pub bank: i32,
+    pub music: u32,
+    pub volume: i32,
+    pub field_08: u32,
+    /// Native PlayMusic fade-in duration, forwarded as request+8 (Csd lhu).
+    pub field_0c: u32,
+    pub flags: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BgmRequest {
+    Set(BgmInfo),
+    Play { bank: i32 },
+    Stop { bank: i32, fade: u32 },
+    Pause { bank: i32, fade: u32 },
+    Volume { bank: i32, volume: i32, time: i32 },
+}
+
+impl BgmRequest {
+    pub fn decode(opcode: u8, argument: u8, operands: &[i64]) -> Option<Self> {
+        let bank = i32::from(argument & 3);
+        let word = |index: usize| operands.get(index).map(|value| *value as u32);
+        match opcode {
+            0x70 => {
+                let word0 = word(0)?;
+                let word1 = word(1).unwrap_or(0);
+                Some(Self::Set(BgmInfo {
+                    bank,
+                    music: word0 & 0xffff,
+                    volume: ((word0 >> 16) & 0x7fff) as i32,
+                    field_08: word1 & 0xffff,
+                    field_0c: word1 >> 16,
+                    flags: u32::from(argument & 0x40 != 0) | (u32::from(argument & 0x80 != 0) << 1),
+                }))
+            }
+            0x71 => Some(Self::Play { bank }),
+            0x72 => {
+                let fade = word(0)? & 0xffff;
+                Some(if argument & 0x80 != 0 {
+                    Self::Pause { bank, fade }
+                } else {
+                    Self::Stop { bank, fade }
+                })
+            }
+            0x73 => {
+                let word0 = word(0)?;
+                Some(Self::Volume {
+                    bank,
+                    volume: (word0 & 0xffff) as i32,
+                    time: (word0 >> 16) as i32,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn opcode(&self) -> u8 {
+        match self {
+            Self::Set(_) => 0x70,
+            Self::Play { .. } => 0x71,
+            Self::Stop { .. } | Self::Pause { .. } => 0x72,
+            Self::Volume { .. } => 0x73,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BgmBank {
+    pub flags: u32,
+    pub music: u32,
+    pub volume: i32,
+    pub field_08: u32,
+    pub field_0c: u32,
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BgmPending {
+    pub bank: i32,
+    pub music: u32,
+    pub volume: i32,
+    pub field_08: u32,
+    pub field_0c: u32,
+    pub flags: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VolumeRamp {
+    pub elapsed: f32,
+    pub duration: f32,
+    pub from: f32,
+    pub to: f32,
+    pub from_register: bool,
+}
+
+impl Default for VolumeRamp {
+    fn default() -> Self {
+        Self {
+            elapsed: -1.0,
+            duration: 0.0,
+            from: 0.0,
+            to: 0.0,
+            from_register: false,
+        }
+    }
+}
+impl VolumeRamp {
+    pub fn running(&self) -> bool {
+        self.elapsed >= 0.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VolumeRampBits {
+    pub elapsed: u32,
+    pub duration: u32,
+    pub from: u32,
+    pub to: u32,
+    pub from_register: bool,
+}
+impl From<VolumeRamp> for VolumeRampBits {
+    fn from(ramp: VolumeRamp) -> Self {
+        Self {
+            elapsed: ramp.elapsed.to_bits(),
+            duration: ramp.duration.to_bits(),
+            from: ramp.from.to_bits(),
+            to: ramp.to.to_bits(),
+            from_register: ramp.from_register,
+        }
+    }
+}
+impl From<VolumeRampBits> for VolumeRamp {
+    fn from(ramp: VolumeRampBits) -> Self {
+        Self {
+            elapsed: f32::from_bits(ramp.elapsed),
+            duration: f32::from_bits(ramp.duration),
+            from: f32::from_bits(ramp.from),
+            to: f32::from_bits(ramp.to),
+            from_register: ramp.from_register,
+        }
+    }
+}
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BgmPhase {
+    Idle = 0,
+    FadeOld = 1,
+    WaitRampAndStop = 2,
+    ReleaseOld = 3,
+    PreparePending = 4,
+    AwaitFile = 5,
+    AdmitPending = 6,
+    AwaitPlayedPublication = 7,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QualifiedBgmInit {
+    pub version: u32,
+    pub manager_disabled: bool,
+    pub ring_bytes: u32,
+    pub prepared_capacity: u8,
+}
+impl QualifiedBgmInit {
+    /// Shape of the qualified USA InitSoundManager payload; source/catalog
+    /// qualification is a separate provider admission, not implied here.
+    pub fn usa_small_ring(manager_disabled: bool) -> Self {
+        Self {
+            version: 1,
+            manager_disabled,
+            ring_bytes: 0x18000,
+            prepared_capacity: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BgmOrigin {
+    pub session: u64,
+    pub tick: u64,
+    pub order: u32,
+    pub serial: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BgmSourceCommand {
+    EnsurePrepared {
+        token: BgmToken,
+        music: u32,
+    },
+    Play {
+        token: BgmToken,
+        music: u32,
+        /// Legacy name for native request+8 fade-in duration, not a byte seek.
+        start_offset: u32,
+        resume: bool,
+        /// Native fade duration to target127: zero reaches full level on the
+        /// first IOP wake; producer Pop uses sixty wakes from level0. This is
+        /// a duration, never the requested/current volume register or gain.
+        ramp: u16,
+    },
+    Stop {
+        token: BgmToken,
+        handle: i32,
+        fade: u16,
+    },
+    Push {
+        token: BgmToken,
+        handle: i32,
+    },
+    SetRegister {
+        register: i32,
+    },
+    QueryPlayed {
+        token: BgmToken,
+        handle: i32,
+    },
+    RequestLiveness {
+        token: BgmToken,
+        handle: i32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StampedBgmSourceCommand {
+    pub serial: u64,
+    pub origin: BgmOrigin,
+    pub boundary: BgmBoundary,
+    pub command: BgmSourceCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BgmReceiptKind {
+    Prepared { music: u32 },
+    RequestAdmission { accepted: bool },
+    PlayReply { handle: i32 },
+    Liveness { playing: bool },
+    QuerySample { value: u32 },
+    QueryComplete,
+    SourceRetired,
+    Unsupported { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgmReceipt {
+    pub serial: u64,
+    pub token: BgmToken,
+    pub command_serial: Option<u64>,
+    pub boundary: BgmBoundary,
+    pub kind: BgmReceiptKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BgmEffect {
+    Register { register: i32 },
+    Push { handle: i32 },
+    PlayAccepted { bank: i32, music: u32, resume: bool },
+    StopAccepted { selector: i32, fade: u16 },
+    ReleaseBank { bank: i32 },
+    Reset { previous_reset: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StampedBgmEffect {
+    pub effect_serial: u64,
+    pub origin: BgmOrigin,
+    pub boundary: BgmBoundary,
+    pub token: Option<BgmToken>,
+    pub effect: BgmEffect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BgmCommandOutcome {
+    Accepted,
+    Ignored,
+    Refused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgmUnsupported {
+    pub reason: String,
+}
+impl fmt::Display for BgmUnsupported {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.reason.fmt(formatter)
+    }
+}
+impl std::error::Error for BgmUnsupported {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgmReceiptError {
+    pub reason: String,
+}
+impl fmt::Display for BgmReceiptError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.reason.fmt(formatter)
+    }
+}
+impl std::error::Error for BgmReceiptError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgmManagerSlot {
+    pub music: u32,
+    pub token: BgmToken,
+    pub origin: BgmOrigin,
+    pub handle: Option<i32>,
+    pub request_admitted: bool,
+    pub play_command: Option<u64>,
+    pub liveness: Option<bool>,
+    pub liveness_command: Option<u64>,
+    pub source_retired: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgmPlayedQuery {
+    pub token: BgmToken,
+    pub command_serial: u64,
+    pub admitted: bool,
+    pub sampled: Option<u32>,
+    pub completed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BgmRetainedSelection {
+    pub music: u32,
+    pub token: BgmToken,
+}
+
+/// An immutable-source preparation completion, not an admitted IOP lifetime.
+/// A superseded pending selector still owns this exact callback until it arrives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgmPreparationCallback {
+    pub token: BgmToken,
+    pub music: u32,
+    pub command_serial: u64,
+    pub origin: BgmOrigin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgmEeManagerSnapshot {
+    pub slots: Vec<BgmManagerSlot>,
+    pub pending_count: u32,
+    pub admitted_count: u32,
+    pub selected_slot: i32,
+    pub task: u8,
+    pub busy: bool,
+    pub disabled: bool,
+    pub music: u32,
+    pub start_offset: u32,
+    pub last_handle: i32,
+    pub retained: Option<BgmRetainedSelection>,
+    pub query: Option<BgmPlayedQuery>,
+    pub returned_played: u32,
+    pub published_played: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgmControlSnapshot {
+    pub profile: QualifiedBgmInit,
+    pub banks: [BgmBank; 3],
+    pub pending: Option<BgmPending>,
+    pub active_bank: i32,
+    pub phase: BgmPhase,
+    pub bank2_owns: bool,
+    pub ramp: VolumeRampBits,
+    pub register: i32,
+    pub master: i32,
+    pub reset_id: u64,
+    pub manager: BgmEeManagerSnapshot,
+    pub bank_tokens: [Option<BgmToken>; 3],
+    pub pending_token: Option<BgmToken>,
+    pub pending_origin: BgmOrigin,
+    pub ramp_origin: BgmOrigin,
+    pub prepared: Vec<(BgmToken, u32)>,
+    pub preparation_callbacks: Vec<BgmPreparationCallback>,
+    pub retired: Vec<BgmToken>,
+    pub commands: Vec<StampedBgmSourceCommand>,
+    pub effects: Vec<StampedBgmEffect>,
+    pub next_serial: u64,
+    pub next_incarnation: u64,
+    pub last_receipt: u64,
+    pub last_boundary: BgmBoundary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgmControlStep {
+    pub commands: Vec<StampedBgmSourceCommand>,
+    pub effects: Vec<StampedBgmEffect>,
+    pub snapshot: BgmControlSnapshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgmController {
+    state: BgmControlSnapshot,
+}
+
+fn unsupported(reason: impl Into<String>) -> BgmUnsupported {
+    BgmUnsupported {
+        reason: reason.into(),
+    }
+}
+fn receipt_error(reason: impl Into<String>) -> BgmReceiptError {
+    BgmReceiptError {
+        reason: reason.into(),
+    }
+}
+
+impl BgmController {
+    pub fn new(profile: QualifiedBgmInit) -> Result<Self, BgmUnsupported> {
+        if profile.version != 1 || profile.ring_bytes != 0x18000 || profile.prepared_capacity != 3 {
+            return Err(unsupported(
+                "BGM init profile is not the qualified USA small-ring profile",
+            ));
+        }
+        Ok(Self {
+            state: BgmControlSnapshot {
+                profile,
+                banks: [BgmBank::default(); 3],
+                pending: None,
+                active_bank: -1,
+                phase: BgmPhase::Idle,
+                bank2_owns: false,
+                ramp: VolumeRamp::default().into(),
+                register: 0,
+                master: MUSIC_MASTER_VOLUME,
+                reset_id: 1,
+                manager: BgmEeManagerSnapshot {
+                    slots: Vec::new(),
+                    pending_count: 0,
+                    admitted_count: 0,
+                    selected_slot: -1,
+                    task: 0,
+                    busy: false,
+                    disabled: profile.manager_disabled,
+                    music: 0,
+                    start_offset: 0,
+                    last_handle: 0,
+                    retained: None,
+                    query: None,
+                    returned_played: 0,
+                    published_played: 0,
+                },
+                bank_tokens: [None; 3],
+                pending_token: None,
+                pending_origin: BgmOrigin::default(),
+                ramp_origin: BgmOrigin::default(),
+                prepared: Vec::new(),
+                preparation_callbacks: Vec::new(),
+                retired: Vec::new(),
+                commands: Vec::new(),
+                effects: Vec::new(),
+                next_serial: 1,
+                next_incarnation: 1,
+                last_receipt: 0,
+                last_boundary: BgmBoundary::default(),
+            },
+        })
+    }
+    pub fn snapshot(&self) -> BgmControlSnapshot {
+        self.state.clone()
+    }
+    pub fn restore(&mut self, saved: &BgmControlSnapshot) -> Result<(), BgmReceiptError> {
+        saved.validate()?;
+        if saved.profile != self.state.profile {
+            return Err(receipt_error("BGM restore profile differs"));
+        }
+        self.state = saved.clone();
+        Ok(())
+    }
+    pub fn playing(&self) -> i32 {
+        self.state.active_bank
+    }
+    pub fn active_bank(&self) -> i32 {
+        self.playing()
+    }
+    pub fn phase(&self) -> BgmPhase {
+        self.state.phase
+    }
+    pub fn bank(&self, bank: i32) -> Option<&BgmBank> {
+        self.state.bank(bank)
+    }
+    pub fn current_music(&self) -> Option<u32> {
+        self.state.current_music()
+    }
+    pub fn bank2_owns(&self) -> bool {
+        self.state.bank2_owns
+    }
+    pub fn register(&self) -> i32 {
+        self.state.register
+    }
+    pub fn ramp(&self) -> VolumeRamp {
+        self.state.ramp.into()
+    }
+    pub fn pending(&self) -> Option<BgmPending> {
+        self.state.pending
+    }
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        self.state.fold_digest(word);
+    }
+    pub fn retained_bytes(&self) -> usize {
+        self.state.retained_bytes()
+    }
+    pub fn trigger_holds(&self, flags: u16) -> Result<bool, BgmUnsupported> {
+        Ok(self.state.phase != BgmPhase::Idle || (flags == 0 && self.state.active_bank >= 0))
+    }
+    pub fn take_step(&mut self) -> BgmControlStep {
+        let commands = mem::take(&mut self.state.commands);
+        let effects = mem::take(&mut self.state.effects);
+        BgmControlStep {
+            commands,
+            effects,
+            snapshot: self.snapshot(),
+        }
+    }
+    /// The represented Camp Stack route saves/restores SE only. PauseBgm owns
+    /// the distinct native PushMusic call; duplicating it here rewinds music.
+    pub fn stack(
+        &mut self,
+        _pushed: bool,
+        _fade: u32,
+        _origin: BgmOrigin,
+    ) -> Result<BgmCommandOutcome, BgmUnsupported> {
+        Ok(BgmCommandOutcome::Ignored)
+    }
+
+    pub fn request(
+        &mut self,
+        request: BgmRequest,
+        origin: BgmOrigin,
+    ) -> Result<BgmCommandOutcome, BgmUnsupported> {
+        let mut candidate = self.clone();
+        candidate.state.last_boundary = candidate.state.last_boundary.with_ee_tick(origin.tick);
+        candidate.state.last_boundary.kind = BgmBoundaryKind::Command;
+        let outcome = candidate.request_inner(request, origin)?;
+        *self = candidate;
+        Ok(outcome)
+    }
+    fn request_inner(
+        &mut self,
+        request: BgmRequest,
+        origin: BgmOrigin,
+    ) -> Result<BgmCommandOutcome, BgmUnsupported> {
+        match request {
+            BgmRequest::Set(info) => {
+                let Some(index) = bank_index(info.bank) else {
+                    return Ok(BgmCommandOutcome::Ignored);
+                };
+                if self.playing() != info.bank {
+                    self.state.banks[index] = BgmBank {
+                        flags: info.flags,
+                        music: info.music,
+                        volume: info.volume,
+                        field_08: info.field_08,
+                        field_0c: info.field_0c,
+                        paused: self.state.banks[index].paused,
+                    };
+                } else {
+                    let pending_bank = self.state.pending.map_or(-1, |pending| pending.bank);
+                    if pending_bank != -1 && pending_bank != info.bank {
+                        self.state.banks[index].music = info.music;
+                        self.state.banks[index].field_08 = info.field_08;
+                        self.state.banks[index].field_0c = info.field_0c;
+                        self.state.banks[index].flags = info.flags;
+                        if self.state.banks[index].volume != info.volume {
+                            self.volume(info.bank, info.volume, info.field_08 as i32, origin)?;
+                        }
+                    } else if self.state.banks[index].music != info.music {
+                        self.set_pending(
+                            BgmPending {
+                                bank: info.bank,
+                                music: info.music,
+                                volume: info.volume,
+                                field_08: info.field_08,
+                                field_0c: info.field_0c,
+                                flags: info.flags,
+                            },
+                            origin,
+                        )?;
+                        self.state.bank2_owns = info.bank == 2;
+                        self.state.banks[index].music = info.music;
+                        self.state.banks[index].volume = info.volume;
+                    } else {
+                        if self.state.banks[index].volume != info.volume {
+                            self.volume(info.bank, info.volume, info.field_08 as i32, origin)?;
+                        }
+                        self.state.banks[index].field_08 = info.field_08;
+                        self.state.banks[index].field_0c = info.field_0c;
+                        self.state.banks[index].flags = info.flags;
+                    }
+                }
+            }
+            BgmRequest::Play { bank } => {
+                let Some(index) = bank_index(bank) else {
+                    return Ok(BgmCommandOutcome::Ignored);
+                };
+                if self.playing() == bank || (bank != 2 && self.state.bank2_owns) {
+                    return Ok(BgmCommandOutcome::Ignored);
+                }
+                let record = self.state.banks[index];
+                self.set_pending(
+                    BgmPending {
+                        bank,
+                        music: record.music,
+                        volume: record.volume,
+                        field_08: record.field_08,
+                        field_0c: record.field_0c,
+                        flags: record.flags,
+                    },
+                    origin,
+                )?;
+                self.state.bank2_owns = bank == 2;
+            }
+            BgmRequest::Stop { bank, fade } => {
+                return self.stop_bank(bank, fade, origin);
+            }
+            BgmRequest::Pause { bank, fade } => {
+                let bank = if bank < 0 { self.playing() } else { bank };
+                let Some(index) = bank_index(bank) else {
+                    return Ok(BgmCommandOutcome::Ignored);
+                };
+                if bank != self.playing() {
+                    return Ok(BgmCommandOutcome::Ignored);
+                }
+                for other in 0..3 {
+                    if other != index && self.state.banks[other].paused {
+                        self.stop_bank(other as i32, fade, origin)?;
+                    }
+                }
+                if !self.state.manager.disabled {
+                    let slot = self
+                        .selected_slot()
+                        .cloned()
+                        .ok_or_else(|| unsupported("PauseBgm has no qualified source slot"))?;
+                    let handle = slot.handle.filter(|handle| *handle > 0).ok_or_else(|| {
+                        unsupported("PauseBgm source play callback is not admitted")
+                    })?;
+                    self.command(
+                        origin,
+                        BgmSourceCommand::Push {
+                            token: slot.token,
+                            handle,
+                        },
+                    )?;
+                    self.effect(origin, Some(slot.token), BgmEffect::Push { handle })?;
+                    self.state.manager.retained = Some(BgmRetainedSelection {
+                        music: self.state.manager.music,
+                        token: slot.token,
+                    });
+                }
+                self.state.banks[index].paused = true;
+                return self.stop_bank(bank, fade, origin);
+            }
+            BgmRequest::Volume { bank, volume, time } => {
+                return self.volume(bank, volume, time, origin);
+            }
+        }
+        Ok(BgmCommandOutcome::Accepted)
+    }
+    fn set_pending(
+        &mut self,
+        pending: BgmPending,
+        origin: BgmOrigin,
+    ) -> Result<(), BgmUnsupported> {
+        // Native repeatedly writes the one pending record before phase6 can
+        // accept it. Volume/fade/flag2 updates do not replace its source bytes.
+        // Recreating this token on each equivalent Play loses the actual
+        // preparation callback before Sound can use it and starves admission.
+        let same_source = self.state.pending.is_some_and(|current| {
+            current.bank == pending.bank
+                && current.music == pending.music
+                && current.flags & 1 == pending.flags & 1
+        });
+        if !same_source {
+            self.discard_pending_preparation();
+        }
+        self.state.pending = Some(pending);
+        self.state.pending_origin = origin;
+        Ok(())
+    }
+    fn discard_pending_preparation(&mut self) {
+        if let Some(token) = self.state.pending_token.take() {
+            self.state.prepared.retain(|(owner, _)| *owner != token);
+            // EnsurePrepared never creates an IOP owner. Completed preparation
+            // is now forgotten; an outstanding exact callback remains in the
+            // debt list until Prepared, not an impossible SourceRetired reply.
+        }
+    }
+    fn stop_bank(
+        &mut self,
+        bank: i32,
+        fade: u32,
+        origin: BgmOrigin,
+    ) -> Result<BgmCommandOutcome, BgmUnsupported> {
+        let bank = if bank < 0 { self.playing() } else { bank };
+        let Some(index) = bank_index(bank) else {
+            return Ok(BgmCommandOutcome::Ignored);
+        };
+        if bank == self.playing() {
+            self.set_pending(
+                BgmPending {
+                    bank,
+                    music: 0,
+                    volume: 0,
+                    field_08: fade,
+                    field_0c: 0,
+                    flags: 0,
+                },
+                origin,
+            )?;
+        } else {
+            self.state.banks[index] = BgmBank::default();
+        }
+        if bank == 2 {
+            self.state.bank2_owns = false;
+        }
+        Ok(BgmCommandOutcome::Accepted)
+    }
+    fn volume(
+        &mut self,
+        bank: i32,
+        volume: i32,
+        time: i32,
+        origin: BgmOrigin,
+    ) -> Result<BgmCommandOutcome, BgmUnsupported> {
+        let bank = if bank < 0 { self.playing() } else { bank };
+        let Some(index) = bank_index(bank) else {
+            return Ok(BgmCommandOutcome::Ignored);
+        };
+        let volume = volume & 0x7fff;
+        if bank == self.playing() && !self.ramp().running() {
+            if time == 0 {
+                self.set_register(music_volume_register(volume, self.state.master), origin)?;
+            } else {
+                self.state.ramp = VolumeRamp {
+                    elapsed: 0.0,
+                    duration: time.unsigned_abs() as f32,
+                    from: self.state.banks[index].volume as f32,
+                    to: volume as f32,
+                    from_register: false,
+                }
+                .into();
+                self.state.ramp_origin = origin;
+            }
+        }
+        self.state.banks[index].volume = volume;
+        Ok(BgmCommandOutcome::Accepted)
+    }
+
+    pub fn run_sound(
+        &mut self,
+        sync_count: f32,
+        boundary: BgmBoundary,
+    ) -> Result<BgmControlStep, BgmUnsupported> {
+        self.run_sound_inner(sync_count, boundary, None)
+    }
+    /// Sample the actual selected WorldClock after this Run's clock/script
+    /// stages. The input is per-call; source-less calls cannot reuse it later.
+    pub fn run_sound_with_clock(
+        &mut self,
+        sync_count: f32,
+        boundary: BgmBoundary,
+        selected_clock_word: u32,
+    ) -> Result<BgmControlStep, BgmUnsupported> {
+        self.run_sound_inner(sync_count, boundary, Some(selected_clock_word))
+    }
+    fn run_sound_inner(
+        &mut self,
+        sync_count: f32,
+        boundary: BgmBoundary,
+        selected_clock_word: Option<u32>,
+    ) -> Result<BgmControlStep, BgmUnsupported> {
+        if !sync_count.is_finite() || sync_count < 0.0 {
+            return Err(unsupported("BGM Sync count is invalid"));
+        }
+        let mut candidate = self.clone();
+        candidate.state.last_boundary = boundary;
+        candidate.ramp_step(sync_count)?;
+        candidate.run_phase(selected_clock_word)?;
+        *self = candidate;
+        Ok(self.take_step())
+    }
+    fn ramp_step(&mut self, sync_count: f32) -> Result<(), BgmUnsupported> {
+        let mut ramp = self.ramp();
+        if !ramp.running() {
+            return Ok(());
+        }
+        // Preserve the established portable ramp arithmetic; endpoint at the
+        // old elapsed value is emitted before its negative retirement marker.
+        let value = if ramp.duration == 0.0 {
+            ramp.to
+        } else {
+            ramp.from + ramp.elapsed * (ramp.to - ramp.from) / ramp.duration
+        };
+        if !value.is_finite() {
+            return Err(unsupported("BGM ramp arithmetic is not finite"));
+        }
+        if ramp.elapsed == ramp.duration {
+            ramp.elapsed = -1.0;
+        } else {
+            let next = ramp.elapsed + sync_count;
+            ramp.elapsed = if next > ramp.duration {
+                ramp.duration
+            } else {
+                next
+            };
+        }
+        self.state.ramp = ramp.into();
+        self.set_register(
+            music_volume_register(value as i32, self.state.master),
+            self.state.ramp_origin,
+        )
+    }
+    fn run_phase(&mut self, selected_clock_word: Option<u32>) -> Result<(), BgmUnsupported> {
+        match self.state.phase {
+            BgmPhase::Idle => {
+                if self.state.pending.is_some() {
+                    self.state.phase = BgmPhase::FadeOld;
+                    self.fade_old()?;
+                } else if self.playing() >= 0 && !self.is_playing()? {
+                    self.state.active_bank = -1;
+                } else if self.playing() >= 0
+                    && self
+                        .bank(self.playing())
+                        .is_some_and(|bank| bank.flags & 2 != 0)
+                {
+                    let factor =
+                        music_world_clock_factor(selected_clock_word.ok_or_else(|| {
+                            unsupported(
+                                "BGM flag2 volume-factor input has no qualified WorldClock owner",
+                            )
+                        })?);
+                    if factor >= 0.0 {
+                        let volume = self.bank(self.playing()).unwrap().volume;
+                        self.set_register(
+                            music_volume_register(factor_volume(volume, factor), self.state.master),
+                            self.state.pending_origin,
+                        )?;
+                    }
+                }
+            }
+            BgmPhase::FadeOld => self.fade_old()?,
+            BgmPhase::WaitRampAndStop => {
+                if self.ramp().elapsed < 0.0 {
+                    if !self.is_playing()? || self.manager_stop(-1, 0, self.state.pending_origin)? {
+                        self.state.phase = BgmPhase::ReleaseOld;
+                    }
+                }
+            }
+            BgmPhase::ReleaseOld => {
+                if !self.is_playing()? {
+                    let bank = self.playing();
+                    self.effect(
+                        self.state.pending_origin,
+                        bank_index(bank).and_then(|index| self.state.bank_tokens[index]),
+                        BgmEffect::ReleaseBank { bank },
+                    )?;
+                    self.state.phase = BgmPhase::PreparePending;
+                }
+            }
+            BgmPhase::PreparePending => {
+                let pending = self
+                    .state
+                    .pending
+                    .ok_or_else(|| unsupported("BGM phase4 lacks pending payload"))?;
+                if pending.music == 0 {
+                    if let Some(index) = bank_index(pending.bank) {
+                        if !self.state.banks[index].paused {
+                            self.state.banks[index].music = 0;
+                            self.state.banks[index].volume = 0;
+                        }
+                    }
+                    self.state.pending = None;
+                    self.state.pending_token = None;
+                    self.state.active_bank = -1;
+                    self.state.phase = BgmPhase::Idle;
+                } else if pending.flags & 1 != 0 {
+                    return Err(unsupported("BGM on-memory file preparation is unqualified"));
+                } else {
+                    self.ensure_pending()?;
+                    self.state.phase = BgmPhase::AdmitPending;
+                }
+            }
+            BgmPhase::AwaitFile => {
+                return Err(unsupported("BGM phase5 file-ready flags are unqualified"));
+            }
+            BgmPhase::AdmitPending => {
+                let pending = self
+                    .state
+                    .pending
+                    .ok_or_else(|| unsupported("BGM phase6 lacks pending payload"))?;
+                if pending.flags & 1 != 0 {
+                    return Err(unsupported("BGM on-memory play is unqualified"));
+                }
+                let token = self.ensure_pending()?;
+                if !self.state.manager.disabled
+                    && !self.state.prepared.contains(&(token, pending.music))
+                {
+                    return Ok(());
+                }
+                let resume = self.bank(pending.bank).is_some_and(|bank| bank.paused);
+                if self.manager_play(pending, token, resume)? {
+                    let volume = if pending.flags & 2 != 0 {
+                        let factor = music_world_clock_factor(selected_clock_word.ok_or_else(||
+                            unsupported("BGM flag2 volume-factor input has no qualified WorldClock owner"))?);
+                        if factor >= 0.0 {
+                            factor_volume(pending.volume, factor)
+                        } else {
+                            pending.volume
+                        }
+                    } else {
+                        pending.volume
+                    };
+                    self.set_register(
+                        music_volume_register(volume, self.state.master),
+                        self.state.pending_origin,
+                    )?;
+                    let index = bank_index(pending.bank)
+                        .ok_or_else(|| unsupported("BGM bank is invalid"))?;
+                    self.state.active_bank = pending.bank;
+                    self.state.banks[index].music = pending.music;
+                    self.state.banks[index].volume = pending.volume;
+                    self.state.banks[index].flags = pending.flags;
+                    self.state.banks[index].paused = false;
+                    self.state.bank_tokens[index] = Some(token);
+                    self.effect(
+                        self.state.pending_origin,
+                        Some(token),
+                        BgmEffect::PlayAccepted {
+                            bank: pending.bank,
+                            music: pending.music,
+                            resume,
+                        },
+                    )?;
+                    self.state.pending = None;
+                    self.state.pending_token = None;
+                    self.state.phase = BgmPhase::AwaitPlayedPublication;
+                }
+            }
+            BgmPhase::AwaitPlayedPublication => {
+                if !self.is_playing()?
+                    || self.state.manager.disabled
+                    || (self.state.manager.selected_slot >= 0
+                        && self.state.manager.published_played > 0)
+                {
+                    self.state.phase = BgmPhase::Idle;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn fade_old(&mut self) -> Result<(), BgmUnsupported> {
+        if self.playing() < 0 {
+            self.state.phase = BgmPhase::PreparePending;
+            return Ok(());
+        }
+        if !self.is_playing()? {
+            self.state.phase = BgmPhase::ReleaseOld;
+            return Ok(());
+        }
+        let pending = self
+            .state
+            .pending
+            .ok_or_else(|| unsupported("BGM fade lacks pending payload"))?;
+        let mut ramp = self.ramp();
+        ramp.elapsed = 0.0;
+        ramp.duration = pending.field_08 as f32;
+        if pending.field_08 != 0 {
+            ramp.from = self.state.register as f32;
+            ramp.to = 0.0;
+            ramp.from_register = true;
+        }
+        self.state.ramp = ramp.into();
+        self.state.ramp_origin = self.state.pending_origin;
+        self.state.phase = BgmPhase::WaitRampAndStop;
+        Ok(())
+    }
+    fn ensure_pending(&mut self) -> Result<BgmToken, BgmUnsupported> {
+        if let Some(token) = self.state.pending_token {
+            return Ok(token);
+        }
+        let pending = self
+            .state
+            .pending
+            .ok_or_else(|| unsupported("BGM preparation lacks pending payload"))?;
+        let incarnation = self.state.next_incarnation;
+        self.state.next_incarnation = incarnation
+            .checked_add(1)
+            .ok_or_else(|| unsupported("BGM incarnation overflow"))?;
+        let token = BgmToken {
+            reset_id: self.state.reset_id,
+            source_incarnation: incarnation,
+            slot_incarnation: incarnation,
+            request_serial: self.state.pending_origin.serial,
+        };
+        self.state.pending_token = Some(token);
+        if !self.state.manager.disabled && (1..=MUSIC_COUNT).contains(&pending.music) {
+            if self.state.preparation_callbacks.len() + self.state.retired.len() == MAX_BGM_RETIRED
+            {
+                return Err(unsupported("BGM callback lifetime capacity reached"));
+            }
+            let command_serial = self.command(
+                self.state.pending_origin,
+                BgmSourceCommand::EnsurePrepared {
+                    token,
+                    music: pending.music,
+                },
+            )?;
+            self.state
+                .preparation_callbacks
+                .push(BgmPreparationCallback {
+                    token,
+                    music: pending.music,
+                    command_serial,
+                    origin: self.state.pending_origin,
+                });
+        }
+        Ok(token)
+    }
+    fn selected_slot(&self) -> Option<&BgmManagerSlot> {
+        usize::try_from(self.state.manager.selected_slot)
+            .ok()
+            .and_then(|index| self.state.manager.slots.get(index))
+    }
+    fn manager_play(
+        &mut self,
+        pending: BgmPending,
+        token: BgmToken,
+        resume: bool,
+    ) -> Result<bool, BgmUnsupported> {
+        if self.state.manager.disabled {
+            return Ok(true);
+        }
+        if resume && self.state.manager.retained.is_none() {
+            return Ok(false);
+        }
+        if pending.music == 0 || pending.music > MUSIC_COUNT || self.state.manager.busy {
+            return Ok(false);
+        }
+        if self.state.manager.pending_count != self.state.manager.admitted_count {
+            self.main()?;
+            return Ok(false);
+        }
+        // Both outer PlayMusic(replace=1) and PopMusic synchronously clear all
+        // matched EE slots before the task-busy/capacity checks. A refusal here
+        // can therefore have a committed stop/compaction side effect.
+        if !self.state.manager.slots.is_empty() {
+            self.manager_stop(-1, 0, self.state.pending_origin)?;
+        }
+        if self.state.manager.task != 0 || self.state.manager.slots.len() == 3 {
+            return Ok(false);
+        }
+        if resume
+            && self
+                .state
+                .manager
+                .retained
+                .is_some_and(|saved| saved.music != pending.music)
+        {
+            return Err(unsupported(
+                "BGM foreign-source producer Pop is unqualified",
+            ));
+        }
+        self.state.manager.music = pending.music;
+        // USA pending+48 -> PlayMusic a3 -> manager+3C -> CSac Play t1
+        // -> CSound Play request+8 is Csd's lhu fade-in duration (4AD4).
+        // Preserve the legacy field name/word in checkpoints and journals.
+        self.state.manager.start_offset = if resume { 60 } else { pending.field_0c };
+        self.state.manager.task = if resume { 7 } else { 3 };
+        self.state.manager.selected_slot = self.state.manager.slots.len() as i32;
+        self.state.manager.slots.push(BgmManagerSlot {
+            music: pending.music,
+            token,
+            origin: self.state.pending_origin,
+            handle: None,
+            request_admitted: false,
+            play_command: None,
+            liveness: None,
+            liveness_command: None,
+            source_retired: false,
+        });
+        self.state.manager.pending_count += 1;
+        if !resume {
+            self.state.manager.published_played = 0;
+            self.state.manager.query = None;
+        } else {
+            self.state.manager.retained = None;
+        }
+        Ok(true)
+    }
+    fn is_playing(&mut self) -> Result<bool, BgmUnsupported> {
+        if self.state.manager.disabled {
+            return Ok(true);
+        }
+        if self.state.manager.pending_count == 0 {
+            return Ok(false);
+        }
+        self.main()?;
+        Ok(true) // Native samples initial count; no recheck after Main.
+    }
+    fn main(&mut self) -> Result<(), BgmUnsupported> {
+        if matches!(self.state.manager.task, 3 | 7) {
+            let slot = self
+                .selected_slot()
+                .cloned()
+                .ok_or_else(|| unsupported("BGM task lacks selected slot"))?;
+            if slot.request_admitted {
+                self.state.manager.task = 0;
+            } else if slot.play_command.is_none() {
+                let resume = self.state.manager.task == 7;
+                let serial = self.command(
+                    slot.origin,
+                    BgmSourceCommand::Play {
+                        token: slot.token,
+                        music: slot.music,
+                        start_offset: if resume {
+                            0
+                        } else {
+                            self.state.manager.start_offset
+                        },
+                        resume,
+                        ramp: if resume { 60 } else { 0 },
+                    },
+                )?;
+                let index = self.state.manager.selected_slot as usize;
+                self.state.manager.slots[index].play_command = Some(serial);
+            }
+            return Ok(()); // Native task dispatch exits before the query tail.
+        } else if self.state.manager.task != 0 {
+            return Err(unsupported("BGM manager task is unqualified"));
+        }
+        let Some(slot) = self.selected_slot().cloned() else {
+            return Ok(());
+        };
+        // Matched counts gate selected-stream housekeeping, not Main's global
+        // played-time query tail (USA130000). A queued play can query counter0.
+        if self.state.manager.pending_count == self.state.manager.admitted_count {
+            match slot.liveness {
+                Some(false) => {
+                    self.clear_slot(self.state.manager.selected_slot as usize)?;
+                    return Ok(());
+                }
+                None => {
+                    if slot.liveness_command.is_none() {
+                        let serial = self.command(
+                            slot.origin,
+                            BgmSourceCommand::RequestLiveness {
+                                token: slot.token,
+                                handle: slot.handle.unwrap_or(0),
+                            },
+                        )?;
+                        self.state.manager.slots[self.state.manager.selected_slot as usize]
+                            .liveness_command = Some(serial);
+                    }
+                }
+                Some(true) => {}
+            }
+        }
+        if let Some(query) = self.state.manager.query.as_ref() {
+            if query.completed {
+                query
+                    .sampled
+                    .ok_or_else(|| unsupported("BGM completed query lacks sample"))?;
+                self.state.manager.published_played = self.state.manager.returned_played;
+                self.state.manager.query = None;
+            }
+        } else {
+            let serial = self.command(
+                slot.origin,
+                BgmSourceCommand::QueryPlayed {
+                    token: slot.token,
+                    handle: slot.handle.unwrap_or(0),
+                },
+            )?;
+            self.state.manager.query = Some(BgmPlayedQuery {
+                token: slot.token,
+                command_serial: serial,
+                admitted: false,
+                sampled: None,
+                completed: false,
+            });
+        }
+        Ok(())
+    }
+    fn manager_stop(
+        &mut self,
+        selector: i32,
+        fade: u16,
+        origin: BgmOrigin,
+    ) -> Result<bool, BgmUnsupported> {
+        if self.state.manager.disabled {
+            return Ok(true);
+        }
+        if self.state.manager.pending_count == 0 {
+            return Ok(false);
+        }
+        if self.state.manager.pending_count != self.state.manager.admitted_count {
+            self.main()?;
+            return Ok(false);
+        }
+        if selector != -1 {
+            return Err(unsupported("BGM selected native StopMusic is unqualified"));
+        }
+        while let Some(slot) = self.state.manager.slots.first().cloned() {
+            self.command(
+                origin,
+                BgmSourceCommand::Stop {
+                    token: slot.token,
+                    handle: slot.handle.unwrap_or(0),
+                    fade,
+                },
+            )?;
+            self.clear_slot(0)?;
+        }
+        self.effect(origin, None, BgmEffect::StopAccepted { selector, fade })?;
+        Ok(true)
+    }
+    fn clear_slot(&mut self, index: usize) -> Result<(), BgmUnsupported> {
+        let slot = self.state.manager.slots.remove(index);
+        if !slot.source_retired {
+            self.retire_token(slot.token)?;
+        }
+        self.state.manager.pending_count -= 1;
+        if slot.handle.is_some() {
+            self.state.manager.admitted_count -= 1;
+        }
+        if self.state.manager.selected_slot >= index as i32 {
+            self.state.manager.selected_slot -= 1;
+        }
+        Ok(())
+    }
+    fn retire_token(&mut self, token: BgmToken) -> Result<(), BgmUnsupported> {
+        if !self.state.retired.contains(&token) {
+            if self.state.retired.len() + self.state.preparation_callbacks.len() == MAX_BGM_RETIRED
+            {
+                return Err(unsupported("BGM retiring callback capacity reached"));
+            }
+            self.state.retired.push(token);
+        }
+        Ok(())
+    }
+    fn serial(&mut self) -> Result<u64, BgmUnsupported> {
+        let serial = self.state.next_serial;
+        self.state.next_serial = serial
+            .checked_add(1)
+            .ok_or_else(|| unsupported("BGM operation serial overflow"))?;
+        Ok(serial)
+    }
+    fn command(
+        &mut self,
+        origin: BgmOrigin,
+        command: BgmSourceCommand,
+    ) -> Result<u64, BgmUnsupported> {
+        if self.state.commands.len() == MAX_BGM_COMMANDS {
+            return Err(unsupported("BGM command capacity reached"));
+        }
+        let serial = self.serial()?;
+        self.state.commands.push(StampedBgmSourceCommand {
+            serial,
+            origin,
+            boundary: self.state.last_boundary,
+            command,
+        });
+        Ok(serial)
+    }
+    fn effect(
+        &mut self,
+        origin: BgmOrigin,
+        token: Option<BgmToken>,
+        effect: BgmEffect,
+    ) -> Result<(), BgmUnsupported> {
+        if self.state.effects.len() == MAX_BGM_EFFECTS {
+            return Err(unsupported("BGM effect capacity reached"));
+        }
+        let effect_serial = self.serial()?;
+        self.state.effects.push(StampedBgmEffect {
+            effect_serial,
+            origin,
+            boundary: self.state.last_boundary,
+            token,
+            effect,
+        });
+        Ok(())
+    }
+    fn set_register(&mut self, register: i32, origin: BgmOrigin) -> Result<(), BgmUnsupported> {
+        self.state.register = register;
+        self.command(origin, BgmSourceCommand::SetRegister { register })?;
+        self.effect(origin, None, BgmEffect::Register { register })
+    }
+    pub fn reset(&mut self, origin: BgmOrigin) -> Result<BgmControlStep, BgmUnsupported> {
+        let mut candidate = self.clone();
+        candidate.state.last_boundary = candidate.state.last_boundary.with_ee_tick(origin.tick);
+        candidate.state.last_boundary.kind = BgmBoundaryKind::Command;
+        if candidate.state.manager.pending_count != candidate.state.manager.admitted_count {
+            return Err(unsupported(
+                "BGM Reset during outstanding admission is unqualified",
+            ));
+        }
+        candidate.manager_stop(-1, 0, origin)?;
+        let previous_reset = candidate.state.reset_id;
+        candidate.state.reset_id = previous_reset
+            .checked_add(1)
+            .ok_or_else(|| unsupported("BGM reset identity overflow"))?;
+        candidate.discard_pending_preparation();
+        for bank in 0..3 {
+            candidate.effect(
+                origin,
+                candidate.state.bank_tokens[bank],
+                BgmEffect::ReleaseBank { bank: bank as i32 },
+            )?;
+        }
+        candidate.state.banks = [BgmBank::default(); 3];
+        candidate.state.bank_tokens = [None; 3];
+        candidate.state.pending = None;
+        candidate.state.active_bank = -1;
+        candidate.state.phase = BgmPhase::Idle;
+        candidate.state.bank2_owns = false;
+        let mut ramp = candidate.ramp();
+        ramp.elapsed = -1.0;
+        candidate.state.ramp = ramp.into();
+        candidate.effect(origin, None, BgmEffect::Reset { previous_reset })?;
+        *self = candidate;
+        Ok(self.take_step())
+    }
+}
+
+fn bank_index(bank: i32) -> Option<usize> {
+    usize::try_from(bank).ok().filter(|index| *index < 3)
+}
+
+impl BgmController {
+    pub fn observe(&mut self, receipts: &[BgmReceipt]) -> Result<(), BgmReceiptError> {
+        if receipts.len() > 128 {
+            return Err(receipt_error("BGM receipt batch capacity reached"));
+        }
+        let mut candidate = self.clone();
+        for receipt in receipts {
+            candidate.observe_one(receipt)?;
+        }
+        candidate.state.validate()?;
+        *self = candidate;
+        Ok(())
+    }
+    fn observe_one(&mut self, receipt: &BgmReceipt) -> Result<(), BgmReceiptError> {
+        if receipt.serial <= self.state.last_receipt {
+            return Err(receipt_error("BGM duplicate or unordered receipt"));
+        }
+        let slot_index = self
+            .state
+            .manager
+            .slots
+            .iter()
+            .position(|slot| slot.token == receipt.token);
+        let known = slot_index.is_some()
+            || self.state.pending_token == Some(receipt.token)
+            || self.state.bank_tokens.contains(&Some(receipt.token))
+            || self.state.retired.contains(&receipt.token)
+            || self
+                .state
+                .preparation_callbacks
+                .iter()
+                .any(|request| request.token == receipt.token)
+            || self
+                .state
+                .manager
+                .retained
+                .is_some_and(|saved| saved.token == receipt.token)
+            || self
+                .state
+                .manager
+                .query
+                .as_ref()
+                .is_some_and(|query| query.token == receipt.token);
+        if !known {
+            return Err(receipt_error(
+                "BGM receipt token has no matching logical owner",
+            ));
+        }
+        if receipt.boundary.ee_tick < self.state.last_boundary.ee_tick
+            || receipt.boundary.service_serial < self.state.last_boundary.service_serial
+        {
+            return Err(receipt_error(
+                "BGM receipt boundary precedes the committed controller boundary",
+            ));
+        }
+        if self
+            .state
+            .preparation_callbacks
+            .iter()
+            .any(|request| request.token == receipt.token)
+            && !matches!(&receipt.kind, BgmReceiptKind::Prepared { .. })
+        {
+            return Err(receipt_error(
+                "BGM preparation-only owner cannot accept a source callback",
+            ));
+        }
+        match &receipt.kind {
+            BgmReceiptKind::Prepared { music } => {
+                let index = self
+                    .state
+                    .preparation_callbacks
+                    .iter()
+                    .position(|request| request.token == receipt.token)
+                    .ok_or_else(|| {
+                        receipt_error("BGM preparation completion has no outstanding request")
+                    })?;
+                let request = &self.state.preparation_callbacks[index];
+                if request.music != *music || receipt.command_serial != Some(request.command_serial)
+                {
+                    return Err(receipt_error(
+                        "BGM preparation completion differs from its exact request",
+                    ));
+                }
+                let expected = self
+                    .state
+                    .pending
+                    .filter(|_| self.state.pending_token == Some(receipt.token))
+                    .map(|pending| pending.music)
+                    .or_else(|| slot_index.map(|index| self.state.manager.slots[index].music));
+                if let Some(expected) = expected {
+                    if expected != *music || *music == 0 || *music > MUSIC_COUNT {
+                        return Err(receipt_error("BGM prepared music differs from demand"));
+                    }
+                    if !self.state.prepared.contains(&(receipt.token, *music)) {
+                        self.state.prepared.retain(|(token, _)| {
+                            self.state.bank_tokens.contains(&Some(*token))
+                                || self
+                                    .state
+                                    .manager
+                                    .slots
+                                    .iter()
+                                    .any(|slot| slot.token == *token)
+                        });
+                        if self.state.prepared.len() == 3 {
+                            return Err(receipt_error("BGM prepared demand capacity reached"));
+                        }
+                        self.state.prepared.push((receipt.token, *music));
+                    }
+                } // A displaced preparation cannot qualify its replacement.
+                self.state.preparation_callbacks.remove(index);
+            }
+            BgmReceiptKind::RequestAdmission { accepted } => {
+                let serial = receipt
+                    .command_serial
+                    .ok_or_else(|| receipt_error("BGM admission lacks command identity"))?;
+                if let Some(index) = slot_index
+                    .filter(|index| self.state.manager.slots[*index].play_command == Some(serial))
+                {
+                    let slot = &mut self.state.manager.slots[index];
+                    if slot.request_admitted {
+                        return Err(receipt_error("BGM play admission was already observed"));
+                    }
+                    slot.request_admitted = *accepted;
+                    if *accepted {
+                        self.state.manager.task = 0;
+                    } else {
+                        slot.play_command = None;
+                    }
+                } else if self.state.manager.query.as_ref().is_some_and(|query| {
+                    query.command_serial == serial && query.token == receipt.token
+                }) {
+                    let query = self.state.manager.query.as_mut().unwrap();
+                    if query.admitted {
+                        return Err(receipt_error("BGM query admission was already observed"));
+                    }
+                    if *accepted {
+                        query.admitted = true;
+                    } else {
+                        self.state.manager.query = None;
+                    }
+                } // Stop/Push attempts cannot undo accepted EE ClearBuffer.
+            }
+            BgmReceiptKind::PlayReply { handle } => {
+                let Some(index) = slot_index else {
+                    self.state.last_receipt = receipt.serial;
+                    return Ok(());
+                };
+                let slot = &mut self.state.manager.slots[index];
+                if receipt.command_serial != slot.play_command
+                    || !slot.request_admitted
+                    || slot.handle.is_some()
+                {
+                    return Err(receipt_error(
+                        "BGM play callback has no matching admitted request",
+                    ));
+                }
+                slot.handle = Some(*handle);
+                self.state.manager.last_handle = *handle;
+                self.state.manager.admitted_count += 1;
+                // Native increments its admitted count even for a nonpositive
+                // reply. Liveness still needs the actual source disposition.
+            }
+            BgmReceiptKind::Liveness { playing } => {
+                if let Some(index) = slot_index {
+                    let slot = &mut self.state.manager.slots[index];
+                    if receipt.command_serial.is_some()
+                        && receipt.command_serial != slot.liveness_command
+                    {
+                        return Err(receipt_error("BGM liveness reply has no matching request"));
+                    }
+                    slot.liveness = Some(*playing);
+                    slot.liveness_command = None;
+                }
+            }
+            BgmReceiptKind::QuerySample { value } => {
+                let serial = receipt
+                    .command_serial
+                    .ok_or_else(|| receipt_error("BGM query sample lacks request identity"))?;
+                self.state.manager.returned_played = *value;
+                if let Some(query) =
+                    self.state.manager.query.as_mut().filter(|query| {
+                        query.token == receipt.token && query.command_serial == serial
+                    })
+                {
+                    if !query.admitted || query.sampled.is_some() {
+                        return Err(receipt_error(
+                            "BGM query sample has no fresh admitted request",
+                        ));
+                    }
+                    query.sampled = Some(*value);
+                } else if !self.state.retired.contains(&receipt.token) {
+                    return Err(receipt_error("BGM query sample has no matching request"));
+                }
+            }
+            BgmReceiptKind::QueryComplete => {
+                let serial = receipt
+                    .command_serial
+                    .ok_or_else(|| receipt_error("BGM query completion lacks request identity"))?;
+                if let Some(query) =
+                    self.state.manager.query.as_mut().filter(|query| {
+                        query.token == receipt.token && query.command_serial == serial
+                    })
+                {
+                    if !query.admitted || query.sampled.is_none() || query.completed {
+                        return Err(receipt_error(
+                            "BGM query completion precedes sample or is duplicate",
+                        ));
+                    }
+                    query.completed = true;
+                } else if !self.state.retired.contains(&receipt.token) {
+                    return Err(receipt_error(
+                        "BGM query completion has no matching request",
+                    ));
+                }
+            }
+            BgmReceiptKind::SourceRetired => {
+                if self
+                    .state
+                    .preparation_callbacks
+                    .iter()
+                    .any(|request| request.token == receipt.token)
+                {
+                    return Err(receipt_error(
+                        "BGM source retirement cannot complete preparation-only ownership",
+                    ));
+                }
+                if let Some(index) = slot_index {
+                    // AC0 proves IsPlay false, but EE ClearBuffer still belongs
+                    // to a subsequent Main. Remember retirement across that cut.
+                    self.state.manager.slots[index].liveness = Some(false);
+                    self.state.manager.slots[index].source_retired = true;
+                }
+                self.state.retired.retain(|token| *token != receipt.token);
+                self.state
+                    .prepared
+                    .retain(|(token, _)| *token != receipt.token);
+            }
+            BgmReceiptKind::Unsupported { reason } => {
+                return Err(receipt_error(format!("BGM source dependency: {reason}")));
+            }
+        }
+        self.state.last_receipt = receipt.serial;
+        Ok(())
+    }
+}
+
+impl BgmControlSnapshot {
+    pub fn bank(&self, bank: i32) -> Option<&BgmBank> {
+        bank_index(bank).map(|index| &self.banks[index])
+    }
+    pub fn playing(&self) -> i32 {
+        self.active_bank
+    }
+    pub fn active_bank(&self) -> i32 {
+        self.active_bank
+    }
+    pub fn current_music(&self) -> Option<u32> {
+        self.bank(self.active_bank)
+            .map(|bank| bank.music)
+            .filter(|music| *music != 0)
+    }
+    pub fn register(&self) -> i32 {
+        self.register
+    }
+    pub fn retained_bytes(&self) -> usize {
+        mem::size_of::<Self>()
+            + self.manager.slots.capacity() * mem::size_of::<BgmManagerSlot>()
+            + self.prepared.capacity() * mem::size_of::<(BgmToken, u32)>()
+            + self.preparation_callbacks.capacity() * mem::size_of::<BgmPreparationCallback>()
+            + self.retired.capacity() * mem::size_of::<BgmToken>()
+            + self.commands.capacity() * mem::size_of::<StampedBgmSourceCommand>()
+            + self.effects.capacity() * mem::size_of::<StampedBgmEffect>()
+    }
+    pub fn validate(&self) -> Result<(), BgmReceiptError> {
+        if self.profile.version != 1
+            || self.profile.ring_bytes != 0x18000
+            || self.profile.prepared_capacity != 3
+            || self.profile.manager_disabled != self.manager.disabled
+        {
+            return Err(receipt_error("BGM snapshot profile is invalid"));
+        }
+        if !(-1..3).contains(&self.active_bank)
+            || self
+                .pending
+                .is_some_and(|pending| bank_index(pending.bank).is_none())
+        {
+            return Err(receipt_error("BGM snapshot bank is invalid"));
+        }
+        if matches!(
+            self.phase,
+            BgmPhase::FadeOld
+                | BgmPhase::WaitRampAndStop
+                | BgmPhase::ReleaseOld
+                | BgmPhase::PreparePending
+                | BgmPhase::AwaitFile
+                | BgmPhase::AdmitPending
+        ) && self.pending.is_none()
+        {
+            return Err(receipt_error(
+                "BGM snapshot transition lacks pending payload",
+            ));
+        }
+        let ramp: VolumeRamp = self.ramp.into();
+        if ![ramp.elapsed, ramp.duration, ramp.from, ramp.to]
+            .iter()
+            .all(|value| value.is_finite())
+            || ramp.duration < 0.0
+            || !(0..=0x7fff).contains(&self.register)
+        {
+            return Err(receipt_error("BGM snapshot ramp/register is invalid"));
+        }
+        if self.manager.slots.len() > 3
+            || self.manager.pending_count as usize != self.manager.slots.len()
+            || self.manager.admitted_count as usize
+                != self
+                    .manager
+                    .slots
+                    .iter()
+                    .filter(|slot| slot.handle.is_some())
+                    .count()
+            || (self.manager.slots.is_empty() && self.manager.selected_slot != -1)
+            || (!self.manager.slots.is_empty()
+                && !(0..self.manager.slots.len() as i32).contains(&self.manager.selected_slot))
+            || !matches!(self.manager.task, 0 | 3 | 7)
+        {
+            return Err(receipt_error(
+                "BGM snapshot manager slots/counts/task are invalid",
+            ));
+        }
+        if self.prepared.len() > 3
+            || self.retired.len() + self.preparation_callbacks.len() > MAX_BGM_RETIRED
+            || self.commands.len() > MAX_BGM_COMMANDS
+            || self.effects.len() > MAX_BGM_EFFECTS
+        {
+            return Err(receipt_error("BGM snapshot capacity is invalid"));
+        }
+        if self.reset_id == 0 || self.next_serial == 0 || self.next_incarnation == 0 {
+            return Err(receipt_error("BGM snapshot identity cursor is invalid"));
+        }
+        if self.pending_token.is_some() && self.pending.is_none() {
+            return Err(receipt_error("BGM snapshot pending token has no selector"));
+        }
+        for (index, request) in self.preparation_callbacks.iter().enumerate() {
+            if self.manager.disabled
+                || !(1..=MUSIC_COUNT).contains(&request.music)
+                || request.command_serial == 0
+                || request.command_serial >= self.next_serial
+                || request.origin.session == 0
+                || request.origin.serial == 0
+                || request.origin.tick > self.last_boundary.ee_tick
+                || request.token.request_serial != request.origin.serial
+                || request.token.reset_id == 0
+                || request.token.reset_id > self.reset_id
+                || request.token.source_incarnation == 0
+                || request.token.source_incarnation >= self.next_incarnation
+                || request.token.slot_incarnation != request.token.source_incarnation
+                || self.retired.contains(&request.token)
+                || self
+                    .prepared
+                    .iter()
+                    .any(|(token, _)| *token == request.token)
+                || self.bank_tokens.contains(&Some(request.token))
+                || self
+                    .manager
+                    .slots
+                    .iter()
+                    .any(|slot| slot.token == request.token)
+                || self
+                    .manager
+                    .retained
+                    .is_some_and(|owner| owner.token == request.token)
+                || self
+                    .manager
+                    .query
+                    .as_ref()
+                    .is_some_and(|query| query.token == request.token)
+                || (self.pending_token == Some(request.token)
+                    && self
+                        .pending
+                        .is_none_or(|pending| pending.music != request.music))
+                || self.preparation_callbacks[..index].iter().any(|other| {
+                    other.token == request.token || other.command_serial == request.command_serial
+                })
+                || self.commands.iter().any(|command| {
+                    command.serial == request.command_serial
+                        && (command.origin != request.origin
+                            || command.command
+                                != (BgmSourceCommand::EnsurePrepared {
+                                    token: request.token,
+                                    music: request.music,
+                                }))
+                })
+            {
+                return Err(receipt_error(
+                    "BGM snapshot preparation callback ownership is invalid",
+                ));
+            }
+        }
+        for (index, slot) in self.manager.slots.iter().enumerate() {
+            if slot.music == 0
+                || slot.music > MUSIC_COUNT
+                || slot.token.source_incarnation == 0
+                || slot.token.slot_incarnation == 0
+                || slot.token.reset_id == 0
+                || slot.handle.is_some() && !slot.request_admitted
+                || slot.request_admitted && slot.play_command.is_none()
+                || slot.source_retired && slot.liveness != Some(false)
+                || self.manager.slots[..index]
+                    .iter()
+                    .any(|other| other.token == slot.token)
+            {
+                return Err(receipt_error(
+                    "BGM snapshot slot identity/admission is invalid",
+                ));
+            }
+        }
+        if self.manager.task != 0 && self.manager.slots.is_empty() {
+            return Err(receipt_error("BGM snapshot task has no slot"));
+        }
+        if let Some(query) = &self.manager.query {
+            if query.command_serial == 0
+                || query.command_serial >= self.next_serial
+                || query.completed && (!query.admitted || query.sampled.is_none())
+                || query.sampled.is_some() && !query.admitted
+            {
+                return Err(receipt_error("BGM snapshot query stages are invalid"));
+            }
+        }
+        let mut previous = 0;
+        for command in &self.commands {
+            if command.serial <= previous || command.serial >= self.next_serial {
+                return Err(receipt_error("BGM snapshot command order is invalid"));
+            }
+            previous = command.serial;
+        }
+        previous = 0;
+        for effect in &self.effects {
+            if effect.effect_serial <= previous || effect.effect_serial >= self.next_serial {
+                return Err(receipt_error("BGM snapshot effect order is invalid"));
+            }
+            previous = effect.effect_serial;
+        }
+        if self.commands.iter().any(|command| {
+            self.effects
+                .iter()
+                .any(|effect| command.serial == effect.effect_serial)
+        }) {
+            return Err(receipt_error(
+                "BGM snapshot shared operation serial collides",
+            ));
+        }
+        Ok(())
+    }
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        word(0x4247_4d43);
+        word(1);
+        word(self.profile.version);
+        word(u32::from(self.profile.manager_disabled));
+        word(self.profile.ring_bytes);
+        word(u32::from(self.profile.prepared_capacity));
+        for bank in self.banks {
+            for value in [
+                bank.flags,
+                bank.music,
+                bank.volume as u32,
+                bank.field_08,
+                bank.field_0c,
+                u32::from(bank.paused),
+            ] {
+                word(value);
+            }
+        }
+        word(u32::from(self.pending.is_some()));
+        if let Some(pending) = self.pending {
+            for value in [
+                pending.bank as u32,
+                pending.music,
+                pending.volume as u32,
+                pending.field_08,
+                pending.field_0c,
+                pending.flags,
+            ] {
+                word(value);
+            }
+        }
+        for value in [
+            self.active_bank as u32,
+            self.phase as u32,
+            u32::from(self.bank2_owns),
+            self.ramp.elapsed,
+            self.ramp.duration,
+            self.ramp.from,
+            self.ramp.to,
+            u32::from(self.ramp.from_register),
+            self.register as u32,
+            self.master as u32,
+        ] {
+            word(value);
+        }
+        fold64(self.reset_id, word);
+        let manager = &self.manager;
+        for value in [
+            manager.slots.len() as u32,
+            manager.pending_count,
+            manager.admitted_count,
+            manager.selected_slot as u32,
+            u32::from(manager.task),
+            u32::from(manager.busy),
+            u32::from(manager.disabled),
+            manager.music,
+            manager.start_offset,
+            manager.last_handle as u32,
+            manager.returned_played,
+            manager.published_played,
+        ] {
+            word(value);
+        }
+        for slot in &manager.slots {
+            word(slot.music);
+            slot.token.fold_digest(word);
+            fold_origin(slot.origin, word);
+            fold_option_i32(slot.handle, word);
+            word(u32::from(slot.request_admitted));
+            fold_option64(slot.play_command, word);
+            word(u32::from(slot.liveness.is_some()));
+            if let Some(playing) = slot.liveness {
+                word(u32::from(playing));
+            }
+            fold_option64(slot.liveness_command, word);
+            word(u32::from(slot.source_retired));
+        }
+        word(u32::from(manager.retained.is_some()));
+        if let Some(saved) = manager.retained {
+            word(saved.music);
+            saved.token.fold_digest(word);
+        }
+        word(u32::from(manager.query.is_some()));
+        if let Some(query) = &manager.query {
+            query.token.fold_digest(word);
+            fold64(query.command_serial, word);
+            word(u32::from(query.admitted));
+            word(u32::from(query.sampled.is_some()));
+            if let Some(value) = query.sampled {
+                word(value);
+            }
+            word(u32::from(query.completed));
+        }
+        for token in self.bank_tokens {
+            fold_token(token, word);
+        }
+        fold_token(self.pending_token, word);
+        fold_origin(self.pending_origin, word);
+        fold_origin(self.ramp_origin, word);
+        word(self.prepared.len() as u32);
+        for (token, music) in &self.prepared {
+            token.fold_digest(word);
+            word(*music);
+        }
+        word(self.preparation_callbacks.len() as u32);
+        for request in &self.preparation_callbacks {
+            request.token.fold_digest(word);
+            word(request.music);
+            fold64(request.command_serial, word);
+            fold_origin(request.origin, word);
+        }
+        word(self.retired.len() as u32);
+        for token in &self.retired {
+            token.fold_digest(word);
+        }
+        word(self.commands.len() as u32);
+        for command in &self.commands {
+            fold64(command.serial, word);
+            fold_origin(command.origin, word);
+            command.boundary.fold_digest(word);
+            command.command.fold_digest(word);
+        }
+        word(self.effects.len() as u32);
+        for effect in &self.effects {
+            fold64(effect.effect_serial, word);
+            fold_origin(effect.origin, word);
+            effect.boundary.fold_digest(word);
+            fold_token(effect.token, word);
+            effect.effect.fold_digest(word);
+        }
+        for value in [self.next_serial, self.next_incarnation, self.last_receipt] {
+            fold64(value, word);
+        }
+        self.last_boundary.fold_digest(word);
+    }
+}
+
+impl BgmSourceCommand {
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        match self {
+            Self::EnsurePrepared { token, music } => {
+                word(0);
+                token.fold_digest(word);
+                word(*music);
+            }
+            Self::Play {
+                token,
+                music,
+                start_offset,
+                resume,
+                ramp,
+            } => {
+                word(1);
+                token.fold_digest(word);
+                word(*music);
+                word(*start_offset);
+                word(u32::from(*resume));
+                word(u32::from(*ramp));
+            }
+            Self::Stop {
+                token,
+                handle,
+                fade,
+            } => {
+                word(2);
+                token.fold_digest(word);
+                word(*handle as u32);
+                word(u32::from(*fade));
+            }
+            Self::Push { token, handle } => {
+                word(3);
+                token.fold_digest(word);
+                word(*handle as u32);
+            }
+            Self::SetRegister { register } => {
+                word(4);
+                word(*register as u32);
+            }
+            Self::QueryPlayed { token, handle } => {
+                word(5);
+                token.fold_digest(word);
+                word(*handle as u32);
+            }
+            Self::RequestLiveness { token, handle } => {
+                word(6);
+                token.fold_digest(word);
+                word(*handle as u32);
+            }
+        }
+    }
+    pub fn token(&self) -> Option<BgmToken> {
+        match self {
+            Self::EnsurePrepared { token, .. }
+            | Self::Play { token, .. }
+            | Self::Stop { token, .. }
+            | Self::Push { token, .. }
+            | Self::QueryPlayed { token, .. }
+            | Self::RequestLiveness { token, .. } => Some(*token),
+            Self::SetRegister { .. } => None,
+        }
+    }
+}
+impl BgmEffect {
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        match self {
+            Self::Register { register } => {
+                word(0);
+                word(*register as u32);
+            }
+            Self::Push { handle } => {
+                word(1);
+                word(*handle as u32);
+            }
+            Self::PlayAccepted {
+                bank,
+                music,
+                resume,
+            } => {
+                word(2);
+                word(*bank as u32);
+                word(*music);
+                word(u32::from(*resume));
+            }
+            Self::StopAccepted { selector, fade } => {
+                word(3);
+                word(*selector as u32);
+                word(u32::from(*fade));
+            }
+            Self::ReleaseBank { bank } => {
+                word(4);
+                word(*bank as u32);
+            }
+            Self::Reset { previous_reset } => {
+                word(5);
+                fold64(*previous_reset, word);
+            }
+        }
+    }
+}
+fn fold64(value: u64, word: &mut dyn FnMut(u32)) {
+    word(value as u32);
+    word((value >> 32) as u32);
+}
+fn fold_origin(origin: BgmOrigin, word: &mut dyn FnMut(u32)) {
+    fold64(origin.session, word);
+    fold64(origin.tick, word);
+    word(origin.order);
+    fold64(origin.serial, word);
+}
+fn fold_option64(value: Option<u64>, word: &mut dyn FnMut(u32)) {
+    word(u32::from(value.is_some()));
+    if let Some(value) = value {
+        fold64(value, word);
+    }
+}
+fn fold_option_i32(value: Option<i32>, word: &mut dyn FnMut(u32)) {
+    word(u32::from(value.is_some()));
+    if let Some(value) = value {
+        word(value as u32);
+    }
+}
+fn fold_token(value: Option<BgmToken>, word: &mut dyn FnMut(u32)) {
+    word(u32::from(value.is_some()));
+    if let Some(value) = value {
+        value.fold_digest(word);
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/bgm_control/tests.rs"]
+mod tests;

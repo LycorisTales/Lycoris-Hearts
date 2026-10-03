@@ -37,6 +37,9 @@ fn shows_line(point: CampCursorPoint) -> bool {
             | CampCursorPoint::ItemsRow(_)
             | CampCursorPoint::ItemsAction(_)
             | CampCursorPoint::ItemsAsk(_)
+            | CampCursorPoint::ItemsUseCard(_)
+            | CampCursorPoint::ItemsUseAll
+            | CampCursorPoint::ItemsUseAsk(_)
             | CampCursorPoint::LinkNavi(_)
             | CampCursorPoint::LinkList(_)
             | CampCursorPoint::LinkRank(_)

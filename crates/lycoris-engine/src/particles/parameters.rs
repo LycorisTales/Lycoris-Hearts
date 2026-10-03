@@ -112,6 +112,8 @@ pub mod offsets {
     pub const SCALE_SPEED_RANGE: usize = 0x1c8;
 
     pub const COLOUR_SPEED_MODE: usize = 0x1cc;
+    /// `+0x1CD`: constant or relative-to-initial-speed colour acceleration.
+    pub const COLOUR_ACCEL_MODE: usize = 0x1cd;
     /// `+0x1CE`: version, must be 6.
     pub const VERSION: usize = 0x1ce;
 
@@ -282,6 +284,24 @@ impl ColourMode {
             2 => Self::PositionBased,
             _ => return None,
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColourAcceleration {
+    Constant,
+    RelativeToInitialSpeed,
+    /// CreateParticles calls no setter for other bytes, retaining zero.
+    ConstructorDefault,
+}
+
+impl ColourAcceleration {
+    pub fn from_byte(value: u8) -> Self {
+        match value {
+            0 => Self::Constant,
+            1 => Self::RelativeToInitialSpeed,
+            _ => Self::ConstructorDefault,
+        }
     }
 }
 
@@ -492,6 +512,7 @@ pub struct EmitterParameters {
     pub colour_speed_mode: ColourMode,
     pub colour_speed: Vector,
     pub colour_speed_range: Vector,
+    pub colour_accel_mode: ColourAcceleration,
     pub colour_accel: Vector,
     pub rotation_mode: RangeMode,
     pub rotation: [f32; 2],
@@ -773,6 +794,10 @@ pub fn decode(
         colour_speed_mode: colour_speed_kind,
         colour_speed: vector_at(reader, offsets::COLOUR_SPEED)?,
         colour_speed_range: vector_at(reader, offsets::COLOUR_SPEED_RANGE)?,
+        colour_accel_mode: ColourAcceleration::from_byte(byte_at(
+            reader,
+            offsets::COLOUR_ACCEL_MODE,
+        )?),
         colour_accel: vector_at(reader, offsets::COLOUR_ACCEL)?,
         rotation_mode,
         rotation: [

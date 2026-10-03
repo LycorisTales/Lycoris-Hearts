@@ -382,7 +382,11 @@ impl EventAssets for TestAssets {
         &mut self,
         _disk: lycoris_core::DiskIndex,
     ) -> io::Result<Option<PackageFacts>> {
-        Ok(self.facts)
+        // The arithmetic pose fixture models a present RCAD with no Option
+        // class; an unanswered RCAD cannot qualify the native Option walk.
+        Ok(Some(
+            self.facts.unwrap_or_else(common::no_optional_actor_facts),
+        ))
     }
 
     fn clip_facts_at(
@@ -562,6 +566,222 @@ fn repeated_ez_idle_preserves_the_counter_unless_flags_force_a_restart() -> io::
             assert!(actor.animation.switches > 1);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn authored_stop_waits_for_walk_endpoint_and_restores() -> io::Result<()> {
+    use lycoris_engine::checkpoint::WorldState;
+    for (walk, stop) in [(3, 6), (4, 5)] {
+        let mut world =
+            lycoris_engine::world::World::new(GameBuild::Usa, PlaybackPolicy::default());
+        let file = lycoris_engine::placement::character_file(1141, GameBuild::Usa)
+            .ok_or_else(|| io::Error::other("test character file absent"))?;
+        let CreateOutcome::Created(id) = world.actors.create(1141, 0, Some(file), 0)? else {
+            return Err(io::Error::other("actor create failed"));
+        };
+        let actor = world.actors.get_mut(id).unwrap();
+        actor.data_attached = true;
+        actor.anim.set_data_attached();
+        actor.set_animation_slot(0, FIELD_SET_WORD & 0xffff);
+        actor.animation.field_lasting = Some(FieldLasting {
+            resolution: EzResolution {
+                processor: EzProcessor::Field,
+                motion: 2,
+                group: 0,
+                index: 2,
+                set: FIELD_SET_WORD & 0xffff,
+                slot: 0,
+            },
+            request: lycoris_engine::complement::EzRequest {
+                request: 3,
+                flags: 0x46,
+                play_speed: 1.0,
+                pending_blend: None,
+            },
+            pending_blend: None,
+        });
+        assert!(world.animation.park(
+            &mut world.actors,
+            id,
+            AnimationRequest {
+                index: 3,
+                slot: 0,
+                behaviour: 0x47,
+                ..Default::default()
+            }
+        ));
+        let mut assets =
+            TestAssets::with_lengths(&[(1, 100.0), (3, 12.0), (4, 12.0), (5, 7.0), (6, 7.0)]);
+        world.run_actors(&mut assets, 1.0)?;
+        // The field scheduler starts walk3; obtain walk4 through its actual
+        // endpoint callback rather than queueing a block it would replace.
+        let mut startup = 0;
+        while world.actors.get(id).unwrap().anim.running().unwrap().index != walk {
+            world.run_actors(&mut assets, 1.0)?;
+            startup += 1;
+            assert!(startup < 120, "requested walking half never started");
+        }
+        for _ in 0..3 {
+            world.run_actors(&mut assets, 1.0)?;
+        }
+        assert_eq!(
+            world.actors.get(id).unwrap().anim.running().unwrap().index,
+            walk
+        );
+        let before = world.actors.get(id).unwrap().anim.counter();
+        assert!(before < 12.0);
+        world.animation.move_end_differ_bits(&mut world.actors, id);
+        assert!(
+            !world
+                .animation
+                .field_move_arrival(&mut world.actors, &mut assets, id)?
+        );
+        assert!(world.actors.get(id).unwrap().anim.next_parked().is_none());
+        let held_digest = world.seeded_digest("authored-stop".into());
+        let saved = WorldState::capture(&world);
+        world
+            .actors
+            .get_mut(id)
+            .unwrap()
+            .animation
+            .field_pending_stop = None;
+        assert_ne!(world.seeded_digest("authored-stop".into()), held_digest);
+        saved.restore(&mut world)?;
+        world
+            .actors
+            .get_mut(id)
+            .unwrap()
+            .animation
+            .field_switch_countdown = 1;
+        assert_ne!(world.seeded_digest("authored-stop".into()), held_digest);
+        saved.restore(&mut world)?;
+        let mut expected = None;
+        for replay in 0..2 {
+            if replay != 0 {
+                saved.restore(&mut world)?;
+                assert_eq!(world.seeded_digest("authored-stop".into()), held_digest);
+            }
+            let mut trace = Vec::new();
+            let mut wait = 0;
+            let mut stopped = false;
+            for _ in 0..30 {
+                let outgoing = world.actors.get(id).unwrap().anim.counter();
+                world.run_actors(&mut assets, 1.0)?;
+                let actor = world.actors.get(id).unwrap();
+                let running = actor.anim.running().unwrap();
+                assert_eq!(
+                    actor.animation.root_delta, [0.0; 3],
+                    "arrival must stop translation while its body pose finishes"
+                );
+                if !stopped {
+                    wait += 1;
+                    if running.index != walk {
+                        assert_eq!(running.index, stop);
+                        assert!(outgoing + 1.0 >= 12.0, "stop cut the walk mid-stride");
+                        assert_eq!(actor.anim.blend(), 0.0);
+                        assert_eq!(running.repeats, 0);
+                        assert!(wait > 1);
+                        stopped = true;
+                    }
+                }
+                trace.push((
+                    running.index,
+                    actor.anim.counter().to_bits(),
+                    world.seeded_digest("authored-stop".into()),
+                ));
+            }
+            assert!(stopped, "authored stop never started");
+            assert_eq!(
+                world.actors.get(id).unwrap().anim.running().unwrap().index,
+                1
+            );
+            if let Some(expected) = &expected {
+                assert_eq!(
+                    &trace, expected,
+                    "restore changed the waiting, stop, or idle sequence"
+                );
+            } else {
+                expected = Some(trace);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_start_countdown_allows_stop_before_walk_endpoint() -> io::Result<()> {
+    let file = lycoris_engine::placement::character_file(1141, GameBuild::Usa)
+        .ok_or_else(|| io::Error::other("test character file absent"))?;
+    let mut actors = ActorStore::new();
+    let CreateOutcome::Created(id) = actors.create(1141, 0, Some(file), 0)? else {
+        return Err(io::Error::other("actor create failed"));
+    };
+    let actor = actors.get_mut(id).unwrap();
+    actor.data_attached = true;
+    actor.anim.set_data_attached();
+    actor.set_animation_slot(0, FIELD_SET_WORD & 0xffff);
+    actor.animation.field_lasting = Some(FieldLasting {
+        resolution: EzResolution {
+            processor: EzProcessor::Field,
+            motion: 1,
+            group: 0,
+            index: 1,
+            set: FIELD_SET_WORD & 0xffff,
+            slot: 0,
+        },
+        request: lycoris_engine::complement::EzRequest {
+            request: 11,
+            flags: 0x40,
+            play_speed: 1.0,
+            pending_blend: None,
+        },
+        pending_blend: None,
+    });
+    let mut driver = AnimationDriver::new(AnimationLimits::default());
+    let mut assets =
+        TestAssets::with_lengths(&[(1, 100.0), (3, 12.0), (4, 12.0), (5, 7.0), (6, 7.0)]);
+    driver.run(&mut actors, &mut assets, 1.0)?;
+    let lasting = actors
+        .get_mut(id)
+        .unwrap()
+        .animation
+        .field_lasting
+        .as_mut()
+        .unwrap();
+    lasting.resolution.motion = 2;
+    lasting.request.request = 3;
+    driver.run(&mut actors, &mut assets, 1.0)?;
+    assert_eq!(actors.get(id).unwrap().anim.running().unwrap().index, 3);
+    assert_eq!(actors.get(id).unwrap().anim.counter(), -4.0);
+    actors
+        .get_mut(id)
+        .unwrap()
+        .animation
+        .field_lasting
+        .as_mut()
+        .unwrap()
+        .resolution
+        .motion = 1;
+    // GetNext waits through the negative four-frame blend; the next admitted
+    // stop consumes the missing-start exception rather than holding this walk.
+    for _ in 0..4 {
+        driver.run(&mut actors, &mut assets, 1.0)?;
+        assert_eq!(actors.get(id).unwrap().anim.running().unwrap().index, 3);
+    }
+    let outgoing = actors.get(id).unwrap().anim.counter();
+    assert_eq!(outgoing, 0.0);
+    driver.run(&mut actors, &mut assets, 1.0)?;
+    assert_eq!(actors.get(id).unwrap().anim.running().unwrap().index, 6);
+    assert!(outgoing + 1.0 < 12.0);
+    assert!(
+        actors
+            .get(id)
+            .unwrap()
+            .animation
+            .field_pending_stop
+            .is_none()
+    );
     Ok(())
 }
 

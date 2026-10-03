@@ -18,6 +18,8 @@ struct Assets {
     stands: std::collections::BTreeMap<u32, StandPose>,
 }
 impl EventAssets for Assets {
+    // Debug stand/map fixtures supply no raw RBAD or SAF controllers.
+    crate::world::background_global::empty_controller_fixture!();
     fn debug_map_exists(&mut self, map: u16) -> io::Result<bool> {
         self.checked.push(map);
         Ok(self.maps.contains(&map))
@@ -50,6 +52,11 @@ fn fixture() -> io::Result<(World, Interpreter, ActorId)> {
             serial: 1,
         }),
     }));
+    crate::world::background_global::attach_owner(
+        &mut world.map.background_globals,
+        world.map.slots.slots()[0].resource.unwrap(),
+        &crate::world::background_global::PreparedRbad::Absent,
+    )?;
     let CreateOutcome::Created(hero) = world.actors.create(1, 0, None, 0)? else {
         panic!("hero");
     };
@@ -531,6 +538,8 @@ fn stand_initialization_holds_owners_then_preview_advances_background_before_scr
     let (mut world, mut interpreter, _) = fixture()?;
     struct CameraScriptAssets;
     impl EventAssets for CameraScriptAssets {
+        // This camera script uses the fixture's already-owned empty map.
+        crate::world::background_global::empty_controller_fixture!();
         fn event_script(&mut self, _: i32, _: u32) -> io::Result<Option<std::sync::Arc<[u8]>>> {
             Ok(Some(
                 [

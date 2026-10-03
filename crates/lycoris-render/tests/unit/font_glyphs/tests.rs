@@ -209,7 +209,6 @@ fn the_bank_palette_is_the_selected_banks_own_clut_entries() {
     // cache entry.
     let other = BankPalette::from_clut(&clut, lycoris_formats::font::MESSAGE_BOX_BANK);
     assert_ne!(other, BankPalette::DIALOGUE);
-    assert_ne!(other.tag(), BankPalette::DIALOGUE.tag());
 }
 
 /// The shipped bank 2 — the message box, the balloon options and the camp
@@ -998,4 +997,242 @@ fn the_measured_cell_maps_onto_the_engines_own_box() {
         assert!(grid.is_multiple_of(rounded * CELL_ASPECT));
         assert!(grid >= RASTER_SCALE);
     }
+}
+
+fn cache_test_font() -> io::Result<Option<GlyphFont>> {
+    let path = std::env::var_os("LYCORIS_TEST_TEKTON_FONT")
+        .map(std::path::PathBuf::from)
+        .or_else(|| find_cut(DEFAULT_CUT));
+    path.map(|path| GlyphFont::load(&path, Some(DEFAULT_CUT)))
+        .transpose()
+}
+
+#[test]
+fn prepared_mapped_cells_keep_original_pixels_and_fit_the_retained_cache() -> io::Result<()> {
+    let Some(mut prepared) = cache_test_font()? else {
+        eprintln!("skipped: no installed or explicitly supplied Tekton font");
+        return Ok(());
+    };
+    let Some(mut original) = cache_test_font()?.map(GlyphFont::without_atlas_cache) else {
+        return Ok(());
+    };
+    let scale = [DEFAULT_CELL_SCALE, DEFAULT_CELL_SCALE * CELL_ASPECT];
+    // A previous scale/bank may already fill the cache. Preparation must
+    // retain the entire new repertoire rather than evict its early cells.
+    for index in 0..MAX_CACHED_CELLS {
+        let ch = char::from_u32(0x1000 + index as u32).unwrap();
+        prepared.cache.insert(
+            (ch, 1, 1, BankPalette::DIALOGUE, CellFormat::SignedDistance),
+            None,
+        );
+    }
+    assert!(
+        prepared
+            .prepare_mapped_cells([0, 4], BankPalette::DIALOGUE, CellFormat::SignedDistance)
+            .is_err()
+    );
+    assert_eq!(prepared.cache.len(), MAX_CACHED_CELLS);
+    let count =
+        prepared.prepare_mapped_cells(scale, BankPalette::DIALOGUE, CellFormat::SignedDistance)?;
+    assert_eq!(count, GLYPH_CHARS.len());
+    assert_eq!(prepared.cache.len(), count);
+    assert!(count <= MAX_CACHED_CELLS);
+    let retained: Vec<_> = GLYPH_CHARS
+        .iter()
+        .map(|&(_, ch)| {
+            let key = (
+                ch,
+                scale[0],
+                scale[1],
+                BankPalette::DIALOGUE,
+                CellFormat::SignedDistance,
+            );
+            let cell = prepared.cache.get(&key).expect("mapped cell not retained");
+            (key, cell.as_ref().map(|cell| cell.pixels.as_ptr()))
+        })
+        .collect();
+    let bytes: usize = prepared
+        .cache
+        .values()
+        .flatten()
+        .map(|cell| cell.pixels.len() * 4)
+        .sum();
+    assert!(bytes <= count * TILE_WIDTH * TILE_HEIGHT * scale[0] as usize * scale[1] as usize * 4);
+    let (page, clut) = synthetic_page(141);
+    for bank in [0, lycoris_formats::font::DIALOGUE_BANK] {
+        let request = AtlasRequest {
+            bank,
+            first: 0,
+            count: 141,
+            columns: 16,
+            key: TextureKey { id: 7, revision: 1 },
+            cell_scale: scale,
+            format: CellFormat::SignedDistance,
+        };
+        let expected = assemble_font_page_atlas(&page, &clut, &request, Some(&mut original))?;
+        let actual = font_page_atlas_scaled(&page, &clut, &request, Some(&mut prepared))?;
+        assert_eq!(
+            actual, expected,
+            "preparation changes outline or fallback source pixels"
+        );
+        assert_eq!(
+            prepared.cache.len(),
+            count,
+            "first window rasterised an unprepared glyph"
+        );
+        for &(key, pointer) in &retained {
+            assert_eq!(
+                prepared.cache[&key]
+                    .as_ref()
+                    .map(|cell| cell.pixels.as_ptr()),
+                pointer,
+                "first window replaced a prepared glyph cell"
+            );
+        }
+    }
+    assert_eq!(
+        prepared.prepare_mapped_cells(scale, BankPalette::DIALOGUE, CellFormat::SignedDistance)?,
+        count
+    );
+    for (key, pointer) in retained {
+        assert_eq!(
+            prepared.cache[&key]
+                .as_ref()
+                .map(|cell| cell.pixels.as_ptr()),
+            pointer
+        );
+    }
+    eprintln!(
+        "Prepared {count} mapped Tekton cells retaining {bytes} bytes; first bank0/bank1 atlases match original pixels without rebuilding cells"
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_font_pixel_identity_uses_file_bytes_and_fit_not_file_path() -> io::Result<()> {
+    let Some(font) = cache_test_font()? else {
+        return Ok(());
+    };
+    let bytes = std::fs::read(&font.path)?;
+    let renamed = GlyphFont::from_bytes(
+        bytes.clone(),
+        Path::new("same-face-other-path.otf"),
+        font.cut,
+    )?;
+    assert_eq!(font.pixel_identity(), renamed.pixel_identity());
+    let mut changed = bytes;
+    changed.push(0);
+    let changed = GlyphFont::from_bytes(changed, &font.path, font.cut)?;
+    assert_ne!(
+        font.pixel_identity(),
+        changed.pixel_identity(),
+        "different file content must invalidate shared publication"
+    );
+    assert_ne!(
+        font.pixel_identity(),
+        renamed.without_per_glyph_fit().pixel_identity(),
+        "different glyph fit must invalidate shared publication"
+    );
+    Ok(())
+}
+
+#[test]
+fn composed_atlas_reuse_matches_the_original_assembler_and_invalidates_a_changed_fit()
+-> io::Result<()> {
+    let Some(mut cached) = cache_test_font()? else {
+        eprintln!("skipped: no installed or explicitly supplied Tekton font");
+        return Ok(());
+    };
+    let Some(mut uncached) = cache_test_font()?.map(GlyphFont::without_atlas_cache) else {
+        return Ok(());
+    };
+    let (page, clut) = synthetic_page(141);
+    let request = AtlasRequest {
+        bank: lycoris_formats::font::DIALOGUE_BANK,
+        first: 0,
+        count: 141,
+        columns: 16,
+        key: TextureKey { id: 1, revision: 1 },
+        cell_scale: [DEFAULT_CELL_SCALE, DEFAULT_CELL_SCALE * CELL_ASPECT],
+        format: CellFormat::SignedDistance,
+    };
+    let reference = assemble_font_page_atlas(&page, &clut, &request, Some(&mut uncached))?;
+    assert!(reference.1.contains(&CellSource::Outline));
+    assert!(reference.1.contains(&CellSource::ShippedTile));
+    let cold = font_page_atlas_scaled(&page, &clut, &request, Some(&mut cached))?;
+    let retained = font_page_atlas_scaled(&page, &clut, &request, Some(&mut cached))?;
+    assert_eq!(cold, reference);
+    assert_eq!(retained, reference);
+    assert!(std::sync::Arc::ptr_eq(&cold.0.pixels, &retained.0.pixels));
+    let new_key = AtlasRequest {
+        key: TextureKey {
+            id: 99,
+            revision: 42,
+        },
+        ..request
+    };
+    let rekeyed = font_page_atlas_scaled(&page, &clut, &new_key, Some(&mut cached))?;
+    let expected = assemble_font_page_atlas(&page, &clut, &new_key, Some(&mut uncached))?;
+    assert_eq!(rekeyed, expected);
+    assert!(std::sync::Arc::ptr_eq(&cold.0.pixels, &rekeyed.0.pixels));
+
+    let mut cached = cached.without_per_glyph_fit();
+    let mut uncached = uncached.without_per_glyph_fit();
+    let changed = font_page_atlas_scaled(&page, &clut, &request, Some(&mut cached))?;
+    let expected = assemble_font_page_atlas(&page, &clut, &request, Some(&mut uncached))?;
+    assert_eq!(changed, expected);
+    assert!(!std::sync::Arc::ptr_eq(&cold.0.pixels, &changed.0.pixels));
+    Ok(())
+}
+
+#[test]
+fn colour_cells_distinguish_colliding_palette_tags_and_fields_share_across_palettes()
+-> io::Result<()> {
+    let Some(mut font) = cache_test_font()? else {
+        eprintln!("skipped: no installed or explicitly supplied Tekton font");
+        return Ok(());
+    };
+    let first = BankPalette::DIALOGUE;
+    let mut second = first;
+    second.outline = (u32::from_le_bytes(first.outline) ^ 1).to_le_bytes();
+    second.fill_low = (u32::from_le_bytes(first.fill_low) ^ 1u32.rotate_right(11)).to_le_bytes();
+    let old_tag = |palette: BankPalette| {
+        u32::from_le_bytes(palette.outline)
+            ^ u32::from_le_bytes(palette.fill_low).rotate_left(11)
+            ^ u32::from_le_bytes(palette.fill_high).rotate_left(22)
+    };
+    assert_eq!(old_tag(first), old_tag(second));
+    let scale = [1, 2];
+    let pixels = font
+        .cell('H', scale, first, CellFormat::Colour)?
+        .ok_or_else(|| io::Error::other("H has no outline"))?
+        .pixels
+        .clone();
+    let different = font
+        .cell('H', scale, second, CellFormat::Colour)?
+        .ok_or_else(|| io::Error::other("H has no outline"))?
+        .pixels
+        .clone();
+    assert_ne!(
+        pixels, different,
+        "distinct colour palettes reused one cell"
+    );
+    let field = font
+        .cell('H', scale, first, CellFormat::SignedDistance)?
+        .ok_or_else(|| io::Error::other("H has no outline"))?
+        .pixels
+        .clone();
+    let cached_cells = font.cache.len();
+    let same = font
+        .cell('H', scale, second, CellFormat::SignedDistance)?
+        .ok_or_else(|| io::Error::other("H has no outline"))?
+        .pixels
+        .clone();
+    assert_eq!(same, field);
+    assert_eq!(
+        font.cache.len(),
+        cached_cells,
+        "SDF palette change re-rasterised H"
+    );
+    Ok(())
 }

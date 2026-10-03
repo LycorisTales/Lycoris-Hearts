@@ -6,6 +6,14 @@ fn setup() -> io::Result<(World, ActorId)> {
     world.slot_defaults = (7, 0);
     world.actors.create(7, 0, None, 0)?;
     let id = world.actors.find(7, 0).unwrap();
+    // This constructed handler fixture represents the native mask1 Move and
+    // Collision callbacks; actor allocation alone does not create those classes.
+    world
+        .actors
+        .get_mut(id)
+        .unwrap()
+        .attach_move_collision_classes()
+        .unwrap();
     world.actors.get_mut(id).unwrap().data_attached = true;
     world.actors.get_mut(id).unwrap().render.differential_motion = true;
     Ok((world, id))
@@ -265,24 +273,29 @@ fn authored_throw_modes_publish_root_motion_and_restore_pending_output() -> io::
         world.animation.reflect_differ(&mut world.actors);
         let checkpoint = WorldState::capture(&world);
         world.move_stage(&mut NoAssets, 1.0)?;
-        let delta = world.actors.get(id).unwrap().animation.root_delta;
+        let actor = world.actors.get(id).unwrap();
+        let delta = actor
+            .animation
+            .world_root_delta_in_frame(&actor.placement.matrix());
         assert!(
             delta[0].abs() > 0.5,
             "native root forward/target must move X: {delta:?}"
         );
         assert!(
-            world
-                .actors
-                .get(id)
-                .unwrap()
-                .animation
-                .root_delta_world_space
+            actor.animation.root_delta_native_frame,
+            "native FallProc publishes handler-local differ before Collision"
         );
         world.animation.reflect_differ(&mut world.actors);
         let position = world.actors.get(id).unwrap().local_position();
         checkpoint.restore(&mut world)?;
         world.move_stage(&mut NoAssets, 1.0)?;
-        assert_eq!(world.actors.get(id).unwrap().animation.root_delta, delta);
+        let actor = world.actors.get(id).unwrap();
+        assert_eq!(
+            actor
+                .animation
+                .world_root_delta_in_frame(&actor.placement.matrix()),
+            delta
+        );
         world.animation.reflect_differ(&mut world.actors);
         assert_eq!(world.actors.get(id).unwrap().local_position(), position);
     }

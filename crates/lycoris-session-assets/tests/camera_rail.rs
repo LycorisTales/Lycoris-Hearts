@@ -399,7 +399,11 @@ fn map_740_world_switches_rail_shots_through_the_retail_blend() -> io::Result<()
     };
     actor.placement.position =
         Vector3::new(WITNESS_PLAYER[0], WITNESS_PLAYER[1], WITNESS_PLAYER[2]);
-    world.camera_system.system.move_camera_rail(true);
+    world
+        .camera_system
+        .system
+        .move_camera_rail(true, 0.0)
+        .unwrap();
     world.run_camera(&mut assets, 1.0)?;
     assert_eq!(
         world.camera_system.rail_current,
@@ -473,5 +477,259 @@ fn map_740_world_switches_rail_shots_through_the_retail_blend() -> io::Result<()
         0.01,
         "map 740 direct target",
     );
+    Ok(())
+}
+
+/// Actual USA authored segments under the real map394 rail/FAS provider.
+/// Begin at the two proved arm offsets with empty scalar slots to isolate the
+/// rail wait. These members are not identities for the unnamed historical
+/// tick425/tick675 callers, and this is not a replay of their whole scripts.
+#[test]
+#[ignore = "requires original USA source through LYCORIS_GAME_PATH"]
+fn usa_map394_sc12_authored_arm_capture_wait_members_restore_pending_and_released_rail()
+-> io::Result<()> {
+    use lycoris_core::{GameBuild, SessionGeneration, sha256::Sha256};
+    use lycoris_engine::{
+        actors::CreateOutcome,
+        camera_runtime::{CameraFrame, CameraMode, CameraRequest, MoveKind, decode_camera_command},
+        checkpoint::SessionCheckpoint,
+        commands::DecodedCommand,
+        flags::EventFlags,
+        interpreter::{Interpreter, ScriptHost},
+        placement::Vector3,
+        rng::EngineRandom,
+        script::Cursor,
+        wait::TriggerRecord,
+        world::{PlaybackPolicy, World, WorldHost},
+    };
+    use lycoris_formats::evd::Script;
+    use std::sync::Arc;
+
+    type Boundary = (CameraFrame, bool, Option<(u32, u32)>, bool, String);
+    fn boundary(
+        world: &mut World,
+        assets: &mut SourceAssets,
+        interpreter: &Interpreter,
+        record: TriggerRecord,
+    ) -> io::Result<Boundary> {
+        world.run_camera(assets, 1.0)?;
+        let held = WorldHost {
+            world: &mut *world,
+            assets: &mut *assets,
+        }
+        .check_trigger(record)
+        .ok_or_else(|| io::Error::other("source-qualified SC12 rail wait was refused"))?;
+        let frame = world
+            .camera_system
+            .frame
+            .ok_or_else(|| io::Error::other("actual map394 rail produced no frame"))?;
+        let transition = world
+            .camera_system
+            .rail_transition
+            .as_ref()
+            .map(|t| (t.elapsed().to_bits(), t.duration().to_bits()));
+        Ok((
+            frame,
+            held,
+            transition,
+            world.camera_system.system.rail_busy(),
+            interpreter.signal_digest(world.seeded_digest("map394-sc12-source".into())),
+        ))
+    }
+    fn command(payload: &[u8], offset: usize) -> io::Result<DecodedCommand> {
+        let parsed = Script::parse_slice(payload, payload.len(), 65_536)?;
+        DecodedCommand::from_instruction(&parsed.script.instruction(offset)?)
+    }
+
+    const MAP: u32 = 394;
+    let path = std::env::var("LYCORIS_GAME_PATH").map_err(io::Error::other)?;
+    let (mut assets, build, _) = SourceAssets::open(Path::new(&path))?;
+    assert_eq!(build, GameBuild::Usa);
+    assets.prepare_map_for_script(MAP, || false)?;
+    let table = assets
+        .camera_rail_table(Some(MAP))?
+        .ok_or_else(|| io::Error::other("actual map394 rail table is absent"))?;
+    assert!(table.armable());
+    let player = table.cameras[0]
+        .points
+        .first()
+        .map_or(table.cameras[0].target_rest, |point| point.position);
+
+    for (member, bytes, hash, arm, capture, wait_at) in [
+        (
+            32,
+            1232,
+            "6a8b9b672abe4a0cac0fe8b340220c4e8efd2a095026533d15e2abd895952924",
+            1100,
+            1108,
+            1120,
+        ),
+        (
+            187,
+            472,
+            "a4612f462eba9a12e2df8422ad734ee9775f3563b9f44d28bdd29effc0b21ff0",
+            416,
+            424,
+            436,
+        ),
+    ] {
+        let payload = assets
+            .map_script(MAP, member)?
+            .ok_or_else(|| io::Error::other(format!("actual map394 member{member} absent")))?;
+        assert_eq!(payload.len(), bytes, "member{member} source extent");
+        assert_eq!(
+            Sha256::digest_hex(&payload),
+            hash,
+            "member{member} source identity"
+        );
+        let mut diagnostics = Vec::new();
+        let start = command(&payload, arm)?;
+        assert_eq!(start.header, 0x8013_0151);
+        assert_eq!(start.operands, [60.0f32.to_bits()]);
+        let requests = decode_camera_command(&start, &mut diagnostics)?;
+        assert!(matches!(requests.first(), Some(CameraRequest::MoveRail {
+            restart: true, duration,
+        }) if duration.to_bits() == 60.0f32.to_bits()));
+        let capture_command = command(&payload, capture)?;
+        assert_eq!(capture_command.header, 0x8000_0255);
+        assert_eq!(capture_command.operands, [0, 60.0f32.to_bits()]);
+        assert!(
+            matches!(decode_camera_command(&capture_command, &mut diagnostics)?.as_slice(),
+            [CameraRequest::CaptureTarget { coefficient, character: 0, variant: 0 }]
+                if coefficient.to_bits() == 60.0f32.to_bits()),
+            "authored0x55 is CaptureTarget, not a sixty-frame scalar zoom"
+        );
+        let authored_wait = command(&payload, wait_at)?;
+        assert_eq!(authored_wait.header, 0x0000_0103);
+        assert_eq!(authored_wait.operands, [0x0001_0005]);
+        assert!(diagnostics.is_empty());
+
+        let mut world = World::new(build, PlaybackPolicy::default());
+        world.map.displayed = Some(MAP);
+        world.set_tick(1);
+        let CreateOutcome::Created(jack) = world.actors.create(1, 0, None, 0)? else {
+            return Err(io::Error::other(
+                "source rail fixture refused its live followed actor",
+            ));
+        };
+        world.actors.get_mut(jack).unwrap().placement.position =
+            Vector3::new(player[0], player[1], player[2]);
+        world
+            .camera_system
+            .system
+            .set_camera_position([0.0, 4.0, 20.0]);
+        world
+            .camera_system
+            .system
+            .set_target_position([0.0, 0.0, 0.0]);
+
+        let mut interpreter =
+            Interpreter::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(0));
+        interpreter.context.build = build;
+        let slot = interpreter.slot_mut(0).unwrap();
+        slot.defaults.status = 3;
+        slot.defaults.character = 1;
+        slot.script_number = member;
+        slot.payload = Some(Arc::clone(&payload));
+        slot.cursor = Cursor(Some(arm));
+        interpreter.run(&mut WorldHost {
+            world: &mut world,
+            assets: &mut assets,
+        })?;
+        assert_eq!(interpreter.opcode_counts()[0x51], 1);
+        assert_eq!(interpreter.opcode_counts()[0x55], 1);
+        assert_eq!(interpreter.opcode_counts()[0x03], 1);
+        assert_eq!(interpreter.opcode_counts().iter().sum::<u64>(), 3);
+        let slot = interpreter.slot(0).unwrap();
+        assert_eq!(slot.cursor.0, Some(wait_at + 8));
+        let record = slot
+            .triggers
+            .iter()
+            .flatten()
+            .copied()
+            .find(|record| record.kind == 5 && record.flags == 1)
+            .ok_or_else(|| {
+                io::Error::other("authored wait did not retain its type5/flag1 record")
+            })?;
+        assert_eq!(world.camera_system.system.mode(), CameraMode::Rail);
+        assert!(world.camera_system.system.rail_busy());
+        for index in 0..8 {
+            assert!(
+                world
+                    .camera_system
+                    .system
+                    .slot(MoveKind::from_index(index).unwrap())
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            WorldHost {
+                world: &mut world,
+                assets: &mut assets
+            }
+            .check_trigger(record),
+            Some(true)
+        );
+        let digest = interpreter.signal_digest(world.seeded_digest("map394-sc12-source".into()));
+        let before =
+            SessionCheckpoint::capture(SessionGeneration(1), &interpreter, &world, &digest);
+        let mut first = Vec::new();
+        for _ in 0..6 {
+            first.push(boundary(&mut world, &mut assets, &interpreter, record)?);
+        }
+        assert!(first.iter().all(|row| !row.1 && row.2.is_some() && !row.3));
+        before.restore(&mut interpreter, &mut world)?;
+        assert_eq!(
+            interpreter.signal_digest(world.seeded_digest("map394-sc12-source".into())),
+            digest
+        );
+        assert!(world.camera_system.system.rail_busy());
+        assert!(
+            interpreter
+                .slot(0)
+                .unwrap()
+                .triggers
+                .contains(&Some(record))
+        );
+        for row in first {
+            assert_eq!(
+                boundary(&mut world, &mut assets, &interpreter, record)?,
+                row
+            );
+        }
+        let during_digest =
+            interpreter.signal_digest(world.seeded_digest("map394-sc12-source".into()));
+        let during =
+            SessionCheckpoint::capture(SessionGeneration(1), &interpreter, &world, &during_digest);
+        let mut later = Vec::new();
+        for _ in 0..60 {
+            later.push(boundary(&mut world, &mut assets, &interpreter, record)?);
+        }
+        assert!(later.iter().all(|row| !row.1 && !row.3));
+        assert!(later.last().unwrap().2.is_none());
+        during.restore(&mut interpreter, &mut world)?;
+        assert_eq!(
+            interpreter.signal_digest(world.seeded_digest("map394-sc12-source".into())),
+            during_digest
+        );
+        assert!(!world.camera_system.system.rail_busy());
+        for row in later {
+            assert_eq!(
+                boundary(&mut world, &mut assets, &interpreter, record)?,
+                row
+            );
+        }
+        assert!(
+            !world
+                .diagnostics()
+                .iter()
+                .any(|row| row.message.contains("camera wait reads unowned rail"))
+        );
+        eprintln!(
+            "SC12_SOURCE member={member} arm={arm} wait={wait_at} kind=5 flags=1 pending=true selected={} released=true restored_boundaries=66 digest={}",
+            world.camera_system.rail_current.is_some(),
+            interpreter.signal_digest(world.seeded_digest("map394-sc12-source".into()))
+        );
+    }
     Ok(())
 }

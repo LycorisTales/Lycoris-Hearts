@@ -9,13 +9,16 @@ mod application_runtime;
 pub mod audio;
 mod auto_rate_colour;
 mod auto_rate_scale;
+pub mod background_global;
 pub mod battle_transition;
+mod bustup_anchor;
 pub mod camera;
 pub mod camp_camera;
 pub mod camp_cursor_layout;
 pub mod camp_display;
 pub mod camp_equipment;
 pub mod camp_item_actions;
+pub mod camp_item_use;
 pub mod camp_items_parent;
 pub mod camp_paf_window;
 pub mod camp_personal;
@@ -41,12 +44,15 @@ mod equipment_runtime;
 #[cfg(test)]
 #[path = "../tests/unit/world/equipment_runtime_tests.rs"]
 mod equipment_runtime_tests;
+pub mod fall_control;
+pub mod fall_ground;
 mod field_control_runtime;
 pub mod field_entry;
 pub mod field_landscape;
 pub mod field_transition_runtime;
 mod field_windows;
 pub mod game_mode;
+pub mod global_visual;
 pub mod ground;
 mod ground_effect_audio;
 pub mod item_parameters;
@@ -62,6 +68,7 @@ pub mod map_display;
 pub mod map_object_animation;
 pub mod map_particles;
 mod model_files;
+mod native_bgm;
 mod native_save;
 mod normal_save;
 mod p10_digest;
@@ -94,6 +101,7 @@ pub mod system_parameters;
 pub mod talk;
 pub mod talk_resources;
 pub mod triggers;
+pub mod vibration;
 pub mod world_wind;
 
 use crate::{
@@ -520,6 +528,33 @@ pub struct ParticleCacheStats {
 /// simulation calls these only for the small, bounded lookups a nested start
 /// and a character creation need.
 pub trait EventAssets {
+    /// Pure prepared root-member7 answer; None means provider has no owner.
+    fn prepared_map_vibration(
+        &mut self,
+        _map: u32,
+    ) -> io::Result<Option<vibration::PreparedVibMember>> {
+        Ok(None)
+    }
+    /// Actual decoded per-script Kods allocation already supplied with member0.
+    fn retained_event_archive(&self, _file: i32, _script: u32) -> Option<Arc<[u8]>> {
+        None
+    }
+    /// Independent, source-qualified BGM work service. Its mutable logical
+    /// cursor lives in the engine ledger, never in an opaque provider cache.
+    fn bgm_service_port(
+        &mut self,
+    ) -> io::Result<Option<Arc<dyn crate::bgm_service::BgmServicePort>>> {
+        Ok(None)
+    }
+
+    /// Immutable preparation outside Run; residence alone is not readiness.
+    fn prepare_bgm_source(
+        &mut self,
+        _music: u32,
+    ) -> io::Result<Option<crate::bgm_source::BgmPreparedAdmission>> {
+        Ok(None)
+    }
+
     #[cfg(feature = "step2-debug")]
     fn debug_map_exists(&mut self, map: u16) -> io::Result<bool> {
         Ok(self.map_display_pack(u32::from(map))?.is_some())
@@ -856,6 +891,48 @@ pub trait EventAssets {
         Ok(())
     }
 
+    /// Snapshot an exact prepared slot0 landscape into a private Fall query
+    /// transaction. Unprepared providers must refuse, rather than infer null
+    /// terrain from an unanswered lookup.
+    fn prepare_native_fall_ground(
+        &mut self,
+        _binding: fall_ground::GroundBinding,
+        _runtime: Option<&field_landscape::Runtime>,
+        _frame: &fall_ground::GroundFrame,
+    ) -> io::Result<Box<dyn fall_ground::PreparedGroundSource>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Fall native ground source is unprepared",
+        ))
+    }
+
+    fn prepared_ground_admission(
+        &mut self,
+        _binding: fall_ground::GroundBinding,
+    ) -> io::Result<fall_ground::GroundAdmission> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "native ground admission is unprepared",
+        ))
+    }
+
+    fn prepared_ground_identity(
+        &mut self,
+        _binding: fall_ground::GroundBinding,
+    ) -> io::Result<Option<fall_ground::GroundSourceIdentity>> {
+        Ok(None)
+    }
+
+    /// Full native query write for Collision's shared Background+1433 owner.
+    /// None is an unowned provider, never a fabricated initialized payload.
+    fn native_ground_height(
+        &mut self,
+        _map: Option<u32>,
+        _point: [f32; 3],
+    ) -> io::Result<Option<fall_ground::NativeHeight>> {
+        Ok(None)
+    }
+
     /// Authored RBAD walked-exit records, in file order.
     fn map_exit_records(
         &mut self,
@@ -1167,6 +1244,47 @@ pub trait EventAssets {
 
     fn map_environment_colour(&mut self, _map: u32) -> io::Result<Option<u32>> {
         Ok(None)
+    }
+
+    /// None is unprepared; PreparedRbad::Absent proves native raw-pointer absence.
+    fn prepared_background_rbad(
+        &mut self,
+        _map: u32,
+    ) -> io::Result<Option<background_global::PreparedRbad>> {
+        Ok(None)
+    }
+    fn admit_background_environment(
+        &mut self,
+        _map: u32,
+        _phases: background_global::EnvironmentPhases,
+        _phase_changes: bool,
+    ) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "background phase consumers are unprepared/unowned",
+        ))
+    }
+    fn sample_map_fog_colour_at_frame(
+        &mut self,
+        _map: u32,
+        _frame: f32,
+    ) -> io::Result<Option<[f32; 3]>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "direct background fog colour sampler is unowned",
+        ))
+    }
+
+    fn sample_map_fog_colour_at_optional_frame(
+        &mut self,
+        map: u32,
+        frame: Option<f32>,
+    ) -> io::Result<Option<[f32; 3]>> {
+        let frame = frame.ok_or_else(|| io::Error::new(
+            io::ErrorKind::Unsupported,
+            "RBAD GetPlayingAnimationFrame(0) owner is unavailable for an unqualified fog consumer",
+        ))?;
+        self.sample_map_fog_colour_at_frame(map, frame)
     }
 
     fn sample_map_fog_colour(&mut self, map: u32, day_ticks: u32) -> io::Result<Option<[f32; 3]>> {
@@ -2024,6 +2142,9 @@ pub struct MapState {
     pub landscape_visibility: background::LandscapeVisibility,
     /// At most the four native resource owners; never part of a passive bundle.
     pub landscape_runtimes: std::collections::BTreeMap<u64, field_landscape::Runtime>,
+    /// Raw member1 and native +98 state follow actual resource serials.
+    pub background_globals:
+        std::collections::BTreeMap<u64, background_global::BackgroundGlobalOwner>,
 
     pub auto_rate: crate::auto_rate::CharaAutoRate,
 
@@ -2107,6 +2228,7 @@ impl Default for MapState {
             visibility: background::BackgroundVisibility::default(),
             landscape_visibility: background::LandscapeVisibility::default(),
             landscape_runtimes: std::collections::BTreeMap::new(),
+            background_globals: std::collections::BTreeMap::new(),
             auto_rate: crate::auto_rate::CharaAutoRate::default(),
             animation: map_animation::MapAnimationClock::default(),
             object_animation: map_object_animation::State::default(),
@@ -2544,6 +2666,11 @@ pub struct World {
     /// What the Dynamics and Particles stages produced.
     pub subsystems: SubsystemStats,
     pub audio: AudioState,
+    pub vibration: crate::vibration::VibrationRuntime,
+    pub vibration_sources: vibration::VibrationSources,
+    /// Full immutable export of the accepted/staged native work cut. External
+    /// service handles and endpoints are excluded from World and checkpoints.
+    pub bgm_work: Option<crate::bgm_service::BgmFrozenCut>,
     /// The typed audio requests this Run executed, in submission order,
     /// drained by the publication phase. Bounded by
     /// [`WorldLimits::audio_requests`]; a Run past the bound reports itself.
@@ -2568,6 +2695,13 @@ pub struct World {
     pub fade_colors: [Option<[u32; 4]>; 3],
 
     pub script_sprites: crate::script_sprites::State,
+
+    /// Command68 CDB stores and compiled ordinary copy descriptors. Native
+    /// video admission and retained S/H pixels are separate owners; this
+    /// field alone does not qualify the shipped interlaced display path.
+    pub global_visual: global_visual::GlobalVisualState,
+
+    pub background_query: fall_ground::BackgroundQueryState,
 
     pub game_speed: f32,
 
@@ -2906,6 +3040,9 @@ impl World {
             particle_observed_map: None,
             subsystems: SubsystemStats::default(),
             audio: AudioState::default(),
+            vibration: crate::vibration::VibrationRuntime::default(),
+            vibration_sources: vibration::VibrationSources::default(),
+            bgm_work: None,
             audio_requests: Vec::new(),
             audio_camp_settings_opening_order: None,
             audio_generation: 1,
@@ -2918,6 +3055,8 @@ impl World {
             dissolve_generation: 0,
             fade_colors: [None; 3],
             script_sprites: crate::script_sprites::State::default(),
+            global_visual: global_visual::GlobalVisualState::default(),
+            background_query: fall_ground::BackgroundQueryState::default(),
             game_speed: 1.0,
             event_file: None,
             event_file_ready_tick: 0,
@@ -2974,6 +3113,8 @@ impl World {
     }
 
     pub fn install_session_seed(&mut self, seed: crate::game_state::ReadySessionSeed) {
+        self.vibration
+            .set_option(seed.state.config.vibration_enabled());
         self.policy.current_character = seed.state.config.current_character();
         self.map.world_clock = seed.state.config.world_clock();
         self.session_seed = Some(seed);
@@ -3013,6 +3154,26 @@ impl World {
         let mut ownership = lycoris_core::sha256::Sha256::new();
         ownership.update(b"lycoris-map-ownership-v56\0");
         ownership.update(snapshot_digest.as_bytes());
+        if let Some(work) = &self.bgm_work {
+            ownership.update(b"native-bgm-work-v1\0");
+            work.fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+        }
+        ownership.update(b"native-rail-state-v1\0");
+        self.camera_system
+            .fold_rail_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+        ownership.update(&[u8::from(self.pending_rail_arm)]);
+        ownership.update(b"native-actor-fall-v1\0");
+        ownership.update(&(self.actors.iter().count() as u32).to_le_bytes());
+        for actor in self.actors.iter() {
+            ownership.update(&actor.id.index.to_le_bytes());
+            ownership.update(&actor.id.generation.to_le_bytes());
+            actor.fold_fall_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+        }
+        ownership.update(b"background-global-owners-v1\0");
+        ownership.update(&(self.map.background_globals.len() as u32).to_le_bytes());
+        for owner in self.map.background_globals.values() {
+            owner.fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+        }
         ownership.update(&self.map.next_load_serial.to_le_bytes());
         for slot in self.map.slots.slots() {
             ownership.update(&slot.resource.map_or(0, |r| r.serial).to_le_bytes());
@@ -3606,6 +3767,24 @@ impl World {
         } else {
             base
         };
+        let base = if self.camp_cursor_layout.is_some() || self.card_cursor_layout.is_some() {
+            // Geometry admission survives window retirement and determines
+            // first-opening cursor work. Hash source content, never Arc identity.
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-native-cursor-geometry-v1\0");
+            hasher.update(base.as_bytes());
+            hasher.update(&[u8::from(self.camp_cursor_layout.is_some())]);
+            if let Some(layout) = &self.camp_cursor_layout {
+                hasher.update(layout.source_digest());
+            }
+            hasher.update(&[u8::from(self.card_cursor_layout.is_some())]);
+            if let Some(layout) = &self.card_cursor_layout {
+                hasher.update(layout.source_digest());
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
         let base = if let Some(clock) = self.playtime {
             let mut hasher = lycoris_core::sha256::Sha256::new();
             hasher.update(b"lycoris-p26-playtime-v1\0");
@@ -4129,6 +4308,54 @@ impl World {
             hasher.finish_hex()
         };
         let script_sprites_us = cursor.map_or(0, |started| started.elapsed().as_micros());
+        let base = if self.global_visual.is_pristine() {
+            base
+        } else {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-global-visual-cdb-v1\0");
+            hasher.update(base.as_bytes());
+            self.global_visual
+                .fold_digest(|word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        };
+        let base = if self.background_query.is_pristine() {
+            base
+        } else {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-native-background-query-v1\0");
+            hasher.update(base.as_bytes());
+            self.background_query
+                .fold_digest(|word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        };
+        let base = if self.actors.iter().any(|actor| {
+            actor.animation.field_pending_stop.is_some()
+                || actor.animation.field_switch_countdown != 0
+        }) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-playtest2-field-stop-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&[
+                    actor.animation.field_switch_countdown,
+                    u8::from(actor.animation.field_pending_stop.is_some()),
+                ]);
+                if let Some(pending) = actor.animation.field_pending_stop {
+                    hasher.update(&[
+                        pending.plan.row.start_motion,
+                        pending.plan.row.blend_flags,
+                        pending.plan.row.blend_frames,
+                        pending.plan.group,
+                        pending.request_flags,
+                    ]);
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
         cursor = probe.then(std::time::Instant::now);
         let movie = self.movie.state();
         let movie_pristine = movie.pristine();
@@ -4151,6 +4378,16 @@ impl World {
             self.pad
                 .fold_window_repeat_digest(&mut |word| hasher.update(&word.to_le_bytes()));
             hasher.finish_hex()
+        };
+        let digest = {
+            let mut hash = lycoris_core::sha256::Sha256::new();
+            hash.update(b"lycoris-native-vibration-v1\0");
+            hash.update(digest.as_bytes());
+            self.vibration
+                .fold_digest(&mut |word| hash.update(&word.to_le_bytes()));
+            self.vibration_sources
+                .fold_digest(&mut |word| hash.update(&word.to_le_bytes()));
+            hash.finish_hex()
         };
         if probe {
             eprintln!(
@@ -4244,6 +4481,9 @@ impl World {
         // interpreter's "no world effect applied" arm.
         actor_semantics::owns(opcode)
             || crate::script_sprites::State::handles(opcode)
+            // The raw global CDB writer has an owner. Strict still guards
+            // its unqualified native display admission and CPersistence.
+            || opcode == 0x68
             // the world-clock family: 0x11 push/pop, 0x12 set/get, 0x13
             // enable/select and 0xC5's day write (`world::clock`)
             || clock::owns(opcode)
@@ -4251,7 +4491,7 @@ impl World {
             || matches!(
                 opcode,
 
-                0x42 | 0x43 | 0x44 | 0x45 | 0x46 | 0x47 | 0x48 | 0x4b | 0x4d | 0x4e | 0x4f
+0x42 | 0x43 | 0x44 | 0x45 | 0x46 | 0x47 | 0x48 | 0x4b | 0x4c | 0x4d | 0x4e | 0x4f
                 // camera family (`camera_runtime::decode_camera_command`)
                 | 0x50
                     ..=0x5a
@@ -4261,7 +4501,7 @@ impl World {
                 // have no transcribed layout.
                 | 0x70..=0x76 | 0x79
 
-                | 0x7c | 0x7d
+                | 0x7c | 0x7d | 0x80..=0x83
                 // message family: talk_rmf, set_window_mode, talk_bustup_display
                 | 0x88 | 0x89 | 0x8a | 0x8b
 
@@ -4461,7 +4701,7 @@ impl World {
                     pack.map,
                     &n.name,
                     self.map.animation.evaluated_frame(),
-                    self.map.world_clock.day_frame(),
+                    self.map.background_phase()?,
                     &self.map.object_animation.frames,
                     &mut self.map.background_pose,
                 )?);
@@ -4597,6 +4837,16 @@ impl World {
             .is_ok();
         self.animation.accuracy = self.policy.accuracy;
         self.animation.accuracy_tick = self.tick;
+        let native_character_walk = stages.windows(6).any(|row| {
+            row == [
+                AnimationStage::Move,
+                AnimationStage::Rotate,
+                AnimationStage::HeadLookStep,
+                AnimationStage::HeadLookApply,
+                AnimationStage::Collision,
+                AnimationStage::Differ,
+            ]
+        });
         for &stage in stages {
             let started = probe.then(std::time::Instant::now);
             match stage {
@@ -4876,63 +5126,85 @@ impl World {
                 }
 
                 AnimationStage::Move => {
-                    // Native per-actor LoadCheck -> equipment boundary, with
-                    // admission captured before load-check can attach a handler.
-                    self.equipment_loadcheck_stage_timed(
-                        assets,
-                        interpreter.as_deref_mut(),
-                        sync / 60.,
-                    )?;
-                    let Self { actors, .. } = self;
+                    if native_character_walk {
+                        self.run_character_motion_walk(assets, sync, interpreter.as_deref_mut())?;
+                    } else {
+                        // Native per-actor LoadCheck -> equipment boundary, with
+                        // admission captured before load-check can attach a handler.
+                        self.equipment_loadcheck_stage_timed(
+                            assets,
+                            interpreter.as_deref_mut(),
+                            sync / 60.,
+                        )?;
+                        let Self { actors, .. } = self;
 
-                    for actor in actors.iter_mut() {
-                        if crate::animation_speed_differ::AnimationSpeedFromDiffer::admitted(
-                            actor.data_attached,
-                            actor.render.no_render,
-                            actor.halt_mask,
-                        ) {
-                            auto_rate_colour::run(actor, sync, self.tick)?;
+                        for actor in actors.iter_mut() {
+                            if crate::animation_speed_differ::AnimationSpeedFromDiffer::admitted(
+                                actor.data_attached,
+                                actor.render.no_render,
+                                actor.halt_mask,
+                            ) {
+                                auto_rate_colour::run(actor, sync, self.tick)?;
+                            }
+                            let root_rotation = crate::dynamics::root_quaternion([
+                                actor.placement.posture.pitch,
+                                actor.placement.posture.yaw,
+                                actor.placement.posture.roll,
+                            ]);
+                            actor.billboards.compensate(root_rotation);
                         }
-                        let root_rotation = crate::dynamics::root_quaternion([
-                            actor.placement.posture.pitch,
-                            actor.placement.posture.yaw,
-                            actor.placement.posture.roll,
-                        ]);
-                        actor.billboards.compensate(root_rotation);
+                        self.move_stage(assets, sync)?;
                     }
-                    self.move_stage(assets, sync)?;
                 }
 
-                AnimationStage::Rotate => self.rotate_stage(sync),
+                AnimationStage::Rotate => {
+                    if !native_character_walk {
+                        self.rotate_stage(sync);
+                    }
+                }
 
                 AnimationStage::HeadLookStep => {
-                    self.head_look_stage(assets, sync)?;
+                    if !native_character_walk {
+                        self.head_look_stage(assets, sync)?;
 
-                    self.run_faces(assets, sync)?;
-                    self.particles
-                        .random_mut()
-                        .set_fast_state(self.faces.fast_random_state());
+                        self.run_faces(assets, sync)?;
+                        self.particles
+                            .random_mut()
+                            .set_fast_state(self.faces.fast_random_state());
 
-                    self.eye_control_stage(interpreter.as_deref_mut().map(|i| &mut i.random))?;
+                        self.eye_control_stage(interpreter.as_deref_mut().map(|i| &mut i.random))?;
+                        self.fall_option_stage(assets)?;
+                    }
                 }
-                AnimationStage::HeadLookApply => self.head_look_apply_stage(),
+                AnimationStage::HeadLookApply => {
+                    if !native_character_walk {
+                        self.head_look_apply_stage();
+                    }
+                }
 
                 AnimationStage::Collision => {
-                    self.floor_stage(assets, sync)?;
+                    if !native_character_walk {
+                        self.floor_stage(assets, sync)?;
 
-                    for index in 0..crate::actors::ACTOR_SLOTS {
-                        let Some(id) = self.actors.id_at_index(index) else {
-                            continue;
-                        };
-                        let actor = self.actors.get(id).unwrap();
-                        if !actor.data_attached || actor.render.no_render || actor.halt_mask != 0 {
-                            continue;
-                        }
-                        if let Some(speed) = actor
-                            .animation_speed_from_differ
-                            .playing_speed(actor.animation.root_delta, actor.anim.data_attached())
-                        {
-                            self.animation.set_play_speed(&mut self.actors, id, speed);
+                        for index in 0..crate::actors::ACTOR_SLOTS {
+                            let Some(id) = self.actors.id_at_index(index) else {
+                                continue;
+                            };
+                            let actor = self.actors.get(id).ok_or_else(|| {
+                                io::Error::other("collision stage selected a missing actor")
+                            })?;
+                            if !actor.data_attached
+                                || actor.render.no_render
+                                || actor.halt_mask != 0
+                            {
+                                continue;
+                            }
+                            if let Some(speed) = actor.animation_speed_from_differ.playing_speed(
+                                actor.animation.root_delta,
+                                actor.anim.data_attached(),
+                            ) {
+                                self.animation.set_play_speed(&mut self.actors, id, speed);
+                            }
                         }
                     }
                 }
@@ -4941,7 +5213,9 @@ impl World {
                     let Self {
                         actors, animation, ..
                     } = self;
-                    animation.reflect_differ(actors);
+                    if !native_character_walk {
+                        animation.reflect_differ(actors);
+                    }
 
                     self.attached_placement_stage(assets)?;
                     self.ground_effect_audio_stage(assets)?;
@@ -4990,6 +5264,112 @@ impl World {
         Ok(())
     }
 
+    /// USA283608..283738 completes the ordered managers for one actor before
+    /// advancing the live priority-sorted list. That order owns shared terrain
+    /// prediction/cache writes, immediate map scripts and the option RNG stream.
+    fn run_character_motion_walk(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
+        self.actors.begin_manager_run()?;
+        let mut collision = stages::CollisionFrame::default();
+        let mut face_weighted = false;
+        let result = (|| -> io::Result<()> {
+            while let Some(id) = self.actors.next_manager_actor()? {
+                // Native manager admission is captured before LoadCheck attaches
+                // or destroys classes; the newly attached handler runs next time.
+                let admitted = self.actors.get(id).is_some_and(|actor| {
+                    actor.data_attached && !actor.render.no_render && actor.halt_mask == 0
+                });
+                self.shared_model_load_check_actor_with_scripts(
+                    assets,
+                    interpreter.as_deref_mut(),
+                    id,
+                )?;
+                if self.actors.get(id).is_none() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "current character deleted or replaced during load-check callback",
+                    ));
+                }
+                if !admitted {
+                    continue;
+                }
+                if self.character_life_run_timed(
+                    assets,
+                    interpreter.as_deref_mut(),
+                    id,
+                    sync / 60.,
+                )? {
+                    if self.actors.get(id).is_some() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "life controller stopped a surviving actor; later stage suppression is unowned",
+                        ));
+                    }
+                    continue;
+                }
+                self.run_equipment_list_with_scripts(assets, interpreter.as_deref_mut(), id)?;
+                let Some(actor) = self.actors.get_mut(id) else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "current character deleted or replaced during equipment callback",
+                    ));
+                };
+                auto_rate_colour::run(actor, sync, self.tick)?;
+                actor
+                    .billboards
+                    .compensate(crate::dynamics::root_quaternion([
+                        actor.placement.posture.pitch,
+                        actor.placement.posture.yaw,
+                        actor.placement.posture.roll,
+                    ]));
+                self.move_stage_selected(assets, sync, Some(id))?;
+                self.rotate_stage_selected(sync, Some(id));
+                self.head_look_stage_selected(assets, sync, Some(id))?;
+                // USA29CE50 applies IK before Face/Eye/Fall in this Option.
+                self.head_look_apply_stage_selected(Some(id));
+                face_weighted |= self.run_faces_selected(assets, sync, Some(id))?;
+                self.particles
+                    .random_mut()
+                    .set_fast_state(self.faces.fast_random_state());
+                self.eye_control_stage_selected(
+                    interpreter
+                        .as_deref_mut()
+                        .map(|scripts| &mut scripts.random),
+                    Some(id),
+                )?;
+                self.fall_option_stage_selected(assets, Some(id))?;
+                self.floor_stage_selected(assets, sync, Some(id), &mut collision)?;
+                if let Some(scripts) = interpreter.as_deref_mut() {
+                    self.dispatch_pending_script_starts(assets, scripts)?;
+                }
+                if let Some(actor) = self.actors.get(id) {
+                    if let Some(speed) = actor
+                        .animation_speed_from_differ
+                        .playing_speed(actor.animation.root_delta, actor.anim.data_attached())
+                    {
+                        self.animation.set_play_speed(&mut self.actors, id, speed);
+                    }
+                }
+                self.animation.reflect_actor_differ(&mut self.actors, id);
+            }
+            Ok(())
+        })();
+        if result.is_ok() {
+            self.actors.finish_manager_run();
+            self.faces.finish_actor_run(face_weighted);
+            self.animation.note_stage(AnimationStage::Rotate);
+        } else {
+            // Earlier callbacks and shared Collision/Fall publications already
+            // belong to the Run. Retain the exact failed cursor and refuse retry.
+            self.actors.fail_manager_run();
+        }
+        result
+    }
+
     pub(crate) fn run_event_leave_field(&mut self, flag: bool) {
         self.event_flag_zero = flag;
         let mut manager = std::mem::take(&mut self.event_leave);
@@ -5009,7 +5389,14 @@ impl World {
 
     pub(crate) fn eye_control_stage(
         &mut self,
+        random: Option<&mut crate::rng::EngineRandom>,
+    ) -> io::Result<()> {
+        self.eye_control_stage_selected(random, None)
+    }
+    pub(crate) fn eye_control_stage_selected(
+        &mut self,
         mut random: Option<&mut crate::rng::EngineRandom>,
+        only: Option<ActorId>,
     ) -> io::Result<()> {
         use crate::head_look::eye::EyeDiagnostic;
         let strict_eye = self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict;
@@ -5018,11 +5405,14 @@ impl World {
         let mut notes: [Option<(u16, EyeDiagnostic)>; NOTES] = [None; NOTES];
         let mut written = 0usize;
         let mut bound = 0usize;
-        for actor in self.actors.iter_mut() {
+        for actor in self
+            .actors
+            .iter_mut()
+            .filter(|actor| only.is_none_or(|id| id == actor.id))
+        {
             if actor.clone_of.is_some()
                 || !actor.data_attached
-                || actor.render.no_render
-                || actor.halt_mask != 0
+                || (only.is_none() && (actor.render.no_render || actor.halt_mask != 0))
             {
                 continue;
             }
@@ -5083,6 +5473,7 @@ impl World {
         let clone_copies: Vec<_> = self
             .actors
             .iter()
+            .filter(|clone| only.is_none_or(|id| id == clone.id))
             .filter_map(|clone| {
                 let master = self.actors.get(clone.clone_of?)?;
                 Some((clone.id, master.head_look.eye.uv_shift()))
@@ -5248,6 +5639,13 @@ impl World {
         request: EngineRequest,
         mut script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<()> {
+        if let EngineRequest::Background(command) = &request
+            && command.command.opcode == 0x4c
+        {
+            return self
+                .background_global_command(assets, command.clone())
+                .map(|_| ());
+        }
         self.check_script_request_accuracy(&request)?;
         let mut owner_native_noop = false;
         if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
@@ -5375,6 +5773,8 @@ impl World {
                 self.executed();
             }
             EngineRequest::ReleaseScriptBuffer { script, .. } => {
+                self.vibration.stop_source_kind(3)?;
+                self.vibration_sources.scripts.remove(&script);
                 self.sync_talk_window_owner();
                 if let Some(release) = self.talk_resources.release_script(script) {
                     if release.closed_window {
@@ -5532,7 +5932,23 @@ impl World {
             }
             EngineRequest::Effect(command) => {
                 let opcode = command.command.opcode;
-                if crate::script_sprites::State::handles(opcode) {
+                if opcode == 0x68 && command.command.argument & 2 == 0 {
+                    let changed = self
+                        .global_visual
+                        .command(&command.command, &mut self.application.flags_174)?;
+                    if changed {
+                        let message = if self.global_visual.source_qualified_video() {
+                            "Command68 retained its raw AA store and pending rebuild for the source-qualified ordinary USA virtual GS owner"
+                        } else {
+                            "Command68 retained its raw AA store and rebuild request; native video admission and interlaced display history remain unqualified"
+                        };
+                        self.note_once(
+                            "session.global-visual.raw-store",
+                            message.to_owned(),
+                            Some(opcode),
+                        );
+                    }
+                } else if crate::script_sprites::State::handles(opcode) {
                     if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
                         && self.script_sprites.move_native_noop(&command.command)
                     {
@@ -5568,7 +5984,9 @@ impl World {
                 }
             }
             EngineRequest::Movie(command) => self.movie_command(command.origin, &command.command),
-            EngineRequest::Vibration(command) => self.unowned_family("vibration", &command.command),
+            EngineRequest::Vibration(command) => {
+                self.vibration_command(assets, command, script_values.as_deref())?;
+            }
             EngineRequest::Person(command) => {
                 self.person_command(
                     assets,
@@ -5678,6 +6096,7 @@ impl World {
             let bytes = assets.prepare_fixed_message_data(number)?;
             self.talk_resources.complete(slot as u8, ticket, bytes);
         }
+        self.prepare_vibration_sources()?;
         Ok(())
     }
 
@@ -5845,6 +6264,54 @@ impl World {
         self.note(Severity::Warning, code, message, Some(opcode));
     }
 
+    /// The primary DetachData boundary owns rail Init; empty/unattached and
+    /// secondary deletion do not. Use the actual teardown stage, not events.
+    pub(crate) fn delete_background_data(&mut self, index: usize) -> io::Result<bool> {
+        let existed = self
+            .map
+            .slots
+            .slots()
+            .get(index)
+            .is_some_and(|slot| slot.status != 0);
+        let camera = &mut self.camera_system;
+        let vibration = &mut self.vibration;
+        let result = self.map.slots.delete_data(index, |stage, entry| {
+            if matches!(
+                stage,
+                crate::background::TeardownStage::Detach { primary: true }
+            ) {
+                vibration.stop_source_kind(2)?;
+                camera.native_rail_init();
+            }
+            entry.resource = None;
+            Ok(())
+        });
+        self.reconcile_background_globals()?;
+        result?;
+        Ok(existed)
+    }
+
+    pub(crate) fn swap_background_data(
+        &mut self,
+        selected: usize,
+        delete_current: bool,
+    ) -> io::Result<bool> {
+        let attached = self.map.slots.slots()[0].status & 0x40 != 0;
+        let can_change = selected != 0
+            && selected < self.map.slots.slots().len()
+            && self.map.slots.slots()[0].status & 3 == 0
+            && self.map.slots.slots()[selected].status & 3 == 0;
+        if can_change && attached {
+            self.vibration.stop_source_kind(2)?;
+        }
+        let changed = self.map.slots.swap_bg_data(selected, delete_current);
+        if changed && attached {
+            self.camera_system.native_rail_init();
+        }
+        self.reconcile_background_globals()?;
+        Ok(changed)
+    }
+
     fn background_load(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -5871,6 +6338,8 @@ impl World {
         let map = request.map;
         let mut released = false;
         let next_serial = &mut self.map.next_load_serial;
+        let camera = &mut self.camera_system;
+        let vibration = &mut self.vibration;
         let result = self.map.slots.load_ordinary(
             request,
             |map| {
@@ -5880,7 +6349,13 @@ impl World {
                     None
                 }))
             },
-            |_, slot| {
+            |index, slot| {
+                if index == 0 && slot.status & 0x40 != 0 {
+                    vibration.stop_source_kind(2)?;
+                }
+                if index == 0 && slot.status & 0x40 != 0 {
+                    camera.native_rail_init();
+                }
                 if slot.status != 0 {
                     released = true;
                 }
@@ -5895,7 +6370,11 @@ impl World {
                     .ok_or_else(|| io::Error::other("map request serial exhausted"))?;
                 Ok(LoadStart::Started(MapResource { map, disk, serial }))
             },
-        )?;
+        );
+        // The replacement may have retired the old owner before a later
+        // allocation/serial error. Reconcile the actual slots on either path.
+        self.reconcile_background_globals()?;
+        let result = result?;
         let _ = build;
         let tick = origin.tick;
         if released {
@@ -6434,12 +6913,7 @@ impl World {
                 self.executed();
             }
             0x43 => {
-                let mut released = false;
-                self.map.slots.delete_data(slot, |_, entry| {
-                    released = true;
-                    entry.resource = None;
-                    Ok(())
-                })?;
+                let released = self.delete_background_data(slot)?;
                 if released {
                     let tick = origin.tick;
                     self.emit(SessionEvent::MapReleased { tick, slot });
@@ -7015,6 +7489,12 @@ impl World {
         request: EquipmentRequest,
     ) -> io::Result<()> {
         let character = u32::from(request.character);
+        if request.update_inventory_equipment && request.item != 0 && character < 305 {
+            self.require_camp_use_write_access(
+                Some(character),
+                "script equipment HP/Finish writer",
+            )?;
+        }
         let variant = u32::from(request.variant);
         let actor = self.actors.find(character, variant);
 
@@ -7469,11 +7949,16 @@ impl World {
                 screen: camera::DEFAULT_SCREEN,
             };
             for mut request in requests {
-                if let crate::camera_runtime::CameraRequest::CaptureTarget { character, .. } =
-                    &mut request
+                if let crate::camera_runtime::CameraRequest::CaptureTarget {
+                    coefficient,
+                    character,
+                    variant,
+                } = &mut request
+                    && *coefficient != 0.0
                 {
-                    *character = camera::resolve_capture_character(
-                        *character,
+                    (*character, *variant) = camera::resolve_capture_target(
+                        (*character, *variant),
+                        self.slot_defaults,
                         self.policy.current_character,
                     );
                 }
@@ -7630,6 +8115,9 @@ impl World {
             return Ok(None);
         };
         self.camera_system.rail_sample_refused |= refused;
+        if refused {
+            return Ok(None);
+        }
         self.camera_system.rail_frame = solve.frame;
         self.camera_system.rail_solve = Some(solve);
         self.camera_system.stats.rail_rounds = self
@@ -7646,6 +8134,10 @@ impl World {
         }
         let facts = &table.cameras[solve.camera];
         let sampled = assets.camera_rail_sample(map, solve.camera, solve.frame)?;
+        if sampled.is_none() && (facts.camera_animated || facts.target_animated) {
+            self.camera_system.rail_sample_refused = true;
+            return Ok(None);
+        }
         let incoming = camera_rail::rail_pose(facts, sampled);
 
         if self.camera_system.rail_current != Some(solve.camera) {
@@ -7701,6 +8193,7 @@ impl World {
             } else {
                 self.camera_system.rail_switch_duration
             };
+            self.camera_system.release_rail_interpolator();
             self.camera_system.rail_transition =
                 camera_rail::RailTransition::start(outgoing, outgoing_fov, incoming_fov, duration);
         }
@@ -7710,7 +8203,7 @@ impl World {
         let sample = transition.run(incoming, sync);
         self.camera_system.system.lens_mut().angle_260 = sample.fov;
         if sample.finished {
-            self.camera_system.rail_transition = None;
+            self.camera_system.release_rail_interpolator();
         }
         Ok(Some(sample.pose))
     }
@@ -7722,7 +8215,7 @@ impl World {
 
         if std::mem::take(&mut self.pending_rail_arm) {
             let armable = self.rail_armable(assets)?;
-            self.camera_system.system.move_camera_rail(armable);
+            self.camera_system.system.move_camera_rail(armable, 0.0)?;
             if armable {
                 self.camera_system.rail_current = None;
                 self.camera_system.rail_solve = None;
@@ -7744,7 +8237,8 @@ impl World {
         let map = self.map.displayed;
         let frame_at = self.camera_system.rail_frame;
         let mode = self.camera_system.system.mode();
-        let rail = if matches!(mode, CameraMode::Rail) {
+        let suspended = self.camera_system.system.is_suspended();
+        let rail = if matches!(mode, CameraMode::Rail) && !suspended {
             match self.run_rail_camera(assets, sync)? {
                 Some(pose) => Some(pose),
                 // No table, no player, or a refused sample: fall back on the
@@ -7755,7 +8249,7 @@ impl World {
         } else {
             None
         };
-        let animation = if matches!(mode, CameraMode::Animation) {
+        let animation = if matches!(mode, CameraMode::Animation) && !suspended {
             assets.camera_animation_pose(map, frame_at)?
         } else {
             None
@@ -7807,7 +8301,7 @@ impl World {
                                 map,
                                 &name,
                                 map_state.animation.evaluated_frame(),
-                                map_state.world_clock.day_frame(),
+                                map_state.background_phase()?,
                                 &map_state.object_animation.frames,
                                 &mut map_state.background_pose,
                             )?
@@ -7861,9 +8355,14 @@ impl World {
             }
         }
 
-        let day_colour = match map {
+        let day_colour = match self.map.data_map() {
             Some(map) => {
-                assets.sample_map_fog_colour(map, self.map.world_clock.current() as u32)?
+                let phases = self.map.environment_phases()?;
+                let frame = match phases {
+                    Some(phases) => phases.fog_colour_controls,
+                    None => Some(self.map.background_phase()?),
+                };
+                assets.sample_map_fog_colour_at_optional_frame(map, frame)?
             }
             None => None,
         };
@@ -7876,7 +8375,9 @@ impl World {
             self.map.environment_colour = Some(word);
         }
 
-        self.camera_system.rail_frame += sync;
+        if !suspended {
+            self.camera_system.rail_frame += sync;
+        }
         let fast =
             crate::particles::random::FastRandom::from_seed(self.camera_system.system.noise_seed());
         self.particles.random_mut().set_fast_state(fast);
@@ -10157,25 +10658,20 @@ impl World {
 
     fn push_audio_request(&mut self, kind: AudioRequestKind) {
         if let AudioRequestKind::SeStop { key, mask, fade } = kind {
-            // The SE schedule applies (entry_key & mask) == key. A live
-            // dialogue channel shares native class 2 but is played by a
-            // separate physical VoiceStream here; that schedule never sees
-            // this stop. Qualify against the active key before publication.
-            let voice_key = 0x2000_0000 | self.audio.voice_key;
-            if (self.audio.voice.playing() || self.audio.voice_secondary.playing())
-                && voice_key & mask == key
-            {
-                self.refuse_accuracy("MA07", format!(
-                    "SE stop key {key:#010x} mask {mask:#010x} fade {fade} matches active dialogue voice key {voice_key:#010x}, but the voice playback schedule receives no stop"
-                ));
-            }
             self.audio.spatial.stop(key, mask, fade, self.tick);
         }
         if self.audio_requests.len() >= self.limits.audio_requests {
             self.audio_requests_dropped = self.audio_requests_dropped.saturating_add(1);
+            if self.audio.native_bgm.is_some()
+                && (kind.family() == audio::AudioFamily::Bgm
+                    || matches!(kind, AudioRequestKind::SeStack { .. }))
+            {
+                self.refuse_accuracy("SC17", "native BGM publication capacity is exhausted");
+            }
             return;
         }
         let order = self.audio_requests.len();
+        self.publish_native_bgm_request(&kind, order);
         self.audio_requests.push(AudioRequestRecord {
             tick: self.tick,
             generation: self.audio_generation,
@@ -10229,25 +10725,13 @@ impl World {
             requests,
             camp_settings_opening_order: self.audio_camp_settings_opening_order.take(),
             state: self.audio.clone(),
+            bgm_dispatch: crate::bgm_service::BgmDispatch::default(),
         }
     }
 
     /// One [`AudioNote`] the voice channel raised, folded onto its code.
     fn note_audio(&mut self, note: AudioNote) {
         match note {
-            AudioNote::VoiceStopUnpublished { alias } => {
-                self.refuse_accuracy("MA07", format!(
-                    "live dialogue voice alias {alias} was stopped logically, but the voice playback schedule received no stop type se(2, 6) fade"
-                ));
-            }
-            AudioNote::VoiceReplacementHardCut {
-                old_alias,
-                new_alias,
-            } => {
-                self.refuse_accuracy("MA07", format!(
-                    "live dialogue voice alias {old_alias} was replaced by {new_alias}; the voice playback schedule hard-cuts instead of a six-frame stop tail"
-                ));
-            }
             AudioNote::VoiceBaseUnset { page_voice } => self.note_once(
                 "session.audio.voice_base_unset",
                 format!(
@@ -10604,6 +11088,7 @@ impl World {
         }
         self.run_obi(sync);
 
+        self.run_bustup_anchors(assets)?;
         self.run_bustup(sync);
         // Every other window process runs in the same place and for the same
         // reason as the obi: the console runs each as its own task, this port
@@ -10644,7 +11129,15 @@ impl World {
     }
 
     fn run_faces(&mut self, assets: &mut dyn EventAssets, sync: f32) -> io::Result<()> {
-        self.collect_unhalted_slot_order();
+        self.run_faces_selected(assets, sync, None).map(|_| ())
+    }
+    fn run_faces_selected(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        only: Option<ActorId>,
+    ) -> io::Result<bool> {
+        self.collect_stage_actors(only);
         self.stage_ids.retain(|id| {
             self.actors
                 .get(*id)
@@ -10709,15 +11202,20 @@ impl World {
             lip,
         };
         let actors = &self.actors;
-        self.faces.run_admitted(sync, &mut voice, |id| {
+        let admitted = |id| {
             actors.get(id).is_some_and(|actor| {
                 actor.data_attached
-                    && !actor.render.no_render
-                    && actor.halt_mask == 0
                     && actor.clone_of.is_none()
+                    && (only.is_some() || (!actor.render.no_render && actor.halt_mask == 0))
             })
-        });
-        Ok(())
+        };
+        let weighted = if let Some(id) = only {
+            self.faces.run_actor(sync, &mut voice, id, admitted)
+        } else {
+            self.faces.run_admitted(sync, &mut voice, admitted);
+            false
+        };
+        Ok(weighted)
     }
 
     /// The face publication this Run produced.
@@ -11274,11 +11772,7 @@ impl World {
             }
         }
         for index in retire.into_iter().rev() {
-            let owner = self.actor_particle_owners.remove(index);
-            if owner.emitters.is_empty() {
-                continue;
-            }
-            self.retire_particle_emitters(&owner.emitters)?;
+            self.retire_actor_particle_tree_at(index)?;
         }
         // Then create, in actor-slot order, which is the order the character
         // manager attaches data in.
@@ -11290,28 +11784,89 @@ impl World {
             }
         }
         for id in &ids {
-            let id = *id;
-            let Some((disk, selector)) = self.actors.get(id).and_then(|actor| {
-                (actor.data_attached && actor.file.is_some())
-                    .then(|| (actor.file.map(|file| file.disk), actor.modelling_selector))
-            }) else {
-                continue;
-            };
-            let Some(disk) = disk else { continue };
-            if self
-                .actor_particle_owners
-                .iter()
-                .any(|owner| owner.actor == id)
-            {
-                continue;
-            }
-            if let Err(error) = self.install_actor_particle_tree(assets, id, disk, selector) {
+            if let Err(error) = self.ensure_actor_particle_tree(assets, *id) {
                 self.stage_ids = ids;
                 return Err(error);
             }
         }
         self.stage_ids = ids;
         Ok(())
+    }
+
+    /// USA 28B97C creates the tree with the model handler, before animation
+    /// and equipment attachment callbacks can query or emit its particles.
+    fn ensure_actor_particle_tree(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+    ) -> io::Result<()> {
+        let package = self.actors.get(actor).and_then(|entry| {
+            entry.data_attached.then_some(())?;
+            Some((entry.file?.disk, entry.modelling_selector))
+        });
+        // Also retire an imported stale generation occupying this actor slot.
+        // A live handler with no readable package remains unqualified.
+        while let Some(index) = self.actor_particle_owners.iter().position(|owner| {
+            owner.actor.index == actor.index
+                && (owner.actor != actor || package != Some((owner.disk, owner.selector)))
+        }) {
+            self.retire_actor_particle_tree_at(index)?;
+        }
+        let Some((disk, selector)) = package else {
+            return Ok(());
+        };
+        if !self
+            .actor_particle_owners
+            .iter()
+            .any(|owner| owner.actor == actor)
+        {
+            self.install_actor_particle_tree(assets, actor, disk, selector)?;
+        }
+        Ok(())
+    }
+
+    /// USA 28B5D0 destroys the handler and its own effect tree synchronously.
+    fn retire_actor_particle_tree(&mut self, actor: ActorId) -> io::Result<()> {
+        while let Some(index) = self
+            .actor_particle_owners
+            .iter()
+            .position(|owner| owner.actor == actor)
+        {
+            self.retire_actor_particle_tree_at(index)?;
+        }
+        Ok(())
+    }
+
+    fn retire_actor_particle_tree_at(&mut self, index: usize) -> io::Result<()> {
+        let emitters = self.actor_particle_owners[index].emitters.clone();
+        if !emitters.is_empty() {
+            self.retire_particle_emitters(&emitters, index)?;
+        }
+        self.actor_particle_owners.remove(index);
+        Ok(())
+    }
+
+    fn record_empty_actor_particle_tree(
+        &mut self,
+        actor: ActorId,
+        disk: DiskIndex,
+        selector: Option<u8>,
+        refused: bool,
+    ) {
+        self.actor_particle_owners.push(ActorParticleOwner {
+            actor,
+            disk,
+            selector,
+            pack: None,
+            particle_tree_refused: refused,
+            emitters: Vec::new(),
+            names: Vec::new(),
+            skeleton: None,
+            track_nodes: Vec::new(),
+            track_clip: None,
+            particle_pose_sample: u64::MAX,
+            drives: Vec::new(),
+        });
     }
 
     /// Ask the provider for one package's effect tree and, when it has one,
@@ -11352,38 +11907,12 @@ impl World {
                     return Err(error);
                 }
                 // Record the ask so the package is not decoded again per Run.
-                self.actor_particle_owners.push(ActorParticleOwner {
-                    actor,
-                    disk,
-                    selector,
-                    pack: None,
-                    particle_tree_refused: true,
-                    emitters: Vec::new(),
-                    names: Vec::new(),
-                    skeleton: None,
-                    track_nodes: Vec::new(),
-                    track_clip: None,
-                    particle_pose_sample: u64::MAX,
-                    drives: Vec::new(),
-                });
+                self.record_empty_actor_particle_tree(actor, disk, selector, true);
                 return Ok(());
             }
         };
         let Some(pack) = pack else {
-            self.actor_particle_owners.push(ActorParticleOwner {
-                actor,
-                disk,
-                selector,
-                pack: None,
-                particle_tree_refused: false,
-                emitters: Vec::new(),
-                names: Vec::new(),
-                skeleton: None,
-                track_nodes: Vec::new(),
-                track_clip: None,
-                particle_pose_sample: u64::MAX,
-                drives: Vec::new(),
-            });
+            self.record_empty_actor_particle_tree(actor, disk, selector, false);
             return Ok(());
         };
         if self
@@ -11401,6 +11930,7 @@ impl World {
                 ),
                 Some(0x38),
             );
+            self.record_empty_actor_particle_tree(actor, disk, selector, true);
             return Ok(());
         }
         let pool_slots = self
@@ -11423,6 +11953,7 @@ impl World {
                     .to_owned(),
                 Some(0x38),
             );
+            self.record_empty_actor_particle_tree(actor, disk, selector, true);
             return Ok(());
         }
         let (names, channels, parents, _) = crate::particles::tree::hierarchy(&pack.package)?;
@@ -11458,8 +11989,43 @@ impl World {
         Ok(())
     }
 
-    fn retire_particle_emitters(&mut self, emitters: &[usize]) -> io::Result<()> {
-        let mapping = self.particles.remove_tree(emitters)?;
+    fn retire_particle_emitters(
+        &mut self,
+        emitters: &[usize],
+        retiring_actor: usize,
+    ) -> io::Result<()> {
+        // Validate every external owner before remove_tree mutates the pools.
+        // A failed teardown must retain the old owner so retry cannot leak it
+        // or qualify a second tree beside its orphaned emitters.
+        let mut removed = vec![false; self.particles.emitters.len()];
+        for emitter in emitters {
+            let Some(entry) = removed.get_mut(*emitter) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "particle teardown has an invalid emitter index",
+                ));
+            };
+            if *entry {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "particle teardown has duplicate emitter indices",
+                ));
+            }
+            *entry = true;
+        }
+        let mut next = 0;
+        let mapping: Vec<_> = removed
+            .iter()
+            .map(|removed| {
+                if *removed {
+                    None
+                } else {
+                    let index = next;
+                    next += 1;
+                    Some(index)
+                }
+            })
+            .collect();
         let remap = |index: usize| -> io::Result<usize> {
             mapping
                 .get(index)
@@ -11467,6 +12033,28 @@ impl World {
                 .flatten()
                 .ok_or_else(|| io::Error::other("particle teardown lost an emitter owner"))
         };
+        for owner in &self.particle_owners {
+            if !emitters.contains(&owner.emitter) {
+                remap(owner.emitter)?;
+            }
+        }
+        if let Some(owner) = self.map_particle_owner.as_ref() {
+            for emitter in &owner.emitters {
+                remap(*emitter)?;
+            }
+        }
+        for (index, owner) in self.actor_particle_owners.iter().enumerate() {
+            if index != retiring_actor {
+                for emitter in &owner.emitters {
+                    remap(*emitter)?;
+                }
+            }
+        }
+        self.particles.remove_tree(emitters)?;
+        // Command38 tags belong to the destroyed emitter. Only surviving
+        // tags participate in the compaction of actor and map tree indices.
+        self.particle_owners
+            .retain(|owner| !emitters.contains(&owner.emitter));
         for owner in &mut self.particle_owners {
             owner.emitter = remap(owner.emitter)?;
         }
@@ -11475,7 +12063,10 @@ impl World {
                 *emitter = remap(*emitter)?;
             }
         }
-        for owner in &mut self.actor_particle_owners {
+        for (index, owner) in self.actor_particle_owners.iter_mut().enumerate() {
+            if index == retiring_actor {
+                continue;
+            }
             for emitter in &mut owner.emitters {
                 *emitter = remap(*emitter)?;
             }
@@ -11607,7 +12198,7 @@ impl World {
                 map,
                 &name,
                 self.map.animation.evaluated_frame(),
-                self.map.world_clock.day_frame(),
+                self.map.background_phase()?,
                 &self.map.object_animation.frames,
                 &mut self.map.background_pose,
             )?
@@ -12369,6 +12960,20 @@ impl World {
 
         self.actor_particle_frame(index);
         let owner = &self.actor_particle_owners[index];
+        if owner.particle_tree_refused {
+            let disk = owner.disk.0;
+            self.subsystems.particle_requests_unrouted =
+                self.subsystems.particle_requests_unrouted.saturating_add(1);
+            self.note_once_dynamic(
+                format!("session.particles.actor_tree_refused:{disk}"),
+                "session.particles.actor_tree_refused",
+                format!(
+                    "opcode 0x38 cannot search package disk {disk}: its particle tree was refused by the parameter decoder or particle budget and remains unresolved"
+                ),
+                Some(0x38),
+            );
+            return Ok(false);
+        }
         let Some(pack) = owner.pack.as_ref() else {
             self.subsystems.particle_requests_unrouted =
                 self.subsystems.particle_requests_unrouted.saturating_add(1);
@@ -12496,7 +13101,37 @@ pub struct WorldHost<'a> {
 }
 
 impl WorldHost<'_> {
+    /// GetCharacterClass2 resolves the native common-number range once more,
+    /// including defaults/locals which script abstraction leaves untouched.
+    fn native_character_number(&self, number: u32) -> Option<u32> {
+        match number {
+            9900 if self.world.session_seed.is_none() => {
+                Some(u32::from(self.world.policy.current_character))
+            }
+            9906 => Some(
+                self.world
+                    .talk
+                    .snapshot
+                    .speaker
+                    .map_or(number, |(_, speaker)| u32::from(speaker.character)),
+            ),
+            9900..=9911 => self.world.resolve_inventory_character(number).ok(),
+            // USA 2A8924..2A8928 leaves other numbers literal. An absent
+            // character then follows the normal null-pointer return.
+            _ => Some(number),
+        }
+    }
+
     fn character_state_trigger(&mut self, record: TriggerRecord) -> Option<bool> {
+        // USA 2F3974..3988 passes the stored identity to GetCharacterClass2.
+        // That lookup resolves common codes again at280EF0..280F00: a
+        // Command15 default may still be9900 after script abstraction.
+        let (character, variant) = record.character();
+        let character = self.native_character_number(u32::from(character))?;
+        let record = TriggerRecord {
+            payload: character | (u32::from(variant) << 16),
+            ..record
+        };
         let result = self.character_state_trigger_native(record);
         if result.is_none() {
             let (character, variant) = record.character();
@@ -12759,7 +13394,13 @@ impl ScriptHost for WorldHost<'_> {
         let resolved = match mode {
             1 => {
                 let file = self.world.event_file.unwrap_or(-1);
-                self.assets.event_script(file, script)?
+                let payload = self.assets.event_script(file, script)?;
+                if payload.is_some() {
+                    if let Some(archive) = self.assets.retained_event_archive(file, script) {
+                        self.world.retain_script_vibration(file, script, archive)?;
+                    }
+                }
+                payload
             }
             3 => match self.world.map.data_map() {
                 // The arm guards on gpBackGround+0x06 != 0x2000 ("no map")
@@ -12899,6 +13540,13 @@ impl ScriptHost for WorldHost<'_> {
         self.world.script_files.commit(bank, request);
         self.world.event_file = self.world.script_files.file();
         Ok(())
+    }
+
+    fn background_global_command(
+        &mut self,
+        command: crate::commands::request::BackgroundCommand,
+    ) -> io::Result<i32> {
+        self.world.background_global_command(self.assets, command)
     }
 
     fn request(&mut self, request: EngineRequest) -> io::Result<()> {
@@ -13124,6 +13772,36 @@ impl ScriptHost for WorldHost<'_> {
         code: u32,
         store: Option<u32>,
     ) -> Option<u32> {
+        if code == 38 {
+            // USA 287CB0..287D14: a getter reads collision+0x12, the third
+            // byte of the 0x1430 terrain word copied into collision+0x10.
+            // Stores and absent character/collision pointers return zero.
+            return Some(if store.is_none() {
+                let character = self.native_character_number(character)?;
+                self.world
+                    .actors
+                    .find(character, variant)
+                    .and_then(|id| self.world.actors.get(id))
+                    .filter(|actor| actor.collision_present)
+                    .map_or(0, |actor| (actor.floor.land_normal >> 16) & 255)
+            } else {
+                0
+            });
+        }
+        if code == 31 {
+            // USA 288150: read the character's own main motion +C0, not
+            // its rendered clip or parked request. Stores are inert.
+            return Some(if store.is_none() {
+                self.world
+                    .actors
+                    .find(character, variant)
+                    .and_then(|id| self.world.actors.get(id))
+                    .and_then(|actor| actor.anim.running())
+                    .map_or(0, |motion| motion.index & 0x00ff_ffff)
+            } else {
+                0
+            });
+        }
         if code == 60 {
             // USA 286E80: getter reads collision+68 bit 1; stores and an
             // absent character/collision object return zero.
@@ -13262,6 +13940,17 @@ impl ScriptHost for WorldHost<'_> {
             });
         }
         let spec = crate::profile::chara_para_code_field(u8::try_from(code).ok()?)?;
+        if store.is_some()
+            && !spec.read_only
+            && spec.offset == 0
+            && let Err(error) = self
+                .world
+                .require_camp_use_write_access(Some(character), "script character HP writer")
+        {
+            self.world
+                .refuse_accuracy("FL02", &format!("character HP store refused: {error}"));
+            return None;
+        }
         if code == 17 {
             // Native initializes the return value to zero and skips both
             // reads and writes when no personal record exists. Map-owned
@@ -13544,3 +14233,7 @@ mod p07_movement_tests;
 #[cfg(test)]
 #[path = "../tests/unit/world/message_box_regional_tests.rs"]
 mod message_box_regional_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/world/playtest_script_particle_tests.rs"]
+mod playtest_script_particle_tests;

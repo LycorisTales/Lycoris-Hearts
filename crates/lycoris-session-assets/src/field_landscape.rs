@@ -192,6 +192,35 @@ impl Binding {
         self.height_grids.height(point, max_distance)
     }
 
+    /// Query-time refresh retains a hidden attached group's previous origin.
+    /// Evaluate into targets, then the ground transaction publishes each target
+    /// immediately before querying that group instead of mutating all groups.
+    pub(crate) fn update_query_targets(
+        &mut self,
+        states: &mut [landscape::GroupState],
+        frame: Option<f32>,
+        day: f32,
+        objects: &[Frame],
+        visibility: &background::BackgroundVisibility,
+        landscape_visibility: &background::LandscapeVisibility,
+    ) -> io::Result<()> {
+        let previous = states.to_vec();
+        self.update(
+            states,
+            frame,
+            day,
+            objects,
+            visibility,
+            landscape_visibility,
+        )?;
+        for (index, state) in states.iter_mut().enumerate() {
+            if self.attachments[index].is_some() && state.flags & 0x8000 != 0 {
+                state.origin = previous[index].origin;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn update(
         &mut self,
         states: &mut [landscape::GroupState],

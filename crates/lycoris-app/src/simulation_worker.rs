@@ -30,12 +30,14 @@
 use crate::movie_view::MovieBridge;
 use crate::{
     audio_lane::AudioSeek,
+    bgm_bridge::NativeBgm,
     metrics::{RunStageRow, SimulationCalibration, Stage, StageSamples},
     playback::{MailboxRefusal, PlayRequest, PlaybackPhase, PreparationFacts, SnapshotMailbox},
 };
 use lycoris_audio::playback_service::SessionPublicationSender;
 use lycoris_core::{SessionGeneration, Tick};
 use lycoris_engine::{
+    bgm_service::BgmDispatch,
     history::HistoryStats,
     session::{PlaybackSession, ReplayTranscript, SessionState, TickRate},
     timing::RunStage as EngineStage,
@@ -283,6 +285,17 @@ pub struct PresentationStatus {
     pub transition_picture_pending: Option<(Tick, TransitionPicture)>,
 }
 
+/// One committed logical motor result, attributed to its current runtime.
+/// Physical selected-device output is owned by the game/UI thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotorPublication {
+    pub generation: SessionGeneration,
+    pub epoch: u64,
+    pub completed_tick: Tick,
+    pub pair: lycoris_engine::vibration::MotorPair,
+    pub eligible: bool,
+}
+
 impl PresentationStatus {
     /// An event picture must reach the surface before another picture owner
     /// can hide it. These holds are released only by the actual paint path.
@@ -319,6 +332,13 @@ pub struct SimulationStatus {
     pub epoch: u64,
     pub generation: SessionGeneration,
     pub tick: Tick,
+    pub motor_publication: Option<MotorPublication>,
+    /// Accepted native config bit, absent when this session has no seeded owner.
+    pub native_vibration: Option<bool>,
+    /// Actual World map at the completed boundary, independent of the sparse
+    /// persistent-state view. None also represents an absent displayed map.
+    pub boundary_map: Option<u32>,
+    pub boundary_map_tick: Option<Tick>,
     pub runs_executed: u64,
     /// The cumulative Run target of the newest accepted Step command.
     ///
@@ -458,6 +478,19 @@ fn live_page_at(
         })
 }
 
+impl SimulationStatus {
+    fn publish_boundary(&mut self, tick: Tick, map: Option<u32>) {
+        self.tick = tick;
+        self.boundary_map = map;
+        self.boundary_map_tick = Some(tick);
+    }
+
+    fn clear_boundary_map(&mut self) {
+        self.boundary_map = None;
+        self.boundary_map_tick = None;
+    }
+}
+
 impl Default for SimulationStatus {
     fn default() -> Self {
         Self {
@@ -471,6 +504,10 @@ impl Default for SimulationStatus {
             epoch: 0,
             generation: SessionGeneration(0),
             tick: Tick(0),
+            motor_publication: None,
+            native_vibration: None,
+            boundary_map: None,
+            boundary_map_tick: None,
             runs_executed: 0,
             step_target_runs: None,
             step_runs_pending: 0,
@@ -581,6 +618,12 @@ enum WorkerCommand {
         tick: Tick,
         result: Result<(), String>,
     },
+    /// A qualified native Draw/Copy owner cannot skip its refused boundary.
+    NativePictureFailed {
+        epoch: u64,
+        tick: Tick,
+        message: String,
+    },
     /// The host painted the tick the session is holding at for a capture.
     CaptureHeld {
         epoch: u64,
@@ -601,6 +644,7 @@ enum WorkerCommand {
         epoch: u64,
         request: lycoris_engine::world::game_mode::CampSettingsRequest,
         outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
+        vibration: Option<lycoris_engine::world::game_mode::NativeVibrationOption>,
         reply: SyncSender<Result<(), String>>,
     },
     SettingsMusic {
@@ -788,6 +832,10 @@ impl SimulationWorker {
                         previous_opaque_fade: false,
                         mailbox,
                         audio,
+                        bgm: None,
+                        bgm_frozen_for_host: false,
+                        committed_motor: None,
+                        committed_motor_unpaced: false,
                         audio_lifecycle_fault: None,
                         finish_audio_on_completion: false,
                         movie,
@@ -863,11 +911,21 @@ impl SimulationWorker {
         request: lycoris_engine::world::game_mode::CampSettingsRequest,
         outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
     ) -> Result<Receiver<Result<(), String>>, TransportError> {
+        self.complete_settings_with_vibration(request, outcome, None)
+    }
+
+    pub fn complete_settings_with_vibration(
+        &self,
+        request: lycoris_engine::world::game_mode::CampSettingsRequest,
+        outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
+        vibration: Option<lycoris_engine::world::game_mode::NativeVibrationOption>,
+    ) -> Result<Receiver<Result<(), String>>, TransportError> {
         let (reply, receiver) = sync_channel(1);
         self.enqueue(WorkerCommand::CompleteSettings {
             epoch: self.epoch(),
             request,
             outcome,
+            vibration,
             reply,
         })?;
         Ok(receiver)
@@ -996,6 +1054,19 @@ impl SimulationWorker {
             epoch,
             tick,
             result,
+        })
+    }
+
+    pub fn fail_native_picture(
+        &self,
+        epoch: u64,
+        tick: Tick,
+        message: String,
+    ) -> Result<(), TransportError> {
+        self.enqueue(WorkerCommand::NativePictureFailed {
+            epoch,
+            tick,
+            message,
         })
     }
 
@@ -1132,6 +1203,10 @@ struct Worker {
     previous_opaque_fade: bool,
     mailbox: Arc<SnapshotMailbox>,
     audio: AudioAttachment,
+    bgm: Option<NativeBgm>,
+    bgm_frozen_for_host: bool,
+    committed_motor: Option<MotorPublication>,
+    committed_motor_unpaced: bool,
     /// A reached audio gap terminates this runtime's service. Only a fresh
     /// PlaybackRuntime owns enough state to construct another one.
     audio_lifecycle_fault: Option<lycoris_audio::timeline::UnsupportedAudioEffect>,
@@ -1186,8 +1261,136 @@ struct Worker {
 }
 
 impl Worker {
+    fn mute_motor_publication(&self) {
+        self.update(|status| status.motor_publication = None);
+    }
+
+    fn retire_motor_commit(&mut self) {
+        self.committed_motor = None;
+        self.committed_motor_unpaced = false;
+        self.mute_motor_publication();
+    }
+
+    fn refresh_motor_publication(&self) {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        let native_vibration = self.session.as_ref().and_then(|session| {
+            session
+                .world()
+                .session_seed
+                .as_ref()
+                .map(|seed| seed.state.config.vibration_enabled())
+        });
+        let eligible = self.playing
+            && !self.strict_paused
+            && !self.committed_motor_unpaced
+            && self.fast_forward_remaining() == 0
+            && !self.freeze_for_capture.load(Ordering::Acquire)
+            && self.awaiting_preparation.is_none()
+            && self.awaiting_first_picture.is_none()
+            && self.awaiting_capture.is_none()
+            && self.awaiting_transition_picture.is_none()
+            && !self.settings_pending()
+            && !self
+                .bgm
+                .as_ref()
+                .is_some_and(|bgm| bgm.bridge.is_reconstructing())
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.state() == SessionState::Running);
+        let publication = self.committed_motor.filter(|commit| {
+            eligible
+                && commit.epoch == epoch
+                && self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.generation() == commit.generation)
+        });
+        self.update(|status| {
+            status.native_vibration = native_vibration;
+            status.motor_publication = publication
+                .filter(|_| {
+                    matches!(
+                        &status.phase,
+                        PlaybackPhase::Playing | PlaybackPhase::Buffering { .. }
+                    )
+                })
+                .map(|mut publication| {
+                    publication.eligible = true;
+                    publication
+                });
+        });
+    }
+
+    fn freeze_bgm_host(&mut self) -> io::Result<()> {
+        self.mute_motor_publication();
+        if let Some(bgm) = &self.bgm {
+            bgm.set_running(false);
+            bgm.set_held(false);
+        }
+        if let Some(session) = &mut self.session {
+            session.freeze_bgm_for_host()?;
+        }
+        self.bgm_frozen_for_host = true;
+        Ok(())
+    }
+
+    fn resume_bgm_host(&mut self) -> io::Result<()> {
+        if self.bgm_frozen_for_host {
+            if let Some(session) = &self.session {
+                session.resume_bgm_after_export()?;
+            }
+            self.bgm_frozen_for_host = false;
+        }
+        Ok(())
+    }
+
+    fn apply_bgm_source_fault(&mut self, error: io::Error) {
+        // A source callback can fail after committing its exact Held credit.
+        // Absorb that accepted head before recording the stop on the World.
+        if let Err(barrier_error) = self.freeze_bgm_host() {
+            self.note(format!("native BGM fault barrier failed: {barrier_error}"));
+        }
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let fault = error
+            .get_ref()
+            .and_then(|error| error.downcast_ref::<lycoris_engine::accuracy::UnsupportedBehavior>())
+            .cloned()
+            .unwrap_or_else(|| {
+                lycoris_engine::accuracy::UnsupportedBehavior::new(
+                    "SC17",
+                    error.to_string(),
+                    session.tick().0,
+                )
+            });
+        if session.world().policy.accuracy == lycoris_engine::accuracy::AccuracyPolicy::Preview {
+            if let Ok(Some(message)) = session.record_preview_limitation(fault.clone(),
+                "native BGM work has no qualified continuation; preserve the last accepted boundary and stop this runtime") {
+                crate::accuracy_log::record(&message);
+            }
+        } else {
+            session.halt_for_accuracy(fault.clone());
+        }
+        self.playing = false;
+        self.step_budget = 0;
+        self.strict_paused = true;
+        self.resync = true;
+        if let Some(audio) = &self.audio.seek {
+            audio.pause();
+        }
+        let message = fault.to_string();
+        self.update(|status| {
+            status.unsupported_pause = Some(message.clone());
+            status.step_target_runs = None;
+        });
+        self.set_phase(PlaybackPhase::Paused);
+        self.note(format!("native BGM source stopped: {message}"));
+    }
+
     fn settings_music(
-        &self,
+        &mut self,
         epoch: u64,
     ) -> Result<Option<crate::audio_lane::SettingsMusicHold>, String> {
         if epoch != self.epoch.load(Ordering::Acquire) || self.session.is_none() {
@@ -1198,6 +1401,17 @@ impl Worker {
         }
         if self.strict_paused || self.audio_lifecycle_fault.is_some() {
             return Err("the Camp audio service stopped at an unsupported operation".into());
+        }
+        if self
+            .bgm
+            .as_ref()
+            .is_some_and(|bgm| bgm.bridge.is_reconstructing())
+        {
+            return Err("native BGM reconstruction must finish before retaining Camp music".into());
+        }
+        self.resume_bgm_host().map_err(|error| error.to_string())?;
+        if let Some(bgm) = &self.bgm {
+            bgm.set_held(true);
         }
         let hold = self
             .audio
@@ -1245,7 +1459,15 @@ impl Worker {
     }
 
     fn set_phase(&self, phase: PlaybackPhase) {
-        self.update(|status| status.phase = phase);
+        self.update(|status| {
+            if !matches!(
+                &phase,
+                PlaybackPhase::Playing | PlaybackPhase::Buffering { .. }
+            ) {
+                status.motor_publication = None;
+            }
+            status.phase = phase;
+        });
     }
 
     fn note(&self, message: String) {
@@ -1278,6 +1500,7 @@ impl Worker {
         epoch: u64,
         request: lycoris_engine::world::game_mode::CampSettingsRequest,
         outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
+        vibration: Option<lycoris_engine::world::game_mode::NativeVibrationOption>,
     ) -> Result<(), String> {
         self.outside_the_run_window();
         if epoch != self.epoch.load(Ordering::Acquire) {
@@ -1289,8 +1512,13 @@ impl Worker {
         self.session
             .as_mut()
             .ok_or_else(|| "no active camp settings session".to_owned())?
-            .complete_camp_settings(request, outcome)
+            .complete_camp_settings_with_vibration(request, outcome, vibration)
             .map_err(|error| error.to_string())?;
+        // A changed native option has not committed until the next Sync.
+        // Do not resurrect an older pair while that completion is pending.
+        if vibration.is_some() {
+            self.retire_motor_commit();
+        }
         self.update(|status| status.settings_request = None);
         self.resync = true;
         if self.playing
@@ -1357,6 +1585,14 @@ impl Worker {
                         result,
                     } => {
                         self.finish_first_picture(epoch, tick, result);
+                        true
+                    }
+                    WorkerCommand::NativePictureFailed {
+                        epoch,
+                        tick,
+                        message,
+                    } => {
+                        self.fail_native_picture(epoch, tick, message);
                         true
                     }
                     WorkerCommand::CaptureHeld { epoch, tick } => {
@@ -1432,9 +1668,10 @@ impl Worker {
                         epoch,
                         request,
                         outcome,
+                        vibration,
                         reply,
                     } => {
-                        let result = self.complete_settings(epoch, request, outcome);
+                        let result = self.complete_settings(epoch, request, outcome, vibration);
                         let _ = reply.try_send(result);
                         true
                     }
@@ -1499,6 +1736,22 @@ impl Worker {
             // The audio service can discover an unsupported sequence only
             // when its loaded bank reaches the synthesis consumer. It has
             // paused the endpoint before publishing this typed status.
+            if let Some(error) = self.bgm.as_ref().and_then(NativeBgm::take_error) {
+                self.apply_bgm_source_fault(error);
+            }
+            if let Some(bgm) = &self.bgm {
+                bgm.set_running(
+                    self.playing
+                        && self.fast_forward_remaining() == 0
+                        && !self.strict_paused
+                        && !self.bgm_frozen_for_host,
+                );
+                bgm.set_held(
+                    !self.strict_paused
+                        && !self.bgm_frozen_for_host
+                        && (self.settings_pending() || self.awaiting_transition_picture.is_some()),
+                );
+            }
             if !self.strict_paused
                 && let Some(fault) = self
                     .audio
@@ -1518,6 +1771,7 @@ impl Worker {
             self.expire_first_picture(now);
             self.expire_capture_hold(now);
             self.expire_transition_picture(now);
+            self.refresh_motor_publication();
             if self.settings_pending() {
                 // A settings child is a host modal hold. Keep transport pause
                 // ownership and accrue no playback debt, even during Step.
@@ -1533,6 +1787,23 @@ impl Worker {
                 // No active-time debt, Run, publication, or RNG draw can depend
                 // on the order or wall time in which asset jobs finish.
                 std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+            if self
+                .bgm
+                .as_ref()
+                .is_some_and(|bgm| bgm.bridge.is_reconstructing())
+            {
+                self.playing = false;
+                self.step_budget = 0;
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+            if (self.playing || self.step_budget > 0)
+                && !self.strict_paused
+                && let Err(error) = self.resume_bgm_host()
+            {
+                self.apply_bgm_source_fault(error);
                 continue;
             }
             // Runs still owed to the unpaced span, read once per iteration so
@@ -1655,6 +1926,19 @@ impl Worker {
     /// One engine Run, timed and published. Returns false when the session can
     /// no longer run.
     fn execute_one(&mut self) -> bool {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.world().global_visual.source_qualified_video())
+            && !self
+                .mailbox
+                .has_capacity_in_epoch(self.epoch.load(Ordering::Acquire))
+        {
+            // Reserve FIFO capacity before Run. No committed native prepared
+            // boundary can be superseded to make room for its successor.
+            self.mailbox.wait_for_capacity(Duration::from_millis(2));
+            return false;
+        }
         if self.settings_pending()
             || self.awaiting_preparation.is_some()
             || self.awaiting_first_picture.is_some()
@@ -1667,12 +1951,22 @@ impl Worker {
         // executes: the Run itself is identical either way, and this is only
         // the accounting that lets the report state the mode.
         let unpaced_run = self.fast_forward_remaining() > 0;
+        // Host preparation is not a new committed motor result. Mute the
+        // selected-device view before a provider can block outside Sync.
+        self.mute_motor_publication();
         // Asset preparation may block inside Run. The IOP sources continue;
         // only the EE publication clock is held while no committed Run exists.
         let mut audio_work = self
             .playing
             .then(|| self.audio.seek.as_ref().map(|audio| audio.host_work()))
             .flatten();
+        // Source preparation remains a native IOP hold during Play or Step.
+        // The engine freezes it for the Run; close the host scope at Run return
+        // before its normal publication, capture, or status work can be delayed.
+        let native_preparation = self
+            .bgm
+            .as_ref()
+            .map(|bgm| bgm.preparation_hold(!self.strict_paused && !self.bgm_frozen_for_host));
         let Some(session) = self.session.as_mut() else {
             return false;
         };
@@ -1687,6 +1981,7 @@ impl Worker {
         let diagnostic_start = session.diagnostics().len();
         let previous_battle_sequence = session.world().battle_transition.sequence;
         let run = session.run_once();
+        drop(native_preparation);
         if session.take_map_preparation_hold() {
             self.resync = true;
         }
@@ -1699,10 +1994,13 @@ impl Worker {
         let (outcome, timings) = match run {
             Ok(pair) => pair,
             Err(error) => {
+                self.committed_motor = None;
+                self.committed_motor_unpaced = false;
                 let parsed_clip_cache = session.parsed_clip_cache_stats();
                 let particle_cache = session.particle_cache_stats();
                 let session_state = session.state();
                 let session_tick = session.tick();
+                let boundary_map = session.world().map.displayed;
                 let session_seed = session.session_seed().cloned().map(Arc::new);
                 let strict = session.world().policy.accuracy
                     == lycoris_engine::accuracy::AccuracyPolicy::Strict;
@@ -1726,6 +2024,9 @@ impl Worker {
                 self.playing = false;
                 self.step_budget = 0;
                 self.resync = true;
+                if let Err(barrier_error) = self.freeze_bgm_host() {
+                    self.note(format!("failed-Run BGM barrier refused: {barrier_error}"));
+                }
                 if let Some(audio) = self.audio.seek.as_ref() {
                     audio.pause();
                 }
@@ -1738,7 +2039,7 @@ impl Worker {
                     self.strict_paused = true;
                     self.update(|status| {
                         status.session_state = Some(session_state);
-                        status.tick = session_tick;
+                        status.publish_boundary(session_tick, boundary_map);
                         status.live_state_tick = session_tick;
                         status.live_state = session_seed.clone();
                         status.session_result = session_seed;
@@ -1756,6 +2057,15 @@ impl Worker {
                 return false;
             }
         };
+        self.bgm_frozen_for_host = false;
+        self.committed_motor = Some(MotorPublication {
+            generation: session.generation(),
+            epoch: self.epoch.load(Ordering::Acquire),
+            completed_tick: outcome.tick,
+            pair: outcome.vibration,
+            eligible: false,
+        });
+        self.committed_motor_unpaced = unpaced_run;
         for diagnostic in &session.diagnostics()[diagnostic_start..] {
             if diagnostic.code == "accuracy.preview.fallback" {
                 crate::accuracy_log::record(&diagnostic.message);
@@ -1821,8 +2131,25 @@ impl Worker {
         // taken from the session's own bounded history, so the picture worker
         // reads the very bytes the Run published, never a copy that could
         // diverge.
-        let lease = session.latest();
+        let native_video = session.world().global_visual.source_qualified_video();
+        let mut native_publication_failure = if native_video {
+            outcome.publication_refused.map(|error| {
+                format!(
+                    "native prepared boundary {} could not be retained: {}: {error}",
+                    outcome.tick.0,
+                    error.code()
+                )
+            })
+        } else {
+            None
+        };
+        let lease = if native_publication_failure.is_none() {
+            session.latest()
+        } else {
+            None
+        };
         let tick = outcome.tick;
+        let boundary_map = session.world().map.displayed;
         let generation = outcome.generation;
         let refusal = outcome.publication_refused;
         let finished = outcome.finished;
@@ -1867,6 +2194,11 @@ impl Worker {
         let save_load = session.world().messages.windows.save_load_snapshot();
         let settings_request = session.camp_settings_request();
         let native_save_bgm_state = session.world().native_save_bgm_state();
+        let native_vibration = session
+            .world()
+            .session_seed
+            .as_ref()
+            .map(|seed| seed.state.config.vibration_enabled());
         let result_boundary = finished || limit_reached || !self.playing;
         let session_result = result_boundary
             .then(|| session.session_seed().cloned())
@@ -1924,10 +2256,13 @@ impl Worker {
             if session.is_field()
                 && let Some(directory) = std::env::var_os("LYCORIS_INPUT_CAPTURE_DIR")
             {
-                let transcript = session.export_replay_transcript();
                 let path =
                     std::path::PathBuf::from(directory).join(format!("inputs-{:06}.json", tick.0));
                 let receipt = (|| -> std::io::Result<()> {
+                    if let Some(bgm) = &self.bgm {
+                        bgm.set_held(false);
+                    }
+                    let transcript = session.export_replay_transcript_checked()?;
                     if transcript.boundaries.len() > 200_000 {
                         return Err(std::io::Error::other(
                             "input capture boundary budget exceeded",
@@ -1953,6 +2288,7 @@ impl Worker {
                         "target_tick": transcript.target_tick, "target_digest": transcript.target_digest,
                         "inputs": inputs})).map_err(std::io::Error::other)
                 })();
+                self.bgm_frozen_for_host = self.bgm.is_some();
                 eprintln!(
                     "FIELD_INPUT_CAPTURE tick={} path={} result={receipt:?}",
                     tick.0,
@@ -1985,6 +2321,15 @@ impl Worker {
                 session.world().event_file,
                 slots
             );
+            eprintln!(
+                "FIELD_AUDIO_CAPTURE tick={} sync={} pause={:?} voice={:?} requests={:?} message={:?}",
+                tick.0,
+                outcome.audio.sync,
+                outcome.audio.pause,
+                outcome.audio.state.voice,
+                outcome.audio.requests,
+                session.world().talk.snapshot
+            );
         }
         let live_page = self
             .overlay
@@ -2007,11 +2352,21 @@ impl Worker {
                 outcome.audio.tick,
             );
         }
+        if self.audio.sender.is_some()
+            && let BgmDispatch::NativeCommitted(batch) = &outcome.audio.bgm_dispatch
+            && let Some(bgm) = &self.bgm
+            && let Err(error) = bgm.bridge.flush_prior(batch.service_serial)
+        {
+            audio_refused = Some(format!("native BGM predecessor fence failed: {error}"));
+        }
         if let Some(sender) = self.audio.sender.as_ref()
             && let Err(error) =
                 sender.publish_with_map(&outcome.audio, session.world().map.displayed)
         {
             audio_refused = Some(error.to_string());
+        }
+        if let Some(bgm) = &self.bgm {
+            bgm.finish_publication();
         }
         if let Some(message) = audio_refused {
             self.note(format!("audio publication refused: {message}"));
@@ -2112,12 +2467,21 @@ impl Worker {
         // the mailbox offer returns, independently of the fuller status update below.
         self.update(|status| status.visual_map_ids.clone_from(&visual_map_ids));
         let mut superseded = 0u64;
-        if let Some(lease) = lease
-            && let Err(MailboxRefusal::Superseded { .. }) = self
+        if let Some(lease) = lease {
+            match self
                 .mailbox
                 .offer(lease, self.epoch.load(Ordering::Acquire))
-        {
-            superseded = 1;
+            {
+                Ok(()) => {}
+                Err(error) if native_video => {
+                    native_publication_failure = Some(format!(
+                        "native prepared boundary {} lost FIFO admission: {error:?}",
+                        tick.0
+                    ));
+                }
+                Err(MailboxRefusal::Superseded { .. }) => superseded = 1,
+                Err(_) => {}
+            }
         }
         let debt = self.clock.debt_ticks();
         let active = self.clock.active_nanos();
@@ -2141,7 +2505,7 @@ impl Worker {
             status.capture_hold_pending = capture_hold_pending;
             status.first_picture_pending = first_picture_pending;
             status.transition_picture_pending = transition_picture_pending;
-            status.tick = tick;
+            status.publish_boundary(tick, boundary_map);
             status.generation = generation;
             status.epoch = epoch;
             status.runs_executed = executed;
@@ -2153,6 +2517,7 @@ impl Worker {
             status.save_load = save_load;
             status.settings_request = settings_request;
             status.native_save_bgm_state = native_save_bgm_state;
+            status.native_vibration = native_vibration;
             status.title_field_task_readiness = title_field_task_readiness;
             control_changed = status.input_context != input_context;
             status.input_context = input_context;
@@ -2224,13 +2589,44 @@ impl Worker {
                 &format!("{},{input_context:?},{map:?},{gates:?}", tick.0,),
             );
         }
+        if let Some(message) = native_publication_failure {
+            // A missing CPU boundary cannot be repaired by collecting a later
+            // picture: its old-bank Swap and retained Draw would be skipped.
+            self.playing = false;
+            self.step_budget = 0;
+            self.resync = true;
+            if let Some(audio) = self.audio.seek.as_ref() {
+                audio.pause();
+            }
+            if let Err(error) = self.freeze_bgm_host() {
+                self.note(format!(
+                    "native publication failure BGM barrier refused: {error}"
+                ));
+            }
+            self.set_phase(PlaybackPhase::Failed {
+                message: message.clone(),
+            });
+            self.note(message);
+            return false;
+        }
         if settings_request.is_some() {
             self.step_budget = 0;
             self.resync = true;
             if let Some(audio) = self.audio.seek.as_ref() {
                 audio.pause();
             }
+            if let Some(bgm) = &self.bgm {
+                bgm.set_held(true);
+            }
             return false;
+        }
+        if self.awaiting_capture.is_some() || self.awaiting_first_picture.is_some() {
+            if let Err(error) = self.freeze_bgm_host() {
+                self.apply_bgm_source_fault(error);
+                return false;
+            }
+        } else if let Some(bgm) = &self.bgm {
+            bgm.set_held(self.awaiting_transition_picture.is_some());
         }
         if self.freeze_for_capture.load(Ordering::Acquire) {
             self.playing = false;
@@ -2240,10 +2636,16 @@ impl Worker {
             }
             self.resync = true;
             self.set_phase(PlaybackPhase::Paused);
+            if let Err(error) = self.freeze_bgm_host() {
+                self.apply_bgm_source_fault(error);
+            }
             return false;
         }
         if finished {
             self.playing = false;
+            if let Err(error) = self.freeze_bgm_host() {
+                self.apply_bgm_source_fault(error);
+            }
             return false;
         }
         if let Some(limit) = self.request.ticks
@@ -2251,8 +2653,12 @@ impl Worker {
         {
             self.playing = false;
             self.set_phase(PlaybackPhase::Paused);
+            if let Err(error) = self.freeze_bgm_host() {
+                self.apply_bgm_source_fault(error);
+            }
             return false;
         }
+        self.refresh_motor_publication();
         true
     }
 
@@ -2318,6 +2724,22 @@ impl Worker {
                     self.start();
                 }
                 if self.session.is_some() {
+                    if self
+                        .bgm
+                        .as_ref()
+                        .is_some_and(|bgm| bgm.bridge.is_reconstructing())
+                    {
+                        self.note("native BGM reconstruction is incomplete; seek or replace this runtime before playing".to_owned());
+                        return true;
+                    }
+                    if self.awaiting_preparation.is_none()
+                        && self.awaiting_first_picture.is_none()
+                        && self.awaiting_capture.is_none()
+                        && let Err(error) = self.resume_bgm_host()
+                    {
+                        self.apply_bgm_source_fault(error);
+                        return true;
+                    }
                     self.playing = true;
                     self.resync = true;
                     // The audio worker is paused with the transport, so a
@@ -2358,6 +2780,10 @@ impl Worker {
             }
             TransportCommand::Pause => {
                 self.playing = false;
+                if let Err(error) = self.freeze_bgm_host() {
+                    self.apply_bgm_source_fault(error);
+                    return true;
+                }
                 if let Some(reply) = self.pending_normal_save_reply.take() {
                     let _ = reply.try_send(Err(
                         "normal save request cancelled: session paused".to_owned()
@@ -2413,6 +2839,19 @@ impl Worker {
                 if self.session.is_none() {
                     self.start();
                 }
+                if self
+                    .bgm
+                    .as_ref()
+                    .is_some_and(|bgm| bgm.bridge.is_reconstructing())
+                {
+                    self.update(|status| {
+                        status.step_runs_pending =
+                            status.step_runs_pending.saturating_sub(u64::from(count));
+                        status.step_target_runs = None;
+                    });
+                    self.note("native BGM reconstruction is incomplete; seek or replace this runtime before stepping".to_owned());
+                    return true;
+                }
                 self.playing = false;
                 self.step_budget = self.step_budget.saturating_add(count);
                 let step_budget = self.step_budget;
@@ -2428,8 +2867,12 @@ impl Worker {
                 self.deferred_seek = None;
                 self.cancel_seek.store(true, Ordering::Release);
             }
-            TransportCommand::Shutdown => return false,
+            TransportCommand::Shutdown => {
+                self.retire_motor_commit();
+                return false;
+            }
         }
+        self.refresh_motor_publication();
         true
     }
 
@@ -2469,6 +2912,7 @@ impl Worker {
     }
 
     fn start(&mut self) {
+        self.retire_motor_commit();
         self.first_picture_timeout = FIRST_PICTURE_TIMEOUT;
         if self.refuse_dead_audio_restart() {
             return;
@@ -2479,8 +2923,10 @@ impl Worker {
         self.update(|status| {
             status.playback_policy = None;
             status.unsupported_pause = None;
+            status.native_vibration = None;
             status.session_result = None;
             status.live_state = None;
+            status.clear_boundary_map();
             status.title_flags = Default::default();
             status.save_load = None;
             status.settings_request = None;
@@ -2508,6 +2954,49 @@ impl Worker {
             self.preparation.clone(),
         ) {
             Ok((mut session, facts)) => {
+                let bgm = match session
+                    .bgm_service_port()
+                    .map(|port| {
+                        NativeBgm::attach(port, self.audio.sender.clone(), self.audio.seek.clone())
+                    })
+                    .transpose()
+                {
+                    Ok(bgm) => bgm,
+                    Err(error) => {
+                        self.set_phase(PlaybackPhase::Failed {
+                            message: format!("native BGM host driver could not start: {error}"),
+                        });
+                        return;
+                    }
+                };
+                let native_reconstruction = bgm.is_some() && self.restore_transcript.is_some();
+                if let (Some(bgm), Some(transcript)) = (&bgm, &self.restore_transcript) {
+                    // Target-zero installation itself replays Held credits.
+                    // Arm the physical consumer before the engine validates
+                    // any part of this portable source prefix.
+                    let result = (|| -> io::Result<()> {
+                        session.freeze_bgm_for_host()?;
+                        bgm.bridge.begin_reconstruction();
+                        session.set_bgm_reconstruction_sink(Some(bgm.bridge.reconstruction_sink()));
+                        if let Some(audio) = &self.audio.seek {
+                            audio.begin_bgm_reconstruction(
+                                transcript.target_tick,
+                                session.bgm_attachment(),
+                                false,
+                            )?;
+                        }
+                        Ok(())
+                    })();
+                    if let Err(error) = result {
+                        self.set_phase(PlaybackPhase::Failed {
+                            message: format!(
+                                "native BGM cold reconstruction could not start: {error}"
+                            ),
+                        });
+                        self.restore_transcript = None;
+                        return;
+                    }
+                }
                 if let Some(transcript) = self.restore_transcript.as_ref()
                     && let Err(error) = session.install_replay_transcript(transcript.clone())
                 {
@@ -2523,8 +3012,16 @@ impl Worker {
                 let particle_cache = session.particle_cache_stats();
                 let visual_map_ids = session.visual_map_dependencies().to_vec();
                 self.displayed_map = session.world().map.displayed;
+                let boundary_map = self.displayed_map;
                 let playback_policy = Arc::new(session.world().policy.clone());
+                let native_vibration = session
+                    .world()
+                    .session_seed
+                    .as_ref()
+                    .map(|seed| seed.state.config.vibration_enabled());
                 self.session = Some(session);
+                self.bgm = bgm;
+                self.bgm_frozen_for_host = native_reconstruction;
                 self.awaiting_preparation = Some(epoch);
                 self.first_picture_armed =
                     self.first_picture_policy == FirstPicturePolicy::WaitForPresenter;
@@ -2541,7 +3038,8 @@ impl Worker {
                     status.first_picture_pending = None;
                     status.epoch = epoch;
                     status.generation = generation;
-                    status.tick = Tick(0);
+                    status.native_vibration = native_vibration;
+                    status.publish_boundary(Tick(0), boundary_map);
                     status.runs_executed = 0;
                     status.debt_ticks = 0.0;
                     status.peak_debt_ticks = 0.0;
@@ -2578,8 +3076,8 @@ impl Worker {
             self.restore_lycostate();
             return;
         }
-        if self.initial_picture_requested {
-            self.prepare_initial_picture();
+        if self.initial_picture_requested && !self.prepare_initial_picture() {
+            return;
         }
         if let Some(target) = self.deferred_seek.take() {
             self.seek(target);
@@ -2596,12 +3094,14 @@ impl Worker {
         {
             seek.resume();
         }
+        self.refresh_motor_publication();
     }
 
     /// GPU admission of the already initialized scene. This is deliberately
     /// separate from transport seeking: no audio seek/resume or host epoch
     /// change occurs, and no native Run executes.
     fn restore_lycostate(&mut self) {
+        self.retire_motor_commit();
         let Some(transcript) = self.restore_transcript.take() else {
             return;
         };
@@ -2609,6 +3109,16 @@ impl Worker {
         let restored_accuracy_stop = transcript.accuracy_stop.is_some();
         self.playing = false;
         self.step_budget = 0;
+        let native_bridge = self.bgm.as_ref().map(|bgm| Arc::clone(&bgm.bridge));
+        // start() already armed this attachment before transcript admission,
+        // including the target-zero Held prefix. Rewinding here would discard
+        // that accepted source head after it passed the production validator.
+        let native_attachment = native_bridge.as_ref().map(|_| {
+            self.session
+                .as_ref()
+                .expect("restore session exists")
+                .bgm_attachment()
+        });
         if restored_accuracy_stop {
             if let Some(audio) = self.audio.seek.as_ref() {
                 audio.pause();
@@ -2643,7 +3153,9 @@ impl Worker {
                 .as_mut()
                 .ok_or_else(|| io::Error::other("restore session disappeared"))
                 .and_then(|session| {
-                    session.seek(Tick(0), |_| false)?;
+                    if session.lease(Tick(0)).is_none() {
+                        session.publish_initial_picture()?;
+                    }
                     Ok(())
                 });
             if let Err(error) = result {
@@ -2678,8 +3190,11 @@ impl Worker {
                     .and_then(|session| session.world().map.displayed);
                 if !restored_accuracy_stop
                     && let Some(sender) = self.audio.sender.as_ref()
-                    && let Err(error) =
+                    && let Err(error) = if native_bridge.is_some() {
+                        sender.publish_reconstruction_after_bgm(&outcome.audio, displayed_map)
+                    } else {
                         sender.publish_reconstruction_with_map(&outcome.audio, displayed_map)
+                    }
                 {
                     self.fail_restore(format!("audio reconstruction failed: {error}"));
                     return;
@@ -2690,7 +3205,7 @@ impl Worker {
                 let reached = self.session.as_ref().map_or(Tick(0), PlaybackSession::tick);
                 self.update(|status| {
                     status.phase = PlaybackPhase::Seeking { target, reached };
-                    status.tick = reached;
+                    status.publish_boundary(reached, displayed_map);
                     status.runs_executed = reached.0;
                 });
             }
@@ -2717,6 +3232,34 @@ impl Worker {
                 }
             }
         }
+        if let (Some(bridge), Some(attachment)) = (&native_bridge, native_attachment) {
+            if let Err(error) = self.freeze_bgm_host() {
+                self.fail_restore(format!(
+                    "native BGM restored boundary barrier failed: {error}"
+                ));
+                return;
+            }
+            let cut = match bridge.consumer_cut() {
+                Ok(cut) => cut,
+                Err(error) => {
+                    self.fail_restore(format!("native BGM reconstructed cut unavailable: {error}"));
+                    return;
+                }
+            };
+            if let Some(audio) = &self.audio.seek
+                && let Err(error) = audio.finish_bgm_reconstruction(attachment, cut)
+            {
+                self.fail_restore(format!(
+                    "native BGM canonical reconstruction failed: {error}"
+                ));
+                return;
+            }
+            if let Some(session) = &mut self.session {
+                session.set_bgm_reconstruction_sink(None);
+            }
+            bridge.finish_reconstruction();
+            self.bgm_frozen_for_host = true;
+        }
         let Some(session) = self.session.as_mut() else {
             self.fail_restore("restore session disappeared".to_owned());
             return;
@@ -2725,10 +3268,14 @@ impl Worker {
             self.fail_restore(format!("restored tick {} has no exact picture", target.0));
             return;
         };
-        let digest = target_outcome.as_ref().map_or_else(
-            || transcript.target_digest.clone(),
-            |outcome| outcome.digest.clone(),
-        );
+        let digest = if native_bridge.is_some() {
+            transcript.target_digest.clone()
+        } else {
+            target_outcome.as_ref().map_or_else(
+                || transcript.target_digest.clone(),
+                |outcome| outcome.digest.clone(),
+            )
+        };
         let generation = session.generation();
         let visual_map_ids = session.visual_map_dependencies().to_vec();
         let session_state = session.state();
@@ -2742,6 +3289,11 @@ impl Worker {
         let save_load = session.world().messages.windows.save_load_snapshot();
         let settings_request = session.camp_settings_request();
         let native_save_bgm_state = session.world().native_save_bgm_state();
+        let native_vibration = session
+            .world()
+            .session_seed
+            .as_ref()
+            .map(|seed| seed.state.config.vibration_enabled());
         let title_field_task_readiness = session
             .world()
             .application
@@ -2762,6 +3314,7 @@ impl Worker {
                     .map(|slot| slot.script_number),
             );
         self.displayed_map = session.world().map.displayed;
+        let boundary_map = self.displayed_map;
         self.clock.rebase(target.0);
         self.strict_paused = accuracy_pause.is_some();
         if self.strict_paused {
@@ -2782,7 +3335,7 @@ impl Worker {
         self.update(|status| {
             status.phase = PlaybackPhase::Paused;
             status.unsupported_pause = accuracy_pause.clone();
-            status.tick = target;
+            status.publish_boundary(target, boundary_map);
             status.runs_executed = target.0;
             status.generation = generation;
             status.last_digest = digest.clone();
@@ -2793,6 +3346,7 @@ impl Worker {
             status.save_load = save_load;
             status.settings_request = settings_request;
             status.native_save_bgm_state = native_save_bgm_state;
+            status.native_vibration = native_vibration;
             status.title_field_task_readiness = title_field_task_readiness;
             status.input_context = input_context;
             status.battle_transition_sequence = battle_transition_sequence;
@@ -2832,7 +3386,8 @@ impl Worker {
         self.set_phase(PlaybackPhase::Failed { message });
     }
 
-    fn prepare_initial_picture(&mut self) {
+    fn prepare_initial_picture(&mut self) -> bool {
+        self.mute_motor_publication();
         self.initial_picture_requested = false;
         let epoch = self.epoch.load(Ordering::Acquire);
         let outcome = (|| -> io::Result<_> {
@@ -2845,9 +3400,9 @@ impl Worker {
                     "initial picture requires an unrun session",
                 ));
             }
-            // Tick-zero seek only restores and publishes the initialized state.
-            // Its entry audio queue is preserved for the first real Run.
-            session.seek(Tick(0), |_| false)?;
+            // Publish the entry without restoring or reattaching music. Its
+            // entry audio queue is preserved for the first real Run.
+            session.publish_initial_picture()?;
             session
                 .lease(Tick(0))
                 .ok_or_else(|| io::Error::other("initial picture publication produced no lease"))
@@ -2867,18 +3422,27 @@ impl Worker {
                         Tick(0),
                         Err(format!("initial picture refused: {error:?}")),
                     );
+                    return false;
                 }
+                true
             }
             Err(error) => {
                 self.playing = false;
+                self.step_budget = 0;
+                self.note(format!("initial picture publication failed: {error}"));
                 self.set_phase(PlaybackPhase::Failed {
                     message: error.to_string(),
                 });
+                false
             }
         }
     }
 
     fn release(&mut self) {
+        self.retire_motor_commit();
+        // Join the independent host driver before invalidating its session cut.
+        self.bgm.take();
+        self.bgm_frozen_for_host = false;
         if let Some(reply) = self.pending_normal_save_reply.take() {
             let _ = reply.try_send(Err(
                 "normal save request cancelled: session stopped".to_owned()
@@ -2911,7 +3475,9 @@ impl Worker {
         self.step_budget = 0;
         self.update(|status| {
             status.session_state = None;
+            status.clear_boundary_map();
             status.settings_request = None;
+            status.native_vibration = None;
             // Keep the last session's policy as report evidence until start().
             status.preparation_pending = false;
             status.visual_map_ids.clear();
@@ -2941,7 +3507,9 @@ impl Worker {
         let lease = session
             .lease(tick)
             .ok_or_else(|| format!("tick {} has no retained picture to refresh", tick.0))?;
-        self.mailbox.retire(session.generation(), epoch);
+        if !session.world().global_visual.source_qualified_video() {
+            self.mailbox.retire(session.generation(), epoch);
+        }
         if let (Some(channel), Some(page)) =
             (self.overlay.as_ref(), live_page_at(session, epoch, tick))
         {
@@ -2953,9 +3521,14 @@ impl Worker {
     }
 
     fn capture_lycostate(&mut self, reply: SyncSender<Result<ReplayTranscript, String>>) {
+        self.mute_motor_publication();
         self.playing = false;
         self.step_budget = 0;
         self.freeze_for_capture.store(false, Ordering::Release);
+        if let Some(bgm) = &self.bgm {
+            bgm.set_running(false);
+            bgm.set_held(false);
+        }
         if let Some(audio) = self.audio.seek.as_ref() {
             audio.pause();
         }
@@ -2965,14 +3538,17 @@ impl Worker {
                 .as_mut()
                 .ok_or_else(|| "there is no active playback session to save".to_owned())?;
             let target = session.tick();
+            let boundary_map = session.world().map.displayed;
             if target == Tick(0) && session.lease(target).is_none() {
                 // A first-Run accuracy stop has no committed Run snapshot.
                 // Publish the unchanged entry boundary for exact capture.
                 session
-                    .seek(target, |_| false)
+                    .publish_initial_picture()
                     .map_err(|error| error.to_string())?;
             }
-            let transcript = session.export_replay_transcript();
+            let transcript = session
+                .export_replay_transcript_checked()
+                .map_err(|error| format!("native BGM save barrier failed: {error}"))?;
             let generation = session.generation();
             let movie_active = session.movie_state().state_4c;
             let lease = session
@@ -2982,7 +3558,10 @@ impl Worker {
             // must remain available while the shell serializes the save. Clear
             // only queued leases, then republish the exact frozen boundary.
             let epoch = self.epoch.load(Ordering::Acquire);
-            self.mailbox.retire(generation, epoch);
+            let native_fifo = session.world().global_visual.source_qualified_video();
+            if !native_fifo {
+                self.mailbox.retire(generation, epoch);
+            }
             self.awaiting_first_picture = (!movie_active).then_some((epoch, target));
             self.first_picture_started = (!movie_active).then(Instant::now);
             self.first_picture_timeout = FIRST_PICTURE_TIMEOUT;
@@ -2990,8 +3569,9 @@ impl Worker {
             self.resync = true;
             self.update(|status| {
                 status.epoch = epoch;
-                status.tick = target;
+                status.publish_boundary(target, boundary_map);
                 status.runs_executed = target.0;
+                status.last_digest = transcript.target_digest.clone();
                 status.first_picture_pending = (!movie_active).then_some(target);
                 status.seek_reports.push(SeekOutcome {
                     epoch,
@@ -3011,15 +3591,18 @@ impl Worker {
             ) {
                 channel.publish(page);
             }
-            self.mailbox.offer(lease, epoch).map_err(|error| {
-                format!("saved tick {} picture was refused: {error:?}", target.0)
-            })?;
+            if !native_fifo {
+                self.mailbox.offer(lease, epoch).map_err(|error| {
+                    format!("saved tick {} picture was refused: {error:?}", target.0)
+                })?;
+            }
             Ok(transcript)
         })();
         if let Err(message) = &result {
             self.note(format!("state capture failed: {message}"));
         }
         let _ = reply.try_send(result);
+        self.bgm_frozen_for_host = self.bgm.is_some();
     }
 
     fn capture_session_result(&self) {
@@ -3035,6 +3618,7 @@ impl Worker {
     }
 
     fn seek(&mut self, target: Tick) {
+        self.retire_motor_commit();
         self.outside_the_run_window();
         if let Some(reply) = self.pending_normal_save_reply.take() {
             let _ = reply.try_send(Err(
@@ -3083,6 +3667,7 @@ impl Worker {
         self.cancel_seek.store(false, Ordering::Release);
         let was_playing = self.playing;
         self.playing = false;
+        self.step_budget = 0;
         let Some(generation) = self.session.as_ref().map(PlaybackSession::generation) else {
             return;
         };
@@ -3098,19 +3683,19 @@ impl Worker {
         // Retire the old presentation before replay starts. Cancellation leaves
         // no stale future picture visible from the timeline being abandoned.
         self.mailbox.retire(generation, epoch);
-        self.update(|status| status.epoch = epoch);
+        self.update(|status| {
+            status.epoch = epoch;
+            status.clear_boundary_map();
+        });
         let cancel_flag = Arc::clone(&self.cancel_seek);
         let status = Arc::clone(&self.status);
-        let Some(session) = self.session.as_mut() else {
-            return;
-        };
         if let Ok(mut status) = status.lock() {
             status.phase = PlaybackPhase::Seeking {
                 target,
-                reached: session.tick(),
+                reached: self.session.as_ref().expect("seek session exists").tick(),
             };
         }
-        let outcome = session.seek(target, |tick| {
+        let progress = move |tick| {
             if let Ok(mut status) = status.lock() {
                 status.phase = PlaybackPhase::Seeking {
                     target,
@@ -3118,7 +3703,46 @@ impl Worker {
                 };
             }
             cancel_flag.load(Ordering::Acquire)
-        });
+        };
+        let native_bridge = self.bgm.as_ref().map(|bgm| Arc::clone(&bgm.bridge));
+        let mut native_audio_generation = None;
+        let outcome = (|| -> io::Result<_> {
+            if let Some(bridge) = &native_bridge {
+                self.freeze_bgm_host()?;
+                bridge.begin_reconstruction();
+                let attachment = self
+                    .session
+                    .as_mut()
+                    .expect("seek session exists")
+                    .reserve_bgm_attachment()?;
+                if let Some(audio) = &self.audio.seek {
+                    native_audio_generation =
+                        Some(audio.begin_bgm_reconstruction(target.0, attachment, true)?);
+                }
+                let sink = bridge.reconstruction_sink();
+                let report = self
+                    .session
+                    .as_mut()
+                    .expect("seek session exists")
+                    .seek_with_bgm(target, progress, move |batch| sink(batch))?;
+                self.freeze_bgm_host()?;
+                if let Some(audio) = &self.audio.seek {
+                    let attachment = self
+                        .session
+                        .as_ref()
+                        .expect("seek session exists")
+                        .bgm_attachment();
+                    audio.finish_bgm_reconstruction(attachment, bridge.consumer_cut()?)?;
+                }
+                bridge.finish_reconstruction();
+                Ok(report)
+            } else {
+                self.session
+                    .as_mut()
+                    .expect("seek session exists")
+                    .seek(target, progress)
+            }
+        })();
         match outcome {
             Ok(report) => {
                 let reached = report.target;
@@ -3149,7 +3773,11 @@ impl Worker {
                 // running under — only `invalidate` moves it — so passing that
                 // on is refused by both halves, which is what the first
                 // attached run measured before this was corrected.
-                let audio_seek = self.audio.seek.as_ref().map(|audio| audio.seek(reached.0));
+                let audio_seek = if native_bridge.is_some() {
+                    native_audio_generation.map(Some)
+                } else {
+                    self.audio.seek.as_ref().map(|audio| audio.seek(reached.0))
+                };
                 match audio_seek {
                     Some(Some(generation)) => self.note(format!(
                         "audio seek to {}, generation {generation}: the adapter flushed what was \
@@ -3227,6 +3855,36 @@ impl Worker {
                 });
             }
             Err(error) => {
+                if let Some(bridge) = &native_bridge {
+                    bridge.begin_reconstruction();
+                    // A cancelled/failed engine seek restores a fresh BGM
+                    // attachment. Retire the partial physical prefix at that
+                    // actual epoch and keep transport paused until a complete
+                    // canonical reconstruction succeeds.
+                    if let Some(audio) = self.audio.seek.clone() {
+                        audio.pause();
+                        if let (Some(session), Ok(cut)) = (&self.session, bridge.consumer_cut()) {
+                            let attachment = session.bgm_attachment();
+                            // The rollback's epoch is newer than the partial
+                            // prefix. Reset it before scoped detachment; an
+                            // earlier pre-seek failure may leave the reserved
+                            // consumer epoch ahead and is kept paused too.
+                            let reset =
+                                audio.begin_bgm_reconstruction(cut.ee_tick, attachment, false);
+                            if let Err(reset_error) = reset {
+                                self.note(format!(
+                                    "native BGM failed-seek reset refused: {reset_error}"
+                                ));
+                            } else if let Err(detach_error) =
+                                bridge.detach_reconstruction(attachment, cut)
+                            {
+                                self.note(format!(
+                                    "native BGM failed-seek detach refused: {detach_error}"
+                                ));
+                            }
+                        }
+                    }
+                }
                 let cancelled = error.kind() == std::io::ErrorKind::Interrupted;
                 let message = error.to_string();
                 let reached = self
@@ -3260,6 +3918,10 @@ impl Worker {
             .session
             .as_ref()
             .and_then(|session| session.world().map.displayed);
+        let boundary = self
+            .session
+            .as_ref()
+            .map(|session| (session.tick(), session.world().map.displayed));
         let calibration = self.calibration();
         let parsed_clip_cache = self
             .session
@@ -3272,11 +3934,24 @@ impl Worker {
         let visual_map_ids = self.session.as_ref().map_or_else(Vec::new, |session| {
             session.visual_map_dependencies().to_vec()
         });
+        let native_vibration = self.session.as_ref().and_then(|session| {
+            session
+                .world()
+                .session_seed
+                .as_ref()
+                .map(|seed| seed.state.config.vibration_enabled())
+        });
         self.update(|status| {
+            if let Some((tick, map)) = boundary {
+                status.publish_boundary(tick, map);
+            } else {
+                status.clear_boundary_map();
+            }
             status.calibration = calibration;
             status.parsed_clip_cache = parsed_clip_cache;
             status.particle_cache = particle_cache;
             status.visual_map_ids = visual_map_ids;
+            status.native_vibration = native_vibration;
         });
         if !self.playing {
             self.capture_session_result();
@@ -3305,6 +3980,9 @@ impl Worker {
         session.halt_for_accuracy(fault.clone());
         if session.accuracy_stop().is_none() {
             return;
+        }
+        if let Err(error) = self.freeze_bgm_host() {
+            self.note(format!("accuracy-stop BGM barrier refused: {error}"));
         }
         let message = fault.to_string();
         self.playing = false;
@@ -3350,6 +4028,9 @@ impl Worker {
             return;
         }
         session.halt_for_accuracy(stop.clone());
+        if let Err(error) = self.freeze_bgm_host() {
+            self.note(format!("audio accuracy-stop BGM barrier refused: {error}"));
+        }
         self.audio_lifecycle_fault = Some(fault);
         let message = stop.to_string();
         self.playing = false;
@@ -3400,6 +4081,71 @@ impl Worker {
             self.note(format!("first picture preparation failed: {message}"));
             self.set_phase(PlaybackPhase::Failed { message });
         }
+        self.refresh_motor_publication();
+    }
+
+    fn fail_native_picture(&mut self, epoch: u64, tick: Tick, message: String) {
+        self.outside_the_run_window();
+        if epoch != self.epoch.load(Ordering::Acquire)
+            || self.session.as_ref().is_none_or(|session| {
+                !session.world().global_visual.source_qualified_video() || tick > session.tick()
+            })
+            || self.strict_paused
+        {
+            return;
+        }
+        // Retain the CPU session and completed video/list owners. An invalid
+        // S cannot be repaired by Play, Step, Seek or a later prepared list.
+        self.playing = false;
+        self.step_budget = 0;
+        self.strict_paused = true;
+        self.resync = true;
+        if let Some(audio) = self.audio.seek.as_ref() {
+            audio.pause();
+        }
+        if let Err(error) = self.freeze_bgm_host() {
+            self.note(format!(
+                "native picture failure BGM barrier refused: {error}"
+            ));
+        }
+        if let Err(error) = self.movie.halt_for_accuracy() {
+            self.note(format!(
+                "native picture failure movie pause refused: {error}"
+            ));
+        }
+        self.awaiting_preparation = None;
+        self.awaiting_first_picture = None;
+        self.first_picture_started = None;
+        self.first_picture_armed = false;
+        self.awaiting_capture = None;
+        self.capture_hold_started = None;
+        self.awaiting_transition_picture = None;
+        self.transition_picture_started = None;
+        if let Some(reply) = self.pending_normal_save_reply.take() {
+            let _ = reply.try_send(Err(message.clone()));
+        }
+        if let Some(reply) = self.pending_native_save_reply.take() {
+            let _ = reply.try_send(Err(message.clone()));
+        }
+        if let Some(session) = self.session.as_mut() {
+            session.cancel_prepare_normal_save();
+            session.cancel_native_save();
+        }
+        self.retire_motor_commit();
+        self.update(|status| {
+            status.preparation_pending = false;
+            status.first_picture_pending = None;
+            status.capture_hold_pending = None;
+            status.transition_picture_pending = None;
+            status.step_runs_pending = 0;
+            status.step_target_runs = None;
+            status.publication_refusals = status.publication_refusals.saturating_add(1);
+            status.last_refusal = Some(format!("native picture {tick:?} failed: {message}"));
+        });
+        self.set_phase(PlaybackPhase::Failed {
+            message: message.clone(),
+        });
+        self.note(format!("native picture {tick:?} failed: {message}"));
     }
 
     /// Let the held session carry on: the host painted the tick, or the hold
@@ -3434,6 +4180,7 @@ impl Worker {
             status.capture_holds_expired = expired;
         });
         self.resync = true;
+        self.refresh_motor_publication();
     }
 
     fn expire_capture_hold(&mut self, now: Instant) {
@@ -3478,6 +4225,7 @@ impl Worker {
                 self.set_phase(PlaybackPhase::Failed { message });
             }
         }
+        self.refresh_motor_publication();
     }
 
     fn expire_transition_picture(&mut self, now: Instant) {
@@ -3648,6 +4396,45 @@ pub(crate) fn report_field_camera(world: &lycoris_engine::world::World, tick: u6
                 .collect::<Vec<_>>(),
             menu.settings_stage
         );
+        let use_child = menu.items_use.as_ref();
+        let source = use_child
+            .map(|child| child.selection)
+            .or_else(|| menu.items_action.and_then(|action| action.use_source));
+        let row_json = |row: lycoris_engine::world::camp_item_use::CampUseInventoryRow| serde_json::json!({"compact_index":row.index,"bank":format!("{:?}",row.bank),"physical_slot":row.slot,"raw":row.raw.0});
+        let live_row = source.and_then(|selection| {
+            world.session_seed.as_ref().and_then(|seed| {
+                world
+                    .capture_camp_use_selection(selection.row.index, &seed.state.flags)
+                    .ok()
+            })
+        });
+        let targets = menu.items_use_provider.map(|provider| provider.entries().iter().map(|&character| {
+            let live = world.session_seed.as_ref().and_then(|seed| seed.state.people.get(character))
+                .map(|person| lycoris_engine::world::camp_item_use::CampUseLife::from_prefix(person.prefix()));
+            let card = use_child.and_then(|child| child.cards.iter().find(|card| card.character==character));
+            serde_json::json!({"character":character,"eligible_at_entry":card.map(|card|card.eligible),
+                "live_hp":live.map(|life|life.hp),"live_ceiling":live.map(|life|life.ceiling()),"life_state54":live.map(|life|life.state),
+                "before_hp":card.and_then(|card|card.before_life).map(|life|life.hp),
+                "after_hp":card.and_then(|card|card.after_life).map(|life|life.hp),"feedback":card.map(|card|card.feedback),"window_idle":card.map(|card|card.window.idle())})
+        }).collect::<Vec<_>>()).unwrap_or_default();
+        let receipt = serde_json::json!({"schema":"camp_use_source_capture_v1","tick":tick,"map":world.map.displayed,
+            "phase":use_child.map(|child|format!("{:?}",child.phase)),"token":use_child.map(|child|child.token),
+            "hp_lease":use_child.is_some_and(|child|child.has_hp_lease()),"selected_target":use_child.map(|child|child.selected),
+            "all":use_child.map(|child|child.all),"effect_timer":use_child.map(|child|child.effect_timer()),
+            "return_timer":use_child.map(|child|child.return_timer()),
+            "ask":use_child.and_then(|child|child.ask.as_ref()).map(|ask|serde_json::json!({"yes":ask.yes,"result":ask.result,
+                "entry_clock":f32::from_bits(ask.entry_clock_bits),"window_idle":ask.window.idle()})),
+            "action":menu.items_action.map(|action|serde_json::json!({"selected":action.selected,"result":action.result,"count":action.count})),
+            "source":source.map(|s|serde_json::json!({"owner":s.inventory_owner,"selector":s.current_selector,
+                "item":s.row.raw.item(),"amount":s.amount(),"effect":s.effect(),"mode":s.mode(),"battle":s.battle,"restriction":s.restriction,
+                "row":row_json(s.row),"parameter":s.parameter,
+                "item_table_sha256":s.item_table_digest.iter().map(|byte|format!("{byte:02x}")).collect::<String>()})),
+            "live_row":live_row.map(|s|row_json(s.row)),"source_still_equal":source.zip(live_row).map(|(expected,live)|expected==live),
+            "first_consume_stack":use_child.and_then(|child|child.applied.as_ref()).and_then(|applied|applied.first_stack).map(row_json),
+            "targets":targets,
+            "current_items_rows":menu.items_rows.as_ref().map(|rows|rows.iter().take(8).map(|row|serde_json::json!({"index":row.inventory_index,
+                "item":row.item,"quantity":row.quantity,"equipped":row.equipped})).collect::<Vec<_>>())});
+        eprintln!("FIELD_CAMP_USE_CAPTURE {receipt}");
         if let Some(map) = &menu.map {
             eprintln!(
                 "FIELD_MAP_CURSOR_CAPTURE tick={tick} region={:?} home={:?} position={:?} move_remaining={} clock={} working={} orbit={:?}",

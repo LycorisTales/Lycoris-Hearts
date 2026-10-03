@@ -7,6 +7,18 @@ impl World {
     /// worker at a completed Run boundary, after sync_session_seed publishes
     /// the interpreter flags/values and world clock.
     pub fn capture_normal_save(&self) -> io::Result<SaveGame> {
+        if self
+            .game_mode
+            .menu
+            .items_use
+            .as_ref()
+            .is_some_and(|child| child.has_hp_lease())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "normal save cannot flatten an outstanding Camp recovery transaction",
+            ));
+        }
         if !self.field_active || self.map.transition.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -94,6 +106,7 @@ impl World {
     }
 
     pub fn prepare_normal_save(&mut self) -> io::Result<SaveGame> {
+        self.cancel_camp_item_use_for_owner_change("normal save preparation")?;
         let saved = self.capture_normal_save()?;
         let config = &saved.state.config;
         let (map, stand) = config.field_map_and_stand();

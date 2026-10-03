@@ -63,7 +63,7 @@ fn every_phase_of_the_run_order_maps_onto_exactly_one_plan_stage() {
         };
         seen[index] += 1;
     }
-    assert_eq!(seen, [9, 1, 1]); // SceneAfter develops shared resources.
+    assert_eq!(seen, [12, 1, 1]); // SceneAfter, CGame, then independent vibration.
     assert_eq!(seen.iter().sum::<usize>(), RUN_ORDER.len());
     // The anchors the map is built on.
     assert_eq!(RunPhase::Actors.stage(), RunStage::AnimationDynamics);

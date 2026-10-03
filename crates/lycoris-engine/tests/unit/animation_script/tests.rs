@@ -50,19 +50,16 @@ fn seek_uses_paired_resume_markers_and_signed_frames() -> io::Result<()> {
 }
 #[test]
 fn companion_dispatch_mutates_owner_without_consuming_scheduler_slot() -> io::Result<()> {
-    // A0/4 has a known unowned live fall-controller branch (AM02).
-    // This fixture tests private-script cursor scheduling and the already
-    // owned attribute write, under the explicitly partial preview policy.
-    let mut world = World::new(
-        GameBuild::Usa,
-        PlaybackPolicy {
-            accuracy: crate::accuracy::AccuracyPolicy::Preview,
-            ..PlaybackPolicy::default()
-        },
-    );
+    // This private-script scheduling fixture owns Collision without Move.
+    // The explicit flag220=false caller admits the native mask clear while
+    // leaving the optional Fall and battle-plugin branches unadmitted.
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     world.actors.create(222, 0, None, 0)?;
     let id = world.actors.find(222, 0).unwrap();
-    world.actors.get_mut(id).unwrap().floor.attribute = 0x1cf;
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.collision_present = true;
+    actor.floor.attribute = 0x1cf;
+    assert!(actor.fall.is_none());
     let mut interpreter =
         Interpreter::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(0));
     let mut slots = interpreter.slots_snapshot();

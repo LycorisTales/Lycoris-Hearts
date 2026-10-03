@@ -545,9 +545,8 @@ fn type_11_initial_and_threshold_modes_read_presented_5c() {
 // The types this session does not own at all
 // ---------------------------------------------------------------------------
 
-/// Types 8 and 13 each answer `None` — which keeps
-/// `script.trigger.unresolved` — and each names the state it needs and the
-/// function that writes it.
+/// Type 13 without a native BGM profile answers `None`, retaining
+/// `script.trigger.unresolved` and naming the missing sound task.
 ///
 /// Type 10 is supported separately. Its flag `0x0001` arm is
 /// transcribed and answered from the map's own play table; the tests below
@@ -555,18 +554,11 @@ fn type_11_initial_and_threshold_modes_read_presented_5c() {
 /// [`type_10_rate_bits_are_still_unowned`].
 #[test]
 fn the_unowned_types_report_the_state_they_need() {
-    let cases: [(u8, &str, &str); 2] = [
-        (
-            0x08,
-            "session.trigger.vibration_unowned",
-            "pad vibration player's sequence state",
-        ),
-        (
-            0x0d,
-            "session.trigger.sound_state_unowned",
-            "publishes audio requests but runs no sound task",
-        ),
-    ];
+    let cases: [(u8, &str, &str); 1] = [(
+        0x0d,
+        "session.trigger.sound_state_unowned",
+        "publishes audio requests but runs no sound task",
+    )];
     for (kind, code, missing_state) in cases {
         let mut world = preview_world();
         assert_eq!(check(&mut world, kind, 0), None, "type {kind:#04x}");
@@ -586,6 +578,22 @@ fn the_unowned_types_report_the_state_they_need() {
         );
         assert_eq!(world.stats().triggers_answered, 0);
     }
+}
+
+#[test]
+fn type_8_uses_retained_player_state_even_when_motor_output_is_disabled() -> io::Result<()> {
+    let mut world = world();
+    assert_eq!(check(&mut world, 8, 0), Some(false));
+    world.vibration.direct_play(10, 200, 1);
+    assert_eq!(check(&mut world, 8, 0), Some(true));
+    world.vibration.pause(true)?;
+    assert_eq!(check(&mut world, 8, 0), Some(true));
+    world.vibration.stop()?;
+    assert_eq!(check(&mut world, 8, 0), Some(false));
+    assert_eq!(world.stats().trigger_unresolved_by_type[8], 0);
+    assert_eq!(world.stats().triggers_answered, 4);
+    assert!(!reported(&world, "session.trigger.vibration_unowned"));
+    Ok(())
 }
 
 fn door_pack() -> std::sync::Arc<map_object_animation::Pack> {
@@ -786,11 +794,15 @@ fn strict_mixed_character_wait_uses_represented_idle_predicates() {
     assert!(host.accuracy_fault().is_none());
 }
 #[test]
-fn strict_camera_wait_reports_unowned_rail_and_vibration() {
-    for flags in [1, 2, 4, 6, 7] {
+fn strict_camera_wait_reports_only_the_unowned_vibration_forms() {
+    for flags in [2, 4, 6, 7] {
         let mut world = world();
         if flags & 1 != 0 {
-            world.camera_system.system.move_camera_rail(true);
+            world
+                .camera_system
+                .system
+                .move_camera_rail(true, 0.0)
+                .unwrap();
         }
         let mut assets = NoAssets;
         let mut host = WorldHost {

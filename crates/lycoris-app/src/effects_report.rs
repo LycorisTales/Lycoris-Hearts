@@ -300,13 +300,12 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
     }
     if scene.ordered_submission {
         entries.push(effect(
-            "colour.float-blend-precision",
-            "integer PS2 blending is approximated in float",
-            "Texture MODULATE and the vertex-colour scale are exact in the shader, but the GS \
-             equation `(A - B) * C >> 7 + D` is evaluated by fixed-function blending: the source \
-             term is rounded once at framebuffer write instead of being truncated by `>> 7` before \
-             D is added, and a source alpha above the GS 1.0 of 128 saturates at 1.0 where the \
-             console reaches 255/128."
+            "colour.framebuffer-alpha-scale",
+            "framebuffer alpha retains the host scale",
+            "The named RGB blend equations use GS integer arithmetic, including ordered \
+             per-sample destination reads for Alpha. Stored framebuffer alpha still uses the \
+             host's As/128 convention, consumed by the existing filters, rather than a raw \
+             GS alpha byte. This is not a claim of general framebuffer-format or DATE parity."
                 .to_owned(),
         ));
         entries.push(effect(

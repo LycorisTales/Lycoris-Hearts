@@ -49,6 +49,7 @@ impl World {
             return Ok(());
         }
         self.require_field_effect_context()?;
+        self.require_camp_use_write_access(None, "personal form equipment replacement")?;
         let metrics = assets.glyph_metrics()?;
         let mut encoded = [0u8; 32];
         for (target, code) in encoded.chunks_exact_mut(2).zip(name) {

@@ -1,6 +1,62 @@
 use super::*;
 
 #[test]
+fn shop_raw_square_is_consumed_once_and_restores_the_same_list_row() {
+    let mut manager = field_manager();
+    assert!(manager.send(0, 7, message::START, None));
+    assert!(manager.send(
+        0,
+        7,
+        message::SET_PARAMETER,
+        Some(&WindowParam::ItemSelect {
+            character_a: 264,
+            character_b: 1,
+            field_08: 8,
+            field_09: 0,
+        })
+    ));
+    manager.set_item_select_rows(
+        &[item_select_window::ItemSelectRow {
+            item: 42,
+            count: 1,
+            maximum_quantity: 1,
+            source_slot: 0,
+            kind: 4,
+            price: 100,
+            owned: 0,
+            owned_marker: false,
+            enabled: true,
+        }],
+        1000,
+    );
+    assert!(manager.send(0, 7, message::OPEN, None));
+    manager.run(1, 9., None, None);
+    manager.set_save_load_pad(crate::pad::SQUARE, 0);
+    manager.run(2, 1., None, None);
+    let opened = manager.take_sounds();
+    assert_eq!(
+        manager.publish().item_select.unwrap().detail.unwrap().item,
+        42
+    );
+    assert_eq!(opened.iter().filter(|sound| sound.2.id == 1).count(), 1);
+    manager.run(3, 1., None, None);
+    assert!(
+        manager.publish().item_select.unwrap().detail.is_some(),
+        "raw pad is not replayed"
+    );
+    manager.set_save_load_pad(crate::pad::CROSS, 0);
+    manager.run(4, 1., Some(WindowInput::Confirm), None);
+    let state = manager.publish().item_select.unwrap();
+    assert_eq!(
+        (state.cursor, state.focus),
+        (0, item_select_window::ItemSelectFocus::List)
+    );
+    assert!(state.detail.is_none());
+    assert!(state.detail_exit.is_some());
+    assert_eq!(manager.take_item_select_action(), None);
+}
+
+#[test]
 fn item_select_uses_list_shoulders_and_publishes_distinct_return_words() {
     let mut manager = field_manager();
     assert!(manager.send(0, 7, message::START, None));
@@ -581,6 +637,11 @@ fn a_camp_window_runs_to_its_result() {
     use crate::message::window_camp::CARD_DWELL_FRAMES;
     let mut manager = field_manager();
     assert!(manager.send(0, 23, message::START, None));
+    let WindowProcessState::CampStyle(window) = &mut manager.processes[0].state else {
+        panic!("friend notice uses the camp-style manager");
+    };
+    window.paf_durations[0] =
+        Some(super::super::window_camp::CampPafDuration { entry: 9, exit: 9 });
     assert!(manager.send(0, 23, message::OPEN, None));
     for tick in 1..=4 {
         step(&mut manager, tick, 1.0, None);
@@ -603,13 +664,21 @@ fn a_camp_window_runs_to_its_result() {
         "the card ran its own 600 frames, not the knob's 0"
     );
     manager.send(tick, 23, message::PUBLISH_RESULT, None);
-    assert_eq!(manager.result, 1, "0x003CC654");
+    assert_eq!(manager.result, 0, "the acknowledged card is exiting");
+    step(&mut manager, tick + 1, 9.0, None);
+    manager.send(tick + 1, 23, message::PUBLISH_RESULT, None);
+    assert_eq!(manager.result, 1, "USA391820..58 waits for the exit");
 }
 
 #[test]
 fn a_session_press_still_skips_a_card_dwell() {
     let mut manager = field_manager();
     assert!(manager.send(0, 23, message::START, None));
+    let WindowProcessState::CampStyle(window) = &mut manager.processes[0].state else {
+        panic!("friend notice uses the camp-style manager");
+    };
+    window.paf_durations[0] =
+        Some(super::super::window_camp::CampPafDuration { entry: 9, exit: 9 });
     assert!(manager.send(0, 23, message::OPEN, None));
     for tick in 1..=4 {
         step(&mut manager, tick, 1.0, None);
@@ -618,7 +687,17 @@ fn a_session_press_still_skips_a_card_dwell() {
     manager.push_input(super::super::window::WindowInput::Confirm);
     step(&mut manager, 5, 1.0, None);
     manager.send(5, 23, message::PUBLISH_RESULT, None);
-    assert_eq!(manager.result, 1, "0x003CC654");
+    assert_eq!(manager.result, 0, "the skip starts the authored exit");
+    assert!(
+        manager
+            .publish()
+            .camp_cards
+            .iter()
+            .any(|card| card.visible && card.exiting)
+    );
+    step(&mut manager, 6, 9.0, None);
+    manager.send(6, 23, message::PUBLISH_RESULT, None);
+    assert_eq!(manager.result, 1, "USA391820..58 waits for the exit");
 }
 
 /// The map-disp stores authored point IDs, up to 24, independent of the

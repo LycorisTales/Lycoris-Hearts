@@ -118,6 +118,52 @@ fn actor_guard_requires_a_live_resolved_target() {
 }
 
 #[test]
+fn owned_fall_commands_reach_stateful_consumer_while_connect_remains_guarded() {
+    let mut world = crate::world::World::new(
+        lycoris_core::GameBuild::Usa,
+        crate::world::PlaybackPolicy::default(),
+    );
+    world.actors.create(7, 0, None, 0).unwrap();
+    let id = world.actors.find(7, 0).unwrap();
+    for attached in [false, true] {
+        if attached {
+            world
+                .actors
+                .get_mut(id)
+                .unwrap()
+                .attach_move_collision_classes()
+                .unwrap();
+        }
+        for command in [
+            command(0x2a, 0x70, &[1.0f32.to_bits(), 0, 3.0f32.to_bits(), 4]),
+            command(
+                0xa0,
+                1,
+                &[
+                    5.0f32.to_bits(),
+                    15.0f32.to_bits(),
+                    50.0f32.to_bits(),
+                    (-1.0f32).to_bits(),
+                    (-1.0f32).to_bits(),
+                ],
+            ),
+            command(0xa0, 4, &[]),
+            command(0xa0, 5, &[15.0f32.to_bits()]),
+        ] {
+            assert_eq!(
+                command_gap_in_world(&command, &world, (7, 0)),
+                None,
+                "ordered Fall consumer owns actual admission: {command:?}"
+            );
+        }
+        assert_eq!(
+            command_gap_in_world(&command(0x2a, 0x40, &[0]), &world, (7, 0)),
+            Some(("AM02", "unowned connect controller"))
+        );
+    }
+}
+
+#[test]
 fn guard_exact_missing_forms() {
     for (command, finding) in [
         (command(0x45, 0x10, &[]), "CB04"),

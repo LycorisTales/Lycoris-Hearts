@@ -17,6 +17,7 @@ A configured missing or malformed input fails the selected test.
 | `LYCORIS_JAPAN_ISO` | Japanese source for the ignored Save/Load text adapter test. The matching English test requires `LYCORIS_USA_ISO` directly. |
 | `LYCORIS_APP_REFERENCES` | Directory of externally supplied reference fixtures, with the layout below. |
 | `LYCORIS_APP_TEST_OUTPUT` | Explicit destination for optional camp PNG captures; required by the ignored window capture tests. Window captures create a unique subdirectory on each run. |
+| `LYCORIS_TEST_TEKTON_FONT` | Explicit Tekton Pro font file for the source-backed Status atlas-reuse and CPU composition diagnostic; also requires a configured game source. |
 | `LYCORIS_FIELD_TEST_TICKS` | Optional tick limit for the two walked-route tests. |
 | `LYCORIS_MOVEMENT_OUT` | Required output directory for the ignored movement save/restore capture test. |
 | `LYCORIS_COMPLETED_SAVE` | Explicit native save file with the completion flag set, used by the ignored title-menu navigation test. |

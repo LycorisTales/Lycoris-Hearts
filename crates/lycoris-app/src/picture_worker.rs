@@ -1216,7 +1216,14 @@ fn prepare_map_scene_from_archive(
     key: MapKey,
     controls: &EnvironmentControls,
 ) -> io::Result<PreparedMapScene> {
-    let prepared = crate::map_view::prepare(archive, controls, MAP_LIMIT)?;
+    // Entry-script inspection collects every named hide, including conditional
+    // branches. A live session evaluates those branches in the interpreter and
+    // supplies only the visibility commands it actually executed.
+    let live_controls = EnvironmentControls {
+        script_visibility: lycoris_render::map_scene::ScriptVisibility::Ignore,
+        ..*controls
+    };
+    let prepared = crate::map_view::prepare(archive, &live_controls, MAP_LIMIT)?;
     if let Some(reason) = &prepared.blocked {
         return Err(io::Error::other(reason.clone()));
     }
@@ -1865,6 +1872,7 @@ fn map_morph_probe_tick(tick: u64) -> bool {
 fn playback_map_controls(world_clock_start_ticks: i32) -> EnvironmentControls {
     EnvironmentControls {
         day_frame: crate::map_view::day_frame_from_world_clock(world_clock_start_ticks),
+        script_visibility: lycoris_render::map_scene::ScriptVisibility::Ignore,
         ..EnvironmentControls::default()
     }
 }
@@ -1963,7 +1971,8 @@ fn should_catch_up_after_preparation(
     epoch: u64,
     already_retried: bool,
 ) -> bool {
-    !already_retried
+    !mailbox.native_fifo()
+        && !already_retried
         && current.is_some_and(|(current_epoch, eligible)| {
             current_epoch == epoch && mailbox.has_newer_at_or_before(prepared, eligible, epoch)
         })
@@ -2401,6 +2410,7 @@ impl Picture {
         if let Some(map) = map {
             let mut controls = self.map_controls;
             controls.day_frame = f64::from(snapshot.map.day_frame());
+            controls.environment_phases = snapshot.map.environment_phases;
             let (key, _) = self.loading.request_map(map, controls);
             match self.loading.map(key) {
                 Some(MapState::Ready(_) | MapState::Unavailable { .. }) => {}
@@ -2450,7 +2460,10 @@ impl Picture {
     /// held or whose packages were already cached.
     fn settle_held_picture(&mut self, snapshot: &TickSnapshot) -> Option<String> {
         let tick = snapshot.tick;
-        let hold = self.hold_on(tick)?;
+        let native_fifo = snapshot.global_visual.source_qualified_video();
+        let hold = self
+            .hold_on(tick)
+            .or(native_fifo.then_some("native prepared-list admission"))?;
         let outstanding = self.outstanding_dependencies(snapshot);
         if outstanding == 0 {
             return None;
@@ -2495,7 +2508,7 @@ impl Picture {
             // The hold itself can end while this waits — it expires, or the
             // transport is stopped or seeked — and then this tick is an
             // ordinary picture again and must not be delayed further.
-            if self.hold_on(tick).is_none() {
+            if !native_fifo && self.hold_on(tick).is_none() {
                 admission_trace::record(
                     "picture",
                     &format!(
@@ -2627,6 +2640,17 @@ impl Picture {
         let Some(map) = snapshot.map.displayed else {
             return;
         };
+        let Some(phases) = snapshot.map.environment_phases.filter(|_| {
+            snapshot
+                .map
+                .background_owner
+                .is_some_and(|owner| owner.map == map)
+        }) else {
+            packet.diagnostics.push(format!(
+                "picture: displayed map {map} has no active primary background phase owner"
+            ));
+            return;
+        };
         let transition = snapshot.map.transition;
         // The dependency list, from the session's own published preparation
         // facts, before anything is asked for. A snapshot exists only after the
@@ -2637,6 +2661,7 @@ impl Picture {
         let mut controls = self.map_controls;
         let day_frame = f64::from(snapshot.map.day_frame());
         controls.day_frame = day_frame;
+        controls.environment_phases = Some(phases);
         if let Some(transition) = transition
             && transition.map != map
         {
@@ -2702,7 +2727,10 @@ impl Picture {
 
                 let animation_frame = snapshot.map.animation_frame();
                 let mut light_notes = Vec::new();
-                let live_ambient = match scene.prepared.live_ambient_at(day_frame) {
+                let live_ambient = match scene
+                    .prepared
+                    .live_ambient_at_frame(day_frame, phases.ambient)
+                {
                     Ok(ambient) => ambient,
                     Err(error) => {
                         light_notes.push(format!(
@@ -2712,7 +2740,10 @@ impl Picture {
                         None
                     }
                 };
-                let mut live_fog = match scene.prepared.live_fog_at(day_frame) {
+                let mut live_fog = match scene
+                    .prepared
+                    .live_fog_at_frames(phases.fog_distance, phases.fog_colour_controls)
+                {
                     Ok(fog) => fog,
                     Err(error) => {
                         light_notes.push(format!(
@@ -2726,8 +2757,8 @@ impl Picture {
                     .is_some_and(|value| value.to_string_lossy().eq_ignore_ascii_case("day"));
                 let rate_animation_frame = if day_only { None } else { animation_frame };
 
-                let live_rates = match scene.prepared.live_light_rates_with_objects_for_day(
-                    day_frame,
+                let live_rates = match scene.prepared.live_light_rates_with_objects_at_frame(
+                    phases.background,
                     rate_animation_frame,
                     &snapshot.map.object_animation.frames,
                 ) {
@@ -2756,8 +2787,8 @@ impl Picture {
                     bindings
                 });
 
-                let (pose, pose_notes) = match scene.prepared.map_pose_with_objects_for_day(
-                    day_frame,
+                let (pose, pose_notes) = match scene.prepared.map_pose_with_objects_at_frame(
+                    phases.background,
                     animation_frame,
                     &snapshot.map.object_animation.frames,
                 ) {
@@ -3163,6 +3194,12 @@ impl Picture {
     }
 
     fn fill(&mut self, snapshot: &TickSnapshot, packet: &mut crate::playback::FramePacket) {
+        packet.accuracy_preview = self.accuracy_preview;
+        packet.global_visual = snapshot.global_visual.clone();
+        let mut identity = lycoris_core::sha256::Sha256::new();
+        identity.update(snapshot.digest().as_bytes());
+        identity.update(&[u8::from(packet.accuracy_preview)]);
+        packet.prepared_identity = identity.finish();
         self.fill_particles(snapshot, packet);
         // The camera. `playback-session.md` open item 5 records that the camera
         // family is decoded and counted but unowned, so a snapshot that

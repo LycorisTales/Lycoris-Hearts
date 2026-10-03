@@ -267,7 +267,7 @@ impl OverlayTextures {
             }
             let mut bytes_out = Vec::new();
             bytes_out.try_reserve_exact(bytes).map_err(other)?;
-            for pixel in &image.pixels {
+            for pixel in image.pixels.iter() {
                 bytes_out.extend_from_slice(pixel);
             }
             queue.write_texture(
@@ -1092,7 +1092,7 @@ pub fn check_overlay_textures(
     let image = |id: u64, revision: u64, size: u32, fill: [u8; 4]| OverlayImage {
         key: TextureKey { id, revision },
         dimensions: [size, size],
-        pixels: vec![fill; (size * size) as usize],
+        pixels: vec![fill; (size * size) as usize].into(),
         sdf: None,
     };
     // A drawable item per published image, so the sync happens through the same

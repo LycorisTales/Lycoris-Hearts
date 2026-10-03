@@ -522,7 +522,7 @@ fn the_cpu_split_is_a_suffix_and_needs_an_uploaded_atlas() -> io::Result<()> {
     let atlas = overlay::OverlayImage {
         key,
         dimensions: [2, 2],
-        pixels: vec![[255, 255, 255, 128]; 4],
+        pixels: vec![[255, 255, 255, 128]; 4].into(),
         sdf: None,
     };
     // With it, the whole list is the tail: both items are flat, so nothing

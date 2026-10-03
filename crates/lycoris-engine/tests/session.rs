@@ -83,11 +83,14 @@ fn the_run_order_is_explicit_and_publication_is_last() -> io::Result<()> {
             RunPhase::PrimitiveAnimation,
             RunPhase::Message,
             RunPhase::Fade,
+            RunPhase::Sound,
             RunPhase::ModelResources,
+            RunPhase::FieldControl,
+            RunPhase::Vibration,
             RunPhase::Publication,
         ]
     );
-    assert_eq!(RUN_ORDER.len(), 11);
+    assert_eq!(RUN_ORDER.len(), 14);
     Ok(())
 }
 
@@ -188,6 +191,8 @@ fn the_game_speed_multiplier_reaches_the_published_sync() -> io::Result<()> {
 
 fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
     TickSnapshot {
+        global_visual: Default::default(),
+        background_query: Default::default(),
         tick: Tick(tick),
         generation: SessionGeneration(1),
         sync: 1.0,
@@ -261,6 +266,7 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             fov: 0.0,
             selected: None,
             widescreen: false,
+            rail_busy: false,
         },
         camera_frame: None,
         debug_text: lycoris_engine::debug_text::DebugTextState::default(),
@@ -278,6 +284,8 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             unresolved_commands: 0,
         },
         map: MapPresentation {
+            background_owner: None,
+            environment_phases: None,
             object_display: Vec::new(),
             focus: lycoris_engine::depth_of_field::FocusDepthState::off(),
             visibility: Default::default(),
@@ -313,6 +321,7 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             camp_settings_opening_order: None,
             pause: Default::default(),
             state: lycoris_engine::world::AudioState::default(),
+            bgm_dispatch: Default::default(),
         },
     }
 }
@@ -431,9 +440,15 @@ fn posed_snapshot(tick: u64, actors: usize, tracks: usize) -> TickSnapshot {
 fn the_history_evicts_at_the_cap_with_the_pose_rows_counted() -> io::Result<()> {
     let bare = snapshot(1, 2);
     let posed = posed_snapshot(1, 2, 80);
+    let pose_row_bytes = posed
+        .poses
+        .iter()
+        .map(|pose| pose.tracks.len())
+        .sum::<usize>()
+        * std::mem::size_of::<PublishedTrack>();
     assert!(
-        posed.bytes() > bare.bytes() * 4,
-        "the published pose rows dominate a sampled snapshot"
+        posed.bytes() >= bare.bytes() + pose_row_bytes,
+        "every published pose row is charged independently of fixed snapshot owners"
     );
 
     // Measure one entry the way `TickHistory` charges it, rather than assuming
@@ -1167,9 +1182,8 @@ fn a_change_map_on_an_empty_slot_is_refused() -> io::Result<()> {
     Ok(())
 }
 
-/// A family this session still does not own — vibration — is decoded, counted and
-/// reported with its handler address; never silently dropped, and never guessed
-/// at.
+/// Global vibration source metadata remains unqualified: USA DataIndex member8
+/// is sentinel. Owning direct play does not invent this admission.
 #[test]
 fn an_unowned_family_is_reported_with_its_handler_address() -> io::Result<()> {
     let mut words = vec![0, 0];
@@ -1184,9 +1198,11 @@ fn an_unowned_family_is_reported_with_its_handler_address() -> io::Result<()> {
     let reported = session
         .diagnostics()
         .iter()
-        .find(|event| event.code == "session.vibration.unowned")
+        .find(|event| {
+            event.code == "accuracy.preview.fallback" && event.message.contains("DataIndex member8")
+        })
         .ok_or_else(|| io::Error::other("the vibration command was not reported"))?;
-    assert!(reported.message.contains("0x80"));
+    assert!(reported.message.contains("vibration"));
     assert_eq!(session.stats().requests_diagnosed, 1);
     // Per-family accounting: the vibration row carries the one request, and no
     // other family saw anything.
@@ -2098,6 +2114,20 @@ fn persistent_object_colour_changes_snapshot_digest_and_heap_accounting() {
         .object
         .tree_offset += 16;
     assert_ne!(snapshot.digest(), changed);
+}
+
+#[test]
+fn rail_busy_changes_snapshot_digest_while_the_camera_pose_is_unchanged() {
+    let mut boundary = snapshot(1, 0);
+    let pose = boundary.camera.clone();
+    let settled = boundary.digest();
+    boundary.camera.rail_busy = true;
+    assert_eq!(boundary.camera.position, pose.position);
+    assert_eq!(boundary.camera.target, pose.target);
+    assert_eq!(boundary.camera.fov.to_bits(), pose.fov.to_bits());
+    assert_ne!(boundary.digest(), settled);
+    boundary.camera.rail_busy = false;
+    assert_eq!(boundary.digest(), settled);
 }
 
 #[test]

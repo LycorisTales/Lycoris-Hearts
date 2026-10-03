@@ -66,6 +66,8 @@ pub struct ApplicationTasks {
     /// Radi+0x177 is already owned by SystemParameterState.
     pub flags_176: u8,
     pub flags_174: u8,
+    /// Radi+0x180, Command4C flag8. Retained across ordinary map/Camp changes.
+    pub battle_fallback_map: u16,
     /// Radi+0x1AC.
     pub pending_1ac: bool,
 }
@@ -80,6 +82,7 @@ impl Default for ApplicationTasks {
             paf_slot3: None,
             flags_176: 0,
             flags_174: 0,
+            battle_fallback_map: 0,
             pending_1ac: false,
         }
     }
@@ -110,6 +113,7 @@ impl ApplicationTasks {
             && self.paf_slot3.is_none()
             && self.flags_176 == 0
             && self.flags_174 == 0
+            && self.battle_fallback_map == 0
             && !self.pending_1ac
     }
 
@@ -117,6 +121,7 @@ impl ApplicationTasks {
         fold(u32::from(self.installed));
         fold(u32::from(self.flags_176));
         fold(u32::from(self.flags_174));
+        fold(u32::from(self.battle_fallback_map));
         fold(u32::from(self.pending_1ac));
         fold(u32::from(self.paf_slot3_requested));
         if let Some(primitive) = &self.paf_slot3 {
@@ -156,6 +161,12 @@ impl ApplicationTasks {
                 fold(0);
             }
         }
+    }
+
+    /// Call only at a proved native ResetParameter invocation, never a
+    /// readiness assertion, arbitrary map swap or checkpoint import.
+    pub fn reset_parameter_background_fallback(&mut self) {
+        self.battle_fallback_map = 0;
     }
 
     pub fn request_talk_primitive(&mut self) {

@@ -131,6 +131,12 @@ impl EventAssets for TestAssets {
     ) -> io::Result<Option<lycoris_engine::world::PackageFacts>> {
         Ok(Some(lycoris_engine::world::PackageFacts {
             present: true,
+            // These synthetic packages deliberately exercise the native
+            // Option-owned head-look/Eye/face commands (RCAD+09 bit4).
+            attributes: lycoris_engine::actors::AttributeFacts {
+                option_class: true,
+                ..Default::default()
+            },
             ..Default::default()
         }))
     }

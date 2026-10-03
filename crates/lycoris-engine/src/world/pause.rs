@@ -164,6 +164,14 @@ impl super::World {
             (if flags & 0x0c != 0 { 2 } else { 0 }) | (if flags & 0x80 != 0 { 8 } else { 0 })
         });
         let transition = self.in_game_pause.scene_run(mask, flags);
+        let vibration = match transition {
+            PauseTransition::Entered => self.vibration.pause(true),
+            PauseTransition::Exited => self.vibration.pause(false),
+            PauseTransition::Unchanged => Ok(Vec::new()),
+        };
+        if let Err(error) = vibration {
+            self.refuse_accuracy("MA01", &format!("native scene vibration pause: {error}"));
+        }
         PauseStep {
             mask,
             transition,

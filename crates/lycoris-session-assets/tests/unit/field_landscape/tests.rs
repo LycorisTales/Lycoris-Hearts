@@ -113,3 +113,38 @@ fn recursive_named_visibility_hides_attached_descendant() -> io::Result<()> {
     assert_eq!(states[0].origin, [10.0, 20.0, 30.0]);
     Ok(())
 }
+
+#[test]
+fn query_refresh_preserves_live_origin_when_hidden_attachment_skips_matrix_read() -> io::Result<()>
+{
+    let mut binding = binding();
+    let mut states = binding.authored.to_vec();
+    states[0].origin = [-0.0, 81.0, 27.0];
+    let mut visibility = background::BackgroundVisibility::default();
+    visibility.set_display(0, false);
+    binding.update_query_targets(
+        &mut states,
+        None,
+        0.0,
+        &[],
+        &visibility,
+        &Default::default(),
+    )?;
+    assert_ne!(states[0].flags & 0x8000, 0);
+    assert_eq!(
+        states[0].origin.map(f32::to_bits),
+        [(-0.0f32).to_bits(), 81.0f32.to_bits(), 27.0f32.to_bits()]
+    );
+    visibility.set_display(0, true);
+    binding.update_query_targets(
+        &mut states,
+        None,
+        0.0,
+        &[],
+        &visibility,
+        &Default::default(),
+    )?;
+    assert_eq!(states[0].flags & 0x8000, 0);
+    assert_eq!(states[0].origin, [40.0, 50.0, 60.0]);
+    Ok(())
+}

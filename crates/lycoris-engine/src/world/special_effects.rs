@@ -32,6 +32,64 @@ pub struct SpecialEffectCollection {
 }
 
 impl SpecialEffectCollection {
+    /// USA ItemConsumeEffect -> P24 recovery. Native aborts the first match
+    /// of 0016,1016,9016,B016 before changing HP. Their Finish owners are not
+    /// admitted here: any matching live record refuses the entire batch.
+    pub(super) fn prepare_camp_recovery_9016(
+        &self,
+        people: &crate::personal::PersonalStore,
+        targets: &[u32],
+        amount: i32,
+    ) -> std::io::Result<Vec<super::camp_item_use::CampUseHpPatch>> {
+        use super::camp_item_use::{CampUseHpPatch, CampUseLife};
+        let fail = |message| std::io::Error::new(std::io::ErrorKind::Unsupported, message);
+        if !self.equipment_owned {
+            return Err(fail(
+                "P24 recovery requires the owned ordinary field manager",
+            ));
+        }
+        if self
+            .owners
+            .iter()
+            .any(|owner| owner.elements.iter().any(|e| e.id == 0x2082))
+        {
+            return Err(fail("P24 recovery overlaps an active personal-form owner"));
+        }
+        let mut patches = Vec::with_capacity(targets.len());
+        for &character in targets {
+            if !(1..305).contains(&character)
+                || patches
+                    .iter()
+                    .any(|p: &CampUseHpPatch| p.character == character)
+            {
+                return Err(fail(
+                    "P24 recovery target has no unique ordinary personal owner",
+                ));
+            }
+            if let Some(owner) = self.for_character(character, 0) {
+                for id in [0x0016, 0x1016, 0x9016, 0xb016] {
+                    if owner.elements.iter().any(|e| e.id & 0xffff == id) {
+                        return Err(fail("P24 recovery cleanup Finish for low16 is unowned"));
+                    }
+                }
+                if owner.elements.iter().any(|e| e.id == 0x2078) {
+                    return Err(fail("P24 recovery overlaps a walking HP writer"));
+                }
+            }
+            let life = CampUseLife::from_prefix(
+                people
+                    .get(character)
+                    .ok_or_else(|| fail("P24 recovery personal data is absent"))?
+                    .prefix(),
+            );
+            patches.push(CampUseHpPatch {
+                character,
+                before: life.hp,
+                after: life.recover(amount),
+            });
+        }
+        Ok(patches)
+    }
     pub(crate) fn fold_digest(&self, hasher: &mut lycoris_core::sha256::Sha256) {
         hasher.update(&[u8::from(self.equipment_owned)]);
         hasher.update(&[self.run_halt]);
@@ -188,6 +246,16 @@ impl World {
             self.executed();
             return Ok(true);
         }
+        // The guard owns rollback before any staged writer can observe HP;
+        // post-write equality cannot establish that a lease was not bypassed.
+        self.require_camp_use_write_access(
+            if id == 0x2082 {
+                None
+            } else {
+                Some(if abort { executor.0 } else { target.0 })
+            },
+            "D5 effect writer",
+        )?;
         let mut staged = self.clone();
         if let Some(seed) = staged.session_seed.as_mut() {
             seed.state.config.set_world_clock(staged.map.world_clock);

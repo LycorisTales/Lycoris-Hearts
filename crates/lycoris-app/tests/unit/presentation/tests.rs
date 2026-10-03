@@ -1,5 +1,222 @@
 use super::*;
 
+fn native_wait_packet(
+    sets: &crate::playback::FrameBufferSets,
+    epoch: u64,
+    tick: u64,
+) -> Result<FramePacket, String> {
+    let mut packet = sets
+        .acquire()
+        .ok_or("native wait fixture has no free set")?;
+    packet.epoch = epoch;
+    packet.tick = lycoris_core::Tick(tick);
+    packet.prepared_identity = [tick.saturating_add(1) as u8; 32];
+    packet
+        .global_visual
+        .install_virtual_gs(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)
+        .map_err(|error| error.to_string())?;
+    for _ in 0..tick {
+        packet
+            .global_visual
+            .begin_main_loop(&mut 0)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(packet)
+}
+
+#[test]
+fn native_overlay_wait_retains_predecessor_order_and_three_set_backpressure() -> Result<(), String>
+{
+    use crate::playback::{FrameBufferSets, RetainedPicture};
+    use std::sync::Arc;
+    let sets = Arc::new(FrameBufferSets::new(3));
+    let slot = PacketSlot::new(Arc::clone(&sets));
+    let previous = native_wait_packet(&sets, 2, 28)?;
+    let mut video = crate::native_visual::NativeVideo::new(
+        &previous.global_visual,
+        crate::native_visual::PreparedStamp {
+            tick: 28,
+            identity: previous.prepared_identity,
+        },
+    )?;
+    let receipt = video.draw_submitted(video.prepared)?;
+    video.finish(receipt)?;
+    video.startup_copy()?;
+    let mut presenter = Presenter {
+        epoch: 2,
+        native_video: Some(video),
+        native_prepared: Some(RetainedPicture::new(previous, Arc::clone(&sets))),
+        ..Default::default()
+    };
+    assert!(
+        slot.publish(native_wait_packet(&sets, 2, 29)?, Instant::now())
+            .is_none()
+    );
+    assert!(
+        slot.publish(native_wait_packet(&sets, 2, 30)?, Instant::now())
+            .is_none()
+    );
+    let predecessor = presenter
+        .take_for_presentation(&slot)
+        .ok_or("missing predecessor")?;
+    assert_eq!(predecessor.tick.0, 29);
+    presenter.wait_for_overlay(&slot, predecessor);
+    assert_eq!(
+        presenter.ready_tick(&slot),
+        Some((2, lycoris_core::Tick(29)))
+    );
+    assert_eq!(slot.newest_due_tick(), Some((2, lycoris_core::Tick(30))));
+    assert_eq!(sets.free_sets(), 0);
+    assert!(
+        sets.acquire().is_none(),
+        "pending overlay allocated a fourth set"
+    );
+    assert_eq!(
+        presenter
+            .native_video
+            .as_ref()
+            .ok_or("missing video")?
+            .cpu
+            .main_loop_serial,
+        28
+    );
+    // The source read can remain pending for multiple UI polls. No successor
+    // is collected and no CPU/video boundary is committed by those retries.
+    for _ in 0..3 {
+        let predecessor = presenter
+            .take_for_presentation(&slot)
+            .ok_or("wait owner disappeared")?;
+        assert_eq!(predecessor.tick.0, 29);
+        presenter.wait_for_overlay(&slot, predecessor);
+    }
+    for tick in [29, 30] {
+        let packet = presenter
+            .take_for_presentation(&slot)
+            .ok_or("native successor disappeared")?;
+        assert_eq!(packet.tick.0, tick);
+        let video = presenter.native_video.as_mut().ok_or("missing video")?;
+        video.main_loop(&packet.global_visual)?;
+        let receipt = video.draw_submitted(video.prepared)?;
+        video.finish(receipt)?;
+        video.prepared_and_half(crate::native_visual::PreparedStamp {
+            tick,
+            identity: packet.prepared_identity,
+        })?;
+        presenter.native_prepared = Some(RetainedPicture::new(packet, Arc::clone(&sets)));
+    }
+    assert!(slot.take().is_none());
+    assert_eq!(slot.dropped(), 0);
+    assert_eq!(sets.free_sets(), 2);
+    presenter.retire(None);
+    assert_eq!(sets.free_sets(), 3);
+    Ok(())
+}
+
+#[test]
+fn native_overlay_wait_keeps_empty_capture_queue_ready_and_retires_the_original_pool()
+-> Result<(), String> {
+    use crate::playback::{FrameBufferSets, PictureSelector, SampleClockTimeline, SharedTimeline};
+    use std::sync::{Arc, Mutex};
+    let old_sets = Arc::new(FrameBufferSets::new(3));
+    let clock = SampleClockTimeline::new(48_000, "held native overlay fixture".to_owned());
+    clock.publish(0);
+    let timeline: SharedTimeline = Arc::new(Mutex::new(Box::new(clock)));
+    let status = Arc::new(Mutex::new(crate::simulation_worker::SimulationStatus {
+        epoch: 2,
+        tick: lycoris_core::Tick(29),
+        capture_hold_pending: Some(lycoris_core::Tick(29)),
+        ..Default::default()
+    }));
+    let slot = PacketSlot::with_clock(
+        Arc::clone(&old_sets),
+        timeline,
+        status,
+        PictureSelector::default(),
+    );
+    assert!(
+        slot.publish(native_wait_packet(&old_sets, 2, 29)?, Instant::now())
+            .is_none()
+    );
+    let mut presenter = Presenter {
+        epoch: 2,
+        ..Default::default()
+    };
+    let held = presenter
+        .take_for_presentation(&slot)
+        .ok_or("capture did not admit its exact packet")?;
+    presenter.wait_for_overlay(&slot, held);
+    assert_eq!(slot.newest_due_tick(), None);
+    assert_eq!(
+        crate::paced_redraw_admission(
+            true,
+            false,
+            true,
+            false,
+            Some((2, crate::PacingPhase::Paused)),
+            Some((2, 28)),
+            presenter.ready_tick(&slot),
+        ),
+        crate::RedrawAdmission::Picture,
+        "an empty held queue must retry the retained predecessor after the read completes"
+    );
+    presenter.set_texture_filter(crate::materials::TextureFilter::Nearest);
+    presenter.enter_epoch(2, None);
+    assert_eq!(
+        presenter.ready_tick(&slot),
+        Some((2, lycoris_core::Tick(29)))
+    );
+    assert_eq!(old_sets.free_sets(), 2);
+    let new_sets = Arc::new(FrameBufferSets::new(3));
+    let replacement = PacketSlot::new(Arc::clone(&new_sets));
+    presenter.enter_epoch(3, None);
+    assert_eq!(old_sets.free_sets(), 3);
+    assert_eq!(presenter.ready_tick(&replacement), None);
+    assert_eq!(new_sets.free_sets(), 3);
+    assert_eq!(slot.dropped(), 0);
+    Ok(())
+}
+
+#[test]
+fn native_h_texel_grid_keeps_full_uv_and_user_screen_format() {
+    let mut cpu = lycoris_engine::world::global_visual::GlobalVisualState::default();
+    cpu.install_virtual_gs(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)
+        .unwrap();
+    let video = crate::native_visual::NativeVideo::new(
+        &cpu,
+        crate::native_visual::PreparedStamp {
+            tick: 0,
+            identity: [3; 32],
+        },
+    )
+    .unwrap();
+    let mut presenter = Presenter {
+        native_video: Some(video),
+        ..Default::default()
+    };
+    for display in [DisplayMode::FourThree, DisplayMode::SixteenNine] {
+        presenter.display = display;
+        let aspect = display.display_aspect();
+        assert_eq!(presenter.display_dimensions(), [640, 448]);
+        assert_eq!(presenter.display_content_rect(aspect), None);
+        let uv = crate::picture_placement::content_uv(
+            presenter.display_dimensions(),
+            presenter.display_content_rect(aspect),
+        );
+        assert_eq!(uv.min, egui::pos2(0.0, 0.0));
+        assert_eq!(uv.max, egui::pos2(1.0, 1.0));
+        let fitted = crate::picture_placement::fit(egui::vec2(1920.0, 1080.0), aspect);
+        assert!((fitted.x / fitted.y - aspect).abs() < 0.0001);
+        assert!(
+            !presenter
+                .native_video
+                .as_ref()
+                .unwrap()
+                .config()
+                .progressive
+        );
+    }
+}
+
 #[test]
 fn after_seek_capture_rejects_its_origin_epoch_and_accepts_the_target_epoch() {
     assert!(

@@ -252,6 +252,17 @@ pub struct Presenter {
     dissolve_capture_ready: Option<u64>,
 
     staged_dissolve_media: Option<DissolveMediaState>,
+    staged_native_media: Option<crate::native_visual::NativeMediaState>,
+    native_video: Option<crate::native_visual::NativeVideo>,
+    native_gpu: Option<crate::antialias_pass::AntialiasPass>,
+    native_prepared: Option<crate::playback::RetainedPicture>,
+    /// A due predecessor waiting for its asynchronous overlay inputs. Its
+    /// original set remains owned here; successors cannot overtake it.
+    native_waiting: Option<crate::playback::RetainedPicture>,
+    native_receipt:
+        Option<std::sync::mpsc::Receiver<lycoris_render::antialias_copy::CompletedSource>>,
+    native_pending_copies: Vec<lycoris_engine::world::global_visual::CopyOperation>,
+    sampler_reset_pending: bool,
     view: Option<GeometryView>,
     texture: Option<egui::TextureId>,
     snapshots: Option<[DisplaySnapshot; 2]>,
@@ -533,6 +544,14 @@ impl Default for Presenter {
             dissolve_pass: None,
             dissolve_capture_ready: None,
             staged_dissolve_media: None,
+            staged_native_media: None,
+            native_video: None,
+            native_gpu: None,
+            native_prepared: None,
+            native_waiting: None,
+            native_receipt: None,
+            native_pending_copies: Vec::new(),
+            sampler_reset_pending: false,
             view: None,
             texture: None,
             snapshots: None,
@@ -591,24 +610,31 @@ impl Presenter {
         if self.texture_filter != filter {
             self.texture_filter = filter;
             self.runtime_reset_pending = true;
+            self.sampler_reset_pending = true;
         }
     }
     pub fn set_texture_filtering(&mut self, filtering: crate::materials::TextureFiltering) {
         if self.texture_filtering != filtering {
             self.texture_filtering = filtering;
             self.runtime_reset_pending = true;
+            self.sampler_reset_pending = true;
         }
     }
     pub fn state(&self) -> &PresentationState {
         &self.state
     }
     pub fn texture(&self) -> Option<egui::TextureId> {
-        (!self.runtime_reset_pending)
+        (!self.runtime_reset_pending && self.uploaded_tick.is_some())
             .then(|| {
-                self.snapshots
+                self.native_gpu
                     .as_ref()
-                    .map(|snapshots| snapshots[self.display_snapshot].id)
-                    .or(self.texture)
+                    .map(|gpu| gpu.texture_id)
+                    .or_else(|| {
+                        self.snapshots
+                            .as_ref()
+                            .map(|snapshots| snapshots[self.display_snapshot].id)
+                            .or(self.texture)
+                    })
             })
             .flatten()
     }
@@ -620,8 +646,299 @@ impl Presenter {
         self.uploaded_tick
     }
 
+    pub(crate) fn ready_tick(&self, slot: &PacketSlot) -> Option<(u64, lycoris_core::Tick)> {
+        self.native_waiting
+            .as_ref()
+            .and_then(|owner| owner.packet.as_ref())
+            .map(|packet| (packet.epoch, packet.tick))
+            .or_else(|| slot.newest_due_tick())
+    }
+
     pub fn uploaded_native_camera(&self) -> bool {
         self.uploaded_native_camera
+    }
+
+    /// Interlaced H contains224 physical rows displayed over448 scan lines.
+    pub(crate) fn display_dimensions(&self) -> [u32; 2] {
+        if self.native_video.is_some() {
+            [640, 448]
+        } else {
+            [1280, 720]
+        }
+    }
+    pub(crate) fn display_content_rect(&self, aspect: f32) -> Option<[u32; 4]> {
+        if self.native_video.is_some() {
+            None
+        } else {
+            let target = self.display_dimensions();
+            crate::picture_placement::content_rect(target[0], target[1], aspect).ok()
+        }
+    }
+
+    pub(crate) fn native_video_active(&self) -> bool {
+        self.native_video.is_some()
+    }
+    pub(crate) fn hide_native_picture(&mut self) {
+        // A movie owns the surface, so this prepared transition cannot be
+        // counted as a window swap. Its S/H work and FIFO ownership remain.
+        if self.native_video.is_some() {
+            self.pending_picture = None;
+        }
+    }
+
+    fn native_video_mut(&mut self) -> Result<&mut crate::native_visual::NativeVideo, String> {
+        self.native_video
+            .as_mut()
+            .ok_or_else(|| "native video owner is unavailable".to_owned())
+    }
+    fn native_gpu_mut(&mut self) -> Result<&mut crate::antialias_pass::AntialiasPass, String> {
+        self.native_gpu
+            .as_mut()
+            .ok_or_else(|| "native S/H executor is unavailable".to_owned())
+    }
+
+    pub(crate) fn stage_native_media(
+        &mut self,
+        media: Option<crate::native_visual::NativeMediaState>,
+        target: u64,
+    ) -> Result<(), String> {
+        if let Some(media) = &media {
+            media.validate()?;
+            if media.target_tick() != target {
+                return Err("native media cut does not name the saved prepared tick".into());
+            }
+        }
+        self.staged_native_media = media;
+        Ok(())
+    }
+
+    pub(crate) fn export_native_media(
+        &mut self,
+        render: &RenderState,
+        target: u64,
+    ) -> Result<Option<crate::native_visual::NativeMediaState>, String> {
+        if self.native_video.is_none() {
+            return Ok(None);
+        }
+        if let Some((_, message)) = &self.failed_picture {
+            return Err(format!(
+                "native media owner is terminal after presentation refusal: {message}"
+            ));
+        }
+        self.drain_native(render)?;
+        let video = self
+            .native_video
+            .as_ref()
+            .ok_or("native export has no video owner")?;
+        if video.prepared.tick != target {
+            return Err("native export has not drained through the saved prepared boundary".into());
+        }
+        let (source, history) = self
+            .native_gpu
+            .as_ref()
+            .ok_or("native export has no S/H executor")?
+            .read_images(render)?;
+        video.export(source, history).map(Some)
+    }
+
+    fn poll_native_receipt(&mut self) -> Result<(), String> {
+        let Some(receiver) = &self.native_receipt else {
+            return Ok(());
+        };
+        match receiver.try_recv() {
+            Ok(receipt) => {
+                self.native_video
+                    .as_mut()
+                    .ok_or("native GPU receipt outlived its owner")?
+                    .finish(receipt)?;
+                self.native_receipt = None;
+                Ok(())
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => Ok(()),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("native Draw receipt disconnected before FinishPainting".into())
+            }
+        }
+    }
+
+    fn drain_native(&mut self, render: &RenderState) -> Result<(), String> {
+        // USA Swap's WaitDrawingSync names the previous completed Draw. Its
+        // port counterpart waits for that actual queue receipt, never a tick.
+        crate::antialias_pass::drain(render)?;
+        self.poll_native_receipt()?;
+        if self.native_receipt.is_some() {
+            return Err("native Draw fence completed without its named receipt".into());
+        }
+        if !self.native_pending_copies.is_empty() {
+            let gpu = self
+                .native_gpu
+                .as_mut()
+                .ok_or("native admitted Auto Copy has no executor")?;
+            for operation in self.native_pending_copies.drain(..) {
+                gpu.copy(render, operation)?;
+            }
+            crate::antialias_pass::drain(render)?;
+        }
+        Ok(())
+    }
+
+    fn submit_native_draw(
+        &mut self,
+        render: &RenderState,
+        packet: &FramePacket,
+    ) -> Result<(), String> {
+        if packet.buffering != 0 {
+            return Err("native prepared Draw still has unread scene dependencies".into());
+        }
+        match self.submit(render, packet)? {
+            Submission::Drawn => {}
+            Submission::Buffering => {
+                return Err("native prepared Draw has unresolved scene inputs".into());
+            }
+            Submission::Refused => {
+                return Err("native prepared Draw was refused before submission".into());
+            }
+        }
+        let source = self
+            .view
+            .as_ref()
+            .ok_or("native Draw has no source target")?;
+        self.native_gpu
+            .as_ref()
+            .ok_or("native Draw has no S owner")?
+            .capture_source(render, &source.texture)?;
+        let picture = crate::native_visual::PreparedStamp {
+            tick: packet.tick.0,
+            identity: packet.prepared_identity,
+        };
+        let receipt = self
+            .native_video
+            .as_mut()
+            .ok_or("native Draw has no video owner")?
+            .draw_submitted(picture)?;
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        render.queue.on_submitted_work_done(move || {
+            let _ = sender.try_send(receipt);
+        });
+        self.native_receipt = Some(receiver);
+        Ok(())
+    }
+
+    fn present_native(
+        &mut self,
+        render: &RenderState,
+        slot: &PacketSlot,
+        packet: FramePacket,
+    ) -> Result<(), String> {
+        let tick = packet.tick.0;
+        let picture = crate::native_visual::PreparedStamp {
+            tick,
+            identity: packet.prepared_identity,
+        };
+        // This recycling guard also covers every validation/refusal branch.
+        let incoming =
+            crate::playback::RetainedPicture::new(packet, std::sync::Arc::clone(slot.sets()));
+        let packet = incoming
+            .packet
+            .as_ref()
+            .ok_or("native incoming recycling guard has no packet")?;
+        let started = Instant::now();
+        if self.native_video.is_none() {
+            if let Some(media) = self.staged_native_media.take() {
+                let video = media.restore(&packet.global_visual, picture)?;
+                let mut gpu = crate::antialias_pass::AntialiasPass::new(render, video.config())?;
+                gpu.import(render, &media.source, &media.history)?;
+                crate::antialias_pass::drain(render)?;
+                self.native_video = Some(video);
+                self.native_gpu = Some(gpu);
+            } else {
+                if packet.global_visual.main_loop_serial > 1 {
+                    return Err("native resumed boundary lacks its retained S/H media; no history was reconstructed from the final picture".into());
+                }
+                let video = crate::native_visual::NativeVideo::new(&packet.global_visual, picture)?;
+                self.native_gpu = Some(crate::antialias_pass::AntialiasPass::new(
+                    render,
+                    video.config(),
+                )?);
+                self.native_video = Some(video);
+                // A fresh port attachment has no historical console image.
+                // Its first actually prepared Draw and disabled-ABE/full Copy
+                // establish an explicit overwrite anchor for future history.
+                self.submit_native_draw(render, packet)?;
+                self.drain_native(render)?;
+                let operation = self.native_video_mut()?.startup_copy()?;
+                self.native_gpu_mut()?.copy(render, operation)?;
+                self.native_video_mut()?.prepared_and_half(picture)?;
+            }
+        } else if self.native_video.as_ref().is_some_and(|video| {
+            packet.global_visual.main_loop_serial == video.cpu.main_loop_serial
+        }) {
+            // Exact capture and preference refresh can republish one boundary.
+            // They acknowledge its existing image without another Draw/Copy.
+            let video = self
+                .native_video
+                .as_ref()
+                .ok_or("native duplicate has no video owner")?;
+            if video.prepared != picture || video.cpu != packet.global_visual {
+                return Err("native duplicate prepared boundary has changed content".into());
+            }
+            self.drain_native(render)?;
+            self.pending_picture = Some(PendingPicture {
+                tick,
+                preparation_ms: packet.preparation_ms,
+                submission_ms: None,
+            });
+            self.uploaded_tick = Some(tick);
+            self.uploaded_native_camera = published_game_camera(packet).is_some();
+            self.failed_picture = None;
+            self.state = PresentationState::Presenting {
+                tick,
+                placements: packet.placements.len(),
+            };
+            self.capture_tick(render, packet.epoch, tick);
+            return Ok(());
+        } else {
+            self.drain_native(render)?;
+            if let Some(operation) = self.native_video_mut()?.main_loop(&packet.global_visual)? {
+                self.native_gpu_mut()?.copy(render, operation)?;
+            }
+            let previous = self
+                .native_prepared
+                .take()
+                .ok_or("native OnPaint has no previously prepared list")?;
+            let outcome = previous
+                .packet
+                .as_ref()
+                .ok_or_else(|| "native prior prepared recycling guard has no packet".to_owned())
+                .and_then(|packet| self.submit_native_draw(render, packet));
+            if let Err(message) = outcome {
+                // The old-S Swap is already a valid admitted display. Keep
+                // the actual prior prepared owner as well; a failed Draw is
+                // terminal and cannot be replaced by a later prepared list.
+                self.native_prepared = Some(previous);
+                return Err(message);
+            }
+            drop(previous);
+            self.native_video_mut()?.prepared_and_half(picture)?;
+        }
+        self.observe(packet);
+        self.uploaded_tick = Some(tick);
+        self.uploaded_native_camera = published_game_camera(packet).is_some();
+        self.failed_picture = None;
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        self.pending_picture = Some(PendingPicture {
+            tick,
+            preparation_ms: packet.preparation_ms,
+            submission_ms: Some(elapsed),
+        });
+        self.state = PresentationState::Presenting {
+            tick,
+            placements: packet.placements.len(),
+        };
+        self.timings.record(Stage::UploadSubmit, elapsed);
+        self.capture_tick(render, packet.epoch, tick);
+        self.native_prepared = Some(incoming);
+        Ok(())
     }
 
     /// State capture must not wait forever after its exact picture was refused.
@@ -631,6 +948,12 @@ impl Presenter {
             .as_ref()
             .filter(|(failed_tick, _)| *failed_tick == tick)
             .map(|(_, message)| message.as_str())
+    }
+
+    pub(crate) fn native_picture_failure(&self) -> Option<(u64, &str)> {
+        self.failed_picture
+            .as_ref()
+            .map(|(tick, message)| (*tick, message.as_str()))
     }
 
     /// A newly uploaded picture that still needs an actual window paint.
@@ -668,6 +991,7 @@ impl Presenter {
     /// evidence for the same run. GPU ownership is retired at the next sync.
     pub fn reset_measurements(&mut self) {
         self.runtime_reset_pending = true;
+        self.sampler_reset_pending = false;
         self.counters = PictureCounters::default();
         self.timings = StageTimings::default();
         self.last_swap = None;
@@ -717,9 +1041,56 @@ impl Presenter {
 
     fn enter_epoch(&mut self, epoch: u64, render: Option<&RenderState>) {
         if self.runtime_reset_pending || epoch != self.epoch {
+            let preserve_native = self.sampler_reset_pending
+                && epoch == self.epoch
+                && (self.native_video.is_some() || self.native_waiting.is_some());
+            let native = preserve_native.then(|| {
+                (
+                    self.native_video.take(),
+                    self.native_gpu.take(),
+                    self.native_prepared.take(),
+                    self.native_waiting.take(),
+                    self.native_receipt.take(),
+                    std::mem::take(&mut self.native_pending_copies),
+                    self.failed_picture.take(),
+                    self.uploaded_tick,
+                    self.uploaded_native_camera,
+                    self.pending_picture.take(),
+                )
+            });
             let new_runtime = self.runtime_reset_pending;
             self.retire(render);
+            if let Some((
+                video,
+                gpu,
+                prepared,
+                waiting,
+                receipt,
+                pending,
+                failed,
+                tick,
+                camera,
+                picture,
+            )) = native
+            {
+                self.native_video = video;
+                self.native_gpu = gpu;
+                self.native_prepared = prepared;
+                self.native_waiting = waiting;
+                self.native_receipt = receipt;
+                self.native_pending_copies = pending;
+                self.failed_picture = failed;
+                self.uploaded_tick = tick;
+                self.uploaded_native_camera = camera;
+                self.pending_picture = picture;
+                if let Some((_, message)) = &self.failed_picture {
+                    self.state = PresentationState::Failed {
+                        message: message.clone(),
+                    };
+                }
+            }
             self.runtime_reset_pending = false;
+            self.sampler_reset_pending = false;
             self.epoch = epoch;
             self.last_swap = None;
             self.counters = PictureCounters::default();
@@ -1028,6 +1399,22 @@ impl Presenter {
     /// its painted mesh includes this texture with a nonempty physical scissor.
     /// Held-picture redraws return their real tick without adding another swap.
     pub fn mark_painted(&mut self, picture_in_mesh: bool) -> Option<u64> {
+        if self.native_video.is_some() && self.failed_picture.is_none() {
+            let manager_present = self.native_gpu.is_some();
+            let busy = !self.native_pending_copies.is_empty();
+            let result = self.poll_native_receipt().and_then(|_| {
+                self.native_video_mut()?
+                    .vsync(manager_present, true, false, busy)
+            });
+            match result {
+                Ok(Some(operation)) => self.native_pending_copies.push(operation),
+                Ok(None) => {}
+                Err(message) => {
+                    self.failed_picture = self.uploaded_tick.map(|tick| (tick, message.clone()));
+                    self.state = PresentationState::Failed { message };
+                }
+            }
+        }
         if !picture_in_mesh || self.texture().is_none() {
             self.redraw();
             return None;
@@ -1133,6 +1520,16 @@ impl Presenter {
     }
 
     pub fn retire(&mut self, render: Option<&RenderState>) {
+        if let Some(gpu) = self.native_gpu.take()
+            && let Some(render) = render
+        {
+            gpu.retire(render);
+        }
+        self.native_video = None;
+        self.native_prepared = None;
+        self.native_waiting = None;
+        self.native_receipt = None;
+        self.native_pending_copies.clear();
         self.dissolve_pass = None;
         self.dissolve_capture_ready = None;
         if let (Some(render), Some(texture)) = (render, self.texture.take()) {
@@ -1272,6 +1669,9 @@ impl Presenter {
     /// presentation counter advances until [`Self::promote_ahead`] rechecks
     /// the canonical audio gate.
     pub fn stage_ahead(&mut self, render: &RenderState, slot: &PacketSlot) -> bool {
+        if self.native_video.is_some() || slot.native_fifo() {
+            return false;
+        }
         if self.staged.is_some() {
             if self.staged_readiness(slot).is_some_and(|readiness| {
                 matches!(readiness, AheadReadiness::Restore | AheadReadiness::Discard)
@@ -1468,13 +1868,45 @@ impl Presenter {
         }
     }
 
-    /// Collect the newest prepared picture and submit its offscreen image.
+    fn take_for_presentation(&mut self, slot: &PacketSlot) -> Option<FramePacket> {
+        self.native_waiting
+            .take()
+            .and_then(|mut owner| owner.packet.take())
+            .or_else(|| slot.take())
+    }
+
+    fn wait_for_overlay(&mut self, slot: &PacketSlot, packet: FramePacket) {
+        self.state = PresentationState::Buffering {
+            reason: "Preparing map-name text for the exact picture".to_owned(),
+        };
+        if packet.global_visual.source_qualified_video() {
+            // Re-publishing appends behind an already queued successor. Keep
+            // the selected predecessor and its original recycling guard until
+            // its inputs arrive, without adding a queue position or frame set.
+            self.native_waiting = Some(crate::playback::RetainedPicture::new(
+                packet,
+                std::sync::Arc::clone(slot.sets()),
+            ));
+        } else if let Some(packet) = slot.publish(packet, Instant::now()) {
+            slot.sets().release(packet);
+        }
+    }
+
+    /// Collect the next prepared picture and submit its offscreen image.
     ///
     /// Returns true for a submitted/buffering packet. Window presentation is
     /// accounted separately by `mark_painted` after the actual frame is painted.
     pub fn present(&mut self, render: &RenderState, slot: &PacketSlot, epoch: u64) -> bool {
         self.enter_epoch(epoch, Some(render));
-        let Some(packet) = slot.take() else {
+        if (self.native_waiting.is_some() || slot.native_fifo())
+            && let Some((_, message)) = &self.failed_picture
+        {
+            self.state = PresentationState::Failed {
+                message: message.clone(),
+            };
+            return false;
+        }
+        let Some(packet) = self.take_for_presentation(slot) else {
             probe("empty", -1, None);
             return false;
         };
@@ -1486,17 +1918,37 @@ impl Presenter {
             return false;
         }
         if !self.overlay_dependencies_ready(&packet) {
-            self.state = PresentationState::Buffering {
-                reason: "Preparing map-name text for the exact picture".to_owned(),
-            };
-            if let Some(packet) = slot.publish(packet, Instant::now()) {
-                slot.sets().release(packet);
-            }
+            self.wait_for_overlay(slot, packet);
             return false;
+        }
+        if packet.global_visual.source_qualified_video() {
+            let tick = packet.tick.0;
+            match self.present_native(render, slot, packet) {
+                Ok(()) => return true,
+                Err(message) => {
+                    self.note(format!(
+                        "native AA presentation failed at tick {tick}: {message}"
+                    ));
+                    self.failed_picture = Some((tick, message.clone()));
+                    self.state = PresentationState::Failed { message };
+                    return false;
+                }
+            }
         }
         self.observe(&packet);
         let started = Instant::now();
-        let mut outcome = self.submit(render, &packet);
+        let mut outcome = (|| {
+            // The work target can already contain a new scene when a required
+            // overlay refuses. Pin the preceding committed display before
+            // that target is rewritten; only a complete draw can replace it.
+            if self.overlay_enabled
+                && packet.overlay.message.is_some()
+                && self.uploaded_tick.is_some()
+            {
+                self.ensure_display_snapshots(render)?;
+            }
+            self.submit(render, &packet)
+        })();
         if matches!(&outcome, Ok(Submission::Drawn)) && self.snapshots.is_some() {
             let inactive = 1 - self.display_snapshot;
             match self.copy_work_to_snapshot(render, inactive) {
@@ -1946,8 +2398,12 @@ impl Presenter {
         // picture widgets read their source rectangle from
         // (`crate::picture_placement`): 3-D, movie and capture cannot drift
         // apart because there is one rule and one call.
-        let viewport = crate::picture_placement::content_rect(target.width, target.height, aspect)
-            .map_err(|error| error.to_string())?;
+        let viewport = if packet.global_visual.source_qualified_video() {
+            [0, 0, target.width, target.height]
+        } else {
+            crate::picture_placement::content_rect(target.width, target.height, aspect)
+                .map_err(|error| error.to_string())?
+        };
 
         let (clip, view_rows) = match &game_camera {
             Some(camera) => (
@@ -2099,11 +2555,15 @@ impl Presenter {
             self.composite_overlay(render, packet, viewport)?;
         }
         let overlay_done = probe.map(|_| Instant::now());
-        if let Some(view) = self.view.as_ref() {
+        if !packet.global_visual.source_qualified_video()
+            && let Some(view) = self.view.as_ref()
+        {
             view.seal_display_alpha(&render.device, &render.queue);
         }
         let seal_done = probe.map(|_| Instant::now());
-        self.capture_tick(render, packet.epoch, packet.tick.0);
+        if !packet.global_visual.source_qualified_video() {
+            self.capture_tick(render, packet.epoch, packet.tick.0);
+        }
         let capture_done = probe.map(|_| Instant::now());
         if let (
             Some(start),
@@ -2233,6 +2693,18 @@ impl Presenter {
             push_span(&mut self.overlay_page_spans, packet.tick.0);
         }
         let Some(assets) = self.overlay_assets.clone() else {
+            if packet
+                .overlay
+                .camp_menu
+                .as_ref()
+                .is_some_and(|menu| menu.active)
+            {
+                self.require_camp_asset(
+                    packet,
+                    "overlay.camp-assets-unreadable",
+                    "the active Camp's source assets are unavailable",
+                )?;
+            }
             if published {
                 self.note_once(
                     "overlay.assets-absent",
@@ -2244,6 +2716,20 @@ impl Presenter {
             }
             return Ok(());
         };
+        if packet
+            .overlay
+            .camp_menu
+            .as_ref()
+            .is_some_and(|menu| menu.active)
+            && message.windows.friend_dictionary.is_some()
+            && (assets.friend_dictionary.is_none() || assets.camp_menu.is_none())
+        {
+            self.require_camp_asset(
+                packet,
+                "overlay.camp-dictionary-unreadable",
+                "source Friends dictionary page or its Camp cursor texture page is unavailable",
+            )?;
+        }
         let mut composed = match crate::live_message::compose_presented_with_name_asset(
             &assets,
             message,
@@ -2258,16 +2744,7 @@ impl Presenter {
         ) {
             Ok(composed) => composed,
             Err(error) => {
-                self.note_once(
-                    "overlay.compose-failed",
-                    format!(
-                        "overlay.compose-failed: the published message of tick {} could not \
-                         be composed ({error}); the scene picture stands and nothing \
-                         is substituted for the overlay",
-                        packet.tick.0
-                    ),
-                );
-                return Ok(());
+                return Err(self.refuse_overlay("overlay.compose-failed", packet.tick.0, error));
             }
         };
         if probe {
@@ -2333,9 +2810,21 @@ impl Presenter {
                 );
             }
         }
-        if let Some(menu) = packet.overlay.camp_menu.as_ref() {
+        if let Some(menu) = packet.overlay.camp_menu.as_ref().filter(|menu| menu.active) {
             match assets.camp_menu.as_ref() {
                 Some(page) => {
+                    if !packet.accuracy_preview
+                        && let Err(error) = page.validate_required_sources(
+                            menu,
+                            packet.overlay.camp_presentation.as_ref(),
+                        )
+                    {
+                        return Err(self.refuse_overlay(
+                            "overlay.camp-required-source-unreadable",
+                            packet.tick.0,
+                            error,
+                        ));
+                    }
                     if let Err(error) = crate::camp_menu_draw::draw_full(
                         &mut composed.items,
                         &mut composed.images,
@@ -2348,13 +2837,21 @@ impl Presenter {
                         assets.glyph_raster().as_ref(),
                         &mut composed.diagnostics,
                     ) {
-                        self.note_once("overlay.camp-menu-draw-failed", format!("overlay.camp-menu-draw-failed: {error}"));
+                        return Err(self.refuse_overlay(
+                            "overlay.camp-menu-draw-failed",
+                            packet.tick.0,
+                            error,
+                        ));
                     }
                 }
-                None => self.note_once("overlay.camp-menu-unreadable", "overlay.camp-menu-unreadable: archive 5 or its source texture pages did not decode".to_owned()),
+                None => self.require_camp_asset(
+                    packet,
+                    "overlay.camp-menu-unreadable",
+                    "archive 5 or its source texture pages did not decode",
+                )?,
             }
         }
-        if let Some(menu) = packet.overlay.camp_menu.as_ref() {
+        if let Some(menu) = packet.overlay.camp_menu.as_ref().filter(|menu| menu.active) {
             if menu.page == lycoris_engine::world::game_mode::CampPage::Items
                 || menu.status_personal.is_some_and(|p| p.equipment.is_some())
                 || (menu.page == lycoris_engine::world::game_mode::CampPage::Top
@@ -2375,17 +2872,22 @@ impl Presenter {
                         assets.glyph_raster().as_ref(),
                         &mut composed.diagnostics,
                     ) {
-                        self.note_once(
+                        return Err(self.refuse_overlay(
                             "overlay.camp-items-draw-failed",
-                            format!("overlay.camp-items-draw-failed: {error}"),
-                        );
+                            packet.tick.0,
+                            error,
+                        ));
                     }
                 } else {
-                    self.note_once("overlay.camp-items-unreadable", "overlay.camp-items-unreadable: source Items PAF or camp texture page unavailable".to_owned());
+                    self.require_camp_asset(
+                        packet,
+                        "overlay.camp-items-unreadable",
+                        "source Items PAF or Camp texture page unavailable",
+                    )?;
                 }
             }
         }
-        if let Some(menu) = packet.overlay.camp_menu.as_ref() {
+        if let Some(menu) = packet.overlay.camp_menu.as_ref().filter(|menu| menu.active) {
             if menu.page == lycoris_engine::world::game_mode::CampPage::Link
                 || (menu.page == lycoris_engine::world::game_mode::CampPage::Top
                     && menu.selection == 3)
@@ -2406,18 +2908,24 @@ impl Presenter {
                         assets.glyph_raster().as_ref(),
                         &mut composed.diagnostics,
                     ) {
-                        self.note_once(
+                        return Err(self.refuse_overlay(
                             "overlay.camp-link-draw-failed",
-                            format!("overlay.camp-link-draw-failed: {error}"),
-                        );
+                            packet.tick.0,
+                            error,
+                        ));
                     }
                 } else {
-                    self.note_once("overlay.camp-link-unreadable", "overlay.camp-link-unreadable: source PAF archive 5 or camp texture page unavailable".to_owned());
+                    self.require_camp_asset(
+                        packet,
+                        "overlay.camp-link-unreadable",
+                        "source PAF archive 5 or Camp texture page unavailable",
+                    )?;
                 }
             }
         }
 
         if let Some(menu) = packet.overlay.camp_menu.as_ref()
+            && menu.active
             && let Some(map) = menu.map
             && let Some(region) = map.region
         {
@@ -2448,10 +2956,11 @@ impl Presenter {
                         &snapshot,
                         &mut composed.diagnostics,
                     ) {
-                        self.note_once(
+                        return Err(self.refuse_overlay(
                             "overlay.map-camp-draw-failed",
-                            format!("overlay.map-camp-draw-failed: {error}"),
-                        );
+                            packet.tick.0,
+                            error,
+                        ));
                     }
                     if let Err(error) = crate::warp_window_draw::draw_map_camp_marks(
                         &mut composed.items,
@@ -2461,10 +2970,11 @@ impl Presenter {
                         &map,
                         &mut composed.diagnostics,
                     ) {
-                        self.note_once(
+                        return Err(self.refuse_overlay(
                             "overlay.map-camp-marks-failed",
-                            format!("overlay.map-camp-marks-failed: {error}"),
-                        );
+                            packet.tick.0,
+                            error,
+                        ));
                     }
                     let name = match map.name() {
                         Some(lycoris_engine::world::game_mode::MapName::Field(field)) => assets
@@ -2496,62 +3006,81 @@ impl Presenter {
                         None => Ok(None),
                     };
                     match name {
-                        Ok(Some((packet, tiles))) => {
+                        Ok(Some((name_packet, tiles))) => {
                             if let Err(error) = crate::warp_window_draw::draw_map_camp_name(
                                 &mut composed.items,
                                 &mut composed.images,
                                 page,
                                 region,
-                                &packet,
+                                &name_packet,
                                 tiles.as_deref(),
                                 &assets.font,
                                 assets.glyph_raster().as_ref(),
                                 &mut composed.diagnostics,
                             ) {
-                                self.note_once(
+                                return Err(self.refuse_overlay(
                                     "overlay.map-camp-name-failed",
-                                    format!("overlay.map-camp-name-failed: {error}"),
-                                );
+                                    packet.tick.0,
+                                    error,
+                                ));
                             }
                         }
-                        Ok(None) => {}
-                        Err(error) => self.note_once(
+                        Ok(None) if map.name().is_some() => self.require_camp_asset(
+                            packet,
                             "overlay.map-camp-name-unreadable",
-                            format!("overlay.map-camp-name-unreadable: {error}"),
-                        ),
+                            "the active Map name's source message packet is unavailable",
+                        )?,
+                        Ok(None) => {}
+                        Err(error) => {
+                            return Err(self.refuse_overlay(
+                                "overlay.map-camp-name-unreadable",
+                                packet.tick.0,
+                                error,
+                            ));
+                        }
                     }
                     crate::camp_dynamic_draw::widen_plane_items(
                         &mut composed.items[before..],
                         self.display,
                     );
                 }
-                None => self.note_once(
+                None => self.require_camp_asset(
+                    packet,
                     "overlay.map-camp-unreadable",
-                    "overlay.map-camp-unreadable: source PAF5 map artwork is unavailable"
-                        .to_owned(),
-                ),
+                    "source PAF5 map artwork is unavailable",
+                )?,
             }
         }
         if let Some(menu) = packet.overlay.camp_menu.as_ref()
+            && menu.active
             && (menu.ctrl_info.is_some() || menu.ctrl_info_exit.is_some())
-            && let (Some(items_page), Some(textures)) =
-                (assets.camp_items.as_ref(), assets.camp_menu.as_ref())
-            && let Err(error) = crate::camp_items_draw::draw_ctrl_info(
-                &mut composed.items,
-                &mut composed.images,
-                items_page,
-                textures,
-                menu,
-                self.display,
-                &assets.font,
-                assets.glyph_raster().as_ref(),
-                &mut composed.diagnostics,
-            )
         {
-            self.note_once(
-                "overlay.camp-ctrl-info-draw-failed",
-                format!("overlay.camp-ctrl-info-draw-failed: {error}"),
-            );
+            match (assets.camp_items.as_ref(), assets.camp_menu.as_ref()) {
+                (Some(items_page), Some(textures)) => {
+                    if let Err(error) = crate::camp_items_draw::draw_ctrl_info(
+                        &mut composed.items,
+                        &mut composed.images,
+                        items_page,
+                        textures,
+                        menu,
+                        self.display,
+                        &assets.font,
+                        assets.glyph_raster().as_ref(),
+                        &mut composed.diagnostics,
+                    ) {
+                        return Err(self.refuse_overlay(
+                            "overlay.camp-ctrl-info-draw-failed",
+                            packet.tick.0,
+                            error,
+                        ));
+                    }
+                }
+                _ => self.require_camp_asset(
+                    packet,
+                    "overlay.camp-ctrl-info-unreadable",
+                    "source CtrlInfo PAF or Camp texture page unavailable",
+                )?,
+            }
         }
         for sprite in &packet.overlay.script_sprites {
             match lycoris_render::script_sprites::compose(
@@ -2620,20 +3149,12 @@ impl Presenter {
                     );
                 }
                 Err(error) => {
-                    self.note_once(
-                        "overlay.pass-refused",
-                        format!(
-                            "overlay.pass-refused: the 2-D compositing pass could not be \
-                             created ({error}); every picture of this session is \
-                             drawn without its overlay"
-                        ),
-                    );
-                    return Ok(());
+                    return Err(self.refuse_overlay("overlay.pass-refused", packet.tick.0, error));
                 }
             }
         }
         let (Some(pass), Some(view)) = (self.overlay_pass.as_mut(), self.view.as_ref()) else {
-            return Ok(());
+            return Err("required overlay lost its compositing pass or work target".into());
         };
         let box_of = |viewport: [u32; 4]| lycoris_render::overlay::PixelBox {
             x: viewport[0] as i32,
@@ -2705,14 +3226,9 @@ impl Presenter {
                     },
                 ));
             }
-            Err(error) => self.note_once(
-                "overlay.composite-failed",
-                format!(
-                    "overlay.composite-failed: the 2-D pass refused tick {}'s overlay \
-                     ({error}); the scene picture stands",
-                    packet.tick.0
-                ),
-            ),
+            Err(error) => {
+                return Err(self.refuse_overlay("overlay.composite-failed", packet.tick.0, error));
+            }
         }
         // A composed diagnostic carries its own `[code]`, and its body may name
         // the tick or the cursor clock — so it is keyed by the code and stated
@@ -2728,6 +3244,29 @@ impl Presenter {
         Ok(())
     }
 
+    fn refuse_overlay(&mut self, code: &str, tick: u64, error: impl std::fmt::Display) -> String {
+        let message = format!(
+            "{code}: required overlay of tick {tick} was refused ({error}); \
+             the incomplete work target was not published"
+        );
+        self.note_once(code, message.clone());
+        message
+    }
+
+    fn require_camp_asset(
+        &mut self,
+        packet: &FramePacket,
+        code: &str,
+        detail: &str,
+    ) -> Result<(), String> {
+        if packet.accuracy_preview {
+            self.note_once(code, format!("{code}: explicit Preview omission at tick {}: {detail}; the unavailable Camp producer contributes no quad", packet.tick.0));
+            Ok(())
+        } else {
+            Err(self.refuse_overlay(code, packet.tick.0, detail))
+        }
+    }
+
     /// Write the picture just submitted to `capture`'s path, once, when its
     /// tick is the one asked for.
     ///
@@ -2735,7 +3274,7 @@ impl Presenter {
     /// colour pass of that tick, so the committed PNG is the picture rather
     /// than a second render of it. The request is consumed whatever happens:
     /// a failure is a note, never a retry every frame.
-    fn capture_tick(&mut self, render: &RenderState, epoch: u64, tick: u64) {
+    pub(crate) fn capture_tick(&mut self, render: &RenderState, epoch: u64, tick: u64) {
         let Some((wanted, path)) = self.capture.as_ref() else {
             return;
         };
@@ -2743,11 +3282,27 @@ impl Presenter {
             return;
         }
         let path = path.clone();
-        let outcome = match self.view.as_ref() {
-            Some(view) => view
-                .export_png(&render.device, &render.queue, &path)
-                .map_err(|error| error.to_string()),
-            None => Err("no scene was uploaded at the capture tick".to_owned()),
+        let outcome = if let Some(gpu) = self.native_gpu.as_ref() {
+            gpu.export_png(render, &path).and_then(|()| {
+                use std::io::Write;
+                let receipt = self
+                    .native_video
+                    .as_ref()
+                    .ok_or("native H capture lost its video owner")?
+                    .capture_receipt()?;
+                let bytes =
+                    serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?;
+                let mut file = std::fs::File::create_new(path.with_extension("json"))
+                    .map_err(|error| error.to_string())?;
+                file.write_all(&bytes).map_err(|error| error.to_string())
+            })
+        } else {
+            match self.view.as_ref() {
+                Some(view) => view
+                    .export_png(&render.device, &render.queue, &path)
+                    .map_err(|error| error.to_string()),
+                None => Err("no scene was uploaded at the capture tick".to_owned()),
+            }
         };
         self.capture = None;
         self.capture_after_epoch = None;
@@ -2792,7 +3347,11 @@ impl Presenter {
                 &render.queue,
                 &packages,
                 &live,
-                CaptureTarget::default(),
+                if packet.global_visual.source_qualified_video() {
+                    CaptureTarget::console_draw_target()
+                } else {
+                    CaptureTarget::default()
+                },
                 SceneOptions {
                     texture_filter: self.texture_filter,
                     texture_filtering: self.texture_filtering,
@@ -2814,15 +3373,19 @@ impl Presenter {
                 view.prepare_depth_of_field(&render.device)
                     .map_err(|error| error.to_string())?;
             }
-            let id = {
-                let texture = view.texture.create_view(&Default::default());
-                render.renderer.write().register_native_texture(
-                    &render.device,
-                    &texture,
-                    wgpu::FilterMode::Linear,
-                )
+            let id = if packet.global_visual.source_qualified_video() {
+                None
+            } else {
+                Some({
+                    let texture = view.texture.create_view(&Default::default());
+                    render.renderer.write().register_native_texture(
+                        &render.device,
+                        &texture,
+                        wgpu::FilterMode::Linear,
+                    )
+                })
             };
-            self.texture = Some(id);
+            self.texture = id;
             self.view = Some(view);
         }
         self.shadows = None;
@@ -3208,3 +3771,10 @@ fn probe(outcome: &str, tick: i64, interval_ms: Option<f64>) {
 #[cfg(test)]
 #[path = "../tests/unit/presentation/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/presentation/overlay_failure_tests.rs"]
+mod overlay_failure_tests;
+#[cfg(test)]
+#[path = "../tests/unit/lycostate/research_render.rs"]
+mod research_render;

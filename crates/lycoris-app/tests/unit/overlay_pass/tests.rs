@@ -14,7 +14,7 @@ fn magnified_sprite_cannot_filter_opaque_art_outside_its_uv_window() -> io::Resu
     let image = OverlayImage {
         key: TextureKey { id: 1, revision: 1 },
         dimensions: [2, 1],
-        pixels: vec![[0, 0, 0, 128], [0; 4]],
+        pixels: vec![[0, 0, 0, 128], [0; 4]].into(),
         sdf: None,
     };
     let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -118,13 +118,13 @@ fn only_referenced_unique_images_consume_the_overlay_budget() -> io::Result<()> 
     let image = OverlayImage {
         key: TextureKey { id: 1, revision: 1 },
         dimensions: [1, 1],
-        pixels: vec![[128; 4]],
+        pixels: vec![[128; 4]].into(),
         sdf: None,
     };
     let unused = OverlayImage {
         key: TextureKey { id: 2, revision: 1 },
         dimensions: [64, 64],
-        pixels: vec![[128; 4]; 4096],
+        pixels: vec![[128; 4]; 4096].into(),
         sdf: None,
     };
     let mut quad = item(1, 0);

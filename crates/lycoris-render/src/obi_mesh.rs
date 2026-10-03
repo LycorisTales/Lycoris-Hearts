@@ -300,7 +300,7 @@ impl ObiPackage {
             .map(|image| crate::overlay::OverlayImage {
                 key,
                 dimensions: image.dimensions,
-                pixels: image.pixels.clone(),
+                pixels: image.pixels.clone().into(),
                 sdf: None,
             })
     }

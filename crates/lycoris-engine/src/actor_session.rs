@@ -531,7 +531,8 @@ impl ActorSession {
         self.world.set_tick(tick);
         let Self { world, assets, .. } = self;
         world.run_actors(assets.as_mut(), sync)?;
-        world.run_shared_model_resources(assets.as_mut())
+        world.run_shared_model_resources(assets.as_mut())?;
+        world.run_vibration(sync, tick)
     }
 
     /// Execute `runs` Runs.

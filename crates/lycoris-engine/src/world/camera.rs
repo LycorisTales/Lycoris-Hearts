@@ -247,6 +247,46 @@ pub enum CameraOutcome {
 }
 
 impl SessionCamera {
+    pub(crate) fn release_rail_interpolator(&mut self) {
+        self.system.release_rail_interpolator();
+        self.rail_transition = None;
+    }
+
+    /// USA rail Init at full SettingMap and primary DetachData. The native
+    /// stores reset the switch duration, not the first duration or rail frame.
+    pub(crate) fn native_rail_init(&mut self) {
+        self.release_rail_interpolator();
+        self.rail_switch_duration = 0.0;
+    }
+
+    pub(crate) fn fold_rail_digest(&self, word: &mut dyn FnMut(u32)) {
+        word(0x5241_494c);
+        word(1);
+        word(u32::from(self.system.mode().as_byte()));
+        word(u32::from(self.system.is_suspended()));
+        word(u32::from(self.system.rail_busy()));
+        for index in [self.rail_current, self.rail_forced] {
+            word(u32::from(index.is_some()));
+            if let Some(index) = index {
+                let value = index as u64;
+                word(value as u32);
+                word((value >> 32) as u32);
+            }
+        }
+        for value in [
+            self.rail_frame,
+            self.rail_duration,
+            self.rail_switch_duration,
+        ] {
+            word(value.to_bits());
+        }
+        word(u32::from(self.rail_landscape_duration_pending));
+        word(u32::from(self.rail_transition.is_some()));
+        if let Some(transition) = &self.rail_transition {
+            transition.fold_digest(word);
+        }
+    }
+
     /// Bind scene-object identity to one displayed map. A map replacement
     /// creates another FSS tree, so an equal `AnimCam01` name is no longer the
     /// same native object and must resolve its new authored pose.
@@ -377,7 +417,15 @@ impl SessionCamera {
                 CameraOutcome::Applied
             }
             CameraRequest::MoveRail { restart, duration } => {
-                self.system.move_camera_rail(rail_available);
+                if self
+                    .system
+                    .move_camera_rail(rail_available, duration)
+                    .is_err()
+                {
+                    return CameraOutcome::Unowned(
+                        "native rail start has an unqualified nonfinite duration",
+                    );
+                }
                 if rail_available {
                     self.rail_current = None;
                     self.rail_solve = None;
@@ -590,6 +638,21 @@ impl SessionCamera {
     }
 }
 
+/// USA Command55 reads SCR_DATA+0x10/+0x12 when no character operand is
+/// present (0x002D6478), then applies the same common-character conversion
+/// as an explicit operand. A zero operand also names the caller (0x002C7AB8).
+pub(crate) fn resolve_capture_target(
+    target: (u16, u16),
+    defaults: (u16, u16),
+    current_character: u16,
+) -> (u16, u16) {
+    let (character, variant) = if target.0 == 0 { defaults } else { target };
+    (
+        resolve_capture_character(character, current_character),
+        variant,
+    )
+}
+
 pub(crate) fn resolve_capture_character(character: u16, current_character: u16) -> u16 {
     if character == 0x26AC {
         current_character
@@ -601,3 +664,7 @@ pub(crate) fn resolve_capture_character(character: u16, current_character: u16) 
 #[cfg(test)]
 #[path = "../../tests/unit/world/camera/current_character_tests.rs"]
 mod current_character_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/camera/sc12_rail_tests.rs"]
+mod sc12_rail_tests;

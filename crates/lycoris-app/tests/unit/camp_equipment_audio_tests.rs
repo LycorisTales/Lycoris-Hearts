@@ -190,7 +190,7 @@ fn usa_camp_fixes_retain_pose_emit_se_and_browse_equipment() -> io::Result<()> {
                             cursor.target()
                         );
                         assert_eq!(cursor.position, [98, -150]);
-                        assert_eq!(cursor.target(), [98, -140]);
+                        assert_eq!(cursor.target(), Some([98, -140]));
                         assert_eq!(cursor.size, [256, 15]);
                         let mut quads = Vec::new();
                         let mut images = Vec::new();
@@ -684,7 +684,8 @@ fn usa_camp_form_equipment_playback() -> io::Result<()> {
                             lycoris_render::view::DisplayMode::SixteenNine,
                         )
                         .unwrap()
-                        .target();
+                        .target()
+                        .expect("source cursor target is finite");
                         assert_eq!(actual, expected);
                         println!(
                             "FORM_PLACEMENT expected={expected:?} actual={actual:?} error=[0,0]"
@@ -1156,7 +1157,8 @@ fn field_effect_equipment_playback_with_skill(
                         lycoris_render::view::DisplayMode::SixteenNine,
                     )
                     .unwrap()
-                    .target();
+                    .target()
+                    .expect("source cursor target is finite");
                     assert_eq!(actual, expected);
                     println!(
                         "SPEED_PLACEMENT source_target={expected:?} live_target={actual:?} error=[0,0]"
@@ -1609,7 +1611,8 @@ fn verify_equipment_save_cycles(
                     lycoris_render::view::DisplayMode::SixteenNine,
                 )
                 .unwrap()
-                .target();
+                .target()
+                .expect("source cursor target is finite");
                 assert_eq!(actual, target);
                 println!(
                     "SAVE_PLACEMENT cycle={cycle} target={target:?} actual={actual:?} error=[0,0]"

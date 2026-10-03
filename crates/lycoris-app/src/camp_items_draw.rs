@@ -951,6 +951,7 @@ pub fn draw(
                 | CampItemsFocus::AskResult
                 | CampItemsFocus::CountResult
                 | CampItemsFocus::ActionResult
+                | CampItemsFocus::Use
         )
     {
         let mut panel = member(86)?.clone();
@@ -1095,6 +1096,20 @@ pub fn draw(
             }
         }
     }
+    if let Some(use_child) = &menu.items_use {
+        draw_item_use(
+            items,
+            images,
+            source,
+            textures,
+            use_child,
+            mode,
+            font,
+            raster,
+            &mut sequence,
+            diagnostics,
+        )?;
+    }
     diagnostics.push(format!("[overlay.camp-items-source] tab {:?}, rows {}, viewport {:?}, selected {}, usage {}/{}, {} quads",
         child.tab, rows.len(), window, child.selected_row, usage.0, usage.1, items.len() - before));
     Ok(items.len() - before)
@@ -1103,7 +1118,139 @@ pub fn draw(
 #[path = "../tests/unit/camp_items_draw/tests.rs"]
 mod tests;
 
-fn draw_item_detail(
+/// The engine retains every animation pose and the transaction's HP facts.
+/// Rendering is a pure consumer, including PAF458's native early deletion.
+fn draw_item_use(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    child: &lycoris_engine::world::camp_item_use::CampItemUse,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    let wide = mode == DisplayMode::SixteenNine;
+    let page11 = textures
+        .page(11)
+        .ok_or_else(|| io::Error::other("Camp Use texture slot11 is absent"))?;
+    let dynamic = textures
+        .dynamic()
+        .ok_or_else(|| io::Error::other("Camp Use dynamic card source is absent"))?;
+    for (slot, card) in child.cards.iter().enumerate() {
+        let anchor = child
+            .card_anchor(slot, wide)
+            .ok_or_else(|| io::Error::other("Camp Use source anchor is absent"))?;
+        let facts = card
+            .presentation
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Camp Use retained card facts are absent"))?;
+        let plate = card.window.pose();
+        let mut suppressed = vec![3, 5, 6, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 20];
+        if !facts.leader {
+            suppressed.push(4);
+        }
+        if facts.hp != 0 {
+            suppressed.push(22);
+        }
+        camp_menu_draw::emit_source_member(
+            items,
+            images,
+            textures,
+            plate,
+            252,
+            sequence,
+            900,
+            anchor,
+            mode,
+            &[4],
+            &suppressed,
+            diagnostics,
+        )?;
+        camp_dynamic_draw::draw_card(
+            items,
+            images,
+            page11,
+            dynamic,
+            font,
+            raster,
+            plate,
+            anchor,
+            [child.card_alias(wide), 0],
+            facts,
+            mode,
+            sequence,
+            diagnostics,
+        )?;
+        if card.feedback & 0x10 != 0
+            && let Some(fx) = child.fx_pose()
+        {
+            let anchor = child
+                .fx_anchor(slot, wide)
+                .ok_or_else(|| io::Error::other("Camp Use source object22 FX anchor is absent"))?;
+            // emit_source_member supplies the effect window's own alias. The
+            // anchor already contains party250's alias, exactly once.
+            let translate = [anchor[0].wrapping_sub(textures.alias(458, mode)), anchor[1]];
+            camp_menu_draw::emit_source_member(
+                items,
+                images,
+                textures,
+                &fx,
+                458,
+                sequence,
+                900,
+                translate,
+                mode,
+                &[],
+                &[],
+                diagnostics,
+            )?;
+        }
+    }
+    if let Some(ask) = &child.ask {
+        let plate = ask.window.pose();
+        camp_menu_draw::emit_source_member(
+            items,
+            images,
+            textures,
+            plate,
+            136,
+            sequence,
+            57,
+            [0, 0],
+            mode,
+            &[],
+            &[3, 4, 6],
+            diagnostics,
+        )?;
+        for (object, packet) in [(4usize, 24u16), (5, 25), (7, 26)] {
+            draw_packet(
+                items,
+                images,
+                font,
+                raster,
+                plate,
+                object,
+                source.label(packet),
+                source.label_tiles(),
+                [child.ask_alias(wide), 0],
+                0xC51A_6000 + u64::from(packet),
+                mode,
+                None,
+                sequence,
+                diagnostics,
+            )?;
+        }
+    }
+    diagnostics.push(format!("[overlay.camp-use-source] item={} effect={:04x} amount={} phase={:?} token={} provider={:?} selected={} effect_timer={} return_timer={} feedback={:?}",
+        child.selection.row.raw.item(),child.selection.effect(),child.selection.amount(),child.phase,child.token,
+        child.provider.entries(),child.selected,child.effect_timer(),child.return_timer(),child.cards.iter().map(|c|c.feedback).collect::<Vec<_>>()));
+    Ok(())
+}
+
+pub(crate) fn draw_item_detail(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
     source: &CampItemsPage,

@@ -1,5 +1,6 @@
 //! Native pause through the real input journal, complete Run, and replay path.
 use super::*;
+use crate::world::background_global::EmptyMapFixtureAssets;
 
 fn with_controls_stack(work: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
     std::thread::Builder::new()
@@ -37,7 +38,7 @@ fn control_session() -> io::Result<PlaybackSession> {
     // The synthetic scene has no disc-backed map or process image; it installs
     // the already-settled native lifecycle facts explicitly below.
     options.policy.accuracy = crate::accuracy::AccuracyPolicy::Preview;
-    let mut session = PlaybackSession::start(prepared, Box::new(crate::world::NoAssets), options)?;
+    let mut session = PlaybackSession::start(prepared, Box::new(EmptyMapFixtureAssets), options)?;
     session.world.application.installed = true;
     session.world.application.flags_176 = 0x30;
     session.world.map.displayed = Some(754);
@@ -446,7 +447,7 @@ fn free_camera_adopts_the_camera_changed_by_this_run_script_after_scene_managers
             SessionOptions::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(7));
         options.policy.accuracy = crate::accuracy::AccuracyPolicy::Preview;
         let mut session =
-            PlaybackSession::start(prepared, Box::new(crate::world::NoAssets), options)?;
+            PlaybackSession::start(prepared, Box::new(EmptyMapFixtureAssets), options)?;
         session.world.application.installed = true;
         session.world.application.flags_176 = 0x30;
         session.world.map.displayed = Some(754);

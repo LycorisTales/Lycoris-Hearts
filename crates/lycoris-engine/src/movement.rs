@@ -1519,8 +1519,51 @@ impl CharacterMove {
         vibration_seed: Option<&mut u32>,
         camera: Option<&crate::camera_runtime::CameraFrame>,
     ) -> TickOutcome {
+        match self.run_with_special_root_impl::<std::convert::Infallible>(
+            input,
+            root_local,
+            ground_height,
+            vibration_seed,
+            camera,
+            None,
+        ) {
+            Ok(outcome) => outcome,
+            Err(never) => match never {},
+        }
+    }
+
+    /// Native common tail after general movement/Connect and BEFORE camera
+    /// catch. The supplied Fall transaction also runs for ordinary state0.
+    pub fn run_with_special_root_native(
+        &mut self,
+        input: &TickInput,
+        root_local: [f32; 3],
+        ground_height: Option<&mut dyn FnMut([f32; 3]) -> Option<f32>>,
+        vibration_seed: Option<&mut u32>,
+        camera: Option<&crate::camera_runtime::CameraFrame>,
+        fall: Option<&mut dyn FnMut(&mut TickOutcome) -> io::Result<()>>,
+    ) -> io::Result<TickOutcome> {
+        self.run_with_special_root_impl(
+            input,
+            root_local,
+            ground_height,
+            vibration_seed,
+            camera,
+            fall,
+        )
+    }
+
+    fn run_with_special_root_impl<E>(
+        &mut self,
+        input: &TickInput,
+        root_local: [f32; 3],
+        ground_height: Option<&mut dyn FnMut([f32; 3]) -> Option<f32>>,
+        vibration_seed: Option<&mut u32>,
+        camera: Option<&crate::camera_runtime::CameraFrame>,
+        fall: Option<&mut dyn FnMut(&mut TickOutcome) -> Result<(), E>>,
+    ) -> Result<TickOutcome, E> {
         if self.flags & move_flags::PAUSED != 0 {
-            return TickOutcome::idle(self.state);
+            return Ok(TickOutcome::idle(self.state));
         }
         if self
             .catch_camera
@@ -1531,7 +1574,7 @@ impl CharacterMove {
             outcome
                 .diagnostics
                 .push(MovementDiagnostic::CatchCameraUnavailable);
-            return outcome;
+            return Ok(outcome);
         }
         let mut outcome = match self.state {
             0 => TickOutcome::idle(0),
@@ -1551,9 +1594,13 @@ impl CharacterMove {
             }
         };
 
-        outcome
-            .diagnostics
-            .push(MovementDiagnostic::FallProcUnported);
+        if let Some(fall) = fall {
+            fall(&mut outcome)?;
+        } else {
+            outcome
+                .diagnostics
+                .push(MovementDiagnostic::FallProcUnported);
+        }
         if let Some(params) = self.catch_camera {
             let differ = if let Some(target) = outcome.world_position {
                 std::array::from_fn(|lane| target[lane] - input.position[lane])
@@ -1575,7 +1622,7 @@ impl CharacterMove {
         }
         outcome.state = self.state;
         outcome.remaining = self.remaining;
-        outcome
+        Ok(outcome)
     }
 
     fn catch_camera_tick(
@@ -2725,6 +2772,12 @@ pub trait GroundQuery {
     fn has_landscape(&self) -> bool {
         true
     }
+
+    /// A qualified native absent/disabled GetCross clears the shared query
+    /// payload. Legacy providers may have no such owner and preserve it.
+    fn absent_cross(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub fn take_height(payload: u32, high: u32) -> bool {
@@ -2763,6 +2816,7 @@ pub fn cross_vector<Q: GroundQuery + ?Sized>(
 ) -> io::Result<CrossVector> {
     let mut diagnostics = Diagnostics::default();
     if !query.has_landscape() {
+        query.absent_cross()?;
         return Ok(CrossVector {
             out: to,
             hit: true,
@@ -2890,6 +2944,9 @@ pub struct FloorFollow {
     pub land_event: u32,
 
     pub land_camera: u32,
+    /// Collision+40/+50, published only by a completed native collision Run.
+    pub previous_velocity: [f32; 4],
+    pub previous_posture: [f32; 4],
 }
 
 impl Default for FloorFollow {
@@ -2905,6 +2962,8 @@ impl Default for FloorFollow {
             land_normal: 0,
             land_event: 0,
             land_camera: 0,
+            previous_velocity: [0.0, 0.0, 0.0, 1.0],
+            previous_posture: [0.0, 0.0, 0.0, 1.0],
         }
     }
 }

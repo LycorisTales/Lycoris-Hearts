@@ -222,7 +222,7 @@ fn font() -> DebugFont {
             revision: 1,
         },
         dimensions: [256, 80],
-        pixels: vec![[128; 4]; 256 * 80],
+        pixels: vec![[128; 4]; 256 * 80].into(),
         sdf: None,
     })
 }

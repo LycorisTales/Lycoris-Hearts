@@ -242,6 +242,9 @@ fn avoid_enemies_skips_character_collision_and_contact_marking() -> io::Result<(
     };
     for (id, x) in [(hero, 0.0), (other, 3.0)] {
         let actor = world.actors.get_mut(id).unwrap();
+        // FirstSetting admits only a real native Collision class. This test
+        // exercises the debug bypass after normal class/handler admission.
+        actor.attach_move_collision_classes()?;
         actor.data_attached = true;
         actor.placement.position.x = x;
         actor.floor.attribute = 1;

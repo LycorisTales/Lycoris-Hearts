@@ -998,7 +998,17 @@ fn command_2a_mode_seven_sets_the_inertia_move() -> io::Result<()> {
             },
         }
     );
-    assert!(mutation.unimplemented().next().is_some());
+    assert_eq!(mutation.unimplemented().count(), 0);
+    assert_eq!(
+        first_call(&mutation)?,
+        Call::FallControl {
+            actor: target(3, 7, 0),
+            request: FallControl::SetInertiaMove {
+                velocity: [1.0, 2.0, 3.0],
+                flag: true,
+            },
+        }
+    );
 
     // Bit 2 adds the null-parameter fall start; bit 1 clear is the `false`.
     let operands = [0x0000_0004, bits(1.0), bits(2.0), bits(3.0)];
@@ -1022,6 +1032,24 @@ fn command_2a_mode_seven_sets_the_inertia_move() -> io::Result<()> {
             request: FallControl::FallStartDefault,
         }
     );
+    assert_eq!(
+        mutation.calls().cloned().collect::<Vec<_>>(),
+        vec![
+            Call::FallControl {
+                actor: target(3, 7, 0),
+                request: FallControl::SetInertiaMove {
+                    velocity: [1.0, 2.0, 3.0],
+                    flag: false,
+                }
+            },
+            Call::FallControl {
+                actor: target(3, 7, 0),
+                request: FallControl::FallStartDefault
+            },
+        ]
+    );
+    assert_eq!(mutation.effects.len(), 2);
+    assert_eq!(mutation.unimplemented().count(), 0);
     Ok(())
 }
 
@@ -3189,22 +3217,27 @@ fn command_a0_mode_one_reads_four_fall_parameters() -> io::Result<()> {
             },
         }
     );
-    let open = first_open(&mutation)?;
-    assert_eq!(open.opcode, 0xa0);
     assert_eq!(
-        open.mode,
-        SubMode::Argument {
-            shift: 0,
-            mask: 0x3F,
-            value: 1,
+        first_call(&mutation)?,
+        Call::FallControl {
+            actor: target(3, 7, 0),
+            request: FallControl::FallStart {
+                params: [1.0, 2.0, 3.0, 4.0]
+            },
         }
     );
+    assert_eq!(mutation.unimplemented().count(), 0);
 
     let mut without = one();
     without[0].move_class = false;
     let mutation = run(0xa0, 0x01, &operands, &without)?;
-    assert_eq!(mutation.words_consumed, 5);
+    assert_eq!(mutation.words_consumed, 0);
     assert_eq!(mutation.requests().count(), 0);
+    assert!(mutation.effects.is_empty());
+    assert!(
+        run(0xa0, 0x01, &[], &without)?.effects.is_empty(),
+        "missing Move returns before reading its unused parameter words"
+    );
 
     let mutation = run(0xa0, 0x01, &operands, &[])?;
     assert_eq!(mutation.words_consumed, 0);
@@ -3220,10 +3253,9 @@ fn command_a0_modes_four_and_five_drive_the_fall_control() -> io::Result<()> {
     assert_eq!(mutation.words_consumed, 0);
     assert_eq!(
         first_call(&mutation)?,
-        Call::SetCharaCollisionAttribute {
+        Call::FallControl {
             actor: target(3, 7, 0),
-            mask: 2,
-            value: 0,
+            request: FallControl::Land,
         }
     );
     assert_eq!(
@@ -3233,7 +3265,8 @@ fn command_a0_modes_four_and_five_drive_the_fall_control() -> io::Result<()> {
             request: FallControl::Land,
         }
     );
-    assert_eq!(mutation.unimplemented().count(), 2);
+    assert_eq!(mutation.unimplemented().count(), 0);
+    assert_eq!(mutation.effects.len(), 1);
 
     let mutation = run(0xa0, 0x05, &[bits(7.5)], &live)?;
     assert_eq!(mutation.words_consumed, 1);
@@ -3244,19 +3277,35 @@ fn command_a0_modes_four_and_five_drive_the_fall_control() -> io::Result<()> {
             request: FallControl::JumpDown { speed: 7.5 },
         }
     );
-    assert_eq!(mutation.unimplemented().count(), 2);
+    assert_eq!(
+        first_call(&mutation)?,
+        Call::FallControl {
+            actor: target(3, 7, 0),
+            request: FallControl::JumpDown { speed: 7.5 },
+        }
+    );
+    assert_eq!(mutation.unimplemented().count(), 0);
+    assert_eq!(mutation.effects.len(), 1);
 
-    // Without a move class the collision write and the plugin report stand,
-    // but the fall control is never asked for.
+    // Land still reaches the conditional flag220 tail without a Move row.
+    // JumpDown returns before that predicate when the row is absent.
     let mut without = one();
     without[0].move_class = false;
     let mutation = run(0xa0, 0x04, &[], &without)?;
-    assert_eq!(mutation.requests().count(), 0);
+    assert_eq!(mutation.requests().count(), 1);
     assert_eq!(mutation.calls().count(), 1);
-    assert_eq!(mutation.unimplemented().count(), 1);
+    assert_eq!(
+        first_call(&mutation)?,
+        Call::FallControl {
+            actor: target(3, 7, 0),
+            request: FallControl::Land,
+        }
+    );
+    assert_eq!(mutation.unimplemented().count(), 0);
     let mutation = run(0xa0, 0x05, &[bits(7.5)], &without)?;
     assert_eq!(mutation.words_consumed, 1);
     assert_eq!(mutation.requests().count(), 0);
+    assert!(mutation.effects.is_empty());
     Ok(())
 }
 

@@ -18,10 +18,12 @@
 //! declared.
 #![cfg_attr(not(any(debug_assertions, feature = "debug-ui")), allow(dead_code))]
 mod accuracy_log;
+mod antialias_pass;
 mod audio_assets;
 mod audio_lane;
 mod audio_language;
 mod backend_selection;
+mod bgm_bridge;
 #[cfg(test)]
 #[path = "../tests/unit/blackjack_playback_tests.rs"]
 mod blackjack_playback_tests;
@@ -99,6 +101,7 @@ mod movement_boundary_tests;
 mod movie_service;
 mod movie_view;
 mod native_settings;
+mod native_visual;
 mod overlay_pass;
 #[cfg(test)]
 #[path = "../tests/unit/party_window_art_tests.rs"]
@@ -108,6 +111,7 @@ mod pause_draw;
 mod picture_placement;
 mod picture_worker;
 mod playback;
+mod playtest_log;
 mod presentation;
 mod preview_recovery;
 mod profile_model;
@@ -117,6 +121,7 @@ mod save_load_fade;
 mod save_load_io;
 mod save_load_surface;
 mod save_load_text;
+mod scene_feedback;
 mod scene_pass;
 mod session_profile;
 mod settings_audio;
@@ -2300,7 +2305,7 @@ impl Application {
             .cutscenes
             .runtime
             .as_ref()
-            .and_then(|runtime| runtime.slot().newest_due_tick())
+            .and_then(|runtime| self.shell.cutscenes.presenter.ready_tick(runtime.slot()))
     }
 
     fn cutscene_pacing_status(&self) -> Option<simulation_worker::PresentationStatus> {

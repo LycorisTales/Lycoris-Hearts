@@ -1,0 +1,1252 @@
+//! Source-qualified, portable ownership of the sole SAC work chain.
+use crate::{
+    bgm_control::{
+        BgmReceipt, BgmReceiptKind, BgmSourceCommand, QualifiedBgmInit, StampedBgmSourceCommand,
+        stream_header_gain,
+    },
+    bgm_service::BgmClockCredit,
+};
+use lycoris_core::{GameBuild, sha256::Sha256};
+use lycoris_formats::sac::work;
+use std::{io, sync::Arc};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BgmToken {
+    pub reset_id: u64,
+    pub source_incarnation: u64,
+    pub slot_incarnation: u64,
+    pub request_serial: u64,
+}
+impl BgmToken {
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        for value in [
+            self.reset_id,
+            self.source_incarnation,
+            self.slot_incarnation,
+            self.request_serial,
+        ] {
+            fold64(value, word);
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BgmBoundaryKind {
+    #[default]
+    Sound,
+    Command,
+    Service,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BgmBoundary {
+    pub ee_tick: u64,
+    pub iop_frame: u64,
+    pub service_serial: u64,
+    pub kind: BgmBoundaryKind,
+}
+impl BgmBoundary {
+    pub fn with_ee_tick(mut self, tick: u64) -> Self {
+        self.ee_tick = tick;
+        self
+    }
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        for value in [self.ee_tick, self.iop_frame, self.service_serial] {
+            fold64(value, word);
+        }
+        word(self.kind as u32);
+    }
+}
+
+/// Catalog proof includes the actual selected retail entry, independently of
+/// the SAC body. A numeric music/disk mapping is never sufficient admission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BgmCatalogEntryIdentity {
+    pub build: GameBuild,
+    pub table_address: u32,
+    pub table_bytes: u32,
+    pub table_sha256: [u8; 32],
+    pub ordinal: u32,
+    pub entry_sha256: [u8; 32],
+    pub binding_sha256: [u8; 32],
+    pub native_init_sha256: [u8; 32],
+    pub kind: u8,
+    pub disk: u32,
+    pub start_offset: u32,
+}
+#[derive(Clone, Debug)]
+pub struct BgmSourceDescriptor {
+    pub music: u32,
+    pub build: GameBuild,
+    pub catalog: BgmCatalogEntryIdentity,
+    pub disk: u32,
+    pub offset: u64,
+    pub bytes: u64,
+    pub identity: work::SourceIdentity,
+    /// Read/revalidation metadata, excluded from portable equality/digest.
+    pub source_revision: Option<String>,
+}
+impl PartialEq for BgmSourceDescriptor {
+    fn eq(&self, other: &Self) -> bool {
+        self.music == other.music
+            && self.build == other.build
+            && self.catalog == other.catalog
+            && self.disk == other.disk
+            && self.offset == other.offset
+            && self.bytes == other.bytes
+            && self.identity == other.identity
+    }
+}
+impl Eq for BgmSourceDescriptor {}
+impl BgmSourceDescriptor {
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        word(self.music);
+        word(build_tag(self.build));
+        word(self.catalog.table_address);
+        word(self.catalog.table_bytes);
+        fold_hash(self.catalog.table_sha256, word);
+        word(self.catalog.ordinal);
+        fold_hash(self.catalog.entry_sha256, word);
+        fold_hash(self.catalog.binding_sha256, word);
+        fold_hash(self.catalog.native_init_sha256, word);
+        word(self.catalog.kind as u32);
+        word(self.catalog.disk);
+        word(self.catalog.start_offset);
+        word(self.disk);
+        fold64(self.offset, word);
+        fold64(self.bytes, word);
+        let mut sha = Sha256::new();
+        self.identity.fold_digest(&mut sha);
+        fold_hash(sha.finish(), word);
+    }
+    pub fn validate(&self) -> io::Result<()> {
+        if self.build != GameBuild::Usa
+            || self.catalog.build != self.build
+            || self.catalog.kind != 0
+            || self.music == 0
+            || self.music > 134
+            || self.catalog.ordinal.checked_add(1) != Some(self.music)
+            || self.catalog.disk != self.disk
+            || self.catalog.start_offset != 0
+            || self.offset != 0
+            || self.bytes != u64::from(self.identity.bytes)
+            || self.catalog.table_bytes != 134 * 4
+            || self.catalog.table_address != 0x146740
+            || hex(self.catalog.table_sha256)
+                != "165dbc25dfb94348516dd58eda41513c293f71ad09b19b9a55ff708259e256fe"
+            || hex(self.catalog.binding_sha256)
+                != "b27c66609371cbec81ab8ac36f9f00985b892a1504128358715c8970570cb020"
+            || hex(self.catalog.native_init_sha256)
+                != "9f2b882e81fc689d730bc91f02a766a10aa1b2fd6173b7267759f585695f52e8"
+        {
+            return Err(invalid(
+                "BGM descriptor is outside qualified USA kind0 zero-offset domain",
+            ));
+        }
+        // The pinned actual table is the contiguous kind0 disk42..175 table.
+        // Bind a selected row to that table rather than accepting a forged
+        // ordinal/body relation on a correct whole-table hash.
+        if self.disk != self.music + 41
+            || self.catalog.entry_sha256
+                != work::hash(&[0, 0, self.disk as u8, (self.disk >> 8) as u8])
+        {
+            return Err(invalid(
+                "BGM descriptor selected catalog row identity mismatch",
+            ));
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug)]
+pub struct BgmPreparedAdmission {
+    pub descriptor: Arc<BgmSourceDescriptor>,
+    pub work: Arc<work::PreparedSource>,
+}
+impl BgmPreparedAdmission {
+    pub fn validate(&self) -> io::Result<()> {
+        self.descriptor.validate()?;
+        if self.descriptor.identity != self.work.identity {
+            return Err(invalid("BGM descriptor/prepared work identity mismatch"));
+        }
+        Ok(())
+    }
+}
+
+pub type BgmPcmOrigin = work::PcmOrigin;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BgmOutputSpan {
+    pub token: BgmToken,
+    pub source_identity: work::SourceIdentity,
+    pub ee_tick: u64,
+    pub iop_frame: u64,
+    pub service_serial: u64,
+    /// Session-global logical serial, including native Reset/Stop/Play/Pop.
+    pub span_serial: u64,
+    pub source_rate: u32,
+    pub ring_before: u32,
+    pub ring_after: u32,
+    pub source_frame_start: u64,
+    pub pcm: Arc<[[i16; 2]]>,
+    pub sha256: [u8; 32],
+    pub provenance: Vec<BgmPcmOrigin>,
+}
+impl BgmOutputSpan {
+    pub fn source_hash(&self) -> [u8; 32] {
+        self.source_identity.sha256
+    }
+    pub fn pcm_hash(&self) -> [u8; 32] {
+        self.sha256
+    }
+    pub fn validate(&self) -> io::Result<()> {
+        if self.source_rate != 48000
+            || self.pcm.is_empty()
+            || self.pcm.len() > 1024
+            || self.ring_before as usize >= work::RING_BYTES
+            || self.ring_after as usize >= work::RING_BYTES
+            || self.ring_before % 4 != 0
+            || self.ring_after % 4 != 0
+            || (self.ring_before as usize + self.pcm.len() * 4) % work::RING_BYTES
+                != self.ring_after as usize
+            || work::pcm_hash(&self.pcm) != self.sha256
+            || self.provenance.len() > 4
+        {
+            return Err(invalid(
+                "BGM output span PCM/ring/rate/provenance validation failed",
+            ));
+        }
+        let mut end = 0;
+        for origin in &self.provenance {
+            if origin.start as usize != end || origin.frames == 0 {
+                return Err(invalid("BGM output provenance gap/overlap"));
+            }
+            end += origin.frames as usize;
+        }
+        if end != self.pcm.len() {
+            return Err(invalid("BGM output provenance does not cover PCM"));
+        }
+        Ok(())
+    }
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        self.token.fold_digest(word);
+        let mut sha = Sha256::new();
+        self.source_identity.fold_digest(&mut sha);
+        fold_hash(sha.finish(), word);
+        for value in [
+            self.ee_tick,
+            self.iop_frame,
+            self.service_serial,
+            self.span_serial,
+            self.source_frame_start,
+        ] {
+            fold64(value, word);
+        }
+        word(self.source_rate);
+        word(self.ring_before);
+        word(self.ring_after);
+        word(self.pcm.len() as u32);
+        fold_hash(self.sha256, word);
+        word(self.provenance.len() as u32);
+        for origin in &self.provenance {
+            word(origin.start as u32);
+            word(origin.frames as u32);
+            word(origin.origin.is_some() as u32);
+            if let Some(frame) = &origin.origin {
+                let mut sha = Sha256::new();
+                frame.identity.fold_digest(&mut sha);
+                fold_hash(sha.finish(), word);
+                fold64(frame.serial, word);
+                word(frame.sequence as u32);
+                fold64(frame.loop_cycle, word);
+                word(frame.marker as u32);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BgmWorkBudget {
+    pub max_operations: u32,
+    pub max_receipts: u32,
+    pub max_output_bytes: usize,
+}
+impl Default for BgmWorkBudget {
+    fn default() -> Self {
+        Self {
+            max_operations: 48,
+            max_receipts: 64,
+            max_output_bytes: 64 * 1024,
+        }
+    }
+}
+
+// The implementation below is the single mutable driver, never one ring per
+// catalog entry. Service/ledger/credit and publication ownership live above it.
+#[derive(Clone, Debug)]
+pub struct BgmWorkState {
+    pub profile: QualifiedBgmInit,
+    pub last_boundary: BgmBoundary,
+    pub next_span_serial: u64,
+    pub next_receipt_serial: u64,
+    pub last_credit_serial: u64,
+    pub last_command_serial: u64,
+    pub current: Option<BgmSourceOwner>,
+    pub retained: Option<BgmRetainedProducer>,
+    pub controls: BgmIopControls,
+}
+#[derive(Clone, Debug)]
+pub struct BgmSourceOwner {
+    pub descriptor: Arc<BgmSourceDescriptor>,
+    pub token: BgmToken,
+    pub checkpoint: work::Checkpoint,
+    pub handle: i32,
+    pub stop_pending: bool,
+    pub retiring_stage: u8,
+    pub fault: Option<String>,
+}
+#[derive(Clone, Debug)]
+pub struct BgmRetainedProducer {
+    pub descriptor: Arc<BgmSourceDescriptor>,
+    pub token: BgmToken,
+    pub producer: work::ProducerCheckpoint,
+}
+#[derive(Clone, Debug)]
+pub struct BgmIopControls {
+    pub register: i32,
+    pub ramp: crate::native_audio_ramp::LevelRamp,
+    pub played_counter: u32,
+    pub iop_frame: u64,
+}
+#[derive(Clone, Debug)]
+pub struct BgmSourceStep {
+    pub before_digest: [u8; 32],
+    pub credit_serial: u64,
+    pub next: BgmWorkState,
+    pub receipts: Vec<BgmReceipt>,
+    pub work_receipts: Vec<work::WorkReceipt>,
+    pub output: Vec<BgmOutputSpan>,
+}
+
+impl BgmWorkState {
+    pub fn new(profile: QualifiedBgmInit) -> io::Result<Self> {
+        if profile.version != 1
+            || profile.ring_bytes != work::RING_BYTES as u32
+            || profile.prepared_capacity != 3
+        {
+            return Err(invalid(
+                "BGM source work requires the qualified USA small-ring profile",
+            ));
+        }
+        Ok(Self {
+            profile,
+            last_boundary: BgmBoundary::default(),
+            next_span_serial: 1,
+            next_receipt_serial: 1,
+            last_credit_serial: 0,
+            last_command_serial: 0,
+            current: None,
+            retained: None,
+            controls: BgmIopControls {
+                register: 0,
+                ramp: crate::native_audio_ramp::LevelRamp::settled(127),
+                played_counter: 0,
+                iop_frame: 0,
+            },
+        })
+    }
+    pub fn last_boundary(&self) -> BgmBoundary {
+        self.last_boundary
+    }
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.current.as_ref().map_or(0, |owner| {
+                owner.checkpoint.retained_bytes()
+                    + descriptor_bytes(&owner.descriptor)
+                    + owner.fault.as_ref().map_or(0, String::len)
+            })
+            + self.retained.as_ref().map_or(0, |saved| {
+                saved.producer.retained_bytes() + descriptor_bytes(&saved.descriptor)
+            })
+    }
+    pub fn validate(&self) -> io::Result<()> {
+        if self.profile.version != 1
+            || self.profile.ring_bytes != work::RING_BYTES as u32
+            || self.profile.prepared_capacity != 3
+            || self.next_span_serial == 0
+            || self.next_receipt_serial == 0
+            || self.controls.iop_frame != self.last_boundary.iop_frame
+            || self.controls.register < 0
+            || self.controls.register > 0x7fff
+        {
+            return Err(invalid(
+                "BGM source owner profile/cursors/register are invalid",
+            ));
+        }
+        if let Some(owner) = &self.current {
+            owner.descriptor.validate()?;
+            owner.checkpoint.validate()?;
+            if owner.descriptor.identity != owner.checkpoint.identity
+                || !(0..=1).contains(&owner.handle)
+                || owner.retiring_stage > 3
+                || owner
+                    .fault
+                    .as_ref()
+                    .is_some_and(|reason| reason.len() > 512)
+                || owner.stop_pending != (owner.retiring_stage != 0)
+            {
+                return Err(invalid(
+                    "BGM driver source/handle/retirement identity is invalid",
+                ));
+            }
+        }
+        if let Some(saved) = &self.retained {
+            saved.descriptor.validate()?;
+            saved.producer.validate()?;
+            if saved.descriptor.identity != saved.producer.identity {
+                return Err(invalid("BGM retained producer identity mismatch"));
+            }
+        }
+        if self.retained_bytes() > work::CHECKPOINT_LIMIT + work::PRODUCER_LIMIT + 16 * 1024 {
+            return Err(invalid(
+                "BGM source owner retention exceeds bounded checkpoint",
+            ));
+        }
+        Ok(())
+    }
+    pub fn digest(&self) -> [u8; 32] {
+        let mut sha = Sha256::new();
+        self.fold_digest(&mut |word| sha.update(&word.to_le_bytes()));
+        sha.finish()
+    }
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        word(0x4247_5731);
+        word(self.profile.version);
+        word(self.profile.manager_disabled as u32);
+        word(self.profile.ring_bytes);
+        word(self.profile.prepared_capacity as u32);
+        self.last_boundary.fold_digest(word);
+        for value in [
+            self.next_span_serial,
+            self.next_receipt_serial,
+            self.last_credit_serial,
+            self.last_command_serial,
+        ] {
+            fold64(value, word);
+        }
+        word(self.controls.register as u32);
+        self.controls.ramp.fold_digest(word);
+        word(self.controls.played_counter);
+        fold64(self.controls.iop_frame, word);
+        word(self.current.is_some() as u32);
+        if let Some(owner) = &self.current {
+            owner.descriptor.fold_digest(word);
+            owner.token.fold_digest(word);
+            fold_hash(owner.checkpoint.digest(), word);
+            word(owner.handle as u32);
+            word(owner.stop_pending as u32);
+            word(owner.retiring_stage as u32);
+            word(owner.fault.is_some() as u32);
+            if let Some(reason) = &owner.fault {
+                fold_hash(work::hash(reason.as_bytes()), word);
+            }
+        }
+        word(self.retained.is_some() as u32);
+        if let Some(saved) = &self.retained {
+            saved.descriptor.fold_digest(word);
+            saved.token.fold_digest(word);
+            let mut sha = Sha256::new();
+            saved.producer.fold_digest(&mut sha);
+            fold_hash(sha.finish(), word);
+        }
+    }
+    /// Execute one admitted portable 60Hz wake and its finite lower cuts. This
+    /// never advances a device queue and never consults a wall clock.
+    pub fn execute(
+        &self,
+        prepared: &[BgmPreparedAdmission],
+        credit: &BgmClockCredit,
+        commands: &[StampedBgmSourceCommand],
+        budget: BgmWorkBudget,
+    ) -> io::Result<BgmSourceStep> {
+        self.validate()?;
+        if credit.dma_frames != 800
+            || Some(credit.serial) != self.last_credit_serial.checked_add(1)
+            || Some(credit.iop_frame) != self.controls.iop_frame.checked_add(1)
+            || commands.len() > 32
+        {
+            return Err(invalid(
+                "BGM source credit is incompatible, stale or skipped",
+            ));
+        }
+        if prepared.len() > 3 {
+            return Err(invalid(
+                "BGM source immutable admission cache exceeds three",
+            ));
+        }
+        for admission in prepared {
+            admission.validate()?;
+        }
+        let mut step = BgmSourceStep {
+            before_digest: self.digest(),
+            credit_serial: credit.serial,
+            next: self.clone(),
+            receipts: Vec::new(),
+            work_receipts: Vec::new(),
+            output: Vec::new(),
+        };
+        step.next.last_boundary.ee_tick = credit.ee_tick;
+        step.next.last_boundary.iop_frame = credit.iop_frame;
+        step.next.last_boundary.kind = BgmBoundaryKind::Service;
+        let mut operations = 0u32;
+        let mut queries = Vec::new();
+        let mut replies = Vec::new();
+        let mut received_eof = false;
+        for stamped in commands {
+            // Immutable preparation is an independently admitted source job.
+            // A held credit may encounter its demand first. Retain that FIFO
+            // command (and its suffix) while existing represented IOP work
+            // advances; missing bytes are neither readiness nor permanent I/O
+            // failure. The ledger removes only through last_command_serial.
+            let demand = match &stamped.command {
+                BgmSourceCommand::EnsurePrepared { music, .. } => Some(*music),
+                BgmSourceCommand::Play { music, .. }
+                    if !step
+                        .next
+                        .current
+                        .as_ref()
+                        .is_some_and(|owner| owner.handle != 0 || owner.stop_pending) =>
+                {
+                    Some(*music)
+                }
+                _ => None,
+            };
+            if demand.is_some_and(|music| {
+                !prepared
+                    .iter()
+                    .any(|admission| admission.descriptor.music == music)
+            }) {
+                break;
+            }
+            operations = operations
+                .checked_add(1)
+                .ok_or_else(|| invalid("BGM work operation overflow"))?;
+            if operations > budget.max_operations
+                || stamped.serial <= step.next.last_command_serial
+                || stamped.boundary.ee_tick > credit.ee_tick
+            {
+                return Err(invalid(
+                    "BGM source command order/budget/boundary is invalid",
+                ));
+            }
+            step.next.last_command_serial = stamped.serial;
+            match stamped.command.clone() {
+                BgmSourceCommand::EnsurePrepared { token, music } => {
+                    let admission = find_admission(prepared, music)?;
+                    step.next.emit(
+                        &mut step.receipts,
+                        token,
+                        Some(stamped.serial),
+                        BgmReceiptKind::Prepared { music },
+                    )?;
+                    admission.validate()?;
+                }
+                BgmSourceCommand::SetRegister { register } => {
+                    if !(0..=0x7fff).contains(&register) {
+                        return Err(invalid("BGM source register exceeds native clamped range"));
+                    }
+                    step.next.controls.register = register;
+                }
+                BgmSourceCommand::Play {
+                    token,
+                    music,
+                    start_offset,
+                    resume,
+                    ramp,
+                } => {
+                    if step
+                        .next
+                        .current
+                        .as_ref()
+                        .is_some_and(|owner| owner.handle != 0 || owner.stop_pending)
+                    {
+                        step.next.emit(
+                            &mut step.receipts,
+                            token,
+                            Some(stamped.serial),
+                            BgmReceiptKind::RequestAdmission { accepted: false },
+                        )?;
+                        continue;
+                    }
+                    let admission = find_admission(prepared, music)?;
+                    if resume {
+                        let saved = step
+                            .next
+                            .retained
+                            .clone()
+                            .ok_or_else(|| unsupported("BGM Pop has no retained producer"))?;
+                        let owner =
+                            step.next.current.as_mut().ok_or_else(|| {
+                                unsupported("BGM Pop has no live synthesis owner")
+                            })?;
+                        if saved.descriptor.as_ref() != admission.descriptor.as_ref()
+                            || owner.descriptor.as_ref() != admission.descriptor.as_ref()
+                        {
+                            step.next.emit(&mut step.receipts,token,Some(stamped.serial),BgmReceiptKind::Unsupported{reason:"BGM different-source Pop synthesis lineage is not qualified".into()})?;
+                            continue;
+                        }
+                        owner.checkpoint.restore_producer(&saved.producer)?;
+                        owner.token = token;
+                        owner.handle = 1;
+                        owner.fault = None;
+                        step.next.controls.ramp = crate::native_audio_ramp::LevelRamp::settled(0);
+                        step.next.controls.ramp.to(127, ramp);
+                    } else {
+                        step.next.current = Some(BgmSourceOwner {
+                            descriptor: admission.descriptor.clone(),
+                            token,
+                            checkpoint: admission.work.checkpoint(),
+                            handle: 1,
+                            stop_pending: false,
+                            retiring_stage: 0,
+                            fault: None,
+                        });
+                        // The legacy start_offset name denotes CSound Play
+                        // request+8: Csd 4AD4 latches its low16 fade-in duration,
+                        // not a compressed-byte or PCM seek. Fresh Play resets
+                        // the producer and retained ramp together; the actual
+                        // wake below steps that ramp before the first Prepare.
+                        step.next.controls.ramp = crate::native_audio_ramp::LevelRamp::settled(0);
+                        step.next.controls.ramp.to(127, start_offset as u16);
+                        step.next.controls.played_counter = 0;
+                    }
+                    step.next.emit(
+                        &mut step.receipts,
+                        token,
+                        Some(stamped.serial),
+                        BgmReceiptKind::RequestAdmission { accepted: true },
+                    )?;
+                    replies.push((token, stamped.serial));
+                }
+                BgmSourceCommand::Stop {
+                    token,
+                    handle,
+                    fade,
+                } => {
+                    if fade != 0 {
+                        step.next.emit(
+                            &mut step.receipts,
+                            token,
+                            Some(stamped.serial),
+                            BgmReceiptKind::Unsupported {
+                                reason: "BGM nonzero IOP Stop fade is not qualified".into(),
+                            },
+                        )?;
+                        continue;
+                    }
+                    if let Some(owner) = step.next.current.as_mut().filter(|owner| {
+                        handle == 1 && owns(owner.token, token) && owner.handle == 1
+                    }) {
+                        owner.stop_pending = true;
+                        owner.retiring_stage = 1;
+                    }
+                }
+                BgmSourceCommand::Push { token, handle } => {
+                    let owner = step
+                        .next
+                        .current
+                        .as_ref()
+                        .filter(|owner| {
+                            handle == 1 && owner.handle == 1 && owns(owner.token, token)
+                        })
+                        .ok_or_else(|| invalid("BGM Push does not own the active native handle"))?;
+                    let producer = owner.checkpoint.producer_checkpoint()?;
+                    step.next.retained = Some(BgmRetainedProducer {
+                        descriptor: owner.descriptor.clone(),
+                        token: owner.token,
+                        producer,
+                    });
+                }
+                BgmSourceCommand::QueryPlayed { token, handle } => {
+                    // CSound Main queries the global Csd played counter even
+                    // before PlayReply supplies a positive slot handle.
+                    let _ = handle;
+                    let accepted = true;
+                    step.next.emit(
+                        &mut step.receipts,
+                        token,
+                        Some(stamped.serial),
+                        BgmReceiptKind::RequestAdmission { accepted },
+                    )?;
+                    if accepted {
+                        queries.push((token, stamped.serial));
+                    }
+                }
+                BgmSourceCommand::RequestLiveness { token, handle } => {
+                    if let Some(reason) = step
+                        .next
+                        .current
+                        .as_ref()
+                        .filter(|owner| owns(owner.token, token))
+                        .and_then(|owner| owner.fault.clone())
+                    {
+                        step.next.emit(
+                            &mut step.receipts,
+                            token,
+                            Some(stamped.serial),
+                            BgmReceiptKind::Unsupported { reason },
+                        )?;
+                    } else {
+                        let playing = step.next.current.as_ref().is_some_and(|owner| {
+                            handle == 1 && owner.handle == 1 && owns(owner.token, token)
+                        });
+                        step.next.emit(
+                            &mut step.receipts,
+                            token,
+                            Some(stamped.serial),
+                            BgmReceiptKind::Liveness { playing },
+                        )?;
+                    }
+                }
+            }
+        }
+        // The counter sees first-on at wake entry; the twelfth return below
+        // cannot retroactively make this wake report positive played time.
+        step.next.controls.iop_frame = credit.iop_frame;
+        if let Some(owner) = &mut step.next.current {
+            // Csd1B7C..1B98 counts entry first-on before the Stop-bit branch
+            // clears it at1C8C. The cleanup wake is still a played wake.
+            if owner.handle == 1 && owner.checkpoint.first_on && owner.fault.is_none() {
+                step.next.controls.played_counter =
+                    step.next.controls.played_counter.wrapping_add(1);
+            }
+        }
+        step.next.controls.ramp.step();
+        if let Some(owner) = &mut step.next.current {
+            if owner.stop_pending && owner.retiring_stage == 1 {
+                owner.checkpoint.first_on = false;
+                // CTRL3 waits the represented transfer before retiring input.
+                if !owner.checkpoint.transfer_pending {
+                    owner.checkpoint.cells.clear();
+                    owner.checkpoint.partial.clear();
+                    owner.checkpoint.partial_origins.clear();
+                    owner.checkpoint.pending_return = None;
+                    owner.checkpoint.return_submitted = false;
+                    owner.retiring_stage = 2;
+                }
+            }
+        }
+        step.next.cut()?;
+        let active =
+            step.next.current.as_ref().is_some_and(|owner| {
+                owner.handle == 1 && !owner.stop_pending && owner.fault.is_none()
+            });
+        if active {
+            let music = step.next.current.as_ref().unwrap().descriptor.music;
+            let admission = find_admission(prepared, music)?;
+            let reads = apply_lower(
+                &mut step,
+                &admission.work,
+                work::WorkRequest::DmaRead {
+                    frames: credit.dma_frames,
+                },
+                &mut operations,
+                budget,
+            )?;
+            for read in reads {
+                let owner = step.next.current.as_ref().unwrap();
+                let span = BgmOutputSpan {
+                    token: owner.token,
+                    source_identity: owner.descriptor.identity.clone(),
+                    ee_tick: credit.ee_tick,
+                    iop_frame: credit.iop_frame,
+                    service_serial: credit.serial,
+                    span_serial: step.next.next_span_serial,
+                    source_rate: 48000,
+                    ring_before: read.ring_before,
+                    ring_after: read.ring_after,
+                    source_frame_start: read.source_frame_start,
+                    sha256: work::pcm_hash(&read.pcm),
+                    pcm: read.pcm,
+                    provenance: read.origins,
+                };
+                span.validate()?;
+                step.next.next_span_serial = step
+                    .next
+                    .next_span_serial
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("BGM output span serial overflow"))?;
+                step.output.push(span);
+            }
+            if step.next.current.as_ref().unwrap().fault.is_none() {
+                let input_end = step
+                    .next
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .checkpoint
+                    .producer
+                    .input_end;
+                let cursor = step
+                    .next
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .checkpoint
+                    .producer
+                    .cursor
+                    .offset;
+                let target = (cursor as usize + super_input_window())
+                    .min(admission.work.identity.bytes as usize);
+                if target > input_end as usize {
+                    apply_lower(
+                        &mut step,
+                        &admission.work,
+                        work::WorkRequest::FillInput {
+                            bytes: (target - input_end as usize) as u32,
+                        },
+                        &mut operations,
+                        budget,
+                    )?;
+                }
+                for _ in 0..10 {
+                    if step.next.current.as_ref().unwrap().checkpoint.cells.len() >= 2 {
+                        break;
+                    }
+                    let gain = stream_header_gain(
+                        step.next.controls.register,
+                        i32::from(step.next.controls.ramp.current()),
+                    );
+                    let request = work::WorkRequest::Prepare {
+                        parameters: lycoris_formats::sac::decoder::FrameParameters {
+                            gain,
+                            pass1_entry_vf1: [[0; 4]; 2],
+                            pass3_entry_vf2: [[0; 4]; 2],
+                        },
+                    };
+                    let before = step.next.current.as_ref().unwrap().checkpoint.cells.len();
+                    apply_lower(&mut step, &admission.work, request, &mut operations, budget)?;
+                    if step.next.current.as_ref().unwrap().fault.is_some()
+                        || step.next.current.as_ref().unwrap().checkpoint.cells.len() == before
+                    {
+                        break;
+                    }
+                }
+                if step.next.current.as_ref().unwrap().fault.is_none() {
+                    if !step
+                        .next
+                        .current
+                        .as_ref()
+                        .unwrap()
+                        .checkpoint
+                        .transfer_pending
+                        && step
+                            .next
+                            .current
+                            .as_ref()
+                            .unwrap()
+                            .checkpoint
+                            .cells
+                            .iter()
+                            .any(|cell| cell.stage == work::CellStage::Prepared)
+                    {
+                        apply_lower(
+                            &mut step,
+                            &admission.work,
+                            work::WorkRequest::BeginTransfer,
+                            &mut operations,
+                            budget,
+                        )?;
+                    }
+                    if step
+                        .next
+                        .current
+                        .as_ref()
+                        .unwrap()
+                        .checkpoint
+                        .transfer_pending
+                    {
+                        apply_lower(
+                            &mut step,
+                            &admission.work,
+                            work::WorkRequest::CompleteTransfer,
+                            &mut operations,
+                            budget,
+                        )?;
+                        // Csd 0x3D14/1C transfers B1 in header+0x14
+                        // independently of prepared count / returned PCM.
+                        // The cooperative FIFO cut may finish its one
+                        // already-selected decode below before importing the
+                        // management reply; it never waits for a queue drain.
+                        received_eof = step.next.current.as_ref().unwrap().checkpoint.producer.eof;
+                    }
+                    if step
+                        .next
+                        .current
+                        .as_ref()
+                        .unwrap()
+                        .checkpoint
+                        .pending_return
+                        .is_none()
+                    {
+                        apply_lower(
+                            &mut step,
+                            &admission.work,
+                            work::WorkRequest::Reconstruct,
+                            &mut operations,
+                            budget,
+                        )?;
+                    }
+                    if step
+                        .next
+                        .current
+                        .as_ref()
+                        .unwrap()
+                        .checkpoint
+                        .pending_return
+                        .is_some()
+                    {
+                        if !step
+                            .next
+                            .current
+                            .as_ref()
+                            .unwrap()
+                            .checkpoint
+                            .return_submitted
+                        {
+                            apply_lower(
+                                &mut step,
+                                &admission.work,
+                                work::WorkRequest::SubmitReturn,
+                                &mut operations,
+                                budget,
+                            )?;
+                        }
+                        apply_lower(
+                            &mut step,
+                            &admission.work,
+                            work::WorkRequest::AcceptReturn,
+                            &mut operations,
+                            budget,
+                        )?;
+                    }
+                }
+            }
+        }
+        if received_eof {
+            if let Some(owner) = &mut step.next.current {
+                // USA CSac Main 0x13BFBC/0x13BFFC observes header+0x14,
+                // invokes handle-1 Stop(fade0), and enters +AC2. Keep every
+                // queued final cell / short tail until the actual next wake's
+                // Stop cleanup. Neither source EOF nor endpoint consumption
+                // clears liveness or fabricates a final 1024-frame return.
+                owner.stop_pending = true;
+                owner.retiring_stage = 1;
+                step.next.cut()?;
+            }
+        }
+        // Actual management replies drive retiring SAC +AC independently of
+        // the already-cleared EE slot. A new Play still refuses at +AC2/3/4.
+        if let Some(owner) = &mut step.next.current {
+            match owner.retiring_stage {
+                2 => {
+                    owner.retiring_stage = 3;
+                    step.next.cut()?;
+                }
+                3 => {
+                    let token = owner.token;
+                    owner.handle = 0;
+                    owner.stop_pending = false;
+                    owner.retiring_stage = 0;
+                    step.next.emit(
+                        &mut step.receipts,
+                        token,
+                        None,
+                        BgmReceiptKind::SourceRetired,
+                    )?;
+                }
+                _ => {}
+            }
+        }
+        for (token, serial) in replies {
+            step.next.emit(
+                &mut step.receipts,
+                token,
+                Some(serial),
+                BgmReceiptKind::PlayReply { handle: 1 },
+            )?;
+        }
+        for (token, serial) in queries {
+            if let Some(reason) = step
+                .next
+                .current
+                .as_ref()
+                .and_then(|owner| owner.fault.clone())
+            {
+                step.next.emit(
+                    &mut step.receipts,
+                    token,
+                    Some(serial),
+                    BgmReceiptKind::Unsupported { reason },
+                )?;
+            } else {
+                let value = step.next.controls.played_counter;
+                step.next.emit(
+                    &mut step.receipts,
+                    token,
+                    Some(serial),
+                    BgmReceiptKind::QuerySample { value },
+                )?;
+                step.next.emit(
+                    &mut step.receipts,
+                    token,
+                    Some(serial),
+                    BgmReceiptKind::QueryComplete,
+                )?;
+            }
+        }
+        step.next.last_credit_serial = credit.serial;
+        self.validate_step(&step, credit, commands, budget)?;
+        Ok(step)
+    }
+    fn cut(&mut self) -> io::Result<()> {
+        self.last_boundary.service_serial = self
+            .last_boundary
+            .service_serial
+            .checked_add(1)
+            .ok_or_else(|| invalid("BGM source service subcut serial overflow"))?;
+        Ok(())
+    }
+    fn emit(
+        &mut self,
+        receipts: &mut Vec<BgmReceipt>,
+        token: BgmToken,
+        command_serial: Option<u64>,
+        kind: BgmReceiptKind,
+    ) -> io::Result<()> {
+        self.cut()?;
+        let serial = self.next_receipt_serial;
+        self.next_receipt_serial = serial
+            .checked_add(1)
+            .ok_or_else(|| invalid("BGM source receipt serial overflow"))?;
+        receipts.push(BgmReceipt {
+            serial,
+            token,
+            command_serial,
+            boundary: self.last_boundary,
+            kind,
+        });
+        Ok(())
+    }
+    pub fn validate_step(
+        &self,
+        step: &BgmSourceStep,
+        credit: &BgmClockCredit,
+        commands: &[StampedBgmSourceCommand],
+        budget: BgmWorkBudget,
+    ) -> io::Result<()> {
+        if step.before_digest != self.digest()
+            || step.credit_serial != credit.serial
+            || step.next.last_credit_serial != credit.serial
+            || step.next.last_boundary.ee_tick != credit.ee_tick
+            || step.next.controls.iop_frame != credit.iop_frame
+            || step.next.last_boundary.service_serial <= self.last_boundary.service_serial
+            || step.receipts.len() > budget.max_receipts as usize
+            || step.work_receipts.len() > budget.max_operations as usize
+            || step.output.len() > 8
+            || step
+                .output
+                .iter()
+                .map(|span| span.pcm.len() * 4)
+                .sum::<usize>()
+                > budget.max_output_bytes
+        {
+            return Err(invalid(
+                "BGM source candidate predecessor/credit/budget validation failed",
+            ));
+        }
+        step.next.validate()?;
+        for (index, receipt) in step.receipts.iter().enumerate() {
+            if receipt.serial
+                != self
+                    .next_receipt_serial
+                    .checked_add(index as u64)
+                    .ok_or_else(|| invalid("BGM receipt serial overflow"))?
+                || receipt.boundary.ee_tick != credit.ee_tick
+                || receipt.boundary.iop_frame != credit.iop_frame
+                || receipt.boundary.service_serial <= self.last_boundary.service_serial
+                || receipt.boundary.service_serial > step.next.last_boundary.service_serial
+            {
+                return Err(invalid("BGM receipt order/credit lineage is invalid"));
+            }
+            if let Some(serial) = receipt.command_serial {
+                if !commands.iter().any(|command| {
+                    command.serial == serial
+                        && command_token(&command.command)
+                            .is_some_and(|token| token == receipt.token)
+                }) {
+                    return Err(invalid("BGM receipt command/token lineage is invalid"));
+                }
+            } else if !matches!(
+                receipt.kind,
+                BgmReceiptKind::SourceRetired | BgmReceiptKind::Unsupported { .. }
+            ) || !self
+                .current
+                .as_ref()
+                .into_iter()
+                .chain(step.next.current.as_ref())
+                .any(|owner| owns(owner.token, receipt.token))
+            {
+                return Err(invalid(
+                    "BGM unsolicited callback does not own a retiring source",
+                ));
+            }
+        }
+        if step.next.next_receipt_serial
+            != self
+                .next_receipt_serial
+                .checked_add(step.receipts.len() as u64)
+                .ok_or_else(|| invalid("BGM receipt serial overflow"))?
+        {
+            return Err(invalid("BGM candidate receipt cursor is inconsistent"));
+        }
+        for (index, span) in step.output.iter().enumerate() {
+            span.validate()?;
+            if span.span_serial
+                != self
+                    .next_span_serial
+                    .checked_add(index as u64)
+                    .ok_or_else(|| invalid("BGM span serial overflow"))?
+                || span.ee_tick != credit.ee_tick
+                || span.iop_frame != credit.iop_frame
+                || span.service_serial != credit.serial
+                || !self
+                    .current
+                    .as_ref()
+                    .into_iter()
+                    .chain(step.next.current.as_ref())
+                    .any(|owner| {
+                        owner.token == span.token
+                            && owner.descriptor.identity == span.source_identity
+                    })
+            {
+                return Err(invalid(
+                    "BGM output span serial/source/credit lineage is invalid",
+                ));
+            }
+        }
+        if step.next.next_span_serial
+            != self
+                .next_span_serial
+                .checked_add(step.output.len() as u64)
+                .ok_or_else(|| invalid("BGM span serial overflow"))?
+        {
+            return Err(invalid("BGM output cursor is inconsistent"));
+        }
+        Ok(())
+    }
+}
+
+fn apply_lower(
+    step: &mut BgmSourceStep,
+    source: &work::PreparedSource,
+    request: work::WorkRequest,
+    operations: &mut u32,
+    budget: BgmWorkBudget,
+) -> io::Result<Vec<work::RingRead>> {
+    *operations = operations
+        .checked_add(1)
+        .ok_or_else(|| invalid("BGM work operation overflow"))?;
+    if *operations > budget.max_operations {
+        return Err(invalid("BGM bounded lower work budget exhausted"));
+    }
+    let owner = step
+        .next
+        .current
+        .as_ref()
+        .ok_or_else(|| invalid("BGM lower operation has no driver"))?;
+    match source.apply(&owner.checkpoint, request) {
+        Ok(lower) => {
+            step.next.current.as_mut().unwrap().checkpoint = lower.next;
+            step.next.cut()?;
+            step.work_receipts.push(lower.receipt);
+            Ok(lower.output)
+        }
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            let reason = error.to_string();
+            if reason.len() > 512 {
+                return Err(invalid("BGM unsupported reason exceeds bounded diagnostic"));
+            }
+            let token = step.next.current.as_ref().unwrap().token;
+            step.next.current.as_mut().unwrap().fault = Some(reason.clone());
+            step.next.emit(
+                &mut step.receipts,
+                token,
+                None,
+                BgmReceiptKind::Unsupported { reason },
+            )?;
+            Ok(Vec::new())
+        }
+        Err(error) => Err(error),
+    }
+}
+fn find_admission(
+    prepared: &[BgmPreparedAdmission],
+    music: u32,
+) -> io::Result<&BgmPreparedAdmission> {
+    prepared
+        .iter()
+        .find(|admission| admission.descriptor.music == music)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("BGM music{music} immutable source is not prepared before credit"),
+            )
+        })
+}
+fn command_token(command: &BgmSourceCommand) -> Option<BgmToken> {
+    match command {
+        BgmSourceCommand::EnsurePrepared { token, .. }
+        | BgmSourceCommand::Play { token, .. }
+        | BgmSourceCommand::Stop { token, .. }
+        | BgmSourceCommand::Push { token, .. }
+        | BgmSourceCommand::QueryPlayed { token, .. }
+        | BgmSourceCommand::RequestLiveness { token, .. } => Some(*token),
+        BgmSourceCommand::SetRegister { .. } => None,
+    }
+}
+fn owns(owner: BgmToken, token: BgmToken) -> bool {
+    owner.reset_id == token.reset_id
+        && owner.source_incarnation == token.source_incarnation
+        && owner.slot_incarnation == token.slot_incarnation
+}
+fn descriptor_bytes(descriptor: &BgmSourceDescriptor) -> usize {
+    std::mem::size_of::<BgmSourceDescriptor>()
+        + descriptor.source_revision.as_ref().map_or(0, String::len)
+}
+fn super_input_window() -> usize {
+    lycoris_formats::sac::INPUT_CHUNK_BYTES
+}
+fn unsupported(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, message.into())
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+fn build_tag(build: GameBuild) -> u32 {
+    match build {
+        GameBuild::Usa => 1,
+        GameBuild::Japan => 2,
+        GameBuild::Debug => 3,
+        GameBuild::Unknown => 0,
+    }
+}
+fn fold64(value: u64, word: &mut dyn FnMut(u32)) {
+    word(value as u32);
+    word((value >> 32) as u32);
+}
+fn fold_hash(value: [u8; 32], word: &mut dyn FnMut(u32)) {
+    for bytes in value.as_chunks::<4>().0 {
+        word(u32::from_le_bytes(*bytes));
+    }
+}
+fn hex(value: [u8; 32]) -> String {
+    value.iter().map(|byte| format!("{byte:02x}")).collect()
+}

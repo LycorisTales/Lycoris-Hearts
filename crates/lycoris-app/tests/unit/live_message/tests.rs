@@ -995,6 +995,185 @@ fn the_two_clut_banks_are_two_atlases_and_bank_one_is_unchanged() -> io::Result<
     Ok(())
 }
 
+#[test]
+fn actual_usa_shared_outline_chunks_preserve_cells_and_complete_identity() -> io::Result<()> {
+    use lycoris_render::font_glyphs::{CellFormat, GlyphFont, TektonCut};
+    use std::{
+        path::Path,
+        sync::{Arc, Mutex},
+    };
+    let Some(font) = usa_font()? else {
+        return Ok(());
+    };
+    let Some(path) = std::env::var_os("LYCORIS_TEST_TEKTON_FONT") else {
+        return Ok(());
+    };
+    let cut = Path::new(&path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(TektonCut::from_file_name);
+    let glyphs = Mutex::new(GlyphFont::load(Path::new(&path), cut)?);
+    let raster = GlyphRaster {
+        font: &glyphs,
+        cell_scale: [2, 4],
+        format: CellFormat::SignedDistance,
+    };
+    let tiles = font
+        .page(font::DIALOGUE_FONT_PAGE, 0)
+        .expect("USA dialogue page");
+    let mut indices: Vec<_> = (0..tiles.tile_count())
+        .step_by((tiles.tile_count() / 7).max(1))
+        .collect();
+    indices.push(0x006a - 0x10);
+    indices.sort_unstable();
+    indices.dedup();
+    let slots: Vec<_> = [font::DIALOGUE_BANK, font::MESSAGE_BOX_BANK]
+        .into_iter()
+        .flat_map(|bank| {
+            indices.iter().copied().map(move |index| BankedSlot {
+                bank,
+                slot: GlyphSlot {
+                    source: 0,
+                    page: font::DIALOGUE_FONT_PAGE,
+                    half: 0,
+                    index,
+                },
+            })
+        })
+        .collect();
+    let old = build_spanning_atlases(&font, None, &slots, ATLAS_FIRST_KEY, Some(&raster))?;
+    let shared = build_atlases(&font, None, &slots, ATLAS_FIRST_KEY, Some(&raster))?;
+    let repeated = build_atlases(&font, None, &slots, 0xC51A_0900_0000_0000, Some(&raster))?;
+    assert_eq!(
+        shared, repeated,
+        "caller ownership cannot duplicate shared glyph pixels"
+    );
+    for (first, second) in shared.1.iter().zip(&repeated.1) {
+        assert!(Arc::ptr_eq(&first.pixels, &second.pixels));
+    }
+    let cell = |set: &AtlasSet, images: &[OverlayImage], banked: BankedSlot| {
+        let atlas = set
+            .find_in_bank(banked.slot, banked.bank)
+            .expect("requested glyph resolves");
+        let image = images
+            .iter()
+            .find(|image| image.key == atlas.key)
+            .expect("published atlas");
+        let index = banked.slot.index - atlas.first;
+        let width = image.dimensions[0] as usize / atlas.columns as usize;
+        let height = image.dimensions[1] as usize / atlas.rows as usize;
+        let x = index % atlas.columns as usize * width;
+        let y = index / atlas.columns as usize * height;
+        let pixels: Vec<_> = (y..y + height)
+            .flat_map(|row| {
+                image.pixels[row * image.dimensions[0] as usize + x
+                    ..row * image.dimensions[0] as usize + x + width]
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        (
+            pixels,
+            image
+                .sdf
+                .as_ref()
+                .map(|sdf| (sdf.palette, sdf.field[index])),
+        )
+    };
+    for banked in &slots {
+        assert_eq!(
+            cell(&old.0, &old.1, *banked),
+            cell(&shared.0, &shared.1, *banked),
+            "used cell or SDF sampling metadata changed: {banked:?}"
+        );
+    }
+    let bytes = |images: &[OverlayImage]| {
+        images
+            .iter()
+            .map(|image| image.pixels.len() * 4)
+            .sum::<usize>()
+    };
+    assert!(
+        bytes(&shared.1) < bytes(&old.1),
+        "sparse source runs should not upload intervening glyphs"
+    );
+    let recoloured = font.clone().with_clut(
+        font::Clut::from_words([0x8080_8080; font::CLUT_ENTRIES]),
+        None,
+    );
+    let recoloured = build_atlases(&recoloured, None, &slots, 0, Some(&raster))?;
+    assert_ne!(
+        shared.0, recoloured.0,
+        "CLUT content belongs to publication identity"
+    );
+    let scaled = GlyphRaster {
+        cell_scale: [1, 2],
+        ..raster
+    };
+    let scaled = build_atlases(&font, None, &slots, 0, Some(&scaled))?;
+    assert_ne!(
+        shared.0, scaled.0,
+        "cell scale belongs to publication identity"
+    );
+    let colour = GlyphRaster {
+        format: CellFormat::Colour,
+        ..raster
+    };
+    let colour = build_atlases(&font, None, &slots, 0, Some(&colour))?;
+    assert_ne!(
+        shared.0, colour.0,
+        "field format belongs to publication identity"
+    );
+    let other_fit = Mutex::new(GlyphFont::load(Path::new(&path), cut)?.without_per_glyph_fit());
+    let other_fit = GlyphRaster {
+        font: &other_fit,
+        ..raster
+    };
+    let other_fit = build_atlases(&font, None, &slots, 0, Some(&other_fit))?;
+    assert_ne!(
+        shared.0, other_fit.0,
+        "font fit belongs to publication identity"
+    );
+    let local_bytes = vec![0x11; 16 * font::TILE_BYTES];
+    let local = font::TilePage::new(
+        0,
+        0,
+        font::TileOrigin::MessageLocalBlock,
+        &local_bytes,
+        &font::Limits::default(),
+    )?;
+    let mut changed_bytes = local_bytes;
+    changed_bytes[0] = 0x12;
+    let changed_local = font::TilePage::new(
+        0,
+        0,
+        font::TileOrigin::MessageLocalBlock,
+        &changed_bytes,
+        &font::Limits::default(),
+    )?;
+    let local_slots = [BankedSlot {
+        bank: font::DIALOGUE_BANK,
+        slot: GlyphSlot {
+            source: 2,
+            page: 0,
+            half: 0,
+            index: 0,
+        },
+    }];
+    let local_a = build_atlases(&font, Some(&local), &local_slots, 0, Some(&raster))?;
+    let local_b = build_atlases(&font, Some(&changed_local), &local_slots, 0, Some(&raster))?;
+    assert_ne!(
+        local_a.0, local_b.0,
+        "RMF-local tile content belongs to publication identity"
+    );
+    assert_eq!(
+        build_atlases(&font, None, &slots, ATLAS_FIRST_KEY, None)?,
+        build_spanning_atlases(&font, None, &slots, ATLAS_FIRST_KEY, None)?,
+        "native font publication changed"
+    );
+    Ok(())
+}
+
 /// A snapshot with a live window, built field by field: `MessageSnapshot`
 /// has no `Default`, and every field here is one `MessageRuntime::snapshot`
 /// publishes.

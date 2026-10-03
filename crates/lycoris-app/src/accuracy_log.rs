@@ -9,11 +9,14 @@ use std::{
 static LOG: OnceLock<Option<Mutex<File>>> = OnceLock::new();
 
 pub(crate) fn record(message: &str) {
+    if crate::playtest_log::record(message) {
+        return;
+    }
     eprintln!("simulation: {message}");
     let log = LOG.get_or_init(|| {
-        let path = std::env::var_os("LYCORIS_ACCURACY_LOG")
-            .map(PathBuf::from)
-            .or_else(|| {
+        let path = choose_log_path(
+            std::env::var_os("LYCORIS_ACCURACY_LOG").map(PathBuf::from),
+            || {
                 let stamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .ok()?
@@ -23,7 +26,8 @@ pub(crate) fn record(message: &str) {
                         .join("diagnostics")
                         .join(format!("accuracy-{stamp}-{}.log", std::process::id())),
                 )
-            })?;
+            },
+        )?;
         let result = (|| {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -52,3 +56,25 @@ pub(crate) fn record(message: &str) {
         }
     }
 }
+
+fn choose_log_path(
+    explicit: Option<PathBuf>,
+    default_path: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if explicit.is_some() {
+        return explicit;
+    }
+    #[cfg(test)]
+    {
+        let _ = default_path;
+        None
+    }
+    #[cfg(not(test))]
+    {
+        default_path()
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/accuracy_log/tests.rs"]
+mod tests;

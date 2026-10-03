@@ -1922,6 +1922,12 @@ pub struct MotionSpeedState {
     pub applied: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FieldStopTransition {
+    pub plan: crate::complement::FieldMotionPlan,
+    pub request_flags: u8,
+}
+
 /// The animation state one actor carries between Runs.
 ///
 /// It lives on [`crate::actors::Actor`] rather than in a side table, so
@@ -1952,6 +1958,10 @@ pub struct ActorAnimation {
     pub field_immediate: Option<(u8, FieldLasting)>,
     /// Native +364 request retained across negative blend frames.
     pub field_deferred: Option<(u8, FieldLasting)>,
+    /// StartingProcess's selected flag4 stop, released by this Main's finish.
+    pub field_pending_stop: Option<FieldStopTransition>,
+    /// Native Field processor byte+1; CheckNoMotion consumes it before inhibit.
+    pub field_switch_countdown: u8,
 
     pub motion_active_slot: u8,
 
@@ -1989,6 +1999,10 @@ pub struct ActorAnimation {
     pub root_delta: [f32; 3],
 
     pub root_delta_world_space: bool,
+    /// Native Fall Set/AddCharaDiffer uses the live rigid handler frame.
+    /// The consumer receives its current frame after Rotate, rather than
+    /// freezing the producer's world vector or using a previous posture.
+    pub root_delta_native_frame: bool,
 
     reflected_posture: crate::placement::Posture,
     /// The root track's position last tick, for the proxy delta.
@@ -2061,6 +2075,14 @@ impl ActorAnimation {
         }
     }
 
+    pub(crate) fn world_root_delta_in_frame(&self, frame: &crate::dynamics::Matrix) -> [f32; 3] {
+        if self.root_delta_native_frame && !self.root_delta_world_space {
+            crate::dynamics::transform_direction(frame, self.root_delta)
+        } else {
+            self.world_root_delta()
+        }
+    }
+
     pub(crate) fn root_track(&self) -> Option<usize> {
         self.root_track
     }
@@ -2090,6 +2112,7 @@ impl ActorAnimation {
         self.root_switch_rotation = None;
         self.root_delta = [0.0; 3];
         self.root_delta_world_space = false;
+        self.root_delta_native_frame = false;
     }
 
     fn begin_ordinary_switch(&mut self, root_switch: Option<[f32; 3]>) {
@@ -2195,6 +2218,64 @@ impl ActorAnimation {
             + self.applied.retained_bytes()
             + self.complement.retained_bytes()
             + self.clips_played.capacity() * std::mem::size_of::<ClipAddress>()
+    }
+}
+
+impl AnimationDriver {
+    /// SwitchMotionGrp writes only the logical immediate row and retains
+    /// motion_active_slot. drive_field_lasting resolves that live slot at
+    /// the later Main consumer; no clip/counter is installed here.
+    pub fn queue_motion_group(
+        &mut self,
+        actors: &mut ActorStore,
+        id: ActorId,
+        request: crate::fall_control::MotionGroupRequest,
+    ) -> io::Result<bool> {
+        let Some(actor) = actors.get_mut(id) else {
+            return Ok(false);
+        };
+        Self::queue_motion_group_actor(actor, request)
+    }
+
+    pub(crate) fn queue_motion_group_actor(
+        actor: &mut crate::actors::Actor,
+        request: crate::fall_control::MotionGroupRequest,
+    ) -> io::Result<bool> {
+        if actor
+            .animation
+            .field_immediate
+            .as_ref()
+            .is_some_and(|(old, _)| request.priority < *old)
+        {
+            return Ok(false);
+        }
+        let resolution = crate::animation_request_scheduler::active_resolution(
+            actor.animation.motion_active_slot,
+            &actor.animation_sets,
+            request.motion,
+            request.group,
+        )
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "native motion-group immediate row has no qualified active processor",
+            )
+        })?;
+        let row = FieldLasting {
+            resolution,
+            request: crate::complement::EzRequest {
+                request: request.motion,
+                flags: request.flags,
+                pending_blend: None,
+                play_speed: request.speed,
+            },
+            pending_blend: None,
+        };
+        Ok(crate::animation_request_scheduler::admit_immediate(
+            &mut actor.animation.field_immediate,
+            request.priority,
+            row,
+        ))
     }
 }
 
@@ -2844,6 +2925,7 @@ impl AnimationDriver {
                 0
             };
             actor.animation.field_immediate = None;
+            actor.animation.field_pending_stop = None;
             if let Some(lasting) = actor.animation.field_lasting.as_mut() {
                 lasting.request.flags &= !1;
             }
@@ -3540,32 +3622,53 @@ impl AnimationDriver {
             };
             let now = (running.index % FIELD_GROUP_STRIDE) as u8;
             let now_group = (running.index / FIELD_GROUP_STRIDE) as u8;
-            let Some(successor) = crate::complement::field_finished_plan(now, now_group, 0) else {
-                return Ok(());
-            };
-            let Some(presence) = assets.field_motion_presence(file.disk, set, successor.group)?
-            else {
-                self.note_ez_unresolved(id, now, successor.group, vec![1]);
-                return Ok(());
-            };
-            let Some(plan) = crate::complement::field_finished_plan(now, now_group, presence)
-            else {
-                return Ok(());
+            let pending = actor.animation.field_pending_stop;
+            let (plan, request_flags) = if let Some(pending) = pending {
+                let Some(presence) = assets.field_motion_presence(file.disk, set, now_group)?
+                else {
+                    self.note_ez_unresolved(id, now, now_group, vec![1]);
+                    return Ok(());
+                };
+                (
+                    crate::complement::field_stop_finished_plan(pending.plan, now_group, presence),
+                    u16::from(pending.request_flags),
+                )
+            } else {
+                let Some(successor) = crate::complement::field_finished_plan(now, now_group, 0)
+                else {
+                    return Ok(());
+                };
+                let Some(presence) =
+                    assets.field_motion_presence(file.disk, set, successor.group)?
+                else {
+                    self.note_ez_unresolved(id, now, successor.group, vec![1]);
+                    return Ok(());
+                };
+                let Some(plan) = crate::complement::field_finished_plan(now, now_group, presence)
+                else {
+                    return Ok(());
+                };
+                (plan, running.behaviour)
             };
             let block = AnimationRequest {
                 index: u32::from(plan.row.start_motion)
                     + u32::from(plan.group) * FIELD_GROUP_STRIDE,
                 slot: active_slot,
-                behaviour: running.behaviour | behaviour::REPLACE,
-                repeats: if matches!(plan.row.start_motion, 1 | 10) {
+                behaviour: request_flags | behaviour::REPLACE,
+                repeats: if matches!(plan.row.start_motion, 1 | 10) || request_flags & 0x80 != 0 {
                     -1
                 } else {
                     0
                 },
                 play_speed: actor.anim.play_speed(),
-                blend: 0.0,
+                blend: ez_blend_frames(
+                    request_flags as u8,
+                    plan.row.blend_flags,
+                    plan.row.blend_frames,
+                ),
                 ..AnimationRequest::default()
             };
+            actors.get_mut(id).unwrap().animation.field_pending_stop = None;
             self.park(actors, id, block);
             return Ok(());
         }
@@ -3920,6 +4023,7 @@ impl AnimationDriver {
         let Some(actor) = actors.get_mut(id) else {
             return Ok(false);
         };
+        actor.animation.field_pending_stop = None;
         let selected = crate::animation_request_scheduler::get_next(
             &mut actor.animation.field_immediate,
             actor.animation.field_lasting,
@@ -4037,6 +4141,43 @@ impl AnimationDriver {
             next_presence,
             finished,
         );
+        // MakeNext2BD200..2BD28C permits the crossing between walking group
+        // families3/4 for one check. Missing start2BC890..2BC95C owns two checks.
+        let missing_start = now == 1
+            && resolution.motion == 2
+            && request.flags & 1 == 0
+            && presence & 0xf0 == 0
+            && plan.is_some_and(|row| row.row.start_motion == 3);
+        let hold_stop = if let Some(actor) = actors.get_mut(id) {
+            if !finished
+                && (2..=6).contains(&now)
+                && resolution.motion == 2
+                && matches!(now_group, 3 | 4) != matches!(resolution.group, 3 | 4)
+            {
+                actor.animation.field_switch_countdown = 1;
+            }
+            if missing_start {
+                actor.animation.field_switch_countdown = 2;
+            }
+            let stop = plan.is_some_and(|row| matches!(row.row.start_motion, 5 | 6));
+            let requested_stop = (now_group == 5) == (resolution.group == 5)
+                && crate::complement::transition_row(
+                    if request.flags & 1 != 0 { 0 } else { now },
+                    resolution.motion,
+                )
+                .is_some_and(|row| matches!(row.start_motion, 5 | 6));
+            // No/single stop returns before the native countdown check.
+            if requested_stop && (presence >> 2) & 3 <= 1 {
+                false
+            } else if actor.animation.field_switch_countdown != 0 {
+                actor.animation.field_switch_countdown -= 1;
+                false
+            } else {
+                stop && plan.is_some_and(|row| row.row.blend_flags & 4 != 0)
+            }
+        } else {
+            false
+        };
         if let Some(actor) = actors.get_mut(id) {
             if immediate {
                 if let Some((_, state)) = actor.animation.field_immediate.as_mut() {
@@ -4046,16 +4187,15 @@ impl AnimationDriver {
                 state.pending_blend = None;
             }
         }
-        let Some(plan) = plan else {
+        let Some(mut plan) = plan else {
             return Ok(false);
         };
         let mut blend_flags = plan.row.blend_flags;
         let mut blend_frames = plan.row.blend_frames;
         // CheckNoMotion runs after pending blend consumption and can replace
         // that blend: missing start uses 4, missing stop uses 10.
-        let missing_start = now == 1 && resolution.motion == 2 && presence & 0xf0 == 0;
         let missing_stop =
-            matches!(now, 3 | 4) && resolution.motion == 1 && (presence >> 2) & 3 != 3;
+            matches!(now, 3 | 4) && resolution.motion == 1 && (presence >> 2) & 3 <= 1;
         if !finished
             && !missing_start
             && !missing_stop
@@ -4063,6 +4203,18 @@ impl AnimationDriver {
         {
             blend_flags |= bits;
             blend_frames = frames;
+        }
+        if hold_stop {
+            // CheckNoMotion_MoveStop2BCAE0..2BCAFC inhibits SetAnimation until
+            // FinishedNextProcess clears flag4. Preserve this selected row;
+            // a lasting idle alone must not override the ordinary successor.
+            plan.row.blend_flags = blend_flags;
+            plan.row.blend_frames = blend_frames;
+            actors.get_mut(id).unwrap().animation.field_pending_stop = Some(FieldStopTransition {
+                plan,
+                request_flags: request.flags,
+            });
+            return Ok(false);
         }
         let block = AnimationRequest {
             index: u32::from(plan.row.start_motion) + u32::from(plan.group) * 30,
@@ -4881,33 +5033,43 @@ impl AnimationDriver {
     }
 
     pub fn reflect_differ(&mut self, actors: &mut ActorStore) {
-        let mut applied = 0u64;
-        for actor in actors.iter_mut() {
-            if !actor.render.differential_motion
-                || actor.halt_mask != 0
-                || !actor.data_attached
-                || actor.render.no_render
+        for id in actors.manager_run_order() {
+            if actors
+                .get(id)
+                .is_some_and(|actor| actor.halt_mask == 0 && !actor.render.no_render)
             {
-                continue;
+                self.reflect_actor_differ(actors, id);
             }
-            let delta = actor.animation.root_delta;
-            if delta != [0.0; 3] {
-                // USA28AE90..28AFBC accumulates the original 3D delta length,
-                // before any matrix transform. At100000 it resets, not wraps.
-                let distance = crate::movement::length3(delta);
-                if distance != 0.0 {
-                    let total = actor.walking_distance + distance;
-                    actor.walking_distance = if total < 100_000.0 { total } else { 0.0 };
-                }
-
-                let world = actor.animation.world_root_delta();
-                actor.add_local_position(world);
-                applied = applied.saturating_add(1);
-            }
-            actor.animation.reflected_posture = actor.placement.posture;
-            actor.animation.root_delta_world_space = false;
         }
-        self.stats.differ_applications = self.stats.differ_applications.saturating_add(applied);
+    }
+    pub(crate) fn reflect_actor_differ(&mut self, actors: &mut ActorStore, id: ActorId) {
+        let Some(actor) = actors.get_mut(id) else {
+            return;
+        };
+        // USA28AE74/88 checks the live handler and differ bit only;
+        // the surrounding manager captured visibility/halt admission.
+        if !actor.render.differential_motion || !actor.data_attached {
+            return;
+        }
+        let delta = actor.animation.root_delta;
+        if delta != [0.0; 3] {
+            // USA28AE90..28AFBC accumulates the original 3D delta length,
+            // before any matrix transform. At100000 it resets, not wraps.
+            let distance = crate::movement::length3(delta);
+            if distance != 0.0 {
+                let total = actor.walking_distance + distance;
+                actor.walking_distance = if total < 100_000.0 { total } else { 0.0 };
+            }
+
+            let world = actor
+                .animation
+                .world_root_delta_in_frame(&actor.placement.matrix());
+            actor.add_local_position(world);
+            self.stats.differ_applications = self.stats.differ_applications.saturating_add(1);
+        }
+        actor.animation.reflected_posture = actor.placement.posture;
+        actor.animation.root_delta_world_space = false;
+        actor.animation.root_delta_native_frame = false;
     }
 
     /// Record the root proxy track a provider identified for a clip.

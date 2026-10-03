@@ -72,6 +72,8 @@ struct TriggerAssets {
 }
 
 impl EventAssets for TriggerAssets {
+    // Stand/ground/script facts are the complete synthetic map catalog.
+    common::background::empty_controller_fixture!();
     fn map_script(&mut self, _map: u32, script: u32) -> io::Result<Option<Arc<[u8]>>> {
         Ok((script == 0).then(|| self.map_script.clone()).flatten())
     }

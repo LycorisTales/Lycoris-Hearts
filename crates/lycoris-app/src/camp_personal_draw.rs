@@ -8,7 +8,7 @@ use lycoris_engine::{
 use lycoris_formats::{camp_technique::TechniqueArchive, font::Font, paf, source::AssetSource};
 use lycoris_render::{
     overlay::{self, OverlayImage, OverlayItem, TextureKey, TextureRef},
-    paf_draw, sprites,
+    sprites,
     view::DisplayMode,
 };
 use lycoris_session_assets::item_window::{
@@ -75,6 +75,7 @@ pub struct CampPersonalPage {
     icon_page: paf::TexturePageImage,
     sword_page: paf::TexturePageImage,
     pages: [(u16, paf::TexturePageImage); 3],
+    texture_cache: crate::camp_menu_draw::CampTextureCache,
     skills: CampSkillMessages,
     labels: ItemDescriptions,
     tactics_names: ItemDescriptions,
@@ -238,9 +239,9 @@ impl CampPersonalPage {
             tactics_descriptions: ItemDescriptions::load_member(source, build, 1, 4)?,
             skill_list: [member(530)?, member(532)?, member(534)?],
             skill_scroll: [member(536)?, member(538)?, member(540)?],
-            skill_info: [member(102)?, member(100)?, member(132)?],
+            skill_info: [member(132)?, member(100)?, member(102)?],
             skill_info_alias: if kods.has_second_table {
-                kods.raw(102, true)? as i16
+                kods.raw(132, true)? as i16
             } else {
                 0
             },
@@ -249,6 +250,7 @@ impl CampPersonalPage {
             } else {
                 0
             },
+            texture_cache: crate::camp_menu_draw::CampTextureCache::default(),
             command_lift: member(296)?,
             command_page: member(316)?,
             // CCampOrderListWindow::Init: reset +FC=314, down +F4=300,
@@ -351,43 +353,35 @@ fn draw_shell_at(
                 | u64::from(binding.csa),
             revision: 1,
         };
-        let dimensions = if let Some(held) = images.iter().find(|image| image.key == key) {
-            held.dimensions
-        } else {
-            let rgba = source.rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
-            let dimensions = rgba.dimensions;
-            images.push(OverlayImage::new(key, &rgba)?);
-            dimensions
+        let dimensions = page.texture_cache.publish(images, key, source, &binding)?;
+        let (Some(uv), Some(size)) = (primitive.source_uv, primitive.size) else {
+            continue;
         };
-        let mut overrides = vec![
-            paf_draw::PrimitiveOverride {
-                hide: true,
-                ..Default::default()
-            };
-            evaluated.primitives.len()
-        ];
-        overrides[index] = paf_draw::PrimitiveOverride {
-            page: Some(paf_draw::PageRef { key, dimensions }),
-            ..Default::default()
+        if size.contains(&0) {
+            continue;
+        }
+        let texture = TextureRef {
+            key,
+            uv: sprites::page_uv(uv, size, dimensions)?,
         };
-        let draw = paf_draw::SequenceDraw {
-            paf: plate,
-            clock: 0.0,
-            offset: [0, 0],
-            seed: 0,
-            priority: primitive
-                .depth
-                .and_then(|depth| u16::try_from(depth).ok())
-                .unwrap_or(950),
-            colour: None,
-            scale: None,
-            translate,
-        };
-        let composed = paf_draw::sequence_items_with(&draw, None, *sequence, &overrides)?;
-        *sequence = paf_draw::next_sequence(*sequence, &composed);
-        let start = items.len();
-        items.extend(composed.items);
-        camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, plate, index);
+        let mut placed = *primitive;
+        if let Some(position) = placed.position {
+            placed.position = Some([
+                position[0].wrapping_add(translate[0]),
+                position[1].wrapping_add(translate[1]),
+            ]);
+        }
+        let priority = primitive
+            .depth
+            .and_then(|depth| u16::try_from(depth).ok())
+            .unwrap_or(950);
+        if let Some(mut item) = sprites::paf_item(&placed, 0, Some(texture), priority, *sequence)? {
+            if primitive.attribute(0) & paf::ATTRIBUTE_WIDE_SCALE != 0 {
+                camp_dynamic_draw::widen_plane_items(std::slice::from_mut(&mut item), mode);
+            }
+            items.push(item);
+            *sequence = sequence.saturating_add(1);
+        }
     }
     Ok(items.len() - before)
 }
@@ -1116,17 +1110,14 @@ fn draw_equipment_icon(
         csa: icon.palette,
         nibble: None,
     };
-    let rgba = page
-        .icon_page
-        .rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
     let key = TextureKey {
         id: FIRST_KEY + 0x0500_0000 + u64::from(icon.palette),
         revision: 1,
     };
-    if !images.iter().any(|held| held.key == key) {
-        images.push(OverlayImage::new(key, &rgba)?);
-    }
-    let uv = sprites::page_uv(icon.source_uv, icon.size, rgba.dimensions)?;
+    let dimensions = page
+        .texture_cache
+        .publish(images, key, &page.icon_page, &binding)?;
+    let uv = sprites::page_uv(icon.source_uv, icon.size, dimensions)?;
     let rect = sprites::plane_sprite(primitive.position, [0, 0], icon.size, primitive.scale).rect;
     let mut quad = overlay::plane_quad(
         rect,
@@ -1190,20 +1181,17 @@ fn draw_sword_line_icon(
         csa: 0,
         nibble: None,
     };
-    let rgba = page
-        .sword_page
-        .rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
     let key = TextureKey {
         id: FIRST_KEY + 0x0800_0000 + (u64::from(binding.csa) << 16),
         revision: 1,
     };
-    if !images.iter().any(|held| held.key == key) {
-        images.push(OverlayImage::new(key, &rgba)?);
-    }
+    let dimensions = page
+        .texture_cache
+        .publish(images, key, &page.sword_page, &binding)?;
     let uv = sprites::page_uv(
         [160 + u16::from(line) * 32, 224],
         primitive.size,
-        rgba.dimensions,
+        dimensions,
     )?;
     let rect =
         sprites::plane_sprite(primitive.position, [0, 0], primitive.size, primitive.scale).rect;
@@ -1241,7 +1229,7 @@ pub fn focus_cursor_target(
     } else {
         CampCursorPoint::Personal(child.focus)
     };
-    point_cursor_object(page, menu, point, mode).map(|object| object.target())
+    point_cursor_object(page, menu, point, mode).and_then(|object| object.target())
 }
 
 pub(crate) fn point_cursor_object(
@@ -1842,19 +1830,24 @@ pub fn draw(
             diagnostics,
         )?;
         camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &attacks, index);
-        draw_personal_number(
-            items,
-            images,
-            page11,
-            &attack_prims,
-            &attacks,
-            mode,
-            &mut sequence,
-            17 + row,
-            i64::from(cost),
-            1,
-            None,
-        )?;
+        // USA TecWindow::Update 0x003FDD44..5C clears object 18+i for
+        // companions. Only the current hero sets its source cost at
+        // 0x003FE460..484; a legitimate zero still draws for that owner.
+        if facts.current_hero {
+            draw_personal_number(
+                items,
+                images,
+                page11,
+                &attack_prims,
+                &attacks,
+                mode,
+                &mut sequence,
+                17 + row,
+                i64::from(cost),
+                1,
+                None,
+            )?;
+        }
         let icon_start = items.len();
         draw_sword_line_icon(
             items,

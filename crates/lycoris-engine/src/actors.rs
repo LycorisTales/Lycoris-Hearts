@@ -2,6 +2,7 @@ use crate::{
     animation_driver::ActorAnimation,
     character_lookup::{self, CharacterCreationSlot, CharacterIdentity},
     complement::CharacterAnim,
+    fall_control::FallController,
     head_look::{HeadLook, HeadLookOutput, LookAttributes, NodeOverrides},
     movement::{CharacterMove, FloorFollow},
     placement::{Attachment, CharacterFile, Placement},
@@ -193,6 +194,21 @@ pub struct Actor {
 
     pub movement: CharacterMove,
 
+    /// Native Move owns Fall. Compatibility movement storage exists before
+    /// mask1 AttachData and does not establish class presence.
+    pub fall: Option<FallController>,
+    /// Previously unmodeled character+0C bits0/5 and inhibit bit10. Existing
+    /// contact/event/reaction booleans remain their sole owners.
+    pub fall_character_bits: u32,
+    pub collision_present: bool,
+    /// Identity of the native Collision allocation, distinct from actor-slot
+    /// identity so a same-turn mask1 detach/reattach retires its cached pointer.
+    pub(crate) collision_generation: u32,
+    /// SettingCharacter qualifies this class from RCAD+09 bit4; an unanswered
+    /// fact is distinct from a qualified absent Option.
+    pub option_present: bool,
+    pub option_qualified: bool,
+
     pub movement_motion_unresolved: bool,
 
     pub floor: FloorFollow,
@@ -243,6 +259,128 @@ pub struct Actor {
 }
 
 impl Actor {
+    /// Sorted mask1 Move/Collision construction, before SettingCharacter.
+    pub fn attach_move_collision_classes(&mut self) -> io::Result<()> {
+        let next = self
+            .collision_generation
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("native Collision allocation generation exhausted"))?;
+        if self.fall.take().is_some() {
+            FallController::destructor_character_bits(&mut self.fall_character_bits);
+        }
+        self.movement = CharacterMove::new();
+        self.movement_motion_unresolved = false;
+        self.fall = Some(FallController::fresh());
+        self.floor = FloorFollow::default();
+        self.collision_present = true;
+        self.collision_generation = next;
+        Ok(())
+    }
+
+    /// USA281810 follows mask1 callbacks. Metadata reads do not allocate
+    /// Option, and the disabled arm does not destroy an existing row.
+    pub fn setting_option_class(&mut self) {
+        let Some(attributes) = self.attributes else {
+            self.option_qualified = false;
+            return;
+        };
+        self.option_qualified = true;
+        if attributes.option_class {
+            self.option_present = true;
+        }
+        // USA281888..94 forces character+08 bit17. Later ordered Command20
+        // flags can select a different final differ-publication gate.
+        self.render.differential_motion = true;
+    }
+
+    /// Mask1 destructor clears bits0/5 only: no ChangeSection(0), speed restore
+    /// or climb rewrite. Mask2 animation/action detach does not call this.
+    pub fn detach_move_collision_option_classes(&mut self) -> io::Result<()> {
+        let next = self
+            .collision_generation
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("native Collision allocation generation exhausted"))?;
+        if self.fall.take().is_some() {
+            FallController::destructor_character_bits(&mut self.fall_character_bits);
+        }
+        self.collision_present = false;
+        self.option_present = false;
+        self.option_qualified = true;
+        self.collision_generation = next;
+        Ok(())
+    }
+
+    /// Recovered +0C lanes consumed by Fall, composed from their single owners.
+    #[must_use]
+    pub fn fall_flags_0c(&self) -> u32 {
+        (self.fall_character_bits & 0x421)
+            | (u32::from(self.kick_contact) << 2)
+            | (u32::from(self.event_leave_hold) << 3)
+            | (u32::from(self.reaction_disabled) << 4)
+    }
+
+    pub fn set_fall_flags_0c(&mut self, bits: u32) {
+        self.fall_character_bits = (self.fall_character_bits & !0x21) | (bits & 0x21);
+    }
+
+    /// Portable class admission and exact controller future for World's
+    /// digest. These fields are inline and ActorStore already charges them.
+    pub fn fold_fall_digest(&self, fold: &mut dyn FnMut(u32)) {
+        fold(0xfa11_0002);
+        fold(self.fall_character_bits);
+        fold(u32::from(self.collision_present));
+        fold(self.collision_generation);
+        fold(u32::from(self.option_present));
+        fold(u32::from(self.option_qualified));
+        match self.attributes {
+            Some(attributes) => {
+                fold(1);
+                fold(u32::from(attributes.option_class));
+            }
+            None => fold(0),
+        }
+        fold(u32::from(self.fall.is_some()));
+        if let Some(fall) = &self.fall {
+            fall.fold_digest(fold);
+        }
+        fold(u32::from(self.animation.root_delta_native_frame));
+        for lane in self
+            .floor
+            .previous_velocity
+            .into_iter()
+            .chain(self.floor.previous_posture)
+        {
+            fold(lane.to_bits());
+        }
+        // SwitchMotionGrp retains the logical immediate row and re-resolves
+        // the live active slot when animation later consumes it.
+        fold(u32::from(self.animation.motion_active_slot));
+        fold(u32::from(self.animation.field_immediate.is_some()));
+        if let Some((priority, row)) = self.animation.field_immediate {
+            fold(u32::from(priority));
+            fold(match row.resolution.processor {
+                crate::animation_driver::EzProcessor::Field => 0,
+                crate::animation_driver::EzProcessor::Battle => 1,
+            });
+            fold(u32::from(row.resolution.motion));
+            fold(u32::from(row.resolution.group));
+            fold(row.resolution.index);
+            fold(row.resolution.set);
+            fold(u32::from(row.resolution.slot));
+            fold(u32::from(row.request.request));
+            fold(u32::from(row.request.flags));
+            fold(u32::from(row.request.pending_blend.is_some()));
+            if let Some(value) = row.request.pending_blend {
+                fold(value.to_bits());
+            }
+            fold(row.request.play_speed.to_bits());
+            fold(u32::from(row.pending_blend.is_some()));
+            if let Some(value) = row.pending_blend {
+                fold(value.to_bits());
+            }
+        }
+    }
+
     #[must_use]
     pub fn display_manager_runs(&self) -> bool {
         self.halt_mask == 0 && self.render.display_manager_runs(self.data_attached)
@@ -444,6 +582,8 @@ pub struct AttributeFacts {
     /// RCAD+08 bit4 admits CChrGroundEffect (USA28197C..281994).
     pub ground_effect: bool,
     pub ground_sound_flags: u8,
+    /// RCAD+09 bit4 admits native Option construction (USA2819D8..281B10).
+    pub option_class: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -846,6 +986,12 @@ impl ActorStore {
                     ),
                     billboards: crate::node_billboard::NodeBillboardState::default(),
                     movement: CharacterMove::new(),
+                    fall: None,
+                    fall_character_bits: 0,
+                    collision_present: false,
+                    collision_generation: 0,
+                    option_present: false,
+                    option_qualified: true,
                     movement_motion_unresolved: false,
                     floor: FloorFollow::default(),
                     ground_airborne_mask: 0,
@@ -1020,6 +1166,16 @@ impl ActorStore {
         actor.action = None;
 
         actor.movement = CharacterMove::new();
+        // Clone callbacks allocate only from a present source row. Move/Fall
+        // and Collision start fresh; Option's callback is a no-op.
+        actor.fall = actor.fall.as_ref().map(|_| FallController::fresh());
+        actor.fall_character_bits = 0;
+        actor.collision_generation = u32::from(actor.collision_present);
+        if actor.collision_present {
+            actor.floor = FloorFollow::default();
+        }
+        actor.option_present = false;
+        actor.option_qualified = true;
         actor.run_priority = actor.run_priority.wrapping_add(1);
         actor.clone_next = None;
         // Owned, not shared: the clone starts unparented and unequipped, and
@@ -1250,3 +1406,7 @@ mod clone_tests;
 #[cfg(test)]
 #[path = "../tests/unit/actors/active_manager_run_tests.rs"]
 mod active_manager_run_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/actors/fall_lifetime_tests.rs"]
+mod fall_lifetime_tests;

@@ -46,6 +46,24 @@ pub(super) fn start_near_at_with_window_confirm_and_yaw(
     window_auto_confirm: Option<u32>,
     hero_yaw: f32,
 ) -> io::Result<PlaybackSession> {
+    start_near_at_with_accuracy(
+        position,
+        map_override,
+        time,
+        window_auto_confirm,
+        hero_yaw,
+        PlaybackPolicy::default().accuracy,
+    )
+}
+
+pub(super) fn start_near_at_with_accuracy(
+    position: Option<[f32; 3]>,
+    map_override: Option<u16>,
+    time: i32,
+    window_auto_confirm: Option<u32>,
+    hero_yaw: f32,
+    accuracy: lycoris_engine::accuracy::AccuracyPolicy,
+) -> io::Result<PlaybackSession> {
     let path = std::env::var("LYCORIS_GAME_PATH").map_err(io::Error::other)?;
     let (mut assets, build, revision) = SourceAssets::open(Path::new(&path))?;
     let (mut seed, report) = assets.session_initializer_assets()?.debug_r2_executed()?;
@@ -132,6 +150,7 @@ pub(super) fn start_near_at_with_window_confirm_and_yaw(
         EngineRandom::from_seed(17),
     );
     options.checkpoints.interval = 30;
+    options.policy.accuracy = accuracy;
     options.policy.message_auto_advance = true;
     options.policy.window_auto_confirm = window_auto_confirm;
     if let Some(position) = position {
@@ -308,10 +327,31 @@ pub(super) fn export_visual_checkpoint(
 #[ignore = "requires original USA source through LYCORIS_GAME_PATH"]
 fn source_npc_talk_repeated_kicks_and_unavailable_battle_recover() -> io::Result<()> {
     use lycoris_engine::pad::{CIRCLE, CROSS, Ps2PadState};
-    let mut probe = start_near(None)?;
+    // Map121's unchanged initializer includes opcode78@160 (sound field E0),
+    // and the requested battle still has no combat/return owner. This fixture
+    // exercises the explicit inspection policy's reported field recovery;
+    // Strict must continue to reject those unowned forms in production.
+    let research_start = |position| {
+        start_near_at_with_accuracy(
+            position,
+            Some(121),
+            8 * 3600 * 60,
+            Some(1),
+            0.0,
+            lycoris_engine::accuracy::AccuracyPolicy::Preview,
+        )
+    };
+    let mut probe = research_start(None)?;
     for _ in 0..360 {
         probe.run()?;
     }
+    assert_eq!(probe.world().map.displayed, Some(121));
+    assert!(
+        probe.diagnostics().iter().any(|notice| {
+            notice.code == "session.audio.positional" && notice.opcode == Some(0x78)
+        }),
+        "source initializer's known positional reduction was not reported"
+    );
     let path = std::env::var("LYCORIS_GAME_PATH").map_err(io::Error::other)?;
     let (mut inspect, _, _) = SourceAssets::open(Path::new(&path))?;
     let mut selected = None;
@@ -380,7 +420,7 @@ fn source_npc_talk_repeated_kicks_and_unavailable_battle_recover() -> io::Result
     eprintln!("PERSON_INTERACTION target={number} hero_position={position:?}");
     drop(probe);
     drop(inspect);
-    let mut session = start_near(Some(position))?;
+    let mut session = research_start(Some(position))?;
     for _ in 0..360 {
         session.run()?;
     }
@@ -416,6 +456,24 @@ fn source_npc_talk_repeated_kicks_and_unavailable_battle_recover() -> io::Result
     );
     let initial_flag = session.interpreter().flags.get(0);
     let mut contacts = 0;
+    let mut contact_cues = 0;
+    let count_contact = |run: &lycoris_engine::session::RunOutcome| {
+        run.audio
+            .requests
+            .iter()
+            .filter(|request| {
+                matches!(
+                    request.kind,
+                    lycoris_engine::world::AudioRequestKind::SePlay {
+                        bank: 0,
+                        id: 22 | 50,
+                        positional: true,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
     let mut seen_effect = false;
     for attempt in 0..12 {
         session.set_pad_state(Ps2PadState {
@@ -424,14 +482,14 @@ fn source_npc_talk_repeated_kicks_and_unavailable_battle_recover() -> io::Result
             held: CROSS,
             ..Default::default()
         });
-        session.run()?;
+        contact_cues += count_contact(&session.run()?);
         session.set_pad_state(Ps2PadState {
             connected: true,
             ..Default::default()
         });
         let mut seen = false;
         for tick in 0..1800 {
-            session.run()?;
+            contact_cues += count_contact(&session.run()?);
             seen_effect |= session
                 .world()
                 .actors
@@ -466,6 +524,10 @@ fn source_npc_talk_repeated_kicks_and_unavailable_battle_recover() -> io::Result
         "repeated authored reactions were not observed"
     );
     assert!(
+        contact_cues >= contacts as usize,
+        "repeated NPC contacts lost their native contact cues"
+    );
+    assert!(
         session.world().battle_transition.sequence > 0,
         "authored repeated-kick action never requested battle"
     );
@@ -487,6 +549,19 @@ fn source_npc_talk_repeated_kicks_and_unavailable_battle_recover() -> io::Result
         "contact effect outlived its animation"
     );
     assert_eq!(session.world().persons.get(number).unwrap().phase, 16);
+    let limitations = session.world().preview_limitations.counts();
+    assert!(
+        limitations.keys().any(|limit| limit.starts_with("WG10:")),
+        "unavailable battle recovery must retain its explicit combat limitation"
+    );
+    for (limitation, count) in limitations {
+        assert!(
+            !limitation.starts_with("SC17:") && !limitation.starts_with("LC01:"),
+            "NPC sound and impact lifetime must execute without an accuracy fallback: {limitation}"
+        );
+        eprintln!("PLAYTEST3_NPC_LIMIT count={count} {limitation}");
+    }
+    eprintln!("PLAYTEST3_NPC_CONTACT_CUES reactions={contacts} cues={contact_cues}");
     Ok(())
 }
 

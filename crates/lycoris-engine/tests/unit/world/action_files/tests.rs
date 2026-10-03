@@ -179,12 +179,17 @@ fn failed_decode_keeps_selector_and_equal_list_does_not_reload() -> io::Result<(
     world.load_actor_action(&mut assets, a, 3)?;
     let binding = world.action_bindings[&a];
     let incarnation = world.character_files.incarnation(binding.key).unwrap();
-    world.prepare_pending_script_resources(&mut assets)?;
-    assert!(world.action_load_check_stage().is_err());
+    // VIB member discovery develops this same retained action archive at the
+    // outside-Run preparation boundary, before the actor LoadCheck stage.
+    let error = world
+        .prepare_pending_script_resources(&mut assets)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_eq!(
         world.character_files.status(binding.key, incarnation),
         FileStatus::Missing
     );
+    assert_eq!(world.actors.get(a).unwrap().action, Some(3));
     assets.file = action_file(4);
     assert!(world.load_actor_action(&mut assets, a, 3)?);
     assert_eq!(assets.lookups, 1);

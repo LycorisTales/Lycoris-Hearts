@@ -685,6 +685,326 @@ fn simple_keyboard_covers_the_entire_pad_in_every_context() {
     assert_eq!(Ps2Target::all().len(), 28);
 }
 #[test]
+fn playtest_shortcuts_preserve_recovery_keys_and_native_pad_input_in_both_modes() {
+    use game_actions::ApplicationAction;
+    let device = controller_fixture(DeviceKind::Xbox);
+    for mut settings in [GameSettings::default(), settings_with_controller(&device)] {
+        let mut editor = ControlsEditor::new();
+        for mode in [ControlsMode::Simple, ControlsMode::Advanced] {
+            editor.set_mode(&mut settings, mode);
+            for context in [
+                InputContext::Overworld,
+                InputContext::Menus,
+                InputContext::FreeCursor,
+                InputContext::DialogueEvents,
+                InputContext::DebugEntry,
+            ] {
+                for (key, action) in [
+                    ("F1", ApplicationAction::Settings),
+                    ("F5", ApplicationAction::SaveState),
+                    ("F6", ApplicationAction::Pause),
+                    ("F7", ApplicationAction::TogglePlaytest),
+                    ("F8", ApplicationAction::MarkPlaytestMoment),
+                    ("F9", ApplicationAction::LoadState),
+                    ("F11", ApplicationAction::Fullscreen),
+                ] {
+                    assert_eq!(
+                        settings.resolve_keyboard(context, &[key.into()]),
+                        game_actions::ResolvedInput {
+                            applications: vec![action],
+                            ..Default::default()
+                        },
+                        "{key} in {context:?}, {mode:?}"
+                    );
+                }
+                let input = settings.resolve_keyboard(
+                    context,
+                    &["ArrowUp".into(), "KeyZ".into(), "F7".into(), "F8".into()],
+                );
+                assert_eq!(input.held, Ps2Button::Up.bit() | Ps2Button::Cross.bit());
+                assert_eq!(
+                    input.applications,
+                    vec![
+                        ApplicationAction::TogglePlaytest,
+                        ApplicationAction::MarkPlaytestMoment
+                    ]
+                );
+            }
+        }
+    }
+}
+#[test]
+fn playtest_application_bindings_remap_clear_persist_and_restore_without_changing_the_pad() {
+    use game_actions::ApplicationAction;
+    let mut settings = GameSettings::default();
+    let mut editor = ControlsEditor::new();
+    editor.set_mode(&mut settings, ControlsMode::Advanced);
+    let base = settings.controls_base().cloned();
+    let rows = editor.advanced_rows(&settings, ActionGroup::Application, None);
+    for (id, key) in [("toggle_playtest", "F7"), ("mark_playtest_moment", "F8")] {
+        let row = rows
+            .iter()
+            .find(|row| row.target == BindingEditTarget::Advanced(id.into()))
+            .unwrap();
+        assert_eq!(row.keyboard, key);
+        assert!(row.keyboard_inherited && row.keyboard_editable);
+    }
+    let unchanged = settings.clone();
+    assert!(!editor.assign(
+        &mut settings,
+        BindingEditTarget::Advanced("toggle_playtest".into()),
+        BindingSource::Keyboard,
+        Some(PhysicalBinding::Key("F9".into())),
+        false
+    ));
+    assert_eq!(
+        editor.pending_conflict().unwrap().conflicts,
+        vec![BindingEditTarget::Advanced("load_state".into())]
+    );
+    editor.resolve_conflict(&mut settings, false);
+    assert_eq!(settings, unchanged);
+    assert!(editor.assign(
+        &mut settings,
+        BindingEditTarget::Advanced("toggle_playtest".into()),
+        BindingSource::Keyboard,
+        Some(PhysicalBinding::Key("KeyC".into())),
+        false
+    ));
+    assert!(editor.clear(
+        &mut settings,
+        BindingEditTarget::Advanced("mark_playtest_moment".into()),
+        BindingSource::Keyboard
+    ));
+    let bytes = serde_json::to_vec(&settings).unwrap();
+    settings = GameSettings::from_json_bytes(&bytes).unwrap();
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyC".into()])
+            .applications,
+        vec![ApplicationAction::TogglePlaytest]
+    );
+    assert!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["F7".into(), "F8".into()])
+            .applications
+            .is_empty()
+    );
+    editor.set_mode(&mut settings, ControlsMode::Simple);
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["F7".into(), "F8".into()])
+            .applications,
+        vec![ApplicationAction::TogglePlaytest]
+    );
+    assert!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyC".into()])
+            .applications
+            .is_empty()
+    );
+    editor.set_mode(&mut settings, ControlsMode::Advanced);
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["KeyC".into()])
+            .applications,
+        vec![ApplicationAction::TogglePlaytest]
+    );
+    editor.reset_group(&mut settings, ActionGroup::Application);
+    assert_eq!(
+        settings
+            .resolve_keyboard(InputContext::Overworld, &["F7".into(), "F8".into()])
+            .applications,
+        vec![
+            ApplicationAction::TogglePlaytest,
+            ApplicationAction::MarkPlaytestMoment
+        ]
+    );
+    assert_eq!(settings.controls_base().cloned(), base);
+}
+#[test]
+fn loaded_custom_keyboard_pad_keys_disable_new_playtest_shortcuts_in_both_modes() {
+    for saved_mode in [ControlsMode::Simple, ControlsMode::Advanced] {
+        let mut original = GameSettings {
+            keyboard_mode: saved_mode,
+            ..Default::default()
+        };
+        let base = original.keyboard_base.as_mut().unwrap();
+        base.assign(
+            Ps2Target::Button(Ps2Button::Cross),
+            BindingSource::Keyboard,
+            Some(PhysicalBinding::Key("F7".into())),
+        )
+        .unwrap();
+        base.assign(
+            Ps2Target::AxisDirection {
+                axis: Ps2Axis::LeftX,
+                positive: true,
+            },
+            BindingSource::Keyboard,
+            Some(PhysicalBinding::Key("F8".into())),
+        )
+        .unwrap();
+        let preserved_base = original.keyboard_base.clone();
+        let mut loaded =
+            GameSettings::from_json_bytes(&serde_json::to_vec(&original).unwrap()).unwrap();
+        assert_eq!(loaded.keyboard_mode, saved_mode);
+        assert_eq!(loaded.keyboard_base, preserved_base);
+        let mut editor = ControlsEditor::new();
+        for id in PLAYTEST_ACTION_IDS {
+            assert_eq!(
+                loaded.action_assignment(id, BindingSource::Keyboard),
+                (Vec::new(), false)
+            );
+            let row = editor
+                .advanced_rows(&loaded, ActionGroup::Application, None)
+                .into_iter()
+                .find(|row| row.target == BindingEditTarget::Advanced(id.into()))
+                .unwrap();
+            assert_eq!(row.keyboard, "Unassigned");
+            assert!(!row.keyboard_inherited);
+        }
+        for mode in [ControlsMode::Simple, ControlsMode::Advanced] {
+            editor.set_mode(&mut loaded, mode);
+            let input =
+                loaded.resolve_keyboard(InputContext::Overworld, &["F7".into(), "F8".into()]);
+            assert_eq!(input.held, Ps2Button::Cross.bit());
+            assert_eq!(input.sticks[0], 1.0);
+            assert!(input.applications.is_empty());
+            assert_eq!(loaded.keyboard_base, preserved_base);
+        }
+        let reloaded =
+            GameSettings::from_json_bytes(&serde_json::to_vec(&loaded).unwrap()).unwrap();
+        assert_eq!(reloaded, loaded);
+    }
+}
+#[test]
+fn loaded_controller_keyboard_overrides_keep_their_keys_across_modes_and_reload() {
+    let device = controller_fixture(DeviceKind::Xbox);
+    for saved_mode in [ControlsMode::Simple, ControlsMode::Advanced] {
+        let mut original = settings_with_controller(&device);
+        let profile = original.selected_profile_mut().unwrap();
+        profile.mode = saved_mode;
+        profile.keyboard_overrides = vec![
+            ActionBinding {
+                action: "kick".into(),
+                bindings: vec![PhysicalBinding::Key("F7".into())],
+            },
+            ActionBinding {
+                action: "movement_x".into(),
+                bindings: vec![PhysicalBinding::DigitalAxis {
+                    negative: Some("F8".into()),
+                    positive: Some("KeyL".into()),
+                }],
+            },
+        ];
+        let preserved_base = profile.base_mapping.clone();
+        let preserved_overrides = profile.keyboard_overrides.clone();
+        let mut loaded =
+            GameSettings::from_json_bytes(&serde_json::to_vec(&original).unwrap()).unwrap();
+        assert_eq!(loaded.controls_mode(), saved_mode);
+        assert!(loaded.keyboard_actions.is_empty());
+        let mut editor = ControlsEditor::new();
+        for id in PLAYTEST_ACTION_IDS {
+            assert_eq!(
+                loaded.action_assignment(id, BindingSource::Keyboard),
+                (Vec::new(), false)
+            );
+            let row = editor
+                .advanced_rows(&loaded, ActionGroup::Application, Some(&device))
+                .into_iter()
+                .find(|row| row.target == BindingEditTarget::Advanced(id.into()))
+                .unwrap();
+            assert_eq!(row.keyboard, "Unassigned");
+        }
+        for mode in [ControlsMode::Simple, ControlsMode::Advanced] {
+            editor.set_mode(&mut loaded, mode);
+            let input =
+                loaded.resolve_keyboard(InputContext::Overworld, &["F7".into(), "F8".into()]);
+            assert!(input.applications.is_empty());
+            if mode == ControlsMode::Advanced {
+                assert_eq!(input.held, Ps2Button::Cross.bit());
+                assert_eq!(input.sticks[0], -1.0);
+            } else {
+                assert_eq!(input.held, 0);
+                assert_eq!(input.sticks, [0.0; 4]);
+            }
+            let profile = loaded.selected_profile().unwrap();
+            assert_eq!(profile.base_mapping, preserved_base);
+            for binding in &preserved_overrides {
+                assert!(profile.keyboard_overrides.contains(binding));
+            }
+        }
+        let reloaded =
+            GameSettings::from_json_bytes(&serde_json::to_vec(&loaded).unwrap()).unwrap();
+        assert_eq!(reloaded, loaded);
+    }
+}
+#[test]
+fn legacy_missing_playtest_rows_are_not_treated_as_explicit_shortcut_ownership() {
+    let mut legacy = game_actions::keyboard_defaults();
+    legacy.retain(|binding| !PLAYTEST_ACTION_IDS.contains(&binding.action.as_str()));
+    game_actions::assign(
+        &mut legacy,
+        "kick",
+        Some(PhysicalBinding::Key("F7".into())),
+        false,
+    )
+    .unwrap();
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "binding_version": 2,
+        "keyboard_actions": legacy
+    }))
+    .unwrap();
+    let mut loaded = GameSettings::from_json_bytes(&bytes).unwrap();
+    assert_eq!(loaded.keyboard_mode, ControlsMode::Advanced);
+    assert_eq!(
+        loaded.action_assignment("toggle_playtest", BindingSource::Keyboard),
+        (Vec::new(), false)
+    );
+    let input = loaded.resolve_keyboard(InputContext::Overworld, &["F7".into()]);
+    assert_eq!(input.held, Ps2Button::Cross.bit());
+    assert!(input.applications.is_empty());
+    loaded.keyboard_mode = ControlsMode::Simple;
+    assert!(
+        loaded
+            .resolve_keyboard(InputContext::Overworld, &["F7".into()])
+            .applications
+            .is_empty()
+    );
+}
+#[test]
+fn explicitly_saved_playtest_bindings_are_preserved_when_loading_custom_pad_keys() {
+    let mut original = GameSettings {
+        keyboard_mode: ControlsMode::Advanced,
+        keyboard_actions: vec![ActionBinding {
+            action: "toggle_playtest".into(),
+            bindings: vec![PhysicalBinding::Key("F10".into())],
+        }],
+        ..Default::default()
+    };
+    original
+        .keyboard_base
+        .as_mut()
+        .unwrap()
+        .assign(
+            Ps2Target::Button(Ps2Button::Cross),
+            BindingSource::Keyboard,
+            Some(PhysicalBinding::Key("F7".into())),
+        )
+        .unwrap();
+    let loaded = GameSettings::from_json_bytes(&serde_json::to_vec(&original).unwrap()).unwrap();
+    assert_eq!(loaded, original);
+    assert_eq!(
+        loaded
+            .resolve_keyboard(InputContext::Overworld, &["F10".into()])
+            .applications,
+        vec![game_actions::ApplicationAction::TogglePlaytest]
+    );
+    let input = loaded.resolve_keyboard(InputContext::Overworld, &["F7".into()]);
+    assert_eq!(input.held, Ps2Button::Cross.bit());
+    assert!(input.applications.is_empty());
+}
+#[test]
 fn controller_base_uses_reported_layout_and_continuous_trigger_pressure() {
     for kind in [
         DeviceKind::Xbox,

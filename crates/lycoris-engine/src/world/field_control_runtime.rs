@@ -1,4 +1,4 @@
-//! Retail field pad control before the actor animation phase.
+//! Retail field pad control in the CGame task after SceneAfter.
 use super::{EventAssets, World};
 use crate::{
     animation_driver::{EzProcessor, EzResolution, FieldLasting},
@@ -84,7 +84,7 @@ impl World {
                 pack.map,
                 &node.name,
                 self.map.animation.evaluated_frame(),
-                self.map.world_clock.day_frame(),
+                self.map.background_phase()?,
                 &self.map.object_animation.frames,
                 &mut self.map.background_pose,
             )?);

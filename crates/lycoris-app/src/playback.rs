@@ -1113,6 +1113,7 @@ pub enum MailboxRefusal {
         tick: u64,
     },
     Closed,
+    Full,
 }
 
 /// A bounded ring of published leases between the simulation worker and the
@@ -1140,6 +1141,7 @@ struct MailboxState {
     closed: bool,
     generation: SessionGeneration,
     epoch: u64,
+    native_fifo: bool,
 }
 
 impl SnapshotMailbox {
@@ -1154,6 +1156,7 @@ impl SnapshotMailbox {
                 closed: false,
                 generation: SessionGeneration(0),
                 epoch: 0,
+                native_fifo: false,
             }),
             signal: Condvar::new(),
             capacity: capacity.max(1),
@@ -1167,6 +1170,19 @@ impl SnapshotMailbox {
         };
         if state.closed || state.epoch != epoch {
             return Err(MailboxRefusal::Closed);
+        }
+        state.native_fifo |= lease.snapshot().global_visual.source_qualified_video();
+        if state.native_fifo {
+            if state
+                .entries
+                .iter()
+                .any(|entry| entry.tick() == lease.tick())
+            {
+                return Ok(());
+            }
+            if state.entries.len() >= self.capacity {
+                return Err(MailboxRefusal::Full);
+            }
         }
         let mut refusal = None;
         while state.entries.len() >= self.capacity {
@@ -1192,6 +1208,20 @@ impl SnapshotMailbox {
         let mut state = self.inner.lock().ok()?;
         if state.epoch != epoch {
             return None;
+        }
+        if state.native_fifo {
+            if state
+                .entries
+                .front()
+                .is_none_or(|lease| lease.tick().0 > eligible.0)
+            {
+                return None;
+            }
+            let lease = state.entries.pop_front();
+            state.taken = state.taken.saturating_add(u64::from(lease.is_some()));
+            drop(state);
+            self.signal.notify_all();
+            return lease;
         }
         let Some(index) = state
             .entries
@@ -1232,6 +1262,20 @@ impl SnapshotMailbox {
         if state.epoch != epoch {
             return None;
         }
+        if state.native_fifo {
+            if state
+                .entries
+                .front()
+                .is_none_or(|lease| lease.tick().0 > tick.0)
+            {
+                return None;
+            }
+            let lease = state.entries.pop_front();
+            state.taken = state.taken.saturating_add(u64::from(lease.is_some()));
+            drop(state);
+            self.signal.notify_all();
+            return lease;
+        }
         let index = state
             .entries
             .iter()
@@ -1257,6 +1301,23 @@ impl SnapshotMailbox {
     pub fn newest_tick(&self) -> Option<u64> {
         let state = self.inner.lock().ok()?;
         state.entries.back().map(|lease| lease.tick().0)
+    }
+
+    pub fn native_fifo(&self) -> bool {
+        self.inner.lock().is_ok_and(|state| state.native_fifo)
+    }
+    pub fn has_capacity_in_epoch(&self, epoch: u64) -> bool {
+        self.inner.lock().is_ok_and(|state| {
+            !state.closed && state.epoch == epoch && state.entries.len() < self.capacity
+        })
+    }
+    pub fn wait_for_capacity(&self, timeout: Duration) {
+        let Ok(state) = self.inner.lock() else {
+            return;
+        };
+        let _ = self.signal.wait_timeout_while(state, timeout, |state| {
+            !state.closed && state.entries.len() >= self.capacity
+        });
     }
 
     pub fn has_newer_at_or_before(&self, prepared: Tick, eligible: Tick, epoch: u64) -> bool {
@@ -1290,6 +1351,7 @@ impl SnapshotMailbox {
         state.superseded = state.superseded.saturating_add(dropped);
         state.generation = generation;
         state.epoch = epoch;
+        state.native_fifo = false;
         drop(state);
         self.signal.notify_all();
     }
@@ -1537,6 +1599,10 @@ pub struct OverlayPlan {
 /// The selected-picture output: what the main thread uploads and submits.
 #[derive(Debug, Clone)]
 pub struct FramePacket {
+    /// Explicit runtime policy for documented rendering omissions.
+    pub accuracy_preview: bool,
+    pub global_visual: lycoris_engine::world::global_visual::GlobalVisualState,
+    pub prepared_identity: [u8; 32],
     pub prepared_scene: Arc<crate::scene_pass::PreparedSceneContent>,
     pub tick: Tick,
     pub generation: SessionGeneration,
@@ -1595,9 +1661,34 @@ pub struct FramePacket {
     pub diagnostics: Vec<String>,
 }
 
+/// One prepared list retained through the following OnPaint. Its frame-buffer
+/// set is returned even when a runtime retires before that Draw is submitted.
+pub(crate) struct RetainedPicture {
+    pub packet: Option<FramePacket>,
+    sets: Arc<FrameBufferSets>,
+}
+impl RetainedPicture {
+    pub fn new(packet: FramePacket, sets: Arc<FrameBufferSets>) -> Self {
+        Self {
+            packet: Some(packet),
+            sets,
+        }
+    }
+}
+impl Drop for RetainedPicture {
+    fn drop(&mut self) {
+        if let Some(packet) = self.packet.take() {
+            self.sets.release(packet);
+        }
+    }
+}
+
 impl Default for FramePacket {
     fn default() -> Self {
         Self {
+            accuracy_preview: false,
+            global_visual: Default::default(),
+            prepared_identity: [0; 32],
             prepared_scene: Arc::default(),
             tick: Tick(0),
             generation: SessionGeneration(0),
@@ -1636,6 +1727,7 @@ impl FramePacket {
     /// frame-buffer set *reusable*: the `Vec`s keep their capacity across the
     /// whole session, so preparation allocates once rather than per picture.
     pub fn reset(&mut self) {
+        self.accuracy_preview = false;
         // Releasing the map reference here is what lets the loading service
         // evict a map no picture is drawn on any more: the packet held the only
         // other `Arc`.
@@ -2190,7 +2282,12 @@ impl PacketSlot {
         }
         let mut index = 0;
         while index < slot.packets.len() {
-            if slot.packets[index].0.tick != tick {
+            if slot.packets[index].0.global_visual.source_qualified_video()
+                && slot.packets[index].0.tick.0 <= tick.0
+            {
+                slot.packets[index].1 = Instant::now();
+                index += 1;
+            } else if slot.packets[index].0.tick != tick {
                 if let Some((packet, _)) = slot.packets.remove(index) {
                     self.discard(packet);
                 }
@@ -2220,6 +2317,9 @@ impl PacketSlot {
     /// surface. Keep every event paint hold intact, including a transition
     /// armed concurrently with this collection.
     pub fn discard_due_unheld_picture(&self) -> bool {
+        if self.native_fifo() {
+            return false;
+        }
         let Some(clock) = &self.clock else {
             let Some(packet) = self.take() else {
                 return false;
@@ -2295,6 +2395,17 @@ impl PacketSlot {
         // This is only a wake hint. Never block the window thread behind the
         // producer; actual collection keeps its ordinary authoritative lock.
         let slot = self.inner.try_lock().ok()?;
+        if let Some((packet, due)) = slot.packets.front()
+            && packet.global_visual.source_qualified_video()
+        {
+            let eligible = match eligibility {
+                CollectionEligibility::Exact { epoch, tick } => {
+                    packet.epoch == epoch && packet.tick.0 <= tick.0
+                }
+                _ => eligibility.matches(packet, *due),
+            };
+            return eligible.then_some((packet.epoch, packet.tick));
+        }
         slot.packets
             .iter()
             .filter(|(packet, due)| eligibility.matches(packet, *due))
@@ -2309,6 +2420,9 @@ impl PacketSlot {
     /// Paused playback and explicit first/capture holds retain the established
     /// synchronous path.
     pub fn take_next_for_stage(&self, after: Option<(u64, Tick)>) -> Option<AheadPacket> {
+        if self.native_fifo() {
+            return None;
+        }
         let clock = self.clock.as_ref()?;
         let status = clock.simulation.try_lock().ok()?;
         let epoch = status.epoch;
@@ -2448,6 +2562,26 @@ impl PacketSlot {
 
     fn take_matching(&self, eligibility: CollectionEligibility) -> Option<FramePacket> {
         let mut slot = self.inner.lock().ok()?;
+        if slot
+            .packets
+            .front()
+            .is_some_and(|(packet, _)| packet.global_visual.source_qualified_video())
+        {
+            let (packet, due) = slot.packets.front()?;
+            let eligible = match eligibility {
+                CollectionEligibility::Exact { epoch, tick } => {
+                    packet.epoch == epoch && packet.tick.0 <= tick.0
+                }
+                _ => eligibility.matches(packet, *due),
+            };
+            if !eligible {
+                return None;
+            }
+            let (packet, _) = slot.packets.pop_front()?;
+            drop(slot);
+            self.collected.notify_all();
+            return Some(packet);
+        }
         let selected = slot
             .packets
             .iter()
@@ -2486,6 +2620,14 @@ impl PacketSlot {
         let _ = self
             .collected
             .wait_timeout_while(slot, timeout, |slot| slot.packets.len() == PENDING_PICTURES);
+    }
+
+    pub fn native_fifo(&self) -> bool {
+        self.inner.lock().is_ok_and(|slot| {
+            slot.packets
+                .front()
+                .is_some_and(|(packet, _)| packet.global_visual.source_qualified_video())
+        })
     }
 
     /// Pictures prepared and superseded before the main thread collected them.

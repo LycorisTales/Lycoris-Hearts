@@ -132,10 +132,10 @@ impl State {
 
         if flags & 0x10 != 0 {
             if object.sections.is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "PlayAnimation_sub1 0x0028DEF8: section play has no kind10 controller",
-                ));
+                // USA PlayAnimation_sub1 0x002784E8..0x00278598 returns0
+                // before allocating or recursing without a kind10 controller.
+                // Its caller continues the remaining children (0x002786F8).
+                return Ok(());
             }
             begin = 0.0;
             finish = pack.duration;

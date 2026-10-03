@@ -354,6 +354,15 @@ impl World {
 
     fn debug_character_change(&mut self, editor: &Editor, delta: i32) {
         if editor.character < 305 {
+            if matches!(editor.selected, 0 | 1)
+                && let Err(error) = self.require_camp_use_write_access(
+                    Some(editor.character),
+                    "debug Character HP writer",
+                )
+            {
+                self.refuse_accuracy("FL02", &format!("debug HP write refused: {error}"));
+                return;
+            }
             let Some(record) = self
                 .session_seed
                 .as_mut()

@@ -1,0 +1,158 @@
+use super::*;
+
+fn directory() -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("test timestamp")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!(
+        "lycoris-auto-state-test-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&directory).expect("test directory");
+    directory
+}
+
+#[test]
+fn automatic_capture_holds_media_without_requesting_manual_pause() {
+    let mut io = StateIo::new(None, false, None);
+    io.busy = true;
+    assert!(io.paused(), "a manual state dialog still pauses its caller");
+    io.automatic_capture = Some(AutomaticCapture {
+        id: 1,
+        path: PathBuf::from("capture.lycostate"),
+        max_bytes: 1024,
+        epoch: 1,
+        generation: 1,
+        was_running: true,
+        started: Instant::now(),
+        previous_message: None,
+    });
+    assert!(io.automatic_snapshot_pending());
+    assert!(io.busy_for_settings());
+    assert!(
+        !io.paused(),
+        "automatic snapshots preserve the caller's input state"
+    );
+    io.manual_pause = true;
+    assert!(
+        io.paused(),
+        "the player's Pause choice still owns the transport"
+    );
+}
+
+#[test]
+fn automatic_release_preserves_strict_manual_and_failed_stops() {
+    assert!(automatic_resume_allowed(
+        true,
+        true,
+        false,
+        false,
+        false,
+        &PlaybackPhase::Paused
+    ));
+    assert!(!automatic_resume_allowed(
+        true,
+        true,
+        false,
+        false,
+        true,
+        &PlaybackPhase::Paused
+    ));
+    assert!(!automatic_resume_allowed(
+        true,
+        true,
+        true,
+        false,
+        false,
+        &PlaybackPhase::Paused
+    ));
+    assert!(!automatic_resume_allowed(
+        true,
+        false,
+        false,
+        false,
+        false,
+        &PlaybackPhase::Paused
+    ));
+    assert!(!automatic_resume_allowed(
+        false,
+        true,
+        false,
+        false,
+        false,
+        &PlaybackPhase::Paused
+    ));
+    assert!(!automatic_resume_allowed(
+        true,
+        true,
+        false,
+        false,
+        false,
+        &PlaybackPhase::Failed {
+            message: "picture refused".into()
+        }
+    ));
+}
+
+#[test]
+fn automatic_admission_waits_for_title_startup_transport_and_picture() {
+    let mut io = StateIo::new(None, false, None);
+    // ChangeTitle has queued Play, but the worker still reports its warm-up
+    // Paused tick 0. Capturing here would consume Play with was_running=false.
+    assert!(!io.automatic_boundary_ready(&PlaybackPhase::Paused, false, true));
+    assert!(!io.automatic_boundary_ready(&PlaybackPhase::Paused, false, false));
+    // Applying Play alone is insufficient: retain the opaque boot image until
+    // the title's native camera picture finishes its own host handshake.
+    assert!(!io.automatic_boundary_ready(&PlaybackPhase::Playing, false, true));
+    assert!(io.automatic_boundary_ready(&PlaybackPhase::Playing, false, false));
+    // A strict first-Run stop can never deliver the future camera picture.
+    // Its boundary and a user-owned pause remain inspectable without resume.
+    assert!(io.automatic_boundary_ready(&PlaybackPhase::Paused, true, true));
+    io.manual_pause = true;
+    assert!(io.automatic_boundary_ready(&PlaybackPhase::Paused, false, true));
+    assert!(!automatic_resume_allowed(
+        false,
+        true,
+        true,
+        false,
+        false,
+        &PlaybackPhase::Paused
+    ));
+}
+
+#[test]
+fn automatic_publish_never_replaces_an_existing_destination() {
+    let directory = directory();
+    let staged = directory.join("staged.lycostate");
+    let destination = directory.join("captured.lycostate");
+    std::fs::write(&staged, b"new state").expect("stage");
+    std::fs::write(&destination, b"existing user state").expect("existing state");
+    assert!(publish_automatic_state(&staged, &destination, 1024).is_err());
+    assert_eq!(
+        std::fs::read(&destination).expect("existing bytes"),
+        b"existing user state"
+    );
+    std::fs::remove_file(staged).expect("remove stage");
+    std::fs::remove_file(destination).expect("remove destination");
+    std::fs::remove_dir(directory).expect("remove test directory");
+}
+
+#[test]
+fn automatic_publish_budget_failure_leaves_no_fake_destination() {
+    let directory = directory();
+    let staged = directory.join("staged.lycostate");
+    let destination = directory.join("captured.lycostate");
+    std::fs::write(&staged, b"state bytes").expect("stage");
+    let error = publish_automatic_state(&staged, &destination, 3).expect_err("budget refusal");
+    assert!(error.to_string().contains("exceeding"));
+    assert!(!destination.exists());
+    publish_automatic_state(&staged, &destination, 11).expect("publish complete stage");
+    std::fs::remove_file(staged).expect("remove stage");
+    assert_eq!(
+        std::fs::read(&destination).expect("published bytes"),
+        b"state bytes"
+    );
+    std::fs::remove_file(destination).expect("remove destination");
+    std::fs::remove_dir(directory).expect("remove test directory");
+}

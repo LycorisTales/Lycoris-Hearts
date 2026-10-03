@@ -664,6 +664,66 @@ fn status_party_cursor_uses_source_party_and_returns_after_child_work() -> io::R
     Ok(())
 }
 #[test]
+fn status_party_uses_four_native_owners_when_all_config_slots_are_populated() -> io::Result<()> {
+    let mut seed = crate::game_state::SessionSeed::blank(
+        GameBuild::Usa,
+        "camp-four-party-owners".into(),
+        std::sync::Arc::from(vec![0u8; crate::game_state::ITEM_PARAMETER_BYTES]),
+    )?;
+    let ready = seed
+        .ready_mut()
+        .ok_or_else(|| io::Error::other("missing ready seed"))?;
+    ready.state.config.set_party([1, 2, 3, 4, 5]);
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    world.install_session_seed(ready.clone());
+    assert!(world.game_mode.menu.start(3));
+    // Publication retains the complete config; the native provider admits
+    // only four card owners (USA411430..4114B4, GetMaxParty40F3A0).
+    assert!(world.camp_presentation().unwrap().party[4].is_some());
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let pad = |pressed| Ps2PadState {
+        connected: true,
+        pressed,
+        ..Default::default()
+    };
+    world.run_application_mode(&mut interpreter, pad(0), 6.)?;
+    world.run_application_mode(&mut interpreter, pad(crate::pad::CROSS), 1.)?;
+    assert_eq!(world.game_mode.menu.status_party.unwrap().count, 4);
+    let owner = world.game_mode.menu.status_party;
+    assert!(!world.game_mode.menu.start_status_party(5, 0));
+    assert_eq!(world.game_mode.menu.status_party, owner);
+    for selected in [1, 2, 3, 0] {
+        world.run_application_mode(&mut interpreter, pad(0), 6.)?;
+        world.run_application_mode(&mut interpreter, pad(crate::pad::DOWN), 1.)?;
+        assert_eq!(
+            world.game_mode.menu.status_party.unwrap().selected,
+            selected,
+            "the fifth config slot cannot register a missing native card cursor"
+        );
+    }
+    world.run_application_mode(&mut interpreter, pad(0), 6.)?;
+    world.run_application_mode(&mut interpreter, pad(crate::pad::UP), 1.)?;
+    assert_eq!(world.game_mode.menu.status_party.unwrap().selected, 3);
+    let checkpoint = crate::checkpoint::WorldState::capture(&world);
+    world.run_application_mode(&mut interpreter, pad(0), 6.)?;
+    world.run_application_mode(&mut interpreter, pad(crate::pad::DOWN), 1.)?;
+    checkpoint.restore(&mut world)?;
+    assert_eq!(world.game_mode.menu.status_party.unwrap().selected, 3);
+    world.run_application_mode(&mut interpreter, pad(0), 6.)?;
+    world.run_application_mode(&mut interpreter, pad(crate::pad::CIRCLE), 1.)?;
+    world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+    assert_eq!(world.game_mode.menu.page, CampPage::Top);
+    world.run_application_mode(&mut interpreter, pad(0), 6.)?;
+    world.run_application_mode(&mut interpreter, pad(crate::pad::CROSS), 1.)?;
+    assert_eq!(world.game_mode.menu.status_party.unwrap().count, 4);
+    assert_eq!(world.game_mode.menu.status_party.unwrap().selected, 3);
+    Ok(())
+}
+
+#[test]
 fn live_top_tag_three_admits_source_backed_link_and_publishes_equipped_ids() -> io::Result<()> {
     let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
     assert!(world.game_mode.menu.start(3));
@@ -1216,6 +1276,7 @@ fn unsupported_camp_use_preview_retains_menu_and_inventory_strict_refuses() -> i
             0,
             0,
             &ready.state.flags,
+            1.0,
         );
         assert_eq!(
             world
@@ -1255,6 +1316,7 @@ fn unsupported_camp_use_preview_retains_menu_and_inventory_strict_refuses() -> i
                 0,
                 0,
                 &ready.state.flags,
+                1.0,
             )?;
             assert_eq!(world.game_mode.menu.items_focus, Some(CampItemsFocus::List));
         }

@@ -33,7 +33,7 @@ use crate::{
     },
 };
 use lycoris_core::SessionGeneration;
-use std::io;
+use std::{io, sync::Arc};
 
 pub const CHECKPOINT_INTERVAL: u64 = 120;
 /// Plan section 3, "subject to a separate 256 MiB checkpoint budget".
@@ -82,6 +82,8 @@ pub struct WorldState {
 
     pub landscape_visibility: crate::background::LandscapeVisibility,
     pub landscape_runtimes: std::collections::BTreeMap<u64, crate::world::field_landscape::Runtime>,
+    pub background_globals:
+        std::collections::BTreeMap<u64, crate::world::background_global::BackgroundGlobalOwner>,
 
     pub background_auto_rate: crate::auto_rate::CharaAutoRate,
 
@@ -109,6 +111,10 @@ pub struct WorldState {
     pub debug_editors: crate::debug_editors::DebugEditorState,
     pub application: crate::world::application::ApplicationTasks,
     pub game_mode: crate::world::game_mode::GameMode,
+    /// Source geometry is immutable, but its admitted presence decides whether
+    /// a newly opened window can create a cursor in this Run.
+    pub(crate) camp_cursor_layout: Option<Arc<crate::world::camp_cursor_layout::CampCursorLayout>>,
+    pub(crate) card_cursor_layout: Option<Arc<crate::world::card_cursor_layout::CardCursorLayout>>,
     pub playtime: Option<crate::playtime::PlayTime>,
     pub system_parameters: crate::world::system_parameters::SystemParameterState,
 
@@ -143,6 +149,9 @@ pub struct WorldState {
     /// Logical audio positions only. Device queues are excluded by
     /// construction: this session never owns one.
     pub audio: AudioState,
+    pub vibration: crate::vibration::VibrationRuntime,
+    pub vibration_sources: crate::world::vibration::VibrationSources,
+    pub bgm_work: Option<crate::bgm_service::BgmFrozenCut>,
     /// Requests created before the first Run, such as inherited field BGM.
     /// Periodic post-Publication checkpoints naturally capture this empty.
     pub audio_requests: Vec<crate::world::audio::AudioRequestRecord>,
@@ -158,6 +167,8 @@ pub struct WorldState {
     pub dissolve_generation: u64,
     pub fade_colors: [Option<[u32; 4]>; 3],
     pub script_sprites: crate::script_sprites::State,
+    pub global_visual: crate::world::global_visual::GlobalVisualState,
+    pub background_query: crate::world::fall_ground::BackgroundQueryState,
     pub game_speed: f32,
     pub event_file: Option<i32>,
     pub event_file_ready_tick: u64,
@@ -220,6 +231,7 @@ impl WorldState {
             background_visibility: world.map.visibility.clone(),
             landscape_visibility: world.map.landscape_visibility.clone(),
             landscape_runtimes: world.map.landscape_runtimes.clone(),
+            background_globals: world.map.background_globals.clone(),
             background_auto_rate: world.map.auto_rate.clone(),
             environment_colour: world.map.environment_colour,
             world_clock: world.map.world_clock,
@@ -240,6 +252,8 @@ impl WorldState {
             debug_editors: world.debug_editors.clone(),
             application: world.application.clone(),
             game_mode: world.game_mode.clone(),
+            camp_cursor_layout: world.camp_cursor_layout.clone(),
+            card_cursor_layout: world.card_cursor_layout.clone(),
             playtime: world.playtime,
             system_parameters: world.system_parameters,
             map_animation: world.map.animation,
@@ -260,6 +274,9 @@ impl WorldState {
             talk: world.talk.clone(),
             faces: world.faces.clone(),
             audio: world.audio.clone(),
+            vibration: world.vibration.clone(),
+            vibration_sources: world.vibration_sources.clone(),
+            bgm_work: world.bgm_work.clone(),
             audio_requests: world.audio_requests.clone(),
             audio_camp_settings_opening_order: world.audio_camp_settings_opening_order,
             movie: world.movie.clone(),
@@ -269,6 +286,8 @@ impl WorldState {
             dissolve_generation: world.dissolve_generation,
             fade_colors: world.fade_colors,
             script_sprites: world.script_sprites.clone(),
+            global_visual: world.global_visual.clone(),
+            background_query: world.background_query.clone(),
             game_speed: world.game_speed,
             event_file: world.event_file,
             event_file_ready_tick: world.event_file_ready_tick,
@@ -328,6 +347,7 @@ impl WorldState {
         world.map.visibility = self.background_visibility.clone();
         world.map.landscape_visibility = self.landscape_visibility.clone();
         world.map.landscape_runtimes = self.landscape_runtimes.clone();
+        world.map.background_globals = self.background_globals.clone();
         world.map.auto_rate = self.background_auto_rate.clone();
         world.map.environment_colour = self.environment_colour;
         world.map.world_clock = self.world_clock;
@@ -348,6 +368,8 @@ impl WorldState {
         }
         world.application = self.application.clone();
         world.game_mode = self.game_mode.clone();
+        world.camp_cursor_layout = self.camp_cursor_layout.clone();
+        world.card_cursor_layout = self.card_cursor_layout.clone();
         world.playtime = self.playtime;
         world.system_parameters = self.system_parameters;
         world.map.animation = self.map_animation;
@@ -368,6 +390,9 @@ impl WorldState {
         world.talk = self.talk.clone();
         world.faces = self.faces.clone();
         world.audio = self.audio.clone();
+        world.vibration = self.vibration.clone();
+        world.vibration_sources = self.vibration_sources.clone();
+        world.bgm_work = self.bgm_work.clone();
         world.audio_requests = self.audio_requests.clone();
         world.audio_camp_settings_opening_order = self.audio_camp_settings_opening_order;
         world.movie = self.movie.clone();
@@ -382,6 +407,8 @@ impl WorldState {
         world.dissolve_generation = self.dissolve_generation;
         world.fade_colors = self.fade_colors;
         world.script_sprites.clone_from(&self.script_sprites);
+        world.global_visual.clone_from(&self.global_visual);
+        world.background_query.clone_from(&self.background_query);
         world.game_speed = self.game_speed;
         world.event_file = self.event_file;
         world.event_file_ready_tick = self.event_file_ready_tick;
@@ -445,6 +472,14 @@ impl WorldState {
                 )>())
             + self.application.retained_bytes()
             + self.game_mode.retained_bytes()
+            + self
+                .camp_cursor_layout
+                .as_ref()
+                .map_or(0, |layout| layout.retained_bytes())
+            + self
+                .card_cursor_layout
+                .as_ref()
+                .map_or(0, |layout| layout.retained_bytes())
             + self.talk_resources.retained_bytes()
             + self.loading.retained_bytes()
             + self.ready_maps.capacity() * std::mem::size_of::<MapResource>()
@@ -455,6 +490,11 @@ impl WorldState {
                 .landscape_runtimes
                 .values()
                 .map(|runtime| runtime.retained_bytes() + 64)
+                .sum::<usize>()
+            + self
+                .background_globals
+                .values()
+                .map(|owner| owner.retained_bytes() + 64)
                 .sum::<usize>()
             + self.persons.retained_bytes()
             + self.battle_transition.retained_bytes()
@@ -473,6 +513,20 @@ impl WorldState {
             + self.talk.retained_bytes()
             + self.faces.retained_bytes()
             + self.audio.spatial.retained_bytes()
+            + self
+                .vibration
+                .retained_bytes()
+                .saturating_sub(std::mem::size_of::<crate::vibration::VibrationRuntime>())
+            + self.vibration_sources.retained_bytes()
+            + self
+                .audio
+                .native_bgm
+                .as_ref()
+                .map_or(0, |owner| owner.retained_bytes())
+            + self
+                .bgm_work
+                .as_ref()
+                .map_or(0, |work| work.retained_bytes())
             + self.audio_requests.capacity()
                 * std::mem::size_of::<crate::world::audio::AudioRequestRecord>()
             + self.movie.retained_bytes()
@@ -736,3 +790,7 @@ impl CheckpointStore {
         self.stats.evicted = self.stats.evicted.saturating_add(dropped);
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/checkpoint/cursor_geometry_tests.rs"]
+mod cursor_geometry_checkpoint_tests;

@@ -100,6 +100,41 @@ fn the_draw_digest_covers_position_quad_records_and_the_owner() {
 }
 
 #[test]
+fn native_primitive_shape_and_width_change_retained_draw_identity() {
+    let mut base = draw(vec![element([100.0, 120.0, 140.0, 128.0])]);
+    base.textured = false;
+    base.image = None;
+    let digest = |draw: &EngineDraw| draw_digest([("pack", std::slice::from_ref(draw))]);
+    let sprite = digest(&base);
+    base.shape = ElementShape::Point;
+    let point = digest(&base);
+    assert_ne!(
+        point, sprite,
+        "the shader POINT flag must invalidate retained sprite vertices"
+    );
+    base.shape = ElementShape::BroadLine {
+        vertices: 2,
+        extend_line: 1.0,
+        width: 1.0,
+        tail_alpha_step: 64.0,
+    };
+    let line = digest(&base);
+    assert_ne!(line, point);
+    base.shape = ElementShape::BroadLine {
+        vertices: 2,
+        extend_line: 1.0,
+        width: 2.0,
+        tail_alpha_step: 64.0,
+    };
+    assert_ne!(
+        digest(&base),
+        line,
+        "width changes expanded BROADLINE corners even when the head and tail remain fixed"
+    );
+    assert_eq!(digest(&base), digest(&base.clone()));
+}
+
+#[test]
 fn the_bounds_branch_is_centre_extent_plus_aa0_floored_at_aa8() {
     // One point: the extent is zero, so the radius is |splat(0 + 10)| + AA0
     // = sqrt(3) * 10 + AA0, above AA8.

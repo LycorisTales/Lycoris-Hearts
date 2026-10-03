@@ -481,7 +481,7 @@ fn renderer_package(renderer: u8) -> Vec<u8> {
 }
 
 #[test]
-fn an_unowned_renderer_costs_its_own_node_a_material_and_never_the_tree() -> io::Result<()> {
+fn textureless_renderers_keep_their_nodes_without_requesting_a_texture() -> io::Result<()> {
     for renderer in [0, 1, 2, 5] {
         let pack = decode(6, "fixture/3~0".into(), renderer_package(renderer))?
             .ok_or_else(|| io::Error::other("unowned renderer refused the whole tree"))?;
@@ -492,14 +492,22 @@ fn an_unowned_renderer_costs_its_own_node_a_material_and_never_the_tree() -> io:
             "renderer {renderer} kept a material"
         );
         assert_eq!(pack.materials.len(), 1);
-        assert!(
-            pack.diagnostics
-                .iter()
-                .any(|note| note.contains("attaches no texture")
-                    && note.contains(&format!("renderer {renderer}"))),
-            "renderer {renderer} was dropped without a named reason: {:?}",
-            pack.diagnostics
-        );
+        if matches!(renderer, 0 | 2) {
+            assert!(
+                pack.diagnostics.is_empty(),
+                "native untextured renderer was refused: {:?}",
+                pack.diagnostics
+            );
+        } else {
+            assert!(
+                pack.diagnostics
+                    .iter()
+                    .any(|note| note.contains("attaches no texture")
+                        && note.contains(&format!("renderer {renderer}"))),
+                "renderer {renderer} was dropped without a named reason: {:?}",
+                pack.diagnostics
+            );
+        }
     }
     // A textured mode with a missing source reference and an unknown mode
     // remain hard errors, as do truncated package bytes.

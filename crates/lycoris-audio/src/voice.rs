@@ -480,7 +480,80 @@ pub struct Voice {
     ended: bool,
 }
 
+pub(crate) fn fold_u64(word: &mut dyn FnMut(u32), value: u64) {
+    word(value as u32);
+    word((value >> 32) as u32);
+}
+
+pub(crate) fn fold_usize(word: &mut dyn FnMut(u32), value: usize) {
+    fold_u64(word, value as u64);
+}
+
+impl VoiceKeyOn {
+    pub(crate) fn fold_future(&self, word: &mut dyn FnMut(u32)) {
+        fold_usize(word, self.body_bank);
+        fold_usize(word, self.body_start);
+        for value in [
+            self.pitch as u32,
+            self.adsr1 as u32,
+            self.adsr2 as u32,
+            self.voll as u32,
+            self.volr as u32,
+        ] {
+            word(value);
+        }
+    }
+}
+
+impl Envelope {
+    fn fold_future(&self, word: &mut dyn FnMut(u32)) {
+        for spec in [self.attack, self.decay, self.sustain, self.release] {
+            for value in [
+                u32::from(spec.decrease),
+                u32::from(spec.exponential),
+                spec.shift as u32,
+                spec.step as u32,
+                spec.target as u32,
+            ] {
+                word(value);
+            }
+        }
+        word(match self.phase {
+            Phase::Attack => 0,
+            Phase::Decay => 1,
+            Phase::Sustain => 2,
+            Phase::Release => 3,
+            Phase::Stopped => 4,
+        });
+        word(self.counter);
+        word(self.value as u32);
+    }
+}
+
 impl Voice {
+    /// All mutable decoder, interpolation and envelope state deciding future
+    /// samples. Immutable body bytes are qualified by the owning source hash.
+    pub(crate) fn fold_future(&self, word: &mut dyn FnMut(u32)) {
+        self.key.fold_future(word);
+        self.envelope.fold_future(word);
+        fold_usize(word, self.next_block);
+        fold_usize(word, self.repeat_block);
+        word(match self.state.mode() {
+            adpcm::Mode::Strict => 0,
+            adpcm::Mode::Hardware => 1,
+            adpcm::Mode::LegacyReference => 2,
+        });
+        let (first, second) = self.state.history();
+        word(first as u32);
+        word(second as u32);
+        for sample in self.fifo {
+            word(sample as u32);
+        }
+        fold_usize(word, self.written);
+        fold_usize(word, self.read);
+        word(self.sp);
+        word(u32::from(self.ended));
+    }
     pub fn key_on(key: VoiceKeyOn) -> Self {
         Self {
             key: VoiceKeyOn {

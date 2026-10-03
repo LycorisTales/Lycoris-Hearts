@@ -268,6 +268,87 @@ fn settings_completion_is_journalled_and_replayed_with_both_outcomes() -> io::Re
 }
 
 #[test]
+fn vibration_settings_apply_at_sync_and_replay_the_same_motor_future() -> io::Result<()> {
+    with_settings_stack(|| {
+        use crate::vibration::MotorPair;
+        use crate::world::game_mode::NativeVibrationOption;
+
+        for confirmation in [false, true] {
+            let mut session = settings_session()?;
+            session.world.set_native_vibration_option(false, false);
+            session.refresh_initial_checkpoint();
+            let initial = session.world.vibration.clone();
+            let request = session.camp_settings_request().unwrap();
+            let option = NativeVibrationOption {
+                enabled: true,
+                confirmation,
+            };
+            let stale = CampSettingsRequest {
+                sequence: request.sequence.wrapping_add(1),
+                ..request
+            };
+            assert!(
+                session
+                    .complete_camp_settings_with_vibration(
+                        stale,
+                        CampSettingsOutcome::End,
+                        Some(option)
+                    )
+                    .is_err()
+            );
+            assert_eq!(session.world.vibration, initial);
+            session.complete_camp_settings_with_vibration(
+                request,
+                CampSettingsOutcome::End,
+                Some(option),
+            )?;
+            assert_eq!(session.tick(), Tick(0));
+            assert_eq!(
+                session.world.vibration, initial,
+                "host acknowledgment cannot apply the option"
+            );
+
+            let accepted = session.run()?;
+            assert!(session.world.vibration.pad0.enabled);
+            assert_eq!(
+                accepted.vibration,
+                MotorPair {
+                    small: false,
+                    large: if confirmation { 192 } else { 0 },
+                }
+            );
+            let transcript = session.export_replay_transcript();
+            assert_eq!(
+                transcript.boundaries[0]
+                    .settings_completion
+                    .unwrap()
+                    .vibration,
+                Some(option)
+            );
+            let mut restored = settings_session()?;
+            restored.world.set_native_vibration_option(false, false);
+            restored.refresh_initial_checkpoint();
+            restored.install_replay_transcript(transcript.clone())?;
+            let replay = restored.replay_transcript_step()?;
+            assert_eq!(replay.digest, transcript.target_digest);
+            assert_eq!(replay.vibration, accepted.vibration);
+            assert_eq!(restored.world.vibration, session.world.vibration);
+            for _ in 0..12 {
+                let expected = session.run()?;
+                let actual = restored.run()?;
+                assert_eq!(actual.vibration, expected.vibration);
+                assert_eq!(actual.digest, expected.digest);
+            }
+            assert_eq!(
+                session.world.committed_vibration_pair(),
+                MotorPair::default()
+            );
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn launch_dialogue_mode_survives_initial_picture_and_tick_zero_replay() -> io::Result<()> {
     with_settings_stack(|| {
         let mut session = settings_session()?;

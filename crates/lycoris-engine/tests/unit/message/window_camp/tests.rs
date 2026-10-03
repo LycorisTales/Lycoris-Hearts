@@ -133,6 +133,7 @@ fn the_finish_rule_needs_a_rise_and_a_fall() {
 fn the_item_get_window_publishes_minus_one_zero_one() {
     let mut se = Vec::new();
     let mut window = CampStyleWindow::for_window(24);
+    window.paf_durations[0] = Some(CampPafDuration { entry: 9, exit: 9 });
     window.queue_event_item(856, 1, false);
     window.send(11);
     window.run(1.0, false, &mut se);
@@ -148,7 +149,7 @@ fn the_item_get_window_publishes_minus_one_zero_one() {
         window.run(1.0, false, &mut se);
     }
     assert_eq!(se.first().map(|r| (r.bank, r.id)), Some((0, 6)));
-    window.run(1.0, false, &mut se);
+    window.run(9.0, false, &mut se);
     assert_eq!(window.window_result(), CAMP_RESULT_DONE, "queue exhausted");
     window.run(1.0, false, &mut se);
     assert_eq!(
@@ -167,6 +168,7 @@ fn the_item_get_window_publishes_minus_one_zero_one() {
 fn the_policy_presses_the_cards_skip_button() {
     let mut se = Vec::new();
     let mut window = CampStyleWindow::for_window(23);
+    window.paf_durations[0] = Some(CampPafDuration { entry: 9, exit: 9 });
     assert_eq!(
         window.program.map(|row| row.manager),
         Some("frend get window manager")
@@ -178,9 +180,12 @@ fn the_policy_presses_the_cards_skip_button() {
     assert!(window.accepting_input(), "the card is working");
     assert!(window.close_due(0));
     assert!(window.press_skip(1.0, &mut se));
-    assert_eq!(window.window_result(), CAMP_RESULT_DONE);
+    assert_eq!(window.window_result(), CAMP_RESULT_RUNNING);
+    assert!(window.card_exiting);
     assert!(window.closed_by_policy);
-    assert!(!window.press_skip(1.0, &mut se), "there is no card left");
+    assert!(!window.press_skip(1.0, &mut se), "the exit owns the card");
+    window.run(9.0, false, &mut se);
+    assert_eq!(window.window_result(), CAMP_RESULT_DONE);
     assert_eq!(
         se.iter()
             .filter(|request| (request.bank, request.id) == (0, 11))
@@ -538,6 +543,102 @@ fn party_notices_publish_idle_after_their_exit_animation() {
 }
 
 #[test]
+fn reward_cards_keep_their_visible_exit_until_native_completion() {
+    for id in [23, 24] {
+        let mut window = CampStyleWindow::for_window(id);
+        window.paf_durations[0] = Some(CampPafDuration { entry: 2, exit: 5 });
+        if id == 24 {
+            window.queue_event_item(856, 1, false);
+        }
+        window.send(11);
+        let mut sounds = Vec::new();
+        for _ in 0..3 {
+            window.run_input(1.0, None, &mut sounds);
+        }
+        if id == 24 {
+            assert_eq!(window.take_event_item_grant(), Some((856, 1)));
+            window.resolve_event_item_grant(true);
+        }
+        window.run_input(1.0, Some(WindowInput::Confirm), &mut sounds);
+        assert_eq!(window.window_result(), CAMP_RESULT_RUNNING);
+        let card = window.camp_card().expect("acknowledged reward still draws");
+        assert!(card.visible && card.exiting);
+        assert_eq!(card.clock(), 0.0);
+        assert!(!window.accepting_input());
+        let sound_count = sounds.len();
+
+        window.run_input(1.0, None, &mut sounds);
+        window.send(12);
+        assert_eq!(window.camp_card().unwrap().clock(), 1.0);
+        for clock in 2..5 {
+            window.run_input(1.0, Some(WindowInput::Confirm), &mut sounds);
+            let card = window
+                .camp_card()
+                .expect("exit has not reached its endpoint");
+            assert!(card.visible && card.exiting);
+            assert_eq!(card.clock(), clock as f32);
+            assert_eq!(window.window_result(), CAMP_RESULT_RUNNING);
+        }
+        assert_eq!(
+            sounds.len(),
+            sound_count,
+            "exit does not replay its open sound"
+        );
+        window.run_input(1.0, None, &mut sounds);
+        assert!(window.camp_card().is_none());
+        assert_eq!(window.manager_elements, 0);
+        assert_eq!(
+            window.window_result(),
+            if id == 23 {
+                CAMP_RESULT_DONE
+            } else {
+                CAMP_RESULT_IDLE
+            }
+        );
+        window.run_input(1.0, None, &mut sounds);
+        assert_eq!(window.window_result(), CAMP_RESULT_IDLE);
+    }
+}
+
+#[test]
+fn the_next_event_reward_waits_for_exit_and_restores_at_the_same_clock() {
+    let mut window = CampStyleWindow::for_window(24);
+    window.paf_durations[0] = Some(CampPafDuration { entry: 2, exit: 5 });
+    window.queue_event_item(856, 1, false);
+    window.queue_event_item(100, 1, true);
+    window.send(11);
+    let mut sounds = Vec::new();
+    for _ in 0..3 {
+        window.run_input(1.0, None, &mut sounds);
+    }
+    assert_eq!(window.take_event_item_grant(), Some((856, 1)));
+    window.resolve_event_item_grant(true);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut sounds);
+    window.run_input(2.0, None, &mut sounds);
+    assert_eq!(window.take_event_item_grant(), None);
+    let checkpoint = window;
+    window.run_input(2.0, Some(WindowInput::Confirm), &mut sounds);
+    assert_eq!(window.camp_card().unwrap().clock(), 4.0);
+    assert_eq!(window.take_event_item_grant(), None);
+    window.run_input(1.0, None, &mut sounds);
+    assert!(window.camp_card().is_none());
+    assert_eq!(window.take_event_item_grant(), Some((100, 1)));
+
+    let mut restored = checkpoint;
+    restored.run_input(2.0, Some(WindowInput::Confirm), &mut sounds);
+    assert_eq!(restored.take_event_item_grant(), None);
+    restored.run_input(1.0, None, &mut sounds);
+    assert_eq!(restored.take_event_item_grant(), Some((100, 1)));
+    assert_eq!(restored, window);
+    restored.resolve_event_item_grant(true);
+    let next = restored.camp_card().unwrap();
+    assert!(!next.exiting && next.visible);
+    assert_eq!(next.item, 100);
+    assert_eq!(next.clock(), 0.0);
+    assert_eq!(restored.take_event_item_grant(), None);
+}
+
+#[test]
 fn the_party_selector_dispatches_keepse_for_cursor_and_decisions() {
     let mut se = Vec::new();
     let mut window = CampStyleWindow::for_window(13);
@@ -890,6 +991,17 @@ fn actual_usa_camp_paf_members_supply_animation_completion() -> std::io::Result<
         money.active_paf_duration(),
         Some(CampPafDuration { entry: 9, exit: 9 })
     );
+    for id in [23, 24] {
+        let mut reward = CampStyleWindow::for_window(id);
+        reward.install_paf_archive(&archive, false)?;
+        assert_eq!(
+            reward.active_paf_duration(),
+            Some(CampPafDuration {
+                entry: if id == 23 { 9 } else { 11 },
+                exit: if id == 23 { 9 } else { 11 },
+            })
+        );
+    }
     let mut party = CampStyleWindow::for_window(20);
     party.install_paf_archive(&archive, false)?;
     party.variant = 2;
@@ -933,6 +1045,7 @@ fn the_camp_paf_slots_are_the_managers_own() {
 #[test]
 fn event_item_grant_is_once_per_card_and_checkpoint_owned() {
     let mut window = CampStyleWindow::new(CAMP_PROGRAMS.iter().find(|p| p.window == 24), true);
+    window.paf_durations[0] = Some(CampPafDuration { entry: 9, exit: 9 });
     window.queue_event_item(856, 1, false);
     window.state = BaseState::Run;
     window.flags = 1;
@@ -948,7 +1061,7 @@ fn event_item_grant_is_once_per_card_and_checkpoint_owned() {
     assert!(window.card.is_some());
     assert_eq!(window.take_event_item_grant(), None);
     for _ in 0..900 {
-        window.win_run(1.0, None, &mut se);
+        window.run_input(1.0, None, &mut se);
     }
     assert_eq!(window.result, CAMP_RESULT_DONE);
     assert_eq!(window.take_event_item_grant(), None);

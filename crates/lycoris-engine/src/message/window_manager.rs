@@ -1614,6 +1614,11 @@ impl WindowRuntime {
                     }
                 }
                 WindowProcessState::ItemSelect(window) => {
+                    let pressed = if !cursor_moving && window.accepting_input() {
+                        save_load_pad.0
+                    } else {
+                        0
+                    };
                     let delivered = input.filter(|button| {
                         !cursor_moving
                             && window.accepting_input()
@@ -1627,7 +1632,7 @@ impl WindowRuntime {
                                     | WindowInput::Cancel
                             )
                     });
-                    window.run(sync, delivered);
+                    let detail_consumed = window.run_with_pad(sync, delivered, pressed);
                     for sound in window.take_sounds() {
                         let (id, reason) = match sound {
                             item_select_window::ItemSelectSound::Cursor => {
@@ -1657,7 +1662,7 @@ impl WindowRuntime {
                             reason,
                         });
                     }
-                    if delivered.is_some() {
+                    if delivered.is_some() || detail_consumed {
                         input = None;
                     }
                 }

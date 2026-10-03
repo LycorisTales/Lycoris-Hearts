@@ -600,7 +600,7 @@ pub struct LiveLightRate {
 /// Every light channel of one map's slot-4 animation at one pair of clocks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveLightRates {
-    /// The frame [`crate::ambient::ambient_channel_frame`] produced.
+    /// The supplied controller frame; clock wrappers derive it from ticks.
     pub day_frame: f32,
 
     pub map_animation_frame: Option<f32>,
@@ -713,8 +713,36 @@ pub fn sample_live_light_rates_with_objects(
     objects: &[lycoris_engine::world::map_object_animation::Frame],
     names: &[&str],
 ) -> io::Result<LiveLightRates> {
-    use lycoris_assets::animation::{Sample, Scratch, sample_channel};
     let day = crate::ambient::ambient_channel_frame(day_frame)?;
+    sample_live_light_rates_with_objects_at_frame(
+        slot4,
+        segment_limit,
+        limits,
+        day,
+        map_animation_frame,
+        objects,
+        names,
+    )
+}
+
+/// Direct native background frame; no clock wrapping or tick reconstruction.
+#[allow(clippy::too_many_arguments)]
+pub fn sample_live_light_rates_with_objects_at_frame(
+    slot4: Option<&[u8]>,
+    segment_limit: usize,
+    limits: lycoris_formats::fas::Limits,
+    day: f32,
+    map_animation_frame: Option<f32>,
+    objects: &[lycoris_engine::world::map_object_animation::Frame],
+    names: &[&str],
+) -> io::Result<LiveLightRates> {
+    use lycoris_assets::animation::{Sample, Scratch, sample_channel};
+    if !day.is_finite() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "background light frame is nonfinite",
+        ));
+    }
     let Some(bytes) = slot4 else {
         return Ok(LiveLightRates::none(day, map_animation_frame));
     };

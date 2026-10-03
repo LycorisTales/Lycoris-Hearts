@@ -299,13 +299,13 @@ fn arming_needs_a_registered_camera() {
 
     let mut system = CameraSystem::new();
     assert_eq!(system.mode(), CameraMode::None);
-    system.move_camera_rail(false);
+    system.move_camera_rail(false, 0.0).unwrap();
     assert_eq!(
         system.mode(),
         CameraMode::None,
         "a failed start rail cam leaves the mode byte alone ( skips the store)"
     );
-    system.move_camera_rail(true);
+    system.move_camera_rail(true, 0.0).unwrap();
     assert_eq!(system.mode(), CameraMode::Rail);
 }
 
@@ -313,7 +313,7 @@ fn arming_needs_a_registered_camera() {
 fn mode_three_publishes_the_rail_pose() {
     use lycoris_engine::camera_runtime::TickInput;
     let mut system = CameraSystem::new();
-    system.move_camera_rail(true);
+    system.move_camera_rail(true, 0.0).unwrap();
     let pose = PosePair {
         camera: [7.652_832, -361.255_77, -1322.250_6],
         target: [240.822_27, -134.902_91, -115.725_08],
@@ -419,6 +419,15 @@ struct WorldRailAssets {
 }
 
 impl EventAssets for WorldRailAssets {
+    fn sample_map_fog_colour_at_frame(
+        &mut self,
+        _map: u32,
+        _frame: f32,
+    ) -> io::Result<Option<[f32; 3]>> {
+        // This constructed rail source deliberately has no FogColor controller.
+        Ok(None)
+    }
+
     fn camera_rail_table(&mut self, _map: Option<u32>) -> io::Result<Option<Arc<RailTable>>> {
         Ok(Some(Arc::clone(&self.table)))
     }
@@ -473,7 +482,11 @@ fn world_rail_switch_blends_and_checkpoint_restore_replays_the_same_phase() -> i
         return Err(io::Error::other("Jack disappeared"));
     };
     actor.placement.position = Vector3::new(0.0, 0.0, 0.0);
-    world.camera_system.system.move_camera_rail(true);
+    world
+        .camera_system
+        .system
+        .move_camera_rail(true, 0.0)
+        .unwrap();
 
     world.run_camera(&mut assets, 1.0)?;
     assert_eq!(world.camera_system.rail_current, Some(0));
@@ -576,7 +589,11 @@ fn world_rail_landscape_priority_forces_a_persistent_timed_switch() -> io::Resul
         .get_mut(jack)
         .ok_or_else(|| io::Error::other("Jack disappeared"))?;
     actor.placement.position = Vector3::new(100.0, 0.0, 0.0);
-    world.camera_system.system.move_camera_rail(true);
+    world
+        .camera_system
+        .system
+        .move_camera_rail(true, 0.0)
+        .unwrap();
 
     world.run_camera(&mut assets, 1.0)?;
     assert_eq!(world.camera_system.rail_current, Some(1));

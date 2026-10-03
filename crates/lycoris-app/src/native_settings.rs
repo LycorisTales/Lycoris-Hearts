@@ -52,6 +52,7 @@ pub(crate) struct NativeSettingsContext<'a> {
     pub japanese_voice_available: bool,
     pub audio_language_status: Option<&'a str>,
     pub message_font_supported: bool,
+    pub vibration_available: bool,
     pub error: Option<&'a str>,
 }
 impl Default for NativeSettingsContext<'_> {
@@ -69,6 +70,7 @@ impl Default for NativeSettingsContext<'_> {
             japanese_voice_available: false,
             audio_language_status: None,
             message_font_supported: true,
+            vibration_available: false,
             error: None,
         }
     }
@@ -554,11 +556,21 @@ impl NativeSettings {
                             "See the selected controller's connection, reported controls and pressed-input feedback without changing a binding.",
                             Page::ControllerDetails,
                         ),
-                        Row::unavailable(
-                            "Vibration",
-                            "The input backend does not yet provide verified controller-motor output. This setting is unavailable.",
-                            "Feedback",
-                        ),
+                        if context.vibration_available {
+                            Row::setting(
+                                "Vibration",
+                                if game.vibration { "On" } else { "Off" },
+                                "Apply the native vibration option when returning to Camp.",
+                                "Feedback",
+                                SettingId::Vibration,
+                            )
+                        } else {
+                            Row::unavailable(
+                                "Vibration",
+                                "Requires a native Camp caller and a selected controller with two-motor output.",
+                                "Feedback",
+                            )
+                        },
                     ];
                     if game.controls_mode() == ControlsMode::Simple {
                         rows.retain(|row| {
@@ -1867,6 +1879,9 @@ impl NativeSettings {
                         direction,
                     ),
                     SettingId::Fullscreen => game.fullscreen = !game.fullscreen,
+                    SettingId::Vibration if context.vibration_available => {
+                        game.vibration = !game.vibration
+                    }
                     SettingId::TextureFilter => {
                         cycle(
                             &mut app.texture_filter,

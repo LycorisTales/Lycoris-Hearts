@@ -79,6 +79,13 @@ fn node_name(value: &str) -> [u8; 16] {
 #[derive(Default)]
 struct WeaponAssets;
 impl EventAssets for WeaponAssets {
+    fn package_facts(
+        &mut self,
+        _: DiskIndex,
+    ) -> io::Result<Option<lycoris_engine::world::PackageFacts>> {
+        Ok(Some(common::no_optional_actor_facts()))
+    }
+
     fn actor_node_tree(
         &mut self,
         _disk: DiskIndex,
@@ -133,6 +140,13 @@ impl CountedWeaponAssets {
     }
 }
 impl EventAssets for CountedWeaponAssets {
+    fn package_facts(
+        &mut self,
+        _: DiskIndex,
+    ) -> io::Result<Option<lycoris_engine::world::PackageFacts>> {
+        Ok(Some(common::no_optional_actor_facts()))
+    }
+
     fn model_reads_idle(&self) -> Option<bool> {
         Some(true)
     }

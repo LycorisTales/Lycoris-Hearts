@@ -91,12 +91,7 @@ impl World {
                 // FuncHoshiTestScriptRun454C00 deletes both slots only on bit19.
                 if self.debug_runtime.native_flags & (1 << 19) != 0 {
                     for slot in 0..2 {
-                        let mut released = false;
-                        self.map.slots.delete_data(slot, |_, entry| {
-                            released = true;
-                            entry.resource = None;
-                            Ok(())
-                        })?;
+                        let released = self.delete_background_data(slot)?;
                         if released {
                             self.emit(SessionEvent::MapReleased {
                                 tick: self.tick,

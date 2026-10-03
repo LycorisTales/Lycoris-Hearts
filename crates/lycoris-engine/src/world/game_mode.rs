@@ -510,11 +510,13 @@ pub enum CampItemsFocus {
     AskResult,
     CountResult,
     ActionResult,
+    Use,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CampItemsAction {
     pub facts: super::camp_item_actions::CampItemActions,
+    pub use_source: Option<super::camp_item_use::CampUseSelection>,
     /// Action cursor userdata 1 is Use and userdata 2 is Discard.
     pub selected: u8,
     pub count: u8,
@@ -535,6 +537,7 @@ impl CampItemsAction {
     pub fn new(facts: super::camp_item_actions::CampItemActions) -> Self {
         Self {
             facts,
+            use_source: None,
             selected: 1,
             count: 1,
             step: 1,
@@ -618,6 +621,10 @@ impl CampItemsAction {
     }
     pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
         self.facts.fold_digest(fold);
+        fold(u32::from(self.use_source.is_some()));
+        if let Some(source) = self.use_source {
+            source.fold_digest(fold);
+        }
         for value in [
             self.selected,
             self.count,
@@ -833,9 +840,17 @@ pub enum CampSettingsOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeVibrationOption {
+    pub enabled: bool,
+    /// One admitted native option confirmation, separate from changing the bit.
+    pub confirmation: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CampSettingsCompletion {
     pub request: CampSettingsRequest,
     pub outcome: CampSettingsOutcome,
+    pub vibration: Option<NativeVibrationOption>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1158,6 +1173,9 @@ pub enum CampSound {
     WinMove,
 
     BookOpen,
+    /// USA3F5B14, LastAsk Yes calls CampSound vtable+1C.
+    GrowItem,
+    UseItem,
 }
 
 impl CampSound {
@@ -1169,6 +1187,8 @@ impl CampSound {
             Self::Warning => 3,
             Self::Cursor => 0,
             Self::WinMove => 15,
+            Self::GrowItem => 18,
+            Self::UseItem => 94,
         }
     }
 }
@@ -1195,6 +1215,9 @@ pub enum CampCursorPoint {
     ItemsAction(u8),
     ItemsCount(u8),
     ItemsAsk(u8),
+    ItemsUseCard(u8),
+    ItemsUseAll,
+    ItemsUseAsk(u8),
     LinkNavi(u8),
     LinkList(u8),
     LinkRank(u8),
@@ -1243,6 +1266,9 @@ fn cursor_point_word(point: CampCursorPoint) -> u32 {
         CampCursorPoint::LinkNavi(value) => (11, value),
         CampCursorPoint::LinkList(value) => (12, value),
         CampCursorPoint::LinkRank(value) => (13, value),
+        CampCursorPoint::ItemsUseCard(value) => (16, value),
+        CampCursorPoint::ItemsUseAll => (17, 0),
+        CampCursorPoint::ItemsUseAsk(value) => (18, value),
     };
     (kind << 8) | u32::from(value)
 }
@@ -1304,6 +1330,9 @@ pub struct CampMenu {
     pub items: Option<crate::message::window_items::CampItemsChild>,
     pub items_focus: Option<CampItemsFocus>,
     pub items_action: Option<CampItemsAction>,
+    pub items_use: Option<super::camp_item_use::CampItemUse>,
+    pub items_use_provider: Option<super::camp_item_use::CampUseProvider>,
+    pub items_use_sequence: u64,
     pub items_detail: Option<CampItemDetail>,
     pub items_rows: Option<Vec<crate::message::window_items::CampItemRow>>,
 
@@ -1378,6 +1407,9 @@ impl CampMenu {
             items: None,
             items_focus: None,
             items_action: None,
+            items_use: None,
+            items_use_provider: None,
+            items_use_sequence: self.items_use_sequence,
             items_detail: None,
             items_rows: None,
             items_normal_usage: None,
@@ -1583,6 +1615,9 @@ impl CampMenu {
             if let Some(parent) = self.items_parent.as_mut() {
                 parent.run_primitives(sync);
             }
+            if let Some(child) = self.items_use.as_mut() {
+                child.run_primitives(sync);
+            }
         }
     }
     fn recreate_party_cards(&mut self) {
@@ -1664,6 +1699,10 @@ impl CampMenu {
             || self.request == Some(CampRequest::Load)
             || self.request == Some(CampRequest::Settings)
             || self.dictionary.is_some_and(|wrapper| wrapper.constructed)
+            || self
+                .items_use
+                .as_ref()
+                .is_some_and(|child| child.has_hp_lease())
         {
             return false;
         }
@@ -1818,7 +1857,7 @@ impl CampMenu {
     /// Party child Init obtains count and current cursor from its +C8
     /// provider. The host passes that source-backed projection here.
     pub fn start_status_party(&mut self, count: u8, selected: u8) -> bool {
-        if self.page != CampPage::Status || count == 0 || selected >= count {
+        if self.page != CampPage::Status || count == 0 || count > 4 || selected >= count {
             return false;
         }
 
@@ -2198,7 +2237,13 @@ impl CampMenu {
         true
     }
     pub fn cancel(&mut self) -> bool {
-        if !self.active || self.request == Some(CampRequest::Exit) || self.settings_stage.is_some()
+        if !self.active
+            || self.request == Some(CampRequest::Exit)
+            || self.settings_stage.is_some()
+            || self
+                .items_use
+                .as_ref()
+                .is_some_and(|child| child.has_hp_lease())
         {
             return false;
         }
@@ -2215,6 +2260,7 @@ impl CampMenu {
             self.items = None;
             self.items_focus = None;
             self.items_action = None;
+            self.items_use = None;
             self.items_detail = None;
             self.items_rows = None;
             self.items_normal_usage = None;
@@ -2546,6 +2592,16 @@ impl CampMenu {
         if let Some(action) = self.items_action {
             action.fold_digest(fold);
         }
+        fold(self.items_use_sequence as u32);
+        fold((self.items_use_sequence >> 32) as u32);
+        fold(u32::from(self.items_use_provider.is_some()));
+        if let Some(provider) = self.items_use_provider {
+            provider.fold_digest(fold);
+        }
+        fold(u32::from(self.items_use.is_some()));
+        if let Some(child) = &self.items_use {
+            child.fold_digest(fold);
+        }
         fold(u32::from(self.items_detail.is_some()));
         if let Some(detail) = self.items_detail {
             fold(u32::from(detail.item));
@@ -2696,6 +2752,7 @@ impl CampMenu {
                     CampItemsFocus::LastAsk => Some(CampCursorPoint::ItemsAsk(u8::from(
                         !self.items_action?.ask_yes,
                     ))),
+                    CampItemsFocus::Use => self.items_use.as_ref()?.cursor_point(),
                     _ => None,
                 }
             }
@@ -2805,6 +2862,11 @@ impl GameMode {
             .items
             .as_ref()
             .map_or(0, |items| items.retained_bytes())
+            + self
+                .menu
+                .items_use
+                .as_ref()
+                .map_or(0, |child| child.retained_bytes())
             + self
                 .menu
                 .link

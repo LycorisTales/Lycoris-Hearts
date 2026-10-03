@@ -395,18 +395,24 @@ impl FriendDictionaryWindow {
     fn rebuild_rows(&mut self) {
         let selected = self.rows.get(self.cursor).map(|row| row.character);
         self.rows.clone_from(&self.source_rows);
-        match self.sort_mode {
-            0 => self.rows.sort_by_key(|row| (row.name_sort, row.character)),
-            _ => self.rows.sort_by_key(|row| (row.race_sort, row.character)),
-        }
         let complete = !self.rows.is_empty() && self.rows.iter().all(|row| row.state != 0);
         if complete {
             self.rows.push(DictionaryRow {
                 character: 0,
                 state: 0xfe,
-                name_sort: u16::MAX,
-                race_sort: u32::MAX,
+                // USA3AB330: the completion entry has sort key zero in
+                // both modes and participates in the regular sort.
+                name_sort: 0,
+                race_sort: 0,
             });
+        }
+        match self.sort_mode {
+            0 => self
+                .rows
+                .sort_by_key(|row| (row.state != 0xfe, row.name_sort, row.character)),
+            _ => self
+                .rows
+                .sort_by_key(|row| (row.state != 0xfe, row.race_sort, row.character)),
         }
         self.cursor = selected
             .and_then(|character| self.rows.iter().position(|row| row.character == character))

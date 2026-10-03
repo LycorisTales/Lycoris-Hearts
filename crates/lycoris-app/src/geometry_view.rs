@@ -507,6 +507,8 @@ pub struct GeometryView {
     /// across frames instead of minting a uniform buffer and a bind group per
     /// batch per frame.
     views: TargetViews,
+    blend_snapshot: crate::scene_feedback::GsBlendSnapshot,
+    blend_sources: BlendSources,
     shadow_colour: crate::shadow_resolve::ShadowResolve,
     shadow_volume: crate::shadow_volume::ShadowVolume,
     /// Source-colour bindings kept for as long as `views` are these views.
@@ -553,6 +555,14 @@ struct TargetViews {
     /// group can sample: `DEPTH_FORMAT` is `Depth24PlusStencil8` and a view
     /// carrying both aspects is not bindable.
     depth_sample: wgpu::TextureView,
+}
+
+/// Feedback bindings follow the actual colour attachment, including the final
+/// shadow slot. The resolved target is bindable only on the single-sample path.
+struct BlendSources {
+    msaa: wgpu::BindGroup,
+    shadow: wgpu::BindGroup,
+    resolved: Option<wgpu::BindGroup>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1031,6 +1041,19 @@ impl GeometryView {
                 ..Default::default()
             }),
         };
+        let blend_snapshot = crate::scene_feedback::GsBlendSnapshot::new(
+            device,
+            scene.feedback_layout(),
+            [target.width, target.height],
+            target.sample_count,
+        )?;
+        let blend_sources = BlendSources {
+            msaa: blend_snapshot.source_bind(device, &views.msaa)?,
+            shadow: blend_snapshot.source_bind(device, &views.shadow)?,
+            resolved: (target.sample_count == 1)
+                .then(|| blend_snapshot.source_bind(device, &views.resolved))
+                .transpose()?,
+        };
         let result = Self {
             target,
             texture,
@@ -1039,6 +1062,8 @@ impl GeometryView {
             unresolved_assets: scene.unresolved_materials().len(),
             scene,
             views,
+            blend_snapshot,
+            blend_sources,
             shadow_colour: crate::shadow_resolve::ShadowResolve::new(device, target.sample_count),
             shadow_volume,
             shadow_bindings: std::cell::RefCell::default(),
@@ -1249,10 +1274,16 @@ impl GeometryView {
         // writes the finished colour into `view` itself, because a one-sample
         // attachment has no resolve target. With no batch at all it draws
         // straight into `view`, which is what the GS does.
-        let colour_view = if multisampled || !shadows.is_empty() {
-            msaa_view
+        let (colour_view, colour_source) = if multisampled || !shadows.is_empty() {
+            (msaa_view, &self.blend_sources.msaa)
         } else {
-            view
+            (
+                view,
+                self.blend_sources
+                    .resolved
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("single-sample blend source absent"))?,
+            )
         };
         let mut encoder = device.create_command_encoder(&Default::default());
         let submissions = self.scene.resolve_point().1;
@@ -1267,60 +1298,22 @@ impl GeometryView {
         } else {
             submissions
         };
-        let first_ranges = if ordered_blends {
-            self.scene.ordered_pass_ranges(0..first_end)?
-        } else {
-            vec![(0..first_end).into()]
-        };
-        for (index, range) in first_ranges.iter().enumerate() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("scene colour pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: colour_view,
-                    depth_slice: None,
-                    resolve_target: (multisampled && !split && index + 1 == first_ranges.len())
-                        .then_some(view),
-                    ops: wgpu::Operations {
-                        // The inspection background unless the caller named a
-                        // clear colour: no engine clear colour is claimed for
-                        // this path, and a map's is `RS_BACKGROUND`, which
-                        // `map_scene.md` records as a pixel-stage condition.
-                        load: if index == 0 {
-                            wgpu::LoadOp::Clear(request.background)
-                        } else {
-                            wgpu::LoadOp::Load
-                        },
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: if index == 0 {
-                            wgpu::LoadOp::Clear(1.0)
-                        } else {
-                            wgpu::LoadOp::Load
-                        },
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            restrict(&mut pass);
-            if !ordered_blends && filter_order.is_none() {
-                self.scene.encode_span(
-                    &mut pass,
-                    if split {
-                        crate::scene_pass::SceneSpan::BeforeResolve
-                    } else {
-                        crate::scene_pass::SceneSpan::All
-                    },
-                )?;
-            } else {
-                self.scene.encode_pass_range(&mut pass, range)?;
-            }
-        }
+        self.scene.encode_colour_range(
+            &mut encoder,
+            &self.blend_snapshot,
+            colour_source,
+            &crate::scene_pass::SceneColourTarget {
+                colour: colour_view,
+                resolve: (multisampled && !split).then_some(view),
+                depth: depth_view,
+                clear_colour: Some(request.background),
+                clear_depth: true,
+                viewport: request.viewport,
+                scissor: request.viewport,
+            },
+            0..first_end,
+            ordered_blends,
+        )?;
         let shadow_view = &self.views.shadow;
         let slot = crate::shadow_pass::encode_scene_slots(
             device,
@@ -1339,58 +1332,44 @@ impl GeometryView {
             shadows,
             4096,
         )?;
+        let (continued_view, continued_source) = if !multisampled {
+            (
+                view,
+                self.blend_sources
+                    .resolved
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("single-sample blend source absent"))?,
+            )
+        } else if slot == 0 {
+            (msaa_view, &self.blend_sources.msaa)
+        } else {
+            (shadow_view, &self.blend_sources.shadow)
+        };
         if split {
             // The casters, after the resolve, into whichever slot the batches
             // ended in. Depth is loaded, so they still occlude. At one sample
             // the last batch already wrote `view`, so that is the slot.
-            let target = if !multisampled {
-                view
-            } else if slot == 0 {
-                msaa_view
-            } else {
-                shadow_view
-            };
             let after_range = if let Some(order) = &filter_order {
                 resolve_at.unwrap_or(0).min(order.capture_at)..order.capture_at
             } else {
                 resolve_at.unwrap_or(0)..submissions
             };
-            let after_ranges = if ordered_blends {
-                self.scene.ordered_pass_ranges(after_range)?
-            } else {
-                vec![after_range.into()]
-            };
-            for (index, range) in after_ranges.iter().enumerate() {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("scene colour pass after the shadow resolve"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        depth_slice: None,
-                        resolve_target: (multisampled && index + 1 == after_ranges.len())
-                            .then_some(view),
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: depth_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    ..Default::default()
-                });
-                restrict(&mut pass);
-                if !ordered_blends && filter_order.is_none() {
-                    self.scene
-                        .encode_span(&mut pass, crate::scene_pass::SceneSpan::AfterResolve)?;
-                } else {
-                    self.scene.encode_pass_range(&mut pass, range)?;
-                }
-            }
+            self.scene.encode_colour_range(
+                &mut encoder,
+                &self.blend_snapshot,
+                continued_source,
+                &crate::scene_pass::SceneColourTarget {
+                    colour: continued_view,
+                    resolve: multisampled.then_some(view),
+                    depth: depth_view,
+                    clear_colour: None,
+                    clear_depth: false,
+                    viewport: request.viewport,
+                    scissor: request.viewport,
+                },
+                after_range,
+                ordered_blends,
+            )?;
         }
         if let Some(order) = &filter_order {
             let filter = wave_filter
@@ -1398,42 +1377,54 @@ impl GeometryView {
                 .ok_or_else(|| io::Error::other("wave-filter pass absent"))?;
 
             filter.capture(&mut encoder);
-            let target = if !multisampled {
-                view
-            } else if slot == 0 {
-                msaa_view
-            } else {
-                shadow_view
-            };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("bucket8 filters and following scene objects"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: multisampled.then_some(view),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            restrict(&mut pass);
-            for command in &order.after {
+            for (command_index, command) in order.after.iter().enumerate() {
+                let resolve =
+                    (multisampled && command_index + 1 == order.after.len()).then_some(view);
                 match command {
                     crate::wave_filter_pass::Command::Scene(range) => {
-                        self.scene.encode_range(&mut pass, range.clone())?
+                        self.scene.encode_colour_range(
+                            &mut encoder,
+                            &self.blend_snapshot,
+                            continued_source,
+                            &crate::scene_pass::SceneColourTarget {
+                                colour: continued_view,
+                                resolve,
+                                depth: depth_view,
+                                clear_colour: None,
+                                clear_depth: false,
+                                viewport: request.viewport,
+                                scissor: request.viewport,
+                            },
+                            range.clone(),
+                            ordered_blends,
+                        )?;
                     }
                     crate::wave_filter_pass::Command::Filter(index) => {
-                        filter.encode(&mut pass, *index)?
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("bucket8 filter"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: continued_view,
+                                depth_slice: None,
+                                resolve_target: resolve,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: depth_view,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            ..Default::default()
+                        });
+                        restrict(&mut pass);
+                        filter.encode(&mut pass, *index)?;
                     }
                 }
             }
@@ -1463,40 +1454,7 @@ impl GeometryView {
         }
 
         for (portrait_index, draw) in bustups.into_iter().flatten().enumerate() {
-            let target = if !multisampled {
-                view
-            } else if slot == 0 {
-                msaa_view
-            } else {
-                shadow_view
-            };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("bust-up multipass context"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: multisampled.then_some(view),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: if portrait_index == 0 {
-                            wgpu::LoadOp::Clear(1.0)
-                        } else {
-                            wgpu::LoadOp::Load
-                        },
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            restrict(&mut pass);
-
+            let mut scissor = request.viewport;
             if let Some(rect) = draw.scissor
                 && let Some([vx, vy, vw, vh]) =
                     request
@@ -1518,10 +1476,25 @@ impl GeometryView {
                 let x1 = map(rect[2], vx, scale_x, vw);
                 let y1 = map(rect[3], vy, scale_y, vh);
                 if x1 > x0 && y1 > y0 {
-                    pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                    scissor = Some([x0, y0, x1 - x0, y1 - y0]);
                 }
             }
-            self.scene.encode_bustup(&mut pass, draw.slot)?;
+            self.scene.encode_bustup_colour(
+                &mut encoder,
+                &self.blend_snapshot,
+                continued_source,
+                &crate::scene_pass::SceneColourTarget {
+                    colour: continued_view,
+                    resolve: multisampled.then_some(view),
+                    depth: depth_view,
+                    clear_colour: None,
+                    clear_depth: portrait_index == 0,
+                    viewport: request.viewport,
+                    scissor,
+                },
+                draw.slot,
+                ordered_blends,
+            )?;
         }
         let recorded = started.map(|start| start.elapsed().as_secs_f64() * 1000.0);
         let finish_started = record_started.map(|start| {

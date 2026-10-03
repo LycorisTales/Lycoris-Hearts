@@ -201,6 +201,8 @@ fn particle_visibility_is_scoped_to_the_resolved_tree_node() {
 
 fn snapshot(tick: u64) -> TickSnapshot {
     TickSnapshot {
+        global_visual: Default::default(),
+        background_query: Default::default(),
         tick: Tick(tick),
         generation: SessionGeneration(1),
         sync: 1.0,
@@ -225,6 +227,7 @@ fn snapshot(tick: u64) -> TickSnapshot {
             fov: 0.0,
             selected: None,
             widescreen: false,
+            rail_busy: false,
         },
         camp_menu: None,
         camp_presentation: None,
@@ -233,6 +236,8 @@ fn snapshot(tick: u64) -> TickSnapshot {
             unresolved_commands: 0,
         },
         map: MapPresentation {
+            background_owner: None,
+            environment_phases: None,
             object_display: Vec::new(),
 
             environment_colour: None,
@@ -288,6 +293,70 @@ fn the_mailbox_hands_back_the_newest_eligible_tick_and_releases_the_rest() -> Re
         .take_newest_at_or_before(Tick(9))
         .ok_or("tick 3 is retained")?;
     assert_eq!(lease.tick().0, 3);
+    Ok(())
+}
+
+#[test]
+fn native_mailbox_preserves_oldest_dependencies_capacity_and_exact_hold() -> Result<(), String> {
+    let mut history = TickHistory::new(HistoryLimits::default());
+    let mailbox = SnapshotMailbox::new(2);
+    let mut visual = lycoris_engine::world::global_visual::GlobalVisualState::default();
+    visual
+        .install_virtual_gs(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)
+        .map_err(|error| error.to_string())?;
+    for tick in 1..=3 {
+        visual
+            .begin_main_loop(&mut 0)
+            .map_err(|error| error.to_string())?;
+        let mut frame = snapshot(tick);
+        frame.global_visual = visual.clone();
+        history
+            .append(frame)
+            .map_err(|error| format!("{error:?}"))?;
+        let lease = history.acquire_latest().ok_or("native lease missing")?;
+        if tick <= 2 {
+            mailbox
+                .offer(lease, 0)
+                .map_err(|error| format!("{error:?}"))?;
+        } else {
+            assert_eq!(
+                mailbox.offer(lease, 0),
+                Err(crate::playback::MailboxRefusal::Full)
+            );
+        }
+    }
+    assert!(mailbox.native_fifo());
+    assert!(!mailbox.has_capacity_in_epoch(0));
+    assert!(!should_catch_up_after_preparation(
+        &mailbox,
+        Tick(1),
+        Some((0, Tick(3))),
+        0,
+        false
+    ));
+    let first = mailbox
+        .take_exact_in_epoch(Tick(3), 0)
+        .ok_or("held predecessor missing")?;
+    assert_eq!(first.tick(), Tick(1));
+    drop(first);
+    assert!(mailbox.has_capacity_in_epoch(0));
+    mailbox
+        .offer(
+            history
+                .acquire(Tick(3))
+                .ok_or("refused lease no longer in history")?,
+            0,
+        )
+        .map_err(|error| format!("{error:?}"))?;
+    for tick in [2, 3] {
+        let lease = mailbox
+            .take_newest_in_epoch(Tick(99), 0)
+            .ok_or("native predecessor missing")?;
+        assert_eq!(lease.tick(), Tick(tick));
+    }
+    assert_eq!(mailbox.stats().superseded, 0);
+    mailbox.retire(SessionGeneration(2), 8);
+    assert!(!mailbox.native_fifo());
     Ok(())
 }
 
@@ -396,8 +465,12 @@ fn a_full_mailbox_supersedes_the_oldest_and_never_the_newest() -> Result<(), Str
 
 /// One snapshot displaying a map, everything else as [`snapshot`] states it.
 fn snapshot_on_map(tick: u64, map: u32) -> TickSnapshot {
+    let clock = lycoris_engine::world::clock::WorldClock::default();
+    let (owner, phases) = empty_map_phase_owner(map, clock);
     TickSnapshot {
         map: MapPresentation {
+            background_owner: Some(owner),
+            environment_phases: Some(phases),
             object_display: Vec::new(),
 
             environment_colour: None,
@@ -408,14 +481,39 @@ fn snapshot_on_map(tick: u64, map: u32) -> TickSnapshot {
             object_animation: Default::default(),
             displayed: Some(map),
             transition: None,
-            slots: [(map as u16, 4), (0, 0), (0, 0), (0, 0)],
-            clock: lycoris_engine::world::clock::WorldClock::default(),
+            slots: [(map as u16, 0x40), (0, 0), (0, 0), (0, 0)],
+            clock,
             visibility: Default::default(),
             landscape_visibility: Default::default(),
             field_landscape_digest: None,
         },
         ..snapshot(tick)
     }
+}
+
+/// The complete picture fixture has no RBAD/SAF; its attached primary owner
+/// nevertheless publishes the direct native clock inputs for the empty scene.
+fn empty_map_phase_owner(
+    map: u32,
+    clock: lycoris_engine::world::clock::WorldClock,
+) -> (
+    lycoris_engine::world::MapResource,
+    lycoris_engine::world::background_global::EnvironmentPhases,
+) {
+    use lycoris_engine::world::{
+        MapResource,
+        background_global::{BackgroundGlobalOwner, PreparedRbad, environment_phases},
+    };
+    let resource = MapResource {
+        map,
+        serial: u64::from(map) + 1,
+        disk: Some(DiskIndex(map + 206)),
+    };
+    let owner = BackgroundGlobalOwner::new(resource, &PreparedRbad::Absent)
+        .expect("empty map fixture owner");
+    let phases = environment_phases(&owner, clock.current() as u32, None, None)
+        .expect("empty map fixture clock");
+    (resource, phases)
 }
 
 /// A picture worker with no thread, no device and no session: everything
@@ -1246,6 +1344,10 @@ fn transition_picture_keeps_displayed_map_until_setting_map() -> Result<(), Stri
     }
 
     snapshot.map.displayed = Some(533);
+    let (owner, phases) = empty_map_phase_owner(533, snapshot.map.clock);
+    snapshot.map.background_owner = Some(owner);
+    snapshot.map.environment_phases = Some(phases);
+    snapshot.map.slots[0] = (533, 0x40);
     assert_eq!(picture.outstanding_dependencies(&snapshot), 1);
     let (key, _) = service.request_map(533, playback_map_controls(0));
     service.complete_map(key, Ok(empty_map_scene(533, key.revision, 4096)));
@@ -1253,6 +1355,8 @@ fn transition_picture_keeps_displayed_map_until_setting_map() -> Result<(), Stri
     picture.fill_map(&snapshot, &mut packet);
     assert_eq!(packet.map.as_ref().map(|map| map.map), Some(533));
     snapshot.map.displayed = None;
+    snapshot.map.background_owner = None;
+    snapshot.map.environment_phases = None;
     assert_eq!(picture.outstanding_dependencies(&snapshot), 0);
     let mut packet = crate::playback::FramePacket::default();
     picture.fill_map(&snapshot, &mut packet);
@@ -1407,6 +1511,7 @@ fn a_running_world_clock_reuses_one_ready_map_preparation() -> Result<(), String
             0,
             6_678_000 + i32::try_from(tick).map_err(|e| e.to_string())? * 60,
         );
+        snapshot.map.environment_phases = Some(empty_map_phase_owner(303, snapshot.map.clock).1);
         let expected_day = snapshot.map.day_frame();
         let mut packet = crate::playback::FramePacket::default();
         picture.fill_map(&snapshot, &mut packet);
@@ -1534,5 +1639,185 @@ fn an_unopenable_source_names_itself_and_the_check_that_refused() -> Result<(), 
         "the report carries the reason as a diagnostic"
     );
     loading.close();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires original USA LYCORIS_GAME_PATH"]
+fn real_source_live_map394_ladders_remain_until_executed_visibility_and_animation() -> io::Result<()>
+{
+    use lycoris_engine::background::{
+        BackgroundVisibility, LandscapeVisibility, VISIBILITY_NAME_BYTES, VisibilityRequest,
+        VisibilityTarget,
+    };
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH required"))?;
+    let source = open_source(&path, DEFAULT_READ_LIMIT)?;
+    let archive =
+        lycoris_assets::map_archive::PreparedMapArchive::load(source.as_ref(), 394, MAP_LIMIT)?
+            .ok_or_else(|| io::Error::other("USA map394 archive missing"))?;
+    let controls = playback_map_controls(crate::playback::DEFAULT_WORLD_CLOCK_TICKS);
+    let live = prepare_map_scene_from_archive(
+        &archive,
+        MapKey {
+            map: 394,
+            revision: controls.revision(),
+        },
+        &controls,
+    )?;
+    assert_eq!(
+        live.prepared.controls.script_visibility,
+        lycoris_render::map_scene::ScriptVisibility::Ignore
+    );
+    assert!(!live.prepared.controls.requires_preparation(&controls));
+    assert!(live.hidden_nodes.is_empty());
+    let untouched = live.prepared.live_hidden_nodes(
+        &BackgroundVisibility::default(),
+        &LandscapeVisibility::default(),
+    );
+    for number in 1..=9 {
+        let name = format!("EVA_bl{number:02}");
+        let node = live
+            .prepared
+            .placements
+            .iter()
+            .flat_map(|placement| {
+                placement
+                    .visibility_nodes
+                    .iter()
+                    .map(move |node| (placement.tree_index, node))
+            })
+            .find(|(_, node)| {
+                node.name
+                    .as_deref()
+                    .is_some_and(|raw| raw.split(|byte| *byte == 0).next() == Some(name.as_bytes()))
+            })
+            .ok_or_else(|| io::Error::other(format!("source {name} missing")))?;
+        assert!(
+            !untouched.contains(&(node.0, node.1.node_index)),
+            "untried source {name} must remain visible"
+        );
+    }
+    // The initializer's conditional0x47 and the attempt's authored SAF are
+    // separate owners: neither may be folded into unconditional preparation.
+    let mut visibility = BackgroundVisibility::default();
+    let mut name = [0; VISIBILITY_NAME_BYTES];
+    name[..8].copy_from_slice(b"EVA_bl01");
+    visibility.push(
+        VisibilityRequest {
+            slot: 0,
+            target: VisibilityTarget::Named,
+            value: 0.0,
+            with_children: true,
+            light_shadow_mode: None,
+            name,
+            name_len: 8,
+        },
+        16,
+    )?;
+    let hidden = live
+        .prepared
+        .live_hidden_nodes(&visibility, &LandscapeVisibility::default());
+    assert!(hidden.len() > untouched.len());
+    // USA map394/script36 Command45@608 plays sections10->20, then@672
+    // sections20->30 with flags12: every child resolves its own section times.
+    // A raw root-only frame record does not represent this recursive play.
+    use lycoris_engine::world::{EventAssets, map_object_animation::State};
+    let (mut assets, _, _) = lycoris_session_assets::SourceAssets::open(&path)?;
+    let payload = assets
+        .map_script(394, 36)?
+        .ok_or_else(|| io::Error::other("source ladder attempt script36 missing"))?;
+    assert_eq!(
+        lycoris_core::sha256::Sha256::digest_hex(&payload),
+        "109eff8661d1c5b976099a4b88dfae9861834822dc52a8470127e54447e65389"
+    );
+    let parsed = lycoris_formats::evd::Script::parse_slice(&payload, MAP_LIMIT, 4096)?;
+    let command = |offset| -> io::Result<lycoris_engine::commands::DecodedCommand> {
+        lycoris_engine::commands::DecodedCommand::from_instruction(
+            &parsed.script.instruction(offset)?,
+        )
+    };
+    let first = command(608)?;
+    let second = command(672)?;
+    assert_eq!((first.opcode, first.argument), (0x45, 0x0b));
+    assert_eq!((second.opcode, second.argument), (0x45, 0x0b));
+    assert_eq!(
+        first.operands,
+        [
+            0x12,
+            0x5f415645,
+            0x31306c62,
+            0,
+            0,
+            10.0_f32.to_bits(),
+            20.0_f32.to_bits()
+        ]
+    );
+    assert_eq!(
+        second.operands,
+        [
+            0x12,
+            0x5f415645,
+            0x31306c62,
+            0,
+            0,
+            20.0_f32.to_bits(),
+            30.0_f32.to_bits()
+        ]
+    );
+    let pack = lycoris_session_assets::map_object_animation::decode(
+        394,
+        &live.prepared.scene,
+        live.prepared.animation.as_deref(),
+    )?
+    .ok_or_else(|| io::Error::other("source ladder animation metadata missing"))?;
+    let mut animation = State::default();
+    animation.attach(Arc::new(pack));
+    animation.play(
+        b"EVA_bl01",
+        first.operands[0] as u16,
+        f32::from_bits(first.operands[5]),
+        f32::from_bits(first.operands[6]),
+        1.0,
+        (first.operands[0] >> 16) as u16,
+    )?;
+    animation.run(1.0, true);
+    let before = live
+        .prepared
+        .map_pose_with_objects_at_frame(0.0, Some(900.0), &animation.frames)?
+        .ok_or_else(|| io::Error::other("source ladder pose missing"))?;
+    for _ in 0..70 {
+        animation.run(1.0, true);
+    }
+    animation.play(
+        b"EVA_bl01",
+        second.operands[0] as u16,
+        f32::from_bits(second.operands[5]),
+        f32::from_bits(second.operands[6]),
+        1.0,
+        (second.operands[0] >> 16) as u16,
+    )?;
+    // Child blo_hashira01 begins the second section at70; its authored
+    // colour-rate alpha reaches0 at85. The root's own clock is only1->2.
+    for _ in 0..=15 {
+        animation.run(1.0, true);
+    }
+    let after = live
+        .prepared
+        .map_pose_with_objects_at_frame(0.0, Some(900.0), &animation.frames)?
+        .ok_or_else(|| io::Error::other("source collapsed ladder pose missing"))?;
+    let pillar = before
+        .rows
+        .iter()
+        .find(|row| row.name == "blo_hashira01")
+        .and_then(|row| row.node)
+        .ok_or_else(|| io::Error::other("source fake pillar track missing"))?;
+    assert_eq!(before.pose.node(pillar).colour_rate[3], 1.0);
+    assert_eq!(after.pose.node(pillar).colour_rate[3], 0.0);
+    eprintln!(
+        "PLAYTEST3_LADDERS untouched=9 executed_hidden={} pillar={pillar} alpha=1->0",
+        hidden.len()
+    );
     Ok(())
 }

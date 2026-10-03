@@ -49,6 +49,8 @@ pub(crate) enum ApplicationAction {
     SaveState,
     LoadState,
     Pause,
+    TogglePlaytest,
+    MarkPlaytestMoment,
     Fullscreen,
 }
 #[derive(Clone, Copy, Debug)]
@@ -351,6 +353,18 @@ pub(crate) const ACTIONS: &[Action] = &[
     app!("save_state", "Save state", "F5", SaveState),
     app!("load_state", "Load state", "F9", LoadState),
     app!("pause", "Pause", "F6", Pause),
+    app!(
+        "toggle_playtest",
+        "Toggle playtest recording",
+        "F7",
+        TogglePlaytest
+    ),
+    app!(
+        "mark_playtest_moment",
+        "Mark playtest moment",
+        "F8",
+        MarkPlaytestMoment
+    ),
     app!("fullscreen", "Fullscreen", "F11", Fullscreen),
 ];
 pub(crate) fn action(id: &str) -> Option<&'static Action> {

@@ -2,10 +2,7 @@ use super::{
     World, WorldHost,
     loading::{LOADING_BIT_BACKGROUND, LOADING_BITS_RESERVED, loading_bit},
 };
-use crate::{
-    camera_runtime::{CameraMode, MoveKind},
-    wait::TriggerRecord,
-};
+use crate::wait::TriggerRecord;
 
 pub(super) fn check_trigger(host: &mut WorldHost<'_>, record: &mut TriggerRecord) -> Option<bool> {
     match record.kind {
@@ -18,14 +15,7 @@ pub(super) fn check_trigger(host: &mut WorldHost<'_>, record: &mut TriggerRecord
         0x05 => camera(host.world, record.flags),
         0x06 => host.character_state_trigger(*record),
         0x09 => map_change(host.world, record.flags),
-        0x08 => {
-            unowned(
-                host.world,
-                "session.trigger.vibration_unowned",
-                "trigger type 8 holds while vib player+0x37 is non-zero; it needs the pad vibration player's sequence state, written by play vib sequence, play vibration, stop vib sequence and pause vib sequence. The vibration family is decoded only in this session",
-            );
-            None
-        }
+        0x08 => Some(host.world.vibration.holds_trigger8()),
         0x0a => background_animation(host.world, *record),
         0x0b => Some(
             host.world
@@ -40,6 +30,16 @@ pub(super) fn check_trigger(host: &mut WorldHost<'_>, record: &mut TriggerRecord
             Some(host.world.script_sprites.is_moving(group, slot, animation))
         }
         0x0d => {
+            if let Some(owner) = &host.world.audio.native_bgm {
+                match owner.trigger_holds(record.flags) {
+                    Ok(holds) => return Some(holds),
+                    Err(error) => {
+                        let reason = format!("native BGM wait13 dependency: {error}");
+                        host.world.refuse_accuracy("SC17", &reason);
+                        return None;
+                    }
+                }
+            }
             unowned(
                 host.world,
                 "session.trigger.sound_state_unowned",
@@ -348,27 +348,8 @@ fn fade(world: &mut World, flags: u16) -> bool {
 
 fn camera(world: &mut World, flags: u16) -> Option<bool> {
     let system = &world.camera_system.system;
-    if flags & 1 != 0 {
-        if system.mode() == CameraMode::Animation {
-            return Some(true);
-        }
-        // `lw v0, 0x18(v1)` under `slti v0, a3, 8`: all eight slots, not the
-        // two `+0x02` tracks.
-        let armed = (0..8u32)
-            .filter_map(MoveKind::from_index)
-            .any(|kind| system.slot(kind).is_some());
-        if armed {
-            return Some(true);
-        }
-        if system.mode() == CameraMode::Rail {
-            world.refuse_accuracy("SC12", "camera wait reads unowned rail busy flag");
-            world.note_once(
-                "session.trigger.camera_rail_unowned",
-                "trigger type 5 flag 0x0001 also holds while the mode byte is 3 and camera system+0x10D bit 4 is set; no step0_00 instruction addresses that byte as +0x10D, and the rail cam itself (start rail cam) is unresolved in this session, so the rail half of this wait is reported rather than held"
-                    .to_owned(),
-                Some(0x03),
-            );
-        }
+    if flags & 1 != 0 && system.is_movement_waiting() {
+        return Some(true); // Native OR returns before vibration qualification.
     }
     if flags & 6 != 0 {
         world.refuse_accuracy(

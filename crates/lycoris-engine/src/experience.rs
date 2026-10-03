@@ -69,6 +69,10 @@ impl World {
             2 => self.experience.stage = 3,
             3 => {
                 for (character, delta) in self.experience.requests.clone() {
+                    self.require_camp_use_write_access(
+                        Some(character),
+                        "experience growth HP cap writer",
+                    )?;
                     let Some(seed) = self.session_seed.as_mut() else {
                         continue;
                     };

@@ -38,6 +38,610 @@ fn assets(font: Font) -> OverlayAssets {
     }
 }
 
+#[test]
+fn actual_usa_shop_square_detail_matches_shared_source_card_after_widescreen_squeeze()
+-> io::Result<()> {
+    use lycoris_engine::{
+        message::{
+            item_select_window::{ItemSelectRow, ItemSelectWindow},
+            window::{WindowParam, message},
+        },
+        pad::{CROSS, SQUARE},
+    };
+    use lycoris_render::view::DisplayMode;
+    let Some(path) = super::tests::game_source_path() else {
+        return Ok(());
+    };
+    let source =
+        lycoris_formats::source::open_source(&path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
+    let font = Font::load(
+        source.as_ref(),
+        lycoris_core::GameBuild::Usa,
+        &Default::default(),
+    )?;
+    let mut art = assets(font);
+    art.item_card = Some(crate::item_window_draw::CampCardPage::load(
+        source.as_ref(),
+        art.build,
+    )?);
+    art.camp_menu = Some(crate::camp_menu_draw::CampMenuPage::load(
+        source.as_ref(),
+        art.build,
+    )?);
+    art.camp_items = Some(crate::camp_items_draw::CampItemsPage::load(
+        source.as_ref(),
+        art.build,
+    )?);
+    let mut comparisons = 0;
+    for mode in [DisplayMode::FourThree, DisplayMode::SixteenNine] {
+        for subtype in [8, 9] {
+            let mut window = ItemSelectWindow::default();
+            window.set_parameter(Some(&WindowParam::ItemSelect {
+                character_a: 264,
+                character_b: 1,
+                field_08: subtype,
+                field_09: 0,
+            }));
+            window.set_session(
+                &[ItemSelectRow {
+                    item: 1,
+                    count: 5,
+                    source_slot: 0,
+                    maximum_quantity: 5,
+                    kind: 7,
+                    price: 50,
+                    owned: 2,
+                    owned_marker: false,
+                    enabled: true,
+                }],
+                1000,
+            );
+            window.send(message::OPEN);
+            window.send(11);
+            window.run(20., None);
+            assert!(window.run_with_pad(1., None, SQUARE));
+            for closing in [false, true] {
+                if closing {
+                    assert!(window.run_with_pad(1., None, CROSS));
+                    assert!(window.detail.is_none() && window.detail_exit.is_some());
+                }
+                for clock in 0..=9 {
+                    let state = window.publish();
+                    let detail = state
+                        .detail
+                        .map(|detail| (detail.item, detail.clock(), None))
+                        .or_else(|| {
+                            state
+                                .detail_exit
+                                .map(|detail| (detail.item, f32::MAX, Some(detail.clock())))
+                        });
+                    let mut snapshot = closed(PageStyle::default());
+                    snapshot.windows.item_select = Some(state);
+                    let actual = compose_presented(&art, &snapshot, None, None, &[None; 3], mode)?;
+                    let (mut expected_items, mut expected_images, mut notes) =
+                        (Vec::new(), Vec::new(), Vec::new());
+                    crate::camp_items_draw::draw_item_detail(
+                        &mut expected_items,
+                        &mut expected_images,
+                        art.camp_items.as_ref().unwrap(),
+                        art.camp_menu.as_ref().unwrap(),
+                        detail,
+                        mode,
+                        &art.font,
+                        None,
+                        &mut 0x1c000,
+                        &mut notes,
+                    )?;
+                    lycoris_render::overlay::submission_order(&mut expected_items);
+                    let actual_detail: Vec<_> = actual
+                        .items
+                        .iter()
+                        .filter(|item| (0x1c000..0x20000).contains(&item.sequence))
+                        .cloned()
+                        .collect();
+                    assert_eq!(
+                        actual_detail, expected_items,
+                        "shop subtype{subtype} {mode:?} closing{closing} clock{clock}: detail squeezed twice or omitted"
+                    );
+                    for expected in expected_images {
+                        assert_eq!(
+                            actual.images.iter().find(|image| image.key == expected.key),
+                            Some(&expected),
+                            "shop source text/picture pixels differ"
+                        );
+                    }
+                    assert!(
+                        !actual
+                            .diagnostics
+                            .iter()
+                            .any(|note| note.contains("detail-not-drawn")
+                                || note.contains("glyph-missing")),
+                        "{:?}",
+                        actual.diagnostics
+                    );
+                    if closing && clock == 9 {
+                        assert!(
+                            actual_detail.is_empty(),
+                            "nine-Run outgoing detail is released"
+                        );
+                    } else {
+                        assert!(
+                            !actual_detail.is_empty(),
+                            "native source description remains drawable"
+                        );
+                    }
+                    assert_eq!(window.cursor, 0);
+                    assert_eq!(window.quantity, 1);
+                    assert!(
+                        window.take_action().is_none(),
+                        "detail press cannot transact"
+                    );
+                    window.run(1., None);
+                    comparisons += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(comparisons, 80);
+    Ok(())
+}
+
+#[test]
+fn actual_usa_tekton_shop_transitions_reuse_source_pixels_and_moving_atlases() -> io::Result<()> {
+    use lycoris_engine::message::{
+        item_select_window::{ItemSelectRow, ItemSelectWindow},
+        window::{WindowParam, message},
+    };
+    use lycoris_render::{font_glyphs::MessageFont, view::DisplayMode};
+    use std::{sync::Arc, time::Instant};
+    let Some(path) = super::tests::game_source_path() else {
+        return Ok(());
+    };
+    let Some(font_path) = std::env::var_os("LYCORIS_TEST_TEKTON_FONT") else {
+        return Ok(());
+    };
+    let source =
+        lycoris_formats::source::open_source(&path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
+    let font = Font::load(
+        source.as_ref(),
+        lycoris_core::GameBuild::Usa,
+        &Default::default(),
+    )?;
+    let mut art = assets(font);
+    art.item_card = Some(crate::item_window_draw::CampCardPage::load(
+        source.as_ref(),
+        art.build,
+    )?);
+    let preparation = Instant::now();
+    art.attach_message_font(&MessageFontRequest {
+        mode: MessageFont::TektonPro,
+        path: Some(font_path.into()),
+        ..Default::default()
+    });
+    assert_eq!(
+        art.message_font,
+        MessageFont::TektonPro,
+        "{}",
+        art.message_font_status
+    );
+    eprintln!(
+        "Shop selected font assets prepared before entry in {:.3}ms; {}",
+        preparation.elapsed().as_secs_f64() * 1000.,
+        art.glyph_font.as_ref().unwrap().lock().unwrap().summary()
+    );
+    let render = |window: &ItemSelectWindow| {
+        let mut snapshot = closed(PageStyle::default());
+        snapshot.windows.item_select = Some(window.publish());
+        compose_presented(
+            &art,
+            &snapshot,
+            None,
+            None,
+            &[None; 3],
+            DisplayMode::SixteenNine,
+        )
+    };
+    for subtype in [8, 9] {
+        let mut window = ItemSelectWindow::default();
+        window.set_parameter(Some(&WindowParam::ItemSelect {
+            character_a: 264,
+            character_b: 1,
+            field_08: subtype,
+            field_09: 0,
+        }));
+        window.set_session(
+            &[ItemSelectRow {
+                item: 1,
+                count: 5,
+                source_slot: 0,
+                maximum_quantity: 5,
+                kind: 7,
+                price: 50,
+                owned: 2,
+                owned_marker: false,
+                enabled: true,
+            }],
+            1000,
+        );
+        window.send(message::OPEN);
+        window.send(11);
+        let mut previous: Option<Vec<OverlayImage>> = None;
+        let (mut cold_times, mut warm_times) = (Vec::new(), Vec::new());
+        let (mut source_reused, mut moving_atlases) = (0, 0);
+        for _ in 0..12 {
+            // Same retained glyph cache in both measurements: only the
+            // immutable source texture retention differs between paths.
+            art.item_card.as_ref().unwrap().texture_cache.clear();
+            let started = Instant::now();
+            let cold = render(&window)?;
+            cold_times.push(started.elapsed().as_secs_f64() * 1000.);
+            let started = Instant::now();
+            let warm = render(&window)?;
+            warm_times.push(started.elapsed().as_secs_f64() * 1000.);
+            assert_eq!(cold.items, warm.items);
+            assert_eq!(cold.images, warm.images);
+            assert_eq!(cold.diagnostics, warm.diagnostics);
+            for (first, image) in cold.images.iter().zip(&warm.images) {
+                if image.sdf.is_none() && image.key.id < PAGE_FIRST_KEY + 0x0040_0000 {
+                    assert!(
+                        Arc::ptr_eq(&first.pixels, &image.pixels),
+                        "shop source page rebuilt {:#x}",
+                        image.key.id
+                    );
+                    source_reused += 1;
+                } else if image.sdf.is_some()
+                    && let Some(first) = previous
+                        .as_ref()
+                        .and_then(|images| images.iter().find(|first| first.key == image.key))
+                {
+                    assert!(
+                        Arc::ptr_eq(&first.pixels, &image.pixels),
+                        "moving Tekton shop atlas rebuilt {:#x}",
+                        image.key.id
+                    );
+                    moving_atlases += 1;
+                }
+            }
+            previous = Some(warm.images);
+            window.run(1., None);
+        }
+        assert!(source_reused > 0 && moving_atlases > 0);
+        cold_times.sort_by(f64::total_cmp);
+        warm_times.sort_by(f64::total_cmp);
+        eprintln!(
+            "Shop transition subtype{subtype}: {source_reused} source page buffers and {moving_atlases} moving Tekton atlases reused; source-page uncached median {:.3}ms p95 {:.3}ms; cached median {:.3}ms p95 {:.3}ms (12 frames)",
+            cold_times[6], cold_times[11], warm_times[6], warm_times[11]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn actual_usa_selected_tekton_font_prepares_first_menu_without_changing_pixels() -> io::Result<()> {
+    use lycoris_engine::message::{
+        item_select_window::{ItemSelectRow, ItemSelectWindow},
+        window::{WindowParam, message},
+    };
+    use lycoris_render::{
+        font_glyphs::{GlyphFont, MessageFont},
+        view::DisplayMode,
+    };
+    use std::{sync::Mutex, time::Instant};
+    let Some(path) = super::tests::game_source_path() else {
+        return Ok(());
+    };
+    let Some(font_path) = std::env::var_os("LYCORIS_TEST_TEKTON_FONT") else {
+        return Ok(());
+    };
+    let source =
+        lycoris_formats::source::open_source(&path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
+    let font = Font::load(
+        source.as_ref(),
+        lycoris_core::GameBuild::Usa,
+        &Default::default(),
+    )?;
+    let mut prepared = assets(font.clone());
+    prepared.item_card = Some(crate::item_window_draw::CampCardPage::load(
+        source.as_ref(),
+        prepared.build,
+    )?);
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 264,
+        character_b: 1,
+        field_08: 8,
+        field_09: 0,
+    }));
+    window.set_session(
+        &[ItemSelectRow {
+            item: 1,
+            count: 5,
+            source_slot: 0,
+            maximum_quantity: 5,
+            kind: 7,
+            price: 50,
+            owned: 2,
+            owned_marker: false,
+            enabled: true,
+        }],
+        1000,
+    );
+    window.send(message::OPEN);
+    window.send(11);
+    let mut snapshot = closed(PageStyle::default());
+    snapshot.windows.item_select = Some(window.publish());
+    let render = |art: &OverlayAssets| {
+        compose_presented(
+            art,
+            &snapshot,
+            None,
+            None,
+            &[None; 3],
+            DisplayMode::SixteenNine,
+        )
+    };
+    let native = render(&prepared)?;
+    let started = Instant::now();
+    prepared.attach_message_font(&MessageFontRequest {
+        mode: MessageFont::TektonPro,
+        path: Some(font_path.clone().into()),
+        ..Default::default()
+    });
+    let preparation_ms = started.elapsed().as_secs_f64() * 1000.;
+    assert_eq!(
+        prepared.message_font,
+        MessageFont::TektonPro,
+        "{}",
+        prepared.message_font_status
+    );
+    let mut original = assets(font);
+    original.item_card = Some(crate::item_window_draw::CampCardPage::load(
+        source.as_ref(),
+        original.build,
+    )?);
+    original.message_font = prepared.message_font;
+    original.message_font_cut = prepared.message_font_cut;
+    original.cell_scale = prepared.cell_scale;
+    original.cell_format = prepared.cell_format;
+    original.glyph_font = Some(Mutex::new(GlyphFont::load(
+        std::path::Path::new(&font_path),
+        prepared.message_font_cut,
+    )?));
+    let started = Instant::now();
+    let cold = render(&original)?;
+    let original_ms = started.elapsed().as_secs_f64() * 1000.;
+    prepared.item_card.as_ref().unwrap().texture_cache.clear();
+    let started = Instant::now();
+    let first = render(&prepared)?;
+    let first_ms = started.elapsed().as_secs_f64() * 1000.;
+    assert_eq!(
+        first.items, cold.items,
+        "prepared first menu changes glyph geometry"
+    );
+    assert_eq!(
+        first.images, cold.images,
+        "prepared first menu changes source/SDF pixels"
+    );
+    assert!(first.images.iter().any(|image| image.sdf.is_some()));
+    assert!(
+        !first
+            .diagnostics
+            .iter()
+            .any(|note| note.contains("glyph-missing"))
+    );
+    eprintln!(
+        "Selected Tekton first shop entry: font asset preparation {preparation_ms:.3}ms; original cold glyph composition {original_ms:.3}ms; prepared first composition {first_ms:.3}ms; {}",
+        prepared
+            .glyph_font
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .summary()
+    );
+
+    prepared.attach_message_font(&MessageFontRequest::default());
+    assert_eq!(prepared.message_font, MessageFont::GameGlyphs);
+    assert!(prepared.glyph_font.is_none());
+    let restored_native = render(&prepared)?;
+    assert_eq!(restored_native.items, native.items);
+    assert_eq!(
+        restored_native.images, native.images,
+        "game-glyphs changed after optional preparation"
+    );
+    Ok(())
+}
+
+#[test]
+fn original_usa_camp_tekton_parent_and_transition_fit_the_existing_texture_budget() -> io::Result<()>
+{
+    use crate::lycostate::research_state::{open_source_state, replay_source_step};
+    use lycoris_render::{font_glyphs::MessageFont, view::DisplayMode};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        path::Path,
+        time::Instant,
+    };
+    let Some(source) = super::tests::game_source_path() else {
+        return Ok(());
+    };
+    let Some(font_path) = std::env::var_os("LYCORIS_TEST_TEKTON_FONT") else {
+        return Ok(());
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("repository root");
+    let input = root.join("references/playtest3/playtests/sessions/session-1790995179428-3184-0/captures/capture-0003-manual.lycostate");
+    if !input.is_file() {
+        eprintln!("skipped: original Playtest3 Camp capture required");
+        return Ok(());
+    }
+    let before = std::fs::read(&input)?;
+    let (mut session, request, target) = open_source_state(&input, &source)?;
+    assert_eq!(target, 890, "original Camp input target");
+    let assets = OverlayAssets::load_with_font(
+        &source,
+        &MessageFontRequest {
+            mode: MessageFont::TektonPro,
+            path: Some(font_path.into()),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(
+        assets.message_font,
+        MessageFont::TektonPro,
+        "{}",
+        assets.message_font_status
+    );
+    let mode = if request.widescreen {
+        DisplayMode::SixteenNine
+    } else {
+        DisplayMode::FourThree
+    };
+    let ticks: BTreeSet<_> = (658..=670).chain(785..=797).chain(884..=890).collect();
+    let mut checked = 0;
+    let mut overlapping = 0;
+    let mut maximum = 0;
+    let mut maximum_tick = 0;
+    while session.tick().0 < target {
+        replay_source_step(&mut session, target)?;
+        let tick = session.tick().0;
+        if !ticks.contains(&tick) {
+            continue;
+        }
+        let lease = session
+            .latest()
+            .expect("original Run publishes its snapshot");
+        let snapshot = lease.snapshot();
+        let menu = snapshot.camp_menu.as_ref().expect("original Camp owner");
+        let personal = menu
+            .personal_facts
+            .as_ref()
+            .expect("original personal facts");
+        assert_eq!(personal.character, 1);
+        assert_eq!(personal.attacks.weapon_class, 3, "original Behemoth class");
+        let child = menu.status_personal.expect("original personal child");
+        overlapping += usize::from(child.tec.is_some() && child.info.departing.is_some());
+        let started = Instant::now();
+        let raster = assets.glyph_raster();
+        let mut composed = compose_presented(
+            &assets,
+            &snapshot.message,
+            session.world().talk.runtime.page(),
+            None,
+            &snapshot.fade,
+            mode,
+        )?;
+        let debug = crate::debug_text_draw::compose_debug_text(
+            &assets.font,
+            raster.as_ref(),
+            &snapshot.debug_text,
+            crate::debug_text_draw::DEBUG_TEXT_FIRST_SEQUENCE,
+            mode,
+        )?;
+        composed.items.extend(debug.items);
+        composed.images.extend(debug.images);
+        #[cfg(feature = "step2-debug")]
+        {
+            let frame = snapshot
+                .debug_menu
+                .as_ref()
+                .expect("original WorldTime/MapNum HUD owner");
+            assert!(frame.processing.is_some());
+            let (items, images) =
+                crate::debug_menu::compose(&assets.font, assets.debug_font.as_ref(), frame, mode)?;
+            assert!(!items.is_empty(), "original HUD contributes authored text");
+            composed.items.extend(items);
+            composed.images.extend(images);
+            if let (Some(frame), Some(font)) = (
+                snapshot.debug_free_camera.as_ref(),
+                assets.debug_font.as_ref(),
+            ) {
+                let (items, images) = crate::debug_free_camera::compose_hud(font, frame);
+                composed.items.extend(items);
+                composed.images.extend(images);
+            }
+        }
+        let page = assets.camp_menu.as_ref().expect("real Camp source");
+        page.validate_required_sources(menu, snapshot.camp_presentation.as_ref())?;
+        crate::camp_menu_draw::draw_full(
+            &mut composed.items,
+            &mut composed.images,
+            page,
+            assets.camp_items.as_ref(),
+            menu,
+            snapshot.camp_presentation.as_ref(),
+            mode,
+            &assets.font,
+            raster.as_ref(),
+            &mut composed.diagnostics,
+        )?;
+        crate::camp_items_draw::draw(
+            &mut composed.items,
+            &mut composed.images,
+            assets.camp_items.as_ref().expect("real equipment source"),
+            page,
+            assets.item_card.as_ref(),
+            menu,
+            mode,
+            &assets.font,
+            raster.as_ref(),
+            &mut composed.diagnostics,
+        )?;
+        assert!(
+            !composed
+                .diagnostics
+                .iter()
+                .any(|note| note.contains("unreadable")
+                    || note.contains("page-missing")
+                    || note.contains("not-drawn")),
+            "{tick}: {:?}",
+            composed.diagnostics
+        );
+        let used: BTreeSet<_> = composed
+            .items
+            .iter()
+            .filter_map(|item| item.texture.map(|texture| texture.key.id))
+            .collect();
+        let mut published = BTreeMap::<u64, &OverlayImage>::new();
+        for image in &composed.images {
+            if !used.contains(&image.key.id) {
+                continue;
+            }
+            if let Some(previous) = published.insert(image.key.id, image) {
+                assert_eq!(previous, image, "shared publication conflicts at {tick}");
+            }
+        }
+        let bytes: usize = published.values().map(|image| image.pixels.len() * 4).sum();
+        assert!(
+            bytes <= crate::overlay_pass::DEFAULT_TEXTURE_BUDGET,
+            "{tick}: full original parent/child/HUD needs {bytes} bytes, exceeding the unchanged GPU budget"
+        );
+        if bytes > maximum {
+            maximum = bytes;
+            maximum_tick = tick;
+        }
+        eprintln!(
+            "Original Camp Tekton tick={tick}: {} used images, {bytes} bytes, composition {:.3}ms",
+            published.len(),
+            started.elapsed().as_secs_f64() * 1000.
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 33);
+    assert_eq!(
+        overlapping, 14,
+        "the original route's departing-info/list overlap must be retained"
+    );
+    assert_eq!(std::fs::read(&input)?, before, "original evidence changed");
+    eprintln!(
+        "Original Camp Tekton: all33 source frames fit existing {} byte budget; maximum {maximum} bytes at tick{maximum_tick}; {overlapping} overlapping child Runs",
+        crate::overlay_pass::DEFAULT_TEXTURE_BUDGET
+    );
+    Ok(())
+}
+
 fn assets_with_obi(font: Font) -> io::Result<Option<OverlayAssets>> {
     let Some(path) = super::tests::game_source_path() else {
         return Ok(None);

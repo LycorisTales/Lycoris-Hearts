@@ -180,29 +180,36 @@ fn wait_script(kind: u8, flags: u16) -> Vec<Vec<u32>> {
 }
 
 #[test]
-fn strict_unresolved_vibration_wait_does_not_settle() -> io::Result<()> {
-    let mut strict = session(wait_script(8, 0), AccuracyPolicy::Strict)?;
-    strict.run()?;
-    let before = strict.interpreter().slot(0).unwrap().triggers;
-    let error = strict
-        .run()
-        .expect_err("unowned vibration wait cannot settle in Strict");
-    let fault = unsupported(&error);
-    assert_eq!(fault.finding, "SC17");
-    assert_eq!(fault.opcode, Some(3));
-    assert_eq!(fault.tick, 2);
-    assert_eq!(strict.tick().0, 1);
-    assert!(!strict.interpreter().flags.get(504));
-    assert_eq!(strict.interpreter().slot(0).unwrap().triggers, before);
-    assert!(before.iter().flatten().any(|record| record.kind == 8));
+fn owned_vibration_wait_observes_task9_stop_on_the_following_run() -> io::Result<()> {
+    use lycoris_engine::vibration::{MotorPair, VibState};
 
-    let mut preview = session(wait_script(8, 0), AccuracyPolicy::Preview)?;
-    preview.run()?;
-    preview.run()?;
-    assert!(
-        preview.interpreter().flags.get(504),
-        "preview's explicit unresolved-wait policy settles it"
-    );
+    for accuracy in [AccuracyPolicy::Strict, AccuracyPolicy::Preview] {
+        // Direct Play and the wait are admitted together; task9 follows scripts.
+        let mut commands = vec![vec![header(0x83, 1, 0, true), 0x0002_00c8]];
+        commands.extend(wait_script(8, 0));
+        let mut session = session(commands, accuracy)?;
+        session.run()?;
+        let waiting = session.interpreter().slot(0).unwrap().triggers;
+        assert!(waiting.iter().flatten().any(|record| record.kind == 8));
+        assert_eq!(session.world().vibration.player.state, VibState::Playing);
+        assert_eq!(
+            session.world().vibration.requested_pair(),
+            MotorPair::default()
+        );
+
+        session.run()?;
+        assert_eq!(session.world().vibration.player.state, VibState::Playing);
+        assert!(!session.interpreter().flags.get(504));
+        assert_eq!(session.interpreter().slot(0).unwrap().triggers, waiting);
+        session.run()?;
+        assert_eq!(session.world().vibration.player.state, VibState::Stopped);
+        assert!(!session.interpreter().flags.get(504));
+        assert_eq!(session.interpreter().slot(0).unwrap().triggers, waiting);
+
+        session.run()?;
+        assert!(session.interpreter().flags.get(504));
+        assert!(session.accuracy_stop().is_none());
+    }
     Ok(())
 }
 

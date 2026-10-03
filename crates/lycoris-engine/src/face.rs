@@ -1212,6 +1212,29 @@ impl FaceWorld {
         voice: &mut dyn FaceVoice,
         mut admitted: impl FnMut(ActorId) -> bool,
     ) {
+        let weighted = self.run_admitted_inner(sync, voice, &mut admitted);
+        self.finish_actor_run(weighted);
+    }
+    pub(crate) fn run_actor(
+        &mut self,
+        sync: f32,
+        voice: &mut dyn FaceVoice,
+        actor: ActorId,
+        mut admitted: impl FnMut(ActorId) -> bool,
+    ) -> bool {
+        self.run_admitted_inner(sync, voice, &mut |id| id == actor && admitted(id))
+    }
+    pub(crate) fn finish_actor_run(&mut self, weighted: bool) {
+        if weighted {
+            self.stats.ticks_with_weights = self.stats.ticks_with_weights.saturating_add(1);
+        }
+    }
+    fn run_admitted_inner(
+        &mut self,
+        sync: f32,
+        voice: &mut dyn FaceVoice,
+        admitted: &mut dyn FnMut(ActorId) -> bool,
+    ) -> bool {
         self.controls
             .sort_by_key(|(id, _)| (id.index, id.generation));
         let previous = std::mem::take(&mut self.publication.actors);
@@ -1260,9 +1283,7 @@ impl FaceWorld {
                 texture_frames: frames,
             });
         }
-        if any_weight {
-            self.stats.ticks_with_weights = self.stats.ticks_with_weights.saturating_add(1);
-        }
+        any_weight
     }
 
     /// The publication the last [`Self::run`] produced.

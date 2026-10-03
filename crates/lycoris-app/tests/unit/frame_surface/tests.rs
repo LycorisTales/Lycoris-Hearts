@@ -5,6 +5,73 @@ use super::{
 use std::collections::VecDeque;
 
 #[test]
+fn live_resize_waits_for_latest_extent_without_same_size_starvation() {
+    use super::{RESIZE_SETTLE, SurfaceResize};
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut resize = SurfaceResize::new(1280, 720);
+    assert!(resize.ready(start));
+    assert!(!resize.request(1280, 720, start));
+    assert!(resize.request(1400, 800, start));
+    assert!(!resize.ready(start + RESIZE_SETTLE - Duration::from_millis(1)));
+    let later = start + Duration::from_millis(100);
+    assert!(resize.request(1500, 850, later));
+    assert!(!resize.ready(start + RESIZE_SETTLE));
+    assert!(!resize.request(1500, 850, later + Duration::from_millis(100)));
+    assert!(resize.ready(later + RESIZE_SETTLE));
+    assert_eq!(resize.requested, [1500, 850]);
+}
+
+#[test]
+fn minimized_surface_stays_suspended_until_a_nonzero_restore_settles() {
+    use super::{RESIZE_SETTLE, SurfaceResize};
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut resize = SurfaceResize::new(1280, 720);
+    resize.request(0, 0, start);
+    let restored = start + Duration::from_secs(60);
+    assert!(!resize.ready(restored));
+    resize.request(1280, 0, restored);
+    assert!(!resize.ready(restored + RESIZE_SETTLE));
+    resize.request(1280, 720, restored);
+    assert!(!resize.ready(restored));
+    assert!(resize.ready(restored + RESIZE_SETTLE));
+    assert!(!SurfaceResize::new(0, 720).ready(start));
+}
+
+#[test]
+fn continuous_resize_cannot_starve_presentation_or_spend_restore_deadline() {
+    use super::{RESIZE_MAX_DELAY, RESIZE_SETTLE, SurfaceResize};
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut resize = SurfaceResize::new(1280, 720);
+    for step in 0..6 {
+        let at = start + Duration::from_millis(step * 100);
+        resize.request(1300 + step as u32, 720, at);
+    }
+    assert!(resize.ready(start + RESIZE_MAX_DELAY));
+    resize.applied();
+    resize.request(1400, 800, start + RESIZE_MAX_DELAY);
+    assert!(!resize.ready(start + RESIZE_MAX_DELAY));
+    resize.request(0, 0, start + RESIZE_MAX_DELAY);
+    let restored = start + Duration::from_secs(60);
+    resize.request(1400, 800, restored);
+    assert!(!resize.ready(restored));
+    assert!(resize.ready(restored + RESIZE_SETTLE));
+}
+
+#[test]
+fn manual_readback_bounds_apply_to_actual_resized_surface_dimensions() -> Result<(), String> {
+    assert_eq!(super::manual_readback_size(1280, 720)?, 1280 * 720 * 4);
+    assert_eq!(super::manual_readback_size(65, 2)?, 1024);
+    assert!(super::manual_readback_size(0, 720).is_err());
+    assert!(super::manual_readback_size(1280, 0).is_err());
+    assert!(super::manual_readback_size(8192, 8192).is_err());
+    assert!(super::manual_readback_size(u32::MAX, 1).is_err());
+    Ok(())
+}
+
+#[test]
 fn accuracy_pause_capture_replaces_unreachable_exact_ticks_and_needs_no_picture() {
     let request = |tick, accuracy_pause| WindowCapture {
         path: format!("tick-{tick}.png").into(),

@@ -42,13 +42,16 @@ use std::{
 
 mod actor_material_gap;
 mod actor_particles;
+mod background_globals;
 mod background_nodes;
+mod bgm_work;
 #[cfg(feature = "step2-debug")]
 mod debug_tools;
 #[cfg(test)]
 #[path = "../tests/unit/dialogue_source_tests.rs"]
 mod dialogue_source_tests;
 mod dnal_height;
+mod fall_ground;
 mod field_landscape;
 mod field_motion;
 mod fog;
@@ -58,6 +61,7 @@ mod link_frame;
 pub mod map_object_animation;
 mod map_particles;
 pub mod map_preparation;
+pub mod native_visual;
 #[cfg(test)]
 #[path = "../tests/unit/p06_travel_source_tests.rs"]
 mod p06_travel_source_tests;
@@ -89,6 +93,7 @@ const VOICE_BODY_LIMIT: u64 = 64 * 1024 * 1024;
 // ---------------------------------------------------------------------------
 
 pub struct EventFiles {
+    retained_archives: BTreeMap<(bool, u32, u32), Arc<[u8]>>,
     index: Vec<u8>,
     low: Vec<u8>,
     high: Vec<u8>,
@@ -111,6 +116,7 @@ impl EventFiles {
         let low_bytes = source.size(DiskIndex(186)).unwrap_or(0);
         let high_bytes = source.size(DiskIndex(187)).unwrap_or(0);
         Ok(Self {
+            retained_archives: BTreeMap::new(),
             index,
             low: Vec::new(),
             high: Vec::new(),
@@ -170,6 +176,8 @@ impl EventFiles {
             return Ok(None);
         }
         let bytes = source.read_range(self.disk(high), span.start, span.end - span.start)?;
+        self.retained_archives
+            .retain(|(bank, owner, _), _| *bank != high || *owner == file);
         if high {
             self.high = bytes;
             self.high_file = Some(file);
@@ -266,7 +274,25 @@ impl EventFiles {
         if bytes.get(..4) != Some(b"EVD\x01") {
             return Ok(None);
         }
-        Ok(Some(Arc::from(bytes)))
+        let payload = Arc::from(bytes);
+        let key = (high, file, script);
+        if !self.retained_archives.contains_key(&key) {
+            let retained = self
+                .retained_archives
+                .values()
+                .map(|a| a.len())
+                .sum::<usize>();
+            if retained.saturating_add(inner.len()) > 64 * 1024 * 1024
+                || self.retained_archives.len() >= 4096
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    "retained event archives exceed vibration source admission budget",
+                ));
+            }
+            self.retained_archives.insert(key, Arc::from(inner));
+        }
+        Ok(Some(payload))
     }
 }
 
@@ -567,6 +593,7 @@ const NODE_LIMIT: usize = 65_536;
 /// engine behaviour.**
 struct LandscapeCache {
     bytes: Arc<Vec<u8>>,
+    geometry_digest: [u8; 32],
     /// Complete immutable normal-triangle census; visibility is deliberately
     /// ignored. USA 2B3B00 copies triangle+8, 273234 preserves its exit byte.
     exit_contacts: u64,
@@ -582,6 +609,7 @@ impl Clone for LandscapeCache {
     fn clone(&self) -> Self {
         Self {
             bytes: self.bytes.clone(),
+            geometry_digest: self.geometry_digest,
             exit_contacts: self.exit_contacts,
             states: self.authored.to_vec(),
             authored: self.authored.clone(),
@@ -837,6 +865,8 @@ pub struct SourceAssets {
     /// stamped into `PreparedIdentity`. Direct fixture providers have no
     /// source-qualified initializer until their caller supplies one.
     source_revision: Option<String>,
+    /// Immutable BGM catalog/tables/body preparation; numeric work is service-owned.
+    bgm_factory: Option<bgm_work::BgmSourceFactory>,
     preparation_client: Option<preparation_service::Client>,
     preparation_interests: Vec<(u32, preparation_service::Priority)>,
     preparation_displayed: Option<u32>,
@@ -912,6 +942,7 @@ pub struct SourceAssets {
     /// One map's slot-5 landscape, decoded at most once each.
     map_exits: BTreeMap<u32, Vec<lycoris_engine::field_transition::ExitRecord>>,
     landscapes: BTreeMap<u32, Option<LandscapeCache>>,
+    map_ground: BTreeMap<u32, fall_ground::PreparedMetadata>,
     /// What preparing a trigger-map row's launching map cost and reported
     /// (`EventAssets::trigger_map_entry`). Host accounting only; no Run reads
     /// it.
@@ -935,6 +966,9 @@ pub struct SourceAssets {
     map_animation_sections: BTreeMap<u32, Option<map_object_animation::Sections>>,
 
     map_fog_colours: BTreeMap<u32, Option<fog::PreparedFogColour>>,
+    map_rbad: BTreeMap<u32, lycoris_engine::world::background_global::PreparedRbad>,
+    map_phase_consumers: BTreeMap<u32, Arc<background_globals::PhaseConsumers>>,
+    map_vibration: BTreeMap<u32, lycoris_engine::world::vibration::PreparedVibMember>,
 
     actor_particles: BTreeMap<
         actor_particles::ActorPackKey,
@@ -1380,6 +1414,7 @@ impl SourceAssets {
             && self.map_exits.contains_key(&map)
             && self.map_scripts.contains_key(&map)
             && self.landscapes.contains_key(&map)
+            && self.map_ground.contains_key(&map)
             && self.scene_cameras.contains_key(&map)
             && self.map_particles.contains_key(&map)
             && self.map_winds.contains_key(&map)
@@ -1387,6 +1422,9 @@ impl SourceAssets {
             && self.map_object_animations.contains_key(&map)
             && self.map_animation_sections.contains_key(&map)
             && self.map_fog_colours.contains_key(&map)
+            && self.map_rbad.contains_key(&map)
+            && self.map_phase_consumers.contains_key(&map)
+            && self.map_vibration.contains_key(&map)
             && self
                 .landscapes
                 .get(&map)
@@ -1438,6 +1476,7 @@ impl SourceAssets {
         retain!(
             map_scripts,
             landscapes,
+            map_ground,
             scene_cameras,
             map_particles,
             map_winds,
@@ -1445,6 +1484,9 @@ impl SourceAssets {
             map_object_animations,
             map_animation_sections,
             map_fog_colours,
+            map_rbad,
+            map_phase_consumers,
+            map_vibration,
             map_rails,
             map_exits
         );
@@ -1511,6 +1553,7 @@ impl SourceAssets {
             .unwrap_or(GameBuild::Unknown);
         let mut assets = Self::new(source, build)?;
         assets.source_revision = Some(revision.clone());
+        assets.bgm_factory = bgm_work::BgmSourceFactory::for_game(path, build);
         Ok((assets, build, revision))
     }
 
@@ -1717,6 +1760,7 @@ impl SourceAssets {
             prepared_packing_files: BTreeMap::new(),
             packing_files: lycoris_engine::world::packing_files::PackingFiles::default(),
             source_revision: None,
+            bgm_factory: None,
             preparation_client: None,
             preparation_interests: Vec::new(),
             preparation_displayed: None,
@@ -1751,6 +1795,7 @@ impl SourceAssets {
             party_name_sort: None,
             map_exits: BTreeMap::new(),
             landscapes: BTreeMap::new(),
+            map_ground: BTreeMap::new(),
             trigger_map_prewarm: PrewarmReport::default(),
             scene_cameras: BTreeMap::new(),
             map_rails: BTreeMap::new(),
@@ -1764,6 +1809,9 @@ impl SourceAssets {
             map_object_animations: BTreeMap::new(),
             map_animation_sections: BTreeMap::new(),
             map_fog_colours: BTreeMap::new(),
+            map_rbad: BTreeMap::new(),
+            map_phase_consumers: BTreeMap::new(),
+            map_vibration: BTreeMap::new(),
             actor_particles: BTreeMap::new(),
             actor_node_trees: BTreeMap::new(),
             look: BTreeMap::new(),
@@ -2434,6 +2482,7 @@ impl SourceAssets {
         }
         drop(landscape);
         Ok(Some(LandscapeCache {
+            geometry_digest: fall_ground::hash_bytes(&bytes),
             bytes: Arc::new(bytes),
             exit_contacts,
             authored: states.clone().into(),
@@ -2897,6 +2946,45 @@ fn kods_member_slice(bytes: &[u8], member: u32) -> io::Result<Option<&[u8]>> {
 }
 
 impl EventAssets for SourceAssets {
+    fn prepared_map_vibration(
+        &mut self,
+        map: u32,
+    ) -> io::Result<Option<lycoris_engine::world::vibration::PreparedVibMember>> {
+        Ok(self.map_vibration.get(&map).cloned())
+    }
+    fn retained_event_archive(&self, file: i32, script: u32) -> Option<Arc<[u8]>> {
+        if file < 0 {
+            return None;
+        }
+        self.files
+            .retained_archives
+            .get(&(file & 0x8000 != 0, (file & 0x7fff) as u32, script))
+            .cloned()
+    }
+    fn bgm_service_port(
+        &mut self,
+    ) -> io::Result<Option<Arc<dyn lycoris_engine::bgm_service::BgmServicePort>>> {
+        self.bgm_factory
+            .as_mut()
+            .map(|factory| factory.service())
+            .transpose()
+            .map(Option::flatten)
+    }
+    fn prepare_bgm_source(
+        &mut self,
+        music: u32,
+    ) -> io::Result<Option<lycoris_engine::bgm_source::BgmPreparedAdmission>> {
+        let Self {
+            bgm_factory,
+            source,
+            source_revision,
+            ..
+        } = self;
+        match bgm_factory {
+            Some(factory) => factory.prepare(source.as_ref(), music, source_revision.as_deref()),
+            None => Ok(None),
+        }
+    }
     #[cfg(feature = "step2-debug")]
     fn debug_map_exists(&mut self, map: u16) -> io::Result<bool> {
         Ok(self
@@ -3247,6 +3335,9 @@ impl EventAssets for SourceAssets {
         {
             missing.push("landscape scene binding");
         }
+        if !self.map_ground.contains_key(&map) {
+            missing.push("native ground archive metadata");
+        }
         if !self.map_scripts.contains_key(&map) {
             missing.push("scripts");
         }
@@ -3263,6 +3354,15 @@ impl EventAssets for SourceAssets {
         }
         if !self.map_fog_colours.contains_key(&map) {
             missing.push("FogColor");
+        }
+        if !self.map_rbad.contains_key(&map) {
+            missing.push("raw RBAD metadata");
+        }
+        if !self.map_phase_consumers.contains_key(&map) {
+            missing.push("background phase consumers");
+        }
+        if !self.map_vibration.contains_key(&map) {
+            missing.push("background vibration root member7");
         }
         if !self.scene_cameras.contains_key(&map) {
             missing.push("FSS cameras");
@@ -4066,6 +4166,7 @@ impl EventAssets for SourceAssets {
 
                     ground_effect: block[0x08] & 0x10 != 0,
                     ground_sound_flags: block[0x0B],
+                    option_class: block[0x09] & 0x10 != 0,
                 },
             })
         });
@@ -5002,6 +5103,63 @@ impl EventAssets for SourceAssets {
         })
     }
 
+    fn prepared_background_rbad(
+        &mut self,
+        map: u32,
+    ) -> io::Result<Option<lycoris_engine::world::background_global::PreparedRbad>> {
+        Ok(self.map_rbad.get(&map).cloned())
+    }
+    fn admit_background_environment(
+        &mut self,
+        map: u32,
+        phases: lycoris_engine::world::background_global::EnvironmentPhases,
+        phase_changes: bool,
+    ) -> io::Result<()> {
+        let prepared = self.map_phase_consumers.get(&map).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("map {map} background phase controllers are unprepared"),
+            )
+        })?;
+        prepared.validate(phases, phase_changes).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("map {map} background phase admission: {error}"),
+            )
+        })
+    }
+    fn sample_map_fog_colour_at_frame(
+        &mut self,
+        map: u32,
+        frame: f32,
+    ) -> io::Result<Option<[f32; 3]>> {
+        self.sample_map_fog_colour_at_optional_frame(map, Some(frame))
+    }
+    fn sample_map_fog_colour_at_optional_frame(
+        &mut self,
+        map: u32,
+        frame: Option<f32>,
+    ) -> io::Result<Option<[f32; 3]>> {
+        let prepared = self.map_fog_colours.get(&map).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("map {map} FogColor is unprepared"),
+            )
+        })?;
+        prepared
+            .as_ref()
+            .map(|channel| {
+                let frame = frame.ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "RBAD GetPlayingAnimationFrame(0) owner is unavailable for FogColor",
+                    )
+                })?;
+                channel.sample_at_frame(frame)
+            })
+            .transpose()
+    }
+
     fn sample_map_fog_colour(&mut self, map: u32, day_ticks: u32) -> io::Result<Option<[f32; 3]>> {
         let prepared = self.map_fog_colours.get(&map).ok_or_else(|| {
             io::Error::new(
@@ -5092,11 +5250,30 @@ impl EventAssets for SourceAssets {
         let Some(cache) = cache else {
             return Ok(());
         };
-        if cache.runtime_owner == Some(resource) {
+        if cache.runtime_owner == Some(resource) && runtime.is_none() {
             return Ok(());
         }
         if let Some(saved) = runtime {
             saved.validate_bounds()?;
+            if let Some(source) = saved.ground_source {
+                let current = self
+                    .map_ground
+                    .get(&resource.map)
+                    .copied()
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "restored terrain content metadata is unprepared",
+                        )
+                    })?
+                    .identity(resource)?;
+                if source != current {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "restored terrain content differs from prepared source",
+                    ));
+                }
+            }
             if saved.resource != resource || saved.groups.len() != cache.states.len() {
                 return Err(io::Error::other(
                     "restored terrain resource/group identity mismatch",
@@ -5140,6 +5317,13 @@ impl EventAssets for SourceAssets {
                 "terrain capture has no selected native owner",
             ));
         }
+        let source = self
+            .map_ground
+            .get(&out.resource.map)
+            .copied()
+            .map(|metadata| metadata.identity(out.resource))
+            .transpose()?;
+        out.ground_source = source;
         out.groups.clear();
         out.groups.extend(cache.states.iter().map(|state| {
             lycoris_engine::world::field_landscape::Group {
@@ -5264,6 +5448,45 @@ impl EventAssets for SourceAssets {
             // `this+0x1438`: the nearest accepted kind-2 camera triangle.
             camera_payload: selection.camera_payload,
         }))
+    }
+
+    fn prepare_native_fall_ground(
+        &mut self,
+        binding: lycoris_engine::world::fall_ground::GroundBinding,
+        runtime: Option<&lycoris_engine::world::field_landscape::Runtime>,
+        frame: &lycoris_engine::world::fall_ground::GroundFrame,
+    ) -> io::Result<Box<dyn lycoris_engine::world::fall_ground::PreparedGroundSource>> {
+        fall_ground::snapshot(self, binding, runtime, frame)
+    }
+
+    fn prepared_ground_admission(
+        &mut self,
+        binding: lycoris_engine::world::fall_ground::GroundBinding,
+    ) -> io::Result<lycoris_engine::world::fall_ground::GroundAdmission> {
+        fall_ground::admission(self, binding)
+    }
+
+    fn native_ground_height(
+        &mut self,
+        map: Option<u32>,
+        point: [f32; 3],
+    ) -> io::Result<Option<lycoris_engine::world::fall_ground::NativeHeight>> {
+        fall_ground::collision_height(self, map, point)
+    }
+
+    fn prepared_ground_identity(
+        &mut self,
+        binding: lycoris_engine::world::fall_ground::GroundBinding,
+    ) -> io::Result<Option<lycoris_engine::world::fall_ground::GroundSourceIdentity>> {
+        fall_ground::admission(self, binding)?;
+        binding
+            .resource
+            .and_then(|resource| {
+                self.map_ground
+                    .get(&resource.map)
+                    .map(|metadata| metadata.identity(resource))
+            })
+            .transpose()
     }
 
     fn orbit_camera_cross_line(

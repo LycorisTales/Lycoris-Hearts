@@ -1,10 +1,12 @@
 pub mod ambient;
+pub mod antialias_copy;
 pub mod blend;
 pub mod block_filter;
 pub mod bucket;
 pub mod depth_of_field;
 pub mod fog;
 pub mod font_glyphs;
+pub mod fresnel;
 pub mod lighting;
 pub mod map_material;
 pub mod map_pose;

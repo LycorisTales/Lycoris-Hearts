@@ -1,6 +1,86 @@
 use super::movie_cycle_failure;
 
 #[test]
+fn native_history_capture_is_opt_in_and_keeps_the_window_requests() {
+    use clap::Parser;
+    assert!(super::Args::try_parse_from(["lycoris-game", "--capture-native-history"]).is_err());
+    for native in [false, true] {
+        let mut argv = vec![
+            "lycoris-game",
+            "--capture-ticks",
+            "7,7,8",
+            "--capture-dir",
+            "captures",
+        ];
+        if native {
+            argv.push("--capture-native-history");
+        }
+        let game = super::Game::with_settings(
+            super::Args::try_parse_from(argv).unwrap(),
+            crate::settings_service::SettingsService::from_settings(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            ),
+        );
+        assert_eq!(
+            game.captures
+                .iter()
+                .map(|request| request.tick)
+                .collect::<Vec<_>>(),
+            [7, 8]
+        );
+        assert_eq!(
+            game.captures[0].path,
+            std::path::Path::new("captures/tick-000007.png")
+        );
+        if native {
+            assert_eq!(
+                game.native_history_captures
+                    .iter()
+                    .map(|request| request.tick)
+                    .collect::<Vec<_>>(),
+                [7, 8]
+            );
+            assert_eq!(
+                game.native_history_captures[0].path,
+                std::path::Path::new("captures/tick-000007.native-h.png")
+            );
+        } else {
+            assert!(game.native_history_captures.is_empty());
+        }
+    }
+}
+
+#[test]
+fn game_backend_option_is_explicit_and_defaults_to_existing_auto_policy() {
+    use crate::backend_selection::BackendRequest;
+    use clap::Parser;
+    assert_eq!(
+        super::Args::try_parse_from(["lycoris-game"])
+            .unwrap()
+            .backend,
+        BackendRequest::Auto
+    );
+    for (name, expected) in [
+        ("dx12", BackendRequest::Dx12),
+        ("vulkan", BackendRequest::Vulkan),
+    ] {
+        let args = super::Args::try_parse_from(["lycoris-game", "--backend", name]).unwrap();
+        let game = super::Game::with_settings(
+            args,
+            crate::settings_service::SettingsService::from_settings(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            ),
+        );
+        assert_eq!(game.backend, expected);
+    }
+    assert!(super::Args::try_parse_from(["lycoris-game", "--backend", "unknown"]).is_err());
+}
+
+#[test]
 fn supplied_sources_transition_on_the_same_game_and_retire_old_validation() -> std::io::Result<()> {
     use crate::audio_language::AudioLanguage;
     use crate::settings_service::{SettingsCaller, SettingsOverrides, SettingsService};

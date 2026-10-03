@@ -61,13 +61,9 @@ impl World {
                 "current character deleted or replaced during global script detach cleanup",
             ));
         }
-        if self.stats.family_seen[super::family_index(CommandFamily::Vibration)] != 0 {
-            self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new(
-                "MA01",
-                format!("character {character} variant {variant} detach cannot resolve pad-vibration sequence ownership after a vibration request"),
-                self.tick,
-            ), "vibration producers were not applied in preview; omit unowned motor cleanup and continue script/talk/movement/animation detach")?;
-        }
+        // StopScript cleanup may replace the player; native matching follows it.
+        self.vibration
+            .stop_character_descriptor(character, variant)?;
 
         let talk_identity = (u32::from(variant) << 16) | u32::from(character);
         if self.talk_resources.slot(0).is_some_and(|slot| {
@@ -186,9 +182,9 @@ impl World {
 
     /// Character::DetachData2A2360; actor slots and animation links are not
     /// destroyed by this model-only routine. Manager callbacks are separate.
-    pub(super) fn detach_actor_model(&mut self, id: ActorId) -> bool {
+    pub(super) fn detach_actor_model(&mut self, id: ActorId) -> io::Result<bool> {
         if self.actors.get(id).is_none() {
-            return false;
+            return Ok(false);
         }
 
         let mut detached = vec![id];
@@ -224,32 +220,38 @@ impl World {
         }
         let actor = self.actors.get(id).unwrap();
         if !actor.data_attached {
-            return false;
+            return Ok(false);
         } // native handler-null return
-        if let Some(source) = actor.clone_of {
-            let next = actor.clone_next;
+        let clone_source = actor.clone_of;
+        if clone_source.is_none() {
+            // Native repeatedly re-reads the head; successful child detach pops it.
+            for _ in 0..crate::actors::ACTOR_SLOTS {
+                let Some(clone) = self.actors.get(id).and_then(|actor| actor.clone_next) else {
+                    break;
+                };
+                if !self.detach_actor_model(clone)? {
+                    break;
+                }
+            }
+        }
+        self.retire_actor_particle_tree(id)?;
+        // Keep a failed child's handler reachable from the master. Retrying
+        // detach must revisit its owned tree rather than orphan it.
+        if let Some(source) = clone_source {
+            let next = self.actors.get(id).unwrap().clone_next;
             if let Some(origin) = self.actors.get_mut(source) {
                 origin.clone_next = next;
             }
             let actor = self.actors.get_mut(id).unwrap();
             actor.clone_of = None;
             actor.clone_next = None;
-        } else {
-            // Native repeatedly re-reads the head; successful child detach pops it.
-            for _ in 0..crate::actors::ACTOR_SLOTS {
-                let Some(clone) = self.actors.get(id).and_then(|actor| actor.clone_next) else {
-                    break;
-                };
-                if !self.detach_actor_model(clone) {
-                    break;
-                }
-            }
         }
         let actor = self.actors.get_mut(id).unwrap();
+        actor.detach_move_collision_option_classes()?;
         actor.data_attached = false;
         actor.invalidate_model_facts();
         self.faces.detach_model(id);
-        true
+        Ok(true)
     }
 
     pub(crate) fn remove_actor(&mut self, id: ActorId) -> io::Result<bool> {
@@ -279,7 +281,7 @@ impl World {
                 true,
             )?;
             self.detach_shared_actor_model_resource(target);
-            self.detach_actor_model(target);
+            self.detach_actor_model(target)?;
             // Dedicated loadcheck detach callback2808F0 precedes the other
             // submanager callbacks and has no character-clone guard.
             self.detach_actor_action(target);
@@ -399,3 +401,7 @@ impl World {
 #[cfg(test)]
 #[path = "../../tests/unit/world/action_files/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/action_files/fall_lifetime_tests.rs"]
+mod fall_lifetime_tests;

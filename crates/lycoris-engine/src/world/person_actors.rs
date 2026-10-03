@@ -433,6 +433,34 @@ impl World {
         self.run_person_map_membership(assets, interpreter, number, 1)
     }
 
+    fn person_character_is_loading(&self, id: crate::actors::ActorId) -> bool {
+        let Some(actor) = self.actors.get(id) else {
+            return false;
+        };
+        // USA CCharaLoadCheckManager::IsLoading280610 masks to the model,
+        // action, and eight animation owners. Action bindings store bit1
+        // separately from the shared model/animation load-check word.
+        let pending = |actor: &crate::actors::Actor| {
+            actor
+                .shared_model_load
+                .is_some_and(|bits| bits & 0x3ff != 0)
+                || self
+                    .action_bindings
+                    .get(&actor.id)
+                    .is_some_and(|binding| binding.pending)
+        };
+        if pending(actor) {
+            return true;
+        }
+        // USA CCharacterManager::IsLoading281130 also walks actors whose
+        // native packed identity names this person as their owner.
+        let owner = (actor.number << 8) | (actor.packed & 255);
+        actor.number < 305
+            && self.actors.iter().any(|related| {
+                related.packed & 0x0fff_ff00 == owner & 0x0fff_ff00 && pending(related)
+            })
+    }
+
     pub(crate) fn run_person_actor_entry(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -444,14 +472,21 @@ impl World {
         };
         let phase = p.phase;
         if phase == 1 {
-            // Native ActRun asks the actor load-check owner; elapsed Preview
-            // time cannot release an action file that is still pending.
-            let action_pending = self
+            // USA ActRun38B3F4/38B450 checks the person's full load-check
+            // owner and both explicit includes before starting its action.
+            let actor_pending = self
                 .actors
                 .find(u32::from(number), 0)
-                .and_then(|id| self.action_bindings.get(&id))
-                .is_some_and(|binding| binding.pending);
-            if action_pending
+                .is_some_and(|id| self.person_character_is_loading(id));
+            let include_pending = p.includes.iter().any(|packed| {
+                *packed != 0
+                    && self
+                        .actors
+                        .find(packed & 65535, (packed >> 16) & 255)
+                        .is_some_and(|id| self.person_character_is_loading(id))
+            });
+            if actor_pending
+                || include_pending
                 || self.policy.unowned_loading_bits_hold
                 || self.tick() < p.actor_ready_tick
                 || self.person_current_map() != p.map

@@ -1,6 +1,19 @@
 const SLOTS: usize = 20;
 const NEW_ALPHA: u8 = 0x26;
 
+/// EE `cvt.w.s` truncates a finite float to signed32 before the cursor stores
+/// its low signed halfword. Nonfinite geometry has no qualified native owner.
+pub fn native_cursor_halfword(value: f32) -> Option<i16> {
+    value.is_finite().then(|| value as i32 as i16)
+}
+
+pub fn native_cursor_position(position: [f32; 2]) -> Option<[i16; 2]> {
+    Some([
+        native_cursor_halfword(position[0])?,
+        native_cursor_halfword(position[1])?,
+    ])
+}
+
 /// USA31EDC0 rekeys target/current at the remaining duration, then 31EE34
 /// subtracts sync before evaluating the two zero-tangent controllers.
 pub fn moving_position(current: [f32; 2], target: [f32; 2], remaining: f32, sync: f32) -> [f32; 2] {
@@ -128,9 +141,15 @@ impl CampOrbit {
     /// and initializes only the remembered coordinate. Hidden presentation
     /// does not reset this owner; deletion/recreation constructs a new one.
     pub fn run(&mut self, position: Option<[f32; 2]>, has_stop: bool) {
+        let point = match position {
+            Some(position) => match native_cursor_position(position) {
+                Some(point) => Some(point),
+                None => return,
+            },
+            None => None,
+        };
         self.orbit.decay();
-        let Some(position) = position else { return };
-        let point = position.map(|v| v.round_ties_even() as i32 as i16);
+        let Some(point) = point else { return };
         match self.previous {
             None if has_stop => self.previous = Some(point),
             Some(previous) => {
@@ -174,8 +193,7 @@ impl CampCursor {
             .map(|position| position.map(f32::from_bits))
     }
     pub fn draw_position(&self) -> Option<[i16; 2]> {
-        self.position()
-            .map(|position| position.map(|v| v.round_ties_even() as i32 as i16))
+        self.position().and_then(native_cursor_position)
     }
     pub fn moving(&self) -> bool {
         f32::from_bits(self.remaining_bits) > 0.0
@@ -189,6 +207,29 @@ impl CampCursor {
     }
 
     pub fn run_scrolling(&mut self, stop: Option<(u32, [f32; 2])>, sync: f32, scrolling: bool) {
+        if !sync.is_finite()
+            || stop.is_some_and(|(_, position)| native_cursor_position(position).is_none())
+            || self
+                .position()
+                .is_some_and(|position| native_cursor_position(position).is_none())
+            || !f32::from_bits(self.remaining_bits).is_finite()
+            || !self.line_clock().is_finite()
+        {
+            return;
+        }
+        let mut next = *self;
+        next.run_admitted(stop, sync, scrolling);
+        if next
+            .position()
+            .is_none_or(|position| native_cursor_position(position).is_some())
+            && f32::from_bits(next.remaining_bits).is_finite()
+            && next.line_clock().is_finite()
+        {
+            *self = next;
+        }
+    }
+
+    fn run_admitted(&mut self, stop: Option<(u32, [f32; 2])>, sync: f32, scrolling: bool) {
         let was_scrolling = self.scrolling;
         self.scrolling = scrolling && self.stop.is_some() && stop.is_some();
         if self.scrolling {

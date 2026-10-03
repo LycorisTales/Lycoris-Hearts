@@ -61,6 +61,10 @@ static PLAYBACK_SESSIONS_STARTED: AtomicUsize = AtomicUsize::new(0);
 
 /// Bounded control state for the game shell; no report/history vectors.
 pub struct GameControlStatus {
+    pub generation: lycoris_core::SessionGeneration,
+    pub epoch: u64,
+    pub motor_publication: Option<crate::simulation_worker::MotorPublication>,
+    pub native_vibration: Option<bool>,
     pub input_context: lycoris_engine::pad::InputContext,
     pub battle_transition_sequence: u64,
     pub battle_unavailable: bool,
@@ -71,6 +75,9 @@ pub struct GameControlStatus {
     pub phase: PlaybackPhase,
     pub unsupported_pause: Option<String>,
     pub tick: Tick,
+    /// Displayed map sampled from the World at this completed boundary.
+    pub boundary_map: Option<u32>,
+    pub boundary_map_tick: Option<Tick>,
     pub preparation_pending: bool,
     pub first_picture_pending: Option<Tick>,
 }
@@ -510,6 +517,17 @@ impl PlaybackRuntime {
             .complete_settings(request, outcome)
             .map_err(|error| error.to_string())
     }
+
+    pub fn complete_settings_with_vibration(
+        &self,
+        request: lycoris_engine::world::game_mode::CampSettingsRequest,
+        outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
+        vibration: Option<lycoris_engine::world::game_mode::NativeVibrationOption>,
+    ) -> Result<Receiver<Result<(), String>>, String> {
+        self.simulation
+            .complete_settings_with_vibration(request, outcome, vibration)
+            .map_err(|error| error.to_string())
+    }
     pub fn encode_native_save(
         &self,
         request: lycoris_engine::normal_save_native::NativeSaveRequest,
@@ -559,6 +577,17 @@ impl PlaybackRuntime {
             .map_err(|error| error.to_string())
     }
 
+    pub(crate) fn fail_native_picture(
+        &self,
+        epoch: u64,
+        tick: u64,
+        message: String,
+    ) -> Result<(), String> {
+        self.simulation
+            .fail_native_picture(epoch, Tick(tick), message)
+            .map_err(|error| error.to_string())
+    }
+
     pub fn status(&self) -> SimulationStatus {
         self.simulation.status()
     }
@@ -569,6 +598,10 @@ impl PlaybackRuntime {
         let handle = self.simulation.status_handle();
         let status = handle.lock().unwrap_or_else(|error| error.into_inner());
         GameControlStatus {
+            generation: status.generation,
+            epoch: status.epoch,
+            motor_publication: status.motor_publication,
+            native_vibration: status.native_vibration,
             input_context: status.input_context,
             battle_transition_sequence: status.battle_transition_sequence,
             battle_unavailable: status.battle_unavailable,
@@ -579,6 +612,8 @@ impl PlaybackRuntime {
             phase: status.phase.clone(),
             unsupported_pause: status.unsupported_pause.clone(),
             tick: status.tick,
+            boundary_map: status.boundary_map,
+            boundary_map_tick: status.boundary_map_tick,
             preparation_pending: status.preparation_pending,
             first_picture_pending: status.first_picture_pending,
         }

@@ -204,11 +204,17 @@ fn source_personal_status_uses_source_panels_and_live_facts() -> io::Result<()> 
     let render =
         |facts: &CampPersonalPresentation| -> io::Result<(Vec<OverlayItem>, Vec<OverlayImage>, Vec<String>)> {
             let (mut items, mut images, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+            let mut selected_menu = menu.clone();
+            selected_menu
+                .status_personal
+                .as_mut()
+                .ok_or_else(|| io::Error::other("personal status child absent"))?
+                .character = facts.character;
             let count = draw(
                 &mut items,
                 &mut images,
                 &page,
-                &menu,
+                &selected_menu,
                 facts,
                 DisplayMode::SixteenNine,
                 &font,
@@ -266,6 +272,128 @@ fn source_personal_status_uses_source_panels_and_live_facts() -> io::Result<()> 
         sword_icons, 4,
         "Jack has four configured native technique icons"
     );
+
+    // USA 0x003FDC60 compares the selected character with cfg+0x830.
+    // Companion cost objects are cleared, independently of source zero costs.
+    let personal_child = menu
+        .status_personal
+        .ok_or_else(|| io::Error::other("personal status child absent"))?;
+    let page11 = page
+        .page(11)
+        .ok_or_else(|| io::Error::other("personal number texture page absent"))?;
+    let mut attacks = page.attacks.clone();
+    replay_paf_animation(
+        &mut attacks,
+        &page.attacks_entry,
+        section_entry_clock(&personal_child, PersonalSection::Tec),
+    );
+    let attack_prims = primitives(&attacks);
+    let same_sprite = |items: &[OverlayItem], expected: &OverlayItem| {
+        items.iter().any(|item| {
+            item.kind == expected.kind
+                && item.rect == expected.rect
+                && item.corners == expected.corners
+                && item.priority == expected.priority
+                && item.texture.as_ref().map(|texture| texture.uv)
+                    == expected.texture.as_ref().map(|texture| texture.uv)
+        })
+    };
+    let number_at = |index, value| -> io::Result<Vec<OverlayItem>> {
+        let (mut items, mut images) = (Vec::new(), Vec::new());
+        draw_personal_number(
+            &mut items,
+            &mut images,
+            page11,
+            &attack_prims,
+            &attacks,
+            DisplayMode::SixteenNine,
+            &mut 0,
+            index,
+            value,
+            1,
+            None,
+        )?;
+        shift_member(&mut items, page.aliases[2], DisplayMode::SixteenNine);
+        assert_eq!(items.len(), 1, "source row number must draw one digit");
+        Ok(items)
+    };
+    let check_attack_rows = |items: &[OverlayItem],
+                             technique: &lycoris_formats::camp_technique::TechniqueData,
+                             ids: [u8; 5],
+                             show_costs: bool|
+     -> io::Result<()> {
+        for (row, id) in ids.into_iter().enumerate().filter(|(_, id)| *id != 15) {
+            let cost = number_at(17 + row, i64::from(technique.costs[usize::from(id)]))?;
+            assert_eq!(same_sprite(items, &cost[0]), show_costs, "cost row {row}");
+            if !show_costs {
+                assert!(
+                    !items.iter().any(|quad| {
+                        quad.kind == cost[0].kind
+                            && quad.rect == cost[0].rect
+                            && quad.texture.as_ref().map(|texture| texture.key)
+                                == cost[0].texture.as_ref().map(|texture| texture.key)
+                    }),
+                    "companion cost row {row} must contain no replacement digit"
+                );
+            }
+            let ordinal = number_at(7 + row, (row + 1) as i64)?;
+            assert!(same_sprite(items, &ordinal[0]), "ordinal row {row}");
+            let (mut name, mut images, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+            draw_technique_text(
+                &mut name,
+                &mut images,
+                &font,
+                None,
+                &attacks,
+                12 + row,
+                &technique.rmf,
+                u16::from(id) * 2,
+                build,
+                false,
+                None,
+                DisplayMode::SixteenNine,
+                &mut 0,
+                &mut notes,
+            )?;
+            shift_member(&mut name, page.aliases[2], DisplayMode::SixteenNine);
+            assert!(!name.is_empty(), "source technique {id} must have a name");
+            assert!(
+                name.iter().all(|quad| same_sprite(items, quad)),
+                "name row {row}"
+            );
+        }
+        Ok(())
+    };
+    let jack_technique = page.technique_archive.select(1, 17, 1)?;
+    let jack_rows = [0, 3, 0, 3, 15];
+    check_attack_rows(&base, &jack_technique, jack_rows, true)?;
+    let mut jack_nonhero = facts;
+    jack_nonhero.current_hero = false;
+    let (jack_nonhero_items, _, _) = render(&jack_nonhero)?;
+    check_attack_rows(&jack_nonhero_items, &jack_technique, jack_rows, false)?;
+
+    // Native Ganz (character 2/style 11) has three available zero-cost moves.
+    let mut ganz = facts;
+    ganz.character = 2;
+    ganz.stats.character = 2;
+    ganz.current_hero = false;
+    ganz.attacks.style = 11;
+    ganz.attacks.weapon_class = 0;
+    ganz.attacks.capacity = 0;
+    ganz.attacks.configured = None;
+    let ganz_technique = page.technique_archive.select(2, 11, 0)?;
+    assert_eq!(&ganz_technique.costs[..3], &[0, 0, 0]);
+    let ganz_rows = admitted_attack_slots(None, &ganz_technique.costs, 0)?.0;
+    assert_eq!(ganz_rows, [0, 1, 2, 15, 15]);
+    let (companion_items, _, _) = render(&ganz)?;
+    check_attack_rows(&companion_items, &ganz_technique, ganz_rows, false)?;
+    ganz.current_hero = true;
+    ganz.attacks.weapon_class = 1;
+    ganz.attacks.capacity = 9;
+    ganz.attacks.configured = Some(ganz_rows);
+    let (hero_ganz_items, _, _) = render(&ganz)?;
+    check_attack_rows(&hero_ganz_items, &ganz_technique, ganz_rows, true)?;
+
     facts.attacks.configured = Some([3, 0, 3, 0, 15]);
     let (reordered_attacks, _, _) = render(&facts)?;
     assert_ne!(
@@ -382,3 +510,9 @@ fn source_personal_status_uses_source_panels_and_live_facts() -> io::Result<()> 
     assert_ne!(captures[0], captures[1], "live facts must alter GPU pixels");
     Ok(())
 }
+
+#[path = "tekton_performance.rs"]
+mod tekton_performance;
+
+#[path = "transitions.rs"]
+mod transitions;

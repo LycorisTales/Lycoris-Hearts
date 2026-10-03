@@ -3,6 +3,7 @@
 
 pub mod adpcm;
 pub mod bank;
+pub mod bgm_output;
 pub mod bgm_schedule;
 pub mod clock;
 pub mod device;

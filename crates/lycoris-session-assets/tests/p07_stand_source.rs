@@ -102,7 +102,11 @@ fn source_513_8_stand_route_reaches_buffer_and_restores() -> io::Result<()> {
     let CreateOutcome::Created(id) = world.actors.create(ACTOR, 0, None, 0)? else {
         return Err(io::Error::other("actor 12 creation refused"));
     };
-    world.actors.get_mut(id).unwrap().data_attached = true;
+    // This bounded command fixture supplies the mask1 classes normally
+    // constructed by native AttachData before Command28 reaches Move.
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.attach_move_collision_classes().unwrap();
+    actor.data_attached = true;
     let mut interpreter =
         Interpreter::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(1));
     let start = interpreter.set_prepared_script_number(

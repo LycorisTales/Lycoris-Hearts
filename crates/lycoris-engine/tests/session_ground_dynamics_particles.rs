@@ -323,6 +323,7 @@ fn synthetic_emitter() -> EmitterParameters {
         colour_speed_mode: ColourMode::Constant,
         colour_speed: [0.0; 4],
         colour_speed_range: [0.0; 4],
+        colour_accel_mode: lycoris_engine::particles::parameters::ColourAcceleration::Constant,
         colour_accel: [0.0; 4],
         rotation_mode: RangeMode::Constant,
         rotation: [0.0; 2],
@@ -385,6 +386,8 @@ impl TestAssets {
 }
 
 impl EventAssets for TestAssets {
+    // Synthetic RLF/particle geometry is explicit below; no RBAD/SAF exists.
+    common::background::empty_controller_fixture!();
     fn package_facts(
         &mut self,
         _disk: DiskIndex,
@@ -1166,9 +1169,19 @@ fn strict_particle_guards_require_an_active_consumer() -> io::Result<()> {
     idle.rate = 0.0;
     assert_eq!(run(idle)?, None, "an idle untextured engine draws nothing");
 
-    let drawn = run(synthetic_emitter())?.expect("live renderer-0 particle must stop");
+    assert_eq!(
+        run(synthetic_emitter())?,
+        None,
+        "native POINT consumer is installed"
+    );
+    let mut broad = synthetic_emitter();
+    broad.renderer = 2;
+    assert_eq!(run(broad)?, None, "native broad-line consumer is installed");
+    let mut line = synthetic_emitter();
+    line.renderer = 1;
+    let drawn = run(line)?.expect("live unsupported renderer-1 particle must stop");
     assert_eq!(drawn.finding, "PA01");
-    assert!(drawn.form.contains("renderer 0"));
+    assert!(drawn.form.contains("renderer 1"));
 
     let mut birth = synthetic_emitter();
     birth.renderer = 3;
@@ -1182,8 +1195,11 @@ fn strict_particle_guards_require_an_active_consumer() -> io::Result<()> {
     let mut plane = synthetic_emitter();
     plane.renderer = 3;
     plane.life = Life::Plane;
-    let plane = run(plane)?.expect("live plane-life particle must stop");
-    assert_eq!(plane.finding, "PA03");
+    assert_eq!(
+        run(plane)?,
+        None,
+        "native plane death consumer is installed"
+    );
 
     let mut random_rate = synthetic_emitter();
     random_rate.renderer = 3;
@@ -1609,6 +1625,20 @@ fn map_particles_publish_once_per_engine_and_replay_from_a_checkpoint() -> io::R
     assert_eq!(expected.particles.emitters, 2);
     assert_eq!(expected.particles.engines, 1);
     assert!(!expected.sprites.is_empty());
+    let mut moved_tail = expected.clone();
+    moved_tail.sprites[0].previous[0] += 1.0;
+    assert_ne!(
+        moved_tail.digest(),
+        expected.digest(),
+        "a BROADLINE tail position changes the picture identity"
+    );
+    let mut faded_tail = expected.clone();
+    faded_tail.sprites[0].previous_colour[3] += 1.0;
+    assert_ne!(
+        faded_tail.digest(),
+        expected.digest(),
+        "a BROADLINE historical alpha changes the picture identity"
+    );
     let map = expected
         .particle_map
         .as_ref()
@@ -1857,7 +1887,10 @@ fn shared_knuth_strict_failure_rolls_back_scene_script_and_particle_draws() -> i
     words.extend(command(0x22, 1, &[selector(1, 0)]));
     words.extend(keep_running(read_random_value(40)));
     words.extend(keep_running(particle_control(1, 0, b"EFFECT00", 1)));
-    words.extend(command(0x4c, 0, &[4])); // native field store lacks a consumer, after all draws
+    // Both native Command68 parameters are authored. The combined AA /
+    // CPersistence form reaches its unqualified CPersistence owner after
+    // the same script and particle draws; missing RBAD is a native return.
+    words.extend(command(0x68, 3, &[0.5f32.to_bits(), 0]));
     let mut session = shared_rng_session(words, parameters)?;
     session.advance(1)?;
     let before = session.interpreter().random.state();
@@ -1865,9 +1898,9 @@ fn shared_knuth_strict_failure_rolls_back_scene_script_and_particle_draws() -> i
     let digest = session.last_digest().to_owned();
     let error = session
         .advance(1)
-        .expect_err("b10c interrupts after the burst");
+        .expect_err("CPersistence interrupts after the burst");
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-    assert_eq!(session.accuracy_stop().unwrap().finding, "CB10c");
+    assert_eq!(session.accuracy_stop().unwrap().finding, "CB10d");
     assert_eq!(session.interpreter().random.state(), before);
     assert_eq!(session.interpreter().values.global, values);
     assert_eq!(session.world().particles.live_elements(), 0);

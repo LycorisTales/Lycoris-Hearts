@@ -225,9 +225,10 @@ pub struct SpriteElement {
     pub position: Vector,
 
     pub previous: Vector,
-    /// The full pool colour copied into stream vertex 1 before this Run's
-    /// colour integration. Renderer 4 applies its authored per-tail alpha loss
-    /// to this value before the VU shader, while preserving its historical RGB.
+    /// Historical colour before the draw consumer's per-tail alpha loss.
+    /// BROADLINE retains birth RGB with the preceding head alpha; SpriteLine
+    /// carries the preceding head RGBA. POINT tails publish their already
+    /// decremented RGBA as separate rows.
     pub previous_colour: Vector,
 
     pub quad: [f32; 4],
@@ -533,7 +534,8 @@ impl ParticleWorld {
     /// Live elements across every engine, ascending by engine then slot - the
     /// order both the integrator and the draw walk use.
     ///
-    /// One row per element, written into the caller's reusable storage: the
+    /// One head row per element and one per retained POINT tail, written into
+    /// the caller's reusable storage: the
     /// stored world position, the `(theta, Sx, Sy)` quad the texture pass
     /// advances, the element colour, and the sprite record the quad's corners
     /// and UVs come from. The 2x2 `M = R(theta) * diag(Sx, Sy)`
@@ -545,6 +547,11 @@ impl ParticleWorld {
             if engine.draw_flags & 0x59 != 0 {
                 continue;
             }
+            let renderer = engine
+                .emitters
+                .first()
+                .and_then(|index| self.emitters.get(*index))
+                .map(|emitter| emitter.parameters.renderer);
             for slot in engine.pool.live_slots() {
                 if out.len() >= limit {
                     return;
@@ -559,13 +566,22 @@ impl ParticleWorld {
                     let base = sprite.map_or(1.0, |record| record.rgba[lane]);
                     (element * base).min(255.0)
                 });
+                let mut previous_colour = engine.pool.previous_colour[slot];
+                if renderer == Some(2)
+                    && let Some(tail) = engine.pool.trails[slot].first()
+                {
+                    // Native BROADLINE's first tail retains birth RGB while
+                    // Preprocedure takes alpha from the old head. Publication
+                    // supplies the alpha before its consumer's one tail loss.
+                    previous_colour[..3].copy_from_slice(&tail.colour[..3]);
+                }
                 out.push(SpriteElement {
                     engine: engine_index,
                     slot,
                     layer: engine.layer,
                     position: engine.pool.position[slot],
                     previous: engine.pool.previous[slot],
-                    previous_colour: engine.pool.previous_colour[slot],
+                    previous_colour,
                     quad: engine.pool.rotation[slot],
                     colour,
                     element_colour: engine.pool.colour[slot],
@@ -573,6 +589,31 @@ impl ParticleWorld {
                     corners: sprite.map(SpriteRecord::corners).unwrap_or_default(),
                     uvs: sprite.map(SpriteRecord::uvs).unwrap_or_default(),
                 });
+                // Renderer 0 emits POINT for every native stream vertex,
+                // not a textured quad for one pool slot. Tail RGBA is already
+                // the preprocedure's historical copy and alpha decrement.
+                for tail in engine.pool.trails[slot]
+                    .iter()
+                    .filter(|_| renderer == Some(0))
+                {
+                    if out.len() >= limit {
+                        return;
+                    }
+                    out.push(SpriteElement {
+                        engine: engine_index,
+                        slot,
+                        layer: engine.layer,
+                        position: tail.position,
+                        previous: tail.position,
+                        previous_colour: tail.colour,
+                        quad: [0.0; 4],
+                        colour: tail.colour,
+                        element_colour: tail.colour,
+                        record: 0,
+                        corners: [[0.0; 2]; 4],
+                        uvs: [[0.0; 2]; 4],
+                    });
+                }
             }
         }
     }
@@ -619,6 +660,13 @@ impl ParticleWorld {
                         + 1)
                     + engine.sequence.capacity() * std::mem::size_of::<SpriteRecord>()
                     + engine.emitters.capacity() * std::mem::size_of::<usize>()
+                    + engine.pool.trails.capacity() * std::mem::size_of::<Vec<pool::TrailVertex>>()
+                    + engine
+                        .pool
+                        .trails
+                        .iter()
+                        .map(|trail| trail.capacity() * std::mem::size_of::<pool::TrailVertex>())
+                        .sum::<usize>()
             })
             .sum();
         self.emitters.capacity() * std::mem::size_of::<Emitter>()
@@ -658,9 +706,6 @@ impl ParticleWorld {
         loop_mode: LoopMode,
         mesh: Option<Arc<MeshVolume>>,
     ) -> io::Result<usize> {
-        if matches!(parameters.life, Life::Plane) {
-            self.diagnostics.push(Diagnostic::PlaneLifeUnported);
-        }
         if matches!(parameters.life, Life::Callback) {
             self.diagnostics.push(Diagnostic::CallbackLifeUnported);
         }
@@ -671,15 +716,26 @@ impl ParticleWorld {
             let capacity = usize::try_from(parameters.pool_size)
                 .map_err(io::Error::other)?
                 .max(1);
+            let mut pool = Pool::new(capacity)?;
+            if parameters.renderer == 0 {
+                pool.configure_trails(usize::from(parameters.connection.saturating_sub(1)))?;
+            } else if parameters.renderer == 2 && parameters.connection >= 2 {
+                // The owned BROADLINE consumer has one head/tail segment.
+                // Longer strip lengths retain their explicit PA07 boundary.
+                pool.configure_trails(1)?;
+            }
             self.engines.push(Engine {
-                pool: Pool::new(capacity)?,
+                pool,
                 draw_flags: 0,
                 drawn_count: 0,
                 matrix: math::IDENTITY,
                 speed_rate: 1.0,
                 life: parameters.life,
                 life_param: parameters.life_param,
-                has_colour: true,
+                // USA CreateParticleObject's kinds 0/1 construct Stay/Move
+                // elements without the colour-speed pair. Kinds 2 onward
+                // use Color, Rotation, Programmable or Dynamics elements.
+                has_colour: parameters.kind >= 2,
                 emitters: vec![index],
                 sequence,
                 loop_mode,
@@ -1009,6 +1065,7 @@ impl ParticleWorld {
         engine.pool.colour[slot] = spawned.colour;
 
         engine.pool.previous_colour[slot] = spawned.colour;
+        engine.pool.initialize_trail(slot);
         engine.pool.velocity[slot] = spawned.velocity;
         engine.pool.acceleration[slot] = spawned.acceleration;
         engine.pool.travel[slot] = [0.0; 4];
@@ -1092,6 +1149,11 @@ impl ParticleWorld {
 
             self.engines[index].drawn_count =
                 self.engines[index].drawn_count.wrapping_add(connection);
+            let alpha_step = self
+                .emitters
+                .get(source)
+                .map_or(0.0, |emitter| emitter.parameters.tail_alpha_step);
+            self.engines[index].pool.advance_trail(slot, alpha_step);
             // Rule 4 lives inside this call.
             let cause = step::step_motion(
                 &mut self.engines[index].pool,
@@ -1101,7 +1163,19 @@ impl ParticleWorld {
                 life,
                 life_param,
             );
+            let cause = cause.or_else(|| {
+                let engine = &self.engines[index];
+                if life == Life::Plane {
+                    step::plane_death(engine.pool.position[slot], &engine.matrix, life_param)
+                } else {
+                    None
+                }
+            });
             if let Some(cause) = cause {
+                // Procedure clears the alive bit before Inherit. A child
+                // attached to this same pool may reuse this slot immediately;
+                // deferred retirement would drop or later kill that child.
+                self.engines[index].pool.kill(slot);
                 dead.push((slot, cause));
 
                 if let Some(binding) = inherit {
@@ -1118,7 +1192,9 @@ impl ParticleWorld {
             }
         }
         for (slot, cause) in dead.iter().copied() {
-            self.engines[index].pool.kill(slot);
+            if cause == DeathCause::TextureLoop {
+                self.engines[index].pool.kill(slot);
+            }
             self.report.events.push(ParticleEvent::Died {
                 engine: index,
                 slot,

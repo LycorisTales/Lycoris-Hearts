@@ -675,7 +675,7 @@ fn the_screen_shake_fields_stay_zero() -> io::Result<()> {
 #[test]
 fn unported_modes_report_instead_of_posing() -> io::Result<()> {
     let mut system = scalar_system();
-    system.move_camera_rail(true);
+    system.move_camera_rail(true, 0.0).unwrap();
     if system.mode() != CameraMode::Rail {
         return Err(io::Error::other("MoveCameraRail did not arm mode 3"));
     }
@@ -980,7 +980,7 @@ fn check_savestate(stem: &str, expected_mode: CameraMode) -> io::Result<()> {
         &[MoveRecord::scalar(memory.f32_at(system_address + 0x04)?, 0)],
     );
     if mode == CameraMode::Rail {
-        system.move_camera_rail(true);
+        system.move_camera_rail(true, 0.0).unwrap();
     }
 
     let frame = system.run(&TickInput {

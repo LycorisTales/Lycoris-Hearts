@@ -47,12 +47,16 @@ use crate::{
 use lycoris_core::GameBuild;
 
 struct NoAssets;
-impl crate::world::EventAssets for NoAssets {}
+impl crate::world::EventAssets for NoAssets {
+    // These lifecycle fixtures contain no raw/header or SAF map source.
+    crate::world::background_global::empty_controller_fixture!();
+}
 
 #[test]
 fn placed_map_remains_the_person_destination_for_time_resync() -> io::Result<()> {
     struct Assets;
     impl crate::world::EventAssets for Assets {
+        crate::world::background_global::empty_controller_fixture!();
         fn packing_file_size(&mut self, _: u16) -> io::Result<Option<u64>> {
             Ok(Some(0))
         }
@@ -158,6 +162,7 @@ fn field_map_load_waits_for_attachment_regardless_of_session_origin() -> io::Res
     use crate::{accuracy::AccuracyPolicy, game_state::SeedSource};
     struct Assets;
     impl crate::world::EventAssets for Assets {
+        crate::world::background_global::empty_controller_fixture!();
         fn event_script(&mut self, _: i32, _: u32) -> io::Result<Option<std::sync::Arc<[u8]>>> {
             let mut payload = b"EVD\x01".to_vec();
             payload.extend_from_slice(&[0; 12]);
@@ -410,6 +415,7 @@ fn state_six_requests_map_pack_and_state_seven_waits() -> std::io::Result<()> {
     use crate::world::packing_files::Completion;
     struct PackAssets;
     impl crate::world::EventAssets for PackAssets {
+        crate::world::background_global::empty_controller_fixture!();
         fn packing_file_size(&mut self, file: u16) -> std::io::Result<Option<u64>> {
             assert_eq!(file, 303);
             Ok(Some(11))
@@ -621,6 +627,8 @@ fn state_nine_consumes_the_explicit_script_file_wait() {
 fn setting_map_replaces_prior_fog_colour_without_discarding_later_writers() -> io::Result<()> {
     struct Assets;
     impl crate::world::EventAssets for Assets {
+        // RBAD/SAF are absent; the explicit RBAN colour is the sole writer.
+        crate::world::background_global::empty_controller_fixture!();
         fn map_environment_colour(&mut self, map: u32) -> io::Result<Option<u32>> {
             assert_eq!(map, 761);
             Ok(Some(0xab101617))

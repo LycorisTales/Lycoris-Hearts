@@ -5,13 +5,76 @@ use super::{
 use crate::{
     actors::ActorId,
     animation_driver::{EzProcessor, EzResolution, FieldLasting},
-    complement::{EzRequest, running_flags},
+    complement::EzRequest,
     movement::{WalkVolume, move_collision_position, sin_cos},
     pad::{CROSS, Ps2PadState},
 };
 use std::io;
 
 impl World {
+    /// USA step1_01 CFieldEffectManager::Initilize389010..389050. These
+    /// permanent DataCenter references precede ordinary impact creation;
+    /// private CreateChrEffect adds/releases its own counted references.
+    pub(crate) fn initialize_field_effect_resources(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<()> {
+        if self.field_active || !assets.character_file_source_owned() {
+            return Ok(());
+        }
+        // This is the field bootstrap's host preparation boundary. Native
+        // DataCenter indexing precedes Initialize; direct common admissions
+        // cannot rely on an earlier hero package read having warmed the index.
+        assets.prepare_script_resource_metadata()?;
+        use crate::model_resources::{Key, SourceLocator};
+        let mut locator = SourceLocator {
+            assets,
+            packing: &self.packing_files,
+        };
+        self.model_resources.load_model(
+            Key {
+                character: 4013,
+                selector: 1,
+            },
+            0,
+            0x8000_0000,
+            &mut locator,
+        )?;
+        self.model_resources.load_animation(
+            Key {
+                character: 4013,
+                selector: 0x1401,
+            },
+            0x8000_0000,
+            false,
+            None,
+            &mut locator,
+        )?;
+        Ok(())
+    }
+
+    /// USA step1_01 Exit388FCC..388FF4 clears only this manager's permanent
+    /// model1/animation1401 bits. Counted live actor owners remain admitted.
+    /// No map/Camp boundary substitutes for the not-yet-owned field task Exit.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn exit_field_effect_resources(&mut self) {
+        use crate::model_resources::Key;
+        self.model_resources.release_model(
+            Key {
+                character: 4013,
+                selector: 1,
+            },
+            0x8000_0000,
+        );
+        self.model_resources.release_animation(
+            Key {
+                character: 4013,
+                selector: 0x1401,
+            },
+            0x8000_0000,
+        );
+    }
+
     /// Runs before field locomotion. True means the native kick-motion branch
     /// owns the hero this Run; neither heading nor another interaction runs.
     pub(crate) fn run_field_kick(
@@ -225,12 +288,12 @@ impl World {
                     if let Some(interpreter) = interpreter.as_deref_mut() {
                         self.dispatch_pending_script_starts(assets, interpreter)?;
                     }
-                    self.play_field_kick_effect(assets, hero, number)?;
+                    self.play_field_kick_effect(assets, hero, number, interpreter.as_deref_mut())?;
                     return Ok(true);
                 }
             }
             if let Some(number) = physical_hit {
-                self.play_field_kick_effect(assets, hero, number)?;
+                self.play_field_kick_effect(assets, hero, number, interpreter.as_deref_mut())?;
             }
 
             let (s, c) = sin_cos(yaw);
@@ -272,10 +335,15 @@ impl World {
                 }
             }
         }
-        self.check_kick_wall(assets, hero)
+        self.check_kick_wall(assets, hero, interpreter)
     }
 
-    fn check_kick_wall(&mut self, assets: &mut dyn EventAssets, hero: ActorId) -> io::Result<bool> {
+    fn check_kick_wall(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        hero: ActorId,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<bool> {
         let Some(actor) = self.actors.get(hero) else {
             return Ok(false);
         };
@@ -313,7 +381,7 @@ impl World {
                 }
             }
         }
-        self.play_field_kick_effect(assets, hero, 1)?;
+        self.play_field_kick_effect(assets, hero, 1, interpreter)?;
         Ok(true)
     }
 
@@ -322,9 +390,10 @@ impl World {
         assets: &mut dyn EventAssets,
         hero: ActorId,
         target: u16,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
     ) -> io::Result<()> {
         use crate::commands::{
-            actor_semantics::{ActorRef, Call, Effect, ModellingSelector, WorldMutation},
+            actor_semantics::{ActorRef, Call, ModellingSelector},
             request::RequestOrigin,
         };
         let packed = (u32::from(target & 15) << 24) | 0x100;
@@ -372,22 +441,44 @@ impl World {
                 no_render: false,
             },
         ];
-        self.apply_mutation(
-            assets,
-            RequestOrigin {
-                tick: self.tick,
-                slot: 0,
-                mode: 0,
-                script: 0,
-            },
-            0x20,
-            WorldMutation {
-                effects: calls.into_iter().map(Effect::Call).collect(),
-                ..WorldMutation::default()
-            },
-            None,
-        )?;
-        if let Some(id) = self.actors.find(4013, variant) {
+        let origin = RequestOrigin {
+            tick: self.tick,
+            slot: 0,
+            mode: 0,
+            script: 0,
+        };
+        let mut created = None;
+        let mut attached = true;
+        for call in calls {
+            if !self.apply_call_with_scripts(
+                assets,
+                origin,
+                0x20,
+                call,
+                &mut created,
+                None,
+                interpreter.as_deref_mut(),
+            )? {
+                // USA CreateChrEffect293550 sends failed model/animation
+                // admission or AttachData293684 to DeleteCharacter293968.
+                // A queued, unattached effect must not become the duplicate
+                // tested by the next contact at step1_01:388E94.
+                attached = false;
+                break;
+            }
+        }
+        if !attached && created.is_some() {
+            self.apply_call_with_scripts(
+                assets,
+                origin,
+                0x20,
+                Call::DeleteCharacter { actor, flags: 0 },
+                &mut created,
+                None,
+                interpreter.as_deref_mut(),
+            )?;
+        }
+        if let Some(id) = created.filter(|_| attached) {
             if let Some(actor) = self.actors.get_mut(id) {
                 actor.packed = packed | variant;
                 actor.field_effect = true;
@@ -407,12 +498,31 @@ impl World {
                     ..Default::default()
                 },
             );
-            let alternate = self
-                .session_seed
-                .as_ref()
-                .is_some_and(|seed| seed.state.flags.get(888) || seed.state.flags.get(889));
-            self.kick_sound(if alternate { 22 } else { 50 }, 0x8000_0000);
+            // USA PlayCharacterEffect29372C..293958 installs the native
+            // Life manager after this nonlooping motion. Bit0 selects all:
+            // neither the animation nor the previous particle draw may hold.
+            // Main's normal Stop clears FINISHED, so a later field reaper
+            // cannot substitute for CharacterRun286120/298110.
+            let life = self.equipment_fades.life.ensure(id)?;
+            life.flags |= 1;
+            life.conditions.try_reserve(2).map_err(io::Error::other)?;
+            life.conditions.extend(
+                [1, 0x80].map(|flags| crate::life_controller::LifeCondition {
+                    kind: 6,
+                    subkind: 0,
+                    flags,
+                    value: 4013 | ((variant & 255) << 16),
+                }),
+            );
         }
+        // The contact caller emits its cue at388F90 after CreateChrEffect
+        // returns, including the native null result. The live-duplicate gate
+        // above still skips both effect creation and this cue.
+        let alternate = self
+            .session_seed
+            .as_ref()
+            .is_some_and(|seed| seed.state.flags.get(888) || seed.state.flags.get(889));
+        self.kick_sound(if alternate { 22 } else { 50 }, 0x8000_0000);
         Ok(())
     }
 
@@ -430,60 +540,6 @@ impl World {
                 p8: 0,
             },
         });
-    }
-
-    pub(crate) fn reap_field_kick_effects(
-        &mut self,
-        assets: &mut dyn EventAssets,
-    ) -> io::Result<()> {
-        use crate::commands::{
-            actor_semantics::{ActorRef, Call, Effect, WorldMutation},
-            request::RequestOrigin,
-        };
-        let expired: Vec<_> = self
-            .actors
-            .iter()
-            .filter(|actor| {
-                actor.field_effect
-                    && actor.anim.flags() & running_flags::FINISHED != 0
-                    && !self
-                        .actor_particle_owners
-                        .iter()
-                        .filter(|owner| owner.actor == actor.id)
-                        .flat_map(|owner| owner.emitters.iter())
-                        .any(|emitter| {
-                            self.particles
-                                .emitters
-                                .get(*emitter)
-                                .is_some_and(|emitter| {
-                                    self.particles.live(emitter.engine).next().is_some()
-                                })
-                        })
-            })
-            .map(|actor| ActorRef {
-                index: actor.id.index,
-                number: actor.number,
-                variant: actor.packed & 255,
-            })
-            .collect();
-        for actor in expired {
-            self.apply_mutation(
-                assets,
-                RequestOrigin {
-                    tick: self.tick,
-                    slot: 0,
-                    mode: 0,
-                    script: 0,
-                },
-                0x21,
-                WorldMutation {
-                    effects: vec![Effect::Call(Call::DeleteCharacter { actor, flags: 0 })],
-                    ..Default::default()
-                },
-                None,
-            )?;
-        }
-        Ok(())
     }
 }
 

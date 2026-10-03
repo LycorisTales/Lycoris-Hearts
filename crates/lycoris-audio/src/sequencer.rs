@@ -336,118 +336,7 @@ struct StartVoice {
 }
 
 /// What one [`LevelRamp::step`] did, which is `Csd_ sub_04AC`'s return value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RampState {
-    /// Return 2 (`0x0005B8`): never triggered, so the module sends nothing.
-    Idle,
-    /// Return 1 (`0x0005B0`): still walking toward the target.
-    Running,
-    /// Return 0 (`0x0005A4`): this frame landed exactly on the target and the
-    /// ramp deactivated. The value is still sent once more.
-    Finished,
-}
-
-/// One of `Csd_`'s seven 16-byte ramp records, `sub_04AC` `0x0004AC`-`0x0005B8`.
-///
-/// | offset | field |
-/// |---|---|
-/// | `+0x00` | trigger byte; a nonzero value restarts the ramp from `current` |
-/// | `+0x01` | active |
-/// | `+0x02` | current value, the byte the controller message carries |
-/// | `+0x04` | the value the ramp started from |
-/// | `+0x06` | target |
-/// | `+0x08` | frames elapsed |
-/// | `+0x0A` | duration in frames; zero means "arrive at once" |
-/// | `+0x0C` | `target - start`, cached at the trigger |
-///
-/// The step is `current = start + delta * elapsed / duration` with MIPS `div`,
-/// which truncates toward zero, and `elapsed` is incremented **before** it is
-/// used, so the first stepped frame already moves. On the frame where
-/// `elapsed` reaches `duration` the value is set to the target exactly rather
-/// than to the quotient.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct LevelRamp {
-    trigger: bool,
-    active: bool,
-    current: i16,
-    start: i16,
-    target: i16,
-    elapsed: u16,
-    duration: u16,
-    delta: i16,
-}
-
-impl LevelRamp {
-    /// A ramp holding `value` with nothing scheduled.
-    #[must_use]
-    pub fn settled(value: i16) -> Self {
-        Self {
-            current: value,
-            start: value,
-            target: value,
-            ..Self::default()
-        }
-    }
-    /// `Csd_ 0x004F98`-`0x004FA0` and `0x00507C`-`0x005084`: write the target
-    /// and the duration, then set the trigger byte.
-    pub fn to(&mut self, target: i16, duration: u16) {
-        self.target = target;
-        self.duration = duration;
-        self.trigger = true;
-    }
-    #[must_use]
-    pub fn current(&self) -> i16 {
-        self.current
-    }
-    #[must_use]
-    pub fn target(&self) -> i16 {
-        self.target
-    }
-    #[must_use]
-    pub fn running(&self) -> bool {
-        self.active || self.trigger
-    }
-    /// One 60 Hz frame of `Csd_ sub_04AC`.
-    pub fn step(&mut self) -> RampState {
-        if self.trigger {
-            // `0x0004BC`-`0x0004E4`: clear the trigger, latch the start and the
-            // delta, and restart the frame counter.
-            self.trigger = false;
-            self.active = true;
-            self.start = self.current;
-            self.delta = self.target.wrapping_sub(self.start);
-            self.elapsed = 0;
-        }
-        if !self.active {
-            return RampState::Idle;
-        }
-        if self.duration != 0 {
-            // `0x000508`-`0x000578`. The module reads `elapsed` and `duration`
-            // with `lhu` and sign-extends both with `sll 16`/`sra 16` before
-            // the multiply and the `div`, which truncates toward zero; `start`
-            // is added zero-extended. Reproduced field for field.
-            self.elapsed = self.elapsed.wrapping_add(1);
-            let elapsed = i32::from(self.elapsed as i16);
-            let duration = i32::from(self.duration as i16);
-            let walked = if duration == 0 {
-                0
-            } else {
-                (i32::from(self.delta) * elapsed) / duration
-            };
-            self.current = (i32::from(self.start) + walked) as i16;
-        }
-        // `0x00057C`-`0x000590`: both halfwords are shifted left 16 and
-        // compared with `slt`, so the compare is signed in sixteen bits.
-        if (self.elapsed as i16) < (self.duration as i16) {
-            RampState::Running
-        } else {
-            // `0x000598`-`0x0005A8`: the target exactly, and the ramp is done.
-            self.active = false;
-            self.current = self.target;
-            RampState::Finished
-        }
-    }
-}
+pub use lycoris_engine::native_audio_ramp::{LevelRamp, RampState};
 
 /// One `0x7C` frame: where to jump back to and how many passes are left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -639,6 +528,148 @@ impl Synth {
         self.voices.iter().filter(|voice| voice.active).count()
     }
 
+    pub(crate) fn references_bank(&self, bank: usize) -> bool {
+        self.sequences
+            .iter()
+            .flatten()
+            .any(|sequence| sequence.bank == bank)
+            || self
+                .tracks
+                .iter()
+                .any(|track| track.used && track.bank == bank)
+    }
+
+    /// Device-free state determining sequence admission, allocation, control
+    /// walks and future notes. Source hashes qualify immutable command lists.
+    pub(crate) fn fold_future(&self, word: &mut dyn FnMut(u32)) {
+        use crate::voice::fold_usize;
+        for value in [
+            self.speaker_mode as u32,
+            self.master_fine as u32,
+            self.master_level as u32,
+            self.master_coarse as u32,
+        ] {
+            word(value);
+        }
+        fold_usize(word, self.free.len());
+        for index in &self.free {
+            fold_usize(word, *index);
+        }
+        fold_usize(word, self.tracks.len());
+        for track in &self.tracks {
+            word(u32::from(track.used));
+            for value in [
+                track.flags as u32,
+                track.program,
+                track.adsr.keep1 as u32,
+                track.adsr.keep2 as u32,
+                track.adsr.override1 as u32,
+                track.adsr.override2 as u32,
+                track.bend as u32,
+                track.p8 as u32,
+                track.bend_range as u32,
+                track.p8_range as u32,
+                track.detune as u32,
+                track.fine_offset as u32,
+                track.volume as u32,
+                track.expression as u32,
+                track.p6 as u32,
+                track.level_a as u32,
+                track.level_b as u32,
+                track.pressure as u32,
+                track.pan as u32,
+                track.p7 as u32,
+                track.transpose1 as u32,
+                track.transpose2 as u32,
+                track.reverb_lock as u32,
+                track.reverb_send as u32,
+                track.portamento_time as u32,
+                track.last_note as u32,
+                track.priority as u32,
+                track.dirty as u32,
+            ] {
+                word(value);
+            }
+            fold_usize(word, track.bank);
+            word(u32::from(track.spatial.is_some()));
+            if let Some(spatial) = track.spatial {
+                crate::voice::fold_u64(word, spatial.token);
+                word(spatial.left as u32);
+                word(spatial.right as u32);
+            }
+        }
+        fold_usize(word, self.voices.len());
+        for voice in &self.voices {
+            word(u32::from(voice.active));
+            fold_usize(word, voice.sequence);
+            fold_usize(word, voice.track);
+            for value in [
+                voice.note as u32,
+                voice.velocity as u32,
+                voice.portamento_counter as u32,
+                voice.start_note as u32,
+                voice.zone_portamento_time as u32,
+                voice.zone_fine as u32,
+                voice.zone_coarse as u32,
+                voice.zone_flags as u32,
+                voice.volume_left as u32,
+                voice.volume_right as u32,
+                voice.art_level as u32,
+                voice.art_pan as u32,
+                voice.wet as u32,
+                voice.level_factor as u32,
+                voice.random_fine as u32,
+                voice.modulation as u32,
+            ] {
+                word(value);
+            }
+        }
+        fold_usize(word, self.sequences.len());
+        for sequence in &self.sequences {
+            word(u32::from(sequence.is_some()));
+            let Some(sequence) = sequence else { continue };
+            fold_usize(word, sequence.id);
+            fold_usize(word, sequence.bank);
+            for value in [
+                sequence.kind as u32,
+                sequence.priority as u32,
+                sequence.bank_slot as u32,
+                sequence.key,
+                sequence.tempo as u32,
+                sequence.retime as u32,
+                sequence.increment,
+                sequence.accumulator,
+                sequence.restore_volume as u32,
+                u32::from(sequence.pushed),
+                u32::from(sequence.stop_pending),
+            ] {
+                word(value);
+            }
+            sequence.volume.fold_future(word);
+            sequence.field_volume.fold_future(word);
+            fold_usize(word, sequence.tracks.len());
+            for cursor in &sequence.tracks {
+                fold_usize(word, cursor.commands.len());
+                fold_usize(word, cursor.record);
+                fold_usize(word, cursor.pc);
+                word(cursor.wait);
+                fold_usize(word, cursor.depth);
+                word(cursor.counter as u32);
+                word(u32::from(cursor.ended));
+                for frame in &cursor.stack {
+                    fold_usize(word, frame.pc);
+                    word(frame.counter as u32);
+                }
+            }
+            fold_usize(word, sequence.note_offs.len());
+            for pending in &sequence.note_offs {
+                fold_usize(word, pending.track);
+                word(pending.note as u32);
+                word(pending.remaining);
+            }
+        }
+    }
+
     fn report(&mut self, code: &'static str, detail: String) {
         let finding = match code {
             "se.reverb.wet_not_synthesised" => Some("MA05"),
@@ -667,7 +698,10 @@ impl Synth {
     /// range was free. The container is parsed here, once per sound; a note-on
     /// afterwards costs a program lookup and a slice.
     pub fn play_se(&mut self, banks: &SeBankSet, request: &PlaySe) -> io::Result<Option<usize>> {
-        let file = matches!(request.bank, -2 | -3);
+        // The resident -1/record0 helper also supplies source voice lengths.
+        // A prepared dialogue alias takes the file route; retain that helper.
+        let file = matches!(request.bank, -2 | -3)
+            || (request.bank == -1 && banks.file_index(-1, request.id).is_some());
         let Some(bank_index) = (if file {
             banks.file_index(request.bank, request.id)
         } else {

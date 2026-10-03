@@ -7,6 +7,8 @@
 //! engine clock change, or extra presentation is involved.
 use egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration, wgpu};
 use egui_winit::winit::window::Window;
+#[path = "gpu_diagnostics.rs"]
+mod gpu_diagnostics;
 use std::{
     collections::VecDeque,
     io::BufRead,
@@ -28,10 +30,75 @@ pub struct FrameSurface {
     samples: u32,
     multisample: Option<wgpu::TextureView>,
     reconfigure: bool,
+    resize: SurfaceResize,
+    diagnostics: gpu_diagnostics::GpuDiagnostics,
     composition_probe: Option<DwmCompositionProbe>,
     captures: VecDeque<WindowCapture>,
     saved_capture_ticks: Vec<u64>,
     suspended_captures: Option<(VecDeque<WindowCapture>, Vec<u64>)>,
+    manual_readback: Option<u64>,
+    manual_readback_result: Option<(u64, Result<PresentedSurfaceImage, String>)>,
+    last_presentation: Option<Instant>,
+}
+
+/// Pixels copied from the submitted post-egui surface, then read back only
+/// after that same surface was presented. PNG/disk work belongs to the recorder.
+pub(crate) struct PresentedSurfaceImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub presented_at: Instant,
+}
+
+const MAX_MANUAL_READBACK_BYTES: u64 = 64 * 1024 * 1024;
+
+// Interactive resizing can deliver a new extent on every host paint. Wait for
+// a quiet interval before rebuilding the swap chain and its MSAA attachment.
+const RESIZE_SETTLE: Duration = Duration::from_millis(150);
+const RESIZE_MAX_DELAY: Duration = Duration::from_millis(500);
+
+struct SurfaceResize {
+    requested: [u32; 2],
+    ready_after: Option<Instant>,
+    started: Option<Instant>,
+}
+
+impl SurfaceResize {
+    fn new(width: u32, height: u32) -> Self {
+        Self {
+            requested: [width, height],
+            ready_after: None,
+            started: None,
+        }
+    }
+
+    fn request(&mut self, width: u32, height: u32, now: Instant) -> bool {
+        if self.requested == [width, height] {
+            return false;
+        }
+        if self.requested.contains(&0) || width == 0 || height == 0 {
+            self.started = Some(now);
+        } else {
+            self.started.get_or_insert(now);
+        }
+        self.requested = [width, height];
+        self.ready_after = Some(now + RESIZE_SETTLE);
+        true
+    }
+
+    fn ready(&self, now: Instant) -> bool {
+        self.requested[0] != 0
+            && self.requested[1] != 0
+            && (self.ready_after.is_none_or(|deadline| now >= deadline)
+                || self
+                    .started
+                    .is_some_and(|start| now >= start + RESIZE_MAX_DELAY))
+    }
+
+    fn applied(&mut self) {
+        self.ready_after = None;
+        self.started = None;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +125,8 @@ impl FrameSurface {
         let render = RenderState::create(&config, &instance, Some(&surface), options)
             .await
             .map_err(|error| format!("window.surface.device: {error}"))?;
+        let diagnostics = gpu_diagnostics::GpuDiagnostics::new(&render.adapter.get_info());
+        diagnostics.install(&render.device);
         let size = window.inner_size();
         let capabilities = surface.get_capabilities(&render.adapter);
         let mut configuration = surface
@@ -116,18 +185,27 @@ impl FrameSurface {
             supported_present_modes: capabilities.present_modes,
             samples: options.msaa_samples,
             multisample: None,
-            reconfigure: false,
+            reconfigure: true,
+            resize: SurfaceResize::new(size.width, size.height),
+            diagnostics,
             composition_probe,
             captures,
             saved_capture_ticks: Vec::new(),
             suspended_captures: None,
+            manual_readback: None,
+            manual_readback_result: None,
+            last_presentation: None,
         };
-        result.configure();
+        result.prepare()?;
         Ok(result)
     }
 
     pub fn render_state(&self) -> &RenderState {
         &self.render
+    }
+
+    pub fn check_device(&self) -> Result<(), String> {
+        self.diagnostics.check()
     }
 
     pub fn present_mode(&self) -> wgpu::PresentMode {
@@ -261,6 +339,37 @@ impl FrameSurface {
         &self.saved_capture_ticks
     }
 
+    /// One bounded readback lane, separate from exact-tick verification holds.
+    /// Admission never acknowledges either a presented image or a saved PNG.
+    pub(crate) fn queue_manual_readback(&mut self, mark_id: u64) -> Result<(), String> {
+        if self.manual_readback.is_some() || self.manual_readback_result.is_some() {
+            return Err("The manual screenshot readback lane is occupied.".into());
+        }
+        self.reserve_verification_captures()?;
+        manual_readback_size(self.configuration.width, self.configuration.height)?;
+        self.manual_readback = Some(mark_id);
+        Ok(())
+    }
+
+    pub(crate) fn cancel_manual_readback(&mut self, mark_id: u64, error: String) {
+        if self.manual_readback == Some(mark_id) {
+            self.manual_readback = None;
+            self.manual_readback_result = Some((mark_id, Err(error)));
+        }
+    }
+
+    pub(crate) fn take_manual_readback(
+        &mut self,
+    ) -> Option<(u64, Result<PresentedSurfaceImage, String>)> {
+        self.manual_readback_result.take()
+    }
+
+    /// A readback failure is not evidence that a surface was presented.
+    /// This receipt is produced only after submit/present pass the fault checks.
+    pub(crate) fn take_presentation(&mut self) -> Option<Instant> {
+        self.last_presentation.take()
+    }
+
     pub fn queue_accuracy_pause_capture(
         &mut self,
         path: std::path::PathBuf,
@@ -312,9 +421,19 @@ impl FrameSurface {
         })
     }
 
-    fn configure(&mut self) {
+    fn configure(&mut self) -> Result<(), String> {
+        self.diagnostics.check()?;
+        self.diagnostics.record(format!(
+            "configure {}x{} present={:?} samples={} usage={:?}",
+            self.configuration.width,
+            self.configuration.height,
+            self.configuration.present_mode,
+            self.samples,
+            self.configuration.usage
+        ));
         self.surface
             .configure(&self.render.device, &self.configuration);
+        self.diagnostics.check()?;
         self.multisample = (self.samples > 1).then(|| {
             self.render
                 .device
@@ -335,23 +454,55 @@ impl FrameSurface {
                 .create_view(&Default::default())
         });
         self.reconfigure = false;
+        self.diagnostics.check()
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width != 0 && height != 0 {
+        if self.resize.request(width, height, Instant::now()) {
+            self.diagnostics
+                .record(format!("resize requested {width}x{height}"));
+        }
+    }
+
+    /// Run before any scene upload/render work, including on skipped frames.
+    /// Minimized windows and unready resize requests do not submit pictures.
+    pub fn prepare(&mut self) -> Result<bool, String> {
+        self.diagnostics.check()?;
+        self.render
+            .device
+            .poll(wgpu::PollType::Poll)
+            .map_err(|error| format!("window.device.poll: {error}"))?;
+        self.diagnostics.check()?;
+        if !self.resize.ready(Instant::now()) {
+            return Ok(false);
+        }
+        let [width, height] = self.resize.requested;
+        let limit = self.render.device.limits().max_texture_dimension_2d;
+        if width > limit || height > limit {
+            let message = format!("Window size {width}x{height} exceeds GPU texture limit {limit}");
+            self.diagnostics.fail(message);
+            self.diagnostics.check()?;
+        }
+        if [self.configuration.width, self.configuration.height] != [width, height] {
             self.configuration.width = width;
             self.configuration.height = height;
             self.reconfigure = true;
         }
+        if self.reconfigure {
+            self.configure()?;
+        }
+        self.resize.applied();
+        Ok(true)
     }
 
-    /// No scene packet is collected until this returns an acquired frame.
-    /// A skipped surface attempt therefore cannot count a picture as shown.
+    /// A skipped surface attempt cannot acknowledge a picture as shown.
     pub fn acquire(&mut self) -> Result<Option<wgpu::SurfaceTexture>, String> {
-        if self.reconfigure {
-            self.configure();
+        if !self.prepare()? {
+            return Ok(None);
         }
-        match self.surface.get_current_texture() {
+        let frame = self.surface.get_current_texture();
+        self.diagnostics.check()?;
+        match frame {
             wgpu::CurrentSurfaceTexture::Success(frame) => Ok(Some(frame)),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                 self.reconfigure = true;
@@ -365,6 +516,8 @@ impl FrameSurface {
                 Ok(None)
             }
             wgpu::CurrentSurfaceTexture::Lost => {
+                self.diagnostics
+                    .record("surface lost; recreating surface on healthy device".into());
                 self.surface = self
                     .render
                     .instance
@@ -389,6 +542,8 @@ impl FrameSurface {
         textures: &mut egui::TexturesDelta,
         picture: Option<(u64, egui::TextureId)>,
     ) -> Result<f64, String> {
+        self.last_presentation = None;
+        self.diagnostics.check()?;
         let mut encoder =
             self.render
                 .device
@@ -414,6 +569,7 @@ impl FrameSurface {
                 &screen,
             )
         };
+        self.diagnostics.check()?;
         let target = frame.texture.create_view(&Default::default());
         let (view, resolve_target) = self
             .multisample
@@ -501,11 +657,43 @@ impl FrameSurface {
         } else {
             None
         };
+        let manual_readback = self.manual_readback.take().and_then(|mark_id| {
+            // Never share the verification queue or release its holds here.
+            let result = manual_readback_size(frame.texture.width(), frame.texture.height())
+                .and_then(|_| {
+                    PendingCapture::encode(
+                        WindowCapture {
+                            path: Default::default(),
+                            tick: 0,
+                            required: false,
+                            accuracy_pause: false,
+                        },
+                        &self.render.device,
+                        &mut encoder,
+                        &frame.texture,
+                        CaptureMetadata {
+                            format: self.configuration.format,
+                            picture_rect: None,
+                            picture_tick: None,
+                            pixels_per_point,
+                        },
+                    )
+                });
+            match result {
+                Ok(capture) => Some((mark_id, capture)),
+                Err(error) => {
+                    self.manual_readback_result = Some((mark_id, Err(error)));
+                    None
+                }
+            }
+        });
         let encoded = encoder.finish();
+        self.diagnostics.check()?;
         let start = Instant::now();
         self.render
             .queue
             .submit(commands.into_iter().chain([encoded]));
+        self.diagnostics.check()?;
         let mut submission_seconds = start.elapsed().as_secs_f64();
         // Preserve egui's free-after-submit lifetime rule.
         {
@@ -517,7 +705,22 @@ impl FrameSurface {
         self.window.pre_present_notify();
         let start = Instant::now();
         self.render.queue.present(frame);
+        self.diagnostics.check()?;
         submission_seconds += start.elapsed().as_secs_f64();
+        let presented_at = Instant::now();
+        self.last_presentation = Some(presented_at);
+        if let Some((mark_id, capture)) = manual_readback {
+            let result = capture
+                .read_pixels(&self.render.device)
+                .map(|rgba| PresentedSurfaceImage {
+                    width: capture.width,
+                    height: capture.height,
+                    rgba,
+                    presented_at,
+                })
+                .map_err(|error| format!("The presented surface could not be read back: {error}"));
+            self.manual_readback_result = Some((mark_id, result));
+        }
         if let Some(capture) = capture {
             let required = capture.request.required;
             let tick = capture.request.tick;
@@ -539,6 +742,7 @@ impl FrameSurface {
                 }
             }
         }
+        self.diagnostics.check()?;
         Ok(submission_seconds)
     }
 }
@@ -710,6 +914,18 @@ fn capture_stride(width: u32) -> Result<u32, String> {
     row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
         .checked_mul(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
         .ok_or_else(|| "window.capture: padded row overflow".to_owned())
+}
+
+fn manual_readback_size(width: u32, height: u32) -> Result<u64, String> {
+    let bytes = u64::from(capture_stride(width)?)
+        .checked_mul(u64::from(height))
+        .ok_or("Manual screenshot readback size overflowed.")?;
+    if bytes == 0 || bytes > MAX_MANUAL_READBACK_BYTES {
+        return Err(format!(
+            "The presented window needs {bytes} readback bytes; the manual screenshot limit is {MAX_MANUAL_READBACK_BYTES}."
+        ));
+    }
+    Ok(bytes)
 }
 
 fn unpack_capture(
@@ -891,7 +1107,7 @@ impl PendingCapture {
         })
     }
 
-    fn save(self, device: &wgpu::Device) -> Result<(), Box<dyn std::error::Error>> {
+    fn read_pixels(&self, device: &wgpu::Device) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let (sender, receiver) = std::sync::mpsc::channel();
         self.buffer
             .slice(..)
@@ -905,6 +1121,11 @@ impl PendingCapture {
             .map_err(std::io::Error::other)?;
         drop(mapped);
         self.buffer.unmap();
+        Ok(pixels)
+    }
+
+    fn save(self, device: &wgpu::Device) -> Result<(), Box<dyn std::error::Error>> {
+        let pixels = self.read_pixels(device)?;
         let file = std::fs::File::create_new(&self.request.path)?;
         let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), self.width, self.height);
         encoder.set_color(png::ColorType::Rgba);

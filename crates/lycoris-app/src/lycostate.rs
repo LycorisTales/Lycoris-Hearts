@@ -123,6 +123,8 @@ enum SeedSourceDto {
 struct TranscriptDto {
     #[serde(default)]
     map_readiness: Vec<(u64, u32, u64)>,
+    #[serde(default)]
+    bgm_credits: Vec<(u64, u64, u64, u8, u32)>,
     version: u32,
     generation: u64,
     target_tick: u64,
@@ -174,6 +176,14 @@ struct SettingsCompletionDto {
     sequence: u64,
     opened_tick: u64,
     outcome: SettingsOutcomeDto,
+    #[serde(default)]
+    vibration: Option<NativeVibrationOptionDto>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct NativeVibrationOptionDto {
+    enabled: bool,
+    confirmation: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -189,6 +199,10 @@ impl From<lycoris_engine::world::game_mode::CampSettingsCompletion> for Settings
         Self {
             sequence: value.request.sequence,
             opened_tick: value.request.opened_tick,
+            vibration: value.vibration.map(|option| NativeVibrationOptionDto {
+                enabled: option.enabled,
+                confirmation: option.confirmation,
+            }),
             outcome: match value.outcome {
                 CampSettingsOutcome::End => SettingsOutcomeDto::End,
                 CampSettingsOutcome::Back => SettingsOutcomeDto::Back,
@@ -201,6 +215,12 @@ impl From<SettingsCompletionDto> for lycoris_engine::world::game_mode::CampSetti
     fn from(value: SettingsCompletionDto) -> Self {
         use lycoris_engine::world::game_mode::{CampSettingsOutcome, CampSettingsRequest};
         Self {
+            vibration: value.vibration.map(|option| {
+                lycoris_engine::world::game_mode::NativeVibrationOption {
+                    enabled: option.enabled,
+                    confirmation: option.confirmation,
+                }
+            }),
             request: CampSettingsRequest {
                 sequence: value.sequence,
                 opened_tick: value.opened_tick,
@@ -492,6 +512,14 @@ impl LycoState {
         &self.saved_digest
     }
 
+    pub(crate) fn source_hint(&self) -> &Path {
+        &self.source.original_hint
+    }
+
+    pub(crate) fn source_fingerprint(&self) -> Option<&str> {
+        self.source.fingerprint.as_deref()
+    }
+
     fn validate_envelope(&self) -> io::Result<()> {
         if self.format_version != FORMAT_VERSION {
             return Err(invalid("unsupported lycostate format version"));
@@ -664,6 +692,22 @@ impl From<ReplayTranscript> for TranscriptDto {
                 .map(|r| (r.tick, r.map, r.serial))
                 .collect(),
             version: value.version,
+            bgm_credits: value
+                .bgm_credits
+                .into_iter()
+                .map(|span| {
+                    (
+                        span.first_serial,
+                        span.first_tick,
+                        span.first_iop_frame,
+                        match span.kind {
+                            lycoris_engine::bgm_service::BgmCreditKind::BeforeRun => 0,
+                            lycoris_engine::bgm_service::BgmCreditKind::Held => 1,
+                        },
+                        span.count,
+                    )
+                })
+                .collect(),
             generation: value.generation,
             target_tick: value.target_tick,
             target_digest: value.target_digest,
@@ -683,6 +727,11 @@ impl TryFrom<TranscriptDto> for ReplayTranscript {
                 "lycostate replay transcript exceeds its boundary budget",
             ));
         }
+        if value.bgm_credits.len() > lycoris_engine::bgm_service::MAX_BGM_CREDIT_SPANS {
+            return Err(invalid(
+                "lycostate BGM clock journal exceeds its span budget",
+            ));
+        }
         Ok(Self {
             map_readiness: value
                 .map_readiness
@@ -696,6 +745,23 @@ impl TryFrom<TranscriptDto> for ReplayTranscript {
                 )
                 .collect(),
             version: value.version,
+            bgm_credits: value
+                .bgm_credits
+                .into_iter()
+                .map(|(first_serial, first_tick, first_iop_frame, kind, count)| {
+                    Ok(lycoris_engine::bgm_service::BgmCreditSpan {
+                        first_serial,
+                        first_tick,
+                        first_iop_frame,
+                        count,
+                        kind: match kind {
+                            0 => lycoris_engine::bgm_service::BgmCreditKind::BeforeRun,
+                            1 => lycoris_engine::bgm_service::BgmCreditKind::Held,
+                            _ => return Err(invalid("lycostate BGM clock origin is unknown")),
+                        },
+                    })
+                })
+                .collect::<io::Result<_>>()?,
             generation: value.generation,
             target_tick: value.target_tick,
             target_digest: value.target_digest,
@@ -937,7 +1003,7 @@ pub fn write(path: &Path, state: &LycoState) -> io::Result<()> {
     atomic_write(path, &bytes)
 }
 
-fn executable_identity() -> io::Result<String> {
+pub(crate) fn executable_identity() -> io::Result<String> {
     static IDENTITY: OnceLock<Result<String, String>> = OnceLock::new();
     match IDENTITY.get_or_init(|| {
         let path = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -962,6 +1028,10 @@ fn executable_identity() -> io::Result<String> {
     }
 }
 fn validate_transcript(transcript: &ReplayTranscript) -> io::Result<()> {
+    lycoris_engine::bgm_service::BgmCreditJournal::from_spans(
+        transcript.bgm_credits.clone(),
+        transcript.target_tick,
+    )?;
     lycoris_engine::session::validate_map_readiness(
         &transcript.map_readiness,
         transcript.target_tick,
@@ -1094,3 +1164,19 @@ pub(crate) mod research_state;
 #[cfg(test)]
 #[path = "../tests/unit/lycostate/field_states.rs"]
 mod field_states;
+
+#[cfg(test)]
+#[path = "../tests/unit/lycostate/playtest2_movement.rs"]
+mod playtest2_movement;
+
+#[cfg(test)]
+#[path = "../tests/unit/lycostate/playtest3_audio.rs"]
+mod playtest3_audio;
+
+#[cfg(test)]
+#[path = "../tests/unit/lycostate/playtest3_field.rs"]
+mod playtest3_field;
+
+#[cfg(test)]
+#[path = "../tests/unit/lycostate/playtest3_bustup.rs"]
+mod playtest3_bustup;

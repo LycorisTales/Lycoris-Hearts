@@ -514,6 +514,23 @@ impl super::World {
                     if id == 0x2082 {
                         self.run_person_form_equipment(assets)?;
                     } else {
+                        if id == 0x2078
+                            && walking_distance.is_some()
+                            && self
+                                .session_seed
+                                .as_ref()
+                                .unwrap()
+                                .state
+                                .config
+                                .party()
+                                .iter()
+                                .any(|c| u32::from(*c) == character)
+                        {
+                            self.require_camp_use_write_access(
+                                Some(character),
+                                "walking equipment HP writer",
+                            )?;
+                        }
                         let state = &mut self.session_seed.as_mut().unwrap().state;
                         let effect =
                             &mut self.special_effects.as_mut().unwrap().owners[oi].elements[ei];

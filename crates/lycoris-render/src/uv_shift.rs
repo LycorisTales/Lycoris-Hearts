@@ -199,7 +199,10 @@ pub fn record_shift_pairs(data: &[u8], record_offset: usize) -> io::Result<[Opti
 
 /// The record's batch-header UNPACK — address 0 with more than five quads —
 /// as `(offset, address, count)`.
-fn header_packet(data: &[u8], record_offset: usize) -> io::Result<Option<(usize, u16, usize)>> {
+pub(crate) fn header_packet(
+    data: &[u8],
+    record_offset: usize,
+) -> io::Result<Option<(usize, u16, usize)>> {
     walk(data, record_offset, |address, count| {
         (address == 0 && count > 5).then_some(())
     })
@@ -207,10 +210,17 @@ fn header_packet(data: &[u8], record_offset: usize) -> io::Result<Option<(usize,
 
 /// The first UNPACK of this record containing the parameter address.
 fn packet_at(data: &[u8], record_offset: usize, wanted: u16) -> io::Result<Option<usize>> {
-    Ok(walk(data, record_offset, |address, count| {
+    Ok(packet_at_with_base(data, record_offset, wanted)?.map(|(offset, _, _)| offset))
+}
+
+pub(crate) fn packet_at_with_base(
+    data: &[u8],
+    record_offset: usize,
+    wanted: u16,
+) -> io::Result<Option<(usize, u16, usize)>> {
+    walk(data, record_offset, |address, count| {
         (address <= wanted && usize::from(wanted - address) < count).then_some(())
-    })?
-    .map(|(offset, _, _)| offset))
+    })
 }
 
 /// Walk the record's UNPACKs across padding and VIF register writes, stopping

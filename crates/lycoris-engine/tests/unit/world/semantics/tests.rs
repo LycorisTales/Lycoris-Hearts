@@ -132,6 +132,132 @@ fn persistence_all_stops_only_with_an_attached_handler() {
 }
 
 #[test]
+fn resolved_option_unknown_refuses_before_effects_but_known_null_keeps_native_branch()
+-> io::Result<()> {
+    let mut world = World::new(
+        lycoris_core::GameBuild::Usa,
+        super::super::PlaybackPolicy::default(),
+    );
+    world.slot_defaults = (8, 0);
+    world.actors.create(7, 0, None, 0)?;
+    world.actors.create(8, 0, None, 0)?;
+    world.actors.create(9, 0, None, 0)?;
+    let unknown = world.actors.find(7, 0).unwrap();
+    let disabled = world.actors.find(9, 0).unwrap();
+    let actor = world.actors.get_mut(unknown).unwrap();
+    actor.attach_move_collision_classes().unwrap();
+    actor.setting_option_class();
+    actor.render.no_render = true;
+    actor.halt_mask = 255;
+    actor.head_look.flags |= crate::head_look::flags::IK_ENABLED;
+    assert!(!actor.option_present && !actor.option_qualified);
+    let actor = world.actors.get_mut(disabled).unwrap();
+    actor.attach_move_collision_classes().unwrap();
+    actor.attributes = Some(crate::actors::AttributeFacts::default());
+    actor.setting_option_class();
+    assert!(!actor.option_present && actor.option_qualified);
+    let origin = RequestOrigin {
+        tick: 7,
+        slot: 3,
+        mode: 14,
+        script: 21,
+    };
+    let cases = [
+        (0x33, 5, vec![7, 4 << 8]),
+        (0x34, 1, vec![7, 0x020100, 0x030405]),
+        (0x2d, 1, vec![7, 0x200]),
+    ];
+    let mut assets = super::super::NoAssets;
+    for (opcode, argument, operands) in cases {
+        let command = DecodedCommand {
+            offset: 0x84,
+            header: 0,
+            opcode,
+            argument,
+            operand_count: operands.len() as u8,
+            keep_going: false,
+            operands,
+        };
+        let before = world.seeded_digest("option class boundary".to_owned());
+        // Exercise both public dispatch and the interpreter-owned validator.
+        let mutation = world.decode_actor_mutation(&command, None).unwrap();
+        let mut interpreter = crate::interpreter::Interpreter::new(
+            crate::flags::EventFlags::from_words([0; 256]),
+            crate::rng::EngineRandom::from_seed(17),
+        );
+        for scripts in [false, true] {
+            let error = if scripts {
+                world
+                    .apply_actor_mutation_with_scripts(
+                        &mut assets,
+                        origin,
+                        &command,
+                        mutation.clone(),
+                        &mut interpreter,
+                    )
+                    .unwrap_err()
+            } else {
+                world
+                    .actor_semantics_command_with_values(&mut assets, origin, &command, None)
+                    .unwrap_err()
+            };
+            let fault = error
+                .get_ref()
+                .and_then(|value| value.downcast_ref::<crate::accuracy::UnsupportedBehavior>())
+                .expect("unknown source class remains a named accuracy refusal");
+            assert_eq!(fault.finding, "AM02");
+            assert_eq!(
+                (fault.opcode, fault.offset, fault.slot, fault.script),
+                (Some(opcode), Some(0x84), Some(3), Some(21))
+            );
+            assert!(fault.form.contains("Option presence"));
+            assert_eq!(
+                world.seeded_digest("option class boundary".to_owned()),
+                before
+            );
+            assert!(
+                world.actors.get(unknown).unwrap().head_look.flags
+                    & crate::head_look::flags::IK_ENABLED
+                    != 0
+            );
+        }
+        // Both fresh known-null and a qualified disabled RCAD retain the
+        // decoder's native return; no global AttachData/source refusal.
+        for number in [8, 9] {
+            let mut known = command.clone();
+            known.operands[0] = number;
+            world.actor_semantics_command_with_values(&mut assets, origin, &known, None)?;
+        }
+    }
+    let rotate = DecodedCommand {
+        offset: 0x88,
+        header: 0,
+        opcode: 0x2d,
+        argument: 1,
+        operand_count: 2,
+        keep_going: false,
+        operands: vec![7, 0],
+    };
+    world.actor_semantics_command_with_values(&mut assets, origin, &rotate, None)?;
+    assert!(!world.actors.get(unknown).unwrap().option_qualified);
+    // A previously owned nonnull pointer remains usable when a later
+    // attribute lookup is unanswered; that lookup does not destroy the row.
+    world.actors.get_mut(unknown).unwrap().option_present = true;
+    let retained = DecodedCommand {
+        opcode: 0x33,
+        argument: 5,
+        operands: vec![7, 4 << 8],
+        ..rotate
+    };
+    world.actor_semantics_command_with_values(&mut assets, origin, &retained, None)?;
+    assert_eq!(
+        world.actors.get(unknown).unwrap().head_look.eye.move_type(),
+        3
+    );
+    Ok(())
+}
+
+#[test]
 fn repeated_stateful_eye_call_runs_inline_without_coalescing() {
     let mut world = World::new(
         lycoris_core::GameBuild::Usa,
@@ -139,6 +265,14 @@ fn repeated_stateful_eye_call_runs_inline_without_coalescing() {
     );
     world.slot_defaults = (7, 0);
     world.actors.create(7, 0, None, 0).unwrap();
+    // This dispatch fixture declares the live native Option row its Eye
+    // commands address. InitParam/Create alone leaves that row absent.
+    let actor = world.actors.iter_mut().next().unwrap();
+    actor.attributes = Some(crate::actors::AttributeFacts {
+        option_class: true,
+        ..Default::default()
+    });
+    actor.setting_option_class();
     let origin = RequestOrigin {
         tick: 1,
         slot: 0,
@@ -183,6 +317,12 @@ fn eye_command_33_preserves_selector_and_manual_call_order() {
     else {
         panic!("expected created actor");
     };
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.attributes = Some(crate::actors::AttributeFacts {
+        option_class: true,
+        ..Default::default()
+    });
+    actor.setting_option_class();
     let origin = RequestOrigin {
         tick: 1,
         slot: 0,
@@ -427,6 +567,12 @@ fn special_move_preserves_missing_actor_and_busy_refusal() {
         panic!("expected created actor")
     };
     world
+        .actors
+        .get_mut(id)
+        .unwrap()
+        .attach_move_collision_classes()
+        .unwrap();
+    world
         .actor_semantics_command_with_values(&mut assets, origin, &vibration, None)
         .unwrap();
     assert_eq!(
@@ -455,7 +601,7 @@ fn special_move_preserves_missing_actor_and_busy_refusal() {
 }
 
 #[test]
-fn fall_request_stops_before_unowned_actor_request_is_acknowledged() {
+fn fall_call_gates_actual_move_presence_and_executes_inertia_once() {
     let mut world = World::new(
         lycoris_core::GameBuild::Usa,
         super::super::PlaybackPolicy::default(),
@@ -478,18 +624,31 @@ fn fall_request_stops_before_unowned_actor_request_is_acknowledged() {
         argument: 0x70,
         operand_count: 4,
         keep_going: false,
-        operands: vec![0, 0, 0, 0],
+        operands: vec![2, 1.0f32.to_bits(), 0, 3.0f32.to_bits()],
     };
     let mut assets = super::super::NoAssets;
-    let error = world
+    world
         .actor_semantics_command_with_values(&mut assets, origin, &fall, None)
-        .unwrap_err();
-    let fault = error
-        .get_ref()
-        .and_then(|value| value.downcast_ref::<crate::accuracy::UnsupportedBehavior>())
         .unwrap();
-    assert_eq!(fault.finding, "AM02");
-    assert_eq!(fault.offset, Some(0x68));
+    assert!(
+        world.actors.get(id).unwrap().fall.is_none(),
+        "compatibility movement storage cannot admit a native Move call"
+    );
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.attach_move_collision_classes().unwrap();
+    actor.data_attached = true;
+    actor.attributes = Some(crate::actors::AttributeFacts {
+        option_class: false,
+        ..Default::default()
+    });
+    actor.setting_option_class();
+    world
+        .actor_semantics_command_with_values(&mut assets, origin, &fall, None)
+        .unwrap();
+    let retained = world.actors.get(id).unwrap().fall.as_ref().unwrap();
+    assert_eq!(retained.inertia.to_f32(), [1.0, 0.0, 3.0, 1.0]);
+    assert_eq!(retained.flags & 8, 8, "bit1 arms inertia");
+    assert_eq!(retained.section, 0);
     assert_eq!(world.actors.get(id).unwrap().movement.state(), 0);
 }
 

@@ -1348,6 +1348,27 @@ fn discovery_map_partial_failure_does_not_reload_for_each_nested_script() -> io:
         0,
         "bad landscape is not cached as absent"
     );
+    let prepared_reads = reads.get();
+    let error = assets
+        .prepared_ground_admission(lycoris_engine::world::fall_ground::GroundBinding {
+            resource: Some(lycoris_engine::world::MapResource {
+                map: 6,
+                serial: 1,
+                disk: Some(DiskIndex(212)),
+            }),
+            status: 0x40,
+        })
+        .unwrap_err();
+    assert_eq!(
+        error.kind(),
+        io::ErrorKind::Unsupported,
+        "malformed geometry remains unqualified despite a good script cache"
+    );
+    assert_eq!(
+        reads.get(),
+        prepared_reads,
+        "ground admission never retries source reads"
+    );
     for _ in 0..12 {
         report.merge(assets.prepare_map_for_script(6, || false)?);
         assert!(assets.map_script(6, 0)?.is_some());

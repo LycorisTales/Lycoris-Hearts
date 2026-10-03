@@ -4,11 +4,7 @@ use super::*;
 mod particle_relayout_tests;
 
 #[test]
-fn strict_render_guards_select_only_activated_missing_states() {
-    assert!(!unsupported_blend(BlendMode::Opaque));
-    assert!(!unsupported_blend(BlendMode::Add));
-    assert!(unsupported_blend(BlendMode::Alpha));
-    assert!(unsupported_blend(BlendMode::Subtract));
+fn strict_ribbon_guard_selects_only_activated_missing_states() {
     let line = |vertices| particle_draw::ElementShape::Line {
         vertices,
         extend_line: 1.0,
@@ -178,6 +174,87 @@ fn projected_bounds_expand_to_fragment_quads_and_refuse_bad_w() {
 }
 
 #[test]
+fn alpha_triangle_partition_keeps_absolute_indices_and_intervening_records() -> io::Result<()> {
+    let draws = [
+        (0usize, 0u32, 3u32),
+        (1, 3, 9),
+        (0, 12, 6),
+        (1, 18, 3),
+        (2, 21, 3),
+        (1, 24, 0),
+        (1, 24, 6),
+    ];
+    let original = draws;
+    let blends = [BlendMode::Opaque, BlendMode::Alpha, BlendMode::Add];
+    let ranges = isolate_pass_ranges(&draws, 1..7, |_, (item, _, count)| {
+        Ok(if count != 0 && blends[item] == BlendMode::Alpha {
+            PassIsolation::Triangles
+        } else {
+            PassIsolation::Ordinary
+        })
+    })?;
+    assert_eq!(
+        ranges,
+        [
+            ScenePassRange {
+                submissions: 1..2,
+                indices: Some(3..6),
+            },
+            ScenePassRange {
+                submissions: 1..2,
+                indices: Some(6..9),
+            },
+            ScenePassRange {
+                submissions: 1..2,
+                indices: Some(9..12),
+            },
+            ScenePassRange::from(2..3),
+            ScenePassRange {
+                submissions: 3..4,
+                indices: Some(18..21),
+            },
+            ScenePassRange::from(4..6),
+            ScenePassRange {
+                submissions: 6..7,
+                indices: Some(24..27),
+            },
+            ScenePassRange {
+                submissions: 6..7,
+                indices: Some(27..30),
+            },
+        ],
+        "overlapping Alpha triangles can refresh the destination without moving other records"
+    );
+    assert_eq!(
+        draws, original,
+        "shadow and filter insertion coordinates stay canonical"
+    );
+    Ok(())
+}
+
+#[test]
+fn feedback_triangle_partition_preserves_empty_spans_and_refuses_partial_indices() -> io::Result<()>
+{
+    assert_eq!(
+        isolate_pass_ranges(&[], 0..0, |_, _| Ok(PassIsolation::Triangles))?,
+        [ScenePassRange::from(0..0)],
+        "an empty span still owns its clear or resolve"
+    );
+    assert!(
+        isolate_pass_ranges(&[(0, 7, 4)], 0..1, |_, _| Ok(PassIsolation::Triangles)).is_err(),
+        "an Alpha record cannot expose a partial triangle"
+    );
+    assert!(
+        isolate_pass_ranges(&[(0, u32::MAX - 1, 3)], 0..1, |_, _| {
+            Ok(PassIsolation::Triangles)
+        })
+        .is_err(),
+        "feedback index ranges cannot wrap"
+    );
+    Ok(())
+}
+
+#[test]
 fn actor_particle_rate_multiplies_the_engine_light_rate_once() {
     assert_eq!(
         combined_particle_colour_rate([0.5, 0.25, 1.0, 0.5], Some([0.8, 0.4, 0.2, 1.0])),
@@ -282,17 +359,10 @@ fn two_sidedness_and_the_policy_together_decide_culling() {
 }
 
 #[test]
-fn every_named_blend_maps_to_its_recorded_equation() {
+fn named_blends_select_integer_feedback_or_hardware_contributions() {
     let expected = [
         (BlendMode::Opaque, None),
-        (
-            BlendMode::Alpha,
-            Some((
-                wgpu::BlendFactor::One,
-                wgpu::BlendFactor::OneMinusSrcAlpha,
-                wgpu::BlendOperation::Add,
-            )),
-        ),
+        (BlendMode::Alpha, None),
         (
             BlendMode::Add,
             Some((
@@ -314,6 +384,15 @@ fn every_named_blend_maps_to_its_recorded_equation() {
         let mut source = item();
         source.blend = mode;
         let key = PipelineKey::from_item(&source, BackfacePolicy::default());
+        assert_eq!(
+            key.fragment_entry(),
+            if mode == BlendMode::Alpha {
+                "fs_feedback"
+            } else {
+                "fs_main"
+            },
+            "{mode:?}"
+        );
         match (key.blend_state(), wanted) {
             (None, None) => {}
             (Some(state), Some((src, dst, operation))) => {
@@ -330,7 +409,9 @@ fn every_named_blend_maps_to_its_recorded_equation() {
 }
 
 #[test]
-fn only_a_blended_record_premultiplies_and_only_a_textured_one_samples() {
+fn only_add_and_subtract_premultiply_and_only_a_textured_record_samples() {
+    assert_eq!(FLAG_GS_ADD_TRUNCATE, 32, "the WGSL Add flag is bit 5");
+    assert_eq!(FLAG_GS_SUBTRACT_CEIL, 64, "the WGSL Subtract flag is bit 6");
     let mut source = item();
     source.textured = false;
     let key = PipelineKey::from_item(&source, BackfacePolicy::default());
@@ -345,15 +426,24 @@ fn only_a_blended_record_premultiplies_and_only_a_textured_one_samples() {
     assert_eq!(flags & FLAG_TEXTURED, FLAG_TEXTURED);
     assert_eq!(flags & FLAG_PREMULTIPLY, FLAG_PREMULTIPLY);
     assert_eq!(flags & FLAG_GS_ADD_TRUNCATE, 0);
+    assert_eq!(flags & FLAG_GS_SUBTRACT_CEIL, FLAG_GS_SUBTRACT_CEIL);
     assert_eq!(flags & FLAG_ALPHA_TEST, 0);
     source.blend = BlendMode::Add;
     let add_flags = PipelineKey::from_item(&source, BackfacePolicy::default())
         .shader_flags(AlphaTestPolicy::Off);
     assert_eq!(add_flags & FLAG_GS_ADD_TRUNCATE, FLAG_GS_ADD_TRUNCATE);
+    assert_eq!(add_flags & FLAG_PREMULTIPLY, FLAG_PREMULTIPLY);
+    assert_eq!(add_flags & FLAG_GS_SUBTRACT_CEIL, 0);
     source.blend = BlendMode::Alpha;
     let alpha_flags = PipelineKey::from_item(&source, BackfacePolicy::default())
         .shader_flags(AlphaTestPolicy::Off);
     assert_eq!(alpha_flags & FLAG_GS_ADD_TRUNCATE, 0);
+    assert_eq!(alpha_flags & FLAG_GS_SUBTRACT_CEIL, 0);
+    assert_eq!(
+        alpha_flags & FLAG_PREMULTIPLY,
+        0,
+        "Alpha multiplies its signed difference"
+    );
     assert_eq!(
         submission_shader_flags(key, AlphaTestPolicy::Off, true) & FLAG_SPHERE_MAP,
         FLAG_SPHERE_MAP

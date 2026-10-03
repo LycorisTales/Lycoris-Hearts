@@ -14,6 +14,7 @@ pub mod pcm_window;
 pub mod recovery;
 pub mod synthesis;
 pub mod window;
+pub mod work;
 
 /// Number of quantiles initialized by Csd 0x3174..0x31d0.
 pub const QUANTILES: usize = 16_383;
@@ -32,6 +33,14 @@ pub struct EncodedStream<'a> {
     position: usize,
     final_sequence: u16,
     finished: bool,
+}
+
+/// Numeric state of a physical stream. The prepared source owner validates the
+/// frame boundary and source identity before importing this cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamCursor {
+    pub offset: u32,
+    pub finished: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +73,26 @@ impl<'a> EncodedStream<'a> {
 
     pub fn model(&self) -> &ProbabilityModel {
         &self.model
+    }
+
+    pub fn cursor(&self) -> io::Result<StreamCursor> {
+        Ok(StreamCursor {
+            offset: u32::try_from(self.position)
+                .map_err(|_| invalid("SAC cursor exceeds portable input range"))?,
+            finished: self.finished,
+        })
+    }
+
+    /// Rebind a qualified portable cursor. Full frame-boundary qualification is
+    /// performed by work::PreparedSource, without a hidden per-frame scan here.
+    pub fn restore_cursor(&mut self, cursor: StreamCursor) -> io::Result<()> {
+        let position = cursor.offset as usize;
+        if position > self.input.len() {
+            return Err(invalid("SAC portable cursor outside source"));
+        }
+        self.position = position;
+        self.finished = cursor.finished;
+        Ok(())
     }
 
     /// Whether the recovered output tail selects joint stereo (header byte 24).
@@ -389,6 +418,16 @@ pub struct EntropyHistory {
 }
 
 impl EntropyHistory {
+    pub fn snapshot(&self) -> [[i16; 28]; 2] {
+        self.values
+    }
+
+    /// Histories are raw signed16 producer registers. Supported transforms
+    /// validate selectors when the next expanded frame is reconstructed.
+    pub fn from_snapshot(values: [[i16; 28]; 2]) -> Self {
+        Self { values }
+    }
+
     /// Expand both channels atomically: an error leaves history unchanged.
     /// The caller owns frame ordering, checksum-error recovery and loop resets.
     pub fn decode(

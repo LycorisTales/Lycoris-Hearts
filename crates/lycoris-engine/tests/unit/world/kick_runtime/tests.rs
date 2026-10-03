@@ -324,3 +324,331 @@ fn kick_volume_rejects_behind_high_and_inside_segments() {
     assert!(!kick_hits([0.; 3], 0., [0., 150., 60.], 0., volume));
     assert!(!line_circle([0., 0.], [1., 0.], [0., 0.], 20.));
 }
+
+struct KickEffectAssets {
+    source_owned: bool,
+    model_present: bool,
+    animation_present: bool,
+    metadata_prepared: Option<bool>,
+}
+impl EventAssets for KickEffectAssets {
+    fn prepare_script_resource_metadata(&mut self) -> io::Result<()> {
+        if let Some(prepared) = &mut self.metadata_prepared {
+            *prepared = true;
+        }
+        Ok(())
+    }
+    fn character_file_source_owned(&self) -> bool {
+        self.source_owned
+    }
+    fn character_file_span(
+        &mut self,
+        character: u16,
+        kind: u8,
+        selector: u16,
+    ) -> io::Result<Option<crate::character_files::SourceSpan>> {
+        assert_ne!(
+            self.metadata_prepared,
+            Some(false),
+            "common source admission must prepare its index first"
+        );
+        assert_eq!(character, 4013);
+        assert_eq!(selector, 1);
+        let present = match kind {
+            0 => self.model_present,
+            5 => self.animation_present,
+            6 => true, // Native model-linked slot7 allocation.
+            _ => false,
+        };
+        Ok(present.then_some(crate::character_files::SourceSpan {
+            disk: 2139,
+            offset: 0,
+            length: 16,
+        }))
+    }
+    fn actor_node_tree(
+        &mut self,
+        _: DiskIndex,
+        _: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::particles::tree::Hierarchy>>> {
+        Ok(Some(Arc::new((
+            vec![*b"FootBox_R1\0\0\0\0\0\0"],
+            vec![crate::dynamics::NodeChannels {
+                position: [0.; 3],
+                rotation: [0., 0., 0., 1.],
+                scale: [1.; 3],
+                pivot: crate::dynamics::IDENTITY,
+                runtime_root: false,
+            }],
+            vec![None],
+            vec![0],
+        ))))
+    }
+}
+
+#[test]
+fn playtest3_field_effect_common_preload_exit_preserves_private_references() -> io::Result<()> {
+    use crate::model_resources::{Key, SourceLocator};
+    let (mut world, hero) = setup()?;
+    let mut assets = KickEffectAssets {
+        source_owned: true,
+        model_present: true,
+        animation_present: true,
+        metadata_prepared: Some(false),
+    };
+    let model = Key {
+        character: 4013,
+        selector: 1,
+    };
+    let animation = Key {
+        character: 4013,
+        selector: 0x1401,
+    };
+    world.initialize_field_effect_resources(&mut assets)?;
+    assert_eq!(assets.metadata_prepared, Some(true));
+    world.initialize_field_effect_resources(&mut assets)?;
+    assert_eq!(
+        world.model_resources.model(model).unwrap().references,
+        0x8000_0000
+    );
+    assert_eq!(
+        world
+            .model_resources
+            .animation(animation)
+            .unwrap()
+            .references,
+        0x8000_0000
+    );
+
+    let mut interpreter = crate::interpreter::Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(17),
+    );
+    // A private helper can still fail before the common source develops.
+    // Its DeleteCharacter clears counted references, keeping the native
+    // permanent owner intact for the next SceneAfter and later contacts.
+    world.play_field_kick_effect(&mut assets, hero, 8, Some(&mut interpreter))?;
+    assert!(!world.actors.iter().any(|actor| actor.number == 4013));
+    assert_eq!(
+        world.model_resources.model(model).unwrap().references,
+        0x8000_0000
+    );
+    assert_eq!(
+        world
+            .model_resources
+            .animation(animation)
+            .unwrap()
+            .references,
+        0x8000_0000
+    );
+
+    {
+        let mut locator = SourceLocator {
+            assets: &mut assets,
+            packing: &world.packing_files,
+        };
+        world
+            .model_resources
+            .load_model(model, 0, 1, &mut locator)?;
+        world
+            .model_resources
+            .load_animation(animation, 1, false, None, &mut locator)?;
+    }
+    world.field_active = true;
+    let admitted = world.model_resources.clone();
+    world.initialize_field_effect_resources(&mut assets)?;
+    assert_eq!(
+        world.model_resources, admitted,
+        "an existing field task cannot repeat Initialize"
+    );
+    world.exit_field_effect_resources();
+    assert_eq!(world.model_resources.model(model).unwrap().references, 1);
+    assert_eq!(
+        world
+            .model_resources
+            .animation(animation)
+            .unwrap()
+            .references,
+        1
+    );
+    world.model_resources.release_model(model, 1);
+    world.model_resources.release_animation(animation, 1);
+    assert!(world.model_resources.model(model).is_none());
+    assert!(world.model_resources.animation(animation).is_none());
+    Ok(())
+}
+
+#[test]
+fn playtest3_failed_kick_effect_admission_preserves_every_contact_cue() -> io::Result<()> {
+    use crate::model_resources::Key;
+    // Model refusal, animation refusal and pending-model AttachData refusal
+    // share CreateChrEffect's native deletion arm. Each must allow the next
+    // contact to reach Sound50; an unattached actor cannot become a duplicate.
+    for (model_present, animation_present) in [(false, false), (true, false), (true, true)] {
+        let (mut world, hero) = setup()?;
+        let mut assets = KickEffectAssets {
+            source_owned: true,
+            model_present,
+            animation_present,
+            metadata_prepared: None,
+        };
+        let mut interpreter = crate::interpreter::Interpreter::new(
+            crate::flags::EventFlags::from_words([0; 256]),
+            crate::rng::EngineRandom::from_seed(17),
+        );
+        for contacts in 1..=2 {
+            world.play_field_kick_effect(&mut assets, hero, 8, Some(&mut interpreter))?;
+            assert!(!world.actors.iter().any(|actor| actor.number == 4013));
+            assert_eq!(world.audio_requests.len(), contacts);
+            assert!(matches!(
+                world.audio_requests.last().unwrap().kind,
+                AudioRequestKind::SePlay {
+                    bank: 0,
+                    id: 50,
+                    packed: 0x8000_0000,
+                    positional: true,
+                    params: SeParams {
+                        p6: 0x30,
+                        p7: 0x40,
+                        ..
+                    },
+                    ..
+                }
+            ));
+            assert!(
+                world
+                    .model_resources
+                    .model(Key {
+                        character: 4013,
+                        selector: 1
+                    })
+                    .is_none()
+            );
+            for selector in [0x1401, 0x1801] {
+                assert!(
+                    world
+                        .model_resources
+                        .animation(Key {
+                            character: 4013,
+                            selector
+                        })
+                        .is_none()
+                );
+            }
+        }
+        assert_eq!(world.stats.actors_removed, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn playtest3_live_kick_effect_keeps_native_duplicate_gate() -> io::Result<()> {
+    use crate::{
+        checkpoint::WorldState,
+        complement::{ClipFacts, SwitchArm},
+        life_controller::LifeCondition,
+    };
+    let (mut world, hero) = setup()?;
+    let mut assets = KickEffectAssets {
+        source_owned: false,
+        model_present: true,
+        animation_present: true,
+        metadata_prepared: None,
+    };
+    let mut interpreter = crate::interpreter::Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(17),
+    );
+    world.play_field_kick_effect(&mut assets, hero, 8, Some(&mut interpreter))?;
+    let effect = world
+        .actors
+        .iter()
+        .find(|actor| actor.number == 4013)
+        .unwrap();
+    assert!(effect.data_attached && effect.field_effect);
+    assert_eq!(effect.packed & 0xffff_ff00, 0x0800_0100);
+    let parked = effect.anim.next_parked().unwrap();
+    assert_eq!(
+        (parked.slot, parked.index, parked.behaviour, parked.repeats),
+        (3, 1, 1, 0)
+    );
+    let effect_id = effect.id;
+    let life = world.equipment_fades.life.get(effect_id).unwrap();
+    assert_eq!(life.flags, 1);
+    assert_eq!(
+        life.conditions,
+        [1, 0x80].map(|flags| LifeCondition {
+            kind: 6,
+            subkind: 0,
+            flags,
+            value: 4013 | ((effect.packed & 255) << 16),
+        })
+    );
+    assert_eq!(world.audio_requests.len(), 1);
+    world.play_field_kick_effect(&mut assets, hero, 8, Some(&mut interpreter))?;
+    assert_eq!(
+        world.audio_requests.len(),
+        1,
+        "live native duplicate suppresses another contact cue"
+    );
+    assert!(
+        !world.character_life_run_timed(
+            &mut assets,
+            Some(&mut interpreter),
+            effect_id,
+            1. / 60.
+        )?,
+        "the queued native motion holds its life condition"
+    );
+    world.actors.get_mut(effect_id).unwrap().anim.switch(
+        SwitchArm::NothingRunning,
+        &ClipFacts {
+            length: 9.,
+            ..Default::default()
+        },
+        1.,
+    )?;
+    assert!(
+        !world.character_life_run_timed(
+            &mut assets,
+            Some(&mut interpreter),
+            effect_id,
+            1. / 60.
+        )?,
+        "the running native effect motion holds its life condition"
+    );
+    let retained = WorldState::capture(&world);
+    let retained_digest = world.seeded_digest("kick-life-retained".into());
+    let mut endings = Vec::new();
+    for replay in 0..2 {
+        if replay != 0 {
+            retained.restore(&mut world)?;
+        }
+        assert_eq!(
+            world.seeded_digest("kick-life-retained".into()),
+            retained_digest
+        );
+        // Native Main's normal Stop clears its current block and FINISHED.
+        // The Life manager must observe the settled motion independently of
+        // a completion bit that no longer survives to field control.
+        world.actors.get_mut(effect_id).unwrap().anim.stop();
+        assert_eq!(world.actors.get(effect_id).unwrap().anim.flags(), 0);
+        assert!(world.character_life_run_timed(
+            &mut assets,
+            Some(&mut interpreter),
+            effect_id,
+            1. / 60.
+        )?);
+        assert!(world.actors.get(effect_id).is_none());
+        assert!(world.equipment_fades.life.get(effect_id).is_none());
+        world.play_field_kick_effect(&mut assets, hero, 8, Some(&mut interpreter))?;
+        assert_eq!(
+            world.audio_requests.len(),
+            2,
+            "released effect no longer suppresses a later contact"
+        );
+        endings.push(world.seeded_digest("kick-life-retained".into()));
+    }
+    assert_eq!(endings[0], endings[1]);
+    Ok(())
+}

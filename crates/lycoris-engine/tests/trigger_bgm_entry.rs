@@ -154,6 +154,8 @@ struct Assets {
 }
 
 impl EventAssets for Assets {
+    // This fixture's map catalog contains only its entry row and script.
+    common::background::empty_controller_fixture!();
     fn trigger_map_entry(
         &mut self,
         _file: i32,

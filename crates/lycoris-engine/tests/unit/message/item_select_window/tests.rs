@@ -1,6 +1,110 @@
 use super::*;
 
 #[test]
+fn shop_square_opens_source_detail_and_dismissal_preserves_the_sale_row() {
+    for subtype in [8, 9] {
+        for (pressed, input, expected_sound) in [
+            (
+                CROSS,
+                Some(WindowInput::Confirm),
+                Some(ItemSelectSound::Decide),
+            ),
+            (
+                CIRCLE,
+                Some(WindowInput::Cancel),
+                Some(ItemSelectSound::Decide),
+            ),
+            (crate::pad::DOWN, Some(WindowInput::Down), None),
+            (SQUARE, None, Some(ItemSelectSound::Decide)),
+        ] {
+            let mut window = ItemSelectWindow::default();
+            window.set_parameter(Some(&WindowParam::ItemSelect {
+                character_a: 264,
+                character_b: 1,
+                field_08: subtype,
+                field_09: 0,
+            }));
+            let mut disabled = row(42, 4);
+            disabled.enabled = false;
+            window.set_session(&[row(41, 1), disabled], 1000);
+            window.send(11);
+            assert!(
+                !window.run_with_pad(9., None, SQUARE),
+                "entry press is not admitted"
+            );
+            window.cursor = 1;
+            assert!(window.run_with_pad(1., None, SQUARE));
+            assert_eq!(
+                window.publish().detail.unwrap().item,
+                42,
+                "disabled rows have details"
+            );
+            assert_eq!(window.take_sounds(), [ItemSelectSound::Decide]);
+            window.run_with_pad(9., None, 0);
+            assert!(window.run_with_pad(1., None, crate::pad::R3));
+            assert!(
+                window.detail.is_some(),
+                "R3 alone does not dismiss natively"
+            );
+            assert!(window.run_with_pad(1., input, pressed));
+            assert_eq!(window.detail, None);
+            assert_eq!(window.detail_exit.unwrap().item, 42);
+            assert_eq!(
+                window.take_sounds(),
+                expected_sound.into_iter().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                (window.cursor, window.first, window.focus, window.quantity),
+                (1, 0, ItemSelectFocus::List, 1)
+            );
+            assert_eq!(window.phase, ItemSelectPhase::Active);
+            assert_eq!(
+                window.take_action(),
+                None,
+                "close press cannot buy, sell or equip"
+            );
+            window.run_with_pad(9., None, 0);
+            assert_eq!(
+                window.detail_exit, None,
+                "source PAF8 completes in nine Runs"
+            );
+        }
+    }
+}
+
+#[test]
+fn shop_detail_respects_confirm_priority_and_non_shop_square() {
+    for subtype in [7, 8] {
+        let mut window = ItemSelectWindow::default();
+        window.set_parameter(Some(&WindowParam::ItemSelect {
+            character_a: 1,
+            character_b: 48,
+            field_08: subtype,
+            field_09: 0,
+        }));
+        window.set_session(&[row(42, 4)], 1000);
+        window.send(11);
+        window.run(11., None);
+        window.run_with_pad(1., None, SQUARE);
+        assert_eq!(window.detail.is_some(), subtype == 8);
+        if subtype == 8 {
+            window.run_with_pad(1., None, SQUARE);
+            window.take_sounds();
+        }
+        window.run_with_pad(1., Some(WindowInput::Confirm), CROSS | SQUARE);
+        assert_eq!(window.detail, None);
+        assert_eq!(
+            window.focus,
+            if subtype == 8 {
+                ItemSelectFocus::Quantity
+            } else {
+                ItemSelectFocus::Confirm
+            }
+        );
+    }
+}
+
+#[test]
 fn non_shop_confirmation_retains_parent_and_present_waits_for_caller() {
     for subtype in [0, 2, 7] {
         let mut window = ItemSelectWindow::default();

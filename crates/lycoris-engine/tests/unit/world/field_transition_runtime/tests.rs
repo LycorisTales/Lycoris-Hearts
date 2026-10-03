@@ -4,6 +4,8 @@ use lycoris_core::GameBuild;
 
 struct Exits;
 impl EventAssets for Exits {
+    // The complete synthetic map catalog is the exit row below.
+    crate::world::background_global::empty_controller_fixture!();
     fn packing_file_size(&mut self, _: u16) -> io::Result<Option<u64>> {
         Ok(Some(0))
     }

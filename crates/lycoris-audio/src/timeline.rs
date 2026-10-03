@@ -22,6 +22,9 @@
 //! no generation. [`AudioPositions`] is the small `Copy` record a
 //! `SessionCheckpoint` embeds.
 use crate::bank::SeBankSet;
+use crate::bgm_output::{
+    BgmConsumerCut, BgmConsumerInspection, BgmDeliveryReceipt, NativeBgmConsumer,
+};
 use crate::bgm_schedule::{
     BgmAction, BgmLibrary, BgmProducerCheckpoint, BgmSchedule, BgmStream, BgmStreamCheckpoint,
     LateBgm, NATIVE_BGM_EE_ADMISSION_RUNS, PLAYBACK_RAMP_TARGET, ScheduledBgm,
@@ -34,13 +37,31 @@ use crate::se_schedule::{
 };
 use crate::sequencer::{Diagnostic, Synth, VOICE_COUNT, VoiceEvent};
 use crate::transport::StereoFrame;
+use crate::voice::{fold_u64, fold_usize};
 use crate::voice_schedule::{
-    LateVoice, ScheduledVoice, VoiceLibrary, VoiceSchedule, VoiceStream, VoiceStreamSnapshot,
+    LateVoice, ScheduledVoice, ScheduledVoiceOperation, VoiceLibrary, VoiceLibrarySnapshot,
+    VoiceOperation, VoiceProducerStamp, VoiceSchedule, VoiceStream, VoiceStreamInspection,
+    VoiceStreamSnapshot,
 };
+use lycoris_core::sha256::Sha256;
+use lycoris_engine::bgm_service::{BgmCommittedBatch, BgmDispatch};
 use lycoris_engine::world::audio::InGameAudioPause;
 use std::{collections::BTreeMap, io};
 
 pub const DEFAULT_SYNC_COUNT: f32 = 1.0;
+
+/// Physical dialogue future at a worker boundary. The digest covers ordered
+/// operations, prepared source identities, native ramps and both mixers. SE,
+/// BGM, host devices and transport queues are outside this scoped fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceFutureInspection {
+    pub next_tick: u64,
+    pub sample: u64,
+    pub digest: [u8; 32],
+    pub pending: Vec<ScheduledVoiceOperation>,
+    pub primary: VoiceStreamInspection,
+    pub secondary: Option<VoiceStreamInspection>,
+}
 
 /// The engine tick a timeline runs at, and the media rate it renders to.
 ///
@@ -238,6 +259,7 @@ pub struct AudioTimeline<'a> {
     bgm_stopping: bool,
     bgm_pushed: Option<BgmProducerCheckpoint<'a>>,
     bgm_tail: Option<BgmStream<'a>>,
+    native_bgm: Option<NativeBgmConsumer>,
     voice_schedule: VoiceSchedule,
     voice_library: VoiceLibrary,
     voices: VoiceStream,
@@ -307,6 +329,7 @@ impl<'a> AudioTimeline<'a> {
             bgm_stopping: false,
             bgm_pushed: None,
             bgm_tail: None,
+            native_bgm: None,
             voice_schedule: VoiceSchedule::try_new(
                 sample_rate,
                 tick_rate_numerator,
@@ -402,6 +425,56 @@ impl<'a> AudioTimeline<'a> {
     pub fn voices(&self) -> &VoiceStream {
         &self.voices
     }
+    /// Semantic native dialogue future; attachment epochs and numeric serial
+    /// values are excluded after their ordering has been encoded in the queue.
+    pub fn voice_future_digest(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(b"lycoris-dialogue-future-v1");
+        let mut word = |value: u32| hash.update(&value.to_le_bytes());
+        word(self.clock.sample_rate());
+        word(self.clock.tick_rate_numerator);
+        word(self.clock.tick_rate_denominator);
+        fold_u64(&mut word, self.clock.tick());
+        fold_u64(&mut word, self.clock.sample());
+        fold_usize(&mut word, self.block_frames);
+        word(self.sync_count.to_bits());
+        word(u32::from(self.in_game_pause.scene_held));
+        word(u32::from(self.in_game_pause.master_volume));
+        fold_usize(&mut word, self.tick_states.len());
+        for (tick, (sync, pause)) in &self.tick_states {
+            fold_u64(&mut word, *tick);
+            word(sync.to_bits());
+            word(u32::from(pause.scene_held));
+            word(u32::from(pause.master_volume));
+        }
+        self.voice_schedule.fold_future(&mut word);
+        self.voice_library
+            .fold_pending(&self.voice_schedule, &mut word);
+        self.voices.fold_future(&mut word);
+        word(u32::from(self.secondary.is_some()));
+        if let Some(lane) = &self.secondary {
+            lane.library.fold_pending(&self.voice_schedule, &mut word);
+            lane.voices.fold_future(&mut word);
+        }
+        hash.finish()
+    }
+    pub fn voice_future_inspection(&self) -> VoiceFutureInspection {
+        VoiceFutureInspection {
+            next_tick: self.clock.tick(),
+            sample: self.clock.sample(),
+            digest: self.voice_future_digest(),
+            pending: self.voice_schedule.pending().to_vec(),
+            primary: self.voices.inspection(),
+            secondary: self.secondary.as_ref().map(|lane| lane.voices.inspection()),
+        }
+    }
+    /// Service seeks re-emit destination publications in the new epoch.
+    pub(crate) fn discard_voice_operations_from(&mut self, tick: u64) {
+        self.voice_schedule.discard_from(tick);
+    }
+    pub(crate) fn voice_admission_floor(&self, producer: VoiceProducerStamp) -> u64 {
+        self.voice_schedule.admission_floor(producer)
+    }
     pub fn se_synth(&self) -> &Synth {
         &self.se_synth
     }
@@ -488,6 +561,27 @@ impl<'a> AudioTimeline<'a> {
     // --- submission --------------------------------------------------------
 
     pub fn submit_se(&mut self, request: ScheduledRequest) -> Option<LateRequest> {
+        let producer = self
+            .voice_schedule
+            .producer_stamp(request.tick, request.order);
+        self.submit_se_stamped(request, producer)
+    }
+    pub(crate) fn submit_se_stamped(
+        &mut self,
+        request: ScheduledRequest,
+        producer: VoiceProducerStamp,
+    ) -> Option<LateRequest> {
+        if let AudioRequest::StopSe { key, mask, fade } = &request.request {
+            self.submit_voice_operation(ScheduledVoiceOperation {
+                tick: request.tick,
+                producer,
+                operation: VoiceOperation::Stop {
+                    key: *key,
+                    mask: *mask,
+                    fade: *fade,
+                },
+            });
+        }
         let late = self.se_schedule.submit(request);
         if late.is_some() {
             self.diagnostics.late_se += 1;
@@ -495,14 +589,215 @@ impl<'a> AudioTimeline<'a> {
         late
     }
     pub fn submit_bgm(&mut self, request: ScheduledBgm) -> Option<LateBgm> {
+        if self.native_bgm.is_some() {
+            self.report(
+                "audio.bgm.legacy_request_in_native_mode",
+                format!(
+                    "raw BGM request at tick {} was transcript-only after native ownership",
+                    request.tick
+                ),
+            );
+            return None;
+        }
         let late = self.bgm_schedule.submit(request);
         if late.is_some() {
             self.diagnostics.late_bgm += 1;
         }
         late
     }
+
+    /// Consume a committed BGM dispatch without advancing a controller, SAC
+    /// decoder, native credit or ordinary EE request watermark.
+    pub fn submit_bgm_dispatch(
+        &mut self,
+        dispatch: &BgmDispatch,
+        attachment: u64,
+    ) -> io::Result<Option<BgmDeliveryReceipt>> {
+        match dispatch {
+            BgmDispatch::LegacyRequests if self.native_bgm.is_none() => Ok(None),
+            BgmDispatch::LegacyRequests => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a qualified native BGM lifecycle cannot downgrade to legacy requests",
+            )),
+            BgmDispatch::NativeCommitted(batch) => self.commit_bgm(batch, attachment).map(Some),
+        }
+    }
+
+    pub fn commit_bgm(
+        &mut self,
+        batch: &BgmCommittedBatch,
+        attachment: u64,
+    ) -> io::Result<BgmDeliveryReceipt> {
+        if batch.session_generation != attachment {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "native BGM batch carries a stale delivery attachment",
+            ));
+        }
+        if self.native_bgm.is_none() {
+            self.native_bgm = Some(NativeBgmConsumer::new(
+                attachment,
+                self.clock.sample_rate(),
+            )?);
+            self.bgm = None;
+            self.bgm_tail = None;
+            self.bgm_pushed = None;
+            self.bgm_stopping = false;
+        }
+        self.native_bgm
+            .as_mut()
+            .expect("native consumer was installed")
+            .apply(batch)
+    }
+
+    pub fn begin_bgm_reconstruction(&mut self, attachment: u64, target: u64) -> io::Result<()> {
+        if self.native_bgm.is_none() {
+            self.native_bgm = Some(NativeBgmConsumer::new(
+                attachment,
+                self.clock.sample_rate(),
+            )?);
+        }
+        self.native_bgm
+            .as_mut()
+            .expect("native consumer was installed")
+            .begin_reconstruction(attachment, target);
+        self.bgm = None;
+        self.bgm_tail = None;
+        self.bgm_pushed = None;
+        self.bgm_stopping = false;
+        Ok(())
+    }
+
+    pub fn finish_bgm_reconstruction(
+        &mut self,
+        attachment: u64,
+        cut: BgmConsumerCut,
+    ) -> io::Result<()> {
+        self.native_bgm
+            .as_mut()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "native BGM reconstruction has not begun",
+                )
+            })?
+            .finish_reconstruction(attachment, cut)
+    }
+
+    pub fn bgm_consumer_inspection(&self) -> Option<BgmConsumerInspection> {
+        self.native_bgm.as_ref().map(NativeBgmConsumer::inspection)
+    }
+
+    /// Scalar delivery evidence without building the full semantic inspection.
+    pub fn bgm_consumer_probe(&self) -> Option<crate::bgm_output::BgmConsumerProbe> {
+        self.native_bgm.as_ref().map(NativeBgmConsumer::probe)
+    }
+
+    pub(crate) fn retag_bgm_attachment(&mut self, attachment: u64) {
+        if let Some(consumer) = self.native_bgm.as_mut() {
+            consumer.retag_attachment(attachment);
+        }
+    }
+
+    pub fn native_bgm_delivery(&self) -> bool {
+        self.native_bgm.is_some()
+    }
+
+    /// An active native DMA stream must have a complete committed PCM block
+    /// before physical rendering advances SE/dialogue or fills an endpoint.
+    /// Initial/stopped native silence and legacy streams remain renderable.
+    pub fn native_bgm_ready_for_render(&self) -> bool {
+        self.native_bgm
+            .as_ref()
+            .is_none_or(|consumer| consumer.render_ready(self.frames_in_next_tick()))
+    }
+
+    /// Retained ordinary controls whose EE tick has not rendered. Native PCM
+    /// may need another publication while an asset holds that tick; counting
+    /// the actual queues bounds that extra admission independently of PCM.
+    pub(crate) fn pending_ordinary_items(&self) -> usize {
+        self.tick_states
+            .len()
+            .saturating_add(self.se_schedule.pending().len())
+            .saturating_add(self.voice_schedule.pending().len())
+    }
+
+    pub(crate) fn bgm_admission_waits_for_render(&self, batch: &BgmCommittedBatch) -> bool {
+        self.native_bgm.as_ref().is_some_and(|consumer| {
+            consumer.admission_waits_for_render(batch, self.frames_in_next_tick())
+        })
+    }
+    pub(crate) fn verify_precommitted_bgm(&self, batch: &BgmCommittedBatch) -> io::Result<()> {
+        if self
+            .native_bgm
+            .as_ref()
+            .is_some_and(|consumer| consumer.verifies_precommitted(batch))
+        {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ordinary native BGM prefix has no acknowledged source-service cut",
+            ))
+        }
+    }
+
+    pub fn detach_bgm_delivery(&mut self, attachment: u64, cut: BgmConsumerCut) -> io::Result<()> {
+        if self.native_bgm.is_none() {
+            self.native_bgm = Some(NativeBgmConsumer::new(
+                attachment,
+                self.clock.sample_rate(),
+            )?);
+            self.bgm = None;
+            self.bgm_tail = None;
+            self.bgm_pushed = None;
+            self.bgm_stopping = false;
+        }
+        self.native_bgm
+            .as_mut()
+            .expect("native consumer was installed")
+            .detach(attachment, cut)
+    }
+
+    pub(crate) fn bgm_reconstruction_checkpoint(&self) -> Option<NativeBgmConsumer> {
+        self.native_bgm
+            .as_ref()
+            .filter(|consumer| consumer.inspection().reconstruction_target.is_some())
+            .cloned()
+    }
+
+    pub(crate) fn restore_bgm_reconstruction(&mut self, consumer: NativeBgmConsumer) {
+        self.native_bgm = Some(consumer);
+        self.bgm = None;
+        self.bgm_tail = None;
+        self.bgm_pushed = None;
+        self.bgm_stopping = false;
+    }
     pub fn submit_voice(&mut self, request: ScheduledVoice) -> Option<LateVoice> {
-        let late = self.voice_schedule.submit(request);
+        let producer = self
+            .voice_schedule
+            .producer_stamp(request.tick, request.order);
+        self.submit_voice_stamped(request, producer)
+    }
+    pub(crate) fn submit_voice_stamped(
+        &mut self,
+        request: ScheduledVoice,
+        producer: VoiceProducerStamp,
+    ) -> Option<LateVoice> {
+        self.submit_voice_operation(ScheduledVoiceOperation {
+            tick: request.tick,
+            producer,
+            operation: VoiceOperation::Play(request.request),
+        })
+    }
+    fn submit_voice_operation(&mut self, operation: ScheduledVoiceOperation) -> Option<LateVoice> {
+        let refused = self.voice_schedule.refused();
+        let late = self.voice_schedule.submit_operation(operation);
+        if refused != self.voice_schedule.refused() {
+            self.report("audio.voice.operation_capacity", format!(
+                "voice operation at producer tick {} order {} was refused: the bounded pending queue is full",
+                operation.producer.tick, operation.producer.order));
+        }
         if late.is_some() {
             self.diagnostics.late_voice += 1;
         }
@@ -657,7 +952,9 @@ impl<'a> AudioTimeline<'a> {
         }
         // This block represents one media field even while the EE clock is
         // held. Csd06's VBlank-woken control thread advances the Pop gain.
-        if let Some(stream) = self.bgm.as_mut() {
+        if self.native_bgm.is_none()
+            && let Some(stream) = self.bgm.as_mut()
+        {
             stream.run_pop_ramp_vblank()?;
         }
         let (bgm, starved) = self.step_bgm_pcm(frames)?;
@@ -676,6 +973,9 @@ impl<'a> AudioTimeline<'a> {
     }
 
     fn step_bgm(&mut self, tick: u64) -> io::Result<()> {
+        if self.native_bgm.is_some() {
+            return Ok(());
+        }
         if let Some(stream) = self.bgm.as_mut() {
             stream.run_pop_ramp_vblank()?;
         }
@@ -888,12 +1188,23 @@ impl<'a> AudioTimeline<'a> {
     fn step_voice(&mut self, samples: usize) -> io::Result<SourceLevels> {
         let tick = self.clock.tick();
         self.voices.begin_frame();
-        let due: Vec<ScheduledVoice> = self.voice_schedule.due(tick).to_vec();
+        let due = self.voice_schedule.due(tick).to_vec();
         for entry in &due {
-            match self.voice_library.container(entry.request.alias) {
+            let request = match entry.operation {
+                VoiceOperation::Stop { key, mask, fade } => {
+                    self.voices.stop(key, mask, fade);
+                    continue;
+                }
+                VoiceOperation::Play(request) => request,
+            };
+            match self.voice_library.container(request.alias) {
                 Some(container) => {
                     let container = container.to_vec();
-                    self.voices.start(entry.request, container)?;
+                    let identity = self
+                        .voice_library
+                        .identity(request.alias)
+                        .expect("prepared voice has its content identity");
+                    self.voices.start_prepared(request, container, identity)?;
                 }
                 None => {
                     self.diagnostics.voice_alias_unavailable += 1;
@@ -901,7 +1212,7 @@ impl<'a> AudioTimeline<'a> {
                         "audio.voice.alias_unavailable",
                         format!(
                             "tick {tick} page voice {} (alias {}) was not prepared",
-                            entry.request.page_voice, entry.request.alias
+                            request.page_voice, request.alias
                         ),
                     );
                 }
@@ -917,7 +1228,7 @@ impl<'a> AudioTimeline<'a> {
     fn step_secondary_voice(
         &mut self,
         tick: u64,
-        due: &[ScheduledVoice],
+        due: &[ScheduledVoiceOperation],
         samples: usize,
     ) -> io::Result<()> {
         let Some(lane) = self.secondary.as_mut() else {
@@ -926,29 +1237,38 @@ impl<'a> AudioTimeline<'a> {
         let mut missing: Vec<(u32, u32)> = Vec::new();
         lane.voices.begin_frame();
         for entry in due {
-            match lane.library.container(entry.request.alias) {
+            let request = match entry.operation {
+                VoiceOperation::Stop { key, mask, fade } => {
+                    lane.voices.stop(key, mask, fade);
+                    continue;
+                }
+                VoiceOperation::Play(request) => request,
+            };
+            match lane.library.container(request.alias) {
                 Some(container) => {
                     let container = container.to_vec();
-                    if lane.voices.start(entry.request, container)? {
+                    let identity = lane
+                        .library
+                        .identity(request.alias)
+                        .expect("prepared secondary voice has its content identity");
+                    if lane.voices.start_prepared(request, container, identity)? {
                         lane.started += 1;
                     }
                 }
                 None => {
                     lane.unavailable += 1;
-                    missing.push((entry.request.page_voice, entry.request.alias));
+                    missing.push((request.page_voice, request.alias));
                 }
             }
         }
         lane.voices.render(&mut lane.block[..samples]);
-        // A line the second release does not voice: the lane sits in silence
-        // and the page waits on the other one, which is the stated rule for a
-        // one-language line. Reported so it is visible rather than inferred
-        // from a quiet lane.
+        // A missing successor adds no source. An earlier native fade continues
+        // through its tail, including on the release without the new line.
         for (page_voice, alias) in missing {
             self.report(
                 "audio.voice.secondary_alias_unavailable",
                 format!(
-                    "tick {tick} page voice {page_voice} (alias {alias}) is not in the second                      voice source; lane 2 stays silent for this page"
+                    "tick {tick} page voice {page_voice} (alias {alias}) is not in the second voice source; no successor was admitted"
                 ),
             );
         }
@@ -957,14 +1277,15 @@ impl<'a> AudioTimeline<'a> {
 
     fn step_bgm_pcm(&mut self, frames: usize) -> io::Result<(SourceLevels, usize)> {
         let block = &mut self.bgm_block[..frames];
-        let (decoded, starved) = match self.bgm.as_mut() {
-            Some(stream) => {
+        let (decoded, starved) = match (self.native_bgm.as_mut(), self.bgm.as_mut()) {
+            (Some(consumer), _) => (consumer.read_into(self.clock.tick(), block), 0),
+            (None, Some(stream)) => {
                 let before = stream.starved_frames();
                 let decoded = stream.read_into(block)?;
                 let starved = stream.starved_frames().saturating_sub(before) as usize;
                 (decoded, starved)
             }
-            None => {
+            (None, None) => {
                 block.fill([0; 2]);
                 (0, 0)
             }
@@ -1039,13 +1360,29 @@ impl<'a> AudioTimeline<'a> {
 
     /// The logical positions alone, for a `SessionCheckpoint`.
     pub fn positions(&self) -> AudioPositions {
+        let native = self.native_bgm.as_ref();
+        let native_control = native.and_then(NativeBgmConsumer::control);
         AudioPositions {
             tick: self.clock.tick(),
             sample: self.clock.sample(),
-            bgm_music: self.bgm.as_ref().map(BgmStream::music),
-            bgm_sample: self.bgm.as_ref().map_or(0, BgmStream::position),
+            bgm_music: if let Some(control) = native_control {
+                usize::try_from(control.active_bank)
+                    .ok()
+                    .and_then(|bank| control.banks.get(bank))
+                    .map(|bank| bank.music)
+                    .filter(|music| *music != 0)
+            } else {
+                self.bgm.as_ref().map(BgmStream::music)
+            },
+            bgm_sample: native.map_or_else(
+                || self.bgm.as_ref().map_or(0, BgmStream::position),
+                NativeBgmConsumer::consumed_source_frames,
+            ),
             bgm_gain: self.bgm.as_ref().map_or(0, BgmStream::gain),
-            bgm_register: self.bgm_schedule.state().register(),
+            bgm_register: native_control.map_or_else(
+                || self.bgm_schedule.state().register(),
+                |control| control.register,
+            ),
             se_sequences: self.se_synth.playing(),
             voice_alias: self.voices.current().map(|voice| voice.alias),
         }
@@ -1069,12 +1406,18 @@ impl<'a> AudioTimeline<'a> {
             bgm_stopping: self.bgm_stopping,
             bgm_pushed: self.bgm_pushed.clone(),
             bgm_tail: self.bgm_tail.clone(),
+            native_bgm: self.native_bgm.clone(),
             voice_schedule: self.voice_schedule.clone(),
+            voice_library: self.voice_library.snapshot_pending(&self.voice_schedule),
             voices: self.voices.snapshot(),
-            secondary_voices: self
-                .secondary
-                .as_ref()
-                .map(|lane| (lane.voices.snapshot(), lane.started, lane.unavailable)),
+            secondary_voices: self.secondary.as_ref().map(|lane| {
+                (
+                    lane.voices.snapshot(),
+                    lane.started,
+                    lane.unavailable,
+                    lane.library.snapshot_pending(&self.voice_schedule),
+                )
+            }),
             diagnostics: self.diagnostics,
         }
     }
@@ -1089,15 +1432,23 @@ impl<'a> AudioTimeline<'a> {
         self.se_synth = checkpoint.se_synth.clone();
         self.se_mixer = checkpoint.se_mixer.clone();
         self.bgm_schedule = checkpoint.bgm_schedule.clone();
+        self.native_bgm = checkpoint.native_bgm.clone();
         self.voice_schedule = checkpoint.voice_schedule.clone();
+        self.voice_library
+            .restore_pending(&checkpoint.voice_library);
         self.voices.restore(&checkpoint.voices);
-        if let (Some(lane), Some((snapshot, started, unavailable))) = (
-            self.secondary.as_mut(),
-            checkpoint.secondary_voices.as_ref(),
-        ) {
+        if let Some((snapshot, started, unavailable, library)) = &checkpoint.secondary_voices {
+            self.arm_secondary_voice_lane();
+            let lane = self
+                .secondary
+                .as_mut()
+                .expect("secondary voice lane was armed");
             lane.voices.restore(snapshot);
             lane.started = *started;
             lane.unavailable = *unavailable;
+            lane.library.restore_pending(library);
+        } else {
+            self.secondary = None;
         }
         self.bgm_stopping = checkpoint.bgm_stopping;
         self.bgm_pushed = checkpoint.bgm_pushed.clone();
@@ -1218,10 +1569,12 @@ pub struct AudioCheckpoint<'a> {
     bgm_stopping: bool,
     bgm_pushed: Option<BgmProducerCheckpoint<'a>>,
     bgm_tail: Option<BgmStream<'a>>,
+    native_bgm: Option<NativeBgmConsumer>,
     voice_schedule: VoiceSchedule,
+    voice_library: VoiceLibrarySnapshot,
     voices: VoiceStreamSnapshot,
     /// The second voice lane's driver state, when one is armed.
-    secondary_voices: Option<(VoiceStreamSnapshot, u64, u64)>,
+    secondary_voices: Option<(VoiceStreamSnapshot, u64, u64, VoiceLibrarySnapshot)>,
     diagnostics: AudioDiagnostics,
 }
 

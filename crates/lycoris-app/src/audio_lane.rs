@@ -1072,6 +1072,7 @@ impl AudioLane {
         Some(AudioSeek {
             link: self.link.clone()?,
             control: self.service.as_ref().map(AudioPlaybackService::control)?,
+            tick_origin: self.tick_origin,
         })
     }
 
@@ -1419,6 +1420,7 @@ impl Drop for AudioLane {
 pub struct AudioSeek {
     link: PublicationLink,
     control: lycoris_audio::playback_service::ServiceControl,
+    tick_origin: u64,
 }
 
 /// A synchronous host-work scope; its flag reaches audio before a blocking Run.
@@ -1482,6 +1484,74 @@ impl Drop for AudioHostWork {
 }
 
 impl AudioSeek {
+    /// Arm the native consumer before any engine prefix batch is published.
+    /// A live seek moves the ordinary request attachment separately, after the
+    /// silent native consumer has been installed. Cold replay uses its current
+    /// attachment and the existing SE/voice reconstruction path.
+    pub(crate) fn begin_bgm_reconstruction(
+        &self,
+        target_tick: u64,
+        bgm_attachment: u64,
+        live_seek: bool,
+    ) -> io::Result<u64> {
+        let attachment = if live_seek {
+            let next = self.link.next_generation();
+            if !self.link.begin_generation(next) {
+                return Err(io::Error::other(
+                    "native BGM seek attachment could not advance",
+                ));
+            }
+            next
+        } else {
+            self.link.generation()
+        };
+        let translated_tick = target_tick
+            .checked_add(self.tick_origin)
+            .ok_or_else(|| io::Error::other("native BGM reconstruction tick overflow"))?;
+        wait_bgm_control(
+            self.control
+                .begin_bgm_reconstruction(bgm_attachment, translated_tick)?,
+        )?;
+        if live_seek {
+            self.control.seek(translated_tick, attachment)?;
+        }
+        Ok(attachment)
+    }
+
+    pub(crate) fn finish_bgm_reconstruction(
+        &self,
+        attachment: u64,
+        mut cut: lycoris_audio::playback_service::BgmConsumerCut,
+    ) -> io::Result<()> {
+        cut.ee_tick = cut
+            .ee_tick
+            .checked_add(self.tick_origin)
+            .ok_or_else(|| io::Error::other("native BGM reconstruction cut overflow"))?;
+        wait_bgm_control(self.control.finish_bgm_reconstruction(attachment, cut)?)
+    }
+
+    pub(crate) fn bgm_delivery_overrun(
+        &self,
+    ) -> Option<lycoris_audio::bgm_output::BgmDeliveryOverrun> {
+        self.control.bgm_delivery_overrun()
+    }
+
+    pub(crate) fn bgm_delivery_paused(&self) -> bool {
+        self.control.is_paused()
+    }
+
+    pub(crate) fn detach_bgm_delivery(
+        &self,
+        bgm_attachment: u64,
+        mut cut: lycoris_audio::playback_service::BgmConsumerCut,
+    ) -> io::Result<std::sync::mpsc::Receiver<io::Result<()>>> {
+        cut.ee_tick = cut
+            .ee_tick
+            .checked_add(self.tick_origin)
+            .ok_or_else(|| io::Error::other("native BGM delivery cut overflow"))?;
+        self.control.detach_bgm_delivery(bgm_attachment, cut)
+    }
+
     pub(crate) fn settings_music_hold(&self) -> io::Result<SettingsMusicHold> {
         let baseline = self.control.host_audio_progress();
         self.control.set_host_hold(true);
@@ -1544,6 +1614,17 @@ impl AudioSeek {
     pub fn resume(&self) {
         let _ = self.control.resume();
     }
+}
+
+fn wait_bgm_control(completion: std::sync::mpsc::Receiver<io::Result<()>>) -> io::Result<()> {
+    completion
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("native BGM consumer control did not finish: {error}"),
+            )
+        })?
 }
 
 #[cfg(test)]

@@ -140,7 +140,7 @@ pub const CAMP_PROGRAMS: &[CampProgram] = &[
             class: "ev item get card",
             setup_paf: 180,
             entry_paf: 182,
-            exit_paf: 182,
+            exit_paf: 184,
             se_bank: 0,
             se_id: 6,
         }),
@@ -1503,6 +1503,7 @@ impl CampStyleWindow {
         } else if self.frame == camp_state::PENDING_OFF {
             self.on_frame_out();
         }
+        let mut reward_exit_completed = false;
         if self.card_exiting {
             let clock = f32::from_bits(self.card_exit_clock_bits) + sync.max(0.0);
             self.card_exit_clock_bits = clock.to_bits();
@@ -1513,6 +1514,18 @@ impl CampStyleWindow {
                 self.card = None;
                 self.card_exiting = false;
                 self.manager_elements = self.manager_elements.saturating_sub(1);
+                // USA391800..58: a recruitment card publishes its answer
+                // after its exit settles. The base sees the retired child
+                // and publishes idle on the following Run.
+                if let Some(row) = self.program
+                    && row.finish == CampFinish::CardDwell
+                    && row.window != 24
+                {
+                    if let Some(value) = row.run_result {
+                        self.result = value;
+                    }
+                    reward_exit_completed = true;
+                }
             }
         }
 
@@ -1538,7 +1551,7 @@ impl CampStyleWindow {
             return *self != before;
         }
 
-        if self.result != CAMP_RESULT_IDLE && self.has_manager {
+        if self.result != CAMP_RESULT_IDLE && self.has_manager && !reward_exit_completed {
             let elements = self.manager_elements;
             if self.peak < elements {
                 self.peak = elements;
@@ -1615,6 +1628,11 @@ impl CampStyleWindow {
         let Some(row) = self.program else {
             return;
         };
+        // A completed dwell owns its authored exit until the animation
+        // finishes. Do not re-run Work or advance the next reward row.
+        if self.card_exiting {
+            return;
+        }
         if row.window == 20 {
             self.run_event_party(sync, input, se);
             return;
@@ -1731,6 +1749,14 @@ impl CampStyleWindow {
             CampFinish::PartySelect => unreachable!(),
         }
         if card.working {
+            return;
+        }
+        if row.finish == CampFinish::CardDwell {
+            // CEvItemGetCard::DeleteThis selects PAF184 (USA394BC0), and
+            // CFrendGetCard exits with PAF424 (USA391800). Both keep their
+            // child in the manager while that animation is drawing.
+            self.card_exiting = true;
+            self.card_exit_clock_bits = 0.0f32.to_bits();
             return;
         }
         // The class publishes its result and drops its live object;

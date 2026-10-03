@@ -329,6 +329,17 @@ pub trait ScriptHost {
     /// Everything the interpreter decodes but does not execute.
     fn request(&mut self, request: EngineRequest) -> io::Result<()>;
 
+    /// Native primary-pointer result, including -1 before operand reads.
+    fn background_global_command(
+        &mut self,
+        _command: crate::commands::request::BackgroundCommand,
+    ) -> io::Result<i32> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Command4C primary owner/result seam is unavailable",
+        ))
+    }
+
     fn prepare_script_request(
         &mut self,
         _request: &EngineRequest,
@@ -1954,6 +1965,10 @@ impl Interpreter {
                 host.request(EngineRequest::BackgroundLoad { origin, request })?;
                 Ok(0)
             }
+            0x4c => host.background_global_command(crate::commands::request::BackgroundCommand {
+                origin,
+                command: command.clone(),
+            }),
             0x8b => {
                 let defaults = self
                     .slots

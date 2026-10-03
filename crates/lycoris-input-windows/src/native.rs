@@ -8,7 +8,10 @@ use windows::{
         Devices::HumanInterfaceDevice::*,
         Foundation::{HINSTANCE, HWND},
         System::LibraryLoader::GetModuleHandleW,
-        UI::Input::XboxController::{XINPUT_GAMEPAD, XINPUT_STATE, XInputGetState},
+        UI::Input::XboxController::{
+            XINPUT_CAPABILITIES, XINPUT_CAPS_FFB_SUPPORTED, XINPUT_FLAG_ALL, XINPUT_GAMEPAD,
+            XINPUT_STATE, XINPUT_VIBRATION, XInputGetCapabilities, XInputGetState, XInputSetState,
+        },
         UI::Input::{
             GetRawInputDeviceInfoW, GetRawInputDeviceList, RAWINPUTDEVICELIST, RIDI_DEVICENAME,
         },
@@ -25,6 +28,38 @@ struct Entry {
     slot: Option<u32>,
 }
 
+struct XInputMotors;
+impl crate::motors::MotorTransport for XInputMotors {
+    fn capability(&mut self, slot: u32) -> Result<MotorCapability, InputError> {
+        let mut caps = XINPUT_CAPABILITIES::default();
+        let status = unsafe { XInputGetCapabilities(slot, XINPUT_FLAG_ALL, &mut caps) };
+        if status != 0 {
+            return Err(InputError(format!(
+                "selected XInput capability failed: {status}"
+            )));
+        }
+        Ok(if caps.Flags.0 & XINPUT_CAPS_FFB_SUPPORTED.0 != 0 {
+            MotorCapability::XInputTwoMotor
+        } else {
+            MotorCapability::Unsupported
+        })
+    }
+    fn write(&mut self, slot: u32, output: MotorOutput) -> Result<(), InputError> {
+        let vibration = XINPUT_VIBRATION {
+            wLeftMotorSpeed: output.low_frequency,
+            wRightMotorSpeed: output.high_frequency,
+        };
+        let status = unsafe { XInputSetState(slot, &vibration) };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(InputError(format!(
+                "selected XInput motor write failed: {status}"
+            )))
+        }
+    }
+}
+
 pub struct InputManager {
     direct: IDirectInput8W,
     window: HWND,
@@ -32,6 +67,7 @@ pub struct InputManager {
     selected: Option<String>,
     active: Option<IDirectInputDevice8W>,
     discovery: crate::discovery::Discovery<Entry>,
+    motors: crate::motors::SelectedMotors<XInputMotors>,
 }
 impl InputManager {
     /// `window_handle` is a live HWND owned by the caller. Invalid HWNDs produce
@@ -46,12 +82,25 @@ impl InputManager {
             selected: None,
             active: None,
             discovery,
+            motors: crate::motors::SelectedMotors::new(XInputMotors),
         };
         result.refresh_devices()?;
         Ok(result)
     }
     pub fn selected_device(&self) -> Option<&str> {
         self.selected.as_deref()
+    }
+    pub fn motor_capability(&self) -> MotorCapability {
+        self.motors.capability()
+    }
+    pub fn motor_endpoint_revision(&self) -> u64 {
+        self.motors.revision()
+    }
+    pub fn set_motors(&mut self, output: MotorOutput) -> Result<(), InputError> {
+        self.motors.submit(output)
+    }
+    pub fn stop_motors(&mut self) -> Result<(), InputError> {
+        self.motors.stop()
     }
     pub fn refresh_devices(&mut self) -> Result<Vec<DeviceInfo>, InputError> {
         if let Some(entries) = self.discovery.refresh()? {
@@ -64,6 +113,8 @@ impl InputManager {
     pub fn select_device(&mut self, id: Option<String>) -> Result<(), InputError> {
         // A saved/disconnected ID is a valid explicit selection. Clear the old
         // device first, retain this ID, and wait for discovery to reconnect it.
+        // Zero the exact previous endpoint before overwriting selection/handles.
+        let _ = self.motors.release();
         if let Some(previous) = replace_selection(&mut self.selected, &mut self.active, id) {
             let _ = unsafe { previous.Unacquire() };
         }
@@ -73,11 +124,20 @@ impl InputManager {
         create_device(&self.direct, guid)
     }
     fn release(&mut self) {
+        let _ = self.motors.release();
         if let Some(device) = self.active.take() {
             let _ = unsafe { device.Unacquire() };
         }
     }
     fn open_selected(&mut self) -> Result<(), InputError> {
+        let slot = self
+            .entries
+            .iter()
+            .find(|e| Some(e.info.id.as_str()) == self.selected.as_deref())
+            .and_then(|e| e.slot);
+        if let Some(slot) = slot {
+            return self.motors.admit(slot);
+        }
         let guid = self
             .entries
             .iter()
@@ -86,6 +146,7 @@ impl InputManager {
         let Some(guid) = guid else {
             return Ok(());
         };
+        self.motors.unsupported_selected_backend();
         let device = self.create(&guid)?;
         configure(&device, self.window)?;
         self.active = Some(device);
@@ -107,7 +168,14 @@ impl InputManager {
         let available_hats =
             std::array::from_fn::<_, 4, _>(|i| entry.info.available_hats.contains(&i));
         if let Some(slot) = entry.slot {
-            return xbox(slot);
+            let raw = xbox(slot);
+            if raw.connected {
+                // Capability failure affects motors only, never connected input.
+                let _ = self.motors.admit(slot);
+            } else {
+                let _ = self.motors.release();
+            }
+            return raw;
         }
         if self.active.is_none() && self.open_selected().is_err() {
             return RawInputState::default();

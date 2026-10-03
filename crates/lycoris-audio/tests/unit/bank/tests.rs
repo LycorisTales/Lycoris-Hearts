@@ -32,6 +32,64 @@ fn localized_vocal_program_preserves_active_sequences_and_other_effects() -> io:
     Ok(())
 }
 
+#[test]
+fn bank_snapshots_share_body_bytes_and_localization_is_copy_on_write() -> io::Result<()> {
+    let mut original = container();
+    for zone in [0x44, 0x64] {
+        original[zone..zone + 2].copy_from_slice(&(-1i16).to_le_bytes());
+    }
+    let mut bank = SeBank::load(-1, "voice", original.clone())?;
+    let checkpoint = bank.clone();
+    assert!(Arc::ptr_eq(&bank.bytes, &checkpoint.bytes));
+    let mut localized = original.clone();
+    localized[0xa0..0xc0].fill(0x22);
+    let alternate = SeBank::load(-1, "alternate", localized)?;
+    bank.replace_voice_programs(&alternate, &[0x20])?;
+    assert!(!Arc::ptr_eq(&bank.bytes, &checkpoint.bytes));
+    assert_eq!(checkpoint.bytes(), original);
+    assert_eq!(
+        &bank
+            .zone_body(&bank.program(0x20).unwrap().zones[0])
+            .unwrap()[..32],
+        &[0x22; 32]
+    );
+    assert_eq!(
+        &checkpoint
+            .zone_body(&checkpoint.program(0x20).unwrap().zones[0])
+            .unwrap()[..32],
+        &[0x11; 32]
+    );
+    Ok(())
+}
+
+#[test]
+fn private_source_indexes_survive_replacement_until_safe_collection_and_are_bounded()
+-> io::Result<()> {
+    let mut banks = SeBankSet::new();
+    let make = || SeBank::load(-1, "fixture", container());
+    let first = banks.insert_file_incarnation(-1, 1001, make()?, 2, 4096)?;
+    let second = banks.insert_file_incarnation(-1, 1001, make()?, 2, 4096)?;
+    assert_ne!(first, second);
+    assert!(banks.bank(first).is_some());
+    assert_eq!(banks.file_index(-1, 1001), Some(second));
+    assert!(
+        banks
+            .insert_file_incarnation(-1, 1002, make()?, 2, 4096)
+            .is_err()
+    );
+    assert!(
+        banks
+            .insert_file_incarnation(-1, 1002, make()?, 3, 1)
+            .is_err()
+    );
+    banks.release_file_index(first);
+    assert_eq!(banks.file_index(-1, 1001), Some(second));
+    let reused = banks.insert_file_incarnation(-1, 1002, make()?, 2, 4096)?;
+    assert_eq!(reused, first);
+    assert_eq!(banks.index_capacity(), 2);
+    Ok(())
+}
+
 /// A minimal well-formed container: header, WAV block, two records and an
 /// ADPCM area of four blocks split two and two.
 fn container() -> Vec<u8> {

@@ -1,6 +1,9 @@
 //! Native Windows controller discovery and polling, independent of engine types.
 //! All OS pointers and unsafe calls are confined to `native`.
 
+mod motors;
+pub use motors::{MotorCapability, MotorOutput};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceKind {
     Xbox,
@@ -241,6 +244,24 @@ impl InputManager {
     }
     pub fn poll(&mut self) -> RawInputState {
         RawInputState::default()
+    }
+    pub fn motor_capability(&self) -> MotorCapability {
+        MotorCapability::Unsupported
+    }
+    pub fn motor_endpoint_revision(&self) -> u64 {
+        0
+    }
+    pub fn set_motors(&mut self, output: MotorOutput) -> Result<(), InputError> {
+        if output == MotorOutput::ZERO {
+            Ok(())
+        } else {
+            Err(InputError(
+                "selected controller motor output requires Windows".into(),
+            ))
+        }
+    }
+    pub fn stop_motors(&mut self) -> Result<(), InputError> {
+        Ok(())
     }
 }
 

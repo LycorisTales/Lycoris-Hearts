@@ -93,6 +93,58 @@ fn one_pool_reads_back_its_live_slots_and_only_those() -> io::Result<()> {
 }
 
 #[test]
+#[ignore = "requires original USA game source through LYCORIS_GAME_PATH"]
+fn source_textureless_primitives_do_not_dereference_console_sprite_records() -> io::Result<()> {
+    use lycoris_engine::world::EventAssets;
+    use lycoris_session_assets::SourceAssets;
+
+    let path =
+        std::env::var_os("LYCORIS_GAME_PATH").ok_or_else(|| other("LYCORIS_GAME_PATH required"))?;
+    let (mut assets, build, _) = SourceAssets::open(Path::new(&path))?;
+    assert_eq!(build, lycoris_core::GameBuild::Usa);
+    let pack = assets
+        .map_particle_pack(400)?
+        .ok_or_else(|| other("map400 particle source missing"))?;
+    let prepared = particle_draw::prepare_pack(&pack)?;
+    for (node_index, renderer) in [(101, 0), (102, 2)] {
+        let node = pack
+            .tree
+            .iter()
+            .find(|node| node.node_index == node_index)
+            .ok_or_else(|| other("textureless source node missing"))?;
+        assert_eq!(node.parameters.renderer, renderer);
+        assert_eq!(node.parameters.kind, if renderer == 0 { 1 } else { 4 });
+        let colour = [70.0, 90.0, 120.0, 128.0];
+        let mut engines = read_engine_image(image(
+            &[(0, [1.0, 2.0, 3.0, 99.0], colour, [1000.0; 4], 999)],
+            1,
+        ))?;
+        let engine = &mut engines[0];
+        engine.matrix =
+            std::array::from_fn(|row| std::array::from_fn(|lane| node.engine_matrix[lane][row]));
+        engine.elements[0].tail = Some([1.0, 1.0, 3.0, 99.0]);
+        // A console tail is observed after native Preprocedure has applied
+        // its alpha loss. The draw adapter must not apply it a second time.
+        let tail_colour = [70.0, 90.0, 120.0, 64.0];
+        engine.elements[0].tail_colour = Some(tail_colour);
+        let mut notes = Vec::new();
+        let draws = engine_draws(&engines, &pack, &prepared, 0, &mut notes)?;
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(draws.len(), 1);
+        assert_eq!(draws[0].node_index, node_index as u32);
+        assert!(!draws[0].textured && draws[0].image.is_none());
+        assert_eq!(draws[0].elements[0].colour, colour);
+        assert_eq!(draws[0].elements[0].record_rgba, [1.0; 4]);
+        if renderer == 2 {
+            assert!(draws[0].elements[0].tail.is_some());
+            assert_eq!(draws[0].elements[0].tail_colour, Some(tail_colour));
+            assert_eq!(draws[0].elements[0].tail_element_colour, Some(tail_colour));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_chain_count_ahead_of_the_bitmap_is_read_not_refused() -> io::Result<()> {
     // The `506_03 - Inside` shape: capacity 20, two of the twenty retired
     // by the same Run that drew them, so +0xAAC is 20 against 18 alive.

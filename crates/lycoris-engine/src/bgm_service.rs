@@ -1,0 +1,2341 @@
+//! Deterministic clock credits and the source-work service boundary.
+//!
+//! This clock is the named portable 60 Hz IOP / 48 kHz DMA policy. Device queue
+//! depth and endpoint consumption never produce credits or native readiness.
+use crate::{
+    bgm_control::{
+        BgmControlSnapshot, BgmController, BgmOrigin, BgmReceipt, BgmReceiptKind, BgmSourceCommand,
+        MAX_BGM_COMMANDS, MAX_BGM_EFFECTS, QualifiedBgmInit, StampedBgmEffect,
+        StampedBgmSourceCommand,
+    },
+    bgm_source::{
+        BgmBoundary, BgmBoundaryKind, BgmOutputSpan, BgmPreparedAdmission, BgmSourceStep,
+        BgmWorkBudget, BgmWorkState,
+    },
+};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
+};
+
+pub const BGM_DMA_FRAMES_PER_CREDIT: u32 = 800;
+pub const MAX_BGM_CREDITS: u64 = 262_144;
+pub const MAX_BGM_HELD_CREDITS: u32 = 4_096;
+pub const MAX_BGM_CREDIT_SPANS: usize = 16_384;
+pub const MAX_BGM_CALLBACKS: usize = 128;
+pub const MAX_BGM_DELIVERY_BATCHES: usize = 8;
+pub const MAX_BGM_DELIVERY_SPANS: usize = 8;
+pub const MAX_BGM_DELIVERY_PCM_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BgmCreditKind {
+    /// Before the named Run; after any held credits of the preceding Run.
+    BeforeRun,
+    /// After the named completed Run, without advancing its EE clock.
+    Held,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BgmClockCredit {
+    pub serial: u64,
+    pub ee_tick: u64,
+    pub iop_frame: u64,
+    pub kind: BgmCreditKind,
+    pub dma_frames: u32,
+}
+
+/// Lossless run-length encoding of explicit admitted clock inputs. Work stages
+/// and decoded PCM are regenerated, never inferred from the span's count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BgmCreditSpan {
+    pub first_serial: u64,
+    pub first_tick: u64,
+    pub first_iop_frame: u64,
+    pub kind: BgmCreditKind,
+    pub count: u32,
+}
+
+impl BgmCreditSpan {
+    pub fn credit(self, index: u32) -> io::Result<BgmClockCredit> {
+        if index >= self.count || self.count == 0 {
+            return Err(invalid("BGM credit span index exceeds its admitted count"));
+        }
+        Ok(BgmClockCredit {
+            serial: self
+                .first_serial
+                .checked_add(u64::from(index))
+                .ok_or_else(|| invalid("BGM credit serial overflow"))?,
+            ee_tick: match self.kind {
+                BgmCreditKind::BeforeRun => self
+                    .first_tick
+                    .checked_add(u64::from(index))
+                    .ok_or_else(|| invalid("BGM credit tick overflow"))?,
+                BgmCreditKind::Held => self.first_tick,
+            },
+            iop_frame: self
+                .first_iop_frame
+                .checked_add(u64::from(index))
+                .ok_or_else(|| invalid("BGM IOP ordinal overflow"))?,
+            kind: self.kind,
+            dma_frames: BGM_DMA_FRAMES_PER_CREDIT,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BgmClockState {
+    pub accepted_serial: u64,
+    pub iop_frame: u64,
+    pub ee_tick: u64,
+    pub held_at_tick: u32,
+}
+
+impl BgmClockState {
+    pub fn next(&self, kind: BgmCreditKind, ee_tick: u64) -> io::Result<BgmClockCredit> {
+        let credit = BgmClockCredit {
+            serial: self
+                .accepted_serial
+                .checked_add(1)
+                .ok_or_else(|| invalid("BGM clock serial overflow"))?,
+            ee_tick,
+            iop_frame: self
+                .iop_frame
+                .checked_add(1)
+                .ok_or_else(|| invalid("BGM IOP clock overflow"))?,
+            kind,
+            dma_frames: BGM_DMA_FRAMES_PER_CREDIT,
+        };
+        self.accepted(credit)?;
+        Ok(credit)
+    }
+
+    /// Validate a candidate before any mutable decoder or clock state commits.
+    pub fn accepted(self, credit: BgmClockCredit) -> io::Result<Self> {
+        if self.accepted_serial >= MAX_BGM_CREDITS
+            || Some(credit.serial) != self.accepted_serial.checked_add(1)
+            || Some(credit.iop_frame) != self.iop_frame.checked_add(1)
+            || credit.dma_frames != BGM_DMA_FRAMES_PER_CREDIT
+        {
+            return Err(invalid(
+                "BGM clock credit is stale, skipped, incompatible or exceeds its bound",
+            ));
+        }
+        let held_at_tick = match credit.kind {
+            BgmCreditKind::BeforeRun => {
+                if Some(credit.ee_tick) != self.ee_tick.checked_add(1) {
+                    return Err(invalid("BGM ordinary credit must name the next Run"));
+                }
+                0
+            }
+            BgmCreditKind::Held => {
+                if credit.ee_tick != self.ee_tick || self.held_at_tick >= MAX_BGM_HELD_CREDITS {
+                    return Err(invalid(
+                        "BGM held credit names another Run or exceeds its bound",
+                    ));
+                }
+                self.held_at_tick + 1
+            }
+        };
+        Ok(Self {
+            accepted_serial: credit.serial,
+            iop_frame: credit.iop_frame,
+            ee_tick: credit.ee_tick,
+            held_at_tick,
+        })
+    }
+
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        word(0x4247_4331);
+        for value in [self.accepted_serial, self.iop_frame, self.ee_tick] {
+            word(value as u32);
+            word((value >> 32) as u32);
+        }
+        word(self.held_at_tick);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BgmCreditJournal {
+    spans: Vec<BgmCreditSpan>,
+    clock: BgmClockState,
+}
+
+impl BgmCreditJournal {
+    pub fn from_spans(spans: Vec<BgmCreditSpan>, target_tick: u64) -> io::Result<Self> {
+        if spans.len() > MAX_BGM_CREDIT_SPANS {
+            return Err(invalid("BGM credit journal exceeds its span bound"));
+        }
+        let mut journal = Self::default();
+        for span in spans {
+            if span.count == 0 || u64::from(span.count) > MAX_BGM_CREDITS {
+                return Err(invalid("BGM credit span has an invalid count"));
+            }
+            for index in 0..span.count {
+                let credit = span.credit(index)?;
+                if credit.ee_tick > target_tick {
+                    return Err(invalid("BGM credit exceeds the replay target"));
+                }
+                journal.push(credit)?;
+            }
+        }
+        Ok(journal)
+    }
+
+    pub fn push(&mut self, credit: BgmClockCredit) -> io::Result<()> {
+        let next = self.clock.accepted(credit)?;
+        if let Some(last) = self.spans.last_mut()
+            && last.kind == credit.kind
+            && last.first_serial.checked_add(u64::from(last.count)) == Some(credit.serial)
+            && last.first_iop_frame.checked_add(u64::from(last.count)) == Some(credit.iop_frame)
+            && match last.kind {
+                BgmCreditKind::BeforeRun => {
+                    last.first_tick.checked_add(u64::from(last.count)) == Some(credit.ee_tick)
+                }
+                BgmCreditKind::Held => last.first_tick == credit.ee_tick,
+            }
+        {
+            last.count += 1;
+        } else {
+            if self.spans.len() >= MAX_BGM_CREDIT_SPANS {
+                return Err(invalid("BGM credit journal cannot retain another span"));
+            }
+            self.spans.push(BgmCreditSpan {
+                first_serial: credit.serial,
+                first_tick: credit.ee_tick,
+                first_iop_frame: credit.iop_frame,
+                kind: credit.kind,
+                count: 1,
+            });
+        }
+        self.clock = next;
+        Ok(())
+    }
+
+    pub fn spans(&self) -> &[BgmCreditSpan] {
+        &self.spans
+    }
+    pub fn clock(&self) -> BgmClockState {
+        self.clock
+    }
+
+    pub fn credit(&self, serial: u64) -> Option<BgmClockCredit> {
+        let index = self
+            .spans
+            .partition_point(|span| span.first_serial <= serial)
+            .checked_sub(1)?;
+        let span = self.spans[index];
+        let offset = u32::try_from(serial.checked_sub(span.first_serial)?).ok()?;
+        span.credit(offset).ok()
+    }
+
+    /// Fork at an exact accepted service cut, retaining pre-target held work.
+    pub fn through(&self, serial: u64) -> io::Result<Self> {
+        if serial > self.clock.accepted_serial {
+            return Err(invalid("BGM fork is beyond retained clock history"));
+        }
+        let mut spans = Vec::new();
+        for span in &self.spans {
+            if span.first_serial > serial {
+                break;
+            }
+            let mut kept = *span;
+            kept.count = u32::try_from(serial - span.first_serial + 1)
+                .unwrap_or(u32::MAX)
+                .min(span.count);
+            spans.push(kept);
+        }
+        Self::from_spans(spans, self.clock.ee_tick)
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        self.spans.capacity() * std::mem::size_of::<BgmCreditSpan>()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BgmBarrierKind {
+    Run,
+    Save,
+    Seek,
+    Checkpoint,
+    Shutdown,
+    Hold,
+}
+
+/// Logical ownership cursor. The external attachment is deliberately separate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BgmServiceCut {
+    pub ee_tick: u64,
+    pub service_serial: u64,
+    pub accepted_credit: u64,
+}
+
+impl From<BgmClockState> for BgmServiceCut {
+    fn from(clock: BgmClockState) -> Self {
+        Self {
+            ee_tick: clock.ee_tick,
+            service_serial: clock.accepted_serial,
+            accepted_credit: clock.accepted_serial,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum BgmDispatch {
+    #[default]
+    LegacyRequests,
+    NativeCommitted(BgmCommittedBatch),
+}
+
+impl BgmDispatch {
+    pub fn retained_bytes(&self) -> usize {
+        match self {
+            Self::LegacyRequests => 0,
+            Self::NativeCommitted(batch) => batch_retained_bytes(batch),
+        }
+    }
+}
+
+/// One accepted logical clock credit. Empty output still owns this ordinal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgmCommittedBatch {
+    pub session_generation: u64,
+    pub ee_tick: u64,
+    pub service_serial: u64,
+    pub control: BgmControlSnapshot,
+    pub effects: Arc<[StampedBgmEffect]>,
+    pub output: Arc<[BgmOutputSpan]>,
+}
+
+impl BgmCommittedBatch {
+    pub fn pcm_bytes(&self) -> usize {
+        self.output
+            .iter()
+            .map(|span| span.pcm.len() * std::mem::size_of::<[i16; 2]>())
+            .sum()
+    }
+    pub fn last_span_serial(&self) -> Option<u64> {
+        self.output.last().map(|span| span.span_serial)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BgmBatchDisposition {
+    Accepted,
+    Duplicate,
+    Discarded,
+    DeliveryOverrun,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BgmBatchAck {
+    pub session_generation: u64,
+    pub service_serial: u64,
+    pub disposition: BgmBatchDisposition,
+}
+
+/// A physical delivery gap is reported without changing any logical credit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BgmDeliveryOverrun {
+    pub first_service_serial: u64,
+    pub last_service_serial: u64,
+    pub first_span_serial: Option<u64>,
+    pub last_span_serial: Option<u64>,
+    pub dropped_batches: u64,
+    pub dropped_spans: u64,
+    pub dropped_pcm_bytes: u64,
+}
+
+impl BgmDeliveryOverrun {
+    fn include(&mut self, batch: &BgmCommittedBatch) {
+        self.first_service_serial = self.first_service_serial.min(batch.service_serial);
+        self.last_service_serial = self.last_service_serial.max(batch.service_serial);
+        if let Some(first) = batch.output.first().map(|span| span.span_serial) {
+            self.first_span_serial =
+                Some(self.first_span_serial.map_or(first, |old| old.min(first)));
+        }
+        if let Some(last) = batch.last_span_serial() {
+            self.last_span_serial = Some(self.last_span_serial.map_or(last, |old| old.max(last)));
+        }
+        self.dropped_batches = self.dropped_batches.saturating_add(1);
+        self.dropped_spans = self.dropped_spans.saturating_add(batch.output.len() as u64);
+        self.dropped_pcm_bytes = self
+            .dropped_pcm_bytes
+            .saturating_add(batch.pcm_bytes() as u64);
+    }
+    fn from_batch(batch: &BgmCommittedBatch) -> Self {
+        let mut gap = Self {
+            first_service_serial: batch.service_serial,
+            last_service_serial: batch.service_serial,
+            first_span_serial: None,
+            last_span_serial: None,
+            dropped_batches: 0,
+            dropped_spans: 0,
+            dropped_pcm_bytes: 0,
+        };
+        gap.include(batch);
+        gap
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BgmRestoreDelivery {
+    /// Canonical replay already consumed every through-cut DMA span.
+    Discard,
+    /// Explicit in-process attachment handoff, before canonical reconstruction.
+    Retain,
+}
+
+#[derive(Debug, Clone)]
+pub struct BgmServiceStatus {
+    pub session_generation: u64,
+    pub cut: BgmServiceCut,
+    pub clock: BgmClockState,
+    pub frozen: bool,
+    pub in_flight: bool,
+    pub staged_run: bool,
+    pub barrier: Option<BgmBarrierKind>,
+    pub failure: Option<String>,
+    pub last_output_span_serial: u64,
+    pub queued_batches: usize,
+    pub queued_spans: usize,
+    pub queued_pcm_bytes: usize,
+    pub first_queued_service_serial: Option<u64>,
+    pub last_queued_service_serial: Option<u64>,
+    pub last_acknowledged_service_serial: u64,
+    pub delivery_overrun: Option<BgmDeliveryOverrun>,
+}
+
+/// An owned numeric source checkpoint. Immutable source descriptors/PCM may be
+/// shared, but no mutable service/provider is authoritative for this cut.
+#[derive(Debug, Clone)]
+pub struct BgmFrozenCut {
+    pub cut: BgmServiceCut,
+    pub work: BgmWorkState,
+    pub control: BgmControlSnapshot,
+    pub pending_commands: Vec<StampedBgmSourceCommand>,
+    pub callbacks: Vec<BgmReceipt>,
+    pub consumed_receipt: u64,
+    pub last_operation_serial: u64,
+    pub failure: Option<String>,
+    /// Exact eligible immutable admissions at this cut. Provider cache warmth
+    /// cannot add a future source through a restored held-credit boundary.
+    pub prepared: Vec<BgmPreparedAdmission>,
+    clock: BgmClockState,
+    // Bounded physical transport is retained for an explicit direct handoff.
+    // It never contributes to portable readiness or a future-state digest.
+    held_batches: VecDeque<BgmCommittedBatch>,
+    last_acknowledged_service_serial: u64,
+    delivery_overrun: Option<BgmDeliveryOverrun>,
+}
+
+impl BgmFrozenCut {
+    pub fn clock(&self) -> BgmClockState {
+        self.clock
+    }
+    pub fn source_boundary(&self, ee_tick: u64) -> BgmBoundary {
+        BgmBoundary {
+            ee_tick,
+            kind: BgmBoundaryKind::Sound,
+            ..self.work.last_boundary
+        }
+    }
+    pub fn last_output_span_serial(&self) -> u64 {
+        self.work.next_span_serial.saturating_sub(1)
+    }
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        word(0x4247_5331);
+        self.clock.fold_digest(word);
+        fold_hash(self.work.digest(), word);
+        self.control.fold_digest(word);
+        fold64(self.consumed_receipt, word);
+        fold64(self.last_operation_serial, word);
+        word(self.pending_commands.len() as u32);
+        for command in &self.pending_commands {
+            fold_command(command, word);
+        }
+        word(self.callbacks.len() as u32);
+        for receipt in &self.callbacks {
+            fold_receipt(receipt, word);
+        }
+        word(self.prepared.len() as u32);
+        for admission in &self.prepared {
+            admission.descriptor.fold_digest(word);
+        }
+        // A refused attempt has no accepted credit and is recorded by the
+        // accuracy-stop transcript. Neither that external admission fault nor
+        // physical delivery changes the last accepted portable source head.
+    }
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.work.retained_bytes()
+            + self.control.retained_bytes()
+            + self.pending_commands.capacity() * std::mem::size_of::<StampedBgmSourceCommand>()
+            + self.callbacks.capacity() * std::mem::size_of::<BgmReceipt>()
+            + self
+                .callbacks
+                .iter()
+                .map(|receipt| match &receipt.kind {
+                    BgmReceiptKind::Unsupported { reason } => reason.capacity(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+            + self.failure.as_ref().map_or(0, String::capacity)
+            + self.prepared.capacity() * std::mem::size_of::<BgmPreparedAdmission>()
+            + self
+                .prepared
+                .iter()
+                .map(|admission| {
+                    admission.work.retained_bytes()
+                        + std::mem::size_of::<crate::bgm_source::BgmSourceDescriptor>()
+                        + admission
+                            .descriptor
+                            .source_revision
+                            .as_ref()
+                            .map_or(0, String::capacity)
+                })
+                .sum::<usize>()
+            + self.held_batches.capacity() * std::mem::size_of::<BgmCommittedBatch>()
+            + self
+                .held_batches
+                .iter()
+                .map(batch_retained_bytes)
+                .sum::<usize>()
+    }
+    pub fn validate(&self) -> io::Result<()> {
+        self.work.validate()?;
+        self.control
+            .validate()
+            .map_err(|error| invalid(&error.to_string()))?;
+        if self.cut != self.clock.into()
+            || self.work.profile != self.control.profile
+            || self.work.last_boundary.ee_tick != self.clock.ee_tick
+            || self.work.last_boundary.iop_frame != self.clock.iop_frame
+            || self.work.last_credit_serial != self.clock.accepted_serial
+            || self.work.controls.iop_frame != self.clock.iop_frame
+            || self.pending_commands.len() > MAX_BGM_COMMANDS
+            || self.callbacks.len() > MAX_BGM_CALLBACKS
+            || self.prepared.len() > usize::from(self.control.profile.prepared_capacity)
+            || self.work.next_receipt_serial == 0
+            || self.work.next_span_serial == 0
+            || self.consumed_receipt >= self.work.next_receipt_serial
+            || self.control.last_receipt != self.consumed_receipt
+            || self.last_operation_serial >= self.control.next_serial
+        {
+            return Err(invalid(
+                "BGM cut clock, controller, source or retained cursor mismatch",
+            ));
+        }
+        let mut command_serial = 0;
+        for command in &self.pending_commands {
+            if command.serial <= command_serial
+                || command.serial > self.last_operation_serial
+                || command.serial <= self.work.last_command_serial
+                || command.boundary.ee_tick > self.clock.ee_tick
+                || command.boundary.service_serial > self.work.last_boundary.service_serial
+                || command.boundary.iop_frame > self.clock.iop_frame
+            {
+                return Err(invalid("BGM cut retains an out-of-order or future command"));
+            }
+            command_serial = command.serial;
+        }
+        let mut receipt_serial = self.consumed_receipt;
+        for receipt in &self.callbacks {
+            if receipt.serial
+                != receipt_serial
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("BGM receipt cursor overflow"))?
+                || receipt.boundary.service_serial > self.work.last_boundary.service_serial
+                || receipt.boundary.ee_tick > self.clock.ee_tick
+                || receipt.boundary.iop_frame > self.clock.iop_frame
+                || receipt
+                    .command_serial
+                    .is_some_and(|serial| serial == 0 || serial > self.last_operation_serial)
+            {
+                return Err(invalid(
+                    "BGM cut retains a skipped or future source callback",
+                ));
+            }
+            receipt_serial = receipt.serial;
+        }
+        if receipt_serial.checked_add(1) != Some(self.work.next_receipt_serial) {
+            return Err(invalid("BGM cut lost an unconsumed source callback"));
+        }
+        let mut music = 0;
+        for admission in &self.prepared {
+            admission.validate()?;
+            if admission.descriptor.music <= music {
+                return Err(invalid(
+                    "BGM cut eligible source identities are unordered or duplicated",
+                ));
+            }
+            music = admission.descriptor.music;
+        }
+        for owner in self.work.current.iter() {
+            let admission = self
+                .prepared
+                .iter()
+                .find(|admission| admission.descriptor.music == owner.descriptor.music)
+                .ok_or_else(|| {
+                    invalid("BGM cut current source lost its eligible immutable admission")
+                })?;
+            if descriptor_digest(&admission.descriptor) != descriptor_digest(&owner.descriptor) {
+                return Err(invalid(
+                    "BGM cut current source eligibility identity differs",
+                ));
+            }
+            admission.work.validate_checkpoint(&owner.checkpoint)?;
+        }
+        if let Some(owner) = &self.work.retained {
+            if !self.prepared.iter().any(|admission| {
+                descriptor_digest(&admission.descriptor) == descriptor_digest(&owner.descriptor)
+            }) {
+                return Err(invalid(
+                    "BGM cut retained producer lost its eligible immutable admission",
+                ));
+            }
+        }
+        validate_delivery(&self.held_batches, self.clock.accepted_serial)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BgmStagedRun {
+    pub from: BgmServiceCut,
+    pub candidate: BgmFrozenCut,
+}
+
+#[derive(Debug, Clone)]
+pub struct BgmRunCommit {
+    pub from: BgmServiceCut,
+    pub ee_tick: u64,
+    pub controller: BgmControlSnapshot,
+    pub consumed_receipt: u64,
+    pub commands: Arc<[StampedBgmSourceCommand]>,
+    pub effects: Arc<[StampedBgmEffect]>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BgmRunCommitted {
+    pub frozen: BgmFrozenCut,
+    pub batch: BgmCommittedBatch,
+}
+
+pub trait BgmServicePort: Send + Sync {
+    fn profile(&self) -> QualifiedBgmInit;
+    fn bind_prepared(&self, admission: BgmPreparedAdmission) -> io::Result<()>;
+    fn prepared_demands(&self) -> io::Result<Vec<u32>>;
+    fn admit_credit(&self, credit: BgmClockCredit) -> io::Result<()>;
+    fn held_credit(&self, ee_tick: u64) -> io::Result<Option<BgmServiceCut>>;
+    fn freeze(&self, kind: BgmBarrierKind) -> io::Result<BgmFrozenCut>;
+    fn stage_before_run(&self, credit: BgmClockCredit) -> io::Result<BgmStagedRun>;
+    fn commit_run(&self, commit: BgmRunCommit) -> io::Result<BgmRunCommitted>;
+    fn abort_run(&self, from: BgmServiceCut) -> io::Result<()>;
+    fn resume(&self, from: BgmServiceCut) -> io::Result<()>;
+    fn restore(&self, saved: BgmFrozenCut, attachment: u64) -> io::Result<()>;
+    fn restore_with_delivery(
+        &self,
+        saved: BgmFrozenCut,
+        attachment: u64,
+        delivery: BgmRestoreDelivery,
+    ) -> io::Result<()>;
+    fn restore_with_journal(
+        &self,
+        saved: BgmFrozenCut,
+        attachment: u64,
+        spans: Vec<BgmCreditSpan>,
+        delivery: BgmRestoreDelivery,
+    ) -> io::Result<()>;
+    fn journal_through(&self, serial: u64) -> io::Result<Vec<BgmCreditSpan>>;
+    fn cut(&self) -> io::Result<BgmServiceCut>;
+    fn committed_control(&self) -> io::Result<Option<BgmControlSnapshot>>;
+    fn status(&self) -> io::Result<BgmServiceStatus>;
+    fn failure(&self) -> Option<String>;
+    fn peek_batch(&self) -> io::Result<Option<BgmCommittedBatch>>;
+    fn ack_batch(&self, ack: BgmBatchAck) -> io::Result<()>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BgmLease {
+    id: u64,
+    attachment: u64,
+    from: BgmServiceCut,
+    before_digest: [u8; 32],
+}
+
+#[derive(Debug, Clone)]
+struct BgmStagedCandidate {
+    from: BgmServiceCut,
+    credit: BgmClockCredit,
+    work: BgmWorkState,
+    callbacks: Vec<BgmReceipt>,
+    output: Arc<[BgmOutputSpan]>,
+    pending_commands: Vec<StampedBgmSourceCommand>,
+    prepared: Vec<BgmPreparedAdmission>,
+}
+
+struct BgmJob {
+    lease: BgmLease,
+    credit: BgmClockCredit,
+    head: BgmWorkState,
+    commands: Vec<StampedBgmSourceCommand>,
+    prepared: Vec<BgmPreparedAdmission>,
+}
+
+#[derive(Debug)]
+struct BgmLedger {
+    attachment: u64,
+    head: BgmWorkState,
+    journal: BgmCreditJournal,
+    /// Retained canonical future, selected by a rewind without truncating it.
+    journal_tip: BgmCreditJournal,
+    control: BgmControlSnapshot,
+    pending_commands: Vec<StampedBgmSourceCommand>,
+    callbacks: Vec<BgmReceipt>,
+    consumed_receipt: u64,
+    last_operation_serial: u64,
+    prepared: BTreeMap<u32, BgmPreparedAdmission>,
+    pending_prepared: Option<BTreeMap<u32, BgmPreparedAdmission>>,
+    frozen: bool,
+    barrier: Option<BgmBarrierKind>,
+    in_flight: Option<BgmLease>,
+    next_lease: u64,
+    staged: Option<BgmStagedCandidate>,
+    failure: Option<String>,
+    held_batches: VecDeque<BgmCommittedBatch>,
+    last_acknowledged_service_serial: u64,
+    delivery_overrun: Option<BgmDeliveryOverrun>,
+}
+
+impl BgmLedger {
+    fn cut(&self) -> BgmServiceCut {
+        self.journal.clock().into()
+    }
+    fn logical_failure(&self) -> Option<String> {
+        self.failure
+            .clone()
+            .or_else(|| {
+                self.callbacks
+                    .iter()
+                    .find_map(|receipt| match &receipt.kind {
+                        BgmReceiptKind::Unsupported { reason } => Some(reason.clone()),
+                        _ => None,
+                    })
+            })
+            .or_else(|| {
+                self.head
+                    .current
+                    .as_ref()
+                    .and_then(|owner| owner.fault.clone())
+            })
+    }
+    fn frozen_cut(&self) -> BgmFrozenCut {
+        BgmFrozenCut {
+            cut: self.cut(),
+            work: self.head.clone(),
+            control: self.control.clone(),
+            pending_commands: self.pending_commands.clone(),
+            callbacks: self.callbacks.clone(),
+            consumed_receipt: self.consumed_receipt,
+            last_operation_serial: self.last_operation_serial,
+            failure: self.logical_failure(),
+            clock: self.journal.clock(),
+            prepared: self.prepared.values().cloned().collect(),
+            held_batches: self.held_batches.clone(),
+            last_acknowledged_service_serial: self.last_acknowledged_service_serial,
+            delivery_overrun: self.delivery_overrun.clone(),
+        }
+    }
+    fn enqueue_held(&mut self, batch: BgmCommittedBatch) {
+        let spans: usize = self.held_batches.iter().map(|row| row.output.len()).sum();
+        let bytes: usize = self
+            .held_batches
+            .iter()
+            .map(BgmCommittedBatch::pcm_bytes)
+            .sum();
+        if self.delivery_overrun.is_some()
+            || self.held_batches.len() >= MAX_BGM_DELIVERY_BATCHES
+            || spans + batch.output.len() > MAX_BGM_DELIVERY_SPANS
+            || bytes + batch.pcm_bytes() > MAX_BGM_DELIVERY_PCM_BYTES
+        {
+            match &mut self.delivery_overrun {
+                Some(gap) => gap.include(&batch),
+                None => self.delivery_overrun = Some(BgmDeliveryOverrun::from_batch(&batch)),
+            }
+        } else {
+            self.held_batches.push_back(batch);
+        }
+    }
+}
+
+/// The only mutable BGM source driver. A finite pure job runs outside the lock;
+/// a barrier closes admission before joining that one job.
+#[derive(Debug)]
+pub struct BgmService {
+    profile: QualifiedBgmInit,
+    ledger: Mutex<BgmLedger>,
+    joined: Condvar,
+}
+
+impl BgmService {
+    pub fn new(profile: QualifiedBgmInit) -> io::Result<Self> {
+        let control = BgmController::new(profile)
+            .map_err(|error| invalid(&error.to_string()))?
+            .snapshot();
+        let head = BgmWorkState::new(profile)?;
+        Ok(Self {
+            profile,
+            ledger: Mutex::new(BgmLedger {
+                attachment: 0,
+                head,
+                journal: BgmCreditJournal::default(),
+                journal_tip: BgmCreditJournal::default(),
+                control,
+                pending_commands: Vec::new(),
+                callbacks: Vec::new(),
+                consumed_receipt: 0,
+                last_operation_serial: 0,
+                prepared: BTreeMap::new(),
+                pending_prepared: None,
+                frozen: true,
+                barrier: Some(BgmBarrierKind::Checkpoint),
+                in_flight: None,
+                next_lease: 1,
+                staged: None,
+                failure: None,
+                held_batches: VecDeque::new(),
+                last_acknowledged_service_serial: 0,
+                delivery_overrun: None,
+            }),
+            joined: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> io::Result<MutexGuard<'_, BgmLedger>> {
+        self.ledger
+            .lock()
+            .map_err(|_| io::Error::other("BGM service ledger lock is poisoned"))
+    }
+
+    fn begin_job(&self, credit: BgmClockCredit, staged: bool) -> io::Result<BgmJob> {
+        let mut ledger = self.lock()?;
+        if let Some(failure) = ledger.logical_failure() {
+            return Err(invalid(&failure));
+        }
+        if ledger.in_flight.is_some()
+            || ledger.staged.is_some()
+            || (staged && !ledger.frozen)
+            || (!staged && ledger.frozen)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "BGM source admission is closed or leased",
+            ));
+        }
+        if staged != (credit.kind == BgmCreditKind::BeforeRun) {
+            return Err(invalid(
+                "ordinary BGM credits must be staged with their Run",
+            ));
+        }
+        check_journal_push(&ledger.journal, credit)?;
+        let lease = BgmLease {
+            id: ledger.next_lease,
+            attachment: ledger.attachment,
+            from: ledger.cut(),
+            before_digest: ledger.head.digest(),
+        };
+        ledger.next_lease = ledger
+            .next_lease
+            .checked_add(1)
+            .ok_or_else(|| invalid("BGM lease ordinal overflow"))?;
+        let prepared = if staged {
+            ledger.pending_prepared.as_ref().unwrap_or(&ledger.prepared)
+        } else {
+            &ledger.prepared
+        };
+        let job = BgmJob {
+            lease,
+            credit,
+            head: ledger.head.clone(),
+            commands: ledger.pending_commands.clone(),
+            prepared: prepared.values().cloned().collect(),
+        };
+        ledger.in_flight = Some(lease);
+        Ok(job)
+    }
+
+    fn execute_job(&self, job: &BgmJob) -> io::Result<BgmSourceStep> {
+        let budget = BgmWorkBudget::default();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let step = job
+                .head
+                .execute(&job.prepared, &job.credit, &job.commands, budget)?;
+            job.head
+                .validate_step(&step, &job.credit, &job.commands, budget)?;
+            if step.before_digest != job.lease.before_digest
+                || step.credit_serial != job.credit.serial
+                || step.next.profile != self.profile
+                || step.receipts.len() > budget.max_receipts as usize
+                || step.output.len() > MAX_BGM_DELIVERY_SPANS
+                || step
+                    .output
+                    .iter()
+                    .map(|span| span.pcm.len() * 4)
+                    .sum::<usize>()
+                    > budget.max_output_bytes
+            {
+                return Err(invalid(
+                    "BGM source job exceeded its lease, profile or output budget",
+                ));
+            }
+            Ok(step)
+        }));
+        result.unwrap_or_else(|_| {
+            Err(io::Error::other(
+                "BGM finite source job panicked; last complete head retained",
+            ))
+        })
+    }
+
+    fn finish_job(
+        &self,
+        job: BgmJob,
+        result: io::Result<BgmSourceStep>,
+        staged: bool,
+    ) -> io::Result<Option<BgmStagedRun>> {
+        let mut ledger = self.lock()?;
+        if ledger.in_flight != Some(job.lease)
+            || ledger.attachment != job.lease.attachment
+            || ledger.cut() != job.lease.from
+            || ledger.head.digest() != job.lease.before_digest
+            || ledger.pending_commands != job.commands
+        {
+            if ledger.in_flight == Some(job.lease) {
+                ledger.in_flight = None;
+            }
+            self.joined.notify_all();
+            return Err(invalid(
+                "BGM source completion no longer owns its predecessor lease",
+            ));
+        }
+        ledger.in_flight = None;
+        let completed = (|| {
+            let step = result?;
+            if ledger.callbacks.len() + step.receipts.len() > MAX_BGM_CALLBACKS {
+                return Err(invalid(
+                    "BGM unconsumed callback debt exceeds its retained bound",
+                ));
+            }
+            let expected_first = ledger.head.next_receipt_serial;
+            let mut serial = expected_first;
+            for receipt in &step.receipts {
+                if receipt.serial != serial {
+                    return Err(invalid(
+                        "BGM source callback sequence skipped or duplicated",
+                    ));
+                }
+                serial = serial
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("BGM callback ordinal overflow"))?;
+            }
+            if step.next.next_receipt_serial != serial {
+                return Err(invalid("BGM source completion lost a generated callback"));
+            }
+            if step.next.last_command_serial < ledger.head.last_command_serial
+                || step.next.last_command_serial
+                    > job
+                        .commands
+                        .last()
+                        .map_or(ledger.head.last_command_serial, |row| row.serial)
+            {
+                return Err(invalid(
+                    "BGM source completion consumed commands outside its retained FIFO",
+                ));
+            }
+            let remaining: Vec<_> = job
+                .commands
+                .iter()
+                .filter(|row| row.serial > step.next.last_command_serial)
+                .cloned()
+                .collect();
+            let mut callbacks = ledger.callbacks.clone();
+            callbacks.extend(step.receipts);
+            if staged {
+                let clock = ledger.journal.clock().accepted(job.credit)?;
+                let mut candidate = ledger.frozen_cut();
+                candidate.cut = clock.into();
+                candidate.clock = clock;
+                candidate.work = step.next.clone();
+                candidate.callbacks = callbacks.clone();
+                candidate.pending_commands = remaining.clone();
+                candidate.prepared = job.prepared.clone();
+                ledger.staged = Some(BgmStagedCandidate {
+                    from: job.lease.from,
+                    credit: job.credit,
+                    work: step.next,
+                    callbacks,
+                    output: step.output.into(),
+                    pending_commands: remaining,
+                    prepared: job.prepared,
+                });
+                Ok(Some(BgmStagedRun {
+                    from: job.lease.from,
+                    candidate,
+                }))
+            } else {
+                // All checks precede this atomic acceptance. Delivery capacity
+                // below cannot refuse or undo an otherwise valid credit.
+                accept_journal_credit(&mut ledger, job.credit)?;
+                ledger.head = step.next;
+                ledger.callbacks = callbacks;
+                ledger.pending_commands = remaining;
+                let batch = BgmCommittedBatch {
+                    session_generation: ledger.attachment,
+                    ee_tick: job.credit.ee_tick,
+                    service_serial: job.credit.serial,
+                    control: ledger.control.clone(),
+                    effects: Arc::from([]),
+                    output: step.output.into(),
+                };
+                ledger.enqueue_held(batch);
+                if ledger.logical_failure().is_some() {
+                    ledger.frozen = true;
+                }
+                Ok(None)
+            }
+        })();
+        if let Err(error) = &completed {
+            ledger.failure = Some(bounded_failure(&error.to_string()));
+            ledger.frozen = true;
+        }
+        self.joined.notify_all();
+        completed
+    }
+
+    fn run_credit(&self, credit: BgmClockCredit, staged: bool) -> io::Result<Option<BgmStagedRun>> {
+        let job = self.begin_job(credit, staged)?;
+        let result = self.execute_job(&job);
+        self.finish_job(job, result, staged)
+    }
+
+    fn restore_owned(
+        &self,
+        saved: BgmFrozenCut,
+        attachment: u64,
+        delivery: BgmRestoreDelivery,
+        supplied_journal: Option<BgmCreditJournal>,
+    ) -> io::Result<()> {
+        saved.validate()?;
+        if saved.work.profile != self.profile {
+            return Err(invalid("BGM restore init profile differs"));
+        }
+        if supplied_journal
+            .as_ref()
+            .is_some_and(|journal| journal.clock() != saved.clock)
+        {
+            return Err(invalid(
+                "BGM restore supplied journal does not name the saved exact clock cut",
+            ));
+        }
+        let mut ledger = self.lock()?;
+        if !ledger.frozen || ledger.in_flight.is_some() || attachment <= ledger.attachment {
+            return Err(invalid(
+                "BGM restore requires a joined barrier and a newer external attachment",
+            ));
+        }
+        let explicit = supplied_journal.is_some();
+        let journal = match supplied_journal {
+            Some(journal) => journal,
+            None => {
+                let active = ledger.journal.through(saved.cut.accepted_credit);
+                match active {
+                    Ok(journal) if journal.clock() == saved.clock => journal,
+                    _ => ledger.journal_tip.through(saved.cut.accepted_credit)?,
+                }
+            }
+        };
+        if journal.clock() != saved.clock {
+            return Err(invalid(
+                "BGM restore has no exact retained/reconstructed clock prefix",
+            ));
+        }
+        // All fallible checks finish before replacing this attachment. A seek
+        // rollback can explicitly reinstall its once-captured canonical prefix
+        // even after a new branch has replaced the retained tip.
+        if explicit {
+            ledger.journal_tip = journal.clone();
+        }
+        ledger.attachment = attachment;
+        ledger.head = saved.work;
+        ledger.journal = journal;
+        ledger.control = saved.control;
+        ledger.pending_commands = saved.pending_commands;
+        ledger.callbacks = saved.callbacks;
+        ledger.prepared = saved
+            .prepared
+            .into_iter()
+            .map(|admission| (admission.descriptor.music, admission))
+            .collect();
+        ledger.consumed_receipt = saved.consumed_receipt;
+        ledger.last_operation_serial = saved.last_operation_serial;
+        ledger.failure = match delivery {
+            BgmRestoreDelivery::Discard => None,
+            BgmRestoreDelivery::Retain => saved.failure,
+        };
+        ledger.staged = None;
+        ledger.pending_prepared = None;
+        ledger.barrier = Some(BgmBarrierKind::Seek);
+        match delivery {
+            BgmRestoreDelivery::Discard => {
+                ledger.held_batches.clear();
+                ledger.last_acknowledged_service_serial = saved.cut.accepted_credit;
+                ledger.delivery_overrun = None;
+            }
+            BgmRestoreDelivery::Retain => {
+                ledger.held_batches = saved.held_batches;
+                for batch in &mut ledger.held_batches {
+                    batch.session_generation = attachment;
+                }
+                ledger.last_acknowledged_service_serial = saved.last_acknowledged_service_serial;
+                ledger.delivery_overrun = saved.delivery_overrun;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl BgmServicePort for BgmService {
+    fn profile(&self) -> QualifiedBgmInit {
+        self.profile
+    }
+
+    fn bind_prepared(&self, admission: BgmPreparedAdmission) -> io::Result<()> {
+        admission.validate()?;
+        let mut ledger = self.lock()?;
+        if !ledger.frozen || ledger.in_flight.is_some() || ledger.staged.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "BGM source eligibility binds only at a joined preparation barrier",
+            ));
+        }
+        let tentative = ledger.barrier == Some(BgmBarrierKind::Run);
+        if !tentative
+            && !(ledger.journal.clock().accepted_serial == 0
+                && ledger.barrier == Some(BgmBarrierKind::Checkpoint))
+        {
+            return Err(invalid(
+                "BGM new source eligibility requires a Run candidate or initial qualified checkpoint",
+            ));
+        }
+        let mut prepared = if tentative {
+            ledger
+                .pending_prepared
+                .as_ref()
+                .unwrap_or(&ledger.prepared)
+                .clone()
+        } else {
+            ledger.prepared.clone()
+        };
+        let music = admission.descriptor.music;
+        if let Some(old) = prepared.get(&music) {
+            if descriptor_digest(&old.descriptor) != descriptor_digest(&admission.descriptor) {
+                return Err(invalid(
+                    "BGM immutable preparation conflicts with its bound catalog/source identity",
+                ));
+            }
+            return Ok(());
+        }
+        for descriptor in ledger
+            .head
+            .current
+            .iter()
+            .map(|owner| &owner.descriptor)
+            .chain(ledger.head.retained.iter().map(|owner| &owner.descriptor))
+        {
+            if descriptor.music == music
+                && descriptor_digest(descriptor) != descriptor_digest(&admission.descriptor)
+            {
+                return Err(invalid(
+                    "BGM preparation conflicts with a retained source incarnation",
+                ));
+            }
+        }
+        if prepared.len() >= usize::from(self.profile.prepared_capacity) {
+            let mut pinned = command_demands(&ledger.pending_commands);
+            if let Some(owner) = &ledger.head.current {
+                pinned.push(owner.descriptor.music);
+            }
+            if let Some(owner) = &ledger.head.retained {
+                pinned.push(owner.descriptor.music);
+            }
+            let evict = prepared
+                .keys()
+                .find(|key| !pinned.contains(key))
+                .copied()
+                .ok_or_else(|| {
+                    invalid("BGM immutable source cache has no unused qualified slot")
+                })?;
+            prepared.remove(&evict);
+        }
+        prepared.insert(music, admission);
+        if tentative {
+            ledger.pending_prepared = Some(prepared);
+        } else {
+            ledger.prepared = prepared;
+        }
+        Ok(())
+    }
+
+    fn prepared_demands(&self) -> io::Result<Vec<u32>> {
+        let ledger = self.lock()?;
+        let mut demands = command_demands(&ledger.pending_commands);
+        if let Some(owner) = &ledger.head.current {
+            demands.push(owner.descriptor.music);
+        }
+        if let Some(owner) = &ledger.head.retained {
+            demands.push(owner.descriptor.music);
+        }
+        demands.sort_unstable();
+        demands.dedup();
+        demands.retain(|music| !ledger.prepared.contains_key(music));
+        Ok(demands)
+    }
+
+    fn admit_credit(&self, credit: BgmClockCredit) -> io::Result<()> {
+        if credit.kind != BgmCreditKind::Held {
+            return Err(invalid("BeforeRun BGM admission requires stage_before_run"));
+        }
+        self.run_credit(credit, false).map(|_| ())
+    }
+
+    fn held_credit(&self, ee_tick: u64) -> io::Result<Option<BgmServiceCut>> {
+        let credit = {
+            let ledger = self.lock()?;
+            if let Some(failure) = ledger.logical_failure() {
+                return Err(invalid(&failure));
+            }
+            if ledger.frozen
+                || ledger.in_flight.is_some()
+                || ledger.staged.is_some()
+                || ledger.journal.clock().ee_tick != ee_tick
+            {
+                return Ok(None);
+            }
+            ledger.journal.clock().next(BgmCreditKind::Held, ee_tick)?
+        };
+        match self.run_credit(credit, false) {
+            Ok(_) => Ok(Some(BgmServiceCut {
+                ee_tick,
+                service_serial: credit.serial,
+                accepted_credit: credit.serial,
+            })),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn freeze(&self, kind: BgmBarrierKind) -> io::Result<BgmFrozenCut> {
+        let mut ledger = self.lock()?;
+        ledger.frozen = true;
+        ledger.barrier = Some(kind);
+        while ledger.in_flight.is_some() {
+            ledger = self
+                .joined
+                .wait(ledger)
+                .map_err(|_| io::Error::other("BGM source barrier lock is poisoned"))?;
+        }
+        // A failed job has no accepted credit. Save still owns the last good
+        // numeric head and a named fault, so diagnostic capture remains usable.
+        Ok(ledger.frozen_cut())
+    }
+
+    fn stage_before_run(&self, credit: BgmClockCredit) -> io::Result<BgmStagedRun> {
+        self.run_credit(credit, true)?
+            .ok_or_else(|| invalid("BGM ordinary job did not retain its staged candidate"))
+    }
+
+    fn commit_run(&self, commit: BgmRunCommit) -> io::Result<BgmRunCommitted> {
+        commit
+            .controller
+            .validate()
+            .map_err(|error| invalid(&error.to_string()))?;
+        let mut ledger = self.lock()?;
+        if !ledger.frozen || ledger.in_flight.is_some() || ledger.cut() != commit.from {
+            return Err(invalid(
+                "BGM Run commit does not own its frozen accepted predecessor",
+            ));
+        }
+        if let Some(failure) = ledger.logical_failure() {
+            return Err(invalid(&failure));
+        }
+        let staged = ledger
+            .staged
+            .as_ref()
+            .ok_or_else(|| invalid("BGM Run commit has no staged ordinary credit"))?;
+        if staged.from != commit.from
+            || staged.credit.ee_tick != commit.ee_tick
+            || commit.controller.profile != self.profile
+            || !commit.controller.commands.is_empty()
+            || !commit.controller.effects.is_empty()
+        {
+            return Err(invalid(
+                "BGM Run commit differs from its staged tick/profile or drained control step",
+            ));
+        }
+        let consumed = if commit.consumed_receipt == 0 && staged.callbacks.is_empty() {
+            ledger.consumed_receipt
+        } else {
+            commit.consumed_receipt
+        };
+        let last_receipt = staged.work.next_receipt_serial - 1;
+        if consumed < ledger.consumed_receipt
+            || consumed != last_receipt
+            || commit.controller.last_receipt != consumed
+        {
+            return Err(invalid(
+                "BGM Run commit lost or invented a consumed callback cursor",
+            ));
+        }
+        let next_operation = validate_run_commands(&commit, &ledger, staged)?;
+        if staged.pending_commands.len() + commit.commands.len() > MAX_BGM_COMMANDS {
+            return Err(invalid(
+                "BGM Run would exceed the retained ordered source command queue",
+            ));
+        }
+        let candidate = staged.clone();
+        check_journal_push(&ledger.journal, candidate.credit)?;
+        let batch = BgmCommittedBatch {
+            session_generation: ledger.attachment,
+            ee_tick: candidate.credit.ee_tick,
+            service_serial: candidate.credit.serial,
+            control: commit.controller.clone(),
+            effects: commit.effects,
+            output: candidate.output,
+        };
+        accept_journal_credit(&mut ledger, candidate.credit)?;
+        ledger.head = candidate.work;
+        ledger.callbacks = candidate
+            .callbacks
+            .into_iter()
+            .filter(|row| row.serial > consumed)
+            .collect();
+        ledger.consumed_receipt = consumed;
+        ledger.last_operation_serial = next_operation;
+        ledger.control = commit.controller;
+        ledger.pending_commands = candidate.pending_commands;
+        ledger
+            .pending_commands
+            .extend(commit.commands.iter().cloned());
+        ledger.prepared = candidate
+            .prepared
+            .into_iter()
+            .map(|admission| (admission.descriptor.music, admission))
+            .collect();
+        ledger.staged = None;
+        ledger.pending_prepared = None;
+        Ok(BgmRunCommitted {
+            frozen: ledger.frozen_cut(),
+            batch,
+        })
+    }
+
+    fn abort_run(&self, from: BgmServiceCut) -> io::Result<()> {
+        let mut ledger = self.lock()?;
+        if !ledger.frozen
+            || ledger.in_flight.is_some()
+            || ledger.cut() != from
+            || ledger
+                .staged
+                .as_ref()
+                .is_some_and(|staged| staged.from != from)
+        {
+            return Err(invalid(
+                "BGM Run abort does not own its accepted frozen predecessor",
+            ));
+        }
+        ledger.staged = None;
+        ledger.pending_prepared = None;
+        Ok(())
+    }
+
+    fn resume(&self, from: BgmServiceCut) -> io::Result<()> {
+        let mut ledger = self.lock()?;
+        if ledger.cut() != from
+            || ledger.in_flight.is_some()
+            || ledger.staged.is_some()
+            || ledger.pending_prepared.is_some()
+        {
+            return Err(invalid(
+                "BGM resume cursor is stale or a Run candidate still owns admission",
+            ));
+        }
+        if let Some(failure) = ledger.logical_failure() {
+            return Err(invalid(&failure));
+        }
+        ledger.frozen = false;
+        ledger.barrier = None;
+        Ok(())
+    }
+
+    fn restore(&self, saved: BgmFrozenCut, attachment: u64) -> io::Result<()> {
+        self.restore_with_delivery(saved, attachment, BgmRestoreDelivery::Discard)
+    }
+
+    fn restore_with_delivery(
+        &self,
+        saved: BgmFrozenCut,
+        attachment: u64,
+        delivery: BgmRestoreDelivery,
+    ) -> io::Result<()> {
+        self.restore_owned(saved, attachment, delivery, None)
+    }
+
+    fn restore_with_journal(
+        &self,
+        saved: BgmFrozenCut,
+        attachment: u64,
+        spans: Vec<BgmCreditSpan>,
+        delivery: BgmRestoreDelivery,
+    ) -> io::Result<()> {
+        let journal = BgmCreditJournal::from_spans(spans, saved.clock.ee_tick)?;
+        self.restore_owned(saved, attachment, delivery, Some(journal))
+    }
+
+    fn journal_through(&self, serial: u64) -> io::Result<Vec<BgmCreditSpan>> {
+        let ledger = self.lock()?;
+        if serial > ledger.journal.clock().accepted_serial {
+            return Err(invalid("BGM journal request exceeds its accepted cut"));
+        }
+        let mut spans = Vec::new();
+        for span in ledger.journal.spans() {
+            if span.first_serial > serial {
+                break;
+            }
+            let mut kept = *span;
+            kept.count = u32::try_from(serial - span.first_serial + 1)
+                .unwrap_or(u32::MAX)
+                .min(span.count);
+            spans.push(kept);
+        }
+        Ok(spans)
+    }
+
+    fn cut(&self) -> io::Result<BgmServiceCut> {
+        Ok(self.lock()?.cut())
+    }
+    fn committed_control(&self) -> io::Result<Option<BgmControlSnapshot>> {
+        Ok(Some(self.lock()?.control.clone()))
+    }
+
+    fn status(&self) -> io::Result<BgmServiceStatus> {
+        let ledger = self.lock()?;
+        Ok(BgmServiceStatus {
+            session_generation: ledger.attachment,
+            cut: ledger.cut(),
+            clock: ledger.journal.clock(),
+            frozen: ledger.frozen,
+            in_flight: ledger.in_flight.is_some(),
+            staged_run: ledger.staged.is_some() || ledger.pending_prepared.is_some(),
+            barrier: ledger.barrier,
+            failure: ledger.logical_failure(),
+            last_output_span_serial: ledger.head.next_span_serial.saturating_sub(1),
+            queued_batches: ledger.held_batches.len(),
+            queued_spans: ledger
+                .held_batches
+                .iter()
+                .map(|batch| batch.output.len())
+                .sum(),
+            queued_pcm_bytes: ledger
+                .held_batches
+                .iter()
+                .map(BgmCommittedBatch::pcm_bytes)
+                .sum(),
+            first_queued_service_serial: ledger
+                .held_batches
+                .front()
+                .map(|batch| batch.service_serial),
+            last_queued_service_serial: ledger
+                .held_batches
+                .back()
+                .map(|batch| batch.service_serial),
+            last_acknowledged_service_serial: ledger.last_acknowledged_service_serial,
+            delivery_overrun: ledger.delivery_overrun.clone(),
+        })
+    }
+
+    fn failure(&self) -> Option<String> {
+        match self.lock() {
+            Ok(ledger) => ledger.logical_failure(),
+            Err(error) => Some(error.to_string()),
+        }
+    }
+    fn peek_batch(&self) -> io::Result<Option<BgmCommittedBatch>> {
+        Ok(self.lock()?.held_batches.front().cloned())
+    }
+
+    fn ack_batch(&self, ack: BgmBatchAck) -> io::Result<()> {
+        let mut ledger = self.lock()?;
+        if ack.session_generation != ledger.attachment {
+            return Err(invalid(
+                "BGM delivery acknowledgement belongs to an obsolete attachment",
+            ));
+        }
+        if ack.disposition == BgmBatchDisposition::Duplicate
+            && ack.service_serial == ledger.last_acknowledged_service_serial
+        {
+            return Ok(());
+        }
+        let front = ledger
+            .held_batches
+            .front()
+            .ok_or_else(|| invalid("BGM delivery acknowledgement has no retained batch"))?;
+        if front.service_serial != ack.service_serial {
+            return Err(invalid(
+                "BGM delivery acknowledgement skipped the retained front",
+            ));
+        }
+        let batch = ledger
+            .held_batches
+            .pop_front()
+            .expect("validated retained front");
+        if ack.disposition == BgmBatchDisposition::DeliveryOverrun {
+            match &mut ledger.delivery_overrun {
+                Some(gap) => gap.include(&batch),
+                None => ledger.delivery_overrun = Some(BgmDeliveryOverrun::from_batch(&batch)),
+            }
+        }
+        ledger.last_acknowledged_service_serial = ack.service_serial;
+        Ok(())
+    }
+}
+
+fn check_journal_push(journal: &BgmCreditJournal, credit: BgmClockCredit) -> io::Result<()> {
+    journal.clock().accepted(credit)?;
+    let coalesces = journal.spans().last().is_some_and(|last| {
+        last.kind == credit.kind
+            && last.first_serial.checked_add(u64::from(last.count)) == Some(credit.serial)
+            && last.first_iop_frame.checked_add(u64::from(last.count)) == Some(credit.iop_frame)
+            && match last.kind {
+                BgmCreditKind::BeforeRun => {
+                    last.first_tick.checked_add(u64::from(last.count)) == Some(credit.ee_tick)
+                }
+                BgmCreditKind::Held => last.first_tick == credit.ee_tick,
+            }
+    });
+    if !coalesces && journal.spans().len() >= MAX_BGM_CREDIT_SPANS {
+        return Err(invalid(
+            "BGM source admission cannot retain another clock span",
+        ));
+    }
+    Ok(())
+}
+
+fn accept_journal_credit(ledger: &mut BgmLedger, credit: BgmClockCredit) -> io::Result<()> {
+    check_journal_push(&ledger.journal, credit)?;
+    let retained = ledger.journal_tip.credit(credit.serial) == Some(credit);
+    let append_tip =
+        ledger.journal_tip.clock().accepted_serial.checked_add(1) == Some(credit.serial);
+    if !retained && append_tip {
+        check_journal_push(&ledger.journal_tip, credit)?;
+    }
+    ledger.journal.push(credit)?;
+    if !retained {
+        if append_tip {
+            ledger.journal_tip.push(credit)?;
+        } else {
+            // A differing explicit clock input starts a new branch. Root keeps
+            // a seek rollback prefix once per transaction, never once per Run.
+            ledger.journal_tip = ledger.journal.clone();
+        }
+    }
+    Ok(())
+}
+
+fn validate_run_commands(
+    commit: &BgmRunCommit,
+    ledger: &BgmLedger,
+    staged: &BgmStagedCandidate,
+) -> io::Result<u64> {
+    if commit.commands.len() > MAX_BGM_COMMANDS || commit.effects.len() > MAX_BGM_EFFECTS {
+        return Err(invalid(
+            "BGM Run control step exceeds its command/effect bound",
+        ));
+    }
+    let mut command_cursor = ledger.last_operation_serial;
+    for row in commit.commands.iter() {
+        if row.serial <= command_cursor {
+            return Err(invalid("BGM Run command serial is stale or unordered"));
+        }
+        validate_operation_boundary(
+            row.boundary,
+            row.origin,
+            commit.ee_tick,
+            staged.work.last_boundary,
+        )?;
+        command_cursor = row.serial;
+    }
+    let mut effect_cursor = ledger.last_operation_serial;
+    for row in commit.effects.iter() {
+        if row.effect_serial <= effect_cursor {
+            return Err(invalid("BGM Run effect serial is stale or unordered"));
+        }
+        validate_operation_boundary(
+            row.boundary,
+            row.origin,
+            commit.ee_tick,
+            staged.work.last_boundary,
+        )?;
+        effect_cursor = row.effect_serial;
+    }
+    let mut serials: Vec<_> = commit
+        .commands
+        .iter()
+        .map(|row| row.serial)
+        .chain(commit.effects.iter().map(|row| row.effect_serial))
+        .collect();
+    serials.sort_unstable();
+    if serials.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(invalid(
+            "BGM command/effect interleaved serial was duplicated",
+        ));
+    }
+    let last = serials
+        .last()
+        .copied()
+        .unwrap_or(ledger.last_operation_serial);
+    if commit.controller.next_serial <= last
+        || commit.controller.next_serial < ledger.control.next_serial
+    {
+        return Err(invalid(
+            "BGM controller operation cursor moved backwards or lost an emitted operation",
+        ));
+    }
+    Ok(last)
+}
+
+fn validate_operation_boundary(
+    boundary: BgmBoundary,
+    origin: BgmOrigin,
+    tick: u64,
+    source: BgmBoundary,
+) -> io::Result<()> {
+    // Script commands can precede this Run's Sound boundary. They retain the
+    // earlier accepted IOP cursor; neither endpoint generation nor wall time
+    // replaces their saved producer lineage.
+    if boundary.ee_tick != tick
+        || origin.tick > tick
+        || boundary.iop_frame > source.iop_frame
+        || boundary.service_serial > source.service_serial
+        || origin.session == 0
+    {
+        return Err(invalid(
+            "BGM operation does not belong to its represented Run/source boundary",
+        ));
+    }
+    Ok(())
+}
+
+fn command_demands(commands: &[StampedBgmSourceCommand]) -> Vec<u32> {
+    commands
+        .iter()
+        .filter_map(|row| match &row.command {
+            BgmSourceCommand::EnsurePrepared { music, .. }
+            | BgmSourceCommand::Play { music, .. } => Some(*music),
+            _ => None,
+        })
+        .collect()
+}
+
+fn validate_delivery(batches: &VecDeque<BgmCommittedBatch>, accepted: u64) -> io::Result<()> {
+    if batches.len() > MAX_BGM_DELIVERY_BATCHES
+        || batches
+            .iter()
+            .map(|batch| batch.output.len())
+            .sum::<usize>()
+            > MAX_BGM_DELIVERY_SPANS
+        || batches
+            .iter()
+            .map(BgmCommittedBatch::pcm_bytes)
+            .sum::<usize>()
+            > MAX_BGM_DELIVERY_PCM_BYTES
+    {
+        return Err(invalid(
+            "BGM cut physical outbox exceeds its fixed transport bound",
+        ));
+    }
+    let mut serial = 0;
+    for batch in batches {
+        if batch.service_serial <= serial || batch.service_serial > accepted {
+            return Err(invalid(
+                "BGM cut physical outbox is unordered or exceeds the accepted clock",
+            ));
+        }
+        for span in batch.output.iter() {
+            span.validate()?;
+            if span.ee_tick != batch.ee_tick || span.service_serial != batch.service_serial {
+                return Err(invalid(
+                    "BGM physical batch output belongs to another credit",
+                ));
+            }
+        }
+        serial = batch.service_serial;
+    }
+    Ok(())
+}
+
+fn batch_retained_bytes(batch: &BgmCommittedBatch) -> usize {
+    batch.control.retained_bytes()
+        + batch.effects.len() * std::mem::size_of::<StampedBgmEffect>()
+        + batch.output.len() * std::mem::size_of::<BgmOutputSpan>()
+        + batch.pcm_bytes()
+        + batch
+            .output
+            .iter()
+            .map(|span| {
+                span.provenance.capacity() * std::mem::size_of::<crate::bgm_source::BgmPcmOrigin>()
+            })
+            .sum::<usize>()
+}
+
+fn descriptor_digest(descriptor: &crate::bgm_source::BgmSourceDescriptor) -> [u8; 32] {
+    let mut hash = lycoris_core::sha256::Sha256::new();
+    descriptor.fold_digest(&mut |word| hash.update(&word.to_le_bytes()));
+    hash.finish()
+}
+
+fn fold64(value: u64, word: &mut dyn FnMut(u32)) {
+    word(value as u32);
+    word((value >> 32) as u32);
+}
+fn fold_hash(hash: [u8; 32], word: &mut dyn FnMut(u32)) {
+    for bytes in hash.as_chunks::<4>().0 {
+        word(u32::from_le_bytes(*bytes));
+    }
+}
+fn fold_text(text: &str, word: &mut dyn FnMut(u32)) {
+    word(text.len() as u32);
+    for chunk in text.as_bytes().chunks(4) {
+        let mut bytes = [0; 4];
+        bytes[..chunk.len()].copy_from_slice(chunk);
+        word(u32::from_le_bytes(bytes));
+    }
+}
+fn fold_origin(origin: BgmOrigin, word: &mut dyn FnMut(u32)) {
+    fold64(origin.session, word);
+    fold64(origin.tick, word);
+    word(origin.order);
+    fold64(origin.serial, word);
+}
+fn fold_command(row: &StampedBgmSourceCommand, word: &mut dyn FnMut(u32)) {
+    fold64(row.serial, word);
+    fold_origin(row.origin, word);
+    row.boundary.fold_digest(word);
+    match &row.command {
+        BgmSourceCommand::EnsurePrepared { token, music } => {
+            word(0);
+            token.fold_digest(word);
+            word(*music);
+        }
+        BgmSourceCommand::Play {
+            token,
+            music,
+            start_offset,
+            resume,
+            ramp,
+        } => {
+            word(1);
+            token.fold_digest(word);
+            word(*music);
+            word(*start_offset);
+            word(*resume as u32);
+            word(*ramp as u32);
+        }
+        BgmSourceCommand::Stop {
+            token,
+            handle,
+            fade,
+        } => {
+            word(2);
+            token.fold_digest(word);
+            word(*handle as u32);
+            word(*fade as u32);
+        }
+        BgmSourceCommand::Push { token, handle } => {
+            word(3);
+            token.fold_digest(word);
+            word(*handle as u32);
+        }
+        BgmSourceCommand::SetRegister { register } => {
+            word(4);
+            word(*register as u32);
+        }
+        BgmSourceCommand::QueryPlayed { token, handle } => {
+            word(5);
+            token.fold_digest(word);
+            word(*handle as u32);
+        }
+        BgmSourceCommand::RequestLiveness { token, handle } => {
+            word(6);
+            token.fold_digest(word);
+            word(*handle as u32);
+        }
+    }
+}
+fn fold_receipt(row: &BgmReceipt, word: &mut dyn FnMut(u32)) {
+    fold64(row.serial, word);
+    row.token.fold_digest(word);
+    row.boundary.fold_digest(word);
+    word(row.command_serial.is_some() as u32);
+    if let Some(serial) = row.command_serial {
+        fold64(serial, word);
+    }
+    match &row.kind {
+        BgmReceiptKind::Prepared { music } => {
+            word(0);
+            word(*music);
+        }
+        BgmReceiptKind::RequestAdmission { accepted } => {
+            word(1);
+            word(*accepted as u32);
+        }
+        BgmReceiptKind::PlayReply { handle } => {
+            word(2);
+            word(*handle as u32);
+        }
+        BgmReceiptKind::Liveness { playing } => {
+            word(3);
+            word(*playing as u32);
+        }
+        BgmReceiptKind::QuerySample { value } => {
+            word(4);
+            word(*value);
+        }
+        BgmReceiptKind::QueryComplete => word(5),
+        BgmReceiptKind::SourceRetired => word(6),
+        BgmReceiptKind::Unsupported { reason } => {
+            word(7);
+            fold_text(reason, word);
+        }
+    }
+}
+
+fn bounded_failure(detail: &str) -> String {
+    if detail.len() <= 512 {
+        return detail.to_owned();
+    }
+    let mut end = 497;
+    while !detail.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{} [truncated]", &detail[..end])
+}
+
+fn invalid(detail: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, detail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service() -> BgmService {
+        BgmService::new(QualifiedBgmInit::usa_small_ring(false)).unwrap()
+    }
+
+    fn cut_digest(cut: &BgmFrozenCut) -> [u8; 32] {
+        let mut hash = lycoris_core::sha256::Sha256::new();
+        cut.fold_digest(&mut |word| hash.update(&word.to_le_bytes()));
+        hash.finish()
+    }
+
+    fn stage_next(service: &BgmService) -> BgmStagedRun {
+        let base = service.freeze(BgmBarrierKind::Run).unwrap();
+        let credit = base
+            .clock()
+            .next(BgmCreditKind::BeforeRun, base.cut.ee_tick + 1)
+            .unwrap();
+        service.stage_before_run(credit).unwrap()
+    }
+
+    fn commit_idle(service: &BgmService, staged: &BgmStagedRun) -> BgmRunCommitted {
+        let mut controller = BgmController::new(service.profile()).unwrap();
+        controller.restore(&staged.candidate.control).unwrap();
+        controller.observe(&staged.candidate.callbacks).unwrap();
+        let step = controller
+            .run_sound(
+                1.0,
+                staged
+                    .candidate
+                    .source_boundary(staged.candidate.cut.ee_tick),
+            )
+            .unwrap();
+        service
+            .commit_run(BgmRunCommit {
+                from: staged.from,
+                ee_tick: staged.candidate.cut.ee_tick,
+                controller: step.snapshot,
+                consumed_receipt: staged
+                    .candidate
+                    .callbacks
+                    .last()
+                    .map_or(staged.candidate.consumed_receipt, |row| row.serial),
+                commands: step.commands.into(),
+                effects: step.effects.into(),
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn thirty_minutes_compact_without_losing_a_single_credit() {
+        let mut journal = BgmCreditJournal::default();
+        for tick in 1..=108_000 {
+            let credit = journal
+                .clock()
+                .next(BgmCreditKind::BeforeRun, tick)
+                .unwrap();
+            journal.push(credit).unwrap();
+        }
+        assert_eq!(journal.spans().len(), 1);
+        assert_eq!(journal.credit(108_000).unwrap().ee_tick, 108_000);
+        assert!(journal.retained_bytes() < 512);
+        assert_eq!(
+            BgmCreditJournal::from_spans(journal.spans().to_vec(), 108_000).unwrap(),
+            journal
+        );
+    }
+
+    #[test]
+    fn held_cut_survives_fork_and_malformed_credit_is_transactional() {
+        let mut journal = BgmCreditJournal::default();
+        for (kind, tick) in [
+            (BgmCreditKind::BeforeRun, 1),
+            (BgmCreditKind::Held, 1),
+            (BgmCreditKind::Held, 1),
+            (BgmCreditKind::BeforeRun, 2),
+        ] {
+            journal
+                .push(journal.clock().next(kind, tick).unwrap())
+                .unwrap();
+        }
+        let fork = journal.through(3).unwrap();
+        assert_eq!(fork.clock().ee_tick, 1);
+        assert_eq!(fork.clock().held_at_tick, 2);
+        assert_eq!(fork.credit(3), journal.credit(3));
+        assert_eq!(fork.credit(4), None);
+        let before = journal.clone();
+        let mut wrong = journal.clock().next(BgmCreditKind::BeforeRun, 3).unwrap();
+        wrong.dma_frames += 1;
+        assert!(journal.push(wrong).is_err());
+        assert_eq!(journal, before);
+        assert!(BgmCreditJournal::from_spans(before.spans().to_vec(), 1).is_err());
+        assert!(before.clock().next(BgmCreditKind::BeforeRun, 4).is_err());
+    }
+
+    #[test]
+    fn strict_abort_discards_normal_candidate_and_preserves_accepted_holds() {
+        let service = service();
+        let initial = service.freeze(BgmBarrierKind::Checkpoint).unwrap();
+        service.resume(initial.cut).unwrap();
+        service.held_credit(0).unwrap().unwrap();
+        let accepted = service.freeze(BgmBarrierKind::Run).unwrap();
+        let before_digest = cut_digest(&accepted);
+        let staged = stage_next(&service);
+        assert_eq!(
+            staged.candidate.clock().accepted_serial,
+            accepted.clock().accepted_serial + 1
+        );
+        assert_eq!(service.cut().unwrap(), accepted.cut);
+        assert_eq!(
+            service
+                .journal_through(accepted.cut.accepted_credit)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            service
+                .journal_through(staged.candidate.cut.accepted_credit)
+                .is_err()
+        );
+        service.abort_run(staged.from).unwrap();
+        let after = service.freeze(BgmBarrierKind::Save).unwrap();
+        assert_eq!(cut_digest(&after), before_digest);
+        assert_eq!(after.clock().held_at_tick, 1);
+        assert_eq!(
+            service.peek_batch().unwrap().unwrap().service_serial,
+            accepted.cut.accepted_credit
+        );
+        assert!(service.status().unwrap().frozen);
+        // The same ordinary credit remains valid after the rejected Run.
+        let retry = stage_next(&service);
+        assert_eq!(retry.candidate.clock(), staged.candidate.clock());
+        let committed = commit_idle(&service, &retry);
+        assert_eq!(
+            committed.batch.service_serial,
+            committed.frozen.cut.accepted_credit
+        );
+        assert_eq!(committed.batch.ee_tick, 1);
+        committed.frozen.validate().unwrap();
+        assert_eq!(service.status().unwrap().queued_batches, 1);
+        assert!(service.status().unwrap().frozen);
+    }
+
+    #[test]
+    fn physical_idle_overrun_is_bounded_and_does_not_reject_logical_credits() {
+        let service = service();
+        let committed = commit_idle(&service, &stage_next(&service));
+        service.resume(committed.frozen.cut).unwrap();
+        for _ in 0..12 {
+            service.held_credit(1).unwrap().unwrap();
+        }
+        let status = service.status().unwrap();
+        assert_eq!(status.clock.held_at_tick, 12);
+        assert_eq!(status.queued_batches, MAX_BGM_DELIVERY_BATCHES);
+        assert_eq!(status.queued_spans, 0);
+        assert_eq!(status.queued_pcm_bytes, 0);
+        let gap = status.delivery_overrun.unwrap();
+        assert_eq!(gap.dropped_batches, 4);
+        let before = service.freeze(BgmBarrierKind::Save).unwrap();
+        let before_digest = cut_digest(&before);
+        let first = service.peek_batch().unwrap().unwrap();
+        assert_eq!(first.service_serial, 2);
+        assert!(
+            service
+                .ack_batch(BgmBatchAck {
+                    session_generation: first.session_generation,
+                    service_serial: first.service_serial + 1,
+                    disposition: BgmBatchDisposition::Accepted
+                })
+                .is_err()
+        );
+        assert_eq!(service.status().unwrap().queued_batches, 8);
+        service
+            .ack_batch(BgmBatchAck {
+                session_generation: first.session_generation,
+                service_serial: first.service_serial,
+                disposition: BgmBatchDisposition::Accepted,
+            })
+            .unwrap();
+        service
+            .ack_batch(BgmBatchAck {
+                session_generation: first.session_generation,
+                service_serial: first.service_serial,
+                disposition: BgmBatchDisposition::Duplicate,
+            })
+            .unwrap();
+        assert_eq!(
+            cut_digest(&service.freeze(BgmBarrierKind::Save).unwrap()),
+            before_digest
+        );
+        service.resume(before.cut).unwrap();
+        service.held_credit(1).unwrap().unwrap();
+        assert_eq!(service.status().unwrap().clock.held_at_tick, 13);
+        assert_eq!(
+            service
+                .status()
+                .unwrap()
+                .delivery_overrun
+                .unwrap()
+                .dropped_batches,
+            5
+        );
+    }
+
+    #[test]
+    fn failed_finite_job_keeps_capture_cut_and_fault_is_not_an_accepted_input() {
+        let service = service();
+        let initial = service.freeze(BgmBarrierKind::Checkpoint).unwrap();
+        service.resume(initial.cut).unwrap();
+        let credit = initial.clock().next(BgmCreditKind::Held, 0).unwrap();
+        let job = service.begin_job(credit, false).unwrap();
+        assert!(
+            service
+                .finish_job(job, Err(invalid("qualified source proof refused")), false)
+                .is_err()
+        );
+        let stopped = service.freeze(BgmBarrierKind::Save).unwrap();
+        assert_eq!(stopped.clock(), initial.clock());
+        assert_eq!(cut_digest(&stopped), cut_digest(&initial));
+        assert!(service.failure().unwrap().contains("source proof refused"));
+        assert!(service.journal_through(1).is_err());
+        assert!(
+            service
+                .stage_before_run(initial.clock().next(BgmCreditKind::BeforeRun, 1).unwrap())
+                .is_err()
+        );
+        service.restore(stopped, 1).unwrap();
+        assert!(service.failure().is_none());
+        let restored = service.freeze(BgmBarrierKind::Checkpoint).unwrap();
+        service.resume(restored.cut).unwrap();
+        assert_eq!(service.held_credit(0).unwrap().unwrap().accepted_credit, 1);
+    }
+
+    #[test]
+    fn cold_restore_discards_delivered_prefix_and_rejects_old_attachment_acks() {
+        let service = service();
+        let committed = commit_idle(&service, &stage_next(&service));
+        service.resume(committed.frozen.cut).unwrap();
+        service.held_credit(1).unwrap().unwrap();
+        let saved = service.freeze(BgmBarrierKind::Save).unwrap();
+        let old_batch = service.peek_batch().unwrap().unwrap();
+        let digest = cut_digest(&saved);
+        service.restore(saved.clone(), 1).unwrap();
+        assert!(service.peek_batch().unwrap().is_none());
+        let restored = service.freeze(BgmBarrierKind::Checkpoint).unwrap();
+        assert_eq!(cut_digest(&restored), digest);
+        assert_eq!(
+            service.status().unwrap().last_acknowledged_service_serial,
+            saved.cut.accepted_credit
+        );
+        assert!(
+            service
+                .ack_batch(BgmBatchAck {
+                    session_generation: old_batch.session_generation,
+                    service_serial: old_batch.service_serial,
+                    disposition: BgmBatchDisposition::Discarded
+                })
+                .is_err()
+        );
+        service.resume(restored.cut).unwrap();
+        service.held_credit(1).unwrap().unwrap();
+        let next = service.peek_batch().unwrap().unwrap();
+        assert_eq!(next.session_generation, 1);
+        assert_eq!(next.service_serial, saved.cut.accepted_credit + 1);
+        service.freeze(BgmBarrierKind::Seek).unwrap();
+        assert!(service.restore(saved.clone(), 1).is_err());
+        service
+            .restore_with_delivery(saved, 2, BgmRestoreDelivery::Retain)
+            .unwrap();
+        let retained = service.peek_batch().unwrap().unwrap();
+        assert_eq!(retained.session_generation, 2);
+        assert_eq!(retained.service_serial, old_batch.service_serial);
+    }
+
+    #[test]
+    fn barrier_closes_admission_then_joins_the_finite_lease() {
+        use std::{
+            sync::mpsc,
+            thread,
+            time::{Duration, Instant},
+        };
+        let service = Arc::new(service());
+        let initial = service.freeze(BgmBarrierKind::Checkpoint).unwrap();
+        service.resume(initial.cut).unwrap();
+        let job = service
+            .begin_job(initial.clock().next(BgmCreditKind::Held, 0).unwrap(), false)
+            .unwrap();
+        let waiter_service = service.clone();
+        let (send, receive) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            send.send(waiter_service.freeze(BgmBarrierKind::Save))
+                .unwrap()
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !service.status().unwrap().frozen {
+            assert!(Instant::now() < deadline, "barrier never closed admission");
+            thread::yield_now();
+        }
+        assert!(matches!(receive.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(service.held_credit(0).unwrap().is_none());
+        let result = service.execute_job(&job);
+        service.finish_job(job, result, false).unwrap();
+        let saved = receive
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        waiter.join().unwrap();
+        assert_eq!(saved.clock().accepted_serial, 1);
+        assert!(!service.status().unwrap().in_flight);
+        assert!(service.status().unwrap().frozen);
+        assert!(service.held_credit(0).unwrap().is_none());
+        saved.validate().unwrap();
+    }
+
+    #[test]
+    fn stale_or_incompatible_inputs_do_not_acquire_a_lease() {
+        let service = service();
+        let initial = service.freeze(BgmBarrierKind::Checkpoint).unwrap();
+        let mut credit = initial.clock().next(BgmCreditKind::BeforeRun, 1).unwrap();
+        credit.serial += 1;
+        assert!(service.stage_before_run(credit).is_err());
+        assert!(!service.status().unwrap().in_flight);
+        assert_eq!(
+            cut_digest(&service.freeze(BgmBarrierKind::Save).unwrap()),
+            cut_digest(&initial)
+        );
+        assert!(
+            service
+                .admit_credit(initial.clock().next(BgmCreditKind::BeforeRun, 1).unwrap())
+                .is_err()
+        );
+        assert!(!service.status().unwrap().in_flight);
+        let staged = stage_next(&service);
+        assert!(service.resume(staged.from).is_err());
+        assert!(
+            service
+                .stage_before_run(
+                    staged
+                        .candidate
+                        .clock()
+                        .next(BgmCreditKind::BeforeRun, 2)
+                        .unwrap()
+                )
+                .is_err()
+        );
+        service.abort_run(staged.from).unwrap();
+    }
+
+    #[test]
+    fn rewind_keeps_later_canonical_cut_and_explicit_journal_rolls_back_a_divergent_seek() {
+        let service = service();
+        let initial = service.freeze(BgmBarrierKind::Checkpoint).unwrap();
+        let run = commit_idle(&service, &stage_next(&service));
+        service.resume(run.frozen.cut).unwrap();
+        service.held_credit(1).unwrap().unwrap();
+        let later = service.freeze(BgmBarrierKind::Save).unwrap();
+        let prefix = service.journal_through(later.cut.accepted_credit).unwrap();
+        let later_digest = cut_digest(&later);
+        service.restore(initial.clone(), 1).unwrap();
+        // A later original cut remains selectable after the active prefix was
+        // rewound; a cancelled seek need not manufacture missing credits.
+        service.restore(later.clone(), 2).unwrap();
+        assert_eq!(
+            cut_digest(&service.freeze(BgmBarrierKind::Save).unwrap()),
+            later_digest
+        );
+        service.restore(initial, 3).unwrap();
+        let fork_base = service.freeze(BgmBarrierKind::Checkpoint).unwrap();
+        service.resume(fork_base.cut).unwrap();
+        service.held_credit(0).unwrap().unwrap();
+        let fork = service.freeze(BgmBarrierKind::Seek).unwrap();
+        assert_eq!(fork.clock().ee_tick, 0);
+        assert!(service.restore(later.clone(), 4).is_err());
+        let mut short = prefix.clone();
+        short.pop();
+        assert!(
+            service
+                .restore_with_journal(later.clone(), 4, short, BgmRestoreDelivery::Discard)
+                .is_err()
+        );
+        assert_eq!(service.cut().unwrap(), fork.cut);
+        assert_eq!(service.status().unwrap().session_generation, 3);
+        service
+            .restore_with_journal(later, 4, prefix.clone(), BgmRestoreDelivery::Discard)
+            .unwrap();
+        let rollback = service.freeze(BgmBarrierKind::Save).unwrap();
+        assert_eq!(cut_digest(&rollback), later_digest);
+        assert_eq!(
+            service
+                .journal_through(rollback.cut.accepted_credit)
+                .unwrap(),
+            prefix
+        );
+        assert!(service.peek_batch().unwrap().is_none());
+    }
+
+    #[test]
+    fn held_loading_executes_ready_prefix_and_retains_blocked_suffix_through_run_commit() {
+        use crate::bgm_source::BgmToken;
+        let service = service();
+        let boundary = BgmBoundary::default();
+        let token = BgmToken {
+            reset_id: 1,
+            source_incarnation: 1,
+            slot_incarnation: 1,
+            request_serial: 1,
+        };
+        let origin = BgmOrigin {
+            session: 1,
+            tick: 0,
+            order: 0,
+            serial: 1,
+        };
+        {
+            let mut ledger = service.lock().unwrap();
+            ledger.control.next_serial = 4;
+            ledger.last_operation_serial = 3;
+            ledger.pending_commands = vec![
+                StampedBgmSourceCommand {
+                    serial: 1,
+                    origin,
+                    boundary,
+                    command: BgmSourceCommand::SetRegister { register: 0x1234 },
+                },
+                StampedBgmSourceCommand {
+                    serial: 2,
+                    origin,
+                    boundary,
+                    command: BgmSourceCommand::EnsurePrepared { token, music: 6 },
+                },
+                StampedBgmSourceCommand {
+                    serial: 3,
+                    origin,
+                    boundary,
+                    command: BgmSourceCommand::SetRegister { register: 0x2345 },
+                },
+            ];
+        }
+        let initial = service.freeze(BgmBarrierKind::Checkpoint).unwrap();
+        initial.validate().unwrap();
+        service.resume(initial.cut).unwrap();
+        service.held_credit(0).unwrap().unwrap();
+        let held = service.freeze(BgmBarrierKind::Run).unwrap();
+        assert_eq!(held.work.controls.register, 0x1234);
+        assert_eq!(held.work.last_command_serial, 1);
+        assert_eq!(
+            held.pending_commands
+                .iter()
+                .map(|row| row.serial)
+                .collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        assert_eq!(held.work.controls.iop_frame, 1);
+        assert!(service.failure().is_none());
+        assert_eq!(service.prepared_demands().unwrap(), vec![6]);
+        let staged = stage_next(&service);
+        assert_eq!(staged.candidate.pending_commands.len(), 2);
+        let mut controller = BgmController::new(service.profile()).unwrap();
+        controller.restore(&staged.candidate.control).unwrap();
+        let mut step = controller
+            .run_sound(1.0, staged.candidate.source_boundary(1))
+            .unwrap();
+        let sound_boundary = step.snapshot.last_boundary;
+        step.snapshot.next_serial = 5;
+        let command = StampedBgmSourceCommand {
+            serial: 4,
+            origin: BgmOrigin { tick: 1, ..origin },
+            boundary: sound_boundary,
+            command: BgmSourceCommand::SetRegister { register: 0x3456 },
+        };
+        let committed = service
+            .commit_run(BgmRunCommit {
+                from: staged.from,
+                ee_tick: 1,
+                controller: step.snapshot,
+                consumed_receipt: 0,
+                commands: Arc::from([command]),
+                effects: Arc::from([]),
+            })
+            .unwrap();
+        assert_eq!(
+            committed
+                .frozen
+                .pending_commands
+                .iter()
+                .map(|row| row.serial)
+                .collect::<Vec<_>>(),
+            vec![2, 3, 4]
+        );
+        assert_eq!(committed.frozen.work.controls.register, 0x1234);
+        committed.frozen.validate().unwrap();
+        service.resume(committed.frozen.cut).unwrap();
+        service.held_credit(1).unwrap().unwrap();
+        let after = service.freeze(BgmBarrierKind::Save).unwrap();
+        assert_eq!(after.pending_commands.len(), 3);
+        assert_eq!(after.work.controls.iop_frame, 3);
+        assert!(service.failure().is_none());
+    }
+}

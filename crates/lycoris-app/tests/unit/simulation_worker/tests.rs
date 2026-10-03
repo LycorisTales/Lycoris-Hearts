@@ -1,5 +1,47 @@
 use super::*;
 
+#[path = "playtest_bgm.rs"]
+mod playtest_bgm;
+
+#[path = "vibration.rs"]
+mod vibration;
+
+#[test]
+fn completed_boundary_map_replaces_stale_status_and_clears_on_stop() -> io::Result<()> {
+    let mut worker = preparing_worker(41)?;
+    worker.awaiting_preparation = None;
+    worker.status.lock().unwrap().preparation_pending = false;
+    worker
+        .status
+        .lock()
+        .unwrap()
+        .publish_boundary(Tick(0), Some(754));
+    assert_eq!(worker.session.as_ref().unwrap().world().map.displayed, None);
+    assert!(worker.execute_one());
+    {
+        let status = worker.status.lock().unwrap();
+        assert_eq!(status.boundary_map, None);
+        assert_eq!(status.boundary_map_tick, Some(status.tick));
+    }
+    worker
+        .status
+        .lock()
+        .unwrap()
+        .publish_boundary(Tick(1), Some(740));
+    assert!(worker.execute_one());
+    {
+        let status = worker.status.lock().unwrap();
+        assert_eq!(status.boundary_map, None);
+        assert_eq!(status.boundary_map_tick, Some(status.tick));
+        assert_eq!(status.tick, Tick(2));
+    }
+    worker.release();
+    let status = worker.status.lock().unwrap();
+    assert_eq!(status.boundary_map, None);
+    assert_eq!(status.boundary_map_tick, None);
+    Ok(())
+}
+
 #[test]
 fn spawned_worker_handles_failed_load_with_default_thread_stack() -> io::Result<()> {
     const CHILD_ENV: &str = "LYCORIS_SIMULATION_STACK_TEST_CHILD";
@@ -299,6 +341,10 @@ fn preparing_worker_with_payload(
         mailbox: Arc::new(SnapshotMailbox::new(3)),
         audio: AudioAttachment::default(),
         audio_lifecycle_fault: None,
+        bgm: None,
+        bgm_frozen_for_host: false,
+        committed_motor: None,
+        committed_motor_unpaced: false,
         finish_audio_on_completion: false,
         movie: MovieBridge::default(),
         overlay: None,
@@ -370,6 +416,76 @@ fn settings_picture_refresh_preserves_tick_digest_and_transport_ownership() -> i
         assert_eq!(worker.step_budget, 2);
         assert_eq!(worker.awaiting_capture, Some((31, tick)));
         assert_eq!(worker.epoch.load(Ordering::Acquire), 31);
+    }
+    Ok(())
+}
+
+#[test]
+fn native_settings_picture_refresh_retains_predecessors_and_refuses_full_fifo() -> io::Result<()> {
+    for capacity in [2, 3] {
+        let mut worker = preparing_worker(31)?;
+        worker.awaiting_preparation = None;
+        worker.mailbox = Arc::new(SnapshotMailbox::new(capacity));
+        let session = worker.session.as_mut().unwrap();
+        session.configure_native_visual(
+            lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS,
+        )?;
+        worker.mailbox.retire(session.generation(), 31);
+        for tick in 1..=3 {
+            let outcome = session.run()?;
+            assert_eq!(outcome.tick, Tick(tick));
+            if tick <= capacity as u64 {
+                worker
+                    .mailbox
+                    .offer(session.lease(outcome.tick).unwrap(), 31)
+                    .map_err(|error| {
+                        io::Error::other(format!("fixture offer refused: {error:?}"))
+                    })?;
+            }
+        }
+        worker.playing = false;
+        worker.step_budget = 2;
+        worker.awaiting_capture = Some((31, Tick(3)));
+        let before = worker.session.as_ref().unwrap().export_replay_transcript();
+        let executed = worker.clock.executed();
+        let offered = worker.mailbox.stats().offered;
+        let refresh = worker.refresh_picture(31);
+        if capacity == 2 {
+            assert!(
+                refresh.is_err(),
+                "a full native FIFO must refuse the refresh"
+            );
+        } else {
+            refresh.map_err(io::Error::other)?;
+        }
+        assert!(worker.mailbox.native_fifo());
+        assert_eq!(worker.mailbox.stats().offered, offered);
+        assert_eq!(worker.mailbox.stats().superseded, 0);
+        assert!(worker.refresh_picture(30).is_err());
+        for tick in 1..=capacity as u64 {
+            let lease = worker
+                .mailbox
+                .take_exact_in_epoch(Tick(3), 31)
+                .ok_or_else(|| io::Error::other("refresh erased a native predecessor"))?;
+            assert_eq!(lease.tick(), Tick(tick));
+            assert_eq!(lease.snapshot().global_visual.main_loop_serial, tick);
+        }
+        assert!(worker.mailbox.take_exact_in_epoch(Tick(3), 31).is_none());
+        worker.refresh_picture(31).map_err(io::Error::other)?;
+        let duplicate = worker.mailbox.take_exact_in_epoch(Tick(3), 31).unwrap();
+        assert_eq!(duplicate.tick(), Tick(3));
+        assert_eq!(duplicate.snapshot().global_visual.main_loop_serial, 3);
+        assert_eq!(
+            worker.session.as_ref().unwrap().export_replay_transcript(),
+            before,
+        );
+        assert_eq!(worker.clock.executed(), executed);
+        assert!(!worker.playing);
+        assert!(!worker.strict_paused);
+        assert_eq!(worker.step_budget, 2);
+        assert_eq!(worker.awaiting_capture, Some((31, Tick(3))));
+        assert_eq!(worker.epoch.load(Ordering::Acquire), 31);
+        assert_eq!(worker.mailbox.stats().superseded, 0);
     }
     Ok(())
 }
@@ -942,6 +1058,71 @@ fn first_picture_failure_and_stop_release_the_wait_without_resuming() -> std::io
 }
 
 #[test]
+fn native_picture_failure_is_epoch_qualified_retains_session_and_cannot_resume()
+-> std::io::Result<()> {
+    let mut unqualified = preparing_worker(7)?;
+    unqualified.fail_native_picture(7, Tick(0), "unqualified GPU error".into());
+    assert!(!unqualified.strict_paused);
+    let mut worker = preparing_worker(7)?;
+    worker
+        .session
+        .as_mut()
+        .ok_or_else(|| io::Error::other("fixture session missing"))?
+        .configure_native_visual(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)?;
+    worker.finish_preparation(7, Ok(()));
+    worker.awaiting_first_picture = Some((7, Tick(0)));
+    worker.first_picture_started = Some(Instant::now());
+    worker.awaiting_capture = Some((7, Tick(0)));
+    worker.capture_hold_started = Some(Instant::now());
+    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+    worker.pending_normal_save_reply = Some(reply);
+    worker.step_budget = 3;
+    worker.fail_native_picture(6, Tick(0), "stale epoch".into());
+    worker.fail_native_picture(7, Tick(1), "unreached future".into());
+    assert!(worker.playing && !worker.strict_paused);
+    assert!(worker.awaiting_first_picture.is_some());
+    worker.fail_native_picture(7, Tick(0), "required overlay refused".into());
+    assert!(!worker.playing && worker.strict_paused && worker.bgm_frozen_for_host);
+    assert_eq!(worker.step_budget, 0);
+    assert!(worker.awaiting_first_picture.is_none() && worker.awaiting_capture.is_none());
+    assert_eq!(
+        worker.session.as_ref().map(PlaybackSession::tick),
+        Some(Tick(0))
+    );
+    assert!(
+        receiver
+            .recv_timeout(Duration::from_secs(1))
+            .map_err(io::Error::other)?
+            .is_err()
+    );
+    let active = worker.clock.active_nanos();
+    for command in [
+        TransportCommand::Play,
+        TransportCommand::Step(1),
+        TransportCommand::Seek(Tick(0)),
+    ] {
+        assert!(worker.apply(command));
+        assert!(!worker.execute_one());
+    }
+    worker.finish_first_picture(7, Tick(0), Ok(()));
+    assert_eq!(worker.clock.active_nanos(), active);
+    assert_eq!(
+        worker.session.as_ref().map(PlaybackSession::tick),
+        Some(Tick(0))
+    );
+    let status = worker
+        .status
+        .lock()
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    assert!(
+        matches!(&status.phase, PlaybackPhase::Failed { message } if message == "required overlay refused")
+    );
+    assert_eq!(status.publication_refusals, 1);
+    assert!(status.first_picture_pending.is_none() && status.capture_hold_pending.is_none());
+    Ok(())
+}
+
+#[test]
 fn host_epoch_mint_is_checked_and_old_workers_cannot_admit_new_pictures() -> std::io::Result<()> {
     let counter = AtomicU64::new(0);
     let old_epoch = mint_epoch_from(&counter, 0).map_err(std::io::Error::other)?;
@@ -1048,6 +1229,204 @@ fn paused_seek_publishes_and_holds_the_exact_target_in_the_new_epoch() -> std::i
         worker.session.as_ref().map(PlaybackSession::tick),
         Some(Tick(3))
     );
+    Ok(())
+}
+
+#[test]
+fn initial_picture_publication_failure_stays_failed_after_preparation() -> io::Result<()> {
+    let mut worker = preparing_worker(4)?;
+    worker.initial_picture_requested = true;
+    worker.step_budget = 3;
+    // Publication must refuse an already-run session; preparation completion
+    // must preserve that exact failure rather than replace it with Paused.
+    worker.session.as_mut().unwrap().run()?;
+    worker.finish_preparation(4, Ok(()));
+    assert!(!worker.playing);
+    assert_eq!(worker.step_budget, 0);
+    assert_eq!(worker.awaiting_preparation, None);
+    assert_eq!(worker.awaiting_first_picture, None);
+    assert_eq!(worker.clock.executed(), 0);
+    let status = worker.status.lock().unwrap();
+    assert!(!status.preparation_pending);
+    assert!(matches!(&status.phase, PlaybackPhase::Failed { message }
+        if message == "initial picture requires an unrun session"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires original USA source; normal title tick0 and eight Worker Runs"]
+fn real_native_title_tick_zero_and_first_eight_worker_runs_admit() -> io::Result<()> {
+    let game_path = std::env::var_os("LYCORIS_USA_ISO")
+        .or_else(|| std::env::var_os("LYCORIS_GAME_PATH"))
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| io::Error::other("set LYCORIS_USA_ISO to the original USA source"))?;
+    for widescreen in [false, true] {
+        // Reuse only host machinery; start() creates the real source session.
+        let mut worker = preparing_worker(4)?;
+        worker.release();
+        let mut request = play_request(true);
+        request.game_path = game_path.clone();
+        request.file = 990;
+        request.script = 256;
+        request.mode = 3;
+        request.seed = 0;
+        request.fast_seed = Some(0);
+        request.current_character = 1;
+        request.widescreen = widescreen;
+        request.world_clock_start_ticks = 0;
+        request.witness = None;
+        request.preload_trigger_map = false;
+        request.starting_map = Some(990);
+        request.title_save_available = Some(false);
+        request.player_attached = true;
+        worker.request = request;
+        worker.playing = false;
+        worker.first_picture_policy = FirstPicturePolicy::WaitForPresenter;
+        assert!(worker.apply(TransportCommand::PrepareInitialPicture));
+        let epoch = worker.epoch.load(Ordering::Acquire);
+        eprintln!(
+            "title990 wide={widescreen} startup={:?}",
+            worker.status.lock().unwrap().phase
+        );
+        assert_eq!(worker.awaiting_preparation, Some(epoch));
+        {
+            let session = worker.session.as_ref().expect("actual title session");
+            assert_eq!(
+                session.prepared().identity.build,
+                lycoris_core::GameBuild::Usa
+            );
+            assert_eq!(session.tick(), Tick(0));
+            assert!(session.session_seed().is_none());
+            assert!(session.bgm_service_port().is_none());
+            let map = &session.world().map;
+            assert_eq!(map.displayed, Some(990));
+            let slot = &map.slots.slots()[0];
+            assert_ne!(slot.status & 0x40, 0);
+            let resource = slot.resource.expect("title resource");
+            assert_eq!(resource.map, 990);
+            let owner = map
+                .background_globals
+                .get(&resource.serial)
+                .expect("title RBAD owner");
+            assert_eq!(owner.resource, resource);
+            let rbad = owner.rbad.as_ref().expect("actual title RBAD member1");
+            let sha = rbad
+                .source
+                .sha256
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            assert_eq!(
+                sha,
+                "c2342f1d43970350f6ef05a27e70969a4f90bf9c35cc4dad11071a9b2b7d02f8"
+            );
+            assert_eq!(rbad.source.byte_len, 128);
+            assert_eq!(rbad.source.flags_30, 7);
+            assert_eq!(map.environment_phases()?.unwrap().fog_colour_controls, None);
+            eprintln!(
+                "title990 wide={widescreen} slot={:#x} resource={resource:?} RBAD={sha} frame={} environment={:?}",
+                slot.status,
+                map.animation.frame,
+                map.environment_phases()
+            );
+        }
+        let audio_before = worker
+            .session
+            .as_ref()
+            .unwrap()
+            .world()
+            .audio_requests
+            .clone();
+        // Typed headless host acknowledgment; normal-game QA proves GPU painting.
+        worker.finish_preparation(epoch, Ok(()));
+        eprintln!(
+            "title990 wide={widescreen} initial_picture={:?}",
+            worker.status.lock().unwrap().phase
+        );
+        assert!(matches!(
+            worker.status.lock().unwrap().phase,
+            PlaybackPhase::Paused
+        ));
+        assert_eq!(worker.awaiting_first_picture, Some((epoch, Tick(0))));
+        assert_eq!(worker.clock.executed(), 0);
+        assert_eq!(worker.seeks, 0);
+        assert_eq!(worker.epoch.load(Ordering::Acquire), epoch);
+        assert_eq!(
+            worker.session.as_ref().unwrap().world().audio_requests,
+            audio_before
+        );
+        let first = worker
+            .mailbox
+            .take_exact_in_epoch(Tick(0), epoch)
+            .expect("actual tick-zero lease");
+        assert_eq!(first.tick(), Tick(0));
+        assert_eq!(first.snapshot().map.displayed, Some(990));
+        assert!(first.snapshot().map.background_owner.is_some());
+        assert!(first.snapshot().map.environment_phases.is_some());
+        drop(first);
+        worker.finish_first_picture(epoch, Tick(0), Ok(()));
+        assert!(worker.apply(TransportCommand::Play));
+        for expected in 1..=8 {
+            if let Some(frame) = worker
+                .session
+                .as_ref()
+                .unwrap()
+                .world()
+                .dissolve_frame
+                .filter(|frame| frame.capture_pending)
+            {
+                assert!(worker.apply(TransportCommand::DissolveCaptureReady {
+                    epoch,
+                    id: frame.id
+                }));
+            }
+            assert!(
+                worker.execute_one(),
+                "title Run {expected}: {:?}",
+                worker.status.lock().unwrap().phase
+            );
+            assert_eq!(worker.session.as_ref().unwrap().tick(), Tick(expected));
+            assert_eq!(worker.clock.executed(), expected);
+            assert_eq!(worker.epoch.load(Ordering::Acquire), epoch);
+            let lease = worker
+                .mailbox
+                .take_exact_in_epoch(Tick(expected), epoch)
+                .expect("ordinary title lease");
+            assert_eq!(lease.snapshot().map.displayed, Some(990));
+            assert!(lease.snapshot().map.background_owner.is_some());
+            assert!(lease.snapshot().map.environment_phases.is_some());
+            drop(lease);
+            if let Some((paint_epoch, paint_tick)) = worker.awaiting_first_picture {
+                worker.finish_first_picture(paint_epoch, paint_tick, Ok(()));
+            }
+            if let Some((paint_epoch, paint_tick, _)) = worker.awaiting_transition_picture {
+                worker.finish_transition_picture(paint_epoch, paint_tick, Ok(()));
+            }
+        }
+        assert_eq!(worker.seeks, 0);
+        assert_eq!(worker.silent_replays, 0);
+        worker.release();
+    }
+    Ok(())
+}
+
+#[test]
+fn initial_picture_mailbox_failure_stays_failed_after_preparation() -> io::Result<()> {
+    let mut worker = preparing_worker(4)?;
+    worker.initial_picture_requested = true;
+    worker.step_budget = 3;
+    let generation = worker.session.as_ref().unwrap().generation();
+    worker.mailbox.retire(generation, 5); // A newer host epoch owns the mailbox.
+    worker.finish_preparation(4, Ok(()));
+    assert!(!worker.playing);
+    assert_eq!(worker.step_budget, 0);
+    assert!(worker.session.is_none());
+    assert_eq!(worker.awaiting_first_picture, None);
+    assert_eq!(worker.clock.executed(), 0);
+    let status = worker.status.lock().unwrap();
+    assert!(!status.preparation_pending);
+    assert!(matches!(&status.phase, PlaybackPhase::Failed { message }
+        if message.starts_with("initial picture refused:")));
     Ok(())
 }
 

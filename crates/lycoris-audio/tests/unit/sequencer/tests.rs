@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn file_dialogue_alias_and_resident_minus_one_timing_helper_both_select_record_zero()
+-> io::Result<()> {
+    let bytes = crate::voice_schedule::tests::looping_container([0x77, 0x25, 0xb3]);
+    let mut banks = SeBankSet::new();
+    banks.insert(crate::bank::SeBank::load(
+        -1,
+        "duration helper",
+        bytes.clone(),
+    )?);
+    banks.insert_file(-1, 1001, crate::bank::SeBank::load(-1, "dialogue", bytes)?);
+    let mut synth = Synth::new();
+    let helper = synth
+        .play_se(&banks, &crate::voice_schedule::voice_play_se(-1))?
+        .unwrap();
+    let mut request = crate::voice_schedule::VoiceRequest::new(1, 1).unwrap();
+    request.key = 0x2123_4567;
+    request.params.p5 = 17;
+    let voice = synth.play_se(&banks, &request.play_se())?.unwrap();
+    let helper_info = synth.sequence_info(helper).unwrap();
+    let voice_info = synth.sequence_info(voice).unwrap();
+    assert_eq!(helper_info.id, 0);
+    assert_eq!(voice_info.id, 0);
+    assert_ne!(helper_info.bank, voice_info.bank);
+    assert_eq!(voice_info.key, 0xa123_4567);
+    assert_eq!(helper_info.increment, voice_info.increment);
+    assert_eq!(synth.stop_se(0x2123_4567, 0x7fff_ffff, 6), 1);
+    assert!(!synth.sequence_info(helper).unwrap().stopping);
+    assert!(synth.sequence_info(voice).unwrap().stopping);
+    Ok(())
+}
+
+#[test]
 fn native_headphone_and_mono_pan_laws_change_live_voice_registers() {
     let mut synth = Synth::new();
     synth.voices[0] = VoiceRecord {

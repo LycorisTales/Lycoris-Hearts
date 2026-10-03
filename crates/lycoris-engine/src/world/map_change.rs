@@ -145,7 +145,7 @@ pub(crate) fn setting_map_with_init_suppressed(
     // Original USA SettingMap274470..2744A8 refuses pending raw data before
     // any scene query/publication. Command42 skips its wait on this -4 result.
     if !world.map.slots.attach_main(0) {
-        world.map.slots.delete_data(0, |_, _| Ok(()))?;
+        world.delete_background_data(0)?;
         world.map.displayed = None;
         world.map.animation.detach();
         world.map.object_animation.clear();
@@ -156,6 +156,7 @@ pub(crate) fn setting_map_with_init_suppressed(
         return Ok(-4);
     }
 
+    world.attach_background_global_primary(assets, true)?;
     let map = world
         .map
         .slots
@@ -181,6 +182,7 @@ pub(crate) fn setting_map_with_init_suppressed(
         Some(0x42),
     );
 
+    world.camera_system.native_rail_init();
     world.map.animation.setting_map();
 
     let placement_override = world
@@ -372,11 +374,7 @@ pub(crate) fn process_with_scripts(
                     world.push_audio_request(kind);
                 }
                 if slot != 0 {
-                    if world
-                        .map
-                        .slots
-                        .swap_bg_data(slot, transition.flags & 1 != 0)
-                    {
+                    if world.swap_background_data(slot, transition.flags & 1 != 0)? {
                         let tick = world.tick;
                         world.emit(super::SessionEvent::MapReleased { tick, slot });
                     }
@@ -423,8 +421,9 @@ pub(crate) fn process_with_scripts(
                 }
                 // USA271E2C..271E40 deletes slot0 only on attachment failure.
                 if !world.map.slots.attach_main(0) {
-                    world.map.slots.delete_data(0, |_, _| Ok(()))?;
+                    world.delete_background_data(0)?;
                 } else if let Some(resource) = world.map.slots.slots()[0].resource {
+                    world.attach_background_global_primary(assets, false)?;
                     world.bind_field_landscape_resource(assets, resource)?;
                 }
                 world.note_once(

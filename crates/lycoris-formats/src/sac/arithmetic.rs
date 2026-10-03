@@ -9,10 +9,43 @@ use super::{
 use std::io;
 
 /// Portable reconstruction arithmetic; not bit-exact PS2 or hardware validation.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Portable {
     signs: u8,
     lanes: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PortableCheckpoint {
+    pub signs: u8,
+    pub lanes: u8,
+}
+
+impl Portable {
+    pub fn snapshot(&self) -> PortableCheckpoint {
+        PortableCheckpoint {
+            signs: self.signs,
+            lanes: self.lanes as u8,
+        }
+    }
+
+    pub fn from_snapshot(saved: PortableCheckpoint) -> io::Result<Self> {
+        let allowed = if saved.lanes == 0 {
+            0
+        } else {
+            0xf0u8 & (0xffu8 << (8 - saved.lanes.min(4)))
+        };
+        if saved.lanes > 4 || saved.signs & !allowed != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid portable SAC arithmetic checkpoint",
+            ));
+        }
+        Ok(Self {
+            signs: saved.signs,
+            lanes: usize::from(saved.lanes),
+        })
+    }
 }
 fn valid(v: u32) -> io::Result<f32> {
     if v >> 23 & 255 == 255 {

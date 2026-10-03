@@ -5,7 +5,7 @@ struct NoAssets;
 impl super::super::EventAssets for NoAssets {}
 
 #[test]
-fn evd_stop_refuses_only_when_it_matches_a_live_voice() {
+fn evd_class_stops_publish_for_the_physical_voice_schedule() {
     let mut world = super::super::World::new(
         lycoris_core::GameBuild::Debug,
         super::super::PlaybackPolicy::default(),
@@ -27,17 +27,13 @@ fn evd_stop_refuses_only_when_it_matches_a_live_voice() {
         "another class leaves voice alone"
     );
     world.push_audio_request(stop_type_se(2, 6));
-    assert_eq!(
-        world
-            .accuracy_fault
-            .as_ref()
-            .map(|fault| fault.finding.as_str()),
-        Some("MA07")
-    );
+    assert!(world.accuracy_fault.is_none());
+    assert_eq!(world.audio_requests.len(), 3);
+    assert_eq!(world.audio_requests[2].kind, stop_type_se(2, 6));
 }
 
 #[test]
-fn only_active_dialogue_stop_and_replacement_report_missing_voice_fade() {
+fn dialogue_stop_is_unconditional_and_keeps_publication_order() {
     let mut state = AudioState::default();
     state.voice_base_word = Some(1);
     let mut assets = NoAssets;
@@ -55,10 +51,8 @@ fn only_active_dialogue_stop_and_replacement_report_missing_voice_fade() {
         notes: &mut notes,
     };
     channel.stop_voice();
-    assert!(
-        channel.notes.is_empty(),
-        "stopping no voice is a native no-op"
-    );
+    assert!(channel.notes.is_empty());
+    assert_eq!(channel.requests[0].kind, stop_type_se(2, 6));
 
     channel.state.voice = VoiceChannelState {
         alias: Some(1001),
@@ -66,13 +60,20 @@ fn only_active_dialogue_stop_and_replacement_report_missing_voice_fade() {
         ..VoiceChannelState::default()
     };
     channel.play_voice(2);
-    assert!(channel.notes.iter().any(|note| matches!(
-        note,
-        AudioNote::VoiceReplacementHardCut {
-            old_alias: 1001,
-            new_alias: 1002
+    assert!(matches!(
+        channel.requests[1].kind,
+        AudioRequestKind::Voice {
+            alias: 1002,
+            key: 0x2000_0001,
+            params: SeParams {
+                p5: 0,
+                p6: 0x70,
+                p7: 0x40,
+                p8: 0
+            },
+            ..
         }
-    )));
+    ));
 
     channel.state.voice = VoiceChannelState {
         alias: Some(1002),
@@ -80,11 +81,26 @@ fn only_active_dialogue_stop_and_replacement_report_missing_voice_fade() {
         ..VoiceChannelState::default()
     };
     channel.stop_voice();
-    assert!(
+    assert_eq!(channel.requests[2].kind, stop_type_se(2, 6));
+    assert_eq!(channel.state.voice.alias, None);
+    assert_eq!(channel.state.voice_secondary.alias, None);
+    // Expired logical timing still publishes a physical stop: IOP tails do
+    // not depend on this timing helper's active alias.
+    channel.state.voice = VoiceChannelState {
+        alias: Some(1002),
+        ticks: 1,
+        elapsed: 10,
+        ..VoiceChannelState::default()
+    };
+    channel.stop_voice();
+    assert_eq!(channel.requests[3].kind, stop_type_se(2, 6));
+    assert_eq!(
         channel
-            .notes
+            .requests
             .iter()
-            .any(|note| matches!(note, AudioNote::VoiceStopUnpublished { alias: 1002 }))
+            .map(|request| request.order)
+            .collect::<Vec<_>>(),
+        [0, 1, 2, 3]
     );
 }
 

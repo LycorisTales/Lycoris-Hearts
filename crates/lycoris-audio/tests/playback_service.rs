@@ -2,7 +2,7 @@
 //! a simulated bounded sink and never open an audio device. Source-backed cases require explicit
 //! game paths.
 use lycoris_audio::{
-    bank::SeBank,
+    bank::{SeBank, SeBankSet},
     bgm_schedule::{
         BgmInfo, BgmRequest, BgmSource, BgmStream, MUSIC_MASTER_VOLUME,
         NATIVE_BGM_EE_ADMISSION_RUNS, NATIVE_SAC_FRESH_START_FRAMES, PLAYBACK_RAMP_TARGET,
@@ -10,16 +10,18 @@ use lycoris_audio::{
     },
     playback_service::{
         AssetEvent, AssetKey, AudioAssets, AudioPlaybackService, AudioRequestKind,
-        AudioRequestSource, BlockSink, FaultInjection, RecordedRequestSource, ServiceConfig,
-        ServiceState, SimulatedSink, SinkGap, SinkSubmit, SinkTotals, TickAudioRequest,
-        TickAudioRequests, asset_channel, channel_source, session_publication_channel,
+        AudioRequestSender, AudioRequestSource, BlockSink, FaultInjection, RecordedRequestSource,
+        ServiceConfig, ServiceReport, ServiceState, SimulatedSink, SinkGap, SinkSubmit, SinkTotals,
+        TickAudioRequest, TickAudioRequests, VoicePreparationState, asset_channel, channel_source,
+        session_publication_channel,
     },
     recovery::LossCause,
     sac_playback::PreparedSac,
-    se_schedule::{AudioRequest, ENGINE_TICK_RATE},
+    se_schedule::{AudioRequest, ENGINE_TICK_RATE, ScheduledRequest},
     sequencer::{Diagnostic, PlaySe, SeParams},
+    timeline::AudioTimeline,
     transport::StereoFrame,
-    voice_schedule::VoiceRequest,
+    voice_schedule::{ScheduledVoice, VoiceRequest},
 };
 use lycoris_engine::world::audio::AudioPublication as EngineAudioPublication;
 use lycoris_formats::{
@@ -246,6 +248,8 @@ fn bgm_batches(ticks: u64, generation: u64, from: u64) -> io::Result<Vec<TickAud
             generation,
             sync_count: 1.0,
             pause: Default::default(),
+            bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::LegacyRequests,
+            bgm_precommitted: false,
             requests,
         });
     }
@@ -380,6 +384,8 @@ fn requests_are_scheduled_by_the_tick_that_ran_them() -> io::Result<()> {
             generation: 1,
             sync_count: 1.0,
             pause: Default::default(),
+            bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::LegacyRequests,
+            bgm_precommitted: false,
             requests: if tick == 17 || tick == 80 {
                 vec![TickAudioRequest {
                     tick,
@@ -398,6 +404,8 @@ fn requests_are_scheduled_by_the_tick_that_ran_them() -> io::Result<()> {
         generation: 1,
         sync_count: 1.0,
         pause: Default::default(),
+        bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::LegacyRequests,
+        bgm_precommitted: false,
         requests: vec![TickAudioRequest {
             tick: 5,
             order: 1,
@@ -437,10 +445,10 @@ fn requests_are_scheduled_by_the_tick_that_ran_them() -> io::Result<()> {
 /// The 757/2 BGM request commits at tick 20, then sounds after the native SAC
 /// admission interval and the source's own quiet prefix.
 ///
-/// The expected block is derived independently from the immediate codec PCM:
-/// prefix it by the two EE Runs plus fresh-ring model, compute the same integer
-/// RMS as the service, then compare that result with the worker report. This
-/// keeps request timing distinct from first audible source content.
+/// Decode the immediate source PCM independently of the service, prefix it by
+/// the two EE Runs plus fresh-ring model, and apply the core-1 master manually.
+/// Compare every emitted sample and keep pre-master source RMS separate from
+/// post-master mixed RMS/peak. Request timing remains distinct from audible PCM.
 #[test]
 fn the_757_2_bgm_starts_on_the_tick_that_committed_it() -> io::Result<()> {
     let Some(assets) = music_25_assets()? else {
@@ -466,33 +474,50 @@ fn the_757_2_bgm_starts_on_the_tick_that_committed_it() -> io::Result<()> {
     let mut source_pcm = vec![[0i16; 2]; 60 * 800];
     assert_eq!(immediate.read_into(&mut source_pcm)?, source_pcm.len());
     let admission = NATIVE_BGM_EE_ADMISSION_RUNS * 800 + NATIVE_SAC_FRESH_START_FRAMES;
-    let expected_blocks: Vec<(u32, i32)> = (0usize..40)
+    let expected_blocks: Vec<(u32, u32, i32, Vec<StereoFrame>)> = (0usize..40)
         .map(|relative_tick| {
             let output_start = relative_tick as u64 * 800;
-            let mut energy = 0u64;
-            let mut peak = 0i32;
-            for sample in (0..800u64)
-                .filter_map(|frame| output_start.checked_add(frame)?.checked_sub(admission))
-                .filter_map(|source_frame| source_pcm.get(source_frame as usize))
-                .flat_map(|frame| frame.iter())
-            {
-                let value = i32::from(*sample);
-                peak = peak.max(value.abs());
-                energy += (i64::from(value) * i64::from(value)) as u64;
+            let mut source_energy = 0u64;
+            let mut mixed_energy = 0u64;
+            let mut mixed_peak = 0i32;
+            let mut expected_pcm = vec![[0i16; 2]; 800];
+            for (frame, target) in expected_pcm.iter_mut().enumerate() {
+                let source_frame = output_start
+                    .checked_add(frame as u64)
+                    .and_then(|frame| frame.checked_sub(admission))
+                    .and_then(|frame| source_pcm.get(frame as usize))
+                    .copied()
+                    .unwrap_or([0; 2]);
+                for (target, sample) in target.iter_mut().zip(source_frame) {
+                    let raw = i32::from(sample);
+                    source_energy += (i64::from(raw) * i64::from(raw)) as u64;
+                    // Native fixed-volume master 0x3fff applies 0x7ffe/32768
+                    // after the source sum; negative PCM uses arithmetic shift.
+                    let mixed = (raw * 0x7ffe) >> 15;
+                    *target = mixed as i16;
+                    mixed_peak = mixed_peak.max(mixed.abs());
+                    mixed_energy += (i64::from(mixed) * i64::from(mixed)) as u64;
+                }
             }
-            ((energy / 1_600).isqrt() as u32, peak)
+            (
+                (source_energy / 1_600).isqrt() as u32,
+                (mixed_energy / 1_600).isqrt() as u32,
+                mixed_peak,
+                expected_pcm,
+            )
         })
         .collect();
     let first_source_block = expected_blocks
         .iter()
-        .position(|(rms, _)| *rms > 0)
+        .position(|(source_rms, _, _, _)| *source_rms > 0)
         .ok_or_else(|| other("music 25 stayed silent after native admission"))?;
     let expected_first_sounding = 20 + first_source_block as u64;
     drop(immediate);
 
     let source =
         RecordedRequestSource::new(bgm_batches(60, 1, 0)?, ENGINE_TICK_RATE, 1).free_running();
-    let sink = SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(20);
+    let (sink, submitted_pcm) =
+        RecordingSink::new(SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(20));
     let service = AudioPlaybackService::start(fast_config(800), assets, source, sink)?;
     let report = service.join()?;
 
@@ -502,7 +527,11 @@ fn the_757_2_bgm_starts_on_the_tick_that_committed_it() -> io::Result<()> {
         .find(|record| record.bgm_rms > 0)
         .map(|record| record.tick);
     assert_eq!(first_sounding, Some(expected_first_sounding));
-    for (relative_tick, (expected_rms, expected_peak)) in expected_blocks.iter().enumerate() {
+    let submitted_pcm = locked(&submitted_pcm)?;
+    assert_eq!(submitted_pcm.len(), 60);
+    for (relative_tick, (expected_source_rms, expected_mix_rms, expected_peak, expected_pcm)) in
+        expected_blocks.iter().enumerate()
+    {
         let tick = 20 + relative_tick as u64;
         let record = report
             .ticks
@@ -510,12 +539,23 @@ fn the_757_2_bgm_starts_on_the_tick_that_committed_it() -> io::Result<()> {
             .find(|record| record.tick == tick)
             .ok_or_else(|| other(format!("service report omitted tick {tick}")))?;
         assert_eq!(
-            record.bgm_rms, *expected_rms,
+            record.bgm_rms, *expected_source_rms,
             "BGM RMS differed at tick {tick}"
         );
         assert_eq!(
+            record.mix_rms, *expected_mix_rms,
+            "mixed RMS differed at tick {tick}"
+        );
+        assert_eq!(
             record.mix_peak, *expected_peak,
-            "BGM peak differed at tick {tick}"
+            "mixed peak differed at tick {tick}"
+        );
+        assert_eq!(record.clipped, 0, "mix clipped at tick {tick}");
+        let (generation, actual_pcm) = &submitted_pcm[tick as usize];
+        assert_eq!(*generation, 1);
+        assert_eq!(
+            actual_pcm, expected_pcm,
+            "mixed PCM differed at tick {tick}"
         );
     }
     assert_eq!(report.final_positions.bgm_music, Some(25));
@@ -553,6 +593,8 @@ fn bgm_admission_does_not_delay_a_concurrent_se() -> io::Result<()> {
             generation: 1,
             sync_count: 1.0,
             pause: Default::default(),
+            bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::LegacyRequests,
+            bgm_precommitted: false,
             requests: if tick == se_tick {
                 vec![TickAudioRequest {
                     tick,
@@ -784,6 +826,8 @@ fn a_stale_generation_is_refused_and_never_played() -> io::Result<()> {
         generation: 7,
         sync_count: 1.0,
         pause: Default::default(),
+        bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::LegacyRequests,
+        bgm_precommitted: false,
         requests: vec![
             TickAudioRequest {
                 tick: 40,
@@ -878,6 +922,8 @@ fn a_late_request_is_not_an_underrun() -> io::Result<()> {
             generation: 1,
             sync_count: 1.0,
             pause: Default::default(),
+            bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::LegacyRequests,
+            bgm_precommitted: false,
             requests: vec![TickAudioRequest {
                 tick,
                 order: 0,
@@ -886,7 +932,9 @@ fn a_late_request_is_not_an_underrun() -> io::Result<()> {
         });
     }
     let source = RecordedRequestSource::new(batches, ENGINE_TICK_RATE, 1).free_running();
-    let sink = SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(40);
+    // This is a counter-separation contract at the actual playback rate.
+    // A 40x wall-clock sink imposes a 0.417 ms debug deadline per 800-frame block.
+    let sink = SimulatedSink::try_new(48_000, 48_000, 8_192)?;
     let service =
         AudioPlaybackService::start(fast_config(800), AudioAssets::default(), source, sink)?;
     let report = service.join()?;
@@ -981,6 +1029,8 @@ fn strict_active_modulation_stops_before_pcm_submit() -> io::Result<()> {
             generation: 1,
             sync_count: 1.0,
             pause: Default::default(),
+            bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::LegacyRequests,
+            bgm_precommitted: false,
             requests: vec![TickAudioRequest {
                 tick: 0,
                 order: 0,
@@ -1025,6 +1075,8 @@ fn strict_wet_voice_stops_before_pcm_submit() -> io::Result<()> {
             generation: 1,
             sync_count: 1.0,
             pause: Default::default(),
+            bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::LegacyRequests,
+            bgm_precommitted: false,
             requests: vec![TickAudioRequest {
                 tick: 0,
                 order: 0,
@@ -1072,6 +1124,8 @@ fn a_retried_primary_block_delivers_its_current_secondary_mix_exactly_once() -> 
                     generation: 1,
                     sync_count: 1.0,
                     pause: Default::default(),
+                    bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::LegacyRequests,
+                    bgm_precommitted: false,
                     requests: vec![TickAudioRequest {
                         tick,
                         order: 0,
@@ -1209,6 +1263,7 @@ fn publication(tick: u64, generation: u64, requests: usize) -> EngineAudioPublic
             .collect(),
         camp_settings_opening_order: None,
         pause: Default::default(),
+        bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::LegacyRequests,
         state: lycoris_engine::world::audio::AudioState::default(),
     }
 }
@@ -1407,6 +1462,8 @@ fn batches_with(ticks: u64, placed: &[(u64, AudioRequestKind)]) -> Vec<TickAudio
             generation: 1,
             sync_count: 1.0,
             pause: Default::default(),
+            bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::LegacyRequests,
+            bgm_precommitted: false,
             requests: placed
                 .iter()
                 .filter(|(at, _)| *at == tick)
@@ -1426,6 +1483,8 @@ fn voice_request(alias: u32) -> AudioRequestKind {
         base: alias / 1000,
         page_voice: alias % 1000,
         alias,
+        key: 0x2000_0000,
+        params: lycoris_audio::voice_schedule::voice_play_se(-1).params,
     })
 }
 
@@ -1562,7 +1621,9 @@ fn a_held_request_preserves_domain_order_without_displacing_ticks() -> io::Resul
     ];
     let source =
         RecordedRequestSource::new(batches_with(40, &placed), ENGINE_TICK_RATE, 1).free_running();
-    let sink = SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(40);
+    // Observe the held EE boundary at the actual rate. An overloaded 40x debug
+    // sink can underrun past it before the test delivers its named refusal.
+    let sink = SimulatedSink::try_new(48_000, 48_000, 8_192)?;
     let config = ServiceConfig {
         asset_hold_ticks: 120,
         ..fast_config(800)
@@ -1819,6 +1880,451 @@ fn looping_test_bank(wave: [u8; 3]) -> io::Result<SeBank> {
         }; // final block repeats from the first block
     }
     SeBank::load(9, "dual retry fixture", bytes)
+}
+
+fn dual_voice_recording_sink() -> io::Result<(RecordingSink, SubmissionLog, SubmissionLog)> {
+    let (mut sink, primary) =
+        RecordingSink::new(SimulatedSink::try_new(48_000, 48_000, 8192)?.with_consume_speed(40));
+    let secondary = Arc::new(Mutex::new(Vec::new()));
+    sink.secondary_log = Some(Arc::clone(&secondary));
+    Ok((sink, primary, secondary))
+}
+
+fn keyed_voice_fixture() -> VoiceRequest {
+    let mut voice = VoiceRequest::new(1, 1).unwrap();
+    voice.key = 0x2123_4567;
+    voice
+}
+
+fn keyed_voice_stop(tick: u64) -> TickAudioRequest {
+    TickAudioRequest {
+        tick,
+        order: 0,
+        kind: AudioRequestKind::Se(AudioRequest::StopSe {
+            key: 0x2123_4567,
+            mask: 0x7fff_ffff,
+            fade: 6,
+        }),
+    }
+}
+
+fn pause_voice_worker(service: &AudioPlaybackService) -> io::Result<()> {
+    service.pause()?;
+    wait_for("the voice worker pause acknowledgment", || {
+        service.state() == ServiceState::Paused
+    })
+}
+
+/// Keep the admitted publication prefix identical to the reference. Paused
+/// intake is bounded by the ordinary lead, and future tick controls are part
+/// of the semantic voice hash even when every control value is unchanged.
+fn render_voice_prefix(
+    service: &AudioPlaybackService,
+    sender: &AudioRequestSender,
+    generation: u64,
+    from: u64,
+    total: u64,
+) -> io::Result<()> {
+    let mut rendered = service.diagnostics().blocks_rendered;
+    for tick in from..total {
+        // The first Run already carries the re-emitted Stop and is fenced.
+        if tick != from {
+            sender.send(TickAudioRequests::empty(tick, generation))?;
+        }
+        service.resume()?;
+        wait_for("exactly the next committed voice block", || {
+            service.diagnostics().blocks_rendered > rendered
+        })?;
+        pause_voice_worker(service)?;
+        rendered += 1;
+        assert_eq!(
+            service.diagnostics().blocks_rendered,
+            rendered,
+            "one-Run admission must not add an unrecorded IOP hold or future EE block"
+        );
+    }
+    sender.close();
+    service.resume()
+}
+
+/// An independently driven timeline receives the already resolved operation
+/// order. Its PCM does not depend on service hold dispatch or source receipts.
+fn assert_dual_voice_seek_continuation(
+    report: &ServiceReport,
+    primary: &SubmissionLog,
+    secondary: &SubmissionLog,
+    voice: VoiceRequest,
+    admission: u64,
+    target: u64,
+    total: u64,
+    first: &[u8],
+    second: &[u8],
+) -> io::Result<()> {
+    let mut timeline = AudioTimeline::engine_default().map_err(|error| other(error.to_string()))?;
+    timeline
+        .voice_library_mut()
+        .insert(voice.alias, first.to_vec());
+    timeline
+        .arm_secondary_voice_lane()
+        .insert(voice.alias, second.to_vec());
+    timeline.submit_voice(ScheduledVoice {
+        tick: admission,
+        order: 0,
+        request: voice,
+    });
+    timeline.submit_se(ScheduledRequest {
+        tick: admission,
+        order: 1,
+        request: AudioRequest::StopSe {
+            key: voice.key,
+            mask: 0x7fff_ffff,
+            fade: 6,
+        },
+    });
+    let banks = SeBankSet::new();
+    let mut raw_first = vec![0; 1600];
+    let mut raw_second = vec![0; 1600];
+    let mut expected_first = Vec::new();
+    let mut expected_second = Vec::new();
+    let mut expected_futures = Vec::new();
+    for _ in 0..total {
+        timeline.render_tick_dual(&banks, &mut raw_first, Some(&mut raw_second))?;
+        expected_first.push(
+            raw_first
+                .chunks_exact(2)
+                .map(|pair| [pair[0], pair[1]])
+                .collect::<Vec<_>>(),
+        );
+        expected_second.push(
+            raw_second
+                .chunks_exact(2)
+                .map(|pair| [pair[0], pair[1]])
+                .collect::<Vec<_>>(),
+        );
+        expected_futures.push(timeline.voice_future_digest());
+    }
+    for (actual, expected) in [(primary, &expected_first), (secondary, &expected_second)] {
+        let actual = locked(actual)?
+            .iter()
+            .filter(|(generation, _)| *generation == report.final_generation)
+            .map(|(_, block)| block.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual,
+            expected[target as usize..],
+            "retained producer/hold ordering changed post-seek PCM"
+        );
+        assert!(actual.iter().flatten().any(|frame| *frame != [0, 0]));
+    }
+    assert_ne!(
+        expected_first[admission as usize], expected_second[admission as usize],
+        "the two physical source bodies must be distinct, audible PCM witnesses"
+    );
+    for tick in report
+        .ticks
+        .iter()
+        .filter(|tick| tick.generation == report.final_generation && !tick.silent_replay)
+    {
+        if tick.tick >= admission {
+            assert_eq!(
+                tick.voice_future, expected_futures[tick.tick as usize],
+                "native future at rendered tick{}",
+                tick.tick
+            );
+        }
+    }
+    assert_eq!(report.final_positions.tick, total);
+    assert_eq!(
+        report.final_voice_future.digest,
+        timeline.voice_future_digest()
+    );
+    assert!(report.final_voice_future.pending.is_empty() && report.final_voice_holds.is_empty());
+    for lane in [
+        &report.final_voice_future.primary,
+        report.final_voice_future.secondary.as_ref().unwrap(),
+    ] {
+        assert!(
+            lane.sources.is_empty() && lane.sequences.is_empty(),
+            "zero landing must be followed by actual source retirement"
+        );
+    }
+    assert_eq!(report.diagnostics.late_voice, 0);
+    assert_eq!(report.diagnostics.late_se, 0);
+    Ok(())
+}
+
+#[test]
+fn held_voice_play_survives_seek_and_its_keyed_stop_cannot_overtake_either_lane() -> io::Result<()>
+{
+    let voice = keyed_voice_fixture();
+    let first = looping_test_bank([0x77, 0x25, 0xb3])?.bytes().to_vec();
+    let second = looping_test_bank([0x31, 0x43, 0x65])?.bytes().to_vec();
+    let (delivery, inbox) = asset_channel();
+    delivery.pending(AssetKey::Voice(voice.alias))?;
+    delivery.pending(AssetKey::VoiceSecondary(voice.alias))?;
+    let (sender, source) = channel_source();
+    let released = Arc::new(AtomicU64::new(0));
+    let source = HandFedSource {
+        inner: source,
+        released: Arc::clone(&released),
+    };
+    let (sink, primary, secondary) = dual_voice_recording_sink()?;
+    let service = AudioPlaybackService::start_with_inbox(
+        fast_config(800),
+        AudioAssets::default(),
+        Some(inbox),
+        source,
+        sink,
+    )?;
+    for tick in 0..4 {
+        let mut batch = TickAudioRequests::empty(tick, 1);
+        if tick == 2 {
+            batch.requests.push(TickAudioRequest {
+                tick,
+                order: 5,
+                kind: AudioRequestKind::Voice(voice),
+            });
+        }
+        if tick == 3 {
+            batch.requests.push(keyed_voice_stop(tick));
+        }
+        sender.send(batch)?;
+    }
+    wait_for("both original producers to enter the held queue", || {
+        released.load(Ordering::Acquire) == 4 && service.diagnostics().blocks_rendered >= 2
+    })?;
+    pause_voice_worker(&service)?;
+    assert_eq!(service.diagnostics().blocks_rendered, 2);
+    service.seek(3, 2)?;
+    wait_for("the forward seek while both lanes are pending", || {
+        service.diagnostics().seeks == 1
+    })?;
+    pause_voice_worker(&service)?;
+    let mut batch = TickAudioRequests::empty(3, 2);
+    batch.requests.push(keyed_voice_stop(3));
+    sender.send(batch)?;
+    wait_for("the destination Stop publication while paused", || {
+        released.load(Ordering::Acquire) == 5
+    })?;
+    service.control().host_holds()?;
+    delivery.send(AssetEvent::Voice {
+        alias: voice.alias,
+        container: first.clone(),
+    })?;
+    delivery.send(AssetEvent::VoiceSecondary {
+        alias: voice.alias,
+        container: second.clone(),
+    })?;
+    wait_for("both real preparation receipts at the destination", || {
+        service.diagnostics().assets_loaded == 2
+    })?;
+    render_voice_prefix(&service, &sender, 2, 3, 14)?;
+    let report = service.join()?;
+    assert_eq!(report.final_generation, 2);
+    assert_eq!(
+        report.seeks[0].replayed_requests, 0,
+        "an unresolved producer survives in its own held queue"
+    );
+    assert_eq!(
+        report
+            .voice_completion_receipts
+            .iter()
+            .filter(|receipt| matches!(receipt.state, VoicePreparationState::Ready { .. }))
+            .map(|receipt| receipt.observed_tick)
+            .collect::<Vec<_>>(),
+        [3, 3]
+    );
+    assert_dual_voice_seek_continuation(
+        &report, &primary, &secondary, voice, 3, 3, 14, &first, &second,
+    )
+}
+
+#[test]
+fn admitted_voice_replays_its_original_producer_and_fences_a_new_stop_before_admission()
+-> io::Result<()> {
+    let voice = keyed_voice_fixture();
+    let first = looping_test_bank([0x77, 0x25, 0xb3])?.bytes().to_vec();
+    let second = looping_test_bank([0x31, 0x43, 0x65])?.bytes().to_vec();
+    let (delivery, inbox) = asset_channel();
+    delivery.pending(AssetKey::Voice(voice.alias))?;
+    delivery.pending(AssetKey::VoiceSecondary(voice.alias))?;
+    let (sender, source) = channel_source();
+    let released = Arc::new(AtomicU64::new(0));
+    let source = HandFedSource {
+        inner: source,
+        released: Arc::clone(&released),
+    };
+    let (sink, primary, secondary) = dual_voice_recording_sink()?;
+    let service = AudioPlaybackService::start_with_inbox(
+        fast_config(800),
+        AudioAssets::default(),
+        Some(inbox),
+        source,
+        sink,
+    )?;
+    for tick in 0..6 {
+        sender.send(TickAudioRequests::empty(tick, 1))?;
+    }
+    wait_for("the six committed empty blocks", || {
+        service.diagnostics().blocks_rendered == 6
+    })?;
+    pause_voice_worker(&service)?;
+    let mut batch = TickAudioRequests::empty(6, 1);
+    batch.requests.push(TickAudioRequest {
+        tick: 4,
+        order: 5,
+        kind: AudioRequestKind::Voice(voice),
+    });
+    batch.requests.push(keyed_voice_stop(5));
+    sender.send(batch)?;
+    wait_for("the late original Play4 and Stop5 producers", || {
+        released.load(Ordering::Acquire) == 7
+    })?;
+    // The source counter increments during batch polling. A control reply on
+    // the next outer pass fences the actual construction of both holds.
+    service.control().host_holds()?;
+    delivery.send(AssetEvent::Voice {
+        alias: voice.alias,
+        container: first.clone(),
+    })?;
+    delivery.send(AssetEvent::VoiceSecondary {
+        alias: voice.alias,
+        container: second.clone(),
+    })?;
+    wait_for("source admission actually observed at6", || {
+        service.diagnostics().assets_loaded == 2
+    })?;
+    sender.send(TickAudioRequests::empty(7, 1))?;
+    service.resume()?;
+    wait_for("the admitted pair to produce two blocks", || {
+        service.diagnostics().blocks_rendered == 8
+    })?;
+    pause_voice_worker(&service)?;
+    service.seek(5, 2)?;
+    wait_for("backward seek between producer4 and admission6", || {
+        service.diagnostics().seeks == 1
+    })?;
+    pause_voice_worker(&service)?;
+    let mut batch = TickAudioRequests::empty(5, 2);
+    batch.requests.push(keyed_voice_stop(5));
+    sender.send(batch)?;
+    wait_for("the new Stop5 publication after the seek", || {
+        released.load(Ordering::Acquire) == 9
+    })?;
+    service.control().host_holds()?;
+    render_voice_prefix(&service, &sender, 2, 5, 14)?;
+    let report = service.join()?;
+    assert_eq!(
+        report.seeks[0].replayed_requests, 1,
+        "producer4 retains the true future admission6"
+    );
+    assert_eq!(
+        report
+            .voice_completion_receipts
+            .iter()
+            .filter(|receipt| matches!(receipt.state, VoicePreparationState::Ready { .. }))
+            .map(|receipt| receipt.observed_tick)
+            .collect::<Vec<_>>(),
+        [6, 6]
+    );
+    assert!(
+        report.diagnostics.assets_late >= 2,
+        "the original producer displacement stays explicit"
+    );
+    assert_dual_voice_seek_continuation(
+        &report, &primary, &secondary, voice, 6, 5, 14, &first, &second,
+    )
+}
+
+#[test]
+fn a_partial_dual_completion_survives_repeated_seeks_without_early_readiness_or_deadlock()
+-> io::Result<()> {
+    let voice = keyed_voice_fixture();
+    let first = looping_test_bank([0x77, 0x25, 0xb3])?.bytes().to_vec();
+    let second = looping_test_bank([0x31, 0x43, 0x65])?.bytes().to_vec();
+    let (delivery, inbox) = asset_channel();
+    delivery.pending(AssetKey::Voice(voice.alias))?;
+    delivery.pending(AssetKey::VoiceSecondary(voice.alias))?;
+    let (sender, source) = channel_source();
+    let released = Arc::new(AtomicU64::new(0));
+    let source = HandFedSource {
+        inner: source,
+        released: Arc::clone(&released),
+    };
+    let (sink, primary, secondary) = dual_voice_recording_sink()?;
+    let service = AudioPlaybackService::start_with_inbox(
+        fast_config(800),
+        AudioAssets::default(),
+        Some(inbox),
+        source,
+        sink,
+    )?;
+    for tick in 0..4 {
+        let mut batch = TickAudioRequests::empty(tick, 1);
+        if tick == 2 {
+            batch.requests.push(TickAudioRequest {
+                tick,
+                order: 5,
+                kind: AudioRequestKind::Voice(voice),
+            });
+        }
+        if tick == 3 {
+            batch.requests.push(keyed_voice_stop(tick));
+        }
+        sender.send(batch)?;
+    }
+    wait_for("the original dual Play to wait at2", || {
+        released.load(Ordering::Acquire) == 4 && service.diagnostics().blocks_rendered >= 2
+    })?;
+    pause_voice_worker(&service)?;
+    service.seek(4, 2)?;
+    wait_for("the first seek to4", || service.diagnostics().seeks == 1)?;
+    pause_voice_worker(&service)?;
+    delivery.send(AssetEvent::VoiceSecondary {
+        alias: voice.alias,
+        container: second.clone(),
+    })?;
+    wait_for("only secondary completion observed at4", || {
+        service.diagnostics().assets_loaded == 1
+    })?;
+    service.seek(3, 3)?;
+    wait_for("the backward seek before that completion", || {
+        service.diagnostics().seeks == 2
+    })?;
+    pause_voice_worker(&service)?;
+    delivery.send(AssetEvent::Voice {
+        alias: voice.alias,
+        container: first.clone(),
+    })?;
+    wait_for("late primary completion observed at3", || {
+        service.diagnostics().assets_loaded == 2
+    })?;
+    let mut batch = TickAudioRequests::empty(3, 3);
+    batch.requests.push(keyed_voice_stop(3));
+    sender.send(batch)?;
+    wait_for("the repeated-seek destination Stop publication", || {
+        released.load(Ordering::Acquire) == 5
+    })?;
+    service.control().host_holds()?;
+    render_voice_prefix(&service, &sender, 3, 3, 14)?;
+    let report = service.join()?;
+    assert_eq!(report.final_generation, 3);
+    let ready = report
+        .voice_completion_receipts
+        .iter()
+        .filter(|receipt| matches!(receipt.state, VoicePreparationState::Ready { .. }))
+        .map(|receipt| (receipt.key, receipt.observed_tick))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ready,
+        [
+            (AssetKey::VoiceSecondary(voice.alias), 4),
+            (AssetKey::Voice(voice.alias), 3)
+        ]
+    );
+    assert_dual_voice_seek_continuation(
+        &report, &primary, &secondary, voice, 4, 3, 14, &first, &second,
+    )
 }
 
 fn in_game_pause_batches(total: u64, generation: u64, from: u64) -> Vec<TickAudioRequests> {
@@ -2137,6 +2643,1116 @@ fn lazy_music_residency_covers_the_native_catalog_and_reuses_ids() -> io::Result
             .flatten()
             .any(|x| *x != 0),
         "last catalog entry must decode audible PCM after earlier music deliveries"
+    );
+    Ok(())
+}
+
+// Bounded transport fixtures carry already-produced PCM. They qualify neither
+// a retail SAC body nor a native decoder receipt; the source-owner tests do so.
+fn native_transport_span(
+    service_serial: u64,
+    tick: u64,
+    serial: u64,
+    frames: usize,
+) -> io::Result<lycoris_engine::bgm_source::BgmOutputSpan> {
+    use lycoris_engine::bgm_source::{BgmOutputSpan, BgmToken};
+    use lycoris_formats::sac::{pcm_window::OutputMarker, work};
+    let identity = work::SourceIdentity {
+        version: work::VERSION,
+        bytes: 1024,
+        sha256: [0x51; 32],
+        table_hashes: [[0x11; 32], [0x22; 32], [0x33; 32]],
+        profile_hash: [0x44; 32],
+        model_offset: 0x20,
+        model_bytes: 0x10,
+        first_frame: 0x40,
+        frame_count: 1,
+        final_sequence: 0,
+        final_samples: 1024,
+        loop_sequence: u16::MAX,
+        loop_samples: 0,
+        loop_cursor: None,
+        joint_stereo: false,
+    };
+    let pcm: Arc<[[i16; 2]]> = (0..frames)
+        .map(|index| {
+            let seed = index as i32 + serial as i32 * 97;
+            [
+                ((seed * 13) % 10000 - 5000) as i16,
+                ((seed * 23) % 14000 - 7000) as i16,
+            ]
+        })
+        .collect::<Vec<_>>()
+        .into();
+    let source_frame_start = (serial - 1) * 1024;
+    let ring_before = (source_frame_start * 4 % work::RING_BYTES as u64) as u32;
+    let span = BgmOutputSpan {
+        token: BgmToken {
+            reset_id: 1,
+            source_incarnation: 1,
+            slot_incarnation: 1,
+            request_serial: 1,
+        },
+        source_identity: identity.clone(),
+        ee_tick: tick,
+        iop_frame: service_serial,
+        service_serial,
+        span_serial: serial,
+        source_rate: 48000,
+        ring_before,
+        ring_after: ((ring_before as usize + frames * 4) % work::RING_BYTES) as u32,
+        source_frame_start,
+        sha256: work::pcm_hash(&pcm),
+        pcm,
+        provenance: vec![work::PcmOrigin {
+            origin: Some(work::FrameOrigin {
+                identity,
+                serial,
+                sequence: 0,
+                loop_cycle: 0,
+                marker: OutputMarker::Ordinary,
+            }),
+            start: 0,
+            frames: frames as u16,
+        }],
+    };
+    span.validate()?;
+    Ok(span)
+}
+
+fn native_transport_batch(
+    attachment: u64,
+    serial: u64,
+    tick: u64,
+    output: Vec<lycoris_engine::bgm_source::BgmOutputSpan>,
+) -> io::Result<lycoris_engine::bgm_service::BgmCommittedBatch> {
+    use lycoris_engine::bgm_control::{
+        BgmController, BgmEffect, BgmOrigin, QualifiedBgmInit, StampedBgmEffect,
+    };
+    use lycoris_engine::bgm_source::{BgmBoundary, BgmBoundaryKind};
+    let mut control = BgmController::new(QualifiedBgmInit::usa_small_ring(false))
+        .map_err(|error| other(error.to_string()))?
+        .snapshot();
+    // Source PCM is already latched. Register 0 must not apply another gain.
+    control.register = 0;
+    control.next_serial = serial + 1;
+    control.last_boundary = BgmBoundary {
+        ee_tick: tick,
+        iop_frame: serial,
+        service_serial: serial,
+        kind: BgmBoundaryKind::Service,
+    };
+    control
+        .validate()
+        .map_err(|error| other(error.to_string()))?;
+    Ok(lycoris_engine::bgm_service::BgmCommittedBatch {
+        session_generation: attachment,
+        ee_tick: tick,
+        service_serial: serial,
+        effects: Arc::from([StampedBgmEffect {
+            effect_serial: serial,
+            origin: BgmOrigin {
+                tick,
+                ..Default::default()
+            },
+            boundary: control.last_boundary,
+            token: None,
+            effect: BgmEffect::Register { register: 0 },
+        }]),
+        control,
+        output: output.into(),
+    })
+}
+
+fn native_transport_publication(
+    generation: u64,
+    batch: lycoris_engine::bgm_service::BgmCommittedBatch,
+) -> EngineAudioPublication {
+    EngineAudioPublication {
+        tick: batch.ee_tick,
+        generation,
+        sync: 1.0,
+        bgm_dispatch: lycoris_engine::bgm_service::BgmDispatch::NativeCommitted(batch),
+        ..Default::default()
+    }
+}
+
+fn native_master_pcm(pcm: &[[i16; 2]]) -> Vec<[i16; 2]> {
+    pcm.iter()
+        .map(|frame| frame.map(|sample| ((i32::from(sample) * 0x7ffe) >> 15) as i16))
+        .collect()
+}
+
+fn constant_native_transport_batch(
+    serial: u64,
+    tick: u64,
+) -> io::Result<lycoris_engine::bgm_service::BgmCommittedBatch> {
+    let mut span = native_transport_span(serial, tick, serial, 800)?;
+    span.pcm = Arc::from(vec![[1200, -900]; 800]);
+    span.sha256 = lycoris_formats::sac::work::pcm_hash(&span.pcm);
+    native_transport_batch(9, serial, tick, vec![span])
+}
+
+/// A callback advances only when the fixture explicitly consumes submitted
+/// PCM. Wall time cannot choose source credits or silently eat the test's lead.
+struct ControlledBgmSink {
+    pcm: SubmissionLog,
+    consumed: Arc<AtomicU64>,
+    cursor: u64,
+    generation: u64,
+}
+
+impl BlockSink for ControlledBgmSink {
+    fn generation(&self) -> u64 {
+        self.generation
+    }
+    fn cursor(&self) -> u64 {
+        self.cursor
+    }
+    fn consumed_timeline_sample(&self) -> u64 {
+        self.consumed.load(Ordering::Acquire).min(self.cursor)
+    }
+    fn submit(&mut self, generation: u64, block: &[StereoFrame]) -> io::Result<SinkSubmit> {
+        if generation != self.generation {
+            return Err(other("controlled BGM sink received a stale generation"));
+        }
+        if self.cursor - self.consumed_timeline_sample() + block.len() as u64 > 8192 {
+            return Ok(SinkSubmit::default());
+        }
+        locked(&self.pcm)?.push((generation, block.to_vec()));
+        self.cursor += block.len() as u64;
+        Ok(SinkSubmit {
+            timeline_frames: block.len(),
+            device_frames: block.len(),
+            clipped: 0,
+        })
+    }
+    fn start(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn pause(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn poll_loss(&mut self) -> Option<LossCause> {
+        None
+    }
+    fn recover(&mut self, _cause: LossCause) -> io::Result<SinkGap> {
+        Err(other("controlled BGM fixture has no device loss"))
+    }
+    fn reprime_at(&mut self, sample: u64) -> io::Result<SinkGap> {
+        let before = self.generation;
+        let left = self.consumed_timeline_sample();
+        self.generation += 1;
+        self.cursor = sample;
+        self.consumed.store(sample, Ordering::Release);
+        Ok(SinkGap {
+            generation_before: before,
+            generation_after: self.generation,
+            timeline_sample_left: left,
+            timeline_sample_resumed_at: sample,
+            rate_before: 48000,
+            rate_after: 48000,
+            ..Default::default()
+        })
+    }
+    fn totals(&self) -> SinkTotals {
+        let consumed = self.consumed_timeline_sample();
+        SinkTotals {
+            output_frames: consumed,
+            rendered_frames: consumed,
+            ..Default::default()
+        }
+    }
+    fn device_rate(&self) -> u32 {
+        48000
+    }
+    fn playback_delay_micros(&self) -> u64 {
+        0
+    }
+    fn frames_per_callback(&self) -> u64 {
+        800
+    }
+    fn describe(&self) -> String {
+        "fixture-controlled native BGM callback".into()
+    }
+}
+
+fn controlled_bgm_sink() -> (ControlledBgmSink, SubmissionLog, Arc<AtomicU64>) {
+    let pcm = Arc::new(Mutex::new(Vec::new()));
+    let consumed = Arc::new(AtomicU64::new(0));
+    (
+        ControlledBgmSink {
+            pcm: Arc::clone(&pcm),
+            consumed: Arc::clone(&consumed),
+            cursor: 0,
+            generation: 1,
+        },
+        pcm,
+        consumed,
+    )
+}
+
+#[test]
+fn native_bgm_worker_slow_host_holds_preserve_constant_pcm_without_inserted_zero_blocks()
+-> io::Result<()> {
+    use lycoris_audio::bgm_output::BgmDeliveryDisposition;
+    use lycoris_formats::sac::work;
+    let (sender, source, link) = session_publication_channel(77);
+    let (sink, pcm, consumed) = controlled_bgm_sink();
+    let service = AudioPlaybackService::start(
+        ServiceConfig {
+            generation: 77,
+            prime_blocks: 1,
+            lead_blocks: 1,
+            ..fast_config(800)
+        },
+        AudioAssets::default(),
+        source,
+        sink,
+    )?;
+    let control = service.control();
+    control.set_host_hold(true);
+    let mut first = native_transport_span(1, 0, 1, 800)?;
+    first.pcm = Arc::from(vec![[1200, -900]; 800]);
+    first.sha256 = work::pcm_hash(&first.pcm);
+    let expected = native_master_pcm(&first.pcm);
+    sender.publish(&native_transport_publication(
+        77,
+        native_transport_batch(9, 1, 0, vec![first])?,
+    ))?;
+    wait_for("the first constant native PCM block", || {
+        locked(&pcm).is_ok_and(|p| p.len() == 1)
+    })?;
+    for serial in 2..=6 {
+        consumed.store((serial - 1) * 800, Ordering::Release);
+        // Deliberately leave physical delivery empty for more than one field.
+        // The old host path inserted an 800-frame zero block in this interval.
+        std::thread::sleep(Duration::from_millis(35));
+        assert_eq!(locked(&pcm)?.len(), (serial - 1) as usize);
+        assert_eq!(service.diagnostics().blocks_rendered, serial - 1);
+        let mut span = native_transport_span(serial, 20, serial, 800)?;
+        span.pcm = Arc::from(vec![[1200, -900]; 800]);
+        span.sha256 = work::pcm_hash(&span.pcm);
+        let batch = native_transport_batch(9, serial, 20, vec![span])?;
+        let receipt = sender
+            .publish_bgm_service(&batch)?
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|e| other(e.to_string()))??;
+        assert_eq!(receipt.disposition, BgmDeliveryDisposition::Accepted);
+        wait_for("the next qualified native hold PCM", || {
+            locked(&pcm).is_ok_and(|p| p.len() == serial as usize)
+        })?;
+        assert_eq!(
+            sender
+                .publish_bgm_service(&batch)?
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|e| other(e.to_string()))??
+                .disposition,
+            BgmDeliveryDisposition::Duplicate
+        );
+        assert!(locked(&pcm)?.iter().all(|(_, block)| *block == expected));
+        assert_eq!(
+            link.last_submitted_tick(),
+            Some(0),
+            "fixed output never publishes an EE Run"
+        );
+    }
+    assert!(control.bgm_delivery_overrun().is_none());
+    let holds = control.host_holds()?;
+    assert_eq!(holds.iter().map(|hold| hold.frames).sum::<u64>(), 4000);
+    control.set_host_hold(false);
+    control.stop()?;
+    let report = service.join()?;
+    assert_eq!(report.diagnostics.blocks_rendered, 6);
+    assert_eq!(report.totals.missing_frames, 0);
+    let future = report.final_bgm_consumer.unwrap();
+    assert_eq!(
+        (
+            future.cut.service_serial,
+            future.cut.span_serial,
+            future.consumed_source_frames
+        ),
+        (6, 6, 4800)
+    );
+    assert!(future.pending.is_empty() && future.staged.is_empty() && future.overrun.is_none());
+    Ok(())
+}
+
+#[test]
+fn native_bgm_worker_host_hold_retains_prime_reserve_of_exact_committed_pcm() -> io::Result<()> {
+    let mut expected = Vec::new();
+    let (sender, source, link) = session_publication_channel(77);
+    let (sink, pcm, consumed) = controlled_bgm_sink();
+    let service = AudioPlaybackService::start(
+        ServiceConfig {
+            generation: 77,
+            prime_blocks: 4,
+            lead_blocks: 8,
+            ..fast_config(800)
+        },
+        AudioAssets::default(),
+        source,
+        sink,
+    )?;
+    let control = service.control();
+    control.set_host_hold(true);
+    // Initial priming needs ordinary publications to make those EE ticks
+    // available; fixed-EE holds are eligible once the endpoint has started.
+    for serial in 1..=4 {
+        let span = native_transport_span(serial, serial - 1, serial, 800)?;
+        expected.push(native_master_pcm(&span.pcm));
+        sender.publish(&native_transport_publication(
+            77,
+            native_transport_batch(9, serial, serial - 1, vec![span])?,
+        ))?;
+    }
+    wait_for("the native startup reserve", || {
+        locked(&pcm).is_ok_and(|p| p.len() == 4)
+    })?;
+    let next = (5..=8)
+        .map(|serial| native_transport_span(5, 3, serial, 800))
+        .collect::<io::Result<Vec<_>>>()?;
+    expected.extend(next.iter().map(|span| native_master_pcm(&span.pcm)));
+    let receipt = sender
+        .publish_bgm_service(&native_transport_batch(9, 5, 3, next)?)?
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|e| other(e.to_string()))??;
+    assert_eq!(
+        receipt.disposition,
+        lycoris_audio::bgm_output::BgmDeliveryDisposition::Accepted
+    );
+    for callback in 1..=4 {
+        consumed.store(callback * 800, Ordering::Release);
+        wait_for(
+            "the held native reserve to refill before another callback",
+            || locked(&pcm).is_ok_and(|p| p.len() == callback as usize + 4),
+        )?;
+        let submitted = locked(&pcm)?.len() as u64 * 800;
+        assert_eq!(submitted - consumed.load(Ordering::Acquire), 3200);
+        assert!(submitted - consumed.load(Ordering::Acquire) <= 6400);
+    }
+    assert_eq!(link.last_submitted_tick(), Some(3));
+    assert!(control.bgm_delivery_overrun().is_none());
+    control.stop()?;
+    let report = service.join()?;
+    assert_eq!(
+        locked(&pcm)?
+            .iter()
+            .map(|(_, block)| block.clone())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(report.totals.missing_frames, 0);
+    let music = report.final_bgm_consumer.unwrap();
+    assert_eq!(
+        (
+            music.cut.service_serial,
+            music.cut.span_serial,
+            music.consumed_source_frames
+        ),
+        (5, 8, 6400)
+    );
+    assert!(music.pending.is_empty() && music.staged.is_empty() && music.overrun.is_none());
+    Ok(())
+}
+
+#[test]
+fn native_bgm_worker_full_ready_capacity_is_retained_across_pause_then_consumed_in_order()
+-> io::Result<()> {
+    use lycoris_audio::bgm_output::BgmDeliveryDisposition;
+    let first = native_transport_batch(
+        9,
+        1,
+        0,
+        (1..=8)
+            .map(|serial| native_transport_span(1, 0, serial, 100))
+            .collect::<io::Result<Vec<_>>>()?,
+    )?;
+    let second = native_transport_batch(9, 2, 20, vec![native_transport_span(2, 20, 9, 800)?])?;
+    let (sender, source, _) = session_publication_channel(77);
+    let (sink, pcm, consumed) = controlled_bgm_sink();
+    let service = AudioPlaybackService::start(
+        ServiceConfig {
+            generation: 77,
+            prime_blocks: 1,
+            lead_blocks: 1,
+            ..fast_config(800)
+        },
+        AudioAssets::default(),
+        source,
+        sink,
+    )?;
+    pause_voice_worker(&service)?;
+    let control = service.control();
+    assert!(control.is_paused());
+    assert_eq!(
+        sender
+            .publish_bgm_service(&first)?
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|e| other(e.to_string()))??
+            .disposition,
+        BgmDeliveryDisposition::Accepted
+    );
+    let pending = sender.publish_bgm_service(&second)?;
+    std::thread::sleep(Duration::from_millis(35));
+    assert!(matches!(
+        pending.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
+    assert!(control.bgm_delivery_overrun().is_none());
+    assert!(locked(&pcm)?.is_empty());
+    sender.publish(&native_transport_publication(77, first.clone()))?;
+    control.set_host_hold(true);
+    service.resume()?;
+    assert_eq!(
+        pending
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|e| other(e.to_string()))??
+            .disposition,
+        BgmDeliveryDisposition::Accepted
+    );
+    wait_for("the capacity-releasing first PCM block", || {
+        locked(&pcm).is_ok_and(|p| p.len() == 1)
+    })?;
+    consumed.store(800, Ordering::Release);
+    wait_for("the retained post-pause PCM block", || {
+        locked(&pcm).is_ok_and(|p| p.len() == 2)
+    })?;
+    control.set_host_hold(false);
+    control.stop()?;
+    let report = service.join()?;
+    let first_pcm: Vec<_> = first
+        .output
+        .iter()
+        .flat_map(|s| s.pcm.iter().copied())
+        .collect();
+    assert_eq!(locked(&pcm)?[0].1, native_master_pcm(&first_pcm));
+    assert_eq!(locked(&pcm)?[1].1, native_master_pcm(&second.output[0].pcm));
+    let future = report.final_bgm_consumer.unwrap();
+    assert_eq!(
+        (
+            future.cut.service_serial,
+            future.cut.span_serial,
+            future.consumed_source_frames
+        ),
+        (2, 9, 1600)
+    );
+    assert!(future.pending.is_empty() && future.staged.is_empty() && future.overrun.is_none());
+    Ok(())
+}
+
+#[test]
+fn native_bgm_worker_ordinary_only_asset_hold_reads_past_lead_and_resumes_exact_pcm()
+-> io::Result<()> {
+    use lycoris_engine::bgm_service::BgmDispatch;
+    let voice = keyed_voice_fixture();
+    let body = looping_test_bank([0x77, 0x25, 0xb3])?.bytes().to_vec();
+    let banks = SeBankSet::default();
+    let mut reference = AudioTimeline::engine_default().map_err(|e| other(e.to_string()))?;
+    reference
+        .voice_library_mut()
+        .insert(voice.alias, body.clone());
+    reference.submit_voice(ScheduledVoice {
+        tick: 1,
+        order: 5,
+        request: voice,
+    });
+    let AudioRequestKind::Se(stop) = keyed_voice_stop(2).kind else {
+        unreachable!()
+    };
+    reference.submit_se(ScheduledRequest {
+        tick: 2,
+        order: 0,
+        request: stop,
+    });
+    let mut expected = Vec::new();
+    for serial in 1..=15 {
+        reference.commit_bgm(&constant_native_transport_batch(serial, serial - 1)?, 9)?;
+        let mut raw = [0i16; 1600];
+        if (2..=6).contains(&serial) {
+            reference.render_host_hold_dual(&banks, &mut raw, None)?;
+        } else {
+            reference.render_tick(&banks, &mut raw)?;
+        }
+        expected.push(
+            raw.chunks_exact(2)
+                .map(|p| [p[0], p[1]])
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert!(
+        expected[..6]
+            .iter()
+            .all(|block| *block == native_master_pcm(&vec![[1200, -900]; 800]))
+    );
+    assert_ne!(
+        expected[6], expected[5],
+        "the prepared voice must start on resume"
+    );
+
+    let (delivery, inbox) = asset_channel();
+    delivery.pending(AssetKey::Voice(voice.alias))?;
+    let (sender, source, link) = session_publication_channel(77);
+    let (sink, pcm, consumed) = controlled_bgm_sink();
+    let service = AudioPlaybackService::start_with_inbox(
+        ServiceConfig {
+            generation: 77,
+            prime_blocks: 1,
+            lead_blocks: 1,
+            ..fast_config(800)
+        },
+        AudioAssets::default(),
+        Some(inbox),
+        source,
+        sink,
+    )?;
+    for serial in 1..=6 {
+        let tick = serial - 1;
+        let mut batch = TickAudioRequests::empty(tick, 77);
+        batch.bgm_dispatch =
+            BgmDispatch::NativeCommitted(constant_native_transport_batch(serial, tick)?);
+        if tick == 1 {
+            batch.requests.push(TickAudioRequest {
+                tick,
+                order: 5,
+                kind: AudioRequestKind::Voice(voice),
+            });
+        } else if tick == 2 {
+            batch.requests.push(keyed_voice_stop(tick));
+        }
+        if serial > 1 {
+            consumed.store((serial - 1) * 800, Ordering::Release);
+        }
+        sender.send_batch(batch)?;
+        wait_for("ordinary-only native PCM beyond the held EE lead", || {
+            locked(&pcm).is_ok_and(|p| p.len() == serial as usize)
+        })?;
+    }
+    assert_eq!(
+        link.stats().consumed,
+        6,
+        "no independent fixed-EE lane is supplied by this fixture"
+    );
+    assert_eq!(
+        service
+            .control()
+            .host_holds()?
+            .iter()
+            .map(|hold| hold.frames)
+            .sum::<u64>(),
+        4000
+    );
+    assert_eq!(
+        locked(&pcm)?
+            .iter()
+            .map(|(_, block)| block.clone())
+            .collect::<Vec<_>>(),
+        expected[..6]
+    );
+    assert!(service.control().bgm_delivery_overrun().is_none());
+    delivery.send(AssetEvent::Voice {
+        alias: voice.alias,
+        container: body,
+    })?;
+    for serial in 7..=15 {
+        let tick = serial - 1;
+        let mut batch = TickAudioRequests::empty(tick, 77);
+        batch.bgm_dispatch =
+            BgmDispatch::NativeCommitted(constant_native_transport_batch(serial, tick)?);
+        consumed.store((serial - 1) * 800, Ordering::Release);
+        sender.send_batch(batch)?;
+        wait_for(
+            "ordinary-only native resume and retained keyed fade",
+            || locked(&pcm).is_ok_and(|p| p.len() == serial as usize),
+        )?;
+    }
+    assert_eq!(
+        locked(&pcm)?
+            .iter()
+            .map(|(_, block)| block.clone())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(service.control().bgm_delivery_overrun().is_none());
+    service.control().stop()?;
+    let report = service.join()?;
+    assert_eq!(report.final_positions.tick, 10);
+    assert_eq!(report.diagnostics.assets_refused, 0);
+    assert_eq!(
+        report.diagnostics.assets_late, 0,
+        "the held producer ticks were not displaced"
+    );
+    assert!(
+        report
+            .ticks
+            .iter()
+            .filter(|t| t.tick >= 1 && t.voice_rms != 0)
+            .count()
+            >= 5
+    );
+    assert!(report.final_voice_holds.is_empty() && report.final_voice_future.pending.is_empty());
+    assert!(report.final_voice_future.primary.sources.is_empty());
+    assert_eq!(report.final_voice_future.primary.sounding, 0);
+    let music = report.final_bgm_consumer.unwrap();
+    assert_eq!(
+        (music.cut.service_serial, music.consumed_source_frames),
+        (15, 12000)
+    );
+    assert!(music.pending.is_empty() && music.staged.is_empty() && music.overrun.is_none());
+    Ok(())
+}
+
+#[test]
+fn native_bgm_worker_ordinary_future_budget_retains_play_stop_and_next_envelope() -> io::Result<()>
+{
+    use lycoris_audio::{bgm_output::BgmDeliveryOverrunReason, playback_service::ASSET_HOLD_LIMIT};
+    use lycoris_engine::bgm_service::BgmDispatch;
+    let voice = keyed_voice_fixture();
+    let body = looping_test_bank([0x77, 0x25, 0xb3])?.bytes().to_vec();
+    let (delivery, inbox) = asset_channel();
+    delivery.pending(AssetKey::Voice(voice.alias))?;
+    let (sender, source, _) = session_publication_channel(77);
+    let (sink, pcm, consumed) = controlled_bgm_sink();
+    let mut assets = AudioAssets::default();
+    assets.banks.insert(host_hold_test_bank()?);
+    let service = AudioPlaybackService::start_with_inbox(
+        ServiceConfig {
+            generation: 77,
+            prime_blocks: 1,
+            lead_blocks: 1,
+            ..fast_config(800)
+        },
+        assets,
+        Some(inbox),
+        source,
+        sink,
+    )?;
+    for serial in 1..=3 {
+        let tick = serial - 1;
+        let mut batch = TickAudioRequests::empty(tick, 77);
+        batch.bgm_dispatch =
+            BgmDispatch::NativeCommitted(constant_native_transport_batch(serial, tick)?);
+        if tick == 1 {
+            batch.requests.push(TickAudioRequest {
+                tick,
+                order: 5,
+                kind: AudioRequestKind::Voice(voice),
+            });
+        } else if tick == 2 {
+            // These ordinary SE operations are held at their real tick by the
+            // unrelated voice admission. They occupy the actual future queue.
+            for order in 0..ASSET_HOLD_LIMIT {
+                batch.requests.push(TickAudioRequest {
+                    tick,
+                    order,
+                    kind: AudioRequestKind::Se(AudioRequest::Stack {
+                        pushed: false,
+                        fade: 0,
+                    }),
+                });
+            }
+            let mut stop = keyed_voice_stop(tick);
+            stop.order = ASSET_HOLD_LIMIT;
+            batch.requests.push(stop);
+        }
+        if serial > 1 {
+            consumed.store((serial - 1) * 800, Ordering::Release);
+        }
+        sender.send_batch(batch)?;
+        wait_for("the native budget fixture's admitted prefix", || {
+            locked(&pcm).is_ok_and(|p| p.len() == serial as usize)
+        })?;
+    }
+    let mut retained = TickAudioRequests::empty(3, 77);
+    retained.bgm_dispatch = BgmDispatch::NativeCommitted(constant_native_transport_batch(4, 3)?);
+    retained.requests.push(TickAudioRequest {
+        tick: 3,
+        order: 0,
+        kind: play_se(0),
+    });
+    sender.send_batch(retained)?;
+    wait_for("bounded ordinary future refusal", || {
+        service.control().bgm_delivery_overrun().is_some()
+    })?;
+    assert_eq!(
+        service.control().bgm_delivery_overrun().unwrap().reason,
+        BgmDeliveryOverrunReason::ProducerDetached
+    );
+    assert_eq!(
+        service.diagnostics().assets_refused,
+        0,
+        "ordinary requests remain retained"
+    );
+    assert_eq!(
+        locked(&pcm)?
+            .iter()
+            .map(|(_, block)| block.clone())
+            .collect::<Vec<_>>(),
+        vec![native_master_pcm(&vec![[1200, -900]; 800]); 3]
+    );
+    delivery.send(AssetEvent::Voice {
+        alias: voice.alias,
+        container: body,
+    })?;
+    for tick in 4..=9 {
+        let mut batch = TickAudioRequests::empty(tick, 77);
+        batch.bgm_dispatch =
+            BgmDispatch::NativeCommitted(constant_native_transport_batch(tick + 1, tick)?);
+        sender.send_batch(batch)?;
+    }
+    sender.close();
+    consumed.store(u64::MAX, Ordering::Release);
+    wait_for("ordinary EE resume after the scoped music refusal", || {
+        matches!(
+            service.state(),
+            ServiceState::Stopped | ServiceState::Failed
+        )
+    })?;
+    let report = service.join()?;
+    assert_eq!(report.final_positions.tick, 10);
+    assert_eq!(report.diagnostics.assets_refused, 0);
+    assert!(report.final_voice_holds.is_empty() && report.final_voice_future.pending.is_empty());
+    assert!(report.final_voice_future.primary.sources.is_empty());
+    assert_eq!(report.final_voice_future.primary.sounding, 0);
+    assert!(
+        report.ticks.iter().any(|t| t.tick == 1 && t.voice_rms != 0),
+        "the retained Play must execute"
+    );
+    assert!(
+        report.ticks.iter().any(|t| t.tick == 3 && t.se_rms != 0),
+        "the refused bypass envelope must execute at its original tick"
+    );
+    assert_eq!(
+        report.ticks.iter().filter(|t| t.tick == 2).count(),
+        1,
+        "the retained Stop tick executes once after its predecessor"
+    );
+    let music = report.final_bgm_consumer.unwrap();
+    assert_eq!(
+        (music.cut.service_serial, music.consumed_source_frames),
+        (3, 2400)
+    );
+    assert!(music.overrun.is_some());
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.code == "audio.bgm.delivery_overrun"
+                && note.detail.contains("before ordinary tick 3"))
+    );
+    Ok(())
+}
+
+#[test]
+fn native_bgm_worker_orders_fixed_held_before_missing_normal_without_moving_ee() -> io::Result<()> {
+    use lycoris_audio::bgm_output::BgmDeliveryDisposition;
+    let first = native_transport_batch(9, 1, 0, vec![native_transport_span(1, 0, 1, 800)?])?;
+    let held = native_transport_batch(9, 2, 0, vec![native_transport_span(2, 0, 2, 800)?])?;
+    let next = native_transport_batch(9, 3, 1, Vec::new())?;
+    let (sender, source, link) = session_publication_channel(77);
+    let (mut sink, primary) = RecordingSink::new(SimulatedSink::try_new(48000, 48000, 8192)?);
+    let secondary = Arc::new(Mutex::new(Vec::new()));
+    sink.secondary_log = Some(Arc::clone(&secondary));
+    let service = AudioPlaybackService::start(
+        ServiceConfig {
+            generation: 77,
+            ..fast_config(800)
+        },
+        AudioAssets::default(),
+        source,
+        sink,
+    )?;
+    pause_voice_worker(&service)?;
+    for disposition in [
+        BgmDeliveryDisposition::Accepted,
+        BgmDeliveryDisposition::Duplicate,
+    ] {
+        let receipt = sender
+            .publish_bgm_service(&held)?
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|error| other(error.to_string()))??;
+        assert_eq!(receipt.disposition, disposition);
+        assert_eq!(
+            receipt.span_serial, 0,
+            "held credit 2 is retained before normal credit 1"
+        );
+    }
+    assert_eq!(link.stats().published, 0);
+    assert_eq!(link.last_submitted_tick(), None);
+    assert_eq!(service.diagnostics().blocks_rendered, 0);
+    assert_eq!(service.clock().reading().tick, 0);
+    assert!(locked(&primary)?.is_empty());
+    sender.publish(&native_transport_publication(77, first.clone()))?;
+    sender.publish(&native_transport_publication(77, next))?;
+    service.resume()?;
+    sender.close();
+    let report = service.join()?;
+    let recorded = locked(&primary)?;
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].1, native_master_pcm(&first.output[0].pcm));
+    assert_eq!(recorded[1].1, native_master_pcm(&held.output[0].pcm));
+    assert_eq!(*recorded, *locked(&secondary)?);
+    assert_eq!(report.diagnostics.blocks_rendered, 2);
+    assert_eq!(report.diagnostics.starvation_frames_bgm, 0);
+    let future = report.final_bgm_consumer.unwrap();
+    assert_eq!(
+        (
+            future.attachment,
+            future.cut.service_serial,
+            future.cut.span_serial
+        ),
+        (9, 3, 2)
+    );
+    assert_eq!(future.consumed_source_frames, 1600);
+    assert!(future.pending.is_empty() && future.staged.is_empty() && future.overrun.is_none());
+    Ok(())
+}
+
+#[test]
+fn native_bgm_worker_cold_prefix_is_bounded_silent_and_resumes_the_next_dma_read() -> io::Result<()>
+{
+    use lycoris_audio::bgm_output::{BgmConsumerCut, BgmDeliveryDisposition};
+    let first = native_transport_batch(9, 1, 0, vec![native_transport_span(1, 0, 1, 800)?])?;
+    let held = native_transport_batch(9, 2, 0, vec![native_transport_span(2, 0, 2, 800)?])?;
+    let second = native_transport_batch(9, 3, 1, vec![native_transport_span(3, 1, 3, 800)?])?;
+    let next = native_transport_batch(9, 4, 2, vec![native_transport_span(4, 2, 4, 800)?])?;
+    let (sender, source, _) = session_publication_channel(77);
+    let (sink, pcm) = RecordingSink::new(SimulatedSink::try_new(48000, 48000, 8192)?);
+    let service = AudioPlaybackService::start(
+        ServiceConfig {
+            generation: 77,
+            ..fast_config(800)
+        },
+        AudioAssets::default(),
+        source,
+        sink,
+    )?;
+    let control = service.control();
+    control
+        .begin_bgm_reconstruction(9, 1)?
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|error| other(error.to_string()))??;
+    let missing = control
+        .commit_bgm(held.clone())?
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|error| other(error.to_string()))?;
+    assert!(missing.is_err_and(|error| error.kind() == io::ErrorKind::InvalidData));
+    let ordinary_complete = control.reconstruct_until(2)?;
+    for original in [&first, &held, &second] {
+        assert_eq!(
+            sender
+                .publish_bgm_service(original)?
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|error| other(error.to_string()))??
+                .disposition,
+            BgmDeliveryDisposition::Accepted
+        );
+    }
+    // Both ordinary markers arrive after all 3 source credits: the first is a
+    // nonadjacent duplicate and carries no retained PCM history.
+    sender.publish_reconstruction_after_bgm(&native_transport_publication(77, first), None)?;
+    sender.publish_reconstruction_after_bgm(&native_transport_publication(77, second), None)?;
+    ordinary_complete
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|error| other(error.to_string()))??;
+    let cut = BgmConsumerCut {
+        ee_tick: 1,
+        service_serial: 3,
+        span_serial: 3,
+    };
+    control
+        .finish_bgm_reconstruction(9, cut)?
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|error| other(error.to_string()))??;
+    assert!(
+        locked(&pcm)?.is_empty(),
+        "all historical DMA output is discarded before resume"
+    );
+    let stale = native_transport_batch(8, 4, 2, Vec::new())?;
+    assert_eq!(
+        sender
+            .publish_bgm_service(&stale)?
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|error| other(error.to_string()))??
+            .disposition,
+        BgmDeliveryDisposition::Discarded
+    );
+    sender.publish(&native_transport_publication(77, next.clone()))?;
+    service.resume()?;
+    sender.close();
+    let report = service.join()?;
+    assert_eq!(report.diagnostics.blocks_replayed_silently, 2);
+    assert_eq!(report.diagnostics.blocks_submitted, 1);
+    let pcm = locked(&pcm)?;
+    assert_eq!(pcm.len(), 1);
+    assert_eq!(pcm[0].1, native_master_pcm(&next.output[0].pcm));
+    let future = report.final_bgm_consumer.unwrap();
+    assert_eq!(
+        (
+            future.cut.service_serial,
+            future.cut.span_serial,
+            future.consumed_source_frames
+        ),
+        (4, 4, 3200)
+    );
+    assert!(
+        future.pending.is_empty()
+            && future.staged.is_empty()
+            && future.reconstruction_target.is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn native_bgm_worker_delivery_overrun_preserves_both_voice_lanes_and_ordinary_se_pcm()
+-> io::Result<()> {
+    use lycoris_audio::bgm_output::{BgmDeliveryDisposition, BgmDeliveryOverrunReason};
+    use lycoris_engine::bgm_service::BgmDispatch;
+    let voice = keyed_voice_fixture();
+    let primary_body = looping_test_bank([0x77, 0x25, 0xb3])?.bytes().to_vec();
+    let secondary_body = looping_test_bank([0x31, 0x43, 0x65])?.bytes().to_vec();
+    let mut assets = AudioAssets::default();
+    assets.banks.insert(host_hold_test_bank()?);
+    assets.voices.push((voice.alias, primary_body.clone()));
+    assets
+        .voices_secondary
+        .push((voice.alias, secondary_body.clone()));
+    let reference_banks = assets.banks.clone();
+    let mut reference =
+        AudioTimeline::engine_default().map_err(|error| other(error.to_string()))?;
+    reference
+        .voice_library_mut()
+        .insert(voice.alias, primary_body);
+    reference
+        .arm_secondary_voice_lane()
+        .insert(voice.alias, secondary_body);
+    let AudioRequestKind::Se(se) = play_se(0) else {
+        unreachable!()
+    };
+    reference.submit_se(ScheduledRequest {
+        tick: 0,
+        order: 0,
+        request: se.clone(),
+    });
+    reference.submit_voice(ScheduledVoice {
+        tick: 0,
+        order: 1,
+        request: voice,
+    });
+    let mut expected_primary = Vec::new();
+    let mut expected_secondary = Vec::new();
+    for _ in 0..4 {
+        let mut primary = [0i16; 1600];
+        let mut secondary = primary;
+        reference.render_tick_dual(&reference_banks, &mut primary, Some(&mut secondary))?;
+        expected_primary.push(primary.as_chunks::<2>().0.to_vec());
+        expected_secondary.push(secondary.as_chunks::<2>().0.to_vec());
+    }
+    let (sender, source, _) = session_publication_channel(77);
+    let (mut sink, primary) = RecordingSink::new(SimulatedSink::try_new(48000, 48000, 8192)?);
+    let secondary = Arc::new(Mutex::new(Vec::new()));
+    sink.secondary_log = Some(Arc::clone(&secondary));
+    let service = AudioPlaybackService::start(
+        ServiceConfig {
+            generation: 77,
+            ..fast_config(800)
+        },
+        assets,
+        source,
+        sink,
+    )?;
+    pause_voice_worker(&service)?;
+    sender
+        .publish_bgm_service(&native_transport_batch(9, 1, 0, Vec::new())?)?
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|error| other(error.to_string()))??;
+    for serial in 2..=10 {
+        // Exercise explicit immediate admission refusal here. The live
+        // service lane instead retains a full-capacity delivery until ready
+        // PCM can render, including across a frozen host pause.
+        let receipt = service
+            .control()
+            .commit_bgm(native_transport_batch(
+                9,
+                serial,
+                0,
+                vec![native_transport_span(serial, 0, serial - 1, 1024)?],
+            )?)?
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|error| other(error.to_string()))??;
+        assert_eq!(
+            receipt.disposition,
+            if serial == 10 {
+                BgmDeliveryDisposition::DeliveryOverrun
+            } else {
+                BgmDeliveryDisposition::Accepted
+            }
+        );
+    }
+    assert_eq!(
+        service.control().bgm_delivery_overrun().unwrap().reason,
+        BgmDeliveryOverrunReason::Capacity
+    );
+    assert!(service.control().unsupported().is_none());
+    for tick in 0..4 {
+        let mut ordinary = TickAudioRequests::empty(tick, 77);
+        ordinary.bgm_dispatch =
+            BgmDispatch::NativeCommitted(native_transport_batch(9, 11 + tick, tick, Vec::new())?);
+        if tick == 0 {
+            ordinary.requests = vec![
+                TickAudioRequest {
+                    tick,
+                    order: 0,
+                    kind: AudioRequestKind::Se(se.clone()),
+                },
+                TickAudioRequest {
+                    tick,
+                    order: 1,
+                    kind: AudioRequestKind::Voice(voice),
+                },
+            ];
+        }
+        sender.send_batch(ordinary)?;
+    }
+    service.resume()?;
+    sender.close();
+    let report = service.join()?;
+    assert_eq!(report.diagnostics.blocks_rendered, 4);
+    assert_eq!(report.diagnostics.starvation_frames_bgm, 0);
+    assert!(report.ticks.iter().all(|tick| tick.bgm_rms == 0));
+    assert!(
+        report
+            .ticks
+            .iter()
+            .any(|tick| tick.se_rms > 0 && tick.voice_rms > 0)
+    );
+    assert_eq!(
+        locked(&primary)?
+            .iter()
+            .map(|(_, block)| block.clone())
+            .collect::<Vec<_>>(),
+        expected_primary
+    );
+    assert_eq!(
+        locked(&secondary)?
+            .iter()
+            .map(|(_, block)| block.clone())
+            .collect::<Vec<_>>(),
+        expected_secondary
+    );
+    assert_eq!(
+        report.final_voice_future.digest,
+        reference.voice_future_inspection().digest
+    );
+    let future = report.final_bgm_consumer.unwrap();
+    assert_eq!(
+        future.cut.service_serial, 9,
+        "refused source credits never become physical admission receipts"
+    );
+    assert_eq!(future.consumed_source_frames, 0);
+    assert_eq!(
+        future.overrun.unwrap().reason,
+        BgmDeliveryOverrunReason::Capacity
     );
     Ok(())
 }

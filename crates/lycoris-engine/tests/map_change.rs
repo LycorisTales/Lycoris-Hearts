@@ -16,6 +16,8 @@ struct MapAssets {
 }
 
 impl EventAssets for MapAssets {
+    // The complete synthetic map source is its script; no RBAD/SAF exists.
+    common::background::empty_controller_fixture!();
     fn packing_file_size(&mut self, _: u16) -> io::Result<Option<u64>> {
         Ok(Some(0))
     }

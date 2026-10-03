@@ -282,9 +282,174 @@ pub fn placement_check(
 
 // -------------------------------------------------------------------- atlases
 
-/// Every distinct tile a set of pages needs, grouped into one contiguous atlas
-/// per `(page, half)`.
+/// Native glyphs keep their original contiguous publication. Optional font
+/// cells use shared source chunks, so each label does not own a large copy of
+/// the same supersampled glyph span.
 pub(crate) fn build_atlases(
+    font: &Font,
+    local_tiles: Option<&lycoris_formats::font::TilePage>,
+    slots: &[BankedSlot],
+    first_key: u64,
+    raster: Option<&GlyphRaster<'_>>,
+) -> io::Result<(AtlasSet, Vec<OverlayImage>)> {
+    match raster {
+        Some(raster) => build_shared_outline_atlases(font, local_tiles, slots, raster),
+        None => build_spanning_atlases(font, local_tiles, slots, first_key, None),
+    }
+}
+
+fn build_shared_outline_atlases(
+    font: &Font,
+    local_tiles: Option<&lycoris_formats::font::TilePage>,
+    slots: &[BankedSlot],
+    raster: &GlyphRaster<'_>,
+) -> io::Result<(AtlasSet, Vec<OverlayImage>)> {
+    let mut groups = Vec::new();
+    for banked in slots {
+        let slot = banked.slot;
+        let first = slot.index / ATLAS_COLUMNS as usize * ATLAS_COLUMNS as usize;
+        let group = (banked.bank, slot.page, slot.half, first);
+        if !groups.contains(&group) {
+            groups.push(group);
+        }
+    }
+    groups.sort_unstable();
+    let clut = font
+        .clut()
+        .ok_or_else(|| other("live_message_font_clut: the font source carries no CLUT"))?;
+    let mut glyphs = raster
+        .font
+        .lock()
+        .map_err(|_| other("live_message_glyph_font: the raster lock was poisoned"))?;
+    let font_identity = glyphs.pixel_identity();
+    let mut set = AtlasSet::default();
+    let mut images = Vec::new();
+    for (bank, page, half, first) in groups {
+        let tiles = if page == 0 && half == 0 {
+            local_tiles.or_else(|| font.page(page, half))
+        } else {
+            font.page(page, half)
+        }
+        .ok_or_else(|| {
+            other(format!(
+                "live_message_font_page: the font source has no page {page} half {half}"
+            ))
+        })?;
+        let high = slots
+            .iter()
+            .filter(|banked| {
+                banked.bank == bank
+                    && banked.slot.page == page
+                    && banked.slot.half == half
+                    && banked.slot.index / ATLAS_COLUMNS as usize * ATLAS_COLUMNS as usize == first
+            })
+            .map(|banked| banked.slot.index)
+            .max()
+            .ok_or_else(|| other("shared outline atlas chunk has no requested slots"))?;
+        if high >= tiles.tile_count() {
+            return Err(other(format!(
+                "live_message_atlas_source: page {page} half {half} needs tile {high}, but its source contains {} tiles",
+                tiles.tile_count(),
+            )));
+        }
+        let count = (tiles.tile_count() - first).min(ATLAS_COLUMNS as usize);
+        let mut request = lycoris_render::font_glyphs::AtlasRequest {
+            bank,
+            first,
+            count,
+            columns: ATLAS_COLUMNS,
+            key: TextureKey { id: 0, revision: 0 },
+            cell_scale: raster.cell_scale,
+            format: raster.format,
+        };
+        request.key = shared_outline_atlas_key(tiles, clut, &request, &font_identity)?;
+        let (image, _) = lycoris_render::font_glyphs::font_page_atlas_scaled(
+            tiles,
+            clut,
+            &request,
+            Some(&mut glyphs),
+        )?;
+        set.push(PageAtlas {
+            page,
+            half,
+            bank,
+            key: image.key,
+            columns: ATLAS_COLUMNS,
+            rows: 1,
+            first,
+        });
+        images.push(image);
+    }
+    Ok((set, images))
+}
+
+fn shared_outline_atlas_key(
+    tiles: &lycoris_formats::font::TilePage,
+    clut: &lycoris_formats::font::Clut,
+    request: &lycoris_render::font_glyphs::AtlasRequest,
+    font_identity: &[u8; 32],
+) -> io::Result<TextureKey> {
+    let mut digest = lycoris_core::sha256::Sha256::new();
+    digest.update(b"lycoris-shared-outline-atlas-v1\0");
+    digest.update(font_identity);
+    digest.update(&[tiles.page, tiles.half]);
+    for value in [
+        request.bank as u64,
+        request.first as u64,
+        request.count as u64,
+        u64::from(request.columns),
+        u64::from(request.cell_scale[0]),
+        u64::from(request.cell_scale[1]),
+    ] {
+        digest.update(&value.to_le_bytes());
+    }
+    digest.update(&[match request.format {
+        lycoris_render::font_glyphs::CellFormat::Colour => 0,
+        lycoris_render::font_glyphs::CellFormat::SignedDistance => 1,
+    }]);
+    let palette = clut
+        .bank(request.bank)
+        .ok_or_else(|| other("live_message_font_clut: requested bank absent"))?;
+    for pixel in palette {
+        digest.update(pixel);
+    }
+    for index in request.first..request.first + request.count {
+        digest.update(
+            tiles
+                .tile(index)
+                .ok_or_else(|| other("shared outline atlas source tile absent"))?,
+        );
+    }
+    let identity = digest.finish();
+    let id = u64::from_le_bytes([
+        identity[0],
+        identity[1],
+        identity[2],
+        identity[3],
+        identity[4],
+        identity[5],
+        identity[6],
+        identity[7],
+    ]);
+    let revision = u64::from_le_bytes([
+        identity[8],
+        identity[9],
+        identity[10],
+        identity[11],
+        identity[12],
+        identity[13],
+        identity[14],
+        identity[15],
+    ]);
+    Ok(TextureKey {
+        id: 0xFA00_0000_0000_0000 | (id & 0x00FF_FFFF_FFFF_FFFF),
+        revision,
+    })
+}
+
+// Retained as the exact GameGlyphs path and the optional-font pixel reference
+// used by source tests; only optional live publication chooses shared chunks.
+fn build_spanning_atlases(
     font: &Font,
     local_tiles: Option<&lycoris_formats::font::TilePage>,
     slots: &[BankedSlot],
@@ -3474,7 +3639,18 @@ impl OverlayAssets {
                 }
             },
         };
-        match glyphs::GlyphFont::load(&file, cut) {
+        match glyphs::GlyphFont::load(&file, cut).and_then(|mut font| {
+            // SDF cells ignore the text bank's palette. Prepare their mapped
+            // repertoire once while assets load, before any moving window.
+            if self.cell_format == glyphs::CellFormat::SignedDistance {
+                font.prepare_mapped_cells(
+                    self.cell_scale,
+                    glyphs::BankPalette::DIALOGUE,
+                    self.cell_format,
+                )?;
+            }
+            Ok(font)
+        }) {
             Ok(font) => {
                 let asked = request.cut.unwrap_or(glyphs::DEFAULT_CUT);
                 let substituted = match cut {
@@ -4548,6 +4724,44 @@ pub fn compose_presented_with_name_asset(
     }
 
     crate::camp_dynamic_draw::widen_plane_items(&mut out.items[squeeze_from..], mode);
+    // The shared CCampDtlCmtWinBase applies its own source bit27 squeeze and
+    // Kods aliases, just as the same card does in Camp equipment.
+    if let Some(window) = snapshot.windows.item_select.as_ref() {
+        let detail = window
+            .detail
+            .map(|detail| (detail.item, detail.clock(), None))
+            .or_else(|| {
+                window
+                    .detail_exit
+                    .map(|detail| (detail.item, f32::MAX, Some(detail.clock())))
+            });
+        if detail.is_some() {
+            if let (Some(source), Some(textures)) =
+                (assets.camp_items.as_ref(), assets.camp_menu.as_ref())
+            {
+                let before = out.items.len();
+                let mut detail_sequence = 0x1c000;
+                crate::camp_items_draw::draw_item_detail(
+                    &mut out.items,
+                    &mut out.images,
+                    source,
+                    textures,
+                    detail,
+                    mode,
+                    &assets.font,
+                    assets.glyph_raster().as_ref(),
+                    &mut detail_sequence,
+                    &mut out.diagnostics,
+                )?;
+                out.item_card_quads += out.items.len() - before;
+            } else {
+                out.diagnostics.push(
+                    "[overlay.item-select-detail-not-drawn] shop detail source unavailable"
+                        .to_owned(),
+                );
+            }
+        }
+    }
     // Clock26 applies Kods aliases and each primitive's bit27 itself,
     // including the rotated hand. Keep it out of the bulk window squeeze.
     if let (Some(window), Some(page)) = (

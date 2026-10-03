@@ -382,18 +382,23 @@ pub fn engine_draws(
         for element in &engine.elements {
             let record = usize::try_from(element.record)
                 .ok()
-                .and_then(|slot| sequence.get(slot))
-                .ok_or_else(|| {
-                    other(format!(
-                        "{} node {}: console element {} holds sprite record {}, outside its \
+                .and_then(|slot| sequence.get(slot));
+            if entry.textured && record.is_none() {
+                return Err(other(format!(
+                    "{} node {}: console element {} holds sprite record {}, outside its \
                          {}-record sequence",
-                        pack.source_address,
-                        entry.node_index,
-                        element.slot,
-                        element.record,
-                        sequence.len()
-                    ))
-                })?;
+                    pack.source_address,
+                    entry.node_index,
+                    element.slot,
+                    element.record,
+                    sequence.len()
+                )));
+            }
+            let record_rgba = if entry.textured {
+                record.map_or([1.0; 4], |record| record.rgba)
+            } else {
+                [1.0; 4]
+            };
             let centre = engine.world_position(element);
             for axis in 0..3 {
                 minimum[axis] = minimum[axis].min(centre[axis]);
@@ -401,7 +406,11 @@ pub fn engine_draws(
             }
 
             let tail = match (entry.shape, element.tail) {
-                (particle_draw::ElementShape::Line { extend_line, .. }, Some(previous)) => {
+                (
+                    particle_draw::ElementShape::Line { extend_line, .. }
+                    | particle_draw::ElementShape::BroadLine { extend_line, .. },
+                    Some(previous),
+                ) => {
                     let world = engine.world_position(&ConsoleElement {
                         position: previous,
                         ..*element
@@ -413,6 +422,12 @@ pub fn engine_draws(
                 _ => None,
             };
             let tail_element_colour = match (entry.shape, element.tail_colour) {
+                (particle_draw::ElementShape::BroadLine { .. }, Some(colour)) => {
+                    // Console Preprocedure already reduced the stored tail
+                    // alpha. Program 5 reads it directly and only FTOI0s it;
+                    // applying the publication adapter's loss would fade twice.
+                    Some(colour)
+                }
                 (
                     particle_draw::ElementShape::Line {
                         tail_alpha_step, ..
@@ -425,21 +440,21 @@ pub fn engine_draws(
                 _ => None,
             };
             let tail_colour = tail_element_colour.map(|colour| {
-                std::array::from_fn(|lane| (colour[lane] * record.rgba[lane]).min(255.0))
+                std::array::from_fn(|lane| (colour[lane] * record_rgba[lane]).min(255.0))
             });
             elements.push(particle_draw::DrawElement {
                 centre,
                 tail,
                 rotation: [element.quad[0], element.quad[1], element.quad[2]],
                 colour: std::array::from_fn(|lane| {
-                    (element.colour[lane] * record.rgba[lane]).min(255.0)
+                    (element.colour[lane] * record_rgba[lane]).min(255.0)
                 }),
                 tail_colour,
                 element_colour: element.colour,
                 tail_element_colour,
-                record_rgba: record.rgba,
-                corners: record.corners(),
-                uvs: record.uvs(),
+                record_rgba,
+                corners: record.map(SpriteRecord::corners).unwrap_or_default(),
+                uvs: record.map(SpriteRecord::uvs).unwrap_or_default(),
             });
         }
         let bounds = BoundsInputs {

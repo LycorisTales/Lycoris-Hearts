@@ -5,7 +5,7 @@ use lycoris_formats::{
     build,
     iso::IsoSource,
     revision::FileRevision,
-    sac::{decoder, idct, pass1, pass3},
+    sac::{decoder, work::QualifiedTables},
 };
 use std::{
     collections::HashMap,
@@ -30,18 +30,9 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 /// Validate both identity and command structure before a decoder can use data.
 pub fn from_payloads(pass1: &[u8], idct: &[u8], pass3: &[u8]) -> io::Result<decoder::Tables> {
-    for (index, payload) in [pass1, idct, pass3].into_iter().enumerate() {
-        if payload.len() != PAYLOAD_BYTES[index] || Sha256::digest_hex(payload) != DIGESTS[index] {
-            return Err(invalid(format!(
-                "SAC {} is not a supported reference table (expected {} bytes, SHA-256 {})",
-                PAYLOAD_NAMES[index], PAYLOAD_BYTES[index], DIGESTS[index]
-            )));
-        }
-    }
-    Ok(decoder::Tables {
-        pass1: pass1::Tables::from_static_reference(pass1)?,
-        idct: idct::Tables::from_static_reference(idct)?,
-        pass3: pass3::Tables::from_static_reference(pass3)?,
+    let qualified = QualifiedTables::from_payloads([pass1, idct, pass3])?;
+    Arc::try_unwrap(qualified.tables).map_err(|_| {
+        io::Error::other("freshly qualified SAC tables unexpectedly have a second owner")
     })
 }
 

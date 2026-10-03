@@ -1,4 +1,5 @@
 use super::window::{WindowInput, WindowParam};
+use crate::pad::{CIRCLE, CROSS, SQUARE};
 
 pub const VISIBLE_ROWS: usize = 8;
 pub const SHOP_TRANSITION_FRAMES: f32 = 9.0;
@@ -139,6 +140,20 @@ pub struct ItemSelectModalValues {
     pub money: i64,
 }
 
+/// The shop's read-only CCampDtlCmtWinBase child retains its selected item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemSelectDetail {
+    pub item: u16,
+    clock_bits: u32,
+}
+
+impl ItemSelectDetail {
+    #[must_use]
+    pub fn clock(self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemSelectSnapshot {
     pub shown: bool,
@@ -154,6 +169,8 @@ pub struct ItemSelectSnapshot {
     pub outgoing_focus: Option<ItemSelectFocus>,
     pub outgoing_values: Option<ItemSelectModalValues>,
     outgoing_focus_clock_bits: u32,
+    pub detail: Option<ItemSelectDetail>,
+    pub detail_exit: Option<ItemSelectDetail>,
     pub cursor: usize,
     pub first: usize,
     pub rows: Vec<ItemSelectRow>,
@@ -201,6 +218,8 @@ pub struct ItemSelectWindow {
     pub outgoing_focus: Option<ItemSelectFocus>,
     pub outgoing_values: Option<ItemSelectModalValues>,
     outgoing_focus_clock_bits: u32,
+    pub detail: Option<ItemSelectDetail>,
+    pub detail_exit: Option<ItemSelectDetail>,
     pub cursor: usize,
     pub first: usize,
     pub rows: Vec<ItemSelectRow>,
@@ -240,6 +259,8 @@ impl Default for ItemSelectWindow {
             outgoing_focus: None,
             outgoing_values: None,
             outgoing_focus_clock_bits: 0.0f32.to_bits(),
+            detail: None,
+            detail_exit: None,
             cursor: 0,
             first: 0,
             rows: Vec::new(),
@@ -310,6 +331,8 @@ impl ItemSelectWindow {
         self.outgoing_focus = None;
         self.outgoing_values = None;
         self.outgoing_focus_clock_bits = 0.0f32.to_bits();
+        self.detail = None;
+        self.detail_exit = None;
         self.cursor = 0;
         self.first = 0;
         self.quantity = 1;
@@ -408,6 +431,61 @@ impl ItemSelectWindow {
     }
 
     pub fn run(&mut self, sync: f32, input: Option<WindowInput>) {
+        self.run_with_pad(sync, input, 0);
+    }
+
+    /// Square is a raw OnPush bit, absent from the common WindowInput enum.
+    /// Return whether a detail child consumed this Run's input.
+    pub fn run_with_pad(&mut self, sync: f32, input: Option<WindowInput>, pressed: u16) -> bool {
+        if self.suspended {
+            return false;
+        }
+        if let Some(exit) = &mut self.detail_exit {
+            exit.clock_bits = (exit.clock() + sync.max(0.0)).to_bits();
+            if exit.clock() >= SHOP_TRANSITION_FRAMES {
+                self.detail_exit = None;
+            }
+        }
+        let admitted = self.accepting_input();
+        if self.detail.is_some() {
+            self.run_base(sync, None);
+            if let Some(detail) = &mut self.detail {
+                detail.clock_bits = (detail.clock() + sync.max(0.0)).to_bits();
+            }
+            // USA2F8D48: every fresh button except R3 closes the child.
+            // The close press never reaches the retained list/transaction.
+            if admitted
+                && pressed & 0xfffb != 0
+                && let Some(detail) = self.detail.take()
+            {
+                self.detail_exit = Some(ItemSelectDetail {
+                    item: detail.item,
+                    clock_bits: 0.0f32.to_bits(),
+                });
+                if pressed & 0xff0f != 0 {
+                    self.pending_sounds.push(ItemSelectSound::Decide);
+                }
+            }
+            return admitted && (input.is_some() || pressed != 0);
+        }
+        let opening = admitted
+            && self.kind() == ItemSelectKind::Shop
+            && self.focus == ItemSelectFocus::List
+            && pressed & SQUARE != 0
+            && pressed & (CROSS | CIRCLE) == 0;
+        self.run_base(sync, if opening { None } else { input });
+        if opening && let Some(row) = self.rows.get(self.cursor).filter(|row| row.item != 0) {
+            // USA2F8B48..2F8C58 accepts a disabled sale row as read-only data.
+            self.detail = Some(ItemSelectDetail {
+                item: row.item,
+                clock_bits: 0.0f32.to_bits(),
+            });
+            self.pending_sounds.push(ItemSelectSound::Decide);
+        }
+        opening
+    }
+
+    fn run_base(&mut self, sync: f32, input: Option<WindowInput>) {
         if self.suspended {
             return;
         }
@@ -880,6 +958,8 @@ impl ItemSelectWindow {
             outgoing_focus: self.outgoing_focus,
             outgoing_values: self.outgoing_values,
             outgoing_focus_clock_bits: self.outgoing_focus_clock_bits,
+            detail: self.detail,
+            detail_exit: self.detail_exit,
             cursor: self.cursor,
             first: self.first,
             rows: self.rows.clone(),

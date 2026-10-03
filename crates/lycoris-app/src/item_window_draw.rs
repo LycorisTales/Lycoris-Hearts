@@ -118,6 +118,7 @@ const CAMP_PACKETS: &[u16] = &[
 pub struct CampCardPage {
     members: Vec<(u16, paf::Paf)>,
     aliases: Vec<i16>,
+    pub(crate) texture_cache: crate::camp_menu_draw::CampTextureCache,
 
     pub camp_page: paf::TexturePageImage,
     /// 2-D texture slot [`FALLBACK_TEXTURE_SLOT`], disc file 190.
@@ -252,6 +253,7 @@ impl CampCardPage {
         Ok(Self {
             members,
             aliases,
+            texture_cache: crate::camp_menu_draw::CampTextureCache::default(),
             camp_page,
             plate_page,
             icon_page,
@@ -961,6 +963,9 @@ pub fn draw_camp_card(
         if object.content != law::CampContent::ItemIcon {
             continue;
         }
+        let Some(primitive) = prims.get(usize::from(object.object) - 1) else {
+            continue;
+        };
         match page.icons.icon(card.item) {
             Some(icon) => {
                 let binding = paf::PageBinding {
@@ -990,9 +995,7 @@ pub fn draw_camp_card(
                     images.push(OverlayImage::new(key, &rgba)?);
                 }
                 let uv = sprites::page_uv(icon.source_uv, icon.size, rgba.dimensions)?;
-                let authored_y = prims
-                    .get(usize::from(object.object) - 1)
-                    .map_or(0, |primitive| i32::from(primitive.position[1]));
+                let authored_y = i32::from(primitive.position[1]);
                 let x = layout.item_row.map_or(0, |row| row.icon_x) + i32::from(layout.slide[0]);
                 let y = authored_y + item_law::ICON_Y_LIFT + i32::from(layout.slide[1]);
                 let placed = sprites::plane_sprite(
@@ -1006,7 +1009,9 @@ pub fn draw_camp_card(
                 );
                 let mut quad = overlay::plane_quad(
                     placed.rect,
-                    [law::CAMP_TEXT_COLOUR; 4],
+                    // SetItemIcon replaces UV/page/size on the existing
+                    // sprite; its PAF-authored colour continues to animate.
+                    [primitive.colour; 4],
                     Some(TextureRef { key, uv }),
                     CARD_CONTENT_PRIORITY,
                     sequence,
@@ -1601,22 +1606,11 @@ pub(crate) fn camp_page_reference(
     let (source, named) = page.page_for(slot);
     let binding = word.binding(paf::PSMT8H);
     let key = CampCardPage::page_key(named, &binding);
-    if let Some(image) = images.iter().find(|held| held.key == key) {
-        return Ok(paf_draw::PageRef {
-            key,
-            dimensions: image.dimensions,
-        });
-    }
-    let rgba = source
-        .rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)
+    let dimensions = page
+        .texture_cache
+        .publish(images, key, source, &binding)
         .map_err(|error| other(format!("camp page {slot} binding {binding:?}: {error}")))?;
-    if !images.iter().any(|held| held.key == key) {
-        images.push(OverlayImage::new(key, &rgba)?);
-    }
-    Ok(paf_draw::PageRef {
-        key,
-        dimensions: rgba.dimensions,
-    })
+    Ok(paf_draw::PageRef { key, dimensions })
 }
 
 /// Preserve source PAF Z ordering between the party manager's overlapping
@@ -1818,7 +1812,7 @@ pub fn draw_item_select(
             }
         }
     }
-    if !state.rows.is_empty() && state.focus == ItemSelectFocus::List {
+    if !state.rows.is_empty() && state.focus == ItemSelectFocus::List && state.detail.is_none() {
         let row = state.cursor.saturating_sub(state.first).min(7);
 
         if let Some(target) = prims.get(20 + row) {
@@ -2743,7 +2737,7 @@ fn draw_select_quarter_turn_primitive(
         images.push(OverlayImage {
             key,
             dimensions,
-            pixels,
+            pixels: pixels.into(),
             sdf: None,
         });
     }
@@ -2803,16 +2797,9 @@ pub(crate) fn draw_select_number(
         nibble: Some(paf::Nibble::Low),
     };
     let key = CampCardPage::page_key(u32::from(CAMP_FRAME_TEXTURE_SLOT), &binding);
-    let dimensions = if let Some(image) = images.iter().find(|held| held.key == key) {
-        image.dimensions
-    } else {
-        let rgba =
-            page.camp_page
-                .rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
-        let dimensions = rgba.dimensions;
-        images.push(OverlayImage::new(key, &rgba)?);
-        dimensions
-    };
+    let dimensions = page
+        .texture_cache
+        .publish(images, key, &page.camp_page, &binding)?;
     for digit in law::number_digits(value, digits, primitive.scale[0]) {
         if digit.hidden {
             continue;
@@ -2863,16 +2850,9 @@ fn draw_select_icon(
         u32::from(lycoris_session_assets::item_window::ICON_TEXTURE_SLOT),
         &binding,
     );
-    let dimensions = if let Some(image) = images.iter().find(|held| held.key == key) {
-        image.dimensions
-    } else {
-        let rgba =
-            page.icon_page
-                .rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
-        let dimensions = rgba.dimensions;
-        images.push(OverlayImage::new(key, &rgba)?);
-        dimensions
-    };
+    let dimensions = page
+        .texture_cache
+        .publish(images, key, &page.icon_page, &binding)?;
     let uv = sprites::page_uv(icon.source_uv, icon.size, dimensions)?;
     let rect = sprites::plane_sprite(
         [
@@ -2995,3 +2975,7 @@ fn draw_select_line(
 
 #[cfg(test)]
 include!("../tests/unit/item_window_draw/helpers.rs");
+
+#[cfg(test)]
+#[path = "../tests/unit/item_window_draw/reward_exit_tests.rs"]
+mod reward_exit_tests;

@@ -630,6 +630,13 @@ struct EquipmentAssets {
     packet: Arc<[u8]>,
 }
 impl EventAssets for EquipmentAssets {
+    fn package_facts(
+        &mut self,
+        _: DiskIndex,
+    ) -> io::Result<Option<lycoris_engine::world::PackageFacts>> {
+        Ok(Some(crate::common::no_optional_actor_facts()))
+    }
+
     fn actor_node_tree(
         &mut self,
         _: DiskIndex,

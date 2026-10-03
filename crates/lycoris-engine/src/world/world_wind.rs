@@ -79,7 +79,7 @@ impl World {
             assets.sample_map_wind(
                 pack,
                 self.map.animation.evaluated_frame(),
-                self.map.world_clock.day_frame(),
+                self.map.background_phase()?,
                 &mut self.map_wind.locals,
                 &mut self.map_wind.euler,
                 &mut self.map_wind.winds,

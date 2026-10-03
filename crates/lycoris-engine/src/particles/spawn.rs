@@ -1,5 +1,7 @@
 use super::math::{self, Approximation};
-use super::parameters::{Acceleration, ColourMode, EmitterParameters, Launch, RangeMode, Volume};
+use super::parameters::{
+    Acceleration, ColourAcceleration, ColourMode, EmitterParameters, Launch, RangeMode, Volume,
+};
 use super::pool::DropReason;
 use super::random::ParticleRandom;
 use super::{Diagnostic, Matrix, MeshVolume, MeshVolumeRecord, Vector};
@@ -629,7 +631,16 @@ pub fn finish_with(
         random,
         diagnostics,
     );
-    let colour_accel = parameters.colour_accel;
+    // USA Emit1FD3A0..1FD40C: mode1 multiplies the already sampled initial
+    // colour speed by the authored coefficient in each lane, without RNG.
+    // Its scalar mul.s truncates toward zero (native Map404 alpha C35D2F19).
+    let colour_accel = match parameters.colour_accel_mode {
+        ColourAcceleration::Constant => parameters.colour_accel,
+        ColourAcceleration::RelativeToInitialSpeed => std::array::from_fn(|lane| {
+            crate::camera_runtime::r5900::mul(colour_speed[lane], parameters.colour_accel[lane])
+        }),
+        ColourAcceleration::ConstructorDefault => [0.0; 4],
+    };
 
     let [record_base, record_span, record_step] = parameters.record;
     let record = if record_span == 0 {

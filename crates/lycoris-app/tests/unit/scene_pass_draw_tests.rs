@@ -469,7 +469,7 @@ pub(crate) fn install_error_case(
 /// Each triangle in `install` has one constant colour. Flat interpolation is
 /// mathematically equivalent for this fixture and isolates interpolator error.
 pub(crate) fn colour_probe(scene: &mut ScenePass, device: &wgpu::Device, mode: u8) {
-    let original = include_str!("../../src/scene_pass.wgsl");
+    let original = scene_shader_source(scene.sample_count).into_owned();
     let source = if mode == 1 {
         original.replace(
             "@location(0) @interpolate(linear) colour",
@@ -505,9 +505,9 @@ pub(crate) fn colour_probe(scene: &mut ScenePass, device: &wgpu::Device, mode: u
                 "@fragment\nfn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {\n    _ = atomicAdd(&late_depth.invocations, 1u);",
             )
     } else if mode == 3 || mode == 7 {
-        let vertex = original.split("@fragment").next().unwrap_or(original);
+        let vertex = original.split("@fragment").next().unwrap_or(&original);
         format!(
-            "{vertex}\n@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{ return vec4<f32>(102.0/255.0, 51.0/255.0, 204.0/255.0, 0.625); }}"
+            "{vertex}\n@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{ return vec4<f32>(102.0/255.0, 51.0/255.0, 204.0/255.0, 0.625); }}\n@fragment fn fs_feedback(input: VertexOutput) -> @location(0) vec4<f32> {{ return vec4<f32>(102.0/255.0, 51.0/255.0, 204.0/255.0, 0.625); }}"
         )
     } else {
         original.to_owned()
@@ -564,7 +564,11 @@ pub(crate) fn colour_probe(scene: &mut ScenePass, device: &wgpu::Device, mode: u
         });
         scene.pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("late-depth diagnostic scene pass"),
-            bind_group_layouts: &[Some(&camera_layout), Some(scene.materials.layout())],
+            bind_group_layouts: &[
+                Some(&camera_layout),
+                Some(scene.materials.layout()),
+                Some(scene.feedback_layout()),
+            ],
             ..Default::default()
         });
     }

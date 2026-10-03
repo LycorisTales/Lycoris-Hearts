@@ -120,12 +120,18 @@ fn the_animation_overwrites_the_day_channel_and_absence_installs_nothing() -> io
 
 struct MapFogAssets {
     colour: Option<[f32; 3]>,
+    // This synthetic FogColor controller receives the native direct frame;
+    // no clock reconstruction, wrap or source archive supplies its colour.
     calls: Vec<(u32, u32)>,
 }
 
 impl EventAssets for MapFogAssets {
-    fn sample_map_fog_colour(&mut self, map: u32, day_ticks: u32) -> io::Result<Option<[f32; 3]>> {
-        self.calls.push((map, day_ticks));
+    fn sample_map_fog_colour_at_frame(
+        &mut self,
+        map: u32,
+        frame: f32,
+    ) -> io::Result<Option<[f32; 3]>> {
+        self.calls.push((map, frame.to_bits()));
         Ok(self.colour)
     }
 }
@@ -142,8 +148,8 @@ fn world_camera_keeps_the_day_colour_for_implicit_animation_starts() -> io::Resu
     };
 
     world.run_camera(&mut assets, SYNC_COUNT)?;
-    let expected_ticks = world.map.world_clock.current() as u32;
-    assert_eq!(assets.calls, [(312, expected_ticks)]);
+    let expected_frame = world.map.background_phase()?;
+    assert_eq!(assets.calls, [(312, expected_frame.to_bits())]);
     assert_eq!(
         world.camera_system.system.environment_colour(),
         Some(0x00cd_bc94)

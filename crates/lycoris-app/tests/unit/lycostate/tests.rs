@@ -65,6 +65,7 @@ use super::*;
 fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
     let transcript = ReplayTranscript {
         map_readiness: Vec::new(),
+        bgm_credits: Vec::new(),
         version: REPLAY_TRANSCRIPT_VERSION,
         generation: 7,
         target_tick: 12,
@@ -85,6 +86,10 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
             wide_display: None,
             dialogue_mode: Some(lycoris_engine::game_state::DialogueMode::TextOnly),
             settings_completion: Some(lycoris_engine::world::game_mode::CampSettingsCompletion {
+                vibration: Some(lycoris_engine::world::game_mode::NativeVibrationOption {
+                    enabled: true,
+                    confirmation: false,
+                }),
                 request: lycoris_engine::world::game_mode::CampSettingsRequest {
                     sequence: 7,
                     opened_tick: 11,

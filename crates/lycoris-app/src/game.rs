@@ -12,10 +12,14 @@ use crate::{
 use lycoris_engine::pad::InputContext;
 #[path = "game_menu_input.rs"]
 mod menu_input;
+#[path = "game_playtest.rs"]
+mod playtest;
 #[path = "game_settings_host.rs"]
 mod settings_host;
 #[path = "game_lycostate.rs"]
 mod states;
+#[path = "game_vibration.rs"]
+mod vibration;
 use clap::Parser;
 use egui_wgpu::{RendererOptions, WgpuConfiguration, WgpuSetupCreateNew};
 use egui_winit::winit::{
@@ -45,6 +49,9 @@ use std::{
 #[derive(Parser)]
 #[command(version, about = "Lycoris Tales — game")]
 struct Args {
+    /// Graphics backend for this launch. Auto tries Direct3D 12, then Vulkan.
+    #[arg(long, value_enum, default_value = "auto")]
+    backend: crate::backend_selection::BackendRequest,
     /// Background map preparation. Defaults to on; use off to disable it.
     #[arg(long, value_parser = ["on", "off"])]
     map_preload: Option<String>,
@@ -68,6 +75,9 @@ struct Args {
     /// Verification: use the existing R2 debug-room title entry.
     #[arg(long, requires = "smoke_field")]
     smoke_field_r2: bool,
+    /// Verification: source-authored FILE/SCRIPT after the executed R2 initializer.
+    #[arg(long, hide = true, value_parser = parse_field_event, requires = "smoke_field_r2", conflicts_with = "smoke_field_map")]
+    smoke_field_event: Option<(u16, u16)>,
     /// Verification-only entry map; retains the executed R1/R2 profile.
     #[arg(long, requires = "smoke_field")]
     smoke_field_map: Option<u32>,
@@ -122,12 +132,27 @@ struct Args {
     /// Explicit inspection mode: continue through known unsupported behavior.
     #[arg(long)]
     accuracy_preview: bool,
+    /// Record accuracy issues and replay states; uses Preview for this launch.
+    #[arg(long)]
+    playtest: bool,
+    /// Parent folder for playtest reports and their shared known-issue catalog.
+    #[arg(long, requires = "playtest")]
+    playtest_dir: Option<PathBuf>,
+    /// Verification-only marks at completed field/title ticks (uses the real F8 path).
+    #[arg(long, hide = true, value_delimiter = ',', requires = "playtest")]
+    playtest_mark_ticks: Vec<u64>,
+    /// Verification-only marks after an actual presented authored movie frame.
+    #[arg(long, hide = true, value_delimiter = ',', requires = "playtest")]
+    playtest_mark_movie_frames: Vec<u64>,
     #[arg(long)]
     smoke_frames: Option<u64>,
     #[arg(long, value_delimiter = ',', requires = "capture_dir")]
     capture_ticks: Vec<u64>,
     #[arg(long, requires = "capture_ticks")]
     capture_dir: Option<PathBuf>,
+    /// Verification: also save the source-qualified native H before paint.
+    #[arg(long, hide = true, requires = "capture_ticks")]
+    capture_native_history: bool,
     /// Verification: render the settings UI on the first requested capture picture.
     #[arg(long, hide = true, requires = "capture_ticks")]
     capture_settings: bool,
@@ -162,6 +187,22 @@ struct Args {
     #[arg(long, requires = "cross_tick")]
     cross_release_tick: Option<u64>,
 }
+fn parse_field_event(value: &str) -> Result<(u16, u16), String> {
+    let (file, script) = value
+        .split_once('/')
+        .ok_or_else(|| "field event must be FILE/SCRIPT".to_owned())?;
+    let file = file
+        .parse::<u16>()
+        .map_err(|_| "invalid field event file".to_owned())?;
+    let script = script
+        .parse::<u16>()
+        .map_err(|_| "invalid field event script".to_owned())?;
+    if file == 0 {
+        return Err("field event file must be nonzero".to_owned());
+    }
+    Ok((file, script))
+}
+
 fn parse_field_clock(value: &str) -> Result<u16, String> {
     let (hour, minute) = value
         .split_once(':')
@@ -252,6 +293,30 @@ pub(crate) fn verification_field_seed(
     ready.state.config.set_hero_posture(posture);
     eprintln!(
         "FIELD_VERIFY_ENTRY map={map} stand={stand} position={position:?} posture={posture:?}"
+    );
+    Ok(seed)
+}
+
+/// Development event entry retains the executed R2 initializer's provenance,
+/// records and flags. It is an explicit source fixture, not a story continuation.
+pub(crate) fn verification_event_seed(
+    assets: &lycoris_session_assets::SourceAssets,
+    file: u16,
+    script: u16,
+) -> std::io::Result<lycoris_engine::game_state::SessionSeed> {
+    let (mut seed, report) = assets.session_initializer_assets()?.debug_r2_executed()?;
+    if !report.finished || file == 0 {
+        return Err(std::io::Error::other(
+            "verification event requires a finished R2 initializer and nonzero file",
+        ));
+    }
+    let ready = seed
+        .ready_mut()
+        .ok_or_else(|| std::io::Error::other("verification event seed is not ready"))?;
+    ready.entry.active_map = None;
+    ready.state.config.set_startup_script(file, script);
+    eprintln!(
+        "FIELD_VERIFY_EVENT file={file} script={script} initializer=debug-r2 development=true"
     );
     Ok(seed)
 }
@@ -358,7 +423,9 @@ impl PadDelivery {
 }
 
 struct Game {
+    backend: crate::backend_selection::BackendRequest,
     captures: Vec<frame_surface::WindowCaptureRequest>,
+    native_history_captures: Vec<frame_surface::WindowCaptureRequest>,
     capture_settings: bool,
     capture_settings_group: game_actions::ActionGroup,
     ctx: egui::Context,
@@ -407,7 +474,10 @@ struct Game {
     media: media_output::MediaOutput,
     movies: movie_view::MovieWorkspace,
     runtime: Option<cutscene_view::PlaybackRuntime>,
+    /// Installation identity survives transport tick resets and runtime replacement.
+    runtime_generation: u64,
     state_io: states::StateIo,
+    playtest: playtest::PlaytestIo,
     save_root: PathBuf,
     normal_save_build: Option<lycoris_core::GameBuild>,
     normal_saves: Option<lycoris_engine::normal_save::SaveStore>,
@@ -436,6 +506,7 @@ struct Game {
     title_resume_flags: Option<lycoris_engine::boot::TitleScriptFlags>,
     error: Option<String>,
     controllers: Option<InputManager>,
+    motor_gate: vibration::MotorGate,
     devices: Vec<ControllerDeviceView>,
     next_devices: Instant,
     keyboard: u16,
@@ -470,6 +541,7 @@ struct Game {
     smoke_field: bool,
     accuracy_preview: bool,
     smoke_field_r2: bool,
+    smoke_field_event: Option<(u16, u16)>,
     smoke_field_map: Option<u32>,
     smoke_field_stand: Option<u32>,
     smoke_field_clock: Option<u16>,
@@ -520,7 +592,7 @@ impl Game {
                     AspectRatio::Wide16x9
                 }
             }),
-            accuracy_preview: args.accuracy_preview.then_some(true),
+            accuracy_preview: (args.accuracy_preview || args.playtest).then_some(true),
             ..Default::default()
         });
         Self::with_settings(args, service)
@@ -537,7 +609,7 @@ impl Game {
         ] {
             settings_service.set_capability(id, crate::settings_service::SettingCapability::live());
         }
-        let captures = args
+        let captures: Vec<frame_surface::WindowCaptureRequest> = args
             .capture_dir
             .as_ref()
             .map_or_else(Vec::new, |directory| {
@@ -596,11 +668,24 @@ impl Game {
                         .collect()
                 });
         let media = media_output::MediaOutput::default();
+        let native_history_captures = if args.capture_native_history {
+            captures
+                .iter()
+                .map(|request| frame_surface::WindowCaptureRequest {
+                    tick: request.tick,
+                    path: request.path.with_extension("native-h.png"),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut movies = movie_view::MovieWorkspace::default();
         movies.set_media_output(media.client());
         movies.require_picture_paint_ack();
         Self {
+            backend: args.backend,
             captures,
+            native_history_captures,
             capture_settings: args.capture_settings,
             capture_settings_group: match args.capture_settings_group.as_deref() {
                 Some("menus") => game_actions::ActionGroup::Menus,
@@ -649,6 +734,7 @@ impl Game {
             media,
             movies,
             runtime: None,
+            runtime_generation: 0,
             save_root: args
                 .save_dir
                 .clone()
@@ -671,6 +757,12 @@ impl Game {
                 },
             ),
             normal_save_capture: None,
+            playtest: playtest::PlaytestIo::new(
+                args.playtest_dir,
+                args.playtest,
+                args.playtest_mark_ticks,
+                args.playtest_mark_movie_frames,
+            ),
             state_io: states::StateIo::new(
                 args.load_state,
                 args.resume_state,
@@ -698,6 +790,7 @@ impl Game {
             title_resume_flags: None,
             error: None,
             controllers: None,
+            motor_gate: vibration::MotorGate::default(),
             devices: Vec::new(),
             next_devices: Instant::now(),
             keyboard: 0,
@@ -732,6 +825,7 @@ impl Game {
             smoke_field: args.smoke_field,
             accuracy_preview,
             smoke_field_r2: args.smoke_field_r2,
+            smoke_field_event: args.smoke_field_event,
             smoke_field_map: args.smoke_field_map,
             smoke_field_stand: args.smoke_field_stand,
             smoke_field_clock: args.smoke_field_clock,
@@ -752,6 +846,7 @@ impl Game {
         }
     }
     fn attach(&mut self, path: PathBuf) {
+        self.stop_motor_output(true);
         self.reset_source_session();
         self.error = None;
         self.source = Some(path.clone());
@@ -760,6 +855,7 @@ impl Game {
         self.pending_source_setup = Some((path, self.frames));
     }
     fn reset_source_session(&mut self) {
+        self.stop_motor_output(true);
         if let Some(service) = &mut self.settings_service {
             service.detach_source();
             self.playback_settings.message_font.mode = service.effective().app.message_font.mode;
@@ -802,6 +898,7 @@ impl Game {
         self.source = None;
         self.pending_source_setup = None;
         if let Some(runtime) = self.runtime.take() {
+            self.publish_playtest_boundary();
             let _ = runtime.send(TransportCommand::Stop);
         }
         self.retained_title_audio = None;
@@ -1014,6 +1111,18 @@ impl Game {
         });
         let mut session_seed = if let Some((seed, _)) = supplied {
             Some(seed)
+        } else if let (
+            Some(lycoris_engine::game_state::SeedSource::DebugR2),
+            Some((file, script)),
+        ) = (field, self.smoke_field_event)
+        {
+            match verification_event_seed(&assets, file, script) {
+                Ok(seed) => Some(seed),
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    return;
+                }
+            }
         } else {
             match (field, self.smoke_field_map) {
                 (Some(source), Some(map)) => {
@@ -1266,7 +1375,10 @@ impl Game {
         }
         self.settings_refresh_picture = None;
         self.settings_picture_refresh = None;
+        self.runtime_generation = self.runtime_generation.saturating_add(1);
+        self.stop_motor_output(true);
         self.runtime = Some(runtime);
+        self.publish_playtest_boundary();
         crate::metrics::cadence_probe::record(
             "game_prepare",
             &format!(
@@ -1277,6 +1389,9 @@ impl Game {
     }
     fn pause_if_needed(&mut self) {
         let paused = self.settings_session.is_some() || self.state_io.paused();
+        if paused {
+            self.stop_motor_output(false);
+        }
         if paused != self.paused {
             if let Some(menu) = &self.title_load_menu {
                 menu.set_paused(paused);
@@ -1324,6 +1439,7 @@ impl Game {
         source: lycoris_engine::game_state::SeedSource,
         supplied: Option<(lycoris_engine::game_state::SessionSeed, u32)>,
     ) {
+        self.stop_motor_output(true);
         eprintln!("game: {source:?} field entry");
         crate::metrics::cadence_probe::record("field_entry", &format!("{source:?}"));
         self.field_generation = self.field_generation.saturating_add(1);
@@ -1332,6 +1448,7 @@ impl Game {
         self.retire_field_save_menu();
         self.field_save_identity = None;
         if let Some(runtime) = self.runtime.take() {
+            self.publish_playtest_boundary();
             let _ = runtime.send(TransportCommand::Stop);
         }
         if let Some(window) = &self.window {
@@ -1406,7 +1523,7 @@ impl Game {
         }
     }
     fn boot_tick(&mut self) {
-        if self.paused || self.error.is_some() {
+        if self.paused || self.state_io.automatic_snapshot_pending() || self.error.is_some() {
             return;
         }
         if self
@@ -1526,7 +1643,9 @@ impl Game {
                         self.completed_cycles += 1;
                         eprintln!("game attract cycle complete: {}", self.completed_cycles);
                     }
+                    self.stop_motor_output(true);
                     if let Some(mut runtime) = self.runtime.take() {
+                        self.publish_playtest_boundary();
                         if self.retained_title_audio.is_none()
                             && retains_title_menu_audio(
                                 self.field_mode,
@@ -1946,13 +2065,14 @@ impl Game {
                         .is_some_and(|status| !status.picture_paint_pending())
                 })
             });
-        let media_phase = if self.paused || event_paint_pending {
-            PlaybackPhase::Paused
-        } else {
-            self.runtime
-                .as_ref()
-                .map_or(PlaybackPhase::Paused, |runtime| runtime.game_status().phase)
-        };
+        let media_phase =
+            if self.paused || self.state_io.automatic_snapshot_pending() || event_paint_pending {
+                PlaybackPhase::Paused
+            } else {
+                self.runtime
+                    .as_ref()
+                    .map_or(PlaybackPhase::Paused, |runtime| runtime.game_status().phase)
+            };
         self.movies.sync_script_phase(Some(&media_phase));
         self.movies.poll_playback(&self.ctx);
         // Movie ownership hides the event picture, but the picture worker
@@ -2008,7 +2128,7 @@ impl Game {
             if self.presenter.has_staged_picture() {
                 self.presenter.staged_due_tick(runtime.slot())
             } else {
-                runtime.slot().newest_due_tick()
+                self.presenter.ready_tick(runtime.slot())
             }
         });
         // Live settings may publish a replacement for the already painted
@@ -2032,6 +2152,12 @@ impl Game {
         )
     }
     fn redraw(&mut self) -> Result<(), String> {
+        if let Some(state) = &mut self.window
+            && !state.surface.prepare()?
+        {
+            return Ok(());
+        }
+        let vibration_available = self.native_vibration_available();
         self.presenter
             .set_texture_filter(self.playback_settings.texture_filter);
         self.presenter
@@ -2064,6 +2190,8 @@ impl Game {
             self.ctx.all_styles_mut(|style| style.animation_time = 0.0);
         }
         let movie_owns_picture = self.movie_owns_picture();
+        let mut playtest_context = self.playtest_boundary_context();
+        playtest_context.presented_frame = Some(self.frames.saturating_add(1));
         let Some(state) = &mut self.window else {
             return Ok(());
         };
@@ -2086,8 +2214,33 @@ impl Game {
                     id,
                 });
             }
+            if runtime.slot().native_fifo()
+                && let Some((tick, message)) = self.presenter.native_picture_failure()
+                && !matches!(runtime.game_status().phase, PlaybackPhase::Failed { .. })
+            {
+                let _ =
+                    runtime.fail_native_picture(self.presenter.epoch(), tick, message.to_owned());
+            }
             if admission == crate::RedrawAdmission::Picture && !ready {
                 return Ok(());
+            }
+        } else if movie_owns_picture
+            && let Some(runtime) = &self.runtime
+            && (self.presenter.native_video_active() || runtime.slot().native_fifo())
+        {
+            // Native OnPaint dependencies still execute while the movie owns
+            // the GUI. Discarding these packets would lose retained S history.
+            self.presenter.present(
+                state.surface.render_state(),
+                runtime.slot(),
+                runtime.epoch(),
+            );
+            self.presenter.hide_native_picture();
+            if let Some((tick, message)) = self.presenter.native_picture_failure()
+                && !matches!(runtime.game_status().phase, PlaybackPhase::Failed { .. })
+            {
+                let _ =
+                    runtime.fail_native_picture(self.presenter.epoch(), tick, message.to_owned());
             }
         }
         if !self.deferred_boot_picture.is_empty() && self.presenter.uploaded_tick() == Some(0) {
@@ -2251,10 +2404,10 @@ impl Game {
                             });
                         });
                     } else if !self.logo_visible && let Some(texture) = self.presenter.texture() {
-                        let target = crate::geometry_view::CaptureTarget::default();
-                        let content=crate::picture_placement::content_rect(target.width,target.height,ratio).ok();
+                        let target = self.presenter.display_dimensions();
+                        let content=self.presenter.display_content_rect(ratio);
                         ui.scope_builder(egui::UiBuilder::new().max_rect(picture),|ui| {
-                            crate::picture_placement::show(ui,texture,[target.width,target.height],picture.size(),ratio,content,egui::Sense::hover());
+                            crate::picture_placement::show(ui,texture,target,picture.size(),ratio,content,egui::Sense::hover());
                         });
                     }
                     if self.logo_visible && let Some(logo) = &self.logo {
@@ -2314,6 +2467,7 @@ impl Game {
                                 audio_language_status: self.settings_audio_status.as_deref(),
                                 message_font_supported: self.normal_save_build.is_none_or(|build|
                                     lycoris_render::font_glyphs::switchable(build).is_ok()),
+                                vibration_available,
                                 error: self.controller_error.as_deref(),
                             });
                     });
@@ -2333,6 +2487,16 @@ impl Game {
                 egui::Area::new(egui::Id::new("lycostate-status"))
                     .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 12.0))
                     .show(&ctx, |ui| { egui::Frame::popup(ui.style()).show(ui, |ui| { ui.label(message); }); });
+            }
+            if let Some(message) = self.playtest.status_text() {
+                egui::Area::new(egui::Id::new("playtest-status"))
+                    .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
+                    .show(&ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_max_width(420.0);
+                            ui.small(message);
+                        });
+                    });
             }
             let settings_corner=egui::Rect::from_min_max(egui::pos2(root.max_rect().right()-120.0,root.max_rect().top()),egui::pos2(root.max_rect().right(),root.max_rect().top()+48.0));
             if self.source.is_some() && !self.settings_session.is_some() && ctx.input(|i|i.pointer.hover_pos().is_some_and(|p|settings_corner.contains(p))) {
@@ -2408,7 +2572,37 @@ impl Game {
                 .includes_picture(&primitives, output.pixels_per_point, texture)
         });
         let saved_before = state.surface.saved_capture_ticks().len();
-        let paint_seconds = state.surface.paint(
+        // The window PNG includes egui scaling and application chrome. This
+        // opt-in witness reads the same retained native H before the ensuing
+        // paint can admit VSync; it never prepares or recopies a picture.
+        if included
+            && capture_armed
+            && !settings_first_paint
+            && menu_picture.is_none()
+            && self.settings_session.is_none()
+            && field_save_texture.is_none()
+            && !movie_owns_picture
+            && self.presenter.native_video_active()
+            && let Some(tick) = self.presenter.uploaded_tick()
+            && let Some(index) = self
+                .native_history_captures
+                .iter()
+                .position(|request| request.tick == tick)
+        {
+            let request = self.native_history_captures.remove(index);
+            let epoch = self.presenter.epoch();
+            eprintln!(
+                "verification.native-history tick={tick} epoch={epoch} packet_dropped={}",
+                self.runtime
+                    .as_ref()
+                    .map_or(0, |runtime| runtime.slot().dropped())
+            );
+            self.presenter.capture = Some((tick, request.path));
+            self.presenter.capture_after_epoch = Some(epoch);
+            self.presenter
+                .capture_tick(state.surface.render_state(), epoch, tick);
+        }
+        let paint_result = state.surface.paint(
             frame,
             output.pixels_per_point,
             &primitives,
@@ -2418,6 +2612,48 @@ impl Game {
                     && (capture_armed || menu_picture.is_some() || settings_picture.is_some())
                     && !settings_first_paint
             }),
+        );
+        let manual_readback = state.surface.take_manual_readback();
+        // A verification file can fail after this surface was already presented.
+        // Consume its manual readback now, while its picture metadata is current.
+        let presented = state.surface.take_presentation().is_some();
+        let native_picture_tick = (included
+            && menu_picture.is_none()
+            && self.settings_session.is_none()
+            && field_save_texture.is_none()
+            && self.runtime.is_some())
+        .then(|| self.presenter.uploaded_tick())
+        .flatten();
+        let picture_kind = if self.settings_session.is_some() {
+            "application_settings"
+        } else if self.title_load_menu.is_some() {
+            "title_load_menu"
+        } else if field_save_texture.is_some() {
+            "field_save_menu"
+        } else if movie_included {
+            "movie"
+        } else if native_picture_tick.is_some() {
+            "native"
+        } else {
+            "application"
+        };
+        let next_frame = self.frames.saturating_add(1);
+        let paint_seconds = playtest::finish_surface_paint(
+            &mut self.playtest,
+            &mut self.frames,
+            presented,
+            manual_readback,
+            playtest::PresentedMoment {
+                context: playtest_context,
+                frame: next_frame,
+                picture_tick: native_picture_tick,
+                movie_frame: movie_picture
+                    .filter(|_| movie_included)
+                    .map(|(frame, _)| frame),
+                picture_kind: picture_kind.into(),
+                native_picture_epoch: native_picture_tick.map(|_| self.presenter.epoch()),
+            },
+            paint_result,
         )?;
         if self.capture_title_return
             && self.title_return_capture_armed
@@ -2439,6 +2675,17 @@ impl Game {
             );
         }
         if self.field_mode && state.surface.saved_capture_ticks().len() > saved_before {
+            if let Some(runtime) = &self.runtime {
+                let audio = runtime.audio_counters();
+                eprintln!(
+                    "verification.field.audio picture_tick={:?} sample_tick={} attached={} muted={} {}",
+                    picture.map(|(tick, _)| tick),
+                    runtime.game_status().tick.0,
+                    audio.attached,
+                    audio.muted,
+                    audio.summary()
+                );
+            }
             if let Some((sample_tick, seed)) = self
                 .runtime
                 .as_ref()
@@ -2595,9 +2842,8 @@ impl ApplicationHandler for Game {
                     )
                     .map_err(|e| e.to_string())?,
             );
-            let (mut surface, selection) = crate::backend_selection::select(
-                crate::backend_selection::BackendRequest::Auto,
-                |backend| {
+            let (mut surface, selection) =
+                crate::backend_selection::select(self.backend, |backend| {
                     let mut setup =
                         WgpuSetupCreateNew::from_display_handle(events.owned_display_handle());
                     setup.instance_descriptor.backends = backend.wgpu_backends();
@@ -2643,9 +2889,8 @@ impl ApplicationHandler for Game {
                         self.captures.clone(),
                         false,
                     ))
-                },
-            )
-            .map_err(|error| error.to_string())?;
+                })
+                .map_err(|error| error.to_string())?;
             if !self.settings_captures.is_empty() || !self.load_menu_captures.is_empty() {
                 surface.reserve_verification_captures()?;
             }
@@ -2733,10 +2978,16 @@ impl ApplicationHandler for Game {
             self.ui_redraw_pending = true;
         }
         match event {
-            WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::CloseRequested => {
+                self.stop_motor_output(true);
+                events.exit();
+            }
             WindowEvent::Resized(size) => state.surface.resize(size.width, size.height),
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                if !focused {
+                    self.stop_motor_output(false);
+                }
                 self.input_release_gate.block();
                 if !focused {
                     self.keyboard = 0;
@@ -2833,6 +3084,15 @@ impl ApplicationHandler for Game {
         }
     }
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        if let Some(state) = &self.window
+            && let Err(error) = state.surface.check_device()
+        {
+            self.error = Some(error);
+            self.stop_motor_output(true);
+            events.exit();
+            return;
+        }
+        self.sync_motor_output();
         if let Some(result) = self
             .picker
             .as_mut()
@@ -2866,6 +3126,7 @@ impl ApplicationHandler for Game {
         self.poll_normal_save();
         self.pause_if_needed();
         self.poll_playback();
+        self.poll_playtest();
         self.poll_field_save_menu();
         self.poll_settings();
         if self.settings_exit_after_return && self.settings_return_verified {
@@ -2887,7 +3148,7 @@ impl ApplicationHandler for Game {
                 self.presenter.uploaded_tick(),
                 self.runtime
                     .as_ref()
-                    .and_then(|runtime| runtime.slot().newest_due_tick()),
+                    .and_then(|runtime| self.presenter.ready_tick(runtime.slot())),
                 self.paused,
                 self.settings_session.is_some(),
                 self.runtime
@@ -3436,13 +3697,18 @@ impl ApplicationHandler for Game {
         }
         self.pad_delivery.pending.accumulate_sample(self.pad);
         if !self.state_io.paused()
+            && !self.state_io.automatic_snapshot_pending()
             && let Some(runtime) = &self.runtime
             && let Some(pad) = self.pad_delivery.next(runtime.epoch())
             && runtime.send(TransportCommand::Pad(pad)).is_ok()
         {
             self.pad_delivery.acknowledge(runtime.epoch(), pad);
         }
-        if self.source.is_some() && self.error.is_none() && !self.paused {
+        if self.source.is_some()
+            && self.error.is_none()
+            && !self.paused
+            && !self.state_io.automatic_snapshot_pending()
+        {
             if !self.field_mode
                 && self.boot.state() == BootState::TitleScript
                 && !self.movies.has_script_owner()
@@ -3593,6 +3859,7 @@ impl ApplicationHandler for Game {
             }
         }
         self.recover_failed_startup();
+        self.sync_motor_output();
         let admission = self.redraw_admission();
         if redraw_due(admission, now, self.next_ui_paint)
             && let Some(state) = &self.window
@@ -3602,6 +3869,14 @@ impl ApplicationHandler for Game {
         events.set_control_flow(ControlFlow::WaitUntil(
             now + crate::AudioPresentPacer::POLL_INTERVAL,
         ));
+    }
+    fn exiting(&mut self, _events: &ActiveEventLoop) {
+        self.stop_motor_output(true);
+    }
+}
+impl Drop for Game {
+    fn drop(&mut self) {
+        self.stop_motor_output(true);
     }
 }
 pub(crate) fn run() -> ExitCode {
@@ -3618,7 +3893,12 @@ pub(crate) fn run() -> ExitCode {
         eprintln!("game: --cross-release-tick must exceed --cross-tick");
         return ExitCode::FAILURE;
     }
-    for capture in game.captures.iter().chain(game.settings_captures.iter()) {
+    for capture in game
+        .captures
+        .iter()
+        .chain(game.settings_captures.iter())
+        .chain(game.native_history_captures.iter())
+    {
         if (capture.tick == 0 && game.captures.iter().any(|item| item.path == capture.path))
             || capture.path.exists()
             || capture.path.with_extension("json").exists()
@@ -3637,6 +3917,8 @@ pub(crate) fn run() -> ExitCode {
         }
     }
     let result = EventLoop::new().and_then(|events| events.run_app(&mut game));
+    game.stop_motor_output(true);
+    game.finish_playtest_on_exit();
     crate::metrics::cadence_probe::flush();
     if let Err(error) = result {
         eprintln!("game: {error}");
@@ -3655,7 +3937,7 @@ pub(crate) fn run() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    if let Some(error) = game.error {
+    if let Some(error) = &game.error {
         eprintln!("game: {error}");
         ExitCode::FAILURE
     } else {
@@ -3697,6 +3979,8 @@ impl Game {
             ApplicationAction::SaveState => self.begin_state_save(),
             ApplicationAction::LoadState => self.begin_state_load(),
             ApplicationAction::Pause => self.toggle_state_pause(),
+            ApplicationAction::TogglePlaytest => self.toggle_playtest(),
+            ApplicationAction::MarkPlaytestMoment => self.mark_playtest_issue(),
             ApplicationAction::Fullscreen => {
                 self.settings.fullscreen = !self.settings.fullscreen;
                 if let Some(service) = &mut self.settings_service {

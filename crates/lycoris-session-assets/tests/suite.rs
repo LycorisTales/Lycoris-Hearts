@@ -68,3 +68,13 @@ mod adjacency_source;
 mod warp_source;
 
 mod debug_tools;
+
+mod playtest_antialias;
+mod playtest_bgm;
+mod playtest_bgm_work;
+mod playtest_fall_actor;
+mod playtest_script_particle;
+mod playtest_vibration;
+mod playtest_voice;
+
+mod playtest_reward;

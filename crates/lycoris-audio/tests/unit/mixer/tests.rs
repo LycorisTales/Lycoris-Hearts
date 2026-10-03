@@ -47,3 +47,31 @@ fn a_key_on_for_a_missing_bank_retires_the_slot_without_panicking() -> io::Resul
     assert_eq!(mixer.sounding(), 0);
     Ok(())
 }
+
+#[test]
+fn keyoff_release_keeps_source_referenced_until_the_mixer_retires_it() {
+    let mut mixer = Mixer::new(48, 800);
+    let key = VoiceKeyOn {
+        body_bank: 9,
+        body_start: 0,
+        pitch: 0x0801,
+        adsr1: 0x053f,
+        adsr2: 0x5fc3,
+        voll: 0x3fff,
+        volr: 0x3fff,
+    };
+    mixer.voices[3] = Some(crate::voice::Voice::key_on(key));
+    assert!(mixer.references_bank(9));
+    let mut before = Vec::new();
+    mixer.fold_future(&mut |word| before.push(word));
+    mixer.apply(&[VoiceEvent::KeyOff { voice: 3 }]);
+    assert!(
+        mixer.references_bank(9),
+        "keyoff alone must not release body ownership"
+    );
+    let mut after = Vec::new();
+    mixer.fold_future(&mut |word| after.push(word));
+    assert_ne!(before, after);
+    mixer.apply(&[VoiceEvent::Stolen { voice: 3 }]);
+    assert!(!mixer.references_bank(9));
+}

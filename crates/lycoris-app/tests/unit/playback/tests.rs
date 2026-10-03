@@ -6,6 +6,20 @@ mod debug_room;
 mod guard_dialogue;
 #[path = "tests/phonobox.rs"]
 mod phonobox;
+#[path = "tests/playtest_bgm.rs"]
+mod playtest_bgm;
+#[path = "tests/playtest_camp_use.rs"]
+mod playtest_camp_use;
+#[path = "tests/playtest_cursor.rs"]
+mod playtest_cursor;
+#[path = "tests/playtest_particle.rs"]
+mod playtest_particle;
+#[path = "tests/playtest_replay.rs"]
+mod playtest_replay;
+#[path = "tests/playtest_visual.rs"]
+mod playtest_visual;
+#[path = "tests/playtest_voice.rs"]
+mod playtest_voice;
 
 fn route_fixture(name: &str) -> io::Result<PathBuf> {
     let root = std::env::var_os("LYCORIS_APP_REFERENCES")
@@ -2827,6 +2841,64 @@ fn only_the_current_explicit_capture_hold_bypasses_audio_collection() -> Result<
 }
 
 #[test]
+fn native_packet_fifo_drains_predecessors_through_capture_and_retained_draw() -> Result<(), String>
+{
+    let sets = Arc::new(FrameBufferSets::new(3));
+    let slot = PacketSlot::new(Arc::clone(&sets));
+    let mut visual = lycoris_engine::world::global_visual::GlobalVisualState::default();
+    visual
+        .install_virtual_gs(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)
+        .map_err(|error| error.to_string())?;
+    for tick in [1, 2] {
+        let mut packet = sets.acquire().ok_or("native packet set missing")?;
+        packet.epoch = 7;
+        packet.tick = Tick(tick);
+        packet.global_visual = visual.clone();
+        assert!(slot.publish(packet, Instant::now()).is_none());
+    }
+    assert!(slot.native_fifo());
+    assert!(
+        !slot.refresh_for_held_picture(7, Tick(3)),
+        "full FIFO must await predecessor consumption"
+    );
+    assert!(
+        !slot.discard_due_unheld_picture(),
+        "a movie cannot erase an ordinary retained S dependency"
+    );
+    let first = slot
+        .take_matching(CollectionEligibility::Exact {
+            epoch: 7,
+            tick: Tick(3),
+        })
+        .ok_or("first retained predecessor missing")?;
+    assert_eq!(first.tick, Tick(1));
+    let retained = RetainedPicture::new(first, Arc::clone(&sets));
+    let mut target = sets.acquire().ok_or("third native packet set missing")?;
+    target.epoch = 7;
+    target.tick = Tick(3);
+    target.global_visual = visual;
+    assert!(slot.publish(target, Instant::now()).is_none());
+    assert!(
+        sets.acquire().is_none(),
+        "the previous prepared list owns its buffer until Draw/retirement"
+    );
+    for tick in [2, 3] {
+        let packet = slot
+            .take_matching(CollectionEligibility::Exact {
+                epoch: 7,
+                tick: Tick(3),
+            })
+            .ok_or("held dependency missing")?;
+        assert_eq!(packet.tick, Tick(tick));
+        sets.release(packet);
+    }
+    assert_eq!(slot.dropped(), 0);
+    drop(retained);
+    assert_eq!(sets.free_sets(), 3);
+    Ok(())
+}
+
+#[test]
 fn only_a_first_picture_from_the_current_successful_seek_bypasses_audio() -> Result<(), String> {
     let sets = Arc::new(FrameBufferSets::new(3));
     let clock = SampleClockTimeline::new(48_000, "seek picture fixture".to_owned());
@@ -2884,6 +2956,7 @@ fn only_a_first_picture_from_the_current_successful_seek_bypasses_audio() -> Res
 #[test]
 fn a_reset_packet_keeps_its_capacity() {
     let mut packet = FramePacket::default();
+    packet.accuracy_preview = true;
     packet.diagnostics.push("one".to_owned());
     packet.overlay.open_windows.push(7);
     packet.dissolve = Some(lycoris_engine::fade::DissolveFrame {
@@ -2893,6 +2966,10 @@ fn a_reset_packet_keeps_its_capacity() {
     });
     let capacity = packet.diagnostics.capacity();
     packet.reset();
+    assert!(
+        !packet.accuracy_preview,
+        "a reused packet inherited Preview admission"
+    );
     assert!(packet.diagnostics.is_empty());
     assert!(packet.overlay.open_windows.is_empty());
     assert!(packet.dissolve.is_none());

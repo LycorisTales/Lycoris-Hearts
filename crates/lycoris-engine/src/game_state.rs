@@ -186,6 +186,14 @@ impl ConfigState {
         &self.bytes
     }
 
+    /// Native config byte0 bit0; every other configuration bit is retained.
+    pub fn vibration_enabled(&self) -> bool {
+        self.bytes[0] & 1 != 0
+    }
+    pub fn set_vibration_enabled(&mut self, enabled: bool) {
+        self.bytes[0] = (self.bytes[0] & !1) | u8::from(enabled);
+    }
+
     #[must_use]
     pub fn dialogue_mode(&self) -> DialogueMode {
         DialogueMode::from_native_bits(self.bytes[0] >> 4)

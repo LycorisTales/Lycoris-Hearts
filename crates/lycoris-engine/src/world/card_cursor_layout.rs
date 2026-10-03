@@ -1,4 +1,6 @@
-use super::camp_cursor_layout::CursorObject;
+use super::camp_cursor_layout::{
+    CursorObject, cursor_layout_source_digest, cursor_member_map_bytes, cursor_paf_heap_bytes,
+};
 use crate::message::{camp_windows as law, window::WindowProcessState};
 use lycoris_formats::paf::{self, Paf, PafArchive};
 use std::{collections::BTreeMap, io};
@@ -7,6 +9,7 @@ use std::{collections::BTreeMap, io};
 pub struct CardCursorLayout {
     members: BTreeMap<u16, Paf>,
     aliases: Vec<i16>,
+    source_digest: [u8; 32],
 }
 
 impl CardCursorLayout {
@@ -39,7 +42,29 @@ impl CardCursorLayout {
                 }
             })
             .collect::<io::Result<_>>()?;
-        Ok(Self { members, aliases })
+        Ok(Self {
+            members,
+            aliases,
+            source_digest: cursor_layout_source_digest(
+                archive,
+                b"lycoris-paf8-card-cursor-layout-v1\0",
+            ),
+        })
+    }
+    pub(crate) fn source_digest(&self) -> &[u8; 32] {
+        &self.source_digest
+    }
+    /// Each checkpoint conservatively charges the complete shared geometry.
+    pub(crate) fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + 2 * std::mem::size_of::<usize>()
+            + cursor_member_map_bytes::<Paf>(self.members.len())
+            + self.aliases.capacity() * std::mem::size_of::<i16>()
+            + self
+                .members
+                .values()
+                .map(cursor_paf_heap_bytes)
+                .sum::<usize>()
     }
     fn revise(&self, id: u16, wide: bool) -> u16 {
         if wide
@@ -141,7 +166,7 @@ impl CardCursorLayout {
                     ItemSelectFocus as Focus, ItemSelectKind, ItemSelectPhase as Phase,
                 };
                 let state = window.publish();
-                if state.phase != Phase::Active {
+                if state.phase != Phase::Active || state.detail.is_some() {
                     return Ok(None);
                 }
                 let shop = state.kind == ItemSelectKind::Shop;

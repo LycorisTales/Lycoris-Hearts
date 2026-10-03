@@ -3,7 +3,13 @@
 //!
 //! The session supplies height and line-crossing queries through its asset
 //! provider. This adapter reports an unanswered lookup as "no landscape".
-use super::EventAssets;
+use super::{
+    EventAssets,
+    fall_ground::{
+        BackgroundPayload, BackgroundQueryState, BackgroundWrite, GroundAdmission, GroundBinding,
+        GroundSourceIdentity,
+    },
+};
 use crate::movement::{CrossSegment, GroundHit, GroundQuery};
 use std::io;
 
@@ -12,6 +18,9 @@ pub struct AssetGround<'a> {
     assets: &'a mut dyn EventAssets,
     map: Option<u32>,
     landscape: bool,
+    background_query: Option<BackgroundQueryState>,
+    qualified_absence: bool,
+    absence_source: Option<GroundSourceIdentity>,
     #[cfg(feature = "step2-debug")]
     debug_walk_freely: bool,
     /// Lookups the provider did not answer.
@@ -27,12 +36,47 @@ impl<'a> AssetGround<'a> {
             assets,
             map,
             landscape,
+            background_query: None,
+            qualified_absence: false,
+            absence_source: None,
             #[cfg(feature = "step2-debug")]
             debug_walk_freely: false,
             height_misses: 0,
             cross_misses: 0,
             height_hits: 0,
         }
+    }
+
+    pub fn with_background_query(
+        assets: &'a mut dyn EventAssets,
+        map: Option<u32>,
+        binding: GroundBinding,
+        state: BackgroundQueryState,
+    ) -> Self {
+        let admission = if !binding.enabled() {
+            Some(GroundAdmission::Disabled)
+        } else if binding.resource.map(|resource| resource.map) == map {
+            assets.prepared_ground_admission(binding).ok()
+        } else {
+            None
+        };
+        let absence_source = if admission == Some(GroundAdmission::Absent) {
+            assets.prepared_ground_identity(binding).ok().flatten()
+        } else {
+            None
+        };
+        let mut query = Self::new(assets, map);
+        if let Some(admission) = admission {
+            query.landscape = matches!(admission, GroundAdmission::Enabled { .. });
+            query.qualified_absence = !query.landscape;
+        }
+        query.background_query = Some(state);
+        query.absence_source = absence_source;
+        query
+    }
+
+    pub fn background_query(&self) -> Option<&BackgroundQueryState> {
+        self.background_query.as_ref()
     }
 
     /// Debug GetCrossVector288124..190 clears the destination rejection
@@ -50,7 +94,26 @@ impl<'a> AssetGround<'a> {
 
 impl GroundQuery for AssetGround<'_> {
     fn height(&mut self, point: [f32; 3]) -> io::Result<GroundHit> {
-        let hit = match self.assets.ground_height(self.map, point)? {
+        let full = self.assets.native_ground_height(self.map, point)?;
+        let answer = if let Some(full) = full {
+            if let Some(state) = &mut self.background_query {
+                state.apply(full.cache_write, full.source);
+            }
+            match full.cache_write {
+                BackgroundWrite::Replace(payload) => Some(GroundHit {
+                    height: full.height,
+                    accepted: payload.accepted(),
+                    payload: payload.words_1430_145f[0],
+                    group: payload.selector(),
+                    land_event: payload.words_1430_145f[1],
+                    camera_payload: payload.words_1430_145f[2],
+                }),
+                BackgroundWrite::Preserve => None,
+            }
+        } else {
+            self.assets.ground_height(self.map, point)?
+        };
+        let hit = match answer {
             Some(hit) => {
                 self.height_hits = self.height_hits.saturating_add(1);
                 hit
@@ -69,6 +132,16 @@ impl GroundQuery for AssetGround<'_> {
         };
         #[cfg(feature = "step2-debug")]
         let hit = if self.debug_walk_freely {
+            // Debug288138..144 writes the shared cache after GetHeight.
+            // A partial legacy GroundHit cannot initialize the other words.
+            if let Some(payload) = self
+                .background_query
+                .as_mut()
+                .and_then(|state| state.payload.as_mut())
+            {
+                payload.rejected_14e0 = 0;
+                payload.words_1430_145f[0] &= !0x80;
+            }
             GroundHit {
                 accepted: true,
                 payload: hit.payload & !0x80,
@@ -95,5 +168,17 @@ impl GroundQuery for AssetGround<'_> {
 
     fn has_landscape(&self) -> bool {
         self.landscape
+    }
+
+    fn absent_cross(&mut self) -> io::Result<()> {
+        if self.qualified_absence
+            && let Some(state) = &mut self.background_query
+        {
+            state.apply(
+                BackgroundWrite::Replace(BackgroundPayload::reset(false)),
+                self.absence_source,
+            );
+        }
+        Ok(())
     }
 }

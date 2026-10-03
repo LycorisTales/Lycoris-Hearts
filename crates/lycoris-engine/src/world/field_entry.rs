@@ -46,6 +46,7 @@ impl World {
         self.initialize_person_records();
         self.policy.hero_loaded_at_entry = true;
 
+        self.initialize_field_effect_resources(assets)?;
         self.hero_loading(assets)?;
         self.settle_entry_shared_models(assets)?;
         self.entry_context.set_map(u16::try_from(map).map_err(|_| {
@@ -128,6 +129,7 @@ impl World {
         let _ = assets.chara_put_groups()?;
         self.initialize_person_records();
         self.policy.hero_loaded_at_entry = true;
+        self.initialize_field_effect_resources(assets)?;
         self.hero_loading(assets)?;
         self.settle_entry_shared_models(assets)?;
         self.field_active = true;
@@ -194,6 +196,9 @@ impl World {
             if let Some(hero) = self.actors.get_mut(id) {
                 hero.anim.set_root_delta([0.0; 3]);
                 hero.animation.root_delta = [0.0; 3];
+                hero.animation.root_delta_world_space = false;
+                hero.animation.root_delta_native_frame = false;
+                super::fall_control::clear_actor_fall(hero);
             }
         }
         //274B94..274C08 resets capture, life1 + forever bit7, and disables

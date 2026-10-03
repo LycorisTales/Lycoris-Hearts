@@ -2,6 +2,7 @@
 //! Geometry follows each retained window's existing authored tracks; cursor
 //! coordinates and orbit history belong to `CampCursor`, never the renderer.
 use super::game_mode::{CampCursorPoint, CampMenu};
+use crate::cursor_orbit::native_cursor_position;
 use lycoris_formats::paf::{self, Paf, PafArchive, Primitive};
 use std::{collections::BTreeMap, io, sync::Arc};
 
@@ -16,7 +17,7 @@ pub struct CursorObject {
 impl CursorObject {
     pub fn from_primitive(primitive: &Primitive, offset: [i16; 2]) -> Option<Self> {
         let [x, y] = primitive.position?;
-        Some(Self {
+        let object = Self {
             position: [x.wrapping_add(offset[0]), y.wrapping_add(offset[1])],
             size: primitive.size?,
             scale: primitive.scale.unwrap_or([1.0; 2]),
@@ -24,7 +25,10 @@ impl CursorObject {
                 .depth
                 .and_then(|v| u16::try_from(v).ok())
                 .unwrap_or(869),
-        })
+        };
+        (object.scale.into_iter().all(f32::is_finite)
+            && native_cursor_position(object.float_target()).is_some())
+        .then_some(object)
     }
     /// USA31FC88..31FCF4 keeps the scaled height in float until the final
     /// SetCursorPosition31F898/31F8A8 `cvt.w.s` stores signed halfwords.
@@ -34,9 +38,8 @@ impl CursorObject {
             f32::from(self.position[1]) + f32::from(self.size[1]) * self.scale[1] - 5.0,
         ]
     }
-    pub fn target(&self) -> [i16; 2] {
-        self.float_target()
-            .map(|v| v.round_ties_even() as i32 as i16)
+    pub fn target(&self) -> Option<[i16; 2]> {
+        native_cursor_position(self.float_target())
     }
 }
 
@@ -44,6 +47,7 @@ impl CursorObject {
 pub struct CampCursorLayout {
     members: BTreeMap<u16, Arc<Paf>>,
     aliases: Vec<i16>,
+    source_digest: [u8; 32],
 }
 
 impl CampCursorLayout {
@@ -55,8 +59,8 @@ impl CampCursorLayout {
             182, 190, 192, 210, 212, 216, 218, 250, 252, 254, 258, 260, 262, 280, 290, 292, 512,
         ];
         for id in ids.into_iter().chain([
-            86, 88, 92, 128, 129, 134, 135, 136, 370, 374, 376, 378, 380, 556, 558, 562, 564, 568,
-            569, 570, 714, 715, 716, 717, 530, 532, 296, 298, 316,
+            86, 88, 92, 94, 128, 129, 134, 135, 136, 256, 458, 370, 374, 376, 378, 380, 556, 558,
+            562, 564, 568, 569, 570, 714, 715, 716, 717, 530, 532, 296, 298, 316,
         ]) {
             if let Some(member) = archive.member(usize::from(id), &paf::Limits::default())? {
                 members.insert(id, Arc::new(member));
@@ -72,10 +76,42 @@ impl CampCursorLayout {
                 }
             })
             .collect::<io::Result<_>>()?;
-        Ok(Self { members, aliases })
+        Ok(Self {
+            members,
+            aliases,
+            source_digest: cursor_layout_source_digest(
+                archive,
+                b"lycoris-paf5-camp-cursor-layout-v1\0",
+            ),
+        })
+    }
+    pub(crate) fn source_digest(&self) -> &[u8; 32] {
+        &self.source_digest
+    }
+    /// Each checkpoint conservatively charges the complete shared geometry.
+    pub(crate) fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + 2 * std::mem::size_of::<usize>()
+            + cursor_member_map_bytes::<Arc<Paf>>(self.members.len())
+            + self.aliases.capacity() * std::mem::size_of::<i16>()
+            + self
+                .members
+                .values()
+                .map(|member| {
+                    std::mem::size_of::<Paf>()
+                        + 2 * std::mem::size_of::<usize>()
+                        + cursor_paf_heap_bytes(member)
+                })
+                .sum::<usize>()
     }
     fn member(&self, id: u16) -> Option<&Paf> {
         self.members.get(&id).map(Arc::as_ref)
+    }
+    pub(super) fn use_member(&self, id: u16) -> Option<Arc<Paf>> {
+        self.members.get(&id).cloned()
+    }
+    pub(super) fn use_alias(&self, id: u16, wide: bool) -> i16 {
+        self.alias(id, wide)
     }
     fn member_for(&self, id: u16, wide: bool) -> Option<&Paf> {
         if wide && let Some(member) = self.member(id + 1).filter(|p| p.duration != u16::MAX) {
@@ -97,13 +133,56 @@ impl CampCursorLayout {
     fn object(&self, plate: &Paf, index: usize, offset: [i16; 2]) -> Option<CursorObject> {
         CursorObject::from_primitive(plate.evaluate(0.0, [0, 0]).primitives.get(index)?, offset)
     }
-    fn offset(&self, id: u16, clock: f32) -> Option<[i16; 2]> {
+    /// These complete source tracks apply the same relative position key to
+    /// every live primitive. GXClear starts their retained displacement at0;
+    /// the first authored key is at1, independently of the parent plate.
+    fn relative_displacement(&self, id: u16, clock: f32) -> Option<[i16; 2]> {
+        let primitives = match id {
+            216 | 218 => 10,
+            296 | 298 => 25,
+            _ => return None,
+        };
+        if !clock.is_finite() || clock < 0.0 {
+            return None;
+        }
         let member = self.member(id)?;
-        member
-            .evaluate(clock.min(f32::from(member.duration)), [0, 0])
-            .primitives
-            .first()?
-            .position
+        if member.duration != 9 || member.primitive_count != primitives || member.blocks.len() != 8
+        {
+            return None;
+        }
+        let mut displacement = Primitive {
+            position: Some([0, 0]),
+            ..Primitive::default()
+        };
+        let reached = clock.min(f32::from(member.duration));
+        for (index, block) in member.blocks.iter().enumerate() {
+            if usize::from(block.timestamp) != index + 1
+                || block.record_count != primitives
+                || block.records.len() != usize::from(primitives)
+            {
+                return None;
+            }
+            let first = block.records.first()?.commands.first()?;
+            for (primitive, record) in block.records.iter().enumerate() {
+                let command = record.commands.first()?;
+                if usize::from(record.primitive) != primitive
+                    || record.commands.len() != 1
+                    || record.mask != 0x20
+                    || command.slot != 2
+                    || command.field != paf::Field::Position
+                    || command.kind != paf::CommandKind::Relative(2)
+                    || command.operand.len() != 4
+                    || command.pair_i16().is_none()
+                    || command.operand != first.operand
+                {
+                    return None;
+                }
+            }
+            if f32::from(block.timestamp) <= reached {
+                paf::apply_command(&mut displacement, first, [0, 0]);
+            }
+        }
+        displacement.position
     }
 
     /// Apply source callbacks to retained windows, then run each window's
@@ -355,6 +434,9 @@ impl CampCursorLayout {
                     [self.alias(136, wide), 0],
                 )
             }
+            CampCursorPoint::ItemsUseCard(_)
+            | CampCursorPoint::ItemsUseAll
+            | CampCursorPoint::ItemsUseAsk(_) => menu.items_use.as_ref()?.point_object(point, wide),
             CampCursorPoint::LinkNavi(slot)
             | CampCursorPoint::LinkList(slot)
             | CampCursorPoint::LinkRank(slot) => {
@@ -429,11 +511,11 @@ impl CampCursorLayout {
         let mut offset = [self.alias(base, wide), 0];
         if matches!(point, CampCursorPoint::CommandRow(_)) {
             let list = child.list?;
-            let lift = self.offset(296, list.clock())?;
-            let drop = list
-                .exit_clock()
-                .and_then(|clock| self.offset(298, clock))
-                .unwrap_or([0, 0]);
+            let lift = self.relative_displacement(296, list.clock())?;
+            let drop = match list.exit_clock() {
+                Some(clock) => self.relative_displacement(298, clock)?,
+                None => [0, 0],
+            };
             for axis in 0..2 {
                 offset[axis] = offset[axis]
                     .wrapping_add(lift[axis])
@@ -446,9 +528,9 @@ impl CampCursorLayout {
         if !matches!(point, CampCursorPoint::EquipmentRow(_))
             && let Some(volty) = child.volty
         {
-            let lift = self.offset(216, volty.lift_clock())?;
+            let lift = self.relative_displacement(216, volty.lift_clock())?;
             let drop = match volty.drop_clock() {
-                Some(clock) => self.offset(218, clock)?,
+                Some(clock) => self.relative_displacement(218, clock)?,
                 None => [0, 0],
             };
             for axis in 0..2 {
@@ -459,6 +541,46 @@ impl CampCursorLayout {
         }
         self.object(&plate, index, offset)
     }
+}
+
+pub(super) fn cursor_layout_source_digest(archive: &PafArchive, domain: &[u8]) -> [u8; 32] {
+    let mut hash = lycoris_core::sha256::Sha256::new();
+    hash.update(domain);
+    hash.update(&archive.id.to_le_bytes());
+    hash.update(&archive.span.start.to_le_bytes());
+    hash.update(&archive.span.end.to_le_bytes());
+    hash.update(&(archive.bytes.len() as u64).to_le_bytes());
+    hash.update(&archive.bytes);
+    hash.finish()
+}
+
+pub(super) fn cursor_member_map_bytes<V>(members: usize) -> usize {
+    // Charge a generously padded full BTree node for every member. Sparse
+    // nodes and unused key/value slots must not disappear from the budget.
+    members.saturating_mul(16 * (std::mem::size_of::<(u16, V)>() + std::mem::size_of::<usize>()))
+}
+
+pub(super) fn cursor_paf_heap_bytes(member: &Paf) -> usize {
+    member.blocks.capacity() * std::mem::size_of::<paf::FrameBlock>()
+        + member
+            .blocks
+            .iter()
+            .map(|block| {
+                block.records.capacity() * std::mem::size_of::<paf::Record>()
+                    + block
+                        .records
+                        .iter()
+                        .map(|record| {
+                            record.commands.capacity() * std::mem::size_of::<paf::Command>()
+                                + record
+                                    .commands
+                                    .iter()
+                                    .map(|command| command.operand.capacity())
+                                    .sum::<usize>()
+                        })
+                        .sum::<usize>()
+            })
+            .sum::<usize>()
 }
 
 #[cfg(test)]

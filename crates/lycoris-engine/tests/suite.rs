@@ -18,6 +18,7 @@ mod audio_stop;
 mod background;
 mod background_colour_rate;
 mod background_visibility;
+mod bgm_session;
 mod camera_frame;
 mod camera_lens;
 mod camera_move_wait;
@@ -123,4 +124,5 @@ mod p05_party;
 mod p07_stand_routes;
 
 mod map_preloading;
+mod playtest2_field_routes;
 mod sc11_world;

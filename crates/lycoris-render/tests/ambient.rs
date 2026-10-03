@@ -11,6 +11,53 @@ use lycoris_render::{
 };
 use std::io;
 
+#[test]
+#[ignore = "requires original USA data in LYCORIS_GAME_PATH"]
+fn original_usa_754_direct_ambient_frame_preserves_signed_offset_controller_clamp() -> io::Result<()>
+{
+    use lycoris_formats::{
+        source::{DEFAULT_READ_LIMIT, open_source},
+        vfs,
+    };
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH is required"))?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut files = vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    let bytes = files.read(&"960/4~0".parse().map_err(io::Error::other)?)?;
+    let mut hash = lycoris_core::sha256::Sha256::new();
+    hash.update(&bytes);
+    assert_eq!(
+        hash.finish_hex(),
+        "b1f3b2fdc551af1abacacb46b6b566f7d98a31b11067f52cc2d60f99d897f7eb"
+    );
+    let direct = ambient::sample_channels_at_frame(
+        Some(&bytes),
+        65536,
+        lycoris_formats::fas::Limits::default(),
+        -85.0,
+    )?
+    .unwrap();
+    assert_eq!(direct.frame.to_bits(), (-85.0f32).to_bits());
+    assert!(direct.refusals.is_empty());
+    let expected = [0.705_322_56f32, 0.654_342_23, 0.532_773_55];
+    let colour = direct.colour.unwrap();
+    for lane in 0..3 {
+        assert!((colour[lane] - expected[lane]).abs() < 0.000_001);
+    }
+    // Labeled operand perturbation: signed-1 means -120, raw day35 -> -85.
+    // The viewer's old clock wrapper intentionally maps that input back to35.
+    let clock = ambient::sample_day_channels(
+        Some(&bytes),
+        65536,
+        lycoris_formats::fas::Limits::default(),
+        -85.0,
+    )?
+    .unwrap();
+    assert_ne!(clock.colour, direct.colour);
+    assert!(clock.frame >= 0.0);
+    Ok(())
+}
+
 fn record_bytes(colour: [f32; 3], kind_word: u32) -> Vec<u8> {
     let mut payload = vec![0u8; RECORD_BYTES];
     for (lane, value) in colour.iter().enumerate() {

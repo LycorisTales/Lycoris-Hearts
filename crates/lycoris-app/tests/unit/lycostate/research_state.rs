@@ -37,8 +37,15 @@ pub(crate) fn open_source_state(
 }
 
 pub(crate) fn replay_source_step(session: &mut PlaybackSession, target: u64) -> io::Result<()> {
+    replay_source_outcome(session, target).map(|_| ())
+}
+
+pub(crate) fn replay_source_outcome(
+    session: &mut PlaybackSession,
+    target: u64,
+) -> io::Result<Option<lycoris_engine::session::RunOutcome>> {
     match session.replay_transcript_step() {
-        Ok(_) => Ok(()),
+        Ok(outcome) => Ok(Some(outcome)),
         Err(error)
             if session.tick().0 == target
                 && error
@@ -46,21 +53,114 @@ pub(crate) fn replay_source_step(session: &mut PlaybackSession, target: u64) -> 
                     .starts_with("replay transcript digest mismatch") =>
         {
             eprintln!("SOURCE_STATE expected historical digest drift: {error}");
-            Ok(())
+            Ok(None)
         }
         Err(error) => Err(error),
     }
 }
 
+fn camp_owner(menu: &lycoris_engine::world::game_mode::CampMenu) -> Value {
+    serde_json::json!({
+        "active": menu.active,
+        "kind": menu.kind,
+        "page": format!("{:?}", menu.page),
+        "selection": menu.selection,
+        "entry_clock": menu.entry_clock(),
+        "child_rows_clock": menu.child_rows_clock(),
+        "cursor_point": format!("{:?}", menu.cursor_point()),
+        "cursor_frame": menu.cursor_frame(),
+        "status_party": menu.status_party.map(|party| serde_json::json!({
+            "selected": party.selected, "count": party.count,
+            "returning": party.returning, "entry_clock": party.entry_clock(),
+            "selection_clock": party.selection_clock(),
+        })),
+        "status_personal": menu.status_personal.map(|child| serde_json::json!({
+            "character": child.character, "focus": child.focus,
+            "returning": child.returning, "entry_clock": child.entry_clock(),
+            "focus_move": child.focus_move(),
+            "section_exit_clock": child.sections_exit_clock(),
+            "section_rebuild_clock": child.sections_rebuild_clock(),
+            "switch_target": format!("{:?}", child.switch_target),
+            "rebuilt_target": format!("{:?}", child.rebuilt_target),
+            "rebuild_countdown": child.rebuild_countdown,
+            "info": ([child.info.active, child.info.departing].map(|window| window.map(|window| {
+                serde_json::json!({"message": format!("{:?}", window.message),
+                    "entry_clock": window.entry_clock(), "exit_clock": window.exit_clock(),
+                    "alpha": window.alpha})
+            }))),
+            "tec": child.tec.map(|tec| serde_json::json!({
+                "row": tec.row, "working": tec.list_working,
+                "clock": tec.list_clock(), "exit_clock": tec.list_exit_clock(),
+            })),
+            "equipment": child.equipment.map(|equipment| serde_json::json!({
+                "slot": equipment.slot, "kind": equipment.kind,
+                "selected": equipment.selected, "count": equipment.count,
+                "working": equipment.working, "clock": equipment.clock(),
+                "exit_clock": equipment.exit_clock(),
+                "detail_clock": equipment.detail_bits.map(f32::from_bits),
+                "detail_exit_clock": equipment.detail_exit_bits.map(f32::from_bits),
+            })),
+            "list": child.list.map(|list| serde_json::json!({
+                "skills": list.skills, "selected": list.selected, "count": list.count,
+                "clock": list.clock(), "exit_clock": list.exit_clock(),
+            })),
+        })),
+    })
+}
+
 pub(crate) fn observation(session: &PlaybackSession) -> Value {
     let world = session.world();
-    serde_json::json!({
+    // Diagnostics remain bounded even for an unusual selected-model tree.
+    // Source identity accompanies colour values so an all-one retained owner
+    // can be distinguished from an absent colour owner or a sampled track.
+    const MAX_COLOUR_ROWS: usize = 1024;
+    let actors = world.actors.iter().map(|actor| serde_json::json!({
+        "number": actor.number, "variant": actor.packed,
+        "id": format!("{:?}", actor.id), "file": format!("{:?}", actor.file),
+        "modelling_selector": actor.modelling_selector,
+        "action": actor.action, "data_attached": actor.data_attached,
+        "interaction_bounds": format!("{:?}", actor.interaction_bounds),
+        "position": actor.placement.position.as_array(),
+        "motion": actor.anim.running().map(|run| run.index),
+        "posture": format!("{:?}", actor.placement.posture),
+        "floor": format!("{:?}", actor.floor), "airborne": actor.ground_airborne_mask,
+        "clone_of": format!("{:?}", actor.clone_of),
+        "render": format!("{:?}", actor.render),
+        "attributes": format!("{:?}", actor.attributes),
+        "node_visibility": (0..actor.animation.applied.len()).filter_map(|node| {
+            let visibility = actor.animation.applied.object_fields(node)?.visibility_200?;
+            (visibility < 0.5).then(|| (node, actor.animation.applied.raw_name(node), visibility))
+        }).collect::<Vec<_>>(),
+        "movement": format!("{:?}", actor.movement),
+    })).collect::<Vec<_>>();
+    let mut value = serde_json::json!({
         "tick": session.tick().0,
         "map": world.map.displayed,
         "map_slots": world.map.slots.slots().iter().map(|slot| serde_json::json!({
             "map": slot.map, "status": slot.status, "flags": slot.flags,
             "resource": format!("{:?}", slot.resource),
         })).collect::<Vec<_>>(),
+        "camera": {
+            "frame": format!("{:?}", world.camera_system.frame),
+            "mode": world.camera_system.system.mode().as_byte(),
+            "rail_current": world.camera_system.rail_current,
+            "rail_forced": world.camera_system.rail_forced,
+            "rail_solve": format!("{:?}", world.camera_system.rail_solve),
+            "rail_transition": format!("{:?}", world.camera_system.rail_transition),
+        },
+        "object_animation": world.map.object_animation.frames.iter().map(|frame| {
+            serde_json::json!({"node": frame.node, "name": String::from_utf8_lossy(&frame.name),
+                "frame": frame.frame, "written": frame.written_this_run})
+        }).collect::<Vec<_>>(),
+        "map_animation": format!("{:?}", world.map.animation),
+        "field_control": {
+            "input_context": format!("{:?}", world.input_context()),
+            "talk_window_open": world.talk.runtime.window_open(),
+            "talk": format!("{:?}", world.talk.runtime),
+            "pending_mode": world.game_mode.pending,
+            "application_flags_176": world.application.flags_176,
+            "person_rebuild_stage": world.persons.rebuild_stage,
+        },
         "map_transition": format!("{:?}", world.map.transition),
         "time_transition": format!("{:?}", world.map.time_transition),
         "field_transition": format!("{:?}", world.field_transition),
@@ -73,32 +173,149 @@ pub(crate) fn observation(session: &PlaybackSession) -> Value {
                 "triggers": format!("{:?}", slot.triggers),
             })
         }).collect::<Vec<_>>(),
-        "actors": world.actors.iter().map(|actor| serde_json::json!({
-            "number": actor.number, "variant": actor.packed,
-            "position": actor.placement.position.as_array(),
-            "motion": actor.anim.running().map(|run| run.index),
-            "posture": format!("{:?}", actor.placement.posture),
-            "floor": format!("{:?}", actor.floor),
-            "airborne": actor.ground_airborne_mask,
-            "clone_of": format!("{:?}", actor.clone_of),
-            "render": format!("{:?}", actor.render),
-            "attributes": format!("{:?}", actor.attributes),
-            "node_visibility": (0..actor.animation.applied.len()).filter_map(|node| {
-                let value = actor.animation.applied.object_fields(node)?.visibility_200?;
-                (value < 0.5).then(|| (node, actor.animation.applied.raw_name(node), value))
-            }).collect::<Vec<_>>(),
-            "movement": format!("{:?}", actor.movement),
-        })).collect::<Vec<_>>(),
+        "actors": actors,
         "obi": format!("{:?}", world.messages.obi),
         "movie": format!("{:?}", world.movie.state()),
         "camp": format!("{:?}", world.game_mode.menu.status_personal),
+        "camp_owner": camp_owner(&world.game_mode.menu),
+        "camp_mode": {
+            "pending": world.game_mode.pending, "stage": world.game_mode.stage,
+            "save_environment_live": world.game_mode.save_environment_live,
+            "environment": world.game_mode.environment.as_ref().map(|environment| {
+                serde_json::json!({"map_halt": environment.map_halt,
+                    "display": format!("{:?}", environment.display),
+                    "camera_halted": environment.camera_halted,
+                    "scripts_halted": environment.scripts_halted})
+            }),
+        },
+        "pad": {"held": world.pad.held, "edge": world.pad.edge,
+            "run_input": format!("{:?}", world.run_input)},
+        "published_snapshot": session.history().newest_tick().and_then(|tick| {
+            session.history().peek(tick).map(|snapshot| serde_json::json!({
+                "tick": snapshot.tick.0,
+                "generation": snapshot.generation.0,
+                "camp": snapshot.camp_menu.as_ref().map(camp_owner),
+                "camp_presentation": snapshot.camp_presentation.is_some(),
+                "map": snapshot.map.displayed,
+                "map_display_visible": snapshot.map.visibility.display(0),
+                "map_environment_colour": snapshot.map.environment_colour,
+                "background_owner": format!("{:?}", snapshot.map.background_owner),
+                "message_window_open": snapshot.message.window_open(),
+                "windows": format!("{:?}", snapshot.messages.open_windows),
+                "fade": snapshot.fade,
+            }))
+        }),
         "windows": world.messages.windows.open_ids(),
         "window_input": world.messages.windows.accepting_input(),
         "fade": (0..3).map(|slot| world.fade.get(slot).map(|fade| {
             serde_json::json!({"working": fade.working(), "target": fade.target_color()})
         })).collect::<Vec<_>>(),
         "events": format!("{:?}", world.events()),
-    })
+    });
+    if let Some(rows) = value.get_mut("actors").and_then(Value::as_array_mut) {
+        for (actor, row) in world.actors.iter().zip(rows) {
+            let named = actor
+                .auto_rate
+                .named_rates()
+                .iter()
+                .take(MAX_COLOUR_ROWS)
+                .map(|row| {
+                    serde_json::json!({"node": row.node,
+                    "model_product": row.rates.colour_rate_product(),
+                    "transparency_product": row.rates.transparency_product(),
+                    "programmable_extra": row.rates.programmable_extra_rate()})
+                })
+                .collect::<Vec<_>>();
+            let rates = serde_json::json!({
+                "model_product": actor.auto_rate.colour_rate_product(),
+                "transparency_product": actor.auto_rate.transparency_product(),
+                "programmable_extra": actor.auto_rate.programmable_extra_rate(),
+                "named_count": actor.auto_rate.named_rates().len(), "named": named,
+            });
+            let colours = actor.animation.colours.as_ref().map(|state| {
+                let rows = state
+                    .layout
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(node, source)| {
+                        let target = state.renderer_node_binding(node).ok().flatten()?;
+                        let colour = state.values.renderers().get(target)?;
+                        Some(serde_json::json!({"node": node,
+                        "tree_offset": source.object.tree_offset, "tree_node": source.object.node,
+                        "name": String::from_utf8_lossy(&source.name).trim_end_matches('\0'),
+                        "destination": format!("{:?}", source.destination),
+                        "renderer": target, "value": colour.value, "written": colour.written}))
+                    })
+                    .take(MAX_COLOUR_ROWS)
+                    .collect::<Vec<_>>();
+                serde_json::json!({"model_node_count": state.layout.nodes.len(), "rows": rows})
+            });
+            if let Some(object) = row.as_object_mut() {
+                object.insert("source_colour_rates".into(), rates);
+                object.insert("source_object_colours".into(), serde_json::json!(colours));
+            }
+        }
+    }
+    let snapshot = session
+        .history()
+        .newest_tick()
+        .and_then(|tick| session.history().peek(tick));
+    if let (Some(snapshot), Some(published)) = (
+        snapshot,
+        value
+            .get_mut("published_snapshot")
+            .and_then(Value::as_object_mut),
+    ) {
+        let materials = snapshot.actors.iter().map(|actor| {
+            let node_rates = actor.node_colour_rates.iter().take(MAX_COLOUR_ROWS)
+                .map(|row| (row.node, row.value)).collect::<Vec<_>>();
+            let visibility = actor.node_visibility.iter().take(MAX_COLOUR_ROWS)
+                .map(|row| (row.node, row.value)).collect::<Vec<_>>();
+            let textures = actor.texture_modifiers.iter().take(MAX_COLOUR_ROWS)
+                .map(|row| format!("{row:?}")).collect::<Vec<_>>();
+            let palettes = actor.node_palette_morphs.iter().take(MAX_COLOUR_ROWS)
+                .map(|row| format!("{row:?}")).collect::<Vec<_>>();
+            serde_json::json!({
+                "id": format!("{:?}", actor.id), "number": actor.character,
+                "variant": actor.variant, "file": format!("{:?}", actor.file),
+                "modelling_selector": actor.modelling_selector,
+                "visible": actor.visible, "camera_alpha": actor.camera_alpha,
+                "colour_rate": actor.colour_rate, "eye_uv": format!("{:?}", actor.eye_uv),
+                "node_colour_rate_count": actor.node_colour_rates.len(), "node_colour_rates": node_rates,
+                "node_visibility": visibility,
+                "texture_modifier_count": actor.texture_modifiers.len(), "texture_modifiers": textures,
+                "node_palette_morph_count": actor.node_palette_morphs.len(), "node_palette_morphs": palettes,
+            })
+        }).collect::<Vec<_>>();
+        let pose_colours = snapshot.poses.iter().map(|pose| {
+            let colours = pose.object_colours.as_ref().map(|rows| rows.iter()
+                .take(MAX_COLOUR_ROWS).map(|row| serde_json::json!({
+                    "tree_offset": row.object.tree_offset, "tree_node": row.object.node,
+                    "name": String::from_utf8_lossy(&row.name).trim_end_matches('\0'),
+                    "value": row.value,
+                })).collect::<Vec<_>>());
+            let tracks = pose.tracks.iter().enumerate().filter_map(|(index, track)| {
+                let row = &track.pose;
+                (row.colour_rate_written || row.rgba.iter().any(Option::is_some)
+                    || row.visibility.is_some()).then(|| serde_json::json!({
+                        "track": index, "name": String::from_utf8_lossy(track.name()),
+                        "colour_rate": row.colour_rate, "colour_rate_written": row.colour_rate_written,
+                        "colour_rate_lanes": row.colour_rate_lanes,
+                        "rgba": row.rgba, "visibility": row.visibility,
+                    }))
+            }).take(MAX_COLOUR_ROWS).collect::<Vec<_>>();
+            serde_json::json!({
+                "id": format!("{:?}", pose.actor), "clip": format!("{:?}", pose.clip),
+                "frame": pose.frame, "blend": pose.blend, "track_count": pose.tracks.len(),
+                "object_colour_count": pose.object_colours.as_ref().map(Vec::len),
+                "object_colours": colours, "tracks": tracks,
+            })
+        }).collect::<Vec<_>>();
+        published.insert("actor_materials".into(), serde_json::json!(materials));
+        published.insert("actor_pose_colours".into(), serde_json::json!(pose_colours));
+    }
+    value
 }
 
 #[test]

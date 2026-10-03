@@ -23,6 +23,7 @@ struct MapScripts {
 }
 
 impl EventAssets for MapScripts {
+    common::background::empty_controller_fixture!();
     // This authored source contains map scripts only; no packing archive exists.
     fn packing_file_size(&mut self, _file: u16) -> io::Result<Option<u64>> {
         Ok(Some(0))
@@ -40,6 +41,7 @@ struct BoundaryMapScripts {
 }
 
 impl EventAssets for BoundaryMapScripts {
+    common::background::empty_controller_fixture!();
     // This authored source contains map scripts only; no packing archive exists.
     fn packing_file_size(&mut self, _file: u16) -> io::Result<Option<u64>> {
         Ok(Some(0))
@@ -377,17 +379,17 @@ fn live_field_slot_zero_load_waits_for_attachment() -> io::Result<()> {
         background::BackgroundLoad,
         commands::request::{EngineRequest, RequestOrigin},
         interpreter::ScriptHost,
-        world::{NoAssets, WorldHost},
+        world::WorldHost,
     };
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-    let mut assets = NoAssets;
+    let mut assets = MapScripts::default();
     let origin = RequestOrigin {
         tick: 1,
         slot: 0,
         mode: 1,
         script: 1,
     };
-    let load = |world: &mut World, assets: &mut NoAssets, map| {
+    let load = |world: &mut World, assets: &mut MapScripts, map| {
         WorldHost { world, assets }.request(EngineRequest::BackgroundLoad {
             origin,
             request: BackgroundLoad {

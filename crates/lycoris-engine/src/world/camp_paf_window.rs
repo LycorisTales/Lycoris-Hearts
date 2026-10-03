@@ -175,6 +175,24 @@ impl CampPafWindow {
             }
         }
     }
+
+    pub fn retained_bytes(&self) -> usize {
+        use super::camp_cursor_layout::cursor_paf_heap_bytes;
+        cursor_paf_heap_bytes(&self.pose)
+            + self.playing.capacity() * std::mem::size_of::<Animation>()
+            + self.queued.capacity() * std::mem::size_of::<(u16, Arc<Paf>)>()
+            + self
+                .playing
+                .iter()
+                .map(|a| &a.source)
+                .chain(self.queued.iter().map(|(_, p)| p))
+                .map(|p| {
+                    std::mem::size_of::<Paf>()
+                        + 2 * std::mem::size_of::<usize>()
+                        + cursor_paf_heap_bytes(p)
+                })
+                .sum::<usize>()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -184,13 +184,40 @@ pub fn sample_map_pose_with_objects(
     map_animation_frame: Option<f32>,
     objects: &[lycoris_engine::world::map_object_animation::Frame],
 ) -> io::Result<Option<MapPose>> {
+    let day = crate::ambient::ambient_channel_frame(day_frame)?;
+    sample_map_pose_with_objects_at_frame(
+        scene,
+        slot4,
+        segment_limit,
+        limits,
+        day,
+        map_animation_frame,
+        objects,
+    )
+}
+
+/// Direct native background frame; controller before/after rules own its range.
+pub fn sample_map_pose_with_objects_at_frame(
+    scene: &[u8],
+    slot4: Option<&[u8]>,
+    segment_limit: usize,
+    limits: fas::Limits,
+    day: f32,
+    map_animation_frame: Option<f32>,
+    objects: &[lycoris_engine::world::map_object_animation::Frame],
+) -> io::Result<Option<MapPose>> {
+    if !day.is_finite() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "background node frame is nonfinite",
+        ));
+    }
     let Some(bytes) = slot4 else {
         return Ok(None);
     };
     let Some(animation) = fas::parse(bytes, segment_limit, limits)? else {
         return Ok(None);
     };
-    let day = crate::ambient::ambient_channel_frame(day_frame)?;
     let segments = chain::segments(scene, segment_limit)?;
     let trees = segments
         .iter()

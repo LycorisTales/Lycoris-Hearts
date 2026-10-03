@@ -54,6 +54,25 @@ impl RailTransition {
         self.duration
     }
 
+    /// Exact future-state lanes, including signed zero and presence in the
+    /// enclosing rail owner. Never fold pointer or diagnostic identities.
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        for value in self
+            .outgoing
+            .camera
+            .into_iter()
+            .chain(self.outgoing.target)
+            .chain([
+                self.outgoing_fov,
+                self.incoming_fov,
+                self.elapsed,
+                self.duration,
+            ])
+        {
+            word(value.to_bits());
+        }
+    }
+
     #[must_use]
     pub fn run(&mut self, incoming: PosePair, sync_count: f32) -> RailTransitionSample {
         let phase = (self.elapsed / self.duration).clamp(0.0, 1.0);

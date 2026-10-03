@@ -41,6 +41,11 @@
 //! destination sample and reports the gap. The block sequence after a seek is
 //! the block sequence of a fresh run from that tick.
 use crate::bank::{SeBank, SeBankSet};
+pub use crate::bgm_output::{
+    BgmConsumerCut, BgmConsumerInspection, BgmDeliveryDisposition, BgmDeliveryOverrun,
+    BgmDeliveryOverrunReason, BgmDeliveryReceipt,
+};
+use crate::bgm_output::{MAX_BGM_DELIVERY_PCM_BYTES, MAX_BGM_DELIVERY_SPANS};
 #[path = "se_output_probe.rs"]
 mod se_output_probe;
 use crate::bgm_schedule::{BgmRequest, BgmSource, ScheduledBgm};
@@ -49,9 +54,16 @@ use crate::recovery::{DeviceGap, DeviceSession, LossCause, Resume, SessionState}
 use crate::sac_playback::PreparedSac;
 use crate::se_schedule::{AudioRequest, ENGINE_TICK_RATE, ScheduledRequest};
 use crate::sequencer::{Diagnostic, PlaySe};
-use crate::timeline::{AudioCheckpoint, AudioPositions, AudioTimeline, BlockReport};
+use crate::timeline::{
+    AudioCheckpoint, AudioPositions, AudioTimeline, BlockReport, VoiceFutureInspection,
+};
 use crate::transport::StereoFrame;
-use crate::voice_schedule::{ScheduledVoice, VoiceRequest};
+use crate::voice_schedule::{
+    PreparedVoice, ScheduledVoice, VoiceLibrary, VoiceProducerStamp, VoiceRequest,
+};
+use lycoris_core::sha256::Sha256;
+use lycoris_engine::bgm_control::BgmControlSnapshot;
+use lycoris_engine::bgm_service::{BgmCommittedBatch, BgmDispatch};
 use lycoris_engine::world::audio::{
     AudioPublication as EngineAudioPublication, AudioRequestKind as EngineAudioRequestKind,
     InGameAudioPause,
@@ -62,7 +74,7 @@ use std::{
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::{self, Receiver, Sender, TryRecvError},
+        mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -130,6 +142,10 @@ pub struct TickAudioRequests {
     pub sync_count: f32,
     /// Native scene hold and final SPU2 master for this particular Run.
     pub pause: InGameAudioPause,
+    pub bgm_dispatch: BgmDispatch,
+    /// Canonical replay already admitted this credit through the fixed lane.
+    /// It carries no PCM and cannot manufacture an accepted service cut.
+    pub bgm_precommitted: bool,
     pub requests: Vec<TickAudioRequest>,
 }
 
@@ -141,6 +157,8 @@ impl TickAudioRequests {
             generation,
             sync_count: 1.0,
             pause: InGameAudioPause::default(),
+            bgm_dispatch: BgmDispatch::LegacyRequests,
+            bgm_precommitted: false,
             requests: Vec::new(),
         }
     }
@@ -152,10 +170,93 @@ pub trait AudioRequestSource: Send {
     /// The next Run's requests, or `None` when the producer has not published
     /// one yet. Must never block: the service polls it.
     fn next_tick(&mut self) -> Option<TickAudioRequests>;
+    /// Independent fixed-EE BGM work. Taking it does not publish a Run.
+    fn next_bgm_service(&mut self) -> Option<BgmServiceDelivery> {
+        None
+    }
     /// True once no further Run will ever arrive.
     fn finished(&self) -> bool {
         false
     }
+}
+
+#[derive(Debug, Default)]
+struct BgmDeliveryBudget {
+    batches: usize,
+    spans: usize,
+    bytes: usize,
+}
+
+#[derive(Debug)]
+struct BgmDeliveryLease {
+    budget: Arc<Mutex<BgmDeliveryBudget>>,
+    spans: usize,
+    bytes: usize,
+}
+impl Drop for BgmDeliveryLease {
+    fn drop(&mut self) {
+        let mut budget = self
+            .budget
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        budget.batches -= 1;
+        budget.spans -= self.spans;
+        budget.bytes -= self.bytes;
+    }
+}
+
+fn reserve_bgm_delivery(
+    budget: &Arc<Mutex<BgmDeliveryBudget>>,
+    batch: &BgmCommittedBatch,
+) -> io::Result<BgmDeliveryLease> {
+    let spans = batch.output.len();
+    let bytes = batch
+        .output
+        .iter()
+        .try_fold(0usize, |bytes, span| {
+            bytes.checked_add(span.pcm.len().checked_mul(4)?)
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "native BGM delivery size overflow",
+            )
+        })?;
+    let mut counted = budget
+        .lock()
+        .map_err(|_| io::Error::other("native BGM delivery budget poisoned"))?;
+    if counted.batches >= MAX_BGM_DELIVERY_SPANS
+        || counted
+            .spans
+            .checked_add(spans)
+            .is_none_or(|count| count > MAX_BGM_DELIVERY_SPANS)
+        || counted
+            .bytes
+            .checked_add(bytes)
+            .is_none_or(|count| count > MAX_BGM_DELIVERY_PCM_BYTES)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "bounded native BGM service lane is full",
+        ));
+    }
+    counted.batches += 1;
+    counted.spans += spans;
+    counted.bytes += bytes;
+    Ok(BgmDeliveryLease {
+        budget: Arc::clone(budget),
+        spans,
+        bytes,
+    })
+}
+
+/// A single fixed-EE delivery, acknowledged after atomic consumer admission.
+/// Dropping it releases the service lane's independent bounded reservation.
+#[derive(Debug)]
+pub struct BgmServiceDelivery {
+    batch: BgmCommittedBatch,
+    complete: Sender<io::Result<BgmDeliveryReceipt>>,
+    _lease: BgmDeliveryLease,
 }
 
 /// The sending half of [`channel_source`].
@@ -305,6 +406,18 @@ impl AudioRequestSource for RecordedRequestSource {
 pub fn session_batch(publication: &EngineAudioPublication) -> TickAudioRequests {
     let mut requests = Vec::new();
     for record in &publication.requests {
+        if matches!(publication.bgm_dispatch, BgmDispatch::NativeCommitted(_))
+            && matches!(
+                record.kind,
+                EngineAudioRequestKind::BgmSet { .. }
+                    | EngineAudioRequestKind::BgmPlay { .. }
+                    | EngineAudioRequestKind::BgmStop { .. }
+                    | EngineAudioRequestKind::BgmPause { .. }
+                    | EngineAudioRequestKind::BgmVolume { .. }
+            )
+        {
+            continue;
+        }
         let Some(kind) = session_request(&record.kind) else {
             continue;
         };
@@ -319,6 +432,8 @@ pub fn session_batch(publication: &EngineAudioPublication) -> TickAudioRequests 
         generation: publication.generation,
         sync_count: publication.sync,
         pause: publication.pause,
+        bgm_dispatch: publication.bgm_dispatch.clone(),
+        bgm_precommitted: false,
         requests,
     }
 }
@@ -376,11 +491,19 @@ pub fn session_request(kind: &EngineAudioRequestKind) -> Option<AudioRequestKind
             base_word,
             page_voice,
             alias,
-            ..
+            key,
+            params,
         } => AudioRequestKind::Voice(VoiceRequest {
             base: base_word,
             page_voice,
             alias,
+            key,
+            params: crate::sequencer::SeParams {
+                p5: params.p5,
+                p6: params.p6,
+                p7: params.p7,
+                p8: params.p8,
+            },
         }),
         Engine::LoadBank { .. } | Engine::VoiceBase { .. } => return None,
     })
@@ -528,6 +651,8 @@ struct PublishedBgmManager {
     generation: u64,
     tick: Option<u64>,
     state: crate::bgm_schedule::BgmState,
+    native: Option<(u64, BgmControlSnapshot)>,
+    native_attachment: Option<u64>,
 }
 impl PublishedBgmManager {
     fn new(generation: u64) -> Self {
@@ -535,6 +660,8 @@ impl PublishedBgmManager {
             generation,
             tick: None,
             state: crate::bgm_schedule::BgmState::new(),
+            native: None,
+            native_attachment: None,
         }
     }
     fn apply(&mut self, batch: &TickAudioRequests) -> bool {
@@ -546,6 +673,16 @@ impl PublishedBgmManager {
         }
         if batch.generation != self.generation {
             *self = Self::new(batch.generation);
+        }
+        if let BgmDispatch::NativeCommitted(committed) = &batch.bgm_dispatch {
+            if !self.apply_native(committed) {
+                return false;
+            }
+            self.tick = Some(batch.tick);
+            return true;
+        }
+        if self.native.is_some() {
+            return false;
         }
         for request in &batch.requests {
             if let AudioRequestKind::Bgm(request) = request.kind {
@@ -567,12 +704,46 @@ impl PublishedBgmManager {
         true
     }
     fn snapshot(&self) -> Option<PublishedBgmState> {
+        if let Some((_, control)) = &self.native {
+            return Some(PublishedBgmState {
+                generation: self.generation,
+                tick: self.tick?,
+                bank: control.active_bank,
+                music: usize::try_from(control.active_bank)
+                    .ok()
+                    .and_then(|bank| control.banks.get(bank))
+                    .map(|bank| bank.music)
+                    .filter(|music| *music != 0),
+            });
+        }
         Some(PublishedBgmState {
             generation: self.generation,
             tick: self.tick?,
             bank: self.state.playing(),
             music: self.state.bank(self.state.playing()).map(|bank| bank.music),
         })
+    }
+
+    fn apply_native(&mut self, batch: &BgmCommittedBatch) -> bool {
+        if self
+            .native_attachment
+            .is_some_and(|attachment| batch.session_generation < attachment)
+        {
+            return false;
+        }
+        if self.native_attachment != Some(batch.session_generation) {
+            self.native = None;
+        }
+        if self.native.as_ref().is_some_and(|(serial, control)| {
+            batch.service_serial < *serial
+                || (batch.service_serial == *serial && batch.control != *control)
+        }) {
+            return false;
+        }
+        self.native = Some((batch.service_serial, batch.control.clone()));
+        self.native_attachment = Some(batch.session_generation);
+        self.tick = Some(batch.ee_tick);
+        true
     }
 }
 
@@ -712,6 +883,41 @@ fn translate_publication(
             .checked_add(origin)
             .ok_or_else(|| io::Error::other("retained audio request tick overflow"))?;
     }
+    if let BgmDispatch::NativeCommitted(batch) = &translated.bgm_dispatch {
+        translated.bgm_dispatch = BgmDispatch::NativeCommitted(translate_bgm_batch_for_delivery(
+            batch,
+            origin,
+            batch.session_generation,
+        )?);
+    }
+    Ok(translated)
+}
+
+/// Map a new producer's EE coordinate into its retained audio timeline exactly
+/// once. Logical source/slot/reset and service/output serials remain intact.
+pub fn translate_bgm_batch_for_delivery(
+    batch: &BgmCommittedBatch,
+    origin: u64,
+    attachment: u64,
+) -> io::Result<BgmCommittedBatch> {
+    let tick = |value: u64| {
+        value
+            .checked_add(origin)
+            .ok_or_else(|| io::Error::other("retained native BGM EE tick overflow"))
+    };
+    let mut translated = batch.clone();
+    translated.session_generation = attachment;
+    translated.ee_tick = tick(batch.ee_tick)?;
+    let mut output = batch.output.to_vec();
+    for span in &mut output {
+        span.ee_tick = tick(span.ee_tick)?;
+    }
+    translated.output = output.into();
+    let mut effects = batch.effects.to_vec();
+    for effect in &mut effects {
+        effect.boundary.ee_tick = tick(effect.boundary.ee_tick)?;
+    }
+    translated.effects = effects.into();
     Ok(translated)
 }
 
@@ -729,9 +935,21 @@ pub struct SessionPublicationSender {
     sender: Sender<TickAudioRequests>,
     cell: Arc<PublicationCell>,
     demand: Option<AssetDemandSender>,
+    bgm_sender: SyncSender<BgmServiceDelivery>,
+    bgm_budget: Arc<Mutex<BgmDeliveryBudget>>,
 }
 
 impl SessionPublicationSender {
+    pub fn translate_bgm_consumer_cut(
+        &self,
+        mut cut: BgmConsumerCut,
+    ) -> io::Result<BgmConsumerCut> {
+        cut.ee_tick = cut
+            .ee_tick
+            .checked_add(self.tick_origin)
+            .ok_or_else(|| io::Error::other("retained native BGM consumer cut overflow"))?;
+        Ok(cut)
+    }
     /// Continue a retained sound owner from a new producer's local tick zero.
     /// This translates publications only; it does not seek or reset decoder state.
     pub fn with_tick_origin(mut self, origin: u64) -> Self {
@@ -752,7 +970,7 @@ impl SessionPublicationSender {
     }
 
     pub fn publish(&self, publication: &EngineAudioPublication) -> io::Result<()> {
-        self.publish_inner(publication, None)
+        self.publish_inner(publication, None, false)
     }
 
     /// Publish audio and residency from the same snapshot. Map ids are catalog
@@ -762,13 +980,14 @@ impl SessionPublicationSender {
         publication: &EngineAudioPublication,
         displayed_map: Option<u32>,
     ) -> io::Result<()> {
-        self.publish_inner(publication, Some(displayed_map))
+        self.publish_inner(publication, Some(displayed_map), false)
     }
 
     fn publish_inner(
         &self,
         publication: &EngineAudioPublication,
         displayed_map: Option<Option<u32>>,
+        bgm_precommitted: bool,
     ) -> io::Result<()> {
         let translated;
         let publication = if self.tick_origin == 0 {
@@ -790,7 +1009,52 @@ impl SessionPublicationSender {
         batch.generation = batch
             .generation
             .max(self.cell.generation.load(Ordering::Acquire));
+        if let BgmDispatch::NativeCommitted(committed) = &mut batch.bgm_dispatch {
+            if bgm_precommitted {
+                committed.output = Arc::from([]);
+                committed.effects = Arc::from([]);
+            }
+        }
+        batch.bgm_precommitted = bgm_precommitted;
         self.send_batch(batch)
+    }
+
+    /// Publish one retained fixed-EE BGM batch. Its acknowledgement describes
+    /// consumer admission only; no ordinary Run or SE/voice request is replayed.
+    pub fn publish_bgm_service(
+        &self,
+        batch: &BgmCommittedBatch,
+    ) -> io::Result<Receiver<io::Result<BgmDeliveryReceipt>>> {
+        let batch =
+            translate_bgm_batch_for_delivery(batch, self.tick_origin, batch.session_generation)?;
+        let lease = reserve_bgm_delivery(&self.bgm_budget, &batch)?;
+        let (complete, receiver) = mpsc::channel();
+        let observer = batch.clone();
+        let delivery = BgmServiceDelivery {
+            batch,
+            complete,
+            _lease: lease,
+        };
+        match self.bgm_sender.try_send(delivery) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "bounded native BGM fixed-EE lane is full",
+                ));
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                return Err(io::Error::other(
+                    "native BGM delivery service is no longer receiving",
+                ));
+            }
+        }
+        self.cell
+            .bgm_manager
+            .lock()
+            .map_err(|_| io::Error::other("published BGM manager lock poisoned"))?
+            .apply_native(&observer);
+        Ok(receiver)
     }
 
     /// Publish historical Runs with bounded backpressure. Use one replay
@@ -801,6 +1065,23 @@ impl SessionPublicationSender {
         publication: &EngineAudioPublication,
         displayed_map: Option<u32>,
     ) -> io::Result<()> {
+        self.publish_reconstruction_inner(publication, displayed_map, false)
+    }
+
+    pub fn publish_reconstruction_after_bgm(
+        &self,
+        publication: &EngineAudioPublication,
+        displayed_map: Option<u32>,
+    ) -> io::Result<()> {
+        self.publish_reconstruction_inner(publication, displayed_map, true)
+    }
+
+    fn publish_reconstruction_inner(
+        &self,
+        publication: &EngineAudioPublication,
+        displayed_map: Option<u32>,
+        bgm_precommitted: bool,
+    ) -> io::Result<()> {
         let started = Instant::now();
         loop {
             let stats = self.cell.stats();
@@ -809,7 +1090,7 @@ impl SessionPublicationSender {
                 .saturating_add(stats.flushed_on_seek)
                 .saturating_add(stats.out_of_order);
             if stats.published.saturating_sub(released) < 64 {
-                return self.publish_with_map(publication, displayed_map);
+                return self.publish_inner(publication, Some(displayed_map), bgm_precommitted);
             }
             if started.elapsed() > Duration::from_secs(60) {
                 return Err(io::Error::new(
@@ -838,8 +1119,15 @@ impl SessionPublicationSender {
         self.sender
             .send(batch)
             .map_err(|_| io::Error::other("the audio playback service is no longer receiving"))?;
-        if manager.apply(&observer_batch) {
-            self.cell.last_submitted_tick.store(tick, Ordering::Release);
+        let observed = manager.apply(&observer_batch);
+        if observed
+            || (matches!(observer_batch.bgm_dispatch, BgmDispatch::NativeCommitted(_))
+                && observer_batch.generation >= manager.generation)
+        {
+            let previous = self.cell.last_submitted_tick.load(Ordering::Acquire);
+            if previous == NO_TICK || tick > previous {
+                self.cell.last_submitted_tick.store(tick, Ordering::Release);
+            }
         }
         Ok(())
     }
@@ -877,11 +1165,15 @@ impl SessionPublicationSender {
 #[derive(Debug)]
 pub struct SessionPublicationSource {
     receiver: Receiver<TickAudioRequests>,
+    bgm_receiver: Receiver<BgmServiceDelivery>,
     cell: Arc<PublicationCell>,
     drained: bool,
 }
 
 impl AudioRequestSource for SessionPublicationSource {
+    fn next_bgm_service(&mut self) -> Option<BgmServiceDelivery> {
+        self.bgm_receiver.try_recv().ok()
+    }
     fn next_tick(&mut self) -> Option<TickAudioRequests> {
         loop {
             let batch = match self.receiver.try_recv() {
@@ -942,6 +1234,8 @@ pub fn session_publication_channel(
     PublicationLink,
 ) {
     let (sender, receiver) = mpsc::channel();
+    let (bgm_sender, bgm_receiver) = mpsc::sync_channel(MAX_BGM_DELIVERY_SPANS);
+    let bgm_budget = Arc::new(Mutex::new(BgmDeliveryBudget::default()));
     let cell = Arc::new(PublicationCell::new(generation));
     (
         SessionPublicationSender {
@@ -949,9 +1243,12 @@ pub fn session_publication_channel(
             sender,
             cell: Arc::clone(&cell),
             demand: None,
+            bgm_sender,
+            bgm_budget,
         },
         SessionPublicationSource {
             receiver,
+            bgm_receiver,
             cell: Arc::clone(&cell),
             drained: false,
         },
@@ -1793,6 +2090,8 @@ pub struct TickRecord {
     /// destination state, never submitted, never audible.
     pub silent_replay: bool,
     pub clock: AudioClockReading,
+    /// Scoped native dialogue future AFTER this rendered block, in both lanes.
+    pub voice_future: [u8; 32],
 }
 
 /// What one seek did.
@@ -1842,12 +2141,42 @@ pub struct ServiceReport {
     pub queued_timeline_frames: u64,
     pub final_generation: u64,
     pub final_positions: AudioPositions,
+    pub final_bgm_consumer: Option<BgmConsumerInspection>,
+    pub final_voice_future: VoiceFutureInspection,
+    /// Includes the timeline plus worker-held voice operations and relevant
+    /// recorded future source completions, with no device/transport state.
+    pub final_voice_service_future: [u8; 32],
+    pub final_voice_holds: Vec<VoiceHeldInspection>,
+    pub voice_completion_receipts: Vec<VoiceCompletionInspection>,
     pub ticks: Vec<TickRecord>,
     pub seeks: Vec<SeekRecord>,
     pub recoveries: Vec<RecoveryRecord>,
     pub checkpoint_ticks: Vec<u64>,
     pub notes: Vec<Diagnostic>,
     pub final_clock: AudioClockReading,
+}
+
+#[derive(Clone, Debug)]
+pub struct VoiceHeldInspection {
+    pub request: TickAudioRequest,
+    pub producer: VoiceProducerStamp,
+    pub primary_key: Option<AssetKey>,
+    pub secondary_key: Option<AssetKey>,
+    pub admission_floor: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoicePreparationState {
+    Pending,
+    Ready { identity: [u8; 32] },
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoiceCompletionInspection {
+    pub observed_tick: u64,
+    pub key: AssetKey,
+    pub state: VoicePreparationState,
 }
 
 // ---------------------------------------------------------------------------
@@ -1953,8 +2282,8 @@ pub const BGM_CATALOG_SLOTS: usize = crate::bgm_schedule::MUSIC_COUNT as usize;
 /// Wall duration in engine Runs a committed tick may wait for an asset before
 /// the service reports a named timeout.
 pub const DEFAULT_ASSET_HOLD_TICKS: u64 = 900;
-/// Requests the hold queue retains. Past it a request is submitted rather than
-/// dropped, and the overflow is counted.
+/// Requests the hold queue retains. Overflow is explicitly refused; a blocked
+/// stop must never bypass a previously held play.
 pub const ASSET_HOLD_LIMIT: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -2206,7 +2535,10 @@ impl AssetDemandSender {
                         0
                     },
                 ),
-                EngineAudioRequestKind::BgmSet { music, .. } if music != 0 => {
+                EngineAudioRequestKind::BgmSet { music, .. }
+                    if music != 0
+                        && matches!(publication.bgm_dispatch, BgmDispatch::LegacyRequests) =>
+                {
                     (AssetKey::Bgm(music), music, 0)
                 }
                 _ => continue,
@@ -2365,6 +2697,22 @@ enum ServiceCommand {
     },
     HostHolds(Sender<Vec<HostAudioHold>>),
     Resume,
+    CommitBgm(BgmServiceDelivery),
+    BeginBgmReconstruction {
+        attachment: u64,
+        target_tick: u64,
+        complete: Sender<io::Result<()>>,
+    },
+    FinishBgmReconstruction {
+        attachment: u64,
+        cut: BgmConsumerCut,
+        complete: Sender<io::Result<()>>,
+    },
+    DetachBgmDelivery {
+        attachment: u64,
+        cut: BgmConsumerCut,
+        complete: Sender<io::Result<()>>,
+    },
     Seek {
         tick: u64,
         generation: u64,
@@ -2387,11 +2735,83 @@ enum ServiceCommand {
 #[derive(Clone, Debug)]
 pub struct ServiceControl {
     control: Sender<ServiceCommand>,
+    counters: Arc<Counters>,
     host: Arc<HostAudioState>,
     unsupported: Arc<Mutex<Option<crate::timeline::UnsupportedAudioEffect>>>,
+    bgm_budget: Arc<Mutex<BgmDeliveryBudget>>,
+    bgm_overrun: Arc<Mutex<Option<BgmDeliveryOverrun>>>,
 }
 
 impl ServiceControl {
+    /// Actual worker acknowledgment, independent of a queued Pause command.
+    /// A producer uses this only to suspend physical delivery receipt timeouts.
+    pub fn is_paused(&self) -> bool {
+        ServiceState::from_code(self.counters.state.load(Ordering::Acquire)) == ServiceState::Paused
+    }
+    /// A physical BGM delivery fault. It never denotes native wait/readiness.
+    pub fn bgm_delivery_overrun(&self) -> Option<BgmDeliveryOverrun> {
+        self.bgm_overrun.lock().ok().and_then(|overrun| *overrun)
+    }
+    /// Commit an actual fixed-EE source batch without publishing a Run.
+    pub fn commit_bgm(
+        &self,
+        batch: BgmCommittedBatch,
+    ) -> io::Result<Receiver<io::Result<BgmDeliveryReceipt>>> {
+        let lease = reserve_bgm_delivery(&self.bgm_budget, &batch)?;
+        let (complete, receiver) = mpsc::channel();
+        self.send(ServiceCommand::CommitBgm(BgmServiceDelivery {
+            batch,
+            complete,
+            _lease: lease,
+        }))?;
+        Ok(receiver)
+    }
+
+    /// Pause physical delivery and begin a bounded canonical source prefix.
+    /// This changes no ordinary EE request generation or watermark.
+    pub fn begin_bgm_reconstruction(
+        &self,
+        new_attachment: u64,
+        target_tick: u64,
+    ) -> io::Result<Receiver<io::Result<()>>> {
+        let (complete, receiver) = mpsc::channel();
+        self.send(ServiceCommand::BeginBgmReconstruction {
+            attachment: new_attachment,
+            target_tick,
+            complete,
+        })?;
+        Ok(receiver)
+    }
+
+    pub fn finish_bgm_reconstruction(
+        &self,
+        attachment: u64,
+        cut: BgmConsumerCut,
+    ) -> io::Result<Receiver<io::Result<()>>> {
+        let (complete, receiver) = mpsc::channel();
+        self.send(ServiceCommand::FinishBgmReconstruction {
+            attachment,
+            cut,
+            complete,
+        })?;
+        Ok(receiver)
+    }
+
+    /// Record an explicitly discarded source delivery prefix and mute only
+    /// this BGM attachment. Ordinary SE/voice execution continues.
+    pub fn detach_bgm_delivery(
+        &self,
+        attachment: u64,
+        cut: BgmConsumerCut,
+    ) -> io::Result<Receiver<io::Result<()>>> {
+        let (complete, receiver) = mpsc::channel();
+        self.send(ServiceCommand::DetachBgmDelivery {
+            attachment,
+            cut,
+            complete,
+        })?;
+        Ok(receiver)
+    }
     /// Sticky reached sound gap, published only after output has paused.
     pub fn unsupported(&self) -> Option<crate::timeline::UnsupportedAudioEffect> {
         self.unsupported.lock().ok()?.clone()
@@ -2491,6 +2911,8 @@ pub struct AudioPlaybackService {
     clock: AudioClockHandle,
     counters: Arc<Counters>,
     unsupported: Arc<Mutex<Option<crate::timeline::UnsupportedAudioEffect>>>,
+    bgm_budget: Arc<Mutex<BgmDeliveryBudget>>,
+    bgm_overrun: Arc<Mutex<Option<BgmDeliveryOverrun>>>,
     worker: Option<JoinHandle<io::Result<ServiceReport>>>,
 }
 
@@ -2528,6 +2950,7 @@ impl AudioPlaybackService {
         let cell = Arc::new(ClockCell::default());
         let counters = Arc::new(Counters::default());
         let unsupported = Arc::new(Mutex::new(None));
+        let bgm_overrun = Arc::new(Mutex::new(None));
         let (control, commands) = mpsc::channel();
         let host = Arc::new(HostAudioState::default());
         let shared = Shared {
@@ -2535,6 +2958,7 @@ impl AudioPlaybackService {
             cell: Arc::clone(&cell),
             counters: Arc::clone(&counters),
             unsupported: Arc::clone(&unsupported),
+            bgm_overrun: Arc::clone(&bgm_overrun),
         };
         let worker = thread::Builder::new()
             .name("lycoris-audio-playback".to_owned())
@@ -2563,6 +2987,8 @@ impl AudioPlaybackService {
             clock: AudioClockHandle { cell, sample_rate },
             counters,
             unsupported,
+            bgm_budget: Arc::new(Mutex::new(BgmDeliveryBudget::default())),
+            bgm_overrun,
             worker: Some(worker),
         })
     }
@@ -2575,8 +3001,11 @@ impl AudioPlaybackService {
     pub fn control(&self) -> ServiceControl {
         ServiceControl {
             control: self.control.clone(),
+            counters: Arc::clone(&self.counters),
             host: Arc::clone(&self.host),
             unsupported: Arc::clone(&self.unsupported),
+            bgm_budget: Arc::clone(&self.bgm_budget),
+            bgm_overrun: Arc::clone(&self.bgm_overrun),
         }
     }
     pub fn diagnostics(&self) -> ServiceDiagnostics {
@@ -2645,6 +3074,88 @@ struct Shared {
     cell: Arc<ClockCell>,
     counters: Arc<Counters>,
     unsupported: Arc<Mutex<Option<crate::timeline::UnsupportedAudioEffect>>>,
+    bgm_overrun: Arc<Mutex<Option<BgmDeliveryOverrun>>>,
+}
+
+fn apply_committed_bgm(
+    timeline: &mut AudioTimeline<'_>,
+    batch: &BgmCommittedBatch,
+    attachment: &mut Option<u64>,
+    shared: &Shared,
+    notes: &mut Vec<Diagnostic>,
+) -> io::Result<BgmDeliveryReceipt> {
+    let expected = attachment.unwrap_or(batch.session_generation);
+    if batch.session_generation < expected {
+        return Ok(BgmDeliveryReceipt {
+            session_generation: batch.session_generation,
+            service_serial: batch.service_serial,
+            disposition: BgmDeliveryDisposition::Discarded,
+            span_serial: batch.last_span_serial().unwrap_or(0),
+            retained_spans: 0,
+            retained_pcm_bytes: 0,
+        });
+    }
+    let receipt = if batch.session_generation > expected {
+        timeline.detach_bgm_delivery(
+            expected,
+            BgmConsumerCut {
+                ee_tick: batch.ee_tick,
+                service_serial: batch.service_serial,
+                span_serial: batch.last_span_serial().unwrap_or(0),
+            },
+        )?;
+        BgmDeliveryReceipt {
+            session_generation: batch.session_generation,
+            service_serial: batch.service_serial,
+            disposition: BgmDeliveryDisposition::DeliveryOverrun,
+            span_serial: batch.last_span_serial().unwrap_or(0),
+            retained_spans: 0,
+            retained_pcm_bytes: 0,
+        }
+    } else {
+        timeline.commit_bgm(batch, expected)?
+    };
+    *attachment = Some(expected);
+    if receipt.disposition == BgmDeliveryDisposition::DeliveryOverrun {
+        let overrun = timeline
+            .bgm_consumer_inspection()
+            .and_then(|consumer| consumer.overrun);
+        let mut sticky = shared
+            .bgm_overrun
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if sticky.is_none() {
+            *sticky = overrun;
+            if notes.len() < 4096 {
+                notes.push(Diagnostic { code: "audio.bgm.delivery_overrun",
+                    detail: format!("native BGM delivery detached at service {}: bounded physical spans cannot be retained; logical BGM, SE and voice continue", batch.service_serial) });
+            }
+        }
+    }
+    Ok(receipt)
+}
+
+/// Extra native publications must not turn an EE asset hold into unbounded
+/// SE/dialogue lookahead. A held stop can fan out into two scheduled operations;
+/// reserve that worst case before changing any schedule or watermark.
+fn native_ordinary_admission_fits(
+    timeline: &AudioTimeline<'_>,
+    held_requests: usize,
+    batch: &TickAudioRequests,
+    limit: usize,
+) -> bool {
+    held_requests
+        .checked_mul(2)
+        .and_then(|held| timeline.pending_ordinary_items().checked_add(held))
+        .and_then(|items| {
+            batch
+                .requests
+                .len()
+                .checked_mul(2)
+                .and_then(|extra| items.checked_add(extra))
+        })
+        .and_then(|items| items.checked_add(1))
+        .is_some_and(|items| items <= limit)
 }
 
 // ---------------------------------------------------------------------------
@@ -2668,7 +3179,7 @@ struct LoggedRequest {
 }
 
 enum LoggedAudioEvent {
-    Request(TickAudioRequest),
+    Request(TickAudioRequest, VoiceProducerStamp),
     TickState {
         tick: u64,
         sync_count: f32,
@@ -2679,8 +3190,16 @@ enum LoggedAudioEvent {
 impl LoggedAudioEvent {
     fn tick(&self) -> u64 {
         match self {
-            Self::Request(request) => request.tick,
+            Self::Request(request, _) => request.tick,
             Self::TickState { tick, .. } => *tick,
+        }
+    }
+    fn fork_tick(&self) -> u64 {
+        match self {
+            Self::Request(request, producer) if request_domain(request).includes_voice() => {
+                producer.tick
+            }
+            _ => self.tick(),
         }
     }
 }
@@ -2690,13 +3209,28 @@ fn clock_error(error: ClockError) -> io::Error {
 }
 
 #[allow(clippy::too_many_lines)]
-/// Ordering domains for held requests. BGM preserves set/play order within each bank. SE and voice
-/// each preserve their own play/stop order.
+/// Ordering domains for held requests. A stop capable of matching a dialogue
+/// key joins the SE and voice domains, so it cannot overtake either play.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HoldDomain {
     Se,
     Bgm(i32),
     Voice,
+    SeAndVoice,
+}
+
+impl HoldDomain {
+    fn includes_voice(self) -> bool {
+        matches!(self, Self::Voice | Self::SeAndVoice)
+    }
+    fn overlaps(self, other: Self) -> bool {
+        self == other
+            || matches!(
+                (self, other),
+                (Self::SeAndVoice, Self::Se | Self::Voice)
+                    | (Self::Se | Self::Voice, Self::SeAndVoice)
+            )
+    }
 }
 
 /// One request waiting for the asset it named.
@@ -2704,6 +3238,9 @@ struct HeldRequest {
     request: TickAudioRequest,
     key: Option<AssetKey>,
     domain: HoldDomain,
+    producer: VoiceProducerStamp,
+    secondary_key: Option<AssetKey>,
+    admission_floor: u64,
 }
 
 /// The asset a request cannot sound without, if it names one.
@@ -2728,6 +3265,11 @@ fn request_asset(request: &TickAudioRequest) -> Option<AssetKey> {
 
 fn request_domain(request: &TickAudioRequest) -> HoldDomain {
     match &request.kind {
+        AudioRequestKind::Se(AudioRequest::StopSe { key, mask, .. })
+            if key & !mask == 0 && (0xa000_0000 & mask & 0xf000_0000) == (key & 0xf000_0000) =>
+        {
+            HoldDomain::SeAndVoice
+        }
         AudioRequestKind::Se(_) => HoldDomain::Se,
         AudioRequestKind::Bgm(command) => HoldDomain::Bgm(match command {
             BgmRequest::Set(info) => info.bank,
@@ -2748,15 +3290,19 @@ fn submit_and_log(
     log: &mut Vec<LoggedRequest>,
     next_serial: &mut u64,
     limit: usize,
-    request: TickAudioRequest,
+    mut request: TickAudioRequest,
+    producer: VoiceProducerStamp,
     probe: &mut se_output_probe::SeOutputProbe,
 ) {
+    if request_domain(&request).includes_voice() {
+        request.tick = request.tick.max(timeline.voice_admission_floor(producer));
+    }
     probe.request("submit", &request, timeline.clock().tick());
-    submit_request(timeline, shared, &request);
+    submit_request(timeline, shared, &request, producer);
     if log.len() < limit {
         log.push(LoggedRequest {
             serial: *next_serial,
-            event: LoggedAudioEvent::Request(request),
+            event: LoggedAudioEvent::Request(request, producer),
         });
         *next_serial += 1;
     } else {
@@ -2817,6 +3363,406 @@ struct LazyAssets<'a> {
     /// Declared and not yet delivered. A request naming one of these is held.
     pending: HashSet<AssetKey>,
     banks: BankHistory,
+    voices: VoiceCompletionHistory,
+}
+
+const VOICE_COMPLETION_LIMIT: usize = 4096;
+const VOICE_COMPLETION_BYTES: usize = 256 * 1024 * 1024;
+
+#[derive(Clone)]
+enum VoiceCompletion {
+    Pending,
+    Ready(PreparedVoice),
+    Unavailable,
+}
+
+struct VoiceCompletionReceipt {
+    tick: u64,
+    key: AssetKey,
+    completion: VoiceCompletion,
+}
+
+/// Actual preparation observations, separate from checkpoint cache presence.
+/// Payloads share the library's immutable bytes. The historical boundary is a
+/// receipt, never a delay synthesized from device latency or cache warmth.
+#[derive(Default)]
+struct VoiceCompletionHistory {
+    receipts: Vec<VoiceCompletionReceipt>,
+    by_key: HashMap<AssetKey, Vec<usize>>,
+    selected: HashMap<AssetKey, Option<usize>>,
+    bytes: usize,
+}
+
+impl VoiceCompletionHistory {
+    fn completion_floor(&self, key: AssetKey, tick: u64) -> u64 {
+        let Some(indexes) = self.by_key.get(&key) else {
+            return 0;
+        };
+        let selected = indexes
+            .iter()
+            .rev()
+            .copied()
+            .find(|index| self.receipts[*index].tick <= tick);
+        if selected.is_some_and(|index| {
+            !matches!(self.receipts[index].completion, VoiceCompletion::Pending)
+        }) {
+            return 0;
+        }
+        indexes
+            .iter()
+            .copied()
+            .filter(|index| selected.is_none_or(|selected| *index > selected))
+            .filter_map(|index| {
+                let receipt = &self.receipts[index];
+                (receipt.tick > tick && !matches!(receipt.completion, VoiceCompletion::Pending))
+                    .then_some(receipt.tick)
+            })
+            .min()
+            .unwrap_or(0)
+    }
+    fn inspection(&self) -> Vec<VoiceCompletionInspection> {
+        self.receipts
+            .iter()
+            .map(|receipt| VoiceCompletionInspection {
+                observed_tick: receipt.tick,
+                key: receipt.key,
+                state: match &receipt.completion {
+                    VoiceCompletion::Pending => VoicePreparationState::Pending,
+                    VoiceCompletion::Ready(prepared) => VoicePreparationState::Ready {
+                        identity: prepared.1,
+                    },
+                    VoiceCompletion::Unavailable => VoicePreparationState::Unavailable,
+                },
+            })
+            .collect()
+    }
+    fn record(
+        &mut self,
+        tick: u64,
+        key: AssetKey,
+        mut completion: VoiceCompletion,
+    ) -> io::Result<()> {
+        if !matches!(key, AssetKey::Voice(_) | AssetKey::VoiceSecondary(_)) {
+            return Ok(());
+        }
+        if self.receipts.len() >= VOICE_COMPLETION_LIMIT {
+            return Err(io::Error::other(
+                "voice completion receipts reached their 4096-observation bound",
+            ));
+        }
+        let mut added_bytes = 0;
+        if let VoiceCompletion::Ready(prepared) = &mut completion {
+            if let Some(previous) = self
+                .by_key
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .find_map(|index| match &self.receipts[*index].completion {
+                    VoiceCompletion::Ready(previous) if previous.1 == prepared.1 => Some(previous),
+                    _ => None,
+                })
+            {
+                *prepared = previous.clone();
+            } else {
+                if self.bytes.saturating_add(prepared.0.len()) > VOICE_COMPLETION_BYTES {
+                    return Err(io::Error::other(
+                        "voice completion receipts reached their 256 MiB source budget",
+                    ));
+                }
+                added_bytes = prepared.0.len();
+            }
+        }
+        let index = self.receipts.len();
+        self.receipts.push(VoiceCompletionReceipt {
+            tick,
+            key,
+            completion,
+        });
+        self.by_key.entry(key).or_default().push(index);
+        self.bytes += added_bytes;
+        Ok(())
+    }
+
+    fn restore_at(
+        &mut self,
+        tick: u64,
+        timeline: &mut AudioTimeline<'_>,
+        pending: &mut HashSet<AssetKey>,
+    ) {
+        self.selected.clear();
+        self.apply_at(tick, timeline, pending);
+    }
+
+    fn apply_at(
+        &mut self,
+        tick: u64,
+        timeline: &mut AudioTimeline<'_>,
+        pending: &mut HashSet<AssetKey>,
+    ) {
+        for (key, indexes) in &self.by_key {
+            // Later real completions after a seek may have a smaller EE tick;
+            // receipt arrival order resolves that fork, not a numeric timer.
+            let selected = indexes
+                .iter()
+                .rev()
+                .copied()
+                .find(|index| self.receipts[*index].tick <= tick);
+            if self.selected.get(key) == Some(&selected) {
+                continue;
+            }
+            let (alias, library) = match *key {
+                AssetKey::Voice(alias) => (alias, timeline.voice_library_mut()),
+                AssetKey::VoiceSecondary(alias) => (alias, timeline.arm_secondary_voice_lane()),
+                _ => unreachable!("voice completion history owns only dialogue keys"),
+            };
+            match selected.map(|index| &self.receipts[index].completion) {
+                Some(VoiceCompletion::Ready(prepared)) => {
+                    library.insert_prepared(alias, prepared.clone());
+                    pending.remove(key);
+                }
+                Some(VoiceCompletion::Unavailable) => {
+                    library.remove(alias);
+                    pending.remove(key);
+                }
+                Some(VoiceCompletion::Pending) | None => {
+                    library.remove(alias);
+                    pending.insert(*key);
+                }
+            }
+            self.selected.insert(*key, selected);
+        }
+    }
+}
+
+fn refresh_voice_hold_floors(
+    held: &mut [HeldRequest],
+    history: &VoiceCompletionHistory,
+    tick: u64,
+) {
+    for index in 0..held.len() {
+        if !held[index].domain.includes_voice() {
+            continue;
+        }
+        let source_floor = [held[index].key, held[index].secondary_key]
+            .into_iter()
+            .flatten()
+            .map(|key| history.completion_floor(key, tick))
+            .max()
+            .unwrap_or(0);
+        let predecessor = held[..index]
+            .iter()
+            .filter(|entry| entry.domain.overlaps(held[index].domain))
+            .map(|entry| entry.admission_floor)
+            .max()
+            .unwrap_or(0);
+        held[index].admission_floor = held[index]
+            .admission_floor
+            .max(source_floor)
+            .max(predecessor);
+    }
+}
+
+fn voice_service_future(
+    timeline: &AudioTimeline<'_>,
+    held: &[HeldRequest],
+    history: &VoiceCompletionHistory,
+    pending_assets: &HashSet<AssetKey>,
+) -> [u8; 32] {
+    use crate::voice::{fold_u64, fold_usize};
+    use crate::voice_schedule::VoiceOperation;
+    let mut hash = Sha256::new();
+    hash.update(b"lycoris-dialogue-worker-future-v1");
+    hash.update(&timeline.voice_future_digest());
+    let mut word = |value: u32| hash.update(&value.to_le_bytes());
+    // These bounds determine whether the next real completion can be admitted.
+    fold_usize(&mut word, history.receipts.len());
+    fold_usize(&mut word, history.bytes);
+    // An earlier SE hold can delay a fanout stop. Include only its causal
+    // dependency closure; this does not fingerprint unrelated SE synthesis.
+    let mut relevant_holds = held
+        .iter()
+        .map(|entry| entry.domain.includes_voice())
+        .collect::<Vec<_>>();
+    for successor in (0..held.len()).rev() {
+        if relevant_holds[successor] {
+            for predecessor in 0..successor {
+                if held[predecessor].domain.overlaps(held[successor].domain) {
+                    relevant_holds[predecessor] = true;
+                }
+            }
+        }
+    }
+    fold_usize(&mut word, held.len()); // Shared bounded admission capacity.
+    fold_usize(
+        &mut word,
+        relevant_holds.iter().filter(|included| **included).count(),
+    );
+    let mut keys = std::collections::BTreeSet::new();
+    for (entry, included) in held.iter().zip(relevant_holds) {
+        if !included {
+            continue;
+        }
+        fold_u64(&mut word, entry.request.tick);
+        fold_u64(&mut word, entry.admission_floor);
+        fold_u64(&mut word, entry.producer.tick);
+        fold_usize(&mut word, entry.producer.order);
+        for dependency in [entry.key, entry.secondary_key] {
+            match dependency {
+                None => word(0),
+                Some(AssetKey::Voice(alias)) => {
+                    word(1);
+                    word(alias);
+                    keys.insert((false, alias));
+                }
+                Some(AssetKey::VoiceSecondary(alias)) => {
+                    word(2);
+                    word(alias);
+                    keys.insert((true, alias));
+                }
+                Some(AssetKey::Bank(slot)) => {
+                    word(3);
+                    word(slot as u32);
+                }
+                Some(AssetKey::FileSe { bank, alias }) => {
+                    word(4);
+                    word(bank as u32);
+                    word(alias);
+                }
+                Some(AssetKey::Bgm(music)) => {
+                    word(5);
+                    word(music);
+                }
+            }
+            if let Some(key) = dependency {
+                word(u32::from(pending_assets.contains(&key)));
+            }
+        }
+        match &entry.request.kind {
+            AudioRequestKind::Voice(request) => {
+                word(0);
+                request.fold_future(&mut word);
+                // Admission dependencies were captured when this hold began.
+                // Playback still fans out to every lane armed at dispatch.
+                keys.insert((false, request.alias));
+                if timeline.secondary_voice_lane() {
+                    keys.insert((true, request.alias));
+                }
+            }
+            AudioRequestKind::Se(AudioRequest::StopSe { key, mask, fade }) => {
+                word(1);
+                word(*key);
+                word(*mask);
+                word(*fade);
+            }
+            AudioRequestKind::Se(request) => {
+                word(2);
+                word(u32::from(request.opcode()));
+                match request {
+                    AudioRequest::PlaySe(play) => {
+                        word(0);
+                        word(play.bank as u32);
+                        word(play.id);
+                        word(play.packed);
+                        word(u32::from(play.positional));
+                        word(u32::from(play.spatial.is_some()));
+                        if let Some(spatial) = play.spatial {
+                            fold_u64(&mut word, spatial.token);
+                            word(spatial.left as u32);
+                            word(spatial.right as u32);
+                        }
+                        word(play.params.p5 as u32);
+                        word(u32::from(play.params.p6));
+                        word(u32::from(play.params.p7));
+                        word(play.params.p8 as u32);
+                    }
+                    AudioRequest::Spatial(spatial) => {
+                        word(1);
+                        fold_u64(&mut word, spatial.token);
+                        word(spatial.left as u32);
+                        word(spatial.right as u32);
+                    }
+                    AudioRequest::Stack { pushed, fade } => {
+                        word(2);
+                        word(u32::from(*pushed));
+                        word(*fade);
+                    }
+                    AudioRequest::LoadBank { slot, alias } => {
+                        word(3);
+                        word(*slot as u32);
+                        word(*alias);
+                    }
+                    AudioRequest::Bgm { operands, .. }
+                    | AudioRequest::Positional { operands, .. }
+                    | AudioRequest::Other { operands, .. } => {
+                        word(4);
+                        fold_usize(&mut word, operands.len());
+                        for operand in operands {
+                            fold_u64(&mut word, *operand as u64);
+                        }
+                    }
+                    AudioRequest::StopSe { .. } => unreachable!("stops folded above"),
+                }
+            }
+            _ => unreachable!("a dialogue hold can depend only on SE or voice requests"),
+        }
+    }
+    for pending in timeline.voice_future_inspection().pending {
+        if let VoiceOperation::Play(request) = pending.operation {
+            keys.insert((false, request.alias));
+            if timeline.secondary_voice_lane() {
+                keys.insert((true, request.alias));
+            }
+        }
+    }
+    fold_usize(&mut word, keys.len());
+    for (secondary, alias) in keys {
+        word(u32::from(secondary));
+        word(alias);
+        let key = if secondary {
+            AssetKey::VoiceSecondary(alias)
+        } else {
+            AssetKey::Voice(alias)
+        };
+        let indexes = history
+            .by_key
+            .get(&key)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let selected = indexes
+            .iter()
+            .rev()
+            .copied()
+            .find(|index| history.receipts[*index].tick <= timeline.clock().tick());
+        let relevant = indexes
+            .iter()
+            .copied()
+            .filter(|index| {
+                Some(*index) == selected
+                    || (selected.is_none_or(|selected| *index > selected)
+                        && history.receipts[*index].tick > timeline.clock().tick())
+            })
+            .collect::<Vec<_>>();
+        fold_usize(&mut word, relevant.len());
+        for index in relevant {
+            let receipt = &history.receipts[index];
+            let future = receipt.tick > timeline.clock().tick();
+            word(u32::from(future));
+            if future {
+                fold_u64(&mut word, receipt.tick);
+            }
+            match &receipt.completion {
+                VoiceCompletion::Pending => word(0),
+                VoiceCompletion::Unavailable => word(1),
+                VoiceCompletion::Ready(prepared) => {
+                    word(2);
+                    for bytes in prepared.1.chunks_exact(4) {
+                        word(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+                    }
+                }
+            }
+        }
+    }
+    hash.finish()
 }
 
 struct BankChange {
@@ -2943,6 +3889,8 @@ fn drain_assets<'a>(
     while let Ok(event) = inbox.receiver.try_recv() {
         match event {
             AssetEvent::Pending(key) => {
+                lazy.voices
+                    .record(timeline.clock().tick(), key, VoiceCompletion::Pending)?;
                 pending.insert(key);
             }
             AssetEvent::FileSe {
@@ -3047,7 +3995,15 @@ fn drain_assets<'a>(
                 }
             }
             AssetEvent::Voice { alias, container } => {
-                timeline.voice_library_mut().insert(alias, container);
+                let prepared = VoiceLibrary::prepare(container);
+                lazy.voices.record(
+                    timeline.clock().tick(),
+                    AssetKey::Voice(alias),
+                    VoiceCompletion::Ready(prepared.clone()),
+                )?;
+                timeline
+                    .voice_library_mut()
+                    .insert_prepared(alias, prepared);
                 pending.remove(&AssetKey::Voice(alias));
                 shared
                     .counters
@@ -3055,7 +4011,15 @@ fn drain_assets<'a>(
                     .fetch_add(1, Ordering::Relaxed);
             }
             AssetEvent::VoiceSecondary { alias, container } => {
-                timeline.arm_secondary_voice_lane().insert(alias, container);
+                let prepared = VoiceLibrary::prepare(container);
+                lazy.voices.record(
+                    timeline.clock().tick(),
+                    AssetKey::VoiceSecondary(alias),
+                    VoiceCompletion::Ready(prepared.clone()),
+                )?;
+                timeline
+                    .arm_secondary_voice_lane()
+                    .insert_prepared(alias, prepared);
                 pending.remove(&AssetKey::VoiceSecondary(alias));
                 shared
                     .counters
@@ -3099,6 +4063,8 @@ fn drain_assets<'a>(
                 pending.remove(&AssetKey::Bgm(music));
             }
             AssetEvent::Unavailable { key, reason } => {
+                lazy.voices
+                    .record(timeline.clock().tick(), key, VoiceCompletion::Unavailable)?;
                 pending.remove(&key);
                 shared
                     .counters
@@ -3233,6 +4199,7 @@ struct ProbeRow {
     held_requests: u32,
     pending_assets: u32,
     accepted: bool,
+    native_bgm: Option<crate::bgm_output::BgmConsumerProbe>,
 }
 
 /// Per-pass costs a row takes when it is finally produced.
@@ -3271,7 +4238,9 @@ impl WorkerProbe {
 producer_wait_micros,lead_wait_micros,render_start_micros,submitted_micros,render_micros,\
 submit_micros,source_poll_micros,assets_micros,bank_apply_micros,lead_before,lead_after,\
 missing_frames,se_sounding,voice_sounding,bgm_sounding,bgm_starved,held_requests,\
-pending_assets,accepted";
+pending_assets,accepted,native_bgm_present,native_bgm_attachment,native_bgm_service_serial,\
+native_bgm_span_serial,native_bgm_source_frames,native_bgm_queued_frames,\
+native_bgm_staged_batches,native_bgm_overrun";
 
     fn from_env(origin: Instant) -> Self {
         let path = std::env::var_os("LYCORIS_AUDIO_WORKER_PROBE")
@@ -3362,6 +4331,7 @@ pending_assets,accepted";
         held_requests: usize,
         pending_assets: usize,
         accepted: bool,
+        native_bgm: impl FnOnce() -> Option<crate::bgm_output::BgmConsumerProbe>,
     ) {
         if !self.on() {
             return;
@@ -3407,6 +4377,11 @@ pending_assets,accepted";
             held_requests: held_requests as u32,
             pending_assets: pending_assets as u32,
             accepted,
+            // Avoid even the bounded scalar query when the probe is disabled
+            // or its row capacity has already been exhausted.
+            native_bgm: (self.rows.len() < PROBE_ROW_LIMIT)
+                .then(native_bgm)
+                .flatten(),
         };
         if self.rows.len() < PROBE_ROW_LIMIT {
             self.rows.push(row);
@@ -3445,7 +4420,7 @@ pending_assets,accepted";
         let mut out = std::io::BufWriter::new(file);
         writeln!(out, "{}", Self::HEADER)?;
         for row in &self.rows {
-            writeln!(
+            write!(
                 out,
                 "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 row.tick,
@@ -3471,6 +4446,27 @@ pending_assets,accepted";
                 row.held_requests,
                 row.pending_assets,
                 u8::from(row.accepted),
+            )?;
+            let native = row.native_bgm;
+            let overrun =
+                native
+                    .and_then(|native| native.overrun)
+                    .map_or(0, |overrun| match overrun.reason {
+                        crate::bgm_output::BgmDeliveryOverrunReason::Capacity => 1,
+                        crate::bgm_output::BgmDeliveryOverrunReason::SkippedServiceCredit => 2,
+                        crate::bgm_output::BgmDeliveryOverrunReason::ProducerDetached => 3,
+                    });
+            writeln!(
+                out,
+                ",{},{},{},{},{},{},{},{}",
+                u8::from(native.is_some()),
+                native.map_or(0, |native| native.attachment),
+                native.map_or(0, |native| native.cut.service_serial),
+                native.map_or(0, |native| native.cut.span_serial),
+                native.map_or(0, |native| native.consumed_source_frames),
+                native.map_or(0, |native| native.queued_frames),
+                native.map_or(0, |native| native.staged_batches),
+                overrun
             )?;
         }
         out.flush()
@@ -3624,6 +4620,7 @@ where
     )
     .map_err(clock_error)?;
     timeline.set_accuracy_strict(config.accuracy_strict);
+    let mut voice_history = VoiceCompletionHistory::default();
     for (music, prepared) in &bgm {
         timeline.bgm_library_mut().insert(BgmSource {
             music: *music,
@@ -3633,6 +4630,16 @@ where
     }
     for (alias, bytes) in voices {
         timeline.voice_library_mut().insert(alias, bytes);
+        voice_history.record(
+            0,
+            AssetKey::Voice(alias),
+            VoiceCompletion::Ready(
+                timeline
+                    .voice_library_mut()
+                    .prepared(alias)
+                    .expect("initial voice was prepared"),
+            ),
+        )?;
     }
     // The second lane is armed by any of three things: prepared second-lane
     // containers, the explicit config switch (a lazy loader that has not read
@@ -3643,6 +4650,15 @@ where
         let library = timeline.arm_secondary_voice_lane();
         for (alias, bytes) in voices_secondary {
             library.insert(alias, bytes);
+            voice_history.record(
+                0,
+                AssetKey::VoiceSecondary(alias),
+                VoiceCompletion::Ready(
+                    library
+                        .prepared(alias)
+                        .expect("initial secondary voice was prepared"),
+                ),
+            )?;
         }
     }
 
@@ -3661,9 +4677,12 @@ where
     };
     let submit_secondary = dual_lane && sink.has_secondary();
     let mut pending: Option<usize> = None;
+    let mut pending_bgm_delivery: Option<BgmServiceDelivery> = None;
+    let mut pending_tick_batch: Option<TickAudioRequests> = None;
     let mut retained: Vec<Retained<'_>> = Vec::new();
     let mut log: Vec<LoggedRequest> = Vec::new();
     let mut next_serial = 0u64;
+    let mut next_producer_serial = 0u64;
     let mut last_tick_state = None;
     let mut ticks: Vec<TickRecord> = Vec::new();
     let mut seeks: Vec<SeekRecord> = Vec::new();
@@ -3671,6 +4690,7 @@ where
     let mut notes: Vec<Diagnostic> = Vec::new();
 
     let mut generation = config.generation;
+    let mut bgm_attachment = None;
     let mut published_through: Option<u64> = None;
     let mut state = ServiceState::Priming;
     let mut reconstruction: Option<(u64, Sender<io::Result<()>>)> = None;
@@ -3703,6 +4723,7 @@ where
         slots: &bgm_slots,
         pending: HashSet::new(),
         banks: BankHistory::new(banks.clone()),
+        voices: voice_history,
     };
     let mut held: Vec<HeldRequest> = Vec::new();
     let mut late_notes = 16usize;
@@ -3734,6 +4755,71 @@ where
         loop {
             match commands.try_recv() {
                 Ok(ServiceCommand::Stop) => break 'outer,
+                Ok(ServiceCommand::CommitBgm(delivery)) => {
+                    let result = apply_committed_bgm(
+                        &mut timeline,
+                        &delivery.batch,
+                        &mut bgm_attachment,
+                        shared,
+                        &mut notes,
+                    );
+                    let _ = delivery.complete.send(result);
+                }
+                Ok(ServiceCommand::BeginBgmReconstruction {
+                    attachment,
+                    target_tick,
+                    complete,
+                }) => {
+                    let result = if bgm_attachment.is_some_and(|previous| attachment < previous) {
+                        Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "native BGM reconstruction carries a stale attachment",
+                        ))
+                    } else {
+                        sink.pause()?;
+                        pending = None;
+                        timeline.begin_bgm_reconstruction(attachment, target_tick)
+                    };
+                    if result.is_ok() {
+                        bgm_attachment = Some(attachment);
+                        *shared
+                            .bgm_overrun
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner()) = None;
+                        if reconstruction.is_none() {
+                            state = ServiceState::Paused;
+                        }
+                    }
+                    let _ = complete.send(result);
+                }
+                Ok(ServiceCommand::FinishBgmReconstruction {
+                    attachment,
+                    cut,
+                    complete,
+                }) => {
+                    let result = timeline.finish_bgm_reconstruction(attachment, cut);
+                    if result.is_ok() && reconstruction.is_none() {
+                        state = ServiceState::Paused;
+                    }
+                    let _ = complete.send(result);
+                }
+                Ok(ServiceCommand::DetachBgmDelivery {
+                    attachment,
+                    cut,
+                    complete,
+                }) => {
+                    let result = timeline.detach_bgm_delivery(attachment, cut);
+                    if result.is_ok() {
+                        bgm_attachment = Some(attachment);
+                        *shared
+                            .bgm_overrun
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner()) = timeline
+                            .bgm_consumer_inspection()
+                            .and_then(|consumer| consumer.overrun);
+                    }
+                    let _ = complete.send(result);
+                }
                 Ok(ServiceCommand::EffectsCompleteAfter { tick, complete }) => {
                     effects_completions.push((tick, complete));
                 }
@@ -3834,6 +4920,8 @@ where
                             config: &config,
                             banks: &mut banks,
                             bank_history: &mut lazy.banks,
+                            voice_history: &mut lazy.voices,
+                            voice_pending: &mut lazy.pending,
                             shared,
                             tick,
                             generation: to,
@@ -3858,14 +4946,18 @@ where
                     published_through = None;
                     pending = None;
                     monotonic_playback = 0;
-                    // Requests held for an asset belong to the generation the
-                    // seek left behind; the session replays and re-emits them.
-                    held.clear();
+                    // Session seek re-emits destination-forward publications.
+                    // A pre-target producer still waiting for actual admission
+                    // must survive independently of the transport epoch.
+                    held.retain(|entry| {
+                        entry.domain.includes_voice() && entry.producer.tick < tick
+                    });
+                    refresh_voice_hold_floors(&mut held, &lazy.voices, tick);
                     // Everything the log holds for a tick at or after the
                     // destination is the old generation's; the session replays
                     // and re-emits it. A checkpoint past the destination
                     // describes a future the new generation may not repeat.
-                    log.retain(|entry| entry.event.tick() < tick);
+                    log.retain(|entry| entry.event.fork_tick() < tick);
                     last_tick_state = None;
                     retained.retain(|entry| entry.tick <= tick);
                     if retained.is_empty() {
@@ -3895,6 +4987,28 @@ where
         }
         shared.counters.state.store(state.code(), Ordering::Release);
 
+        // Fixed-EE source batches use an independent bounded lane. Poll it
+        // even while paused or ordinary publications are waiting for assets.
+        // One fixed delivery per pass lets its missing ordinary predecessor
+        // enter before successors occupy the bounded reorder reservation.
+        if let Some(delivery) = pending_bgm_delivery
+            .take()
+            .or_else(|| source.next_bgm_service())
+        {
+            if timeline.bgm_admission_waits_for_render(&delivery.batch) {
+                pending_bgm_delivery = Some(delivery);
+            } else {
+                let result = apply_committed_bgm(
+                    &mut timeline,
+                    &delivery.batch,
+                    &mut bgm_attachment,
+                    shared,
+                    &mut notes,
+                );
+                let _ = delivery.complete.send(result);
+            }
+        }
+
         // --- device loss --------------------------------------------------
         if let Some(cause) = sink.poll_loss() {
             state = ServiceState::Recovering;
@@ -3910,6 +5024,8 @@ where
                 &config,
                 &mut banks,
                 &mut lazy.banks,
+                &mut lazy.voices,
+                &mut lazy.pending,
                 shared,
                 &mut timeline,
                 &mut scratch,
@@ -3959,6 +5075,9 @@ where
         if let Some(started) = assets_started {
             probe.add_assets(started.elapsed().as_micros() as u64);
         }
+        lazy.voices
+            .apply_at(timeline.clock().tick(), &mut timeline, &mut lazy.pending);
+        refresh_voice_hold_floors(&mut held, &lazy.voices, timeline.clock().tick());
         timing.mark(
             1,
             timeline.clock().tick(),
@@ -3975,20 +5094,27 @@ where
                 // Nothing in a domain overtakes what is still held in front of
                 // it: the order the interpreter produced is the order the
                 // schedules see.
-                if held[..index].iter().any(|other| other.domain == domain) {
+                if held[..index]
+                    .iter()
+                    .any(|other| other.domain.overlaps(domain))
+                {
                     index += 1;
                     continue;
                 }
                 let waiting = held[index]
                     .key
-                    .is_some_and(|key| lazy.pending.contains(&key));
+                    .is_some_and(|key| lazy.pending.contains(&key))
+                    || held[index]
+                        .secondary_key
+                        .is_some_and(|key| lazy.pending.contains(&key));
                 if waiting {
                     index += 1;
                     continue;
                 }
                 let mut entry = held.remove(index);
-                if entry.request.tick < now {
-                    let displaced = now - entry.request.tick;
+                let admitted_tick = now.max(entry.admission_floor).max(entry.request.tick);
+                if entry.request.tick < admitted_tick {
+                    let displaced = admitted_tick - entry.request.tick;
                     shared.counters.assets_late.fetch_add(1, Ordering::Relaxed);
                     shared
                         .counters
@@ -3999,7 +5125,7 @@ where
                         notes.push(Diagnostic {
                             code: "audio.asset-late",
                             detail: format!(
-                                "the request tick {} made of {} ran at tick {now}, {displaced} \
+                                "the request tick {} made of {} was admitted for tick {admitted_tick}, {displaced} \
                                  Run(s) late: the request arrived after its own tick",
                                 entry.request.tick,
                                 entry
@@ -4011,8 +5137,8 @@ where
                     // It runs now. Submitting it under its original tick would
                     // be a late *event* — a request for a tick already rendered
                     // — which is a different fault and is counted separately.
-                    entry.request.tick = now;
                 }
+                entry.request.tick = admitted_tick;
                 submit_and_log(
                     &mut timeline,
                     shared,
@@ -4020,6 +5146,7 @@ where
                     &mut next_serial,
                     config.request_log_limit,
                     entry.request,
+                    entry.producer,
                     &mut se_output_probe,
                 );
             }
@@ -4030,9 +5157,13 @@ where
             let ceiling = timeline.clock().tick() + config.lead_blocks.max(1) as u64;
             let mut ran_out = false;
             let mut staged: Vec<TickAudioRequests> = Vec::new();
-            while published_through.is_none_or(|through| through < ceiling) {
+            let native_hungry = reconstruction.is_none()
+                && !matches!(state, ServiceState::Paused)
+                && timeline.native_bgm_delivery()
+                && !timeline.native_bgm_ready_for_render();
+            while published_through.is_none_or(|through| through < ceiling) || native_hungry {
                 let poll_started = probe.on().then(Instant::now);
-                let taken = source.next_tick();
+                let taken = pending_tick_batch.take().or_else(|| source.next_tick());
                 if let Some(started) = poll_started {
                     probe.add_source_poll(started.elapsed().as_micros() as u64);
                 }
@@ -4052,11 +5183,54 @@ where
                         .fetch_add(batch.requests.len() as u64, Ordering::Relaxed);
                     continue;
                 }
+                if published_through.is_some_and(|through| through >= ceiling)
+                    && !native_ordinary_admission_fits(
+                        &timeline,
+                        held.len(),
+                        &batch,
+                        ASSET_HOLD_LIMIT,
+                    )
+                {
+                    // Keep the entire ordinary envelope for its usual EE
+                    // ceiling. Detach only physical BGM rather than grow the
+                    // causal SE/voice queues or deadlock their eventual resume.
+                    if let Some(consumer) = timeline.bgm_consumer_probe() {
+                        timeline.detach_bgm_delivery(consumer.attachment, consumer.cut)?;
+                        *shared
+                            .bgm_overrun
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner()) = timeline
+                            .bgm_consumer_probe()
+                            .and_then(|consumer| consumer.overrun);
+                        if notes.len() < 4096 {
+                            notes.push(Diagnostic {
+                                code: "audio.bgm.delivery_overrun",
+                                detail: format!("native BGM delivery detached before ordinary tick {}: the {ASSET_HOLD_LIMIT}-item future SE/voice admission budget is full; its envelope and producer order remain retained", batch.tick),
+                            });
+                        }
+                    }
+                    pending_tick_batch = Some(batch);
+                    break;
+                }
+                if let BgmDispatch::NativeCommitted(committed) = &batch.bgm_dispatch
+                    && !batch.bgm_precommitted
+                    && timeline.bgm_admission_waits_for_render(committed)
+                {
+                    pending_tick_batch = Some(batch);
+                    break;
+                }
                 // A batch is a watermark, and a watermark never moves back: an
                 // out-of-order batch is a late request, not a rewind.
                 published_through =
                     Some(published_through.map_or(batch.tick, |through| through.max(batch.tick)));
+                let native = matches!(&batch.bgm_dispatch, BgmDispatch::NativeCommitted(_));
                 staged.push(batch);
+                if native {
+                    // Native PCM has its own bounded ready queue. Render its
+                    // retained frames between admissions; ordinary lookahead
+                    // must not fill that queue before its first render.
+                    break;
+                }
             }
             // "Finished" is a statement about arrivals, not about the queue a
             // producer already filled: the source is only done once it has
@@ -4084,6 +5258,28 @@ where
                     probe.add_assets(started.elapsed().as_micros() as u64);
                 }
                 for batch in staged {
+                    match &batch.bgm_dispatch {
+                        BgmDispatch::LegacyRequests if timeline.native_bgm_delivery() => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "ordinary publication downgraded an owned native BGM lifecycle",
+                            ));
+                        }
+                        BgmDispatch::LegacyRequests => {}
+                        BgmDispatch::NativeCommitted(committed) => {
+                            if batch.bgm_precommitted {
+                                timeline.verify_precommitted_bgm(committed)?;
+                            } else {
+                                apply_committed_bgm(
+                                    &mut timeline,
+                                    committed,
+                                    &mut bgm_attachment,
+                                    shared,
+                                    &mut notes,
+                                )?;
+                            }
+                        }
+                    }
                     submit_tick_state_and_log(
                         &mut timeline,
                         shared,
@@ -4094,16 +5290,49 @@ where
                         &batch,
                     );
                     for request in batch.requests {
+                        let producer = VoiceProducerStamp {
+                            tick: request.tick,
+                            order: request.order,
+                            generation: batch.generation,
+                            serial: next_producer_serial,
+                        };
+                        next_producer_serial = next_producer_serial.saturating_add(1);
                         se_output_probe.request("received", &request, timeline.clock().tick());
                         let key = request_asset(&request);
                         let domain = request_domain(&request);
+                        let secondary_key = match &request.kind {
+                            AudioRequestKind::Voice(voice) if timeline.secondary_voice_lane() => {
+                                Some(AssetKey::VoiceSecondary(voice.alias))
+                            }
+                            _ => None,
+                        };
                         let blocked = key.is_some_and(|key| lazy.pending.contains(&key))
-                            || held.iter().any(|entry| entry.domain == domain);
+                            || secondary_key.is_some_and(|key| lazy.pending.contains(&key))
+                            || held.iter().any(|entry| entry.domain.overlaps(domain));
                         if blocked && held.len() < ASSET_HOLD_LIMIT {
+                            let admission_floor = timeline
+                                .clock()
+                                .tick()
+                                .max(request.tick)
+                                .max(
+                                    held.iter()
+                                        .filter(|entry| entry.domain.overlaps(domain))
+                                        .map(|entry| entry.admission_floor)
+                                        .max()
+                                        .unwrap_or(0),
+                                )
+                                .max(if domain.includes_voice() {
+                                    timeline.voice_admission_floor(producer)
+                                } else {
+                                    0
+                                });
                             held.push(HeldRequest {
                                 request,
                                 key,
                                 domain,
+                                producer,
+                                secondary_key,
+                                admission_floor,
                             });
                             continue;
                         }
@@ -4112,6 +5341,13 @@ where
                                 .counters
                                 .assets_refused
                                 .fetch_add(1, Ordering::Relaxed);
+                            if notes.len() < 4096 {
+                                notes.push(Diagnostic {
+                                    code: "audio.asset-hold.capacity",
+                                    detail: format!("request at producer tick {} order {} was refused: the bounded hold queue is full", producer.tick, producer.order),
+                                });
+                            }
+                            continue;
                         }
                         submit_and_log(
                             &mut timeline,
@@ -4120,6 +5356,7 @@ where
                             &mut next_serial,
                             config.request_log_limit,
                             request,
+                            producer,
                             &mut se_output_probe,
                         );
                     }
@@ -4199,6 +5436,20 @@ where
                 stall_spent = true;
             }
             let tick = timeline.clock().tick();
+            lazy.voices.apply_at(tick, &mut timeline, &mut lazy.pending);
+            refresh_voice_hold_floors(&mut held, &lazy.voices, tick);
+            // A replayed completion can land within this render pass. Release
+            // ready held operations on the outer dispatch pass without adding
+            // an IOP hold block after that already observed readiness receipt.
+            if held.iter().any(|entry| {
+                entry.request.tick.max(entry.admission_floor) <= tick
+                    && !entry.key.is_some_and(|key| lazy.pending.contains(&key))
+                    && !entry
+                        .secondary_key
+                        .is_some_and(|key| lazy.pending.contains(&key))
+            }) {
+                break;
+            }
             if let Some(listener) = sink.listener_control() {
                 timeline.set_speaker_mode(listener.settings().speaker_mode);
             }
@@ -4316,7 +5567,7 @@ where
                 .map(|slot| format!("SE bank {slot}"))
                 .or_else(|| {
                     held.iter()
-                        .find(|entry| entry.request.tick <= tick)
+                        .find(|entry| entry.request.tick.max(entry.admission_floor) <= tick)
                         .map(|request| {
                             request
                                 .key
@@ -4359,21 +5610,24 @@ where
                 .cursor()
                 .saturating_sub(sink.consumed_timeline_sample());
             let bound = if started_device && host_hold {
-                // Held PCM advances the sound sources while picture time is
-                // stopped. Filling the ordinary lookahead with it would leave
-                // that entire reserve to drain after the host resumes. Wait
-                // until committed PCM drains to a callback plus one block of
-                // scheduling reserve before generating more held audio.
+                // Held PCM advances sound while picture time is stopped. Keep
+                // the legacy callback reserve small, but retain the native
+                // path's established prime reserve: source delivery can arrive
+                // in bursts during preparation. This consumes only committed
+                // PCM and stays within the ordinary lead bound.
                 let callback_frames = u64::try_from(
                     (u128::from(sink.frames_per_callback()) * u128::from(config.timeline_rate))
                         .div_ceil(u128::from(sink.device_rate().max(1))),
                 )
                 .unwrap_or(u64::MAX);
-                lead_frames.min(
-                    callback_frames
-                        .max(block_frames as u64)
-                        .saturating_add(block_frames as u64),
-                )
+                let reserve = callback_frames
+                    .max(block_frames as u64)
+                    .saturating_add(block_frames as u64);
+                lead_frames.min(if timeline.native_bgm_delivery() {
+                    reserve.max(prime_frames)
+                } else {
+                    reserve
+                })
             } else if started_device {
                 lead_frames
             } else {
@@ -4382,6 +5636,16 @@ where
                 prime_frames.max(block_frames as u64)
             };
             if reconstruction.is_none() && lead >= bound {
+                idle = true;
+                break;
+            }
+            if reconstruction.is_none()
+                && !source_finished
+                && !timeline.native_bgm_ready_for_render()
+            {
+                // Wait for already-produced ordered PCM rather than insert a
+                // zero BGM block while an active source's delivery is pending.
+                // No EE/IOP work, voice frame or source sample advances here.
                 idle = true;
                 break;
             }
@@ -4469,6 +5733,7 @@ where
                     generation,
                     true,
                     AudioClockReading::default(),
+                    || timeline.voice_future_digest(),
                 );
                 capture_checkpoint(&config, &timeline, &mut retained, next_serial);
                 progressed = true;
@@ -4488,7 +5753,15 @@ where
                 state,
                 &mut monotonic_playback,
             );
-            record_tick(&config, &mut ticks, &report, generation, false, reading);
+            record_tick(
+                &config,
+                &mut ticks,
+                &report,
+                generation,
+                false,
+                reading,
+                || timeline.voice_future_digest(),
+            );
             let lead_before = sink
                 .cursor()
                 .saturating_sub(sink.consumed_timeline_sample());
@@ -4521,6 +5794,7 @@ where
                 held.len(),
                 lazy.pending.len(),
                 submitted.accepted(),
+                || timeline.bgm_consumer_probe(),
             );
             if submitted.accepted() {
                 if submit_secondary {
@@ -4600,7 +5874,9 @@ where
         if pending.is_none()
             && timeline.se_synth().playing() == 0
             && timeline.se_synth().busy_voices() == 0
-            && !held.iter().any(|request| request.domain == HoldDomain::Se)
+            && !held
+                .iter()
+                .any(|request| request.domain.overlaps(HoldDomain::Se))
         {
             effects_completions.retain(|(tick, complete)| {
                 if timeline.clock().tick() > *tick {
@@ -4701,6 +5977,26 @@ where
         queued_timeline_frames,
         final_generation: generation,
         final_positions: timeline.positions(),
+        final_bgm_consumer: timeline.bgm_consumer_inspection(),
+        final_voice_future: timeline.voice_future_inspection(),
+        final_voice_service_future: voice_service_future(
+            &timeline,
+            &held,
+            &lazy.voices,
+            &lazy.pending,
+        ),
+        final_voice_holds: held
+            .iter()
+            .filter(|entry| entry.domain.includes_voice())
+            .map(|entry| VoiceHeldInspection {
+                request: entry.request.clone(),
+                producer: entry.producer,
+                primary_key: entry.key,
+                secondary_key: entry.secondary_key,
+                admission_floor: entry.admission_floor,
+            })
+            .collect(),
+        voice_completion_receipts: lazy.voices.inspection(),
         ticks,
         seeks,
         recoveries,
@@ -4710,15 +6006,23 @@ where
     })
 }
 
-fn submit_request(timeline: &mut AudioTimeline<'_>, shared: &Shared, request: &TickAudioRequest) {
+fn submit_request(
+    timeline: &mut AudioTimeline<'_>,
+    shared: &Shared,
+    request: &TickAudioRequest,
+    producer: VoiceProducerStamp,
+) {
     match &request.kind {
         AudioRequestKind::Se(command) => {
             if timeline
-                .submit_se(ScheduledRequest {
-                    tick: request.tick,
-                    order: request.order,
-                    request: command.clone(),
-                })
+                .submit_se_stamped(
+                    ScheduledRequest {
+                        tick: request.tick,
+                        order: request.order,
+                        request: command.clone(),
+                    },
+                    producer,
+                )
                 .is_some()
             {
                 shared.counters.late_se.fetch_add(1, Ordering::Relaxed);
@@ -4738,11 +6042,14 @@ fn submit_request(timeline: &mut AudioTimeline<'_>, shared: &Shared, request: &T
         }
         AudioRequestKind::Voice(command) => {
             if timeline
-                .submit_voice(ScheduledVoice {
-                    tick: request.tick,
-                    order: request.order,
-                    request: *command,
-                })
+                .submit_voice_stamped(
+                    ScheduledVoice {
+                        tick: request.tick,
+                        order: request.order,
+                        request: *command,
+                    },
+                    producer,
+                )
                 .is_some()
             {
                 shared.counters.late_voice.fetch_add(1, Ordering::Relaxed);
@@ -4793,6 +6100,7 @@ fn record_tick(
     generation: u64,
     silent_replay: bool,
     clock: AudioClockReading,
+    voice_future: impl FnOnce() -> [u8; 32],
 ) {
     if ticks.len() >= config.tick_record_limit {
         return;
@@ -4811,6 +6119,7 @@ fn record_tick(
         bgm_starved_frames: report.bgm_starved_frames,
         silent_replay,
         clock,
+        voice_future: voice_future(),
     });
 }
 
@@ -4855,6 +6164,8 @@ fn replay_silently(
     config: &ServiceConfig,
     banks: &mut SeBankSet,
     bank_history: &mut BankHistory,
+    voice_history: &mut VoiceCompletionHistory,
+    voice_pending: &mut HashSet<AssetKey>,
     shared: &Shared,
     timeline: &mut AudioTimeline<'_>,
     scratch: &mut [i16],
@@ -4877,6 +6188,7 @@ fn replay_silently(
     };
     loop {
         let tick = timeline.clock().tick();
+        voice_history.apply_at(tick, timeline, voice_pending);
         if let Some(hold) = holds.iter().find(|hold| hold.tick == tick) {
             let frames = timeline.frames_in_next_tick() as u64;
             for _ in 0..hold.frames / frames {
@@ -4910,6 +6222,7 @@ fn replay_silently(
             generation,
             true,
             AudioClockReading::default(),
+            || timeline.voice_future_digest(),
         );
         replayed += 1;
     }
@@ -4920,6 +6233,8 @@ struct SeekContext<'ctx> {
     config: &'ctx ServiceConfig,
     banks: &'ctx mut SeBankSet,
     bank_history: &'ctx mut BankHistory,
+    voice_history: &'ctx mut VoiceCompletionHistory,
+    voice_pending: &'ctx mut HashSet<AssetKey>,
     shared: &'ctx Shared,
     tick: u64,
     generation: u64,
@@ -4942,6 +6257,13 @@ fn perform_seek<'a, K: BlockSink>(
     let backwards = target < current;
     let mut replayed_requests = 0usize;
     let mut from = current;
+    let bgm_reconstruction = timeline.bgm_reconstruction_checkpoint();
+    if timeline.native_bgm_delivery() && bgm_reconstruction.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "native BGM seek requires an explicit canonical reconstruction stream",
+        ));
+    }
 
     if backwards {
         // The newest checkpoint at or before the destination, then everything
@@ -4957,6 +6279,12 @@ fn perform_seek<'a, K: BlockSink>(
             ));
         };
         timeline.restore(&entry.checkpoint)?;
+        if let Some(consumer) = bgm_reconstruction.clone() {
+            timeline.restore_bgm_reconstruction(consumer);
+        }
+        context
+            .voice_history
+            .restore_at(entry.tick, timeline, context.voice_pending);
         context.bank_history.restore_before(
             context.previous_generation,
             entry.tick,
@@ -4968,12 +6296,12 @@ fn perform_seek<'a, K: BlockSink>(
         // destination, have to be handed to the timeline again — and only
         // those: the session re-emits everything from the destination onwards.
         for logged in log {
-            if logged.serial < entry.log_serial || logged.event.tick() >= target {
+            if logged.serial < entry.log_serial || logged.event.fork_tick() >= target {
                 continue;
             }
             match &logged.event {
-                LoggedAudioEvent::Request(request) => {
-                    submit_request(timeline, context.shared, request);
+                LoggedAudioEvent::Request(request, producer) => {
+                    submit_request(timeline, context.shared, request, *producer);
                     replayed_requests += 1;
                 }
                 LoggedAudioEvent::TickState {
@@ -4991,6 +6319,8 @@ fn perform_seek<'a, K: BlockSink>(
         context.config,
         context.banks,
         context.bank_history,
+        context.voice_history,
+        context.voice_pending,
         context.shared,
         timeline,
         scratch,
@@ -5002,6 +6332,10 @@ fn perform_seek<'a, K: BlockSink>(
     )?;
 
     timeline.discard_tick_states_from(target);
+    timeline.discard_voice_operations_from(target);
+    context
+        .voice_history
+        .apply_at(target, timeline, context.voice_pending);
 
     let destination = tick_to_sample(
         target,

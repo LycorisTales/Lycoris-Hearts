@@ -39,10 +39,10 @@ impl World {
                 parent: actor.attachment.is_some(),
                 parent_node: matches!(actor.attachment, Some(Attachment::CharacterBone { .. })),
                 anim: true,
-                move_class: true,
+                move_class: actor.fall.is_some(),
                 rotate_class: true,
-                option_class: true,
-                collision_class: true,
+                option_class: actor.option_present,
+                collision_class: actor.collision_present,
                 display_record: true,
 
                 auto_rate_record: true,
@@ -221,6 +221,39 @@ impl World {
     ) -> io::Result<()> {
         // Resolve native early returns before any earlier effect commits.
         if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+            // Command33/34 test the resolved Option pointer before their
+            // operands. Command2D's Option arm retains its preceding index3
+            // write even when that pointer is absent. Unanswered RCAD facts
+            // cannot prove either native null branch, including for actors
+            // hidden or halted before the later Option stage. A retained
+            // nonnull row, known absence, and the Rotate arm need no such
+            // source admission.
+            let checks_option = matches!(command.opcode, 0x33 | 0x34)
+                || (command.opcode == 0x2d
+                    && mutation.effects.iter().any(|effect| {
+                        matches!(
+                            effect,
+                            Effect::Call(Call::SetCharacterAttribute { index: 3, .. })
+                        )
+                    }));
+            if checks_option
+                && mutation
+                    .target
+                    .and_then(|actor| self.resolve_ref(actor, None))
+                    .and_then(|id| self.actors.get(id))
+                    .is_some_and(|actor| !actor.option_present && !actor.option_qualified)
+            {
+                let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                    "AM02",
+                    "resolved native Option presence requires RCAD SettingCharacter facts",
+                    self.tick,
+                );
+                fault.opcode = Some(command.opcode);
+                fault.offset = Some(command.offset);
+                fault.slot = Some(origin.slot);
+                fault.script = Some(origin.script);
+                return Err(fault.into_error());
+            }
             let mut gap: Option<(&str, &str)> = None;
             for request in mutation.requests() {
                 use crate::commands::actor_requests::ActorRequest;
@@ -244,11 +277,6 @@ impl World {
                             } =>
                     {
                         gap = Some(("AM02", "live movement connect controller"));
-                    }
-                    ActorRequest::FallControl { actor, .. }
-                        if self.resolve_ref(*actor, None).is_some() =>
-                    {
-                        gap = Some(("AM02", "live fall/inertia controller"));
                     }
                     _ => {}
                 }
@@ -1341,7 +1369,7 @@ impl World {
                             map,
                             &name,
                             self.map.animation.evaluated_frame(),
-                            self.map.world_clock.day_frame(),
+                            self.map.background_phase()?,
                             &self.map.object_animation.frames,
                             &mut self.map.background_pose,
                         )?
@@ -1539,6 +1567,13 @@ impl World {
         mut interpreter: Option<&mut crate::interpreter::Interpreter>,
     ) -> io::Result<bool> {
         match call {
+            Call::FallControl { actor, request } => {
+                let Some(id) = self.resolve_ref(actor, *created) else {
+                    return Ok(false);
+                };
+                let battle_flag = self.route_battle_flag(script_values.as_deref());
+                self.apply_fall_control_with_battle_flag(assets, id, request, battle_flag)
+            }
             Call::CreateCharacter {
                 number,
                 variant,
@@ -1732,7 +1767,7 @@ impl World {
                         id,
                         1 << 7,
                     )?;
-                    self.detach_actor_model(id);
+                    self.detach_actor_model(id)?;
                     self.equipment_character_detached_with_scripts(
                         assets,
                         interpreter.as_deref_mut(),
@@ -1786,6 +1821,7 @@ impl World {
 
                     entry.data_attached = attach;
                     if attach {
+                        entry.attach_move_collision_classes()?;
                         entry.arm_attach_dynamics_blend();
                     }
                 }
@@ -1794,6 +1830,9 @@ impl World {
                 self.install_package_facts(assets, id)?;
                 if attach {
                     self.event_leave_character_attach(id);
+                    if let Some(actor) = self.actors.get_mut(id) {
+                        actor.setting_option_class();
+                    }
                 }
                 Ok(true)
             }
@@ -1984,7 +2023,7 @@ impl World {
                 {
                     self.detach_shared_actor_model_resource(id);
                 }
-                let model_detached = mode & 1 != 0 && self.detach_actor_model(id);
+                let model_detached = mode & 1 != 0 && self.detach_actor_model(id)?;
                 // USA2815D4 invokes loadcheck's action-release callback after
                 // model teardown, before the ordinary submanager callbacks.
                 if mode & 2 != 0 {

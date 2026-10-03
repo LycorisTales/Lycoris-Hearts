@@ -23,6 +23,8 @@ struct Transport {
 }
 struct Assets(Arc<Mutex<Transport>>);
 impl EventAssets for Assets {
+    // The controllable transport below delivers a complete empty map.
+    common::background::empty_controller_fixture!();
     fn owns_map_readiness(&self) -> bool {
         true
     }

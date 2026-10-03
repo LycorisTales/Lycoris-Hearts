@@ -20,6 +20,7 @@ impl World {
                 "native save slot must be one-based in 1..=99",
             ));
         }
+        self.cancel_camp_item_use_for_owner_change("native save encoding")?;
         let saved = self.capture_normal_save()?;
 
         let bank = i32::from(request.bgm_state as i16);

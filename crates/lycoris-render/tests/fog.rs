@@ -6,6 +6,97 @@ use lycoris_render::fog::{
 use std::io;
 
 #[test]
+fn absent_fog_controllers_do_not_require_an_unavailable_animation_frame() -> io::Result<()> {
+    let channels = fog::sample_fog_at_frames(
+        None,
+        65536,
+        lycoris_formats::fas::Limits::default(),
+        33.0,
+        None,
+    )?;
+    assert_eq!(channels.frame, 33.0);
+    assert_eq!(channels.colour_control_frame, None);
+    assert!(!channels.any());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires original USA data in LYCORIS_GAME_PATH"]
+fn original_usa_740_fog_direct_distance_and_colour_frames_remain_independent() -> io::Result<()> {
+    use lycoris_formats::{
+        source::{DEFAULT_READ_LIMIT, open_source},
+        vfs,
+    };
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH is required"))?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut files = vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    let bytes = files.read(&"946/4~0".parse().map_err(io::Error::other)?)?;
+    let mut hash = lycoris_core::sha256::Sha256::new();
+    hash.update(&bytes);
+    assert_eq!(
+        hash.finish_hex(),
+        "871530319e96ec42de39b8481199ac3eccbe2ca99a8129085f06c26943fbd67a"
+    );
+    let first = fog::sample_fog_at_frames(
+        Some(&bytes),
+        65536,
+        lycoris_formats::fas::Limits::default(),
+        33.0,
+        35.0,
+    )?;
+    let second = fog::sample_fog_at_frames(
+        Some(&bytes),
+        65536,
+        lycoris_formats::fas::Limits::default(),
+        33.0,
+        0.0,
+    )?;
+    assert_eq!(first.frame.to_bits(), 33.0f32.to_bits());
+    assert_eq!(
+        first.colour_control_frame.map(f32::to_bits),
+        Some(35.0f32.to_bits())
+    );
+    // USA SetWldFog interfaces5/6 use the colour/control phase too; only
+    // interface3's distance uses f20. Compare with independent day samplers.
+    let expected = fog::sample_fog_at_frames(
+        Some(&bytes),
+        65536,
+        lycoris_formats::fas::Limits::default(),
+        35.0,
+        35.0,
+    )?;
+    assert_eq!(first.near_rate, expected.near_rate);
+    assert_eq!(first.far_rate, expected.far_rate);
+    assert!(matches!(first.near_rate, ChannelValue::Scalar(_)));
+    assert!(matches!(first.far_rate, ChannelValue::Scalar(_)));
+    assert!(matches!(first.colour, ChannelValue::Vector(_)));
+    assert_ne!(first.colour, second.colour);
+    // A reached unqualified colour domain is retained as Refused; it is not
+    // wrapped into the old day clock. World admission rejects such a write.
+    let negative = fog::sample_fog_at_frames(
+        Some(&bytes),
+        65536,
+        lycoris_formats::fas::Limits::default(),
+        33.0,
+        -85.0,
+    )?;
+    assert!(matches!(negative.colour, ChannelValue::Refused(_)));
+    let unavailable = fog::sample_fog_at_frames(
+        Some(&bytes),
+        65536,
+        lycoris_formats::fas::Limits::default(),
+        33.0,
+        None,
+    )?;
+    assert_eq!(unavailable.colour_control_frame, None);
+    assert!(matches!(unavailable.colour, ChannelValue::Refused(_)));
+    assert!(matches!(unavailable.near_rate, ChannelValue::Refused(_)));
+    assert!(matches!(unavailable.far_rate, ChannelValue::Refused(_)));
+    Ok(())
+}
+
+#[test]
 fn released_event_colour_yields_to_day_channel_but_holds_without_one() -> io::Result<()> {
     let record = FogRecord::from_unread(&outdoor_unread());
     let mut channels = FogDayChannels::none(59.5);
@@ -185,6 +276,7 @@ fn the_day_channels_rewrite_the_colour_and_the_rates_in_setwldfogs_order() -> io
     // Savestate 8's sampled channels.
     let channels = FogDayChannels {
         frame: 114.13264,
+        colour_control_frame: Some(114.13264),
         colour: ChannelValue::Vector([0.015686275, 0.06666667, 0.16078433]),
         near_rate: ChannelValue::Scalar(-0.24999999),
         far_rate: ChannelValue::Scalar(1.0),
@@ -208,6 +300,7 @@ fn the_day_channels_rewrite_the_colour_and_the_rates_in_setwldfogs_order() -> io
         Some(record),
         FogDayChannels {
             frame: 0.0,
+            colour_control_frame: Some(0.0),
             colour: ChannelValue::Absent,
             near_rate: ChannelValue::Refused("no control points".into()),
             far_rate: ChannelValue::Absent,
@@ -251,6 +344,7 @@ fn the_environment_colour_is_the_animation_then_the_channel_then_the_install() -
     let outdoor = FogRecord::from_unread(&outdoor_unread());
     let channels = FogDayChannels {
         frame: 39.757_59,
+        colour_control_frame: Some(39.757_59),
         colour: ChannelValue::Vector([148.0 / 255.0, 188.0 / 255.0, 205.0 / 255.0]),
         near_rate: ChannelValue::Scalar(0.0),
         far_rate: ChannelValue::Scalar(1.0),

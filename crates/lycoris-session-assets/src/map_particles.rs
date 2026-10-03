@@ -814,6 +814,11 @@ fn material(
     Vec<fisp::SpriteRecord>,
     fisp::LoopMode,
 )> {
+    if matches!(segment.payload().get(fisp::EMITTER_MODE), Some(0 | 2)) {
+        // Native POINT and broad-line engines are complete without textures.
+        // Their render consumer reads SetAttribute's authored state directly.
+        return Ok((None, Vec::new(), fisp::LoopMode::Restart));
+    }
     let limits = fisp::Limits::default();
     let texture = fisp::emitter_texture(package, segment)?.ok_or_else(|| {
         let payload = segment.payload();

@@ -8,6 +8,7 @@ pub struct PreparedMapBundle {
     map_exits: BTreeMap<u32, Vec<lycoris_engine::field_transition::ExitRecord>>,
     map_scripts: BTreeMap<u32, Option<Arc<Vec<u8>>>>,
     landscapes: BTreeMap<u32, Option<LandscapeCache>>,
+    map_ground: BTreeMap<u32, fall_ground::PreparedMetadata>,
     scene_cameras: BTreeMap<u32, Arc<SceneCameraTable>>,
     map_particles: BTreeMap<u32, Option<Arc<lycoris_engine::world::MapParticlePack>>>,
     map_winds: BTreeMap<u32, Option<Arc<lycoris_engine::world::world_wind::MapWindPack>>>,
@@ -16,6 +17,9 @@ pub struct PreparedMapBundle {
         BTreeMap<u32, Option<Arc<lycoris_engine::world::map_object_animation::Pack>>>,
     map_animation_sections: BTreeMap<u32, Option<map_object_animation::Sections>>,
     map_fog_colours: BTreeMap<u32, Option<fog::PreparedFogColour>>,
+    map_rbad: BTreeMap<u32, lycoris_engine::world::background_global::PreparedRbad>,
+    map_phase_consumers: BTreeMap<u32, Arc<background_globals::PhaseConsumers>>,
+    map_vibration: BTreeMap<u32, lycoris_engine::world::vibration::PreparedVibMember>,
 }
 
 #[cfg(test)]
@@ -52,6 +56,7 @@ impl PreparedMapBundle {
         seed!(
             map_scripts,
             landscapes,
+            map_ground,
             scene_cameras,
             map_particles,
             map_winds,
@@ -59,6 +64,9 @@ impl PreparedMapBundle {
             map_object_animations,
             map_animation_sections,
             map_fog_colours,
+            map_rbad,
+            map_phase_consumers,
+            map_vibration,
             map_rails,
             map_exits
         );
@@ -92,12 +100,16 @@ impl PreparedMapBundle {
         }
         let mut report = PrewarmReport::default();
         let needs_landscape = !self.landscapes.contains_key(&map);
+        let needs_ground = !self.map_ground.contains_key(&map);
         let needs_scripts = !self.map_scripts.contains_key(&map);
         let needs_particles = !self.map_particles.contains_key(&map);
         let needs_wind = !self.map_winds.contains_key(&map);
         let needs_object_animation = !self.map_object_animations.contains_key(&map)
             || !self.map_animation_sections.contains_key(&map);
         let needs_fog_colour = !self.map_fog_colours.contains_key(&map);
+        let needs_rbad = !self.map_rbad.contains_key(&map);
+        let needs_phase_consumers = !self.map_phase_consumers.contains_key(&map);
+        let needs_vibration = !self.map_vibration.contains_key(&map);
         let needs_field_binding = self
             .landscapes
             .get(&map)
@@ -106,11 +118,15 @@ impl PreparedMapBundle {
 
         let needs_cameras = !self.scene_cameras.contains_key(&map);
         if !needs_landscape
+            && !needs_ground
             && !needs_scripts
             && !needs_particles
             && !needs_wind
             && !needs_object_animation
             && !needs_fog_colour
+            && !needs_rbad
+            && !needs_phase_consumers
+            && !needs_vibration
             && !needs_cameras
             && !needs_field_binding
             && self.map_rails.contains_key(&map)
@@ -144,6 +160,24 @@ impl PreparedMapBundle {
                 "provider preparation cancelled",
             ));
         }
+        if needs_ground && let Some(archive) = archive {
+            match self.landscapes.get(&map) {
+                Some(cache) => {
+                    match fall_ground::PreparedMetadata::prepare(archive, cache.as_ref()) {
+                        Ok(metadata) => {
+                            self.map_ground.insert(map, metadata);
+                        }
+                        Err(error) => report
+                            .notes
+                            .push(format!("map {map} native ground metadata: {error}")),
+                    }
+                }
+                // The landscape decode above already reports its source
+                // failure. Keep ground metadata unqualified without adding
+                // a second diagnostic for that same failed dependency.
+                None => {}
+            }
+        }
         if needs_scripts {
             // map_table's existing rule: absent/malformed attachment is None;
             // archive/source errors above remain errors and cannot poison it.
@@ -158,6 +192,7 @@ impl PreparedMapBundle {
             || needs_wind
             || needs_object_animation
             || needs_fog_colour
+            || needs_phase_consumers
             || needs_cameras
             || needs_field_binding
         {
@@ -187,13 +222,16 @@ impl PreparedMapBundle {
                         })
                         .transpose()?
                         .unwrap_or(false);
-                    let saf =
-                        if needs_saf || needs_object_animation || needs_fog_colour || needs_cameras
-                        {
-                            archive.decode_attachment(4, 32 * 1024 * 1024)?
-                        } else {
-                            None
-                        };
+                    let saf = if needs_saf
+                        || needs_object_animation
+                        || needs_fog_colour
+                        || needs_phase_consumers
+                        || needs_cameras
+                    {
+                        archive.decode_attachment(4, 32 * 1024 * 1024)?
+                    } else {
+                        None
+                    };
                     Ok((scene, saf, format!("{}/3~0", archive.file.disk.0)))
                 })
                 .transpose();
@@ -322,6 +360,16 @@ impl PreparedMapBundle {
                             }
                         }
                     }
+                    if needs_phase_consumers {
+                        match background_globals::PhaseConsumers::prepare(saf.as_deref()) {
+                            Ok(prepared) => {
+                                self.map_phase_consumers.insert(map, Arc::new(prepared));
+                            }
+                            Err(error) => report
+                                .notes
+                                .push(format!("map {map} background phase controllers: {error}")),
+                        }
+                    }
                     if needs_fog_colour {
                         match fog::PreparedFogColour::prepare(saf.as_deref(), SEGMENT_LIMIT) {
                             Ok(prepared) => {
@@ -378,23 +426,71 @@ impl PreparedMapBundle {
                 }
             }
         }
-        if !self.map_exits.contains_key(&map) {
-            let result = archive
-                .map(|a| a.decode_attachment(1, DECODE_LIMIT))
+        if needs_vibration {
+            match archive
+                .map(|a| a.decode_attachment(7, 32 * 1024 * 1024))
                 .transpose()
                 .map(Option::flatten)
-                .and_then(|bytes| {
-                    bytes
-                        .map(|b| lycoris_engine::field_transition::decode_exit_records(&b))
-                        .transpose()
-                });
-            match result {
-                Ok(records) => {
-                    self.map_exits.insert(map, records.unwrap_or_default());
+            {
+                Ok(bytes) => {
+                    let address: Arc<str> = archive
+                        .map_or_else(
+                            || format!("map:{map}/7"),
+                            |a| format!("{}/7", a.file.disk.0),
+                        )
+                        .into();
+                    let prepared = lycoris_engine::world::vibration::PreparedVibMember::prepare(
+                        address,
+                        bytes.map(Arc::from),
+                    );
+                    self.map_vibration.insert(map, prepared);
                 }
                 Err(error) => report
                     .notes
-                    .push(format!("map {map} exit preparation: {error}")),
+                    .push(format!("map {map} vibration member7: {error}")),
+            }
+        }
+        if needs_rbad || !self.map_exits.contains_key(&map) {
+            // Exit records and raw header are consumers of the same member1.
+            // Read it once outside Run; a decode failure cannot become Absent.
+            match archive
+                .map(|a| a.decode_attachment(1, DECODE_LIMIT))
+                .transpose()
+                .map(Option::flatten)
+            {
+                Ok(bytes) => {
+                    if needs_rbad {
+                        match lycoris_engine::world::background_global::PreparedRbad::from_decoded(
+                            bytes.as_deref(),
+                        ) {
+                            Ok(prepared) => {
+                                self.map_rbad.insert(map, prepared);
+                            }
+                            Err(error) => report
+                                .notes
+                                .push(format!("map {map} RBAD metadata: {error}")),
+                        }
+                    }
+                    if !self.map_exits.contains_key(&map) {
+                        match bytes
+                            .as_ref()
+                            .map(|bytes| {
+                                lycoris_engine::field_transition::decode_exit_records(bytes)
+                            })
+                            .transpose()
+                        {
+                            Ok(records) => {
+                                self.map_exits.insert(map, records.unwrap_or_default());
+                            }
+                            Err(error) => report
+                                .notes
+                                .push(format!("map {map} exit preparation: {error}")),
+                        }
+                    }
+                }
+                Err(error) => report
+                    .notes
+                    .push(format!("map {map} member1 preparation: {error}")),
             }
         }
         Ok(report)
@@ -414,6 +510,9 @@ impl PreparedMapBundle {
         }
         if !self.landscapes.contains_key(&map) {
             missing.push("landscapes");
+        }
+        if !self.map_ground.contains_key(&map) {
+            missing.push("native ground metadata");
         }
         if !self.scene_cameras.contains_key(&map) {
             missing.push("scene_cameras");
@@ -435,6 +534,15 @@ impl PreparedMapBundle {
         }
         if !self.map_fog_colours.contains_key(&map) {
             missing.push("map_fog_colours");
+        }
+        if !self.map_rbad.contains_key(&map) {
+            missing.push("map_rbad");
+        }
+        if !self.map_phase_consumers.contains_key(&map) {
+            missing.push("map_phase_consumers");
+        }
+        if !self.map_vibration.contains_key(&map) {
+            missing.push("map_vibration");
         }
         if self
             .landscapes
@@ -460,6 +568,31 @@ impl PreparedMapBundle {
     /// Move prepared ownership into the only live provider. Validate aggregate
     /// family limits before making any change; no decode/read or payload copy.
     pub(crate) fn install(self, assets: &mut SourceAssets) -> io::Result<()> {
+        let phase_bytes = assets
+            .map_phase_consumers
+            .values()
+            .map(|p| p.retained_bytes())
+            .sum::<usize>()
+            + self
+                .map_phase_consumers
+                .iter()
+                .filter(|(map, _)| !assets.map_phase_consumers.contains_key(map))
+                .map(|(_, p)| p.retained_bytes())
+                .sum::<usize>();
+        if phase_bytes > 128 * 1024 * 1024
+            || assets.map_rbad.len()
+                + self
+                    .map_rbad
+                    .keys()
+                    .filter(|map| !assets.map_rbad.contains_key(map))
+                    .count()
+                > 1000
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "background phase/RBAD cache exceeds 128MiB/1000maps",
+            ));
+        }
         let wind = assets
             .map_winds
             .values()
@@ -533,6 +666,9 @@ impl PreparedMapBundle {
                 }
             }
         }
+        for (map, value) in self.map_ground {
+            assets.map_ground.entry(map).or_insert(value);
+        }
         for (map, value) in self.scene_cameras {
             assets.scene_cameras.entry(map).or_insert(value);
         }
@@ -554,6 +690,15 @@ impl PreparedMapBundle {
         for (map, value) in self.map_fog_colours {
             assets.map_fog_colours.entry(map).or_insert(value);
         }
+        for (map, value) in self.map_rbad {
+            assets.map_rbad.entry(map).or_insert(value);
+        }
+        for (map, value) in self.map_phase_consumers {
+            assets.map_phase_consumers.entry(map).or_insert(value);
+        }
+        for (map, value) in self.map_vibration {
+            assets.map_vibration.entry(map).or_insert(value);
+        }
         Ok(())
     }
 
@@ -563,6 +708,22 @@ impl PreparedMapBundle {
     pub fn retained_bytes(&self) -> usize {
         use std::mem::{size_of, size_of_val};
         let mut bytes = size_of::<Self>() + 4096;
+        bytes += self.map_ground.len() * (size_of::<fall_ground::PreparedMetadata>() + 64);
+        bytes += self
+            .map_vibration
+            .values()
+            .map(|p| p.retained_bytes() + 64)
+            .sum::<usize>();
+        bytes += self
+            .map_rbad
+            .values()
+            .map(|p| p.retained_bytes() + 64)
+            .sum::<usize>();
+        bytes += self
+            .map_phase_consumers
+            .values()
+            .map(|p| p.retained_bytes() + 64)
+            .sum::<usize>();
         bytes += self
             .map_scripts
             .values()

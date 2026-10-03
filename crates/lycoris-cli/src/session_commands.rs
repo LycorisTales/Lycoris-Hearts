@@ -753,8 +753,8 @@ pub fn run(
         .map(|identity| identity.build)
         .unwrap_or(GameBuild::Unknown);
     // The save profile is read from the same source and revision before the
-    // provider takes ownership of it. With no `--profile` nothing is read and
-    // the run keeps its unseeded compatibility path byte for byte.
+    // session provider opens it. Without `--profile`, no persistent save
+    // profile is installed; source-qualified services still use this source.
     let prepared_profile = match profile {
         Some(path) => Some(crate::profile_commands::prepare(
             source.as_ref(),
@@ -764,7 +764,11 @@ pub fn run(
         )?),
         None => None,
     };
-    let mut assets = SourceAssets::new(source, build)?;
+    drop(source);
+    let (mut assets, session_build, session_revision) = SourceAssets::open(game_path)?;
+    if session_build != build || session_revision != format!("{revision:?}") {
+        return Err("game source changed while preparing the session profile".into());
+    }
     // The dual-language recording mode's second voice source. Attached before
     // the session starts so the first voiced page can already ask it.
     let second_voice_note = match voice_source_2 {

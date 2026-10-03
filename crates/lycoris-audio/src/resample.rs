@@ -185,6 +185,7 @@ fn kaiser(position: f64, beta: f64) -> f64 {
 }
 
 /// Timeline (48 kHz) stereo PCM to device-rate stereo PCM.
+#[derive(Clone)]
 pub struct RateConverter {
     ratio: RateRatio,
     /// `up * TAPS_PER_PHASE` coefficients, branch-major: `bank[p * TAPS + t]`
@@ -264,6 +265,41 @@ impl RateConverter {
     }
     pub fn output_frames(&self) -> u64 {
         self.output_frames
+    }
+
+    /// Exact device-free conversion future, including a partially drained
+    /// rational phase. Coefficients and history use their raw float bits.
+    pub(crate) fn fold_future(&self, word: &mut dyn FnMut(u32)) {
+        word(0x5253_4631);
+        word(self.ratio.up());
+        word(self.ratio.down());
+        for value in [
+            self.input_frames,
+            self.output_frames,
+            self.phase,
+            self.source_index,
+        ] {
+            word(value as u32);
+            word((value >> 32) as u32);
+        }
+        word(self.bank.len() as u32);
+        for value in &self.bank {
+            word(value.to_bits());
+        }
+        word(self.history.len() as u32);
+        for frame in &self.history {
+            word(frame[0].to_bits());
+            word(frame[1].to_bits());
+        }
+        word(self.pass_through.len() as u32);
+        for value in &self.pass_through {
+            // The single-tap sentinel is canonical across host pointer widths.
+            word(if *value == usize::MAX {
+                u32::MAX
+            } else {
+                *value as u32
+            });
+        }
     }
     /// Bytes of fixed state. Constant from construction to drop: nothing in the
     /// conversion path grows, which is the structural form of "allocates

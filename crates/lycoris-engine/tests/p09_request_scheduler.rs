@@ -13,6 +13,13 @@ const BATTLE_SET: u32 = 0x0001_0000 | (3 << 10) | 1;
 
 struct BattleAssets;
 impl EventAssets for BattleAssets {
+    fn package_facts(
+        &mut self,
+        _: DiskIndex,
+    ) -> io::Result<Option<lycoris_engine::world::PackageFacts>> {
+        Ok(Some(crate::common::no_optional_actor_facts()))
+    }
+
     fn actor_colour_layout(
         &mut self,
         _: DiskIndex,

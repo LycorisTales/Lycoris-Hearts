@@ -26,6 +26,16 @@ const NO_LOOK_RECORD: LookAttributes = LookAttributes {
     },
 };
 
+/// Native collision cache for one CharacterManager walk. FirstSetting is lazy;
+/// the previous character's collider is refreshed before the next call.
+#[derive(Default)]
+pub(super) struct CollisionFrame {
+    initialized: bool,
+    actors: Vec<(ActorId, u32)>,
+    candidates: Vec<crate::movement::CollisionCandidate>,
+    previous: Option<ActorId>,
+}
+
 impl World {
     pub(super) fn equipment_loadcheck_stage(
         &mut self,
@@ -49,7 +59,9 @@ impl World {
         self.actors.begin_manager_run()?;
         let result = (|| {
             while let Some(id) = self.actors.next_manager_actor()? {
-                let actor = self.actors.get(id).unwrap();
+                let actor = self.actors.get(id).ok_or_else(|| {
+                    io::Error::other("character manager cursor selected a missing actor")
+                })?;
                 let equipment_admitted =
                     actor.data_attached && !actor.render.no_render && actor.halt_mask == 0;
                 // LoadCheck priority00001000 requires none of the admission bits.
@@ -103,7 +115,11 @@ impl World {
     }
 
     pub(super) fn rotate_stage(&mut self, sync: f32) {
-        self.collect_unhalted_slot_order();
+        self.rotate_stage_selected(sync, None);
+    }
+
+    pub(super) fn rotate_stage_selected(&mut self, sync: f32, only: Option<ActorId>) {
+        self.collect_stage_actors(only);
         let ids = std::mem::take(&mut self.stage_ids);
         for id in &ids {
             let resolved = self.resolve_rotate_target(*id);
@@ -144,8 +160,10 @@ impl World {
             }
         }
         self.stage_ids = ids;
-        self.animation
-            .note_stage(crate::animation_driver::AnimationStage::Rotate);
+        if only.is_none() {
+            self.animation
+                .note_stage(crate::animation_driver::AnimationStage::Rotate);
+        }
     }
 
     pub(super) fn resolve_rotate_target(&self, id: ActorId) -> Option<Posture> {
@@ -215,20 +233,33 @@ impl World {
         }
     }
 
+    pub(super) fn collect_stage_actors(&mut self, only: Option<ActorId>) {
+        if let Some(id) = only {
+            self.stage_ids.clear();
+            if self.actors.get(id).is_some() {
+                self.stage_ids.push(id);
+            }
+        } else {
+            self.collect_unhalted_slot_order();
+        }
+    }
+
     pub(super) fn move_stage(&mut self, assets: &mut dyn EventAssets, sync: f32) -> io::Result<()> {
-        let _ = sync;
-        self.collect_unhalted_slot_order();
+        self.move_stage_selected(assets, sync, None)
+    }
+
+    pub(super) fn move_stage_selected(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        only: Option<ActorId>,
+    ) -> io::Result<()> {
+        self.collect_stage_actors(only);
         let ids = std::mem::take(&mut self.stage_ids);
         self.pending_motions.clear();
         self.pending_move_arrivals.clear();
         for id in &ids {
             let id = *id;
-            let running = self.actors.get(id).is_some_and(|actor| {
-                actor.movement.running() || actor.movement.catch_camera().is_some()
-            });
-            if !running {
-                continue;
-            }
             if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
                 if let Some(actor) = self.actors.get(id) {
                     let state = actor.movement.state();
@@ -251,6 +282,20 @@ impl World {
                         return Err(fault.into_error());
                     }
                 }
+            }
+            if self
+                .actors
+                .get(id)
+                .is_some_and(|actor| actor.fall.is_some())
+            {
+                self.fall_move_actor(assets, id, sync)?;
+                continue;
+            }
+            let running = self.actors.get(id).is_some_and(|actor| {
+                actor.movement.running() || actor.movement.catch_camera().is_some()
+            });
+            if !running {
+                continue;
             }
             let input = self.move_tick_input(id);
             let mut vibration_seed = self.faces.fast_random_state().seed();
@@ -343,12 +388,21 @@ impl World {
         assets: &mut dyn EventAssets,
         sync: f32,
     ) -> io::Result<()> {
+        self.head_look_stage_selected(assets, sync, None)
+    }
+
+    pub(super) fn head_look_stage_selected(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        only: Option<ActorId>,
+    ) -> io::Result<()> {
         let resolve = crate::world::look_resolve_mode();
         if resolve != crate::world::LookResolve::Off {
             // One Run poses each graph once, whichever stage reaches it first.
             self.refresh_node_graphs();
         }
-        self.collect_unhalted_slot_order();
+        self.collect_stage_actors(only);
         let ids = std::mem::take(&mut self.stage_ids);
         let mut errors = 0usize;
         let mut reported: Vec<(ActorId, HeadLookDiagnostic)> = Vec::new();
@@ -602,10 +656,57 @@ impl World {
     /// `a_head_look_tick_preserves_every_per_axis_position_lane` pins bit for
     /// bit.
     pub(super) fn head_look_apply_stage(&mut self) {
-        for actor in self.actors.iter_mut() {
+        self.head_look_apply_stage_selected(None);
+    }
+    pub(super) fn head_look_apply_stage_selected(&mut self, only: Option<ActorId>) {
+        for actor in self
+            .actors
+            .iter_mut()
+            .filter(|actor| only.is_none_or(|id| id == actor.id))
+        {
             actor.overrides.reset();
             actor.overrides.apply_head_look(&actor.head_look_output);
         }
+    }
+
+    fn collision_cache_geometry(&self, id: ActorId) -> Option<crate::movement::CollisionCandidate> {
+        let actor = self.actors.get(id)?;
+        let volume = actor.camera_walk?.volume();
+        let yaw = actor.placement.posture.yaw;
+        Some(crate::movement::CollisionCandidate {
+            slot: usize::from(id.index),
+            yaw,
+            centre: crate::movement::move_collision_position(
+                actor.placement.position.as_array(),
+                volume,
+                yaw,
+            ),
+            volume,
+        })
+    }
+
+    fn collision_candidate(&self, id: ActorId) -> Option<crate::movement::CollisionCandidate> {
+        let actor = self.actors.get(id)?;
+        #[cfg(feature = "step2-debug")]
+        if self.debug_avoid_enemies() {
+            return None;
+        }
+        // USA2A1BE0..1C6C: FirstSetting only installs an existing Collision
+        // class with an attached, visible handler and attribute bit0.
+        if !actor.collision_present
+            || !actor.render.drawn(actor.data_attached)
+            || actor.floor.attribute & 1 == 0
+        {
+            return None;
+        }
+        self.collision_cache_geometry(id)
+    }
+
+    fn collision_candidates(&self) -> Vec<crate::movement::CollisionCandidate> {
+        self.actors
+            .iter()
+            .filter_map(|actor| self.collision_candidate(actor.id))
+            .collect()
     }
 
     pub(super) fn floor_stage(
@@ -613,61 +714,128 @@ impl World {
         assets: &mut dyn EventAssets,
         sync: f32,
     ) -> io::Result<()> {
-        // CChrCollisionManager::FirstSetting, USA2A1BEC..2A1C04.
-        for actor in self.actors.iter_mut() {
-            actor.floor.touched = false;
+        let mut frame = CollisionFrame::default();
+        self.floor_stage_selected(assets, sync, None, &mut frame)
+    }
+
+    pub(super) fn floor_stage_selected(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        only: Option<ActorId>,
+        frame: &mut CollisionFrame,
+    ) -> io::Result<()> {
+        // USA2A2520 initializes/refreshes the cache before loading the nullable
+        // per-character Collision row at2A2594 (null branch2A26F8). A qualified
+        // reciprocal is only required by a present row's later Collision tail.
+        let reciprocal_needed = only.map_or_else(
+            || {
+                self.actors.iter().any(|actor| {
+                    actor.data_attached
+                        && !actor.render.no_render
+                        && actor.halt_mask == 0
+                        && actor.collision_present
+                })
+            },
+            |id| {
+                self.actors
+                    .get(id)
+                    .is_some_and(|actor| actor.collision_present)
+            },
+        );
+        if reciprocal_needed && !(1.0 / sync).is_finite() {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "AM02",
+                "Collision prior velocity requires qualified exceptional EE reciprocal arithmetic",
+                self.tick,
+            )
+            .into_error());
         }
-        if self.field_active
-            && let Some(map) = self.map.data_map()
+        if frame.initialized {
+            // USA29F988/29F9F0 clear only the retired class's cache pointer.
+            // Creation/reattachment does not rerun FirstSetting or admit a new
+            // cache row until the next CharacterManager Run.
+            let owners = &frame.actors;
+            frame.candidates.retain(|row| {
+                owners.iter().any(|(id, generation)| {
+                    usize::from(id.index) == row.slot
+                        && self.actors.get(*id).is_some_and(|actor| {
+                            actor.collision_present && actor.collision_generation == *generation
+                        })
+                })
+            });
+        }
+        if !frame.initialized {
+            // CChrCollisionManager::FirstSetting, USA2A1BEC..2A1C04.
+            for actor in self
+                .actors
+                .iter_mut()
+                .filter(|actor| actor.collision_present)
+            {
+                actor.floor.touched = false;
+            }
+            if self.field_active
+                && let Some(map) = self.map.data_map()
+            {
+                self.bind_field_landscape(assets)?;
+                assets.update_field_landscape(
+                    map,
+                    self.map.animation.evaluated_frame(),
+                    self.map.background_phase()?,
+                    &self.map.object_animation.frames,
+                    &self.map.visibility,
+                    &self.map.landscape_visibility,
+                )?;
+                self.capture_field_landscape(assets)?;
+            }
+            frame.actors = self
+                .actors
+                .iter()
+                .map(|actor| (actor.id, actor.collision_generation))
+                .collect();
+            frame.candidates = self.collision_candidates();
+            frame.previous = None;
+            frame.initialized = true;
+        } else if let Some(previous) = frame.previous.take() {
+            // USA2A2548..2558 refreshes the preceding collision cache only.
+            if let Some(current) = self.collision_cache_geometry(previous)
+                && let Some(cached) = frame
+                    .candidates
+                    .iter_mut()
+                    .find(|row| row.slot == current.slot)
+            {
+                *cached = current;
+            }
+        }
+        if let Some(id) = only
+            && !self
+                .actors
+                .get(id)
+                .is_some_and(|actor| actor.collision_present)
         {
-            self.bind_field_landscape(assets)?;
-            assets.update_field_landscape(
-                map,
-                self.map.animation.evaluated_frame(),
-                self.map.world_clock.day_frame(),
-                &self.map.object_animation.frames,
-                &self.map.visibility,
-                &self.map.landscape_visibility,
-            )?;
-            self.capture_field_landscape(assets)?;
+            // FirstSetting still belongs to this admitted manager invocation;
+            // only the absent class's landscape/collider work is skipped.
+            return Ok(());
         }
-        self.collect_unhalted_slot_order();
+        self.collect_stage_actors(only);
         let ids = std::mem::take(&mut self.stage_ids);
         let map = self.map.data_map();
         #[cfg(feature = "step2-debug")]
-        let (walk_freely, avoid_enemies) = (self.debug_walk_freely(), self.debug_avoid_enemies());
+        let walk_freely = self.debug_walk_freely();
         #[cfg(not(feature = "step2-debug"))]
-        let (walk_freely, avoid_enemies) = (false, false);
-        let mut query = AssetGround::new(assets, map);
+        let walk_freely = false;
+        let mut query = AssetGround::with_background_query(
+            assets,
+            map,
+            super::fall_ground::GroundBinding::from_world(self),
+            self.background_query.clone(),
+        );
         #[cfg(feature = "step2-debug")]
         query.set_debug_walk_freely(walk_freely);
 
         let landscape_owned = query.landscape();
         let mut outcomes: Vec<(ActorId, crate::movement::Diagnostics)> = Vec::new();
 
-        let candidates: Vec<crate::movement::CollisionCandidate> = self
-            .actors
-            .iter()
-            .filter(|actor| {
-                !avoid_enemies
-                    && actor.render.drawn(actor.data_attached)
-                    && actor.floor.attribute & 1 != 0
-            })
-            .filter_map(|actor| {
-                let volume = actor.camera_walk?.volume();
-                let yaw = actor.placement.posture.yaw;
-                Some(crate::movement::CollisionCandidate {
-                    slot: usize::from(actor.id.index),
-                    yaw,
-                    centre: crate::movement::move_collision_position(
-                        actor.placement.position.as_array(),
-                        volume,
-                        yaw,
-                    ),
-                    volume,
-                })
-            })
-            .collect();
         let mut casts = 0u64;
         let mut hits = 0u64;
         let mut regrounded = 0u64;
@@ -676,16 +844,36 @@ impl World {
         let mut land_events: Vec<super::PendingScriptStart> = Vec::new();
         for id in &ids {
             let id = *id;
+            // Standalone multi-actor callers also retain the prior cache edge.
+            if let Some(previous) = frame.previous.take() {
+                if let Some(current) = self.collision_cache_geometry(previous)
+                    && let Some(cached) = frame
+                        .candidates
+                        .iter_mut()
+                        .find(|row| row.slot == current.slot)
+                {
+                    *cached = current;
+                }
+            }
             let Some(actor) = self.actors.get_mut(id) else {
                 continue;
             };
+            if actor.fall.is_some() && !actor.collision_present {
+                continue;
+            }
+            // USA2A2A24 computes 1/sync once before the Collision tail.
+            // Exceptional EE arithmetic needs qualification before any query
+            // or collision state is changed; negative finite sync is allowed.
+            let native_reciprocal = actor.collision_present.then(|| 1.0 / sync);
             let input = FloorInput {
                 sync_count: sync,
 
                 world_position: actor.placement.position.as_array(),
 
                 differ: if self.field_active {
-                    actor.animation.world_root_delta()
+                    actor
+                        .animation
+                        .world_root_delta_in_frame(&actor.placement.matrix())
                 } else {
                     actor.animation.root_delta
                 },
@@ -697,7 +885,7 @@ impl World {
                 volume: actor
                     .camera_walk
                     .map(crate::character_display::CharacterWalk::volume),
-                candidates: &candidates,
+                candidates: &frame.candidates,
 
                 resolve: actor.floor.attribute & 0x100 != 0,
             };
@@ -720,7 +908,11 @@ impl World {
                 );
                 return Err(fault.into_error());
             }
-            let outcome = character_run_field(&mut actor.floor, &input, &collision, &mut query)?;
+            let outcome = character_run_field(&mut actor.floor, &input, &collision, &mut query);
+            if let Some(state) = query.background_query() {
+                self.background_query.clone_from(state);
+            }
+            let outcome = outcome?;
             let contacted = outcome.character_contacts;
             let player = actor.number == u32::from(self.policy.current_character);
             let moved = outcome.differ[1].to_bits() != input.differ[1].to_bits();
@@ -738,6 +930,22 @@ impl World {
             regrounded = regrounded.saturating_add(u64::from(grounded));
             changes = changes.saturating_add(u64::from(grounded && moved));
             actor.animation.root_delta = outcome.differ;
+
+            // USA2A2C40..2A2CB4 publishes the completed collision velocity
+            // and the live handler quaternion; Option reads these next Run.
+            if let Some(reciprocal) = native_reciprocal {
+                actor.floor.previous_velocity = [
+                    outcome.differ[0] * reciprocal,
+                    outcome.differ[1] * reciprocal,
+                    outcome.differ[2] * reciprocal,
+                    0.0,
+                ];
+                actor.floor.previous_posture = crate::dynamics::root_quaternion([
+                    actor.placement.posture.pitch,
+                    actor.placement.posture.yaw,
+                    actor.placement.posture.roll,
+                ]);
+            }
 
             if self.field_active {
                 actor.animation.root_delta_world_space = true;
@@ -759,6 +967,11 @@ impl World {
             if outcomes.len() < ACTOR_SLOTS {
                 outcomes.push((id, outcome.diagnostics));
             }
+            frame.previous = frame
+                .candidates
+                .iter()
+                .any(|row| row.slot == usize::from(id.index))
+                .then_some(id);
             // USA2A27E4 and2A2950 set the other actor when this is the hero,
             // or this actor when the hit character is the hero.
             for slot in contacted.into_iter().flatten() {
@@ -1265,18 +1478,6 @@ impl World {
     // A dormant tree does not activate its draw or life consumer. Native
     // callback life with no installed callback is a valid no-op.
     fn active_particle_gap(&self) -> Option<(&'static str, String)> {
-        for (index, engine) in self.particles.engines.iter().enumerate() {
-            if engine.life == crate::particles::parameters::Life::Plane
-                && engine.pool.live_slots().next().is_some()
-            {
-                return Some((
-                    "PA03",
-                    format!(
-                        "particle engine {index} has live plane-life particles; native plane death test is unowned"
-                    ),
-                ));
-            }
-        }
         let gap_in_pack = |pack: &super::MapParticlePack, emitters: &[usize]| {
             pack.tree
                 .iter()
@@ -1295,7 +1496,7 @@ impl World {
                             ),
                         ));
                     }
-                    if matches!(node.parameters.renderer, 0 | 1 | 2 | 5)
+                    if matches!(node.parameters.renderer, 1 | 5)
                         && !node.parameters.together
                         && !pack.materials.get(slot).is_some_and(Option::is_some)
                         && engine.draw_flags & 0x41 == 0

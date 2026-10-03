@@ -11,7 +11,59 @@ use lycoris_render::{
     paf_draw, view,
 };
 use lycoris_session_assets::item_window::read_texture_page;
-use std::io;
+use std::{io, sync::Mutex};
+
+/// Immutable Camp page pixels survive animation frames. A page owner drops
+/// this cache with its source; moving a PAF object does not change its texels.
+#[derive(Default)]
+pub(crate) struct CampTextureCache {
+    images: Mutex<Vec<OverlayImage>>,
+}
+
+impl CampTextureCache {
+    pub(crate) fn publish(
+        &self,
+        images: &mut Vec<OverlayImage>,
+        key: TextureKey,
+        page: &paf::TexturePageImage,
+        binding: &paf::PageBinding,
+    ) -> io::Result<[u32; 2]> {
+        if let Some(image) = images.iter().find(|image| image.key == key) {
+            return Ok(image.dimensions);
+        }
+        let mut cached = self
+            .images
+            .lock()
+            .map_err(|_| io::Error::other("Camp texture cache poisoned"))?;
+        if let Some(image) = cached.iter().find(|image| image.key == key) {
+            let dimensions = image.dimensions;
+            images.push(image.clone());
+            return Ok(dimensions);
+        }
+        let rgba = page.rgba(binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
+        let image = OverlayImage::new(key, &rgba)?;
+        let bytes = image.pixels.len() * std::mem::size_of::<[u8; 4]>();
+        const LIMIT: usize = 16 * 1024 * 1024;
+        if bytes <= LIMIT {
+            let mut retained: usize = cached
+                .iter()
+                .map(|image| image.pixels.len() * std::mem::size_of::<[u8; 4]>())
+                .sum();
+            while retained.saturating_add(bytes) > LIMIT {
+                let oldest = cached.remove(0);
+                retained -= oldest.pixels.len() * std::mem::size_of::<[u8; 4]>();
+            }
+            cached.push(image.clone());
+        }
+        images.push(image);
+        Ok(rgba.dimensions)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear(&self) {
+        self.images.lock().expect("Camp cache test lock").clear();
+    }
+}
 
 pub struct CampMenuPage {
     pub(crate) cursor_layout: lycoris_engine::world::camp_cursor_layout::CampCursorLayout,
@@ -35,6 +87,7 @@ pub struct CampMenuPage {
     personal: Option<crate::camp_personal_draw::CampPersonalPage>,
     personal_error: Option<String>,
     pages: [(u16, paf::TexturePageImage); 4],
+    texture_cache: CampTextureCache,
     aliases: Vec<i16>,
     dynamic: Option<crate::camp_dynamic_draw::CampDynamicPage>,
     dynamic_error: Option<String>,
@@ -42,6 +95,65 @@ pub struct CampMenuPage {
 }
 
 impl CampMenuPage {
+    pub(crate) fn validate_required_sources(
+        &self,
+        menu: &CampMenu,
+        presentation: Option<&CampPresentation>,
+    ) -> io::Result<()> {
+        if !menu.active
+            || menu.settings_child_active()
+            || menu.page == CampPage::Map
+            || (menu.page == CampPage::Dictionary
+                && menu.dictionary.is_some_and(|wrapper| wrapper.constructed))
+        {
+            return Ok(());
+        }
+        if menu.page == CampPage::PersonalStatus {
+            if self.personal.is_none() {
+                return Err(io::Error::other(format!(
+                    "active PersonalStatus source page unavailable: {}",
+                    self.personal_error
+                        .as_deref()
+                        .unwrap_or("personal page absent")
+                )));
+            }
+            if menu.personal_facts.is_none() || menu.status_personal.is_none() {
+                return Err(io::Error::other(
+                    "active PersonalStatus requires its live facts and retained child",
+                ));
+            }
+        }
+        let draws_party_card = presentation.is_some_and(|facts| {
+            facts
+                .party
+                .iter()
+                .take(4)
+                .enumerate()
+                .any(|(slot, card)| card.is_some() && menu.party_card_windows[slot].is_some())
+        });
+        if draws_party_card && (self.dynamic.is_none() || self.page(11).is_none()) {
+            return Err(io::Error::other(format!(
+                "retained Camp party cards require the source dynamic page and slot11: {}",
+                self.dynamic_error
+                    .as_deref()
+                    .unwrap_or("Camp slot11 absent")
+            )));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn poison_texture_cache_for_test(&self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = self
+                .texture_cache
+                .images
+                .lock()
+                .expect("Camp cache test lock");
+            panic!("Camp source page publication test fault");
+        }));
+    }
+
     pub(crate) fn alias(&self, id: u16, mode: view::DisplayMode) -> i16 {
         if mode == view::DisplayMode::SixteenNine {
             self.aliases.get(usize::from(id)).copied().unwrap_or(0)
@@ -140,7 +252,7 @@ impl CampMenuPage {
                 Ok(page) => (Some(page), None),
                 Err(error) => (None, Some(error.to_string())),
             };
-        Ok(Self { cursor_layout, rows, back, cursor_feather, cursor_line, cursor_line_anim, money_plate, money_entry, clock_plate, clock_entry, vp_gauge, vp_entry, vp_exit, money_exit, party_positions, status_ctrl, status_enter, personal, personal_error, pages, aliases, dynamic, dynamic_error, summary: "camp menu archive 5: back18, feather2, clock12+14, VP502+504, money10+508, retained rows20..30 with queued32/34/36/38/40, retained cards252 with queued254/260/262 and exit258, Status controller514+284 and personal child512+280; texture slot1 disc190/1 and slots10/11/12 disc189/31/35/36".to_owned() })
+        Ok(Self { cursor_layout, rows, back, cursor_feather, cursor_line, cursor_line_anim, money_plate, money_entry, clock_plate, clock_entry, vp_gauge, vp_entry, vp_exit, money_exit, party_positions, status_ctrl, status_enter, personal, personal_error, pages, texture_cache: CampTextureCache::default(), aliases, dynamic, dynamic_error, summary: "camp menu archive 5: back18, feather2, clock12+14, VP502+504, money10+508, retained rows20..30 with queued32/34/36/38/40, retained cards252 with queued254/260/262 and exit258, Status controller514+284 and personal child512+280; texture slot1 disc190/1 and slots10/11/12 disc189/31/35/36".to_owned() })
     }
 
     pub(crate) fn page(&self, slot: u16) -> Option<&paf::TexturePageImage> {
@@ -151,6 +263,9 @@ impl CampMenuPage {
     }
     pub(crate) fn personal(&self) -> Option<&crate::camp_personal_draw::CampPersonalPage> {
         self.personal.as_ref()
+    }
+    pub(crate) fn dynamic(&self) -> Option<&crate::camp_dynamic_draw::CampDynamicPage> {
+        self.dynamic.as_ref()
     }
     pub(crate) fn cursor_feather(&self) -> &paf::Paf {
         &self.cursor_feather
@@ -266,29 +381,37 @@ fn emit_source_member_rotated(
     suppressed: &[usize],
     clock: f32,
     angles: &[(usize, f32)],
-    diagnostics: &mut Vec<String>,
+    _diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
     let evaluated = member.evaluate(clock, [0, 0]);
     let translate = [
         translate[0].saturating_add(page.alias(id, mode)),
         translate[1],
     ];
+    let seed = paf::SEED_ATTRIBUTE
+        | if (20..=30).contains(&id) || id == 2 || id == 350 {
+            paf::ATTRIBUTE_WIDE_SCALE
+        } else {
+            0
+        };
     let mut bindings = Vec::with_capacity(evaluated.primitives.len());
-    for primitive in &evaluated.primitives {
+    for (index, primitive) in evaluated.primitives.iter().enumerate() {
+        if suppressed.contains(&index) || (primitive.hidden(seed) && !shown.contains(&index)) {
+            bindings.push(paf_draw::PrimitiveOverride {
+                hide: true,
+                ..Default::default()
+            });
+            continue;
+        }
         let Some(word) = primitive.page() else {
             bindings.push(paf_draw::PrimitiveOverride::default());
             continue;
         };
         let slot = word.texture_slot(0, 10);
         let Some(source) = page.page(slot) else {
-            diagnostics.push(format!(
-                "[overlay.camp-menu-page-missing] PAF member {id} named 2-D slot {slot}"
-            ));
-            bindings.push(paf_draw::PrimitiveOverride {
-                hide: true,
-                ..Default::default()
-            });
-            continue;
+            return Err(io::Error::other(format!(
+                "emitted Camp PAF member {id} requires missing 2-D slot {slot}"
+            )));
         };
         let binding = word.binding(paf::PSMT8H);
         let key = TextureKey {
@@ -299,14 +422,7 @@ fn emit_source_member_rotated(
                 | u64::from(binding.csa),
             revision: 1,
         };
-        let dimensions = if let Some(image) = images.iter().find(|image| image.key == key) {
-            image.dimensions
-        } else {
-            let rgba = source.rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
-            let dimensions = rgba.dimensions;
-            images.push(OverlayImage::new(key, &rgba)?);
-            dimensions
-        };
+        let dimensions = page.texture_cache.publish(images, key, source, &binding)?;
 
         bindings.push(paf_draw::PrimitiveOverride {
             page: Some(paf_draw::PageRef { key, dimensions }),
@@ -319,12 +435,6 @@ fn emit_source_member_rotated(
             continue;
         }
 
-        let seed = paf::SEED_ATTRIBUTE
-            | if (20..=30).contains(&id) || id == 2 || id == 350 {
-                paf::ATTRIBUTE_WIDE_SCALE
-            } else {
-                0
-            };
         let mut single = vec![
             paf_draw::PrimitiveOverride {
                 hide: true,
@@ -385,7 +495,7 @@ pub(crate) fn emit_line_sprite(
     priority: u16,
     mode: view::DisplayMode,
     sequence: &mut u32,
-    diagnostics: &mut Vec<String>,
+    _diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
     let evaluated = member.evaluate(0.0, [0, 0]);
     let Some(primitive) = evaluated.primitives.first() else {
@@ -396,8 +506,9 @@ pub(crate) fn emit_line_sprite(
     };
     let slot = word.texture_slot(0, 10);
     let Some(source) = page.page(slot) else {
-        diagnostics.push(format!("[overlay.camp-line-page-missing] 2-D slot {slot}"));
-        return Ok(());
+        return Err(io::Error::other(format!(
+            "emitted Camp cursor line requires missing 2-D slot {slot}"
+        )));
     };
     let binding = word.binding(paf::PSMT8H);
     let key = TextureKey {
@@ -408,14 +519,7 @@ pub(crate) fn emit_line_sprite(
             | u64::from(binding.csa),
         revision: 1,
     };
-    let dimensions = if let Some(image) = images.iter().find(|image| image.key == key) {
-        image.dimensions
-    } else {
-        let rgba = source.rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
-        let dimensions = rgba.dimensions;
-        images.push(OverlayImage::new(key, &rgba)?);
-        dimensions
-    };
+    let dimensions = page.texture_cache.publish(images, key, source, &binding)?;
     let over = paf_draw::PrimitiveOverride {
         show: true,
         scale: Some(scale),

@@ -693,6 +693,13 @@ pub enum Call {
         params: VibrationParams,
     },
 
+    /// One ordered call owns the retained controller and any conditional
+    /// A0 flag220/plugin tail. Typed requests are provenance, not a second run.
+    FallControl {
+        actor: ActorRef,
+        request: FallControl,
+    },
+
     MoveThrow {
         actor: ActorRef,
         lanes: [f32; 4],
@@ -934,12 +941,9 @@ pub struct WorldMutation {
     /// The character the handler resolved, when it resolved one.
     pub target: Option<ActorRef>,
     pub effects: Vec<Effect>,
-    /// The typed records of the six handlers whose callees the world executor
-    /// does not own — `0x31`, `0x32`, `0x35`, `0x37`, `0x3a`, `0xa0` — in the
-    /// handler's own order. Each one is paired, in [`Self::effects`], with the
-    /// [`Effect::Unimplemented`] that names the callee's address, so a session
-    /// that only walks `effects` still reports the gap and never silently
-    /// no-ops. See [`super::actor_requests`].
+    /// Typed request provenance in handler order. Owned Fall requests have a
+    /// corresponding ordered [`Call::FallControl`]; unowned callees instead
+    /// retain their [`Effect::Unimplemented`] at the native call point.
     pub requests: Vec<ActorRequest>,
     /// Operand words the handler consumed, the character selector included.
     pub words_consumed: usize,
@@ -965,6 +969,12 @@ impl WorldMutation {
 
     fn call(&mut self, call: Call) {
         self.effects.push(Effect::Call(call));
+    }
+
+    fn fall_call(&mut self, actor: ActorRef, request: FallControl) {
+        self.requests
+            .push(ActorRequest::FallControl { actor, request });
+        self.call(Call::FallControl { actor, request });
     }
 
     fn fail(mut self, line: u32, code: u32) -> Self {
@@ -1862,7 +1872,7 @@ pub fn command_2a(
             .map_err(|_| unimplemented()),
         5 => command_2a_straight(args, actor, mutation, cursor).map_err(|_| unimplemented()),
         6 => command_2a_throw_to_point(args, actor, mutation, cursor).map_err(|_| unimplemented()),
-        7 => command_2a_fall(args, actor, mutation, cursor, mode).map_err(|_| unimplemented()),
+        7 => command_2a_fall(args, actor, mutation, cursor).map_err(|_| unimplemented()),
         8 => {
             let lanes = [
                 f32::from_bits(args.word(cursor).map_err(|_| unimplemented())?),
@@ -1997,7 +2007,6 @@ fn command_2a_fall(
     actor: ActorRef,
     mut mutation: WorldMutation,
     cursor: usize,
-    mode: u8,
 ) -> io::Result<WorldMutation> {
     let flags = args.word(cursor)?;
     let velocity = [
@@ -2006,31 +2015,15 @@ fn command_2a_fall(
         f32::from_bits(args.word(cursor + 3)?),
     ];
     mutation.words_consumed = cursor + 4;
-    let sub_mode = SubMode::Argument {
-        shift: 4,
-        mask: 0xF,
-        value: mode,
-    };
-    mutation.request(
-        ActorRequest::FallControl {
-            actor,
-            request: FallControl::SetInertiaMove {
-                velocity,
-                flag: flags & 2 != 0,
-            },
+    mutation.fall_call(
+        actor,
+        FallControl::SetInertiaMove {
+            velocity,
+            flag: flags & 2 != 0,
         },
-        0x2a,
-        sub_mode,
     );
     if flags & 4 != 0 {
-        mutation.request(
-            ActorRequest::FallControl {
-                actor,
-                request: FallControl::FallStartDefault,
-            },
-            0x2a,
-            sub_mode,
-        );
+        mutation.fall_call(actor, FallControl::FallStartDefault);
     }
     Ok(mutation)
 }
@@ -3729,60 +3722,26 @@ pub fn command_a0(
     let move_class = view.actor(actor).is_some_and(|actor| actor.move_class);
     match mode {
         1 => {
-            let mut params = [0.0f32; 4];
-            for (lane, slot) in params.iter_mut().enumerate() {
-                *slot = f32::from_bits(args.word(lane + 1).map_err(|_| unimplemented)?);
-            }
-            mutation.words_consumed = 5;
             if move_class {
-                mutation.request(
-                    ActorRequest::FallControl {
-                        actor,
-                        request: FallControl::FallStart { params },
-                    },
-                    0xa0,
-                    sub_mode,
-                );
+                let mut params = [0.0f32; 4];
+                for (lane, slot) in params.iter_mut().enumerate() {
+                    *slot = f32::from_bits(args.word(lane + 1).map_err(|_| unimplemented)?);
+                }
+                mutation.words_consumed = 5;
+                mutation.fall_call(actor, FallControl::FallStart { params });
             }
         }
         4 => {
-            mutation.call(Call::SetCharaCollisionAttribute {
-                actor,
-                mask: 2,
-                value: 0,
-            });
-            if move_class {
-                mutation.request(
-                    ActorRequest::FallControl {
-                        actor,
-                        request: FallControl::Land,
-                    },
-                    0xa0,
-                    sub_mode,
-                );
-            }
-            mutation.effects.push(Effect::Unimplemented(Unimplemented {
-                opcode: 0xa0,
-                mode: sub_mode,
-            }));
+            // Collision clear precedes optional Move Change10, then the real
+            // flag220 predicate. The grouped call retains that whole order.
+            mutation.fall_call(actor, FallControl::Land);
         }
         5 => {
             let speed = f32::from_bits(args.word(0).map_err(|_| unimplemented)?);
             mutation.words_consumed = 1;
             if move_class {
-                mutation.request(
-                    ActorRequest::FallControl {
-                        actor,
-                        request: FallControl::JumpDown { speed },
-                    },
-                    0xa0,
-                    sub_mode,
-                );
+                mutation.fall_call(actor, FallControl::JumpDown { speed });
             }
-            mutation.effects.push(Effect::Unimplemented(Unimplemented {
-                opcode: 0xa0,
-                mode: sub_mode,
-            }));
         }
         7..=9 => {
             let bit = mode - 5;

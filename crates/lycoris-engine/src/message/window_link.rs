@@ -1,5 +1,6 @@
 use crate::flags::EventFlags;
 use crate::pad::{CIRCLE, CROSS, DOWN, LEFT, RIGHT, SQUARE, UP};
+use crate::world::game_mode::CampSound;
 
 const SLOT_FIRST_FLAG: u32 = 1715;
 const LIST_FIRST_FLAG: u32 = 1750;
@@ -227,6 +228,48 @@ impl LinkState {
                 Ok(LinkAction::None)
             }
         }
+    }
+
+    /// USA Link OnPush invokes the shared CCampSound callbacks. The cursor
+    /// callback is emitted only when the native cursor changes userdata.
+    pub fn run_input_with_sound(
+        &mut self,
+        pressed: u16,
+        flags: &mut EventFlags,
+    ) -> Result<(LinkAction, Option<CampSound>), LinkGap> {
+        let stage = self.stage;
+        let detail = self.detail_id.is_some();
+        let cursor = (self.slot, self.list_cursor, self.rank_cursor);
+        let action = self.run_input(pressed, flags)?;
+        let sound = if detail {
+            // CCampLinkNaviWindow/ListWindow::OnPush, USA3F97DC/3F8D58:
+            // any press dismisses DInfo; directions/Start alone are silent.
+            (pressed & 0xef0f != 0).then_some(CampSound::Ok)
+        } else if matches!(stage, LinkStage::Navi | LinkStage::List | LinkStage::Rank) {
+            if pressed & CROSS != 0 {
+                Some(
+                    if stage == LinkStage::List && self.stage == LinkStage::List {
+                        CampSound::Warning
+                    } else {
+                        CampSound::Ok
+                    },
+                )
+            } else if pressed & CIRCLE != 0 {
+                Some(CampSound::Cancel)
+            } else if pressed & SQUARE != 0 && stage != LinkStage::Rank {
+                Some(if self.detail_id.is_some() {
+                    CampSound::Ok
+                } else {
+                    CampSound::Warning
+                })
+            } else {
+                (cursor != (self.slot, self.list_cursor, self.rank_cursor))
+                    .then_some(CampSound::Cursor)
+            }
+        } else {
+            None
+        };
+        Ok((action, sound))
     }
 
     pub fn advance_parent(&mut self, flags: &mut EventFlags) -> bool {

@@ -67,7 +67,8 @@ fn source_currency_reward_binds_the_acquisition_sheet() -> io::Result<()> {
                 .unwrap();
             assert_eq!(actual.dimensions, expected.dimensions);
             assert_eq!(
-                actual.pixels, expected.pixels,
+                actual.pixels.as_ref(),
+                expected.pixels.as_slice(),
                 "{build:?}: reward marker must use the acquisition sheet"
             );
 

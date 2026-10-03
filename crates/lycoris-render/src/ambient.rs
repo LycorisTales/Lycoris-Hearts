@@ -339,7 +339,7 @@ pub struct ChannelRefusal {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChannelSample {
-    /// The frame [`ambient_channel_frame`] produced from the day frame.
+    /// The supplied controller frame; clock wrappers derive it from ticks.
     pub frame: f32,
 
     pub colour: Option<[f32; 3]>,
@@ -382,7 +382,29 @@ pub fn sample_day_channels(
     limits: lycoris_formats::fas::Limits,
     day_frame: f64,
 ) -> io::Result<Option<ChannelSample>> {
+    sample_channels_at_frame(
+        slot4,
+        segment_limit,
+        limits,
+        ambient_channel_frame(day_frame)?,
+    )
+}
+
+/// Direct native controller frame. No global120 wrapping or tick recovery;
+/// each selected SAF channel applies its own authored before/after modes.
+pub fn sample_channels_at_frame(
+    slot4: Option<&[u8]>,
+    segment_limit: usize,
+    limits: lycoris_formats::fas::Limits,
+    frame: f32,
+) -> io::Result<Option<ChannelSample>> {
     use lycoris_assets::animation;
+    if !frame.is_finite() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "ambient frame is nonfinite",
+        ));
+    }
     let Some(bytes) = slot4 else {
         return Ok(None);
     };
@@ -395,7 +417,6 @@ pub fn sample_day_channels(
     if !animation::has_ambient_channel(&animation) {
         return Ok(None);
     }
-    let frame = ambient_channel_frame(day_frame)?;
     let mut pose = animation::Pose::prepare(&animation)?;
     let mut scratch = animation::Scratch::new();
     scratch.prepare(&animation)?;

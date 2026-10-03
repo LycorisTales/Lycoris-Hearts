@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 pub mod animation;
+pub mod background;
 pub mod equipment;
 pub mod references;
 
@@ -115,10 +116,27 @@ pub fn session_with(
 }
 
 /// The fixed package/clip answers shared by the session and timing fixtures.
-#[derive(Default)]
 pub struct FactsAssets {
     pub facts: Option<PackageFacts>,
     pub clips: Option<ClipFacts>,
+}
+
+/// Explicit synthetic RCAD: present, with no optional actor classes enabled.
+/// Tests of missing metadata use their own unanswered provider instead.
+pub fn no_optional_actor_facts() -> PackageFacts {
+    PackageFacts {
+        present: true,
+        ..PackageFacts::default()
+    }
+}
+
+impl Default for FactsAssets {
+    fn default() -> Self {
+        Self {
+            facts: Some(no_optional_actor_facts()),
+            clips: None,
+        }
+    }
 }
 
 impl EventAssets for FactsAssets {

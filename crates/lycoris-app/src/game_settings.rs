@@ -736,6 +736,9 @@ impl ControllerProfile {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct GameSettings {
+    /// Transient native Camp draft. Persistence belongs to ConfigState/save.
+    #[serde(skip)]
+    pub vibration: bool,
     pub binding_version: u32,
     pub binding_revision: u64,
     pub keyboard_actions: Vec<ActionBinding>,
@@ -755,6 +758,7 @@ pub(crate) struct GameSettings {
 impl Default for GameSettings {
     fn default() -> Self {
         Self {
+            vibration: false,
             binding_version: 3,
             binding_revision: 0,
             keyboard_actions: Vec::new(),
@@ -792,6 +796,19 @@ impl GameSettings {
             .unwrap_or(1);
         let had_initialization_marker = value.get("controls_initialized").is_some();
         let mut settings: Self = serde_json::from_value(value).map_err(io::Error::other)?;
+        // Presence is read before legacy migration fills missing default rows.
+        // An explicitly saved recording shortcut remains the user's choice.
+        let saved_playtest_keyboard = saved_playtest_bindings(&settings.keyboard_actions);
+        let saved_profile_playtest_keyboard: Vec<[bool; 2]> = settings
+            .profiles
+            .iter()
+            .map(|profile| {
+                let explicit = saved_playtest_bindings(&profile.keyboard_overrides);
+                std::array::from_fn(|index| {
+                    explicit[index] || (version < 3 && saved_playtest_keyboard[index])
+                })
+            })
+            .collect();
         if !had_initialization_marker {
             // Earlier saved files already contain the user's selection. In
             // particular, None may be an intentional keyboard-only choice.
@@ -879,6 +896,22 @@ impl GameSettings {
             }
         }
         settings.binding_version = 3;
+        preserve_existing_playtest_keys(
+            settings.keyboard_base.as_ref(),
+            &mut settings.keyboard_actions,
+            saved_playtest_keyboard,
+        );
+        for (profile, explicit) in settings
+            .profiles
+            .iter_mut()
+            .zip(saved_profile_playtest_keyboard)
+        {
+            preserve_existing_playtest_keys(
+                profile.base_mapping.as_ref(),
+                &mut profile.keyboard_overrides,
+                explicit,
+            );
+        }
         settings.validate()?;
         Ok(settings)
     }
@@ -1242,6 +1275,46 @@ fn explicit_differences(
         .cloned()
         .collect()
 }
+const PLAYTEST_ACTION_IDS: [&str; 2] = ["toggle_playtest", "mark_playtest_moment"];
+fn saved_playtest_bindings(bindings: &[ActionBinding]) -> [bool; 2] {
+    PLAYTEST_ACTION_IDS.map(|id| bindings.iter().any(|binding| binding.action == id))
+}
+fn preserve_existing_playtest_keys(
+    base: Option<&Ps2Mapping>,
+    overrides: &mut Vec<ActionBinding>,
+    explicit: [bool; 2],
+) {
+    for (id, explicit) in PLAYTEST_ACTION_IDS.into_iter().zip(explicit) {
+        if explicit || overrides.iter().any(|binding| binding.action == id) {
+            continue;
+        }
+        let Some(key) = game_actions::action(id).and_then(|action| action.key) else {
+            continue;
+        };
+        let physical = PhysicalBinding::Key(key.into());
+        let conflicts_with_pad = base.is_some_and(|base| {
+            base.buttons
+                .iter()
+                .any(|row| row.keyboard.as_deref() == Some(key))
+                || base.axes.iter().any(|row| {
+                    row.negative_key.as_deref() == Some(key)
+                        || row.positive_key.as_deref() == Some(key)
+                })
+        });
+        let conflicts_with_override = overrides.iter().any(|binding| {
+            binding
+                .bindings
+                .iter()
+                .any(|binding| binding.overlaps(&physical))
+        });
+        if conflicts_with_pad || conflicts_with_override {
+            overrides.push(ActionBinding {
+                action: id.into(),
+                bindings: Vec::new(),
+            });
+        }
+    }
+}
 fn inherited_actions(base: Option<&Ps2Mapping>, source: BindingSource) -> Vec<ActionBinding> {
     ACTIONS
         .iter()
@@ -1331,29 +1404,34 @@ fn resolve_mapping(
         }
     }
     // Application defaults remain reachable in Simple; Advanced explicitly
-    // customizes them. They are evaluated once, outside the PS2 base mapping.
+    // customizes them. Disabling a recording shortcut also applies in Simple,
+    // so loading an older custom F7/F8 mapping cannot opt into recording.
+    // Application actions are evaluated once, outside the PS2 base mapping.
     let mut actions: Vec<_> = inherited_actions(None, source)
         .into_iter()
         .filter(|a| game_actions::action(&a.action).is_some_and(|a| a.application.is_some()))
         .collect();
-    if mode == ControlsMode::Advanced {
-        for custom in overrides {
-            if let Some(action) =
-                game_actions::action(&custom.action).filter(|a| a.group.active(context))
-            {
-                result.held &= !action.bit;
-                if let Some(index) = PRESSURE_BITS.iter().position(|b| *b == action.bit) {
-                    result.pressure[index] = 0;
-                }
-                if let Some(index) = action.axis {
-                    result.sticks[index] = 0.0;
-                }
+    for custom in overrides.iter().filter(|custom| {
+        mode == ControlsMode::Advanced
+            || (source == BindingSource::Keyboard
+                && custom.bindings.is_empty()
+                && PLAYTEST_ACTION_IDS.contains(&custom.action.as_str()))
+    }) {
+        if let Some(action) =
+            game_actions::action(&custom.action).filter(|a| a.group.active(context))
+        {
+            result.held &= !action.bit;
+            if let Some(index) = PRESSURE_BITS.iter().position(|b| *b == action.bit) {
+                result.pressure[index] = 0;
             }
-            if let Some(row) = actions.iter_mut().find(|row| row.action == custom.action) {
-                *row = custom.clone();
-            } else {
-                actions.push(custom.clone());
+            if let Some(index) = action.axis {
+                result.sticks[index] = 0.0;
             }
+        }
+        if let Some(row) = actions.iter_mut().find(|row| row.action == custom.action) {
+            *row = custom.clone();
+        } else {
+            actions.push(custom.clone());
         }
     }
     // Calibrate the final raw axis pair once. Combining an inherited horizontal

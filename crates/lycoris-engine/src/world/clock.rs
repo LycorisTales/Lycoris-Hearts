@@ -1114,14 +1114,7 @@ impl super::World {
                         self.entry_context.set_stand(0);
                         self.entry_context
                             .set_saved(pose.map(|pose| pose.0), pose.map(|pose| pose.1));
-                        let mut released = false;
-                        self.map
-                            .slots
-                            .delete_data(STEP4_CHANGE_MAP_SLOT, |_, entry| {
-                                released = true;
-                                entry.resource = None;
-                                Ok(())
-                            })?;
+                        let released = self.delete_background_data(STEP4_CHANGE_MAP_SLOT)?;
                         if released {
                             self.emit(super::SessionEvent::MapReleased {
                                 tick: self.tick,
@@ -1131,7 +1124,7 @@ impl super::World {
                         // A same-map time change retains the current resource,
                         // including raw data that has not been attached yet.
                         // The ordinary map transition will attach it again.
-                        if self.map.slots.swap_bg_data(STEP4_CHANGE_MAP_SLOT, false) {
+                        if self.swap_background_data(STEP4_CHANGE_MAP_SLOT, false)? {
                             self.map.displayed = None;
                             self.map.animation.detach();
                             self.map.object_animation.clear();

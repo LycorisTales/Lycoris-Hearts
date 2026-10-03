@@ -17,6 +17,9 @@ pub struct HeightGrid {
 #[derive(Debug, Clone)]
 pub struct Runtime {
     pub resource: MapResource,
+    /// Prepared content for this current terrain incarnation. Historical
+    /// background query provenance belongs to the separate World cache.
+    pub ground_source: Option<super::fall_ground::GroundSourceIdentity>,
     pub groups: Vec<Group>,
     pub binding: bool,
     pub grids: Vec<HeightGrid>,
@@ -28,6 +31,7 @@ impl Runtime {
     pub fn new(resource: MapResource) -> Self {
         Self {
             resource,
+            ground_source: None,
             groups: Vec::new(),
             binding: false,
             grids: Vec::new(),
@@ -52,7 +56,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn fold(&self, word: &mut impl FnMut(u32)) {
+    pub(crate) fn fold(&self, word: &mut impl FnMut(u32)) {
         word(self.resource.map);
         word(self.resource.serial as u32);
         word((self.resource.serial >> 32) as u32);
@@ -84,6 +88,11 @@ impl Runtime {
         }
         for lane in self.euler {
             word(lane.to_bits());
+        }
+        if let Some(source) = self.ground_source {
+            // Legacy/test-only terrain owners keep their prior digest.
+            word(0x3144_474e); // NGD1
+            source.fold(word);
         }
     }
 }

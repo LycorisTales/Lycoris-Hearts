@@ -691,6 +691,10 @@ impl World {
         let row = list
             .selected()
             .ok_or_else(|| io::Error::other("equipment selection absent"))?;
+        self.require_camp_use_write_access(
+            Some(u32::from(personal.character)),
+            "Camp equipment HP/Finish writer",
+        )?;
         let seed = self
             .session_seed
             .as_ref()
