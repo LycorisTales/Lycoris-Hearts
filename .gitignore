@@ -2,6 +2,10 @@
 /artifacts/
 /.cargo-local/
 
+# Local launchers and generated controller replay recordings.
+*.cmd
+inputs-*.json
+
 # Local research, source data, captures, and development archives.
 /docs/
 /game_iso/

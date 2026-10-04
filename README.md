@@ -50,7 +50,8 @@ stick input. Controls offers Simple PS2 mapping and Advanced contextual
 bindings. See [Settings](docs/gameplay/settings.md) and
 [Controllers](docs/gameplay/controllers.md) for navigation and defaults.
 
-For an exploratory playtest, launch `Start Playtest.cmd` or pass `--playtest`.
+For an exploratory playtest, run `.\target\release\lycoris-game.exe --playtest`
+from the project root.
 F7 starts/stops recording and F8 marks a moment for investigation. The recorder
 collects distinct accuracy issues, remembers existing evidence, and saves bounded
 replay captures with the matching executable. See
