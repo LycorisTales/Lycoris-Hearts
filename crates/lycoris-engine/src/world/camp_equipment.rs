@@ -529,6 +529,40 @@ impl World {
         self.play_camp_sound(CampSound::Ok);
         Ok(())
     }
+    /// The status page and its equipment list share the item-description child.
+    /// Consume the closing input here so it cannot also leave the status page.
+    pub(super) fn run_camp_personal_detail(&mut self, pressed: u16) -> bool {
+        let menu = &mut self.game_mode.menu;
+        let Some(personal) = menu.status_personal.as_mut() else {
+            return false;
+        };
+        if personal.info.detail.is_some() {
+            if pressed & !4 != 0 && personal.info.close_detail() && pressed & 0xef0f != 0 {
+                self.play_camp_sound(CampSound::Ok);
+            }
+            return true;
+        }
+        if pressed & crate::pad::SQUARE == 0
+            || !matches!(personal.focus, 3..=6)
+            || personal.focus_move() > 0.0
+        {
+            return false;
+        }
+        let item = menu
+            .personal_facts
+            .as_ref()
+            .filter(|facts| facts.current_hero)
+            .and_then(|facts| facts.equipment[usize::from(personal.focus - 3)])
+            .unwrap_or(0);
+        let opened = personal.info.open_detail(item);
+        self.play_camp_sound(if opened {
+            CampSound::Ok
+        } else {
+            CampSound::Warning
+        });
+        true
+    }
+
     pub(super) fn run_camp_equipment(
         &mut self,
         pressed: u16,

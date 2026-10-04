@@ -73,7 +73,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError},
     },
     thread::{self, JoinHandle},
@@ -2632,7 +2632,9 @@ pub struct HostAudioProgress {
 
 #[derive(Debug, Default)]
 struct HostAudioState {
-    active: AtomicBool,
+    // One atomic keeps release from momentarily restoring the long reserve.
+    // 0: no hold, 1: explicit preparation, 2: live Run/presentation work.
+    mode: AtomicU8,
     frames: AtomicU64,
     music_frames: AtomicU64,
     music_energy: AtomicU64,
@@ -2642,6 +2644,9 @@ struct HostAudioState {
 }
 
 impl HostAudioState {
+    const PREPARATION: u8 = 1;
+    const REALTIME: u8 = 2;
+
     fn logical_sample(&self, physical: u64) -> u64 {
         let spans = self
             .output
@@ -2817,7 +2822,15 @@ impl ServiceControl {
         self.unsupported.lock().ok()?.clone()
     }
     pub fn set_host_hold(&self, active: bool) {
-        self.host.active.store(active, Ordering::Release);
+        self.host.mode.store(u8::from(active), Ordering::Release);
+    }
+    /// Live Runs and presentation fences need only the callback reserve.
+    /// Queuing a full startup reserve of fixed-EE PCM makes the audible clock
+    /// pause long after that work finished, delaying the following pictures.
+    pub fn set_realtime_host_hold(&self) {
+        self.host
+            .mode
+            .store(HostAudioState::REALTIME, Ordering::Release);
     }
     pub fn host_audio_progress(&self) -> HostAudioProgress {
         HostAudioProgress {
@@ -4934,7 +4947,7 @@ where
                         &mut scratch,
                         &mut ticks,
                     )?;
-                    shared.host.active.store(false, Ordering::Release);
+                    shared.host.mode.store(0, Ordering::Release);
                     shared
                         .host
                         .journal
@@ -5520,9 +5533,10 @@ where
                 break;
             }
             probe.note_wanted(tick);
+            let host_hold_mode = shared.host.mode.load(Ordering::Acquire);
             let mut host_hold = reconstruction.is_none()
                 && started_device
-                && shared.host.active.load(Ordering::Acquire)
+                && host_hold_mode != 0
                 && published_through.is_none_or(|through| through < tick);
             if published_through.is_none_or(|through| through < tick) && !host_hold {
                 let lead = sink
@@ -5610,11 +5624,11 @@ where
                 .cursor()
                 .saturating_sub(sink.consumed_timeline_sample());
             let bound = if started_device && host_hold {
-                // Held PCM advances sound while picture time is stopped. Keep
-                // the legacy callback reserve small, but retain the native
-                // path's established prime reserve: source delivery can arrive
-                // in bursts during preparation. This consumes only committed
-                // PCM and stays within the ordinary lead bound.
+                // Held PCM advances sound while picture time is stopped.
+                // Preparation keeps the native prime reserve for bursty source
+                // delivery. Live work and pending live assets use the callback reserve so
+                // it cannot queue a startup-sized pause after the fence ends.
+                // Both paths consume only committed PCM within the lead bound.
                 let callback_frames = u64::try_from(
                     (u128::from(sink.frames_per_callback()) * u128::from(config.timeline_rate))
                         .div_ceil(u128::from(sink.device_rate().max(1))),
@@ -5623,11 +5637,15 @@ where
                 let reserve = callback_frames
                     .max(block_frames as u64)
                     .saturating_add(block_frames as u64);
-                lead_frames.min(if timeline.native_bgm_delivery() {
-                    reserve.max(prime_frames)
-                } else {
-                    reserve
-                })
+                lead_frames.min(
+                    if timeline.native_bgm_delivery()
+                        && host_hold_mode == HostAudioState::PREPARATION
+                    {
+                        reserve.max(prime_frames)
+                    } else {
+                        reserve
+                    },
+                )
             } else if started_device {
                 lead_frames
             } else {
@@ -5889,7 +5907,7 @@ where
         }
 
         if config.stop_when_source_finishes
-            && !shared.host.active.load(Ordering::Acquire)
+            && shared.host.mode.load(Ordering::Acquire) == 0
             && reconstruction.is_none()
             && !matches!(state, ServiceState::Paused)
             && source_rendered

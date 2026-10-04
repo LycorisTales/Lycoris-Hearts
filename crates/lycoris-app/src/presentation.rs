@@ -1879,7 +1879,7 @@ impl Presenter {
         self.state = PresentationState::Buffering {
             reason: "Preparing map-name text for the exact picture".to_owned(),
         };
-        if packet.global_visual.source_qualified_video() {
+        if packet.ordered_presentation || packet.global_visual.source_qualified_video() {
             // Re-publishing appends behind an already queued successor. Keep
             // the selected predecessor and its original recycling guard until
             // its inputs arrive, without adding a queue position or frame set.
@@ -2191,19 +2191,25 @@ impl Presenter {
         // scene. Then the content — the composed placements and the published
         // poses — which replaces it only under `PerTick`, because an upload is
         // a whole `ScenePass` build (see `PoseUploadPolicy`).
-        // The facing gate is a function of the drawing camera, and the packet's
-        // `layout`/`content` words are computed where no camera exists, so a
-        // camera cut that flips a gated node would otherwise reuse the uploaded
-        // scene. The resolved list is therefore part of this presenter's own
-        // layout identity.
-        let map_hidden = map_hidden_nodes(packet);
-        let layout_changed = self.layout != Some(packet.layout)
-            || self.view.is_none()
-            || self.uploaded_map_hidden != map_hidden;
+        // Camera visibility changes only the draw selection for ordinary map
+        // meshes. Authored hides, and visibility for maps with capture filters
+        // or shadow casters, still participate in the uploaded layout.
+        let map_hidden = map_geometry_hidden_nodes(packet);
+        // Camp and transition clear pictures have no geometry. Keep the last
+        // bounded scene resident while drawing their actual empty background,
+        // so returning to the field does not decode/upload its assets again.
+        let clear_only = resolved.is_empty()
+            && packet.map.as_ref().is_none_or(|map| !map.display_visible)
+            && !packet.prepared_scene.has_particle_draws();
+        let layout_changed = self.view.is_none()
+            || (!clear_only
+                && (self.layout != Some(packet.layout) || self.uploaded_map_hidden != map_hidden));
         let content_changed = self.content != Some(packet.content);
-        let content_upload =
-            !layout_changed && content_changed && self.pose_upload == PoseUploadPolicy::PerTick;
-        if !layout_changed && content_changed && !content_upload {
+        let content_upload = !clear_only
+            && !layout_changed
+            && content_changed
+            && self.pose_upload == PoseUploadPolicy::PerTick;
+        if !clear_only && !layout_changed && content_changed && !content_upload {
             self.stale_content = self.stale_content.saturating_add(1);
         }
         // A content upload is a **rewrite** first: the changed placements' posed
@@ -2280,6 +2286,18 @@ impl Presenter {
             if content_upload {
                 self.content_uploads = self.content_uploads.saturating_add(1);
             }
+        }
+        if let Some(view) = self.view.as_mut() {
+            let hidden = if packet
+                .map
+                .as_ref()
+                .is_some_and(|map| map.scene.prepared.retain_camera_visibility)
+            {
+                map_hidden_nodes(packet)
+            } else {
+                &[]
+            };
+            view.set_package_visibility(crate::map_view::MAP_MODEL_INDEX, hidden);
         }
         let content_done = probe.map(|_| Instant::now());
         // The camera is resolved before the view is borrowed, because refusing
@@ -2458,21 +2476,25 @@ impl Presenter {
             (Some(_), Some(shadows)) if !shadows.plan.draws.is_empty() => Some(&shadows.plan),
             _ => None,
         };
-        match plan {
-            Some(plan) => {
-                view.render_scene_shadows_frame(
-                    &render.device,
-                    &render.queue,
-                    &request,
-                    plan,
-                    crate::map_view::SCENE_COUNTER_SETUP,
-                )
-                .map_err(|error| error.to_string())?;
-                self.shadow_volume_stats = Some(view.shadow_volume_stats());
+        if clear_only {
+            view.clear_frame(&render.device, &render.queue, request.background);
+        } else {
+            match plan {
+                Some(plan) => {
+                    view.render_scene_shadows_frame(
+                        &render.device,
+                        &render.queue,
+                        &request,
+                        plan,
+                        crate::map_view::SCENE_COUNTER_SETUP,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    self.shadow_volume_stats = Some(view.shadow_volume_stats());
+                }
+                None => view
+                    .render_frame(&render.device, &render.queue, &request)
+                    .map_err(|error| error.to_string())?,
             }
-            None => view
-                .render_frame(&render.device, &render.queue, &request)
-                .map_err(|error| error.to_string())?,
         }
         let scene_done = probe.map(|_| Instant::now());
 
@@ -2853,7 +2875,9 @@ impl Presenter {
         }
         if let Some(menu) = packet.overlay.camp_menu.as_ref().filter(|menu| menu.active) {
             if menu.page == lycoris_engine::world::game_mode::CampPage::Items
-                || menu.status_personal.is_some_and(|p| p.equipment.is_some())
+                || menu
+                    .status_personal
+                    .is_some_and(|p| p.equipment.is_some() || p.info.detail.is_some())
                 || (menu.page == lycoris_engine::world::game_mode::CampPage::Top
                     && menu.selection == 2)
             {
@@ -3521,6 +3545,13 @@ fn empty_picture_is_pending(packet: &FramePacket) -> bool {
             .any(|placement| placement.visible && placement.package.is_none())
 }
 
+fn map_geometry_hidden_nodes(packet: &FramePacket) -> &[(usize, u32)] {
+    match packet.map.as_ref() {
+        Some(map) if map.scene.prepared.retain_camera_visibility => &map.hidden_nodes,
+        _ => map_hidden_nodes(packet),
+    }
+}
+
 pub(crate) fn map_hidden_nodes(packet: &FramePacket) -> &[(usize, u32)] {
     let Some(map) = packet.map.as_ref() else {
         return &[];
@@ -3649,7 +3680,7 @@ pub(crate) fn compose_scene<'a>(
     Vec<ScenePackage<'a>>,
     Vec<Option<crate::scene_pass::LivePlacement<'a>>>,
 ) {
-    let map_hidden = map_hidden_nodes(packet);
+    let map_hidden = map_geometry_hidden_nodes(packet);
     let mut packages: Vec<ScenePackage<'a>> = Vec::new();
     let mut live: Vec<Option<crate::scene_pass::LivePlacement<'a>>> = Vec::new();
     if let Some(map) = &packet.map {

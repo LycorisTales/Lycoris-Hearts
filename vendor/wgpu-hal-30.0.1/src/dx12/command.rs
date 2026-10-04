@@ -251,7 +251,12 @@ impl super::CommandEncoder {
 
     unsafe fn end_pass(&mut self) {
         let list = self.list.as_ref().unwrap();
-        unsafe { list.SetDescriptorHeaps(&[]) };
+        // Keep the device's shader-visible heaps bound between passes. The
+        // next begin_pass sets those same heaps and resets logical pass state;
+        // unbinding here needlessly changes heaps twice per pass, which can
+        // flush the GPU pipeline on every GS destination capture. Rebinding
+        // identical heaps preserves descriptor-table validity in D3D12.
+        // https://learn.microsoft.com/en-us/windows/win32/direct3d12/setting-descriptor-heaps
         if self.pass.has_label {
             unsafe { list.EndEvent() };
         }

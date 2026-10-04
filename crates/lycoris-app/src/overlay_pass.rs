@@ -1,5 +1,5 @@
 use crate::geometry_view::CaptureTarget;
-use egui_wgpu::wgpu::{self, util::DeviceExt};
+use egui_wgpu::wgpu;
 use lycoris_render::{
     blend::{self, BlendMode},
     overlay::{OverlayImage, OverlayItem, Placement, TextureKey},
@@ -384,6 +384,7 @@ pub struct OverlayFrame {
     pub items: usize,
     /// Items whose rectangle met the raster and were drawn.
     pub drawn: usize,
+    pub draw_calls: usize,
     /// Items whose rectangle missed the raster entirely.
     pub clipped: usize,
     /// Items carrying a `note` — an unresolved placement or a gouraud quad.
@@ -420,6 +421,10 @@ pub struct OverlayPass {
     /// without its colour being altered.
     neutral: wgpu::BindGroup,
     textures: OverlayTextures,
+    vertices: Option<wgpu::Buffer>,
+    vertex_capacity: usize,
+    #[cfg(test)]
+    reference_draws: bool,
 }
 
 impl OverlayPass {
@@ -583,6 +588,11 @@ impl OverlayPass {
             pipelines,
             neutral,
             textures: OverlayTextures::new(budget),
+            vertices: None,
+            vertex_capacity: 0,
+            #[cfg(test)]
+            reference_draws: std::env::var_os("LYCORIS_RESEARCH_OVERLAY_REFERENCE")
+                .is_some_and(|value| value == "1"),
         })
     }
 
@@ -751,11 +761,24 @@ impl OverlayPass {
                 .copy_from_slice(&value.to_le_bytes());
         }
         queue.write_buffer(&self.canvas_buffer, 0, &canvas_bytes);
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("overlay vertices"),
-            contents: &vertices,
-            usage: wgpu::BufferUsages::VERTEX,
-        });
+        if vertices.len() > self.vertex_capacity {
+            let capacity = vertices
+                .len()
+                .checked_next_power_of_two()
+                .ok_or_else(|| other("overlay vertex capacity overflow"))?;
+            self.vertices = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("retained overlay vertices"),
+                size: capacity as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.vertex_capacity = capacity;
+        }
+        let buffer = self
+            .vertices
+            .as_ref()
+            .ok_or_else(|| other("overlay vertex buffer absent"))?;
+        queue.write_buffer(buffer, 0, &vertices);
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -775,7 +798,28 @@ impl OverlayPass {
             });
             pass.set_bind_group(0, &self.canvas_bind, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
-            for (index, (mode, key)) in draws.iter().enumerate() {
+            let mut index = 0;
+            while index < draws.len() {
+                let (mode, key) = &draws[index];
+                let mut end = index + 1;
+                // Only consecutive equal state can share a draw. The vertex
+                // stream, triangle order, and each quad's UV/colour/flags stay
+                // intact, including overlapping glyphs and translucent art.
+                let batch = {
+                    #[cfg(test)]
+                    {
+                        !self.reference_draws
+                    }
+                    #[cfg(not(test))]
+                    {
+                        true
+                    }
+                };
+                if batch {
+                    while end < draws.len() && draws[end] == draws[index] {
+                        end += 1;
+                    }
+                }
                 let pipeline = self
                     .pipelines
                     .get(mode)
@@ -790,7 +834,10 @@ impl OverlayPass {
                 };
                 pass.set_bind_group(1, bind, &[]);
                 let first = u32::try_from(index * VERTICES_PER_ITEM).map_err(other)?;
-                pass.draw(first..first + VERTICES_PER_ITEM as u32, 0..1);
+                let last = u32::try_from(end * VERTICES_PER_ITEM).map_err(other)?;
+                pass.draw(first..last, 0..1);
+                frame.draw_calls += 1;
+                index = end;
             }
         }
         queue.submit([encoder.finish()]);

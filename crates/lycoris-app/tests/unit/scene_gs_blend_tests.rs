@@ -256,6 +256,7 @@ impl Fixture {
             let count = u32::try_from(triangles.len() * 3)?;
             let item = scene.items.len();
             scene.items.push(SceneItem {
+                node: None,
                 key,
                 material: 0,
                 sphere_map: false,
@@ -800,7 +801,7 @@ fn run_cropped_camera_case(samples: u32) -> TestResult {
     fixture.install_at(&device, &queue, &submissions, 12, portrait_clip)?;
     let viewport = [8, 8, 48, 48];
     let scissor = [16, 24, 32, 16];
-    let plan = |fixture: &Fixture| -> TestResult<Vec<ScenePassRange>> {
+    let plan = |fixture: &Fixture| -> TestResult<Vec<Vec<ScenePassRange>>> {
         let target = SceneColourTarget {
             colour: &fixture.colour_view,
             resolve: fixture.resolved.as_ref(),
@@ -823,7 +824,7 @@ fn run_cropped_camera_case(samples: u32) -> TestResult {
         2,
         "opaque run plus one disjoint/shared-edge Alpha group"
     );
-    for range in known_ranges.iter().skip(1) {
+    for range in known_ranges.iter().skip(1).flatten() {
         let indices = range
             .indices
             .as_ref()
@@ -890,6 +891,66 @@ fn run_cropped_camera_case(samples: u32) -> TestResult {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires GPU; verifies reordered disjoint layers against per-triangle destination captures"]
+fn feedback_layers_preserve_every_sample_and_depth_dependency() -> TestResult {
+    let (device, queue) = gpu()?;
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    for samples in [1, 4] {
+        for depth_write in [false, true] {
+            for split_submissions in [false, true] {
+                let mut fixture = Fixture::new(&device, &queue, samples)?;
+                let left = rectangle([32, 224, 16, 65], -0.75, -0.25);
+                let right = rectangle([177, 23, 201, 127], 0.25, 0.75);
+                let mut overlap = left[0];
+                overlap.colour = [169, 38, 211, 33];
+                overlap.depth = 0.25;
+                let primitives = [left[0], overlap, right[0], left[1], right[1]];
+                let mut submissions = vec![destination([93, 155, 211, 128], 0.9)];
+                for chunk in primitives.chunks(if split_submissions { 1 } else { 5 }) {
+                    submissions.push(draw(
+                        BlendMode::Alpha,
+                        depth_write,
+                        AlphaTestPolicy::DominantGreaterZero,
+                        chunk,
+                    ));
+                }
+                fixture.install(&device, &queue, &submissions)?;
+                let target = SceneColourTarget {
+                    colour: &fixture.colour_view,
+                    resolve: fixture.resolved.as_ref(),
+                    depth: &fixture.depth,
+                    clear_colour: Some(wgpu::Color::BLACK),
+                    clear_depth: true,
+                    viewport: None,
+                    scissor: None,
+                };
+                let plan = fixture.scene.feedback_pass_ranges(
+                    &fixture.scene.clip.borrow(),
+                    &target,
+                    vec![(0..submissions.len()).into()],
+                )?;
+                assert_eq!(
+                    plan.len(),
+                    4,
+                    "opaque plus three conservative dependency layers, split={split_submissions}"
+                );
+                let optimized = fixture.render(&device, &queue, false)?;
+                fixture.scene.feedback_reference_per_triangle = true;
+                let separate = fixture.render(&device, &queue, false)?;
+                assert_eq!(
+                    optimized, separate,
+                    "samples={samples}, depth_write={depth_write}, split={split_submissions}"
+                );
+            }
+        }
+    }
+    if let Some(error) = pollster::block_on(validation.pop()) {
+        return Err(format!("GS layered feedback validation: {error}").into());
+    }
+    Ok(())
+}
+
 fn run_shared_edge_dependencies(samples: u32) -> TestResult {
     let (device, queue) = gpu()?;
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -932,8 +993,8 @@ fn run_shared_edge_dependencies(samples: u32) -> TestResult {
                 3,
                 "shared pair plus fresh overlapping destination"
             );
-            assert_eq!(ranges[1].indices, Some(15..21));
-            assert_eq!(ranges[2].indices, Some(21..24));
+            assert_eq!(ranges[1][0].indices, Some(15..21));
+            assert_eq!(ranges[2][0].indices, Some(21..24));
             let optimized = fixture.render(&device, &queue, false)?;
             // This removes only host coverage proof. Camera, shaders, depth,
             // alpha tests, sample count and absolute indices stay identical.
@@ -1171,6 +1232,50 @@ fn production_colour_arithmetic_probe_is_exact() -> TestResult {
     }
     if let Some(error) = pollster::block_on(validation.pop()) {
         return Err(format!("production colour arithmetic probe validation: {error}").into());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires GPU; additive offscreen rejection preserves visible draw shape and every stored sample"]
+fn additive_offscreen_rejection_preserves_samples() -> TestResult {
+    let (device, queue) = gpu()?;
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    for samples in [1, 4] {
+        let mut fixture = Fixture::new(&device, &queue, samples)?;
+        // Exercise the guarded draw path at both sample counts, independently
+        // of whether this adapter needs the NVIDIA DX12 workaround.
+        fixture.scene.nvidia_dx12_msaa_boundary = true;
+        let left = rectangle([32, 96, 16, 65], -0.75, -0.25);
+        let right = rectangle([91, 23, 107, 127], 0.25, 0.75);
+        let outside = rectangle([255, 255, 255, 255], 2.0, 3.0);
+        let submissions = [
+            destination([13, 25, 41, 128], 0.75),
+            draw(
+                BlendMode::Add,
+                false,
+                AlphaTestPolicy::Off,
+                &[
+                    outside[0], left[0], right[0], outside[1], left[1], right[1], left[0],
+                ],
+            ),
+        ];
+        fixture.install_at(&device, &queue, &submissions, 12, IDENTITY)?;
+        fixture.scene.draw_stats.set(SceneDrawStats::default());
+        let known = fixture.render(&device, &queue, false)?;
+        assert_eq!(
+            fixture.scene.draw_stats.get().draw_calls,
+            6,
+            "only the two offscreen triangles are removed; disjoint visible and overlapping triangles retain separate draws"
+        );
+        fixture.scene.clip.get_mut().clip_rows = None;
+        fixture.scene.draw_stats.set(SceneDrawStats::default());
+        let unknown = fixture.render(&device, &queue, false)?;
+        assert_eq!(fixture.scene.draw_stats.get().draw_calls, 8);
+        assert_eq!(known, unknown, "all RGBA samples at {samples}x");
+    }
+    if let Some(error) = pollster::block_on(validation.pop()) {
+        return Err(format!("additive offscreen fixture validation: {error}").into());
     }
     Ok(())
 }

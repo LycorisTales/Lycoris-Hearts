@@ -1408,12 +1408,29 @@ fn a_prepared_map_reaches_the_packet_and_leads_its_layout_key() -> Result<(), St
 /// simulation.
 #[test]
 fn a_held_tick_waits_for_the_dependencies_its_own_picture_names() -> Result<(), String> {
+    retained_picture_waits_for_its_dependencies(false)
+}
+
+/// An ordered field picture also waits for its own map, even after ordinary
+/// transitions stop using a simulation paint hold. A buffering packet cannot
+/// be replaced by a newer one in that queue.
+#[test]
+fn an_ordered_tick_waits_for_its_dependencies_without_a_paint_hold() -> Result<(), String> {
+    retained_picture_waits_for_its_dependencies(true)
+}
+
+fn retained_picture_waits_for_its_dependencies(ordered: bool) -> Result<(), String> {
     let service = LoadingService::idle();
     service.discover_maps(&[303]);
     let mut picture = idle_picture(&service);
+    if ordered {
+        picture.mailbox.require_ordered(0);
+    }
     if let Ok(mut status) = picture.simulation.lock() {
         status.preparation.map_ids = vec![303];
-        status.first_picture_pending = Some(Tick(1));
+        if !ordered {
+            status.first_picture_pending = Some(Tick(1));
+        }
     }
     let filed = Arc::clone(&service);
     let reader = std::thread::spawn(move || {
@@ -1424,10 +1441,15 @@ fn a_held_tick_waits_for_the_dependencies_its_own_picture_names() -> Result<(), 
     let snapshot = snapshot_on_map(1, 303);
     let note = picture
         .settle_held_picture(&snapshot)
-        .ok_or("the held tick waited")?;
+        .ok_or("the retained tick waited")?;
     reader.join().map_err(|_| "the fixture reader panicked")?;
+    let admission = if ordered {
+        "ordered picture admission"
+    } else {
+        "first-picture admission"
+    };
     assert!(
-        note.contains("first-picture admission") && note.contains("no Run was spent"),
+        note.contains(admission) && note.contains("was retained throughout preparation"),
         "{note}"
     );
     // And the picture that follows the settle draws its map instead of
@@ -1439,10 +1461,8 @@ fn a_held_tick_waits_for_the_dependencies_its_own_picture_names() -> Result<(), 
     Ok(())
 }
 
-/// The rule is the hold, not the tick number: an ordinary tick is never
-/// delayed by a dependency it is still reading, because the mailbox will
-/// offer it a newer snapshot and buffering is the state plan section 3
-/// requires it to publish.
+/// A superseding viewer mailbox can offer a newer snapshot, so an unheld
+/// picture still publishes its buffering state without waiting for assets.
 #[test]
 fn an_unheld_tick_is_prepared_as_it_stands() {
     let service = LoadingService::idle();

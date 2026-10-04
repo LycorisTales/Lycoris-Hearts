@@ -265,6 +265,7 @@ fn stub(map: u32, cameras: usize) -> Box<PreparedMap> {
         address: format!("{}/3~0", map + 206),
         scene: Vec::new(),
         capture_mode: 1,
+        retain_camera_visibility: true,
         terrain_data: None,
         terrain_present: true,
         controls: EnvironmentControls::default(),
@@ -311,6 +312,22 @@ fn map_package_publishes_the_cached_capture_mode_without_reparsing() {
         map_package(&prepared, &[], false).filter_capture_mode,
         Some(0)
     );
+}
+
+#[test]
+#[ignore = "requires USA source; classify fountain map for retained visibility"]
+fn fountain_map_supports_retained_camera_visibility() -> io::Result<()> {
+    use lycoris_formats::{
+        source::{DEFAULT_READ_LIMIT, open_source},
+        vfs,
+    };
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| other("LYCORIS_GAME_PATH is required"))?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut vfs = vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    let bytes = vfs.read(&"610/3~0".parse()?)?;
+    assert!(supports_retained_camera_visibility(&bytes)?);
+    Ok(())
 }
 
 #[test]

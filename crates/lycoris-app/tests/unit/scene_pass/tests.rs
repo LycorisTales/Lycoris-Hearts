@@ -1,5 +1,93 @@
 use super::*;
 
+#[test]
+fn retained_node_visibility_is_scoped_to_its_model_and_tree() {
+    let visibility = NodeVisibility {
+        model: 0,
+        hidden: vec![(0, 4), (1, 7)],
+    };
+    assert!(!visibility.includes(0, Some((0, 4))));
+    assert!(!visibility.includes(0, Some((1, 7))));
+    assert!(visibility.includes(0, Some((1, 4))));
+    assert!(visibility.includes(1, Some((0, 4))));
+    assert!(
+        visibility.includes(0, None),
+        "particles retain their own visibility"
+    );
+}
+
+#[test]
+#[ignore = "requires USA source; retained fountain mesh visibility versus rebuilt packages"]
+fn retained_fountain_visibility_matches_rebuilt_geometry() -> io::Result<()> {
+    use lycoris_formats::{
+        source::{DEFAULT_READ_LIMIT, open_source},
+        vfs,
+    };
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| other("LYCORIS_GAME_PATH is required"))?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut vfs = vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    let bytes = vfs.read(&"610/3~0".parse()?)?;
+    let packages = [package(0, &bytes)];
+    let mut retained = PreparedSceneContent::default();
+    retained.prepare(&packages, &[], None)?;
+    let original = assemble(&retained.builds, &packages, &retained.particles)?;
+    assert!(!original.items.is_empty());
+    assert!(original.items.iter().all(|item| item.node.is_some()));
+    let nodes: std::collections::BTreeSet<_> =
+        original.items.iter().filter_map(|item| item.node).collect();
+    for hidden in [
+        nodes.iter().copied().step_by(2).collect::<Vec<_>>(),
+        nodes.into_iter().collect(),
+        Vec::new(),
+    ] {
+        let visibility = NodeVisibility { model: 0, hidden };
+        let mut filtered_packages = [package(0, &bytes)];
+        filtered_packages[0].hidden_nodes = &visibility.hidden;
+        let mut rebuilt = PreparedSceneContent::default();
+        rebuilt.prepare(&filtered_packages, &[], None)?;
+        let reference = assemble(&rebuilt.builds, &filtered_packages, &rebuilt.particles)?;
+        let selected: Vec<_> = original
+            .items
+            .iter()
+            .zip(&original.list.items)
+            .filter(|(item, paint)| visibility.includes(paint.model_index, item.node))
+            .collect();
+        assert_eq!(selected.len(), reference.items.len());
+        for ((item, paint), (expected, expected_paint)) in selected
+            .iter()
+            .zip(reference.items.iter().zip(&reference.list.items))
+        {
+            assert_eq!(item.node, expected.node);
+            assert_eq!(item.key, expected.key);
+            assert_eq!(
+                (paint.node_index, paint.record_index),
+                (expected_paint.node_index, expected_paint.record_index)
+            );
+            let vertices = |item: &SceneItem, positions: &[[f32; 3]]| {
+                item.triangles
+                    .iter()
+                    .flat_map(|triangle| {
+                        triangle
+                            .iter()
+                            .map(|index| positions[*index as usize].map(f32::to_bits))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                vertices(item, &original.positions),
+                vertices(expected, &reference.positions)
+            );
+        }
+        retained.prepare(&packages, &[], None)?;
+        assert_eq!(
+            retained.stats.rewritten, 0,
+            "visibility does not rewrite vertices"
+        );
+    }
+    Ok(())
+}
+
 #[path = "particle_relayout_tests.rs"]
 mod particle_relayout_tests;
 
@@ -170,7 +258,12 @@ fn projected_bounds_expand_to_fragment_quads_and_refuse_bad_w() {
         [0.0, 0.0, 1.0, 0.0],
         [0.0; 4],
     ];
-    assert!(triangle_pixel_bounds(&[0, 1, 2], &positions, &zero_w, frame).is_none());
+    assert!(
+        triangle_pixel_bounds(&[0, 1, 2], &positions, &zero_w, frame)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(triangle_pixel_bounds(&[0, 1, 2], &[[0.0; 3]; 3], &zero_w, frame).is_none());
 }
 
 #[test]
@@ -780,6 +873,7 @@ fn build(index: u32, vertices: usize, items: usize, shadows: usize) -> PackageBu
         let base = slot * per_item;
         let count = per_item.min(vertices.saturating_sub(base));
         build.items.push(SceneItem {
+            node: None,
             key: PipelineKey::from_item(&item(), BackfacePolicy::default()),
             material: 0,
             sphere_map: false,
@@ -1196,6 +1290,76 @@ fn retained_texture_records_filter_exact_mesh_and_replan_material() {
     let authored_comparison = content_key(&scene, None, 0, 0);
     assert_ne!(changed, authored_comparison);
     assert!(!changed.same_geometry(&authored_comparison));
+}
+
+#[test]
+#[ignore = "requires LYCORIS_GAME_PATH; verifies map166 wall fade in retained vertex buffers"]
+fn map166_wall_fade_reaches_retained_colours_without_rebuilding_geometry() -> io::Result<()> {
+    use lycoris_formats::{
+        source::{DEFAULT_READ_LIMIT, open_source},
+        ssf, vfs,
+    };
+    let path =
+        std::env::var_os("LYCORIS_GAME_PATH").ok_or_else(|| other("LYCORIS_GAME_PATH required"))?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut files = vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    let bytes = files.read(&"532/3~0".parse()?)?;
+    let segments = chain::segments(&bytes, 65536)?;
+    let segment = segments
+        .iter()
+        .find(|s| s.magic == *b"FSS\0")
+        .ok_or_else(|| other("map166 FSS absent"))?;
+    let tree = ssf::parse(segment, 65536, 65536)?;
+    let packages = [package(0, &bytes)];
+    let mut retained = PreparedSceneContent::default();
+    let mut previous = None;
+    for alpha in [0.0, 0.25, 0.5, 0.75, 1.0, 0.5, 0.0] {
+        let mut pose = lycoris_render::pose::ScenePose::stored();
+        pose.multiply_node_alphas(
+            tree.nodes.len(),
+            &(0..tree.nodes.len())
+                .map(|i| (i, alpha))
+                .collect::<Vec<_>>(),
+        )?;
+        let parts = lycoris_render::map_pose::pose_digest_parts(&pose);
+        let live = [Some(LivePlacement {
+            root: lycoris_assets::transform::translated_root([0.0; 3])?,
+            pose: &pose,
+            page: parts.geometry,
+            colour_page: parts.colour,
+            node_colour_rates: &[],
+            shadow_colour_rate: [1.0; 4],
+        })];
+        retained.prepare(&packages, &live, None)?;
+        let mut fresh = PreparedSceneContent::default();
+        fresh.prepare(&packages, &live, None)?;
+        let vertices = &retained.builds[0].vertex_bytes;
+        assert!(!vertices.is_empty());
+        assert_eq!(
+            vertices, &fresh.builds[0].vertex_bytes,
+            "retained fade alpha={alpha}"
+        );
+        let sum: u64 = vertices
+            .chunks_exact(VERTEX_STRIDE_BYTES)
+            .map(|v| u64::from(v[COLOUR_LANE_OFFSET + 3]))
+            .sum();
+        if let Some((old_alpha, old_sum)) = previous {
+            if alpha > old_alpha {
+                assert!(sum > old_sum, "fade alpha must reach the vertices");
+            }
+            if alpha < old_alpha {
+                assert!(sum < old_sum, "fade back out must reach the vertices");
+            }
+            if alpha < 1.0 && old_alpha < 1.0 {
+                assert_eq!(
+                    retained.stats.shaded_only, 1,
+                    "fade should keep the geometry cache"
+                );
+            }
+        }
+        previous = Some((alpha, sum));
+    }
+    Ok(())
 }
 
 /// The reusable worker path versus a fresh preparation at every sampled

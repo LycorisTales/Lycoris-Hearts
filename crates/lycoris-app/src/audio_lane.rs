@@ -1471,7 +1471,8 @@ impl Drop for SettingsMusicHold {
     }
 }
 impl AudioHostWork {
-    pub fn retain(&mut self) {
+    pub fn retain_for_presentation(&mut self) {
+        self.control.set_realtime_host_hold();
         self.retained = true;
     }
 }
@@ -1569,7 +1570,7 @@ impl AudioSeek {
         self.control.unsupported()
     }
     pub fn host_work(&self) -> AudioHostWork {
-        self.control.set_host_hold(true);
+        self.control.set_realtime_host_hold();
         AudioHostWork {
             control: self.control.clone(),
             retained: false,

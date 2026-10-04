@@ -773,6 +773,10 @@ impl GeometryView {
         &self.scene
     }
 
+    pub(crate) fn set_package_visibility(&mut self, model: u32, hidden: &[(usize, u32)]) {
+        self.scene.set_package_visibility(model, hidden);
+    }
+
     /// Replace the camera fog sampled for the picture about to be drawn.
     ///
     /// Fog coefficients and FOGCOL live in the camera uniform, so changing
@@ -1562,6 +1566,12 @@ impl GeometryView {
         if scene_started.is_some() {
             scene_cost.draws = self.scene.draw_stats();
             scene_cost.bundles = self.scene.bundle_stats();
+            if std::env::var_os("LYCORIS_SCENE_FRAME_PROBE").is_some() {
+                eprintln!(
+                    "SCENEFRAME prepare_ms={:.4} record_ms={:.4} finish_ms={:.4} submit_ms={:.4}",
+                    scene_cost.prepare, scene_cost.record, scene_cost.finish, scene_cost.submit,
+                );
+            }
             record_scene_timing(scene_cost);
         }
         Ok(())
@@ -1918,6 +1928,35 @@ impl GeometryView {
         self.shadow_volumes.borrow_mut().stats.batches = count as u64;
         self.shadow_timing.borrow_mut().flush(timing);
         Ok(count)
+    }
+
+    /// Draw a geometry-free picture while retaining the preceding field's
+    /// resources. The next scene render owns its usual depth/MSAA clears.
+    pub(crate) fn clear_frame(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        colour: wgpu::Color,
+    ) {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("clear-only picture"),
+        });
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clear-only picture"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.views.resolved,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(colour),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
+        queue.submit([encoder.finish()]);
     }
 
     pub fn composite_overlay(

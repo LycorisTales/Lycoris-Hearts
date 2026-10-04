@@ -11,7 +11,12 @@ use super::{
     recovery::Recovery,
 };
 use lycoris_core::sha256::Sha256;
-use std::{collections::VecDeque, io, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    io,
+    sync::{Arc, Weak},
+};
 
 pub const VERSION: u32 = 1;
 pub const SOURCE_LIMIT: usize = 128 * 1024 * 1024;
@@ -980,7 +985,7 @@ impl Checkpoint {
             sha.update(&pcm_hash(&block.pcm));
             fold_origins(&block.origins, sha);
         }
-        sha.update(&hash(&self.ring));
+        sha.update(&ring_digest(&self.ring));
         for value in [self.ring_write, self.ring_read] {
             sha.update(&value.to_le_bytes());
         }
@@ -999,6 +1004,37 @@ impl Checkpoint {
             fold_origins(&write.origins, sha);
         }
     }
+}
+
+// A work step hashes its predecessor and candidate several times. Most steps
+// only move cursors or decoder state: their 96 KiB ring allocation is unchanged.
+// Reuse that byte hash without changing any portable checkpoint or digest.
+// Weak owners prevent address reuse and make Arc::make_mut detach before a
+// write, including a caller mutating the public ring with no other strong owner.
+// Four entries cover predecessor/candidate rings; retention is bounded per
+// worker and does not grow with playback or the number of saved checkpoints.
+thread_local! {
+    static RING_DIGESTS: RefCell<Vec<(Weak<[u8]>, [u8; 32])>> = const { RefCell::new(Vec::new()) };
+}
+
+fn ring_digest(ring: &Arc<[u8]>) -> [u8; 32] {
+    RING_DIGESTS.with_borrow_mut(|entries| {
+        if let Some(digest) = entries.iter().find_map(|(bytes, digest)| {
+            bytes
+                .upgrade()
+                .filter(|bytes| Arc::ptr_eq(bytes, ring))
+                .map(|_| *digest)
+        }) {
+            return digest;
+        }
+        entries.retain(|(bytes, _)| bytes.strong_count() != 0);
+        if entries.len() == 4 {
+            entries.remove(0);
+        }
+        let digest = hash(ring);
+        entries.push((Arc::downgrade(ring), digest));
+        digest
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -1150,3 +1186,7 @@ fn fold_origins(origins: &[PcmOrigin], sha: &mut Sha256) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/sac/work/tests.rs"]
+mod tests;

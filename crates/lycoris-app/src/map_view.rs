@@ -423,6 +423,10 @@ pub struct PreparedMap {
     pub scene: Vec<u8>,
 
     pub capture_mode: u8,
+    /// Ordinary mesh visibility can be applied to draw indices while keeping
+    /// the geometry resident. Capture filters and map-owned shadow casters
+    /// still require the complete package visibility path.
+    pub(crate) retain_camera_visibility: bool,
 
     pub terrain_data: Option<Vec<u8>>,
     pub terrain_present: bool,
@@ -1057,12 +1061,14 @@ pub fn prepare(
     let scripts = archive.decode_attachment(map_scene::SCRIPT_SLOT, limit)?;
     let blocked = submission_blocker(&bytes)?;
     let capture_mode = lycoris_render::wave_filter::package_capture_mode(&bytes)?;
+    let retain_camera_visibility = supports_retained_camera_visibility(&bytes)?;
     Ok(PreparedMap {
         map: archive.map,
         disk: archive.file.disk.0,
         address: format!("{}/{}~0", archive.file.disk.0, map_scene::SCENE_SLOT),
         scene: bytes,
         capture_mode,
+        retain_camera_visibility,
         terrain_data,
         terrain_present: archive.attachments()[map_scene::TERRAIN_SLOT - 1].is_some(),
         controls: *controls,
@@ -1081,6 +1087,32 @@ pub fn prepare(
         blocked,
         unsupported,
     })
+}
+
+fn supports_retained_camera_visibility(bytes: &[u8]) -> io::Result<bool> {
+    let segments = chain::segments(bytes, NODE_LIMIT)?;
+    for segment in &segments {
+        if matches!(&segment.magic, b"LFVW" | b"LFLB") {
+            return Ok(false);
+        }
+        if segment.magic != *b"FSS\0" {
+            continue;
+        }
+        let tree = ssf::parse(segment, NODE_LIMIT, NODE_LIMIT)?;
+        if !tree.multipass_contexts()?.is_empty() {
+            return Ok(false);
+        }
+        for node in &tree.nodes {
+            if matches!(node.category(), 0 | 2) && node.node_type() == 1 {
+                let passes = node.multipass_membership()?;
+                if node.shadow_flags()? != 0 || passes.direct_pass != 0 || passes.clone_passes != 0
+                {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 pub fn live_light_rates(

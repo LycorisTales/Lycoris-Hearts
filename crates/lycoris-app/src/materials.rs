@@ -1932,20 +1932,38 @@ pub fn record_colours_posed_into(
     output
         .try_reserve_exact(vertices)
         .map_err(io::Error::other)?;
-    match (scale, stored) {
-        (None, Some(values)) => output.extend_from_slice(values),
-        (None, None) => output.resize(vertices, [STORED_COLOUR_ONE; 4]),
-        (Some(_), _) => {
+    match (
+        scale,
+        stored,
+        pose.is_some_and(|pose| pose.colour_rate_written),
+    ) {
+        (None, Some(values), false) => output.extend_from_slice(values),
+        (None, None, false) => output.resize(vertices, [STORED_COLOUR_ONE; 4]),
+        _ => {
             for vertex in 0..vertices {
                 let bytes = stored
                     .and_then(|values| values.get(vertex))
                     .copied()
                     .unwrap_or([STORED_COLOUR_ONE; 4]);
-                output.push(quantise_stored_colour(bytes, scale));
+                output.push(quantise_posed_colour(bytes, scale, pose));
             }
         }
     }
     Ok(())
+}
+
+/// Rates precede the RGBA modifier, with the byte quantization of the posed
+/// unpack between them. Both full and retained shading start with raw bytes.
+pub fn quantise_posed_colour(
+    stored: [u8; 4],
+    scale: Option<[f32; 4]>,
+    pose: Option<lycoris_render::pose::NodePose>,
+) -> [u8; 4] {
+    let rated = match pose.filter(|pose| pose.colour_rate_written) {
+        Some(pose) => quantise_stored_colour(stored, Some(pose.effective_colour_rate())),
+        None => stored,
+    };
+    quantise_stored_colour(rated, scale)
 }
 
 pub fn modifier_scale(

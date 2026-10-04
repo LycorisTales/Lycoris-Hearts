@@ -1016,9 +1016,25 @@ impl BgmService {
     }
 
     fn run_credit(&self, credit: BgmClockCredit, staged: bool) -> io::Result<Option<BgmStagedRun>> {
+        static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let start = PROBE
+            .get_or_init(|| std::env::var_os("LYCORIS_BGM_WORK_PROBE").is_some())
+            .then(std::time::Instant::now);
         let job = self.begin_job(credit, staged)?;
+        let admitted = start.map(|_| std::time::Instant::now());
         let result = self.execute_job(&job);
-        self.finish_job(job, result, staged)
+        let executed = start.map(|_| std::time::Instant::now());
+        let result = self.finish_job(job, result, staged);
+        if let (Some(start), Some(admitted), Some(executed)) = (start, admitted, executed) {
+            eprintln!(
+                "BGM_WORK tick={} staged={staged} admit_us={} execute_us={} finish_us={}",
+                credit.ee_tick,
+                admitted.duration_since(start).as_micros(),
+                executed.duration_since(admitted).as_micros(),
+                executed.elapsed().as_micros()
+            );
+        }
+        result
     }
 
     fn restore_owned(

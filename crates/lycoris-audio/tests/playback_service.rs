@@ -2980,10 +2980,37 @@ fn native_bgm_worker_slow_host_holds_preserve_constant_pcm_without_inserted_zero
 
 #[test]
 fn native_bgm_worker_host_hold_retains_prime_reserve_of_exact_committed_pcm() -> io::Result<()> {
+    check_native_bgm_host_hold_reserve(HostHoldReserve::Preparation)
+}
+
+#[test]
+fn native_bgm_presentation_hold_bounds_fixed_picture_audio_and_preserves_pcm() -> io::Result<()> {
+    check_native_bgm_host_hold_reserve(HostHoldReserve::Realtime)
+}
+
+#[test]
+fn native_bgm_pending_live_asset_uses_short_reserve_without_an_explicit_host_hold() -> io::Result<()>
+{
+    check_native_bgm_host_hold_reserve(HostHoldReserve::PendingAsset)
+}
+
+#[derive(Clone, Copy)]
+enum HostHoldReserve {
+    Preparation,
+    Realtime,
+    PendingAsset,
+}
+
+fn check_native_bgm_host_hold_reserve(mode: HostHoldReserve) -> io::Result<()> {
     let mut expected = Vec::new();
+    let (delivery, inbox) = asset_channel();
+    let pending_asset = matches!(mode, HostHoldReserve::PendingAsset);
+    if pending_asset {
+        delivery.pending(AssetKey::Voice(340_201_001))?;
+    }
     let (sender, source, link) = session_publication_channel(77);
     let (sink, pcm, consumed) = controlled_bgm_sink();
-    let service = AudioPlaybackService::start(
+    let service = AudioPlaybackService::start_with_inbox(
         ServiceConfig {
             generation: 77,
             prime_blocks: 4,
@@ -2991,6 +3018,7 @@ fn native_bgm_worker_host_hold_retains_prime_reserve_of_exact_committed_pcm() ->
             ..fast_config(800)
         },
         AudioAssets::default(),
+        Some(inbox),
         source,
         sink,
     )?;
@@ -3009,29 +3037,58 @@ fn native_bgm_worker_host_hold_retains_prime_reserve_of_exact_committed_pcm() ->
     wait_for("the native startup reserve", || {
         locked(&pcm).is_ok_and(|p| p.len() == 4)
     })?;
+    match mode {
+        HostHoldReserve::Preparation => {}
+        HostHoldReserve::Realtime => control.set_realtime_host_hold(),
+        HostHoldReserve::PendingAsset => control.set_host_hold(false),
+    }
+    let held_tick = if pending_asset { 4 } else { 3 };
     let next = (5..=8)
-        .map(|serial| native_transport_span(5, 3, serial, 800))
+        .map(|serial| native_transport_span(5, held_tick, serial, 800))
         .collect::<io::Result<Vec<_>>>()?;
     expected.extend(next.iter().map(|span| native_master_pcm(&span.pcm)));
-    let receipt = sender
-        .publish_bgm_service(&native_transport_batch(9, 5, 3, next)?)?
-        .recv_timeout(Duration::from_secs(5))
-        .map_err(|e| other(e.to_string()))??;
-    assert_eq!(
-        receipt.disposition,
-        lycoris_audio::bgm_output::BgmDeliveryDisposition::Accepted
-    );
-    for callback in 1..=4 {
+    let batch = native_transport_batch(9, 5, held_tick, next)?;
+    if pending_asset {
+        let mut publication = TickAudioRequests::empty(held_tick, 77);
+        publication.bgm_dispatch = lycoris_engine::bgm_service::BgmDispatch::NativeCommitted(batch);
+        publication.requests.push(TickAudioRequest {
+            tick: held_tick,
+            order: 0,
+            kind: voice_request(340_201_001),
+        });
+        sender.send_batch(publication)?;
+    } else {
+        let receipt = sender
+            .publish_bgm_service(&batch)?
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|e| other(e.to_string()))??;
+        assert_eq!(
+            receipt.disposition,
+            lycoris_audio::bgm_output::BgmDeliveryDisposition::Accepted
+        );
+    }
+    let reserve_blocks = if matches!(mode, HostHoldReserve::Preparation) {
+        4
+    } else {
+        2
+    };
+    for callback in 1..=8 - reserve_blocks {
         consumed.store(callback * 800, Ordering::Release);
+        // Already queued ordinary audio drains naturally; no submitted sound
+        // is truncated when the short presentation fence starts.
+        let submitted_blocks = (callback + reserve_blocks).max(4);
         wait_for(
             "the held native reserve to refill before another callback",
-            || locked(&pcm).is_ok_and(|p| p.len() == callback as usize + 4),
+            || locked(&pcm).is_ok_and(|p| p.len() == submitted_blocks as usize),
         )?;
         let submitted = locked(&pcm)?.len() as u64 * 800;
-        assert_eq!(submitted - consumed.load(Ordering::Acquire), 3200);
+        assert_eq!(
+            submitted - consumed.load(Ordering::Acquire),
+            (submitted_blocks - callback) * 800
+        );
         assert!(submitted - consumed.load(Ordering::Acquire) <= 6400);
     }
-    assert_eq!(link.last_submitted_tick(), Some(3));
+    assert_eq!(link.last_submitted_tick(), Some(held_tick));
     assert!(control.bgm_delivery_overrun().is_none());
     control.stop()?;
     let report = service.join()?;

@@ -1590,6 +1590,7 @@ impl World {
                             }
                         }
                     }
+                } else if self.run_camp_personal_detail(pad.pressed) {
                 } else if pad.pressed & crate::pad::CIRCLE != 0 {
                     if self.game_mode.menu.begin_status_personal_return() {
                         self.play_camp_sound(CampSound::Cancel);

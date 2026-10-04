@@ -1971,7 +1971,7 @@ fn should_catch_up_after_preparation(
     epoch: u64,
     already_retried: bool,
 ) -> bool {
-    !mailbox.native_fifo()
+    !mailbox.ordered()
         && !already_retried
         && current.is_some_and(|(current_epoch, eligible)| {
             current_epoch == epoch && mailbox.has_newer_at_or_before(prepared, eligible, epoch)
@@ -2169,6 +2169,7 @@ impl Picture {
             packet.tick = snapshot.tick;
             packet.generation = lease.generation();
             packet.epoch = epoch;
+            packet.ordered_presentation = self.mailbox.ordered();
             packet.selection = basis;
             self.fill(snapshot, &mut packet);
             static PICTURE_TIMING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2452,18 +2453,19 @@ impl Picture {
     /// picture is prepared once, and a picture prepared with a package still in
     /// flight is published as buffering, never uploaded, and therefore never
     /// painted — which is exactly the acknowledgement the hold is waiting for.
-    /// The wait is the loading service's read, not a Run: the simulation is
-    /// stopped by the hold throughout, so loading does not advance simulation.
+    /// The wait is the loading service's read, not a Run. Explicit holds stop
+    /// simulation; ordered field/video playback retains this boundary and
+    /// backpressures Run when the bounded mailbox fills.
     ///
     /// Returns the diagnostic the packet carries when the picture waited or
     /// gave up waiting, and `None` for the ordinary case of a tick that is not
     /// held or whose packages were already cached.
     fn settle_held_picture(&mut self, snapshot: &TickSnapshot) -> Option<String> {
         let tick = snapshot.tick;
-        let native_fifo = snapshot.global_visual.source_qualified_video();
+        let ordered = self.mailbox.ordered() || snapshot.global_visual.source_qualified_video();
         let hold = self
             .hold_on(tick)
-            .or(native_fifo.then_some("native prepared-list admission"))?;
+            .or(ordered.then_some("ordered picture admission"))?;
         let outstanding = self.outstanding_dependencies(snapshot);
         if outstanding == 0 {
             return None;
@@ -2486,8 +2488,8 @@ impl Picture {
             if outstanding == 0 {
                 let note = format!(
                     "picture: tick {} is held by {hold}, so its picture waited {:.0} ms for the \
-                     loading service to answer every package it names; the hold stopped the \
-                     simulation throughout, so no Run was spent on it",
+                     loading service to answer every package it names; the same boundary \
+                     was retained throughout preparation",
                     tick.0,
                     elapsed.as_secs_f64() * 1000.0
                 );
@@ -2508,7 +2510,7 @@ impl Picture {
             // The hold itself can end while this waits — it expires, or the
             // transport is stopped or seeked — and then this tick is an
             // ordinary picture again and must not be delayed further.
-            if !native_fifo && self.hold_on(tick).is_none() {
+            if !ordered && self.hold_on(tick).is_none() {
                 admission_trace::record(
                     "picture",
                     &format!(

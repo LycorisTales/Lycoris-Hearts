@@ -25,6 +25,47 @@ fn native_wait_packet(
 }
 
 #[test]
+fn ordered_field_overlay_wait_keeps_the_predecessor_ready_until_text_arrives() -> Result<(), String>
+{
+    let sets = std::sync::Arc::new(crate::playback::FrameBufferSets::new(3));
+    let slot = PacketSlot::new(std::sync::Arc::clone(&sets));
+    let mut presenter = Presenter {
+        epoch: 7,
+        ..Default::default()
+    };
+    for tick in 25..=26 {
+        let mut packet = sets.acquire().ok_or("missing field packet")?;
+        packet.epoch = 7;
+        packet.tick = lycoris_core::Tick(tick);
+        packet.ordered_presentation = true;
+        assert!(slot.publish(packet, Instant::now()).is_none());
+    }
+    for _ in 0..3 {
+        let packet = presenter
+            .take_for_presentation(&slot)
+            .ok_or("missing waiting field picture")?;
+        assert_eq!(packet.tick.0, 25);
+        presenter.wait_for_overlay(&slot, packet);
+        assert_eq!(
+            presenter.ready_tick(&slot),
+            Some((7, lycoris_core::Tick(25)))
+        );
+        assert_eq!(slot.newest_due_tick(), Some((7, lycoris_core::Tick(26))));
+    }
+    for tick in 25..=26 {
+        let packet = presenter
+            .take_for_presentation(&slot)
+            .ok_or("field order was lost")?;
+        assert_eq!(packet.tick.0, tick);
+        sets.release(packet);
+    }
+    assert_eq!(slot.dropped(), 0);
+    assert_eq!(sets.free_sets(), 3);
+    assert!(presenter.native_video.is_none());
+    Ok(())
+}
+
+#[test]
 fn native_overlay_wait_retains_predecessor_order_and_three_set_backpressure() -> Result<(), String>
 {
     use crate::playback::{FrameBufferSets, RetainedPicture};
@@ -512,7 +553,7 @@ fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> 
     let scene = std::sync::Arc::new(crate::picture_worker::map_scene_fixture(
         303, 0x1234, 4096, true,
     ));
-    let packet = FramePacket {
+    let mut packet = FramePacket {
         map: Some(crate::playback::MapPlacement {
             object_alphas: Vec::new(),
             lights: None,
@@ -527,7 +568,7 @@ fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> 
             receiver: true,
             items: 365,
             hidden_by_script: 3,
-            hidden_nodes: Vec::new(),
+            hidden_nodes: vec![(0, 7)],
             display_visible: true,
 
             colour_rate: [0.5, 0.5, 0.5, 1.0],
@@ -537,6 +578,7 @@ fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> 
             scene,
         }),
         placements: vec![actor(1), actor(4)],
+        map_facing_hidden: std::sync::OnceLock::from(vec![(0, 7), (0, 19)]),
         ..FramePacket::default()
     };
     let resolved: Vec<&crate::playback::ScenePlacement> = packet.placements.iter().collect();
@@ -544,6 +586,11 @@ fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> 
     assert_eq!(packages.len(), 3, "one map and two actors");
     assert_eq!(live.len(), packages.len(), "the two lists stay parallel");
     assert_eq!(packages[0].model_index, crate::map_view::MAP_MODEL_INDEX);
+    assert_eq!(
+        packages[0].hidden_nodes,
+        &[(0, 7)],
+        "camera hides stay out of the geometry key"
+    );
     assert!(packages[0].receiver, "the map's terrain bound to its scene");
     assert!(!packages[0].focus, "the orbit is fitted to the actors");
     assert!(
@@ -574,6 +621,15 @@ fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> 
         "the map's colour rate must not reach an actor"
     );
     assert!(live[1..].iter().all(Option::is_some));
+    let scene = std::sync::Arc::get_mut(&mut packet.map.as_mut().unwrap().scene).unwrap();
+    std::sync::Arc::get_mut(&mut scene.prepared)
+        .unwrap()
+        .retain_camera_visibility = false;
+    assert_eq!(
+        map_geometry_hidden_nodes(&packet),
+        &[(0, 7), (0, 19)],
+        "special map effects keep their visibility rebuild"
+    );
     // The same picture with no map is exactly the actor-only scene the
     // previous wave built: nothing is inserted where a map is absent.
     let mapless = FramePacket {

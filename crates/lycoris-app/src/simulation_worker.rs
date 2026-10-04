@@ -1749,7 +1749,12 @@ impl Worker {
                 bgm.set_held(
                     !self.strict_paused
                         && !self.bgm_frozen_for_host
-                        && (self.settings_pending() || self.awaiting_transition_picture.is_some()),
+                        && (self.settings_pending()
+                            || self.awaiting_transition_picture.is_some()
+                            || (self.mailbox.ordered()
+                                && !self
+                                    .mailbox
+                                    .has_capacity_in_epoch(self.epoch.load(Ordering::Acquire)))),
                 );
             }
             if !self.strict_paused
@@ -1926,16 +1931,27 @@ impl Worker {
     /// One engine Run, timed and published. Returns false when the session can
     /// no longer run.
     fn execute_one(&mut self) -> bool {
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.world().global_visual.source_qualified_video())
+        let ordered_video = self.session.as_ref().is_some_and(|session| {
+            session.is_field() || session.world().global_visual.source_qualified_video()
+        }) || self.mailbox.ordered();
+        if ordered_video {
+            self.mailbox
+                .require_ordered(self.epoch.load(Ordering::Acquire));
+        }
+        if ordered_video
             && !self
                 .mailbox
                 .has_capacity_in_epoch(self.epoch.load(Ordering::Acquire))
         {
             // Reserve FIFO capacity before Run. No committed native prepared
             // boundary can be superseded to make room for its successor.
+            // A slow picture/asset consumer is host work too: let the IOP keep
+            // sounding while the bounded queue stops new EE publications.
+            if self.playing
+                && let Some(audio) = self.audio.seek.as_ref()
+            {
+                audio.host_work().retain_for_presentation();
+            }
             self.mailbox.wait_for_capacity(Duration::from_millis(2));
             return false;
         }
@@ -2131,8 +2147,7 @@ impl Worker {
         // taken from the session's own bounded history, so the picture worker
         // reads the very bytes the Run published, never a copy that could
         // diverge.
-        let native_video = session.world().global_visual.source_qualified_video();
-        let mut native_publication_failure = if native_video {
+        let mut native_publication_failure = if ordered_video {
             outcome.publication_refused.map(|error| {
                 format!(
                     "native prepared boundary {} could not be retained: {}: {error}",
@@ -2398,12 +2413,32 @@ impl Worker {
                 transition_picture = Some(TransitionPicture::DisplayedMap(map));
             }
         }
-        // USA271B50..271B80 tests the prior fade before retiring the map;
-        // SceneAfter2C4E10 publishes the held opaque endpoint. The desktop
-        // picture worker may otherwise skip that endpoint and leave an older
-        // dark-but-visible image on screen while it prepares the next map.
-        // Hold host time until the real surface paint; this is not a new
-        // engine fade duration or a scene-specific loading delay.
+        // Field/native playback retains every boundary in bounded FIFOs. Its
+        // picture worker settles each boundary's assets before publishing it,
+        // and a full mailbox stops Run before it can overwrite a predecessor.
+        // Waiting for surface paint as well drains that pipeline at every fade
+        // endpoint, queuing fixed-EE audio and delaying the following pictures.
+        // Let those ordinary transitions use the existing ordered pipeline.
+        //
+        // A movie takes ownership of the surface, so it still needs an actual
+        // painted endpoint before its Play request is exposed. The Play can
+        // arrive after the Run that first became opaque; retain this black
+        // boundary too, which also drains every earlier native fade picture.
+        let movie_play = outcome.movie.requests.iter().any(|request| {
+            matches!(
+                request.kind,
+                lycoris_engine::movie::MovieRequestKind::Play(_)
+            )
+        });
+        if ordered_video {
+            transition_picture = if movie_play {
+                transition_picture.or(opaque_fade.then_some(TransitionPicture::OpaqueFade))
+            } else {
+                None
+            };
+        }
+        // The superseding viewer path still needs the exact-picture hold to
+        // retain its fade endpoints while preparing the next map.
         if self.first_picture_policy == FirstPicturePolicy::WaitForPresenter
             && let Some(boundary) = transition_picture
         {
@@ -2411,7 +2446,7 @@ impl Worker {
             self.awaiting_transition_picture = Some((epoch, tick, boundary));
             self.transition_picture_started = Some(Instant::now());
             if let Some(work) = audio_work.as_mut() {
-                work.retain();
+                work.retain_for_presentation();
             }
             self.clock.rebase(executed);
             self.resync = true;
@@ -2473,7 +2508,7 @@ impl Worker {
                 .offer(lease, self.epoch.load(Ordering::Acquire))
             {
                 Ok(()) => {}
-                Err(error) if native_video => {
+                Err(error) if ordered_video => {
                     native_publication_failure = Some(format!(
                         "native prepared boundary {} lost FIFO admission: {error:?}",
                         tick.0

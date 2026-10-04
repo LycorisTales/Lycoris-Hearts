@@ -31,6 +31,7 @@ pub(crate) fn map_scene_fixture(
             address: format!("{}/3~0", map + 206),
             scene: Vec::new(),
             capture_mode: 1,
+            retain_camera_visibility: true,
             terrain_data: None,
             terrain_present: receiver,
             controls: playback_map_controls(crate::playback::DEFAULT_WORLD_CLOCK_TICKS),

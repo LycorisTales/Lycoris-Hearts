@@ -384,6 +384,7 @@ pub(crate) fn install(
             } else {
                 let index = scene.items.len();
                 scene.items.push(SceneItem {
+                    node: None,
                     key,
                     material: if ordinal < 3 { material_a } else { material_b },
                     sphere_map: false,

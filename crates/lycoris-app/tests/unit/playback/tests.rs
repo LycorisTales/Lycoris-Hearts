@@ -2729,6 +2729,58 @@ fn transition_endpoint_preserves_the_fade_pictures_due_before_it() -> Result<(),
 }
 
 #[test]
+fn ordered_field_packets_retain_fades_without_a_simulation_paint_hold() -> Result<(), String> {
+    let sets = Arc::new(FrameBufferSets::new(3));
+    let clock = SampleClockTimeline::new(48_000, "field transition fixture".to_owned());
+    clock.publish(800);
+    let timeline: SharedTimeline = Arc::new(Mutex::new(Box::new(clock.clone())));
+    let simulation = Arc::new(Mutex::new(crate::simulation_worker::SimulationStatus {
+        epoch: 7,
+        tick: Tick(10),
+        ..Default::default()
+    }));
+    let slot = PacketSlot::with_clock(
+        Arc::clone(&sets),
+        timeline,
+        simulation,
+        PictureSelector::default(),
+    );
+    for tick in 1..=2 {
+        let mut packet = sets.acquire().ok_or("missing field packet")?;
+        packet.epoch = 7;
+        packet.tick = Tick(tick);
+        packet.ordered_presentation = true;
+        assert!(slot.publish(packet, Instant::now()).is_none());
+    }
+    let first = slot.take().ok_or("missing first field picture")?;
+    assert_eq!(first.tick, Tick(1));
+    sets.release(first);
+    assert!(
+        slot.take().is_none(),
+        "field ordering must still respect audio time"
+    );
+    let mut third = sets.acquire().ok_or("missing third field packet")?;
+    third.epoch = 7;
+    third.tick = Tick(3);
+    third.ordered_presentation = true;
+    assert!(slot.publish(third, Instant::now()).is_none());
+    clock.publish(8_000); // A delayed consumer must not supersede either fade.
+    for tick in 2..=3 {
+        assert_eq!(slot.newest_due_tick(), Some((7, Tick(tick))));
+        let packet = slot.take().ok_or("field fade was superseded")?;
+        assert_eq!(packet.tick, Tick(tick));
+        sets.release(packet);
+    }
+    assert_eq!(slot.dropped(), 0);
+    assert_eq!(sets.free_sets(), 3);
+    assert!(
+        !slot.native_fifo(),
+        "host ordering must not enable native GS rendering"
+    );
+    Ok(())
+}
+
+#[test]
 fn only_the_current_explicit_capture_hold_bypasses_audio_collection() -> Result<(), String> {
     let sets = Arc::new(FrameBufferSets::new(3));
     let clock = SampleClockTimeline::new(48_000, "capture collection fixture".to_owned());

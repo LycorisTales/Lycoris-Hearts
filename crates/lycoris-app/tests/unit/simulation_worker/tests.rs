@@ -1651,33 +1651,62 @@ fn fade_in_picture_holds_runs_and_debt_until_prepared_and_painted() -> std::io::
 
 #[test]
 fn movie_request_exposes_its_same_run_opaque_fade_before_picture_ownership() -> io::Result<()> {
-    let payload = [
+    assert_movie_fade_handoff(false, false, false)?;
+    assert_movie_fade_handoff(false, true, false)?;
+    assert_movie_fade_handoff(false, true, true)?;
+    assert_movie_fade_handoff(true, false, false)?;
+    assert_movie_fade_handoff(true, false, true)
+}
+
+fn assert_movie_fade_handoff(
+    native_video: bool,
+    ordered: bool,
+    delayed_play: bool,
+) -> io::Result<()> {
+    let mut words = vec![
         0x0144_5645u32,
         0,
         0,
-        // Instant held black, then authored movie 6 in the same Run.
+        // Instant held black, then authored movie 6, optionally one Run later.
         0x8000_0267,
         0x0113_0000,
         0,
-        0x0000_037c,
-        6,
-        0,
-        0,
-        0x0f,
-        0x0f,
-    ]
-    .into_iter()
-    .flat_map(u32::to_le_bytes)
-    .collect();
+    ];
+    if delayed_play {
+        words.push(0x0f);
+    }
+    words.extend([0x0000_037c, 6, 0, 0, 0x0f, 0x0f]);
+    let payload = words.into_iter().flat_map(u32::to_le_bytes).collect();
     let mut worker = preparing_worker_with_payload(7, payload, false)?;
+    if native_video {
+        worker.session.as_mut().unwrap().configure_native_visual(
+            lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS,
+        )?;
+    }
     let mut movies = crate::movie_view::MovieWorkspace::default();
     worker.movie = movies.bridge();
     worker
         .mailbox
         .retire(worker.session.as_ref().unwrap().generation(), 7);
+    if ordered {
+        worker.mailbox.require_ordered(7);
+    }
     worker.first_picture_policy = FirstPicturePolicy::WaitForPresenter;
     worker.finish_preparation(7, Ok(()));
     worker.execute_one();
+    if delayed_play {
+        assert!(worker.awaiting_transition_picture.is_none());
+        let predecessor = worker.mailbox.take_exact_in_epoch(Tick(1), 7).unwrap();
+        assert!(
+            predecessor
+                .snapshot()
+                .fade
+                .iter()
+                .flatten()
+                .any(|corners| { corners.iter().all(|colour| colour >> 24 >= 128) })
+        );
+        worker.execute_one();
+    }
     assert!(movies.script_picture_pending_or_owned());
     assert_eq!(
         worker.session.as_ref().unwrap().movie_state().active_id,
@@ -1739,6 +1768,119 @@ fn movie_request_exposes_its_same_run_opaque_fade_before_picture_ownership() -> 
     );
     worker.execute_one();
     assert!(worker.session.as_ref().unwrap().tick().0 > tick.0);
+    Ok(())
+}
+
+#[test]
+fn ordered_field_backpressure_bounds_the_long_audio_selection_window() -> io::Result<()> {
+    let mut worker = preparing_worker(7)?;
+    worker.mailbox = Arc::new(SnapshotMailbox::new(123));
+    worker
+        .mailbox
+        .retire(worker.session.as_ref().unwrap().generation(), 7);
+    worker.mailbox.require_ordered(7);
+    worker.finish_preparation(7, Ok(()));
+    for _ in 0..6 {
+        worker.execute_one();
+    }
+    let before = worker.session.as_ref().unwrap().export_replay_transcript();
+    assert!(!worker.execute_one());
+    assert_eq!(worker.clock.executed(), 6);
+    assert_eq!(
+        worker.session.as_ref().unwrap().export_replay_transcript(),
+        before
+    );
+    let first = worker.mailbox.take_newest_in_epoch(Tick(100), 7).unwrap();
+    assert_eq!(first.tick(), Tick(1));
+    worker.execute_one();
+    assert_eq!(worker.clock.executed(), 7);
+    for tick in 2..=7 {
+        assert_eq!(
+            worker
+                .mailbox
+                .take_newest_in_epoch(Tick(100), 7)
+                .unwrap()
+                .tick(),
+            Tick(tick)
+        );
+    }
+    assert_eq!(worker.mailbox.stats().superseded, 0);
+    Ok(())
+}
+
+#[test]
+fn field_fades_keep_running_with_ordered_bounded_picture_retention() -> io::Result<()> {
+    check_ordered_fades(false)?;
+    check_ordered_fades(true)
+}
+
+fn check_ordered_fades(native_video: bool) -> io::Result<()> {
+    let payload = [
+        0x0144_5645u32,
+        0,
+        0,
+        // Hold black for one Run, then the authored four-Run fade in.
+        0x8000_0267,
+        0x0113_0000,
+        0,
+        0x0f,
+        0x8000_0267,
+        0x0112_0004,
+        0,
+        0x0f,
+        0x0f,
+        0x0f,
+        0x0f,
+        0x0f,
+        0x0f,
+        0x0f,
+        0x0f,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    let mut worker = preparing_worker_with_payload(7, payload, false)?;
+    if native_video {
+        worker.session.as_mut().unwrap().configure_native_visual(
+            lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS,
+        )?;
+    }
+    worker
+        .mailbox
+        .retire(worker.session.as_ref().unwrap().generation(), 7);
+    worker.mailbox.require_ordered(7);
+    worker.first_picture_policy = FirstPicturePolicy::WaitForPresenter;
+    worker.finish_preparation(7, Ok(()));
+    for _ in 0..3 {
+        worker.execute_one();
+        assert!(worker.awaiting_transition_picture.is_none());
+    }
+    assert_eq!(worker.clock.executed(), 3);
+    let before = worker.session.as_ref().unwrap().export_replay_transcript();
+    assert!(!worker.execute_one(), "a full native mailbox must stop Run");
+    assert_eq!(
+        worker.session.as_ref().unwrap().export_replay_transcript(),
+        before
+    );
+    let mut alphas = Vec::new();
+    for tick in 1..=8 {
+        let picture = worker
+            .mailbox
+            .take_newest_in_epoch(Tick(100), 7)
+            .ok_or_else(|| io::Error::other("native fade predecessor was lost"))?;
+        assert_eq!(picture.tick(), Tick(tick));
+        if native_video {
+            assert_eq!(picture.snapshot().global_visual.main_loop_serial, tick);
+        }
+        alphas.push(picture.snapshot().fade[0].map_or(0, |corners| corners[0] >> 24));
+        if tick <= 5 {
+            worker.execute_one();
+            assert!(worker.awaiting_transition_picture.is_none());
+        }
+    }
+    assert_eq!(alphas, [128, 128, 96, 64, 32, 0, 0, 0]);
+    assert_eq!(worker.mailbox.stats().superseded, 0);
+    assert_eq!(worker.clock.executed(), 8);
     Ok(())
 }
 

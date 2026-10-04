@@ -1121,11 +1121,13 @@ pub enum MailboxRefusal {
 ///
 /// Capacity matches [`FRAME_BUFFER_SETS`]: there is no point holding more
 /// leases than there are frame-buffer sets to turn them into pictures. When it
-/// is full the **oldest** entry is superseded, never the newest — the plan's
+/// is full the viewer's **oldest** entry is superseded, never the newest — the plan's
 /// rule is "the newest eligible picture", so an old lease is the one with no
 /// remaining value. A superseded lease is dropped, which releases the history
 /// entry for recycling; the snapshot itself remains in the session's bounded
 /// history and is still leasable by tick.
+/// Field and native-video playback require ordered retention instead: a full
+/// mailbox refuses publication, and the simulation checks capacity before Run.
 pub struct SnapshotMailbox {
     inner: Mutex<MailboxState>,
     signal: Condvar,
@@ -1142,6 +1144,7 @@ struct MailboxState {
     generation: SessionGeneration,
     epoch: u64,
     native_fifo: bool,
+    ordered: bool,
 }
 
 impl SnapshotMailbox {
@@ -1157,9 +1160,23 @@ impl SnapshotMailbox {
                 generation: SessionGeneration(0),
                 epoch: 0,
                 native_fifo: false,
+                ordered: false,
             }),
             signal: Condvar::new(),
             capacity: capacity.max(1),
+        }
+    }
+
+    fn capacity_for(&self, state: &MailboxState) -> usize {
+        // The viewer's long selection window permits supersession. An ordered
+        // producer must stop much sooner: otherwise a stalled presenter pins
+        // that entire window and can exhaust the history's byte budget before
+        // it reaches the mailbox limit. Two frame-set rotations leave room for
+        // audio priming plus picture preparation without seconds of queued Runs.
+        if state.ordered {
+            self.capacity.min(2 * FRAME_BUFFER_SETS)
+        } else {
+            self.capacity
         }
     }
 
@@ -1172,7 +1189,8 @@ impl SnapshotMailbox {
             return Err(MailboxRefusal::Closed);
         }
         state.native_fifo |= lease.snapshot().global_visual.source_qualified_video();
-        if state.native_fifo {
+        let capacity = self.capacity_for(&state);
+        if state.native_fifo || state.ordered {
             if state
                 .entries
                 .iter()
@@ -1180,12 +1198,12 @@ impl SnapshotMailbox {
             {
                 return Ok(());
             }
-            if state.entries.len() >= self.capacity {
+            if state.entries.len() >= capacity {
                 return Err(MailboxRefusal::Full);
             }
         }
         let mut refusal = None;
-        while state.entries.len() >= self.capacity {
+        while state.entries.len() >= capacity {
             let Some(old) = state.entries.pop_front() else {
                 break;
             };
@@ -1209,7 +1227,7 @@ impl SnapshotMailbox {
         if state.epoch != epoch {
             return None;
         }
-        if state.native_fifo {
+        if state.native_fifo || state.ordered {
             if state
                 .entries
                 .front()
@@ -1262,7 +1280,7 @@ impl SnapshotMailbox {
         if state.epoch != epoch {
             return None;
         }
-        if state.native_fifo {
+        if state.native_fifo || state.ordered {
             if state
                 .entries
                 .front()
@@ -1306,9 +1324,26 @@ impl SnapshotMailbox {
     pub fn native_fifo(&self) -> bool {
         self.inner.lock().is_ok_and(|state| state.native_fifo)
     }
+
+    /// Field playback keeps every fade/map boundary without waiting for its
+    /// surface paint. Select this before Run and apply the same bounded FIFO
+    /// backpressure used by native video, including in preview rendering.
+    pub fn require_ordered(&self, epoch: u64) {
+        if let Ok(mut state) = self.inner.lock()
+            && state.epoch == epoch
+        {
+            state.ordered = true;
+        }
+    }
+
+    pub fn ordered(&self) -> bool {
+        self.inner
+            .lock()
+            .is_ok_and(|state| state.native_fifo || state.ordered)
+    }
     pub fn has_capacity_in_epoch(&self, epoch: u64) -> bool {
         self.inner.lock().is_ok_and(|state| {
-            !state.closed && state.epoch == epoch && state.entries.len() < self.capacity
+            !state.closed && state.epoch == epoch && state.entries.len() < self.capacity_for(&state)
         })
     }
     pub fn wait_for_capacity(&self, timeout: Duration) {
@@ -1316,7 +1351,7 @@ impl SnapshotMailbox {
             return;
         };
         let _ = self.signal.wait_timeout_while(state, timeout, |state| {
-            !state.closed && state.entries.len() >= self.capacity
+            !state.closed && state.entries.len() >= self.capacity_for(state)
         });
     }
 
@@ -1352,6 +1387,7 @@ impl SnapshotMailbox {
         state.generation = generation;
         state.epoch = epoch;
         state.native_fifo = false;
+        state.ordered = false;
         drop(state);
         self.signal.notify_all();
     }
@@ -1601,6 +1637,8 @@ pub struct OverlayPlan {
 pub struct FramePacket {
     /// Explicit runtime policy for documented rendering omissions.
     pub accuracy_preview: bool,
+    /// Host queue policy only; never changes the engine's video state or draw.
+    pub ordered_presentation: bool,
     pub global_visual: lycoris_engine::world::global_visual::GlobalVisualState,
     pub prepared_identity: [u8; 32],
     pub prepared_scene: Arc<crate::scene_pass::PreparedSceneContent>,
@@ -1687,6 +1725,7 @@ impl Default for FramePacket {
     fn default() -> Self {
         Self {
             accuracy_preview: false,
+            ordered_presentation: false,
             global_visual: Default::default(),
             prepared_identity: [0; 32],
             prepared_scene: Arc::default(),
@@ -2282,7 +2321,8 @@ impl PacketSlot {
         }
         let mut index = 0;
         while index < slot.packets.len() {
-            if slot.packets[index].0.global_visual.source_qualified_video()
+            if (slot.packets[index].0.ordered_presentation
+                || slot.packets[index].0.global_visual.source_qualified_video())
                 && slot.packets[index].0.tick.0 <= tick.0
             {
                 slot.packets[index].1 = Instant::now();
@@ -2396,7 +2436,7 @@ impl PacketSlot {
         // producer; actual collection keeps its ordinary authoritative lock.
         let slot = self.inner.try_lock().ok()?;
         if let Some((packet, due)) = slot.packets.front()
-            && packet.global_visual.source_qualified_video()
+            && (packet.ordered_presentation || packet.global_visual.source_qualified_video())
         {
             let eligible = match eligibility {
                 CollectionEligibility::Exact { epoch, tick } => {
@@ -2562,11 +2602,9 @@ impl PacketSlot {
 
     fn take_matching(&self, eligibility: CollectionEligibility) -> Option<FramePacket> {
         let mut slot = self.inner.lock().ok()?;
-        if slot
-            .packets
-            .front()
-            .is_some_and(|(packet, _)| packet.global_visual.source_qualified_video())
-        {
+        if slot.packets.front().is_some_and(|(packet, _)| {
+            packet.ordered_presentation || packet.global_visual.source_qualified_video()
+        }) {
             let (packet, due) = slot.packets.front()?;
             let eligible = match eligibility {
                 CollectionEligibility::Exact { epoch, tick } => {

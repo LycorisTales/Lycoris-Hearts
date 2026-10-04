@@ -1418,7 +1418,7 @@ pub fn prepare_posed<'a>(
     limits: lycoris_formats::model::Limits,
     pose: &ScenePose,
 ) -> io::Result<Vec<lycoris_assets::assembly::Instance<'a>>> {
-    prepare_posed_staged(segments, root, mode, limits, pose, None)
+    prepare_posed_staged(segments, root, mode, limits, pose, None, true)
 }
 
 /// [`prepare_posed`] with its **pose-independent stage retained** in `unpack`.
@@ -1444,7 +1444,21 @@ pub fn prepare_posed_retained<'a>(
     pose: &ScenePose,
     unpack: &mut PackageUnpack,
 ) -> io::Result<Vec<lycoris_assets::assembly::Instance<'a>>> {
-    prepare_posed_staged(segments, root, mode, limits, pose, Some(unpack))
+    prepare_posed_staged(segments, root, mode, limits, pose, Some(unpack), true)
+}
+
+/// Retain the original colour bytes for a renderer that applies programmable
+/// colour rates during shading. This permits colour-only updates, including
+/// a fade back from zero, without unpacking or transforming geometry again.
+pub fn prepare_posed_geometry_retained<'a>(
+    segments: &[lycoris_formats::chain::Segment<'a>],
+    root: lycoris_assets::transform::NodeMatrices,
+    mode: lycoris_assets::transform::ScaleFlagMode,
+    limits: lycoris_formats::model::Limits,
+    pose: &ScenePose,
+    unpack: &mut PackageUnpack,
+) -> io::Result<Vec<lycoris_assets::assembly::Instance<'a>>> {
+    prepare_posed_staged(segments, root, mode, limits, pose, Some(unpack), false)
 }
 
 fn prepare_posed_staged<'a>(
@@ -1454,6 +1468,7 @@ fn prepare_posed_staged<'a>(
     mut limits: lycoris_formats::model::Limits,
     pose: &ScenePose,
     mut unpack: Option<&mut PackageUnpack>,
+    apply_colours: bool,
 ) -> io::Result<Vec<lycoris_assets::assembly::Instance<'a>>> {
     use lycoris_assets::{assembly, skin};
     use lycoris_formats::{fps, model, physique};
@@ -1552,7 +1567,9 @@ fn prepare_posed_staged<'a>(
                 segment,
                 &mut prepared,
             )?;
-            apply_colour_rate(pose.node(index), &mut prepared)?;
+            if apply_colours {
+                apply_colour_rate(pose.node(index), &mut prepared)?;
+            }
             let mut modifier = None;
             for (child, candidate) in tree.nodes.iter().enumerate() {
                 if hierarchy.parents.get(child).copied().flatten() == Some(source_index)

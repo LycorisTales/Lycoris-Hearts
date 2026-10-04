@@ -645,6 +645,22 @@ pub fn draw(
                 diagnostics,
             );
         }
+        if let Some(detail) = menu.status_personal.and_then(|p| p.info.detail) {
+            let before = items.len();
+            draw_item_detail(
+                items,
+                images,
+                source,
+                textures,
+                Some((detail.item, detail.entry_clock(), detail.exit_clock())),
+                mode,
+                font,
+                raster,
+                &mut 0x1A000,
+                diagnostics,
+            )?;
+            return Ok(items.len() - before);
+        }
     }
 
     if !menu.active || menu.page != CampPage::Items {

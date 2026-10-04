@@ -35,6 +35,132 @@ fn fixture() -> io::Result<World> {
 }
 
 #[test]
+fn status_square_opens_equipped_item_detail_and_consumes_its_closing_input() -> io::Result<()> {
+    let mut world = fixture()?;
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 3;
+    assert!(world.run_camp_personal_detail(crate::pad::SQUARE));
+    let detail = world
+        .game_mode
+        .menu
+        .status_personal
+        .unwrap()
+        .info
+        .detail
+        .unwrap();
+    assert_eq!(detail.item, 1);
+    assert_eq!(detail.entry_clock(), 0.0);
+    assert!(world.run_camp_personal_detail(crate::pad::CIRCLE));
+    assert_eq!(
+        world
+            .game_mode
+            .menu
+            .status_personal
+            .unwrap()
+            .info
+            .detail
+            .unwrap()
+            .exit_clock(),
+        None
+    );
+    world.game_mode.menu.tick_animation(9.0);
+    assert!(world.run_camp_personal_detail(crate::pad::CIRCLE));
+    assert_eq!(
+        world
+            .game_mode
+            .menu
+            .status_personal
+            .unwrap()
+            .info
+            .detail
+            .unwrap()
+            .exit_clock(),
+        Some(0.0)
+    );
+    assert!(!world.game_mode.menu.status_personal.unwrap().returning);
+    assert!(world.run_camp_personal_detail(crate::pad::CROSS));
+    world.game_mode.menu.tick_animation(9.0);
+    assert!(
+        world
+            .game_mode
+            .menu
+            .status_personal
+            .unwrap()
+            .info
+            .detail
+            .is_none()
+    );
+    assert!(!world.run_camp_personal_detail(crate::pad::CIRCLE));
+    Ok(())
+}
+
+#[test]
+fn status_detail_uses_each_equipment_slot_and_rejects_empty_or_other_members() -> io::Result<()> {
+    for (focus, expected) in [(3, 1), (4, 2), (5, 3), (6, 3)] {
+        let mut world = fixture()?;
+        world.game_mode.menu.status_personal.as_mut().unwrap().focus = focus;
+        assert!(world.run_camp_personal_detail(crate::pad::SQUARE));
+        assert_eq!(
+            world
+                .game_mode
+                .menu
+                .status_personal
+                .unwrap()
+                .info
+                .detail
+                .unwrap()
+                .item,
+            expected
+        );
+    }
+    let mut world = fixture()?;
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 3;
+    world
+        .game_mode
+        .menu
+        .personal_facts
+        .as_mut()
+        .unwrap()
+        .equipment[0] = None;
+    assert!(world.run_camp_personal_detail(crate::pad::SQUARE));
+    assert!(
+        world
+            .game_mode
+            .menu
+            .status_personal
+            .unwrap()
+            .info
+            .detail
+            .is_none()
+    );
+    world
+        .game_mode
+        .menu
+        .personal_facts
+        .as_mut()
+        .unwrap()
+        .equipment[0] = Some(1);
+    world
+        .game_mode
+        .menu
+        .personal_facts
+        .as_mut()
+        .unwrap()
+        .current_hero = false;
+    assert!(world.run_camp_personal_detail(crate::pad::SQUARE));
+    assert!(
+        world
+            .game_mode
+            .menu
+            .status_personal
+            .unwrap()
+            .info
+            .detail
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
 fn skill_selection_saves_old_progress_clamps_new_rank_and_replaces_effects() -> io::Result<()> {
     use super::super::special_effects::SpecialEffectCollection;
     use crate::{flags::EventFlags, interpreter::Interpreter, rng::EngineRandom};
