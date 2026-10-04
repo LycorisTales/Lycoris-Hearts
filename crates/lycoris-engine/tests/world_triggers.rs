@@ -98,10 +98,55 @@ fn type_2_bit_5_is_the_background_slot_status() {
 }
 
 #[test]
+fn type_2_primitive_and_talk_loading_use_global_queues_in_strict_field_mode() {
+    fn check_now(world: &mut World, flags: u16) -> Option<bool> {
+        let mut assets = NoAssets;
+        let mut host = WorldHost {
+            world,
+            assets: &mut assets,
+        };
+        let mut record = record(2, flags, 0);
+        record.argument = 0x80;
+        host.check_trigger(record)
+    }
+    let mut world = world();
+    world.policy.loading_wait_runs = 500;
+    world.policy.unowned_loading_bits_hold = true;
+    assert!(!world.battle.active());
+    assert_eq!(check(&mut world, 2, 0x0206), Some(false));
+    world.application.request_talk_primitive();
+    assert_eq!(check(&mut world, 2, 0x0202), Some(true));
+    assert_eq!(check_now(&mut world, 0x0202), Some(true));
+    world.application.invalidate_talk_primitive();
+    world
+        .battle
+        .sources
+        .textures
+        .insert(8, (0, 28, 0xffff, false));
+    world.battle.sources.pafs.insert(5, 2);
+    assert_eq!(check(&mut world, 2, 0x0204), Some(true));
+    world.battle.sources.ready_textures.insert(99);
+    world.battle.sources.ready_pafs.insert(99);
+    assert_eq!(check_now(&mut world, 0x0204), Some(true));
+    world.battle.sources.ready_textures.insert(8);
+    world.battle.sources.ready_pafs.insert(5);
+    assert_eq!(check(&mut world, 2, 0x0206), Some(false));
+    assert!(!reported(&world, "accuracy.unsupported"));
+    assert!(!reported(&world, "session.trigger.loading_bit_unowned"));
+    assert!(
+        world
+            .loading
+            .waits()
+            .iter()
+            .all(|wait| { wait.owned_bits == wait.flags && wait.policy_settled_bits == 0 })
+    );
+}
+
+#[test]
 fn type_2_reports_each_unowned_mask_bit_by_name() {
     let mut world = preview_world();
 
-    assert_eq!(check(&mut world, 0x02, 0x0202), Some(false));
+    assert_eq!(check(&mut world, 0x02, 0x0440), Some(false));
     assert!(reported(&world, "session.trigger.loading_bit_unowned"));
     let messages: Vec<&str> = world
         .diagnostics()
@@ -113,16 +158,16 @@ fn type_2_reports_each_unowned_mask_bit_by_name() {
     assert!(
         messages
             .iter()
-            .any(|message| message.contains("dialogue data"))
+            .any(|message| message.contains("sound data"))
     );
     assert!(
         messages
             .iter()
-            .any(|message| message.contains("primitive animation files"))
+            .any(|message| message.contains("schedule list"))
     );
     // A repeat of the same mask adds nothing.
     let before = world.diagnostics().len();
-    let _ = check(&mut world, 0x02, 0x0202);
+    let _ = check(&mut world, 0x02, 0x0440);
     assert_eq!(world.diagnostics().len(), before);
 }
 
@@ -137,10 +182,9 @@ fn unowned_loading_policy_holds_only_unknown_bits_and_names_the_assumption() {
                 ..PlaybackPolicy::default()
             },
         );
-        // The real opening's model, animation, sound and schedule masks.
+        // The remaining unowned model, sound and schedule masks.
         for (mask, name) in [
             (0x0008, "character models"),
-            (0x0010, "character animations"),
             (0x0040, "sound data"),
             (0x0400, "schedule list"),
         ] {
@@ -153,6 +197,7 @@ fn unowned_loading_policy_holds_only_unknown_bits_and_names_the_assumption() {
                     ))
             }));
         }
+        assert_eq!(check(&mut world, 2, 0x0010), Some(false));
         assert_eq!(check(&mut world, 2, 0), Some(false));
         arm_slot(&mut world, 0, 303, 2, true);
         assert_eq!(check(&mut world, 2, 0x0020), Some(true));
@@ -181,8 +226,8 @@ fn loading_wait_runs_is_the_optical_drive_this_session_does_not_have() {
     let wait = &world.loading.waits()[0];
     assert_eq!(wait.flags, 0x0418);
     assert_eq!(wait.hold_runs, 0, "the default load holds no Run");
-    assert_eq!(wait.policy_settled_bits, 0x0418);
-    assert_eq!(wait.owned_bits, 0);
+    assert_eq!(wait.policy_settled_bits, 0x0408);
+    assert_eq!(wait.owned_bits, 0x0010);
     assert_eq!(world.loading.hold_runs, 0);
     assert_eq!(
         wait.bit_names(),
@@ -290,8 +335,8 @@ fn the_owned_background_bit_is_never_settled_by_the_drive_stand_in() {
         Some(true)
     );
     let wait = &world.loading.waits()[0];
-    assert_eq!(wait.owned_bits, 0x0020);
-    assert_eq!(wait.policy_settled_bits, 0x0418);
+    assert_eq!(wait.owned_bits, 0x0030);
+    assert_eq!(wait.policy_settled_bits, 0x0408);
     assert_eq!(wait.held_bits, 0x0020);
     assert_eq!(wait.hold_runs, 1);
     arm_slot(&mut world, 0, 303, 4, true);
@@ -414,8 +459,12 @@ fn type_5_vibration_bits_report_and_flags_past_bit_2_settle() {
 }
 
 #[test]
-fn type_9_flags_0_holds_while_a_map_change_is_in_flight() {
+fn type_9_flags_0_holds_on_the_application_request_or_background_mode() {
     let mut world = world();
+    assert_eq!(check(&mut world, 0x09, 0), Some(false));
+    world.application.flags_174 = 1;
+    assert_eq!(check(&mut world, 0x09, 0), Some(true));
+    world.application.flags_174 = 0xfe;
     assert_eq!(check(&mut world, 0x09, 0), Some(false));
     world.map.transition = Some(MapTransition {
         from_slot: 0,
@@ -429,16 +478,14 @@ fn type_9_flags_0_holds_while_a_map_change_is_in_flight() {
         saved_model_fast: false,
     });
     assert_eq!(check(&mut world, 0x09, 0), Some(true));
-    assert!(
-        reported(&world, "session.trigger.game_mode_bit_assumed_clear"),
-        "application+0x174 bit 0 is stated, not silently assumed"
-    );
+    world.map.transition.as_mut().unwrap().state = 0xc0;
+    assert_eq!(check(&mut world, 0x09, 0), Some(false));
     world.map.transition = None;
     assert_eq!(check(&mut world, 0x09, 0), Some(false));
 }
 
 #[test]
-fn type_9_time_transition_reads_the_transition_record() {
+fn type_9_time_transition_reads_the_application_request_bits() {
     let mut world = world();
     assert_eq!(check(&mut world, 0x09, 1), Some(false));
     world.map.time_transition = Some(lycoris_engine::world::clock::TimeTransition {
@@ -451,7 +498,13 @@ fn type_9_time_transition_reads_the_transition_record() {
         applied_tick: None,
         load_hold: 0,
     });
-    assert_eq!(check(&mut world, 0x09, 1), Some(true));
+    assert_eq!(check(&mut world, 0x09, 1), Some(false));
+    for mode in [1, 2, 3] {
+        world.application.flags_174 = mode << 2;
+        assert_eq!(check(&mut world, 0x09, 1), Some(true));
+    }
+    world.application.flags_174 = 0xf3;
+    assert_eq!(check(&mut world, 0x09, 1), Some(false));
     assert_eq!(world.stats().trigger_unresolved_by_type[9], 0);
     world.map.time_transition = None;
     assert_eq!(check(&mut world, 0x09, 2), Some(false));
@@ -551,7 +604,7 @@ fn type_11_initial_and_threshold_modes_read_presented_5c() {
 /// Type 10 is supported separately. Its flag `0x0001` arm is
 /// transcribed and answered from the map's own play table; the tests below
 /// carry it, and its remaining flags are covered by
-/// [`type_10_rate_bits_are_still_unowned`].
+/// [`type_10_rates_are_owned_but_object_counter_is_unowned`].
 #[test]
 fn the_unowned_types_report_the_state_they_need() {
     let cases: [(u8, &str, &str); 1] = [(
@@ -736,17 +789,18 @@ fn type_10_flag_8000_walks_the_children() {
 }
 
 #[test]
-fn type_10_rate_bits_are_still_unowned() {
+fn type_10_rates_are_owned_but_object_counter_is_unowned() {
     let mut world = map_with_pack();
     let mut assets = NoAssets;
     let mut host = WorldHost {
         world: &mut world,
         assets: &mut assets,
     };
-    assert_eq!(host.check_trigger(record(0x0a, 0x0003, 3)), None);
+    assert_eq!(host.check_trigger(record(0x0a, 0x0003, 3)), Some(false));
+    assert_eq!(host.check_trigger(record(0x0a, 0x000e, 3)), Some(false));
     assert_eq!(host.check_trigger(record(0x0a, 0x0010, 3)), None);
     assert_eq!(host.check_trigger(record(0x0a, 0x0000, 3)), Some(false));
-    assert!(reported(&world, "session.trigger.background_rate_unowned"));
+    assert!(!reported(&world, "session.trigger.background_rate_unowned"));
     assert!(reported(
         &world,
         "session.trigger.background_object_rate_unowned"

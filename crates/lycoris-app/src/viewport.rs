@@ -96,6 +96,8 @@ pub fn sync(geometry: &mut Option<GeometryView>, shell: &mut Shell, render: Opti
             &render.device,
             &render.queue,
             &[crate::scene_pass::ScenePackage {
+                model_camera_binding: None,
+                renderer_constructor_flags_59d: None,
                 filter_capture_mode: None,
                 prepared_materials: None,
                 label: request.address.clone(),

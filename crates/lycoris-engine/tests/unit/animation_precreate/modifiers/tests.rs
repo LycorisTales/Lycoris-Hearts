@@ -14,6 +14,9 @@ fn texture_constructor_accepts_exact_owner_or_native_null_target() -> io::Result
     name[..4].copy_from_slice(b"Same");
     let model = ModelColourState::new(Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name,
             name_hash: 390,
             object: mesh,
@@ -111,6 +114,7 @@ fn collision_constructor_preserves_rta_volume_and_field_identity() -> io::Result
         nodes: vec![CollisionNode {
             name,
             volume_index: 2,
+            ..CollisionNode::default()
         }],
         volume_count: 4,
         volume_words: vec![[0; 8]; 4],

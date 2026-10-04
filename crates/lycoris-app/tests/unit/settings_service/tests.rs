@@ -1753,6 +1753,9 @@ fn inventory_identifies_backend_operations_and_unavailable_rows() {
     );
     service.set_capability(SettingId::MessageFont, SettingCapability::live());
     service.set_capability(SettingId::BootSource, SettingCapability::live());
+    // The active-game host binds native configuration before exposing this
+    // inventory. Startup's absent configuration is a contextual disable.
+    service.set_capability(SettingId::BattleCamera, SettingCapability::live());
     let inventory = service.inventory();
     assert_eq!(inventory.len(), SettingId::ALL.len());
     let stable_ids: BTreeSet<_> = inventory.iter().map(|entry| entry.id.stable_id()).collect();
@@ -1783,6 +1786,15 @@ fn inventory_identifies_backend_operations_and_unavailable_rows() {
         }
     }
     let find = |id| inventory.iter().find(|entry| entry.id == id).unwrap();
+    assert!(
+        find(SettingId::BattleCamera)
+            .apply_operation
+            .contains("recorded Sync")
+    );
+    assert_eq!(
+        find(SettingId::BattleCamera).persistence_mapping,
+        "Native game configuration and normal save"
+    );
     assert!(
         find(SettingId::AudioOutput)
             .persistence_mapping
@@ -1858,4 +1870,58 @@ fn explicit_viewer_cli_values_equal_to_disk_survive_a_newer_editor_save() {
         Some("New speakers")
     );
     assert_eq!(viewer.audio.device.as_deref(), Some("Saved speakers"));
+}
+
+#[test]
+fn native_battle_camera_change_survives_host_save_and_discard_keeps_the_original() {
+    let mut service = SettingsService::from_settings(
+        GameSettings::default(),
+        AppSettings::default(),
+        SettingsOverrides::default(),
+    );
+    service.set_capability(SettingId::BattleCamera, SettingCapability::live());
+    let mut effects = Effects::new(&service);
+    let mut session = service.begin_session(SettingsCaller::Camp);
+    session.bind_native_battle_camera(0);
+    session.draft.game.battle_camera_homing = true;
+    session.mark_edited(SettingId::BattleCamera);
+    assert_eq!(
+        session.request_close(CloseIntent::Back),
+        CloseRequest::ConfirmBack
+    );
+    assert!(matches!(
+        session.choose_close(CloseChoice::Save),
+        CloseRequest::Save(_)
+    ));
+    service.save(&mut session, &mut effects).unwrap();
+    assert!(!session.dirty());
+    assert!(
+        session.native_battle_camera_changed(),
+        "native completion follows host save"
+    );
+    session.bind_native_battle_camera_epoch(19);
+    assert_eq!(session.native_battle_camera_epoch(), Some(19));
+    session.acknowledge_native_battle_camera();
+    assert!(
+        !session.native_battle_camera_changed(),
+        "accepted close must not queue the same edit twice"
+    );
+    let json = serde_json::to_value(&session.draft.game).unwrap();
+    assert!(
+        json.get("battle_camera_homing").is_none(),
+        "normal game saves own this option"
+    );
+
+    let mut session = service.begin_session(SettingsCaller::Camp);
+    session.bind_native_battle_camera(3);
+    assert!(session.draft.game.battle_camera_homing);
+    assert!(
+        !session.native_battle_camera_changed(),
+        "an existing native mode is untouched until edited"
+    );
+    session.draft.game.battle_camera_homing = false;
+    session.mark_edited(SettingId::BattleCamera);
+    service.discard(&mut session, &mut effects).unwrap();
+    assert!(session.draft.game.battle_camera_homing);
+    assert!(!session.native_battle_camera_changed());
 }

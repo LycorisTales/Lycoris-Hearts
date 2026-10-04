@@ -166,6 +166,12 @@ pub enum ColourDestination {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColourModelNode {
+    /// SSF+0F; only mesh type1 uses the projected/volume class branch.
+    pub source_node_type: u8,
+    /// Last FSS command11 word before this node, independent of RCAD force.
+    pub source_group_shadow_volume: bool,
+    /// SSF+1C. Runtime class also depends on the admission's RCAD force flag.
+    pub render_flags: u32,
     pub name_hash: u32,
     pub name: [u8; TRACK_NAME_BYTES],
     pub object: ColourObjectId,
@@ -182,10 +188,29 @@ impl ColourModelLayout {
         let mut nodes = Vec::new();
         for segment in segments.iter().filter(|s| s.magic == *b"FSS\0") {
             let tree = ssf::parse(segment, 65_536, 65_536)?;
+            let mut command_cursor = 0usize;
+            let mut group_shadow_volume = false;
             nodes
                 .try_reserve(tree.nodes.len())
                 .map_err(io::Error::other)?;
             for (index, node) in tree.nodes.iter().enumerate() {
+                // USA23E9A4..23E9B4 reads the complete command11 u32. Keep
+                // the chronological state; a following toggle is not retroactive.
+                while let Some(command) = tree.commands.get(command_cursor)
+                    && command.offset < node.offset
+                {
+                    if command.opcode == 11 {
+                        let bytes = command.payload.get(..4).ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "short FSS shadow-group word",
+                            )
+                        })?;
+                        group_shadow_volume =
+                            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) != 0;
+                    }
+                    command_cursor += 1;
+                }
                 let object = ColourObjectId {
                     tree_offset: segment.offset,
                     node: index,
@@ -207,6 +232,14 @@ impl ColourModelLayout {
                     }
                 }
                 nodes.push(ColourModelNode {
+                    source_node_type: node_type,
+                    source_group_shadow_volume: group_shadow_volume,
+                    render_flags: u32::from_le_bytes([
+                        node.data[0x1c],
+                        node.data[0x1d],
+                        node.data[0x1e],
+                        node.data[0x1f],
+                    ]),
                     name_hash: u32::from_le_bytes(node.data[0x84..0x88].try_into().unwrap()),
                     name,
                     object,
@@ -218,6 +251,36 @@ impl ColourModelLayout {
     }
 }
 
+/// CRendererObject219590..2195F0 initializes the meaningful low five bits.
+/// The global is read at object birth, independently of CPersistence pixels.
+#[must_use]
+pub const fn renderer_constructor_flags(alpha_cap_enabled: bool) -> u8 {
+    0x09 | ((alpha_cap_enabled as u8) << 1)
+}
+
+/// USA311D80..311E1C, after the renderer-only native handler iterator.
+#[must_use]
+pub const fn persistence_flags_for_class(
+    flags: u8,
+    enabled: bool,
+    class: crate::animation_shadow::ShadowClass,
+) -> u8 {
+    use crate::animation_shadow::ShadowClass;
+    match class {
+        ShadowClass::Volume => flags,
+        ShadowClass::Projected => (flags & !2) | 1,
+        ShadowClass::Ordinary => (flags & !2) | 1 | ((!enabled as u8) << 1),
+    }
+}
+
+/// One genuine CreateTree admission, retained even if colour metadata arrives
+/// later. Clone keeps source bit1; model detach/replacement clears the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RendererConstructors {
+    pub flags_59d: u8,
+    pub force_shadow_volume: bool,
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/animation_colour/layout_tests.rs"]
 mod layout_tests;
@@ -226,6 +289,10 @@ mod layout_tests;
 /// model invalidation and checkpoint cloning have the same lifetime owner.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelColourState {
+    /// Native CreateTree's temporary global37F160, retained at admission.
+    pub force_shadow_volume: bool,
+    /// Retained native59D values. None belongs only to unadmitted fixtures.
+    pub persistence_flags: Vec<Option<u8>>,
     pub layout: Arc<ColourModelLayout>,
     pub values: AnimationColours,
 
@@ -261,6 +328,8 @@ impl ModelColourState {
             .into();
         let values = AnimationColours::new(bindings, layout.nodes.len())?;
         Ok(Self {
+            force_shadow_volume: false,
+            persistence_flags: vec![None; layout.nodes.len()],
             layout,
             values,
             name_cursor: 0,
@@ -274,6 +343,36 @@ impl ModelColourState {
             sub_flags: None,
             particle_targets: None,
         })
+    }
+
+    pub fn initialize_renderer_constructors(&mut self, birth: RendererConstructors) {
+        self.force_shadow_volume = birth.force_shadow_volume;
+        for (node, flags) in self.layout.nodes.iter().zip(&mut self.persistence_flags) {
+            if matches!(node.destination, ColourDestination::Mesh(_)) {
+                flags.get_or_insert(birth.flags_59d);
+            }
+        }
+    }
+
+    /// USA311D50: projected classes110/111 clear bit1; volume120/121 are
+    /// skipped. Ordinary renderers set bit0 and replace bit1 with !enabled.
+    /// GetFirst/NextObject239DC0/2394C0 selects only source0|2 types1|8.
+    pub fn set_persistence_all(&mut self, enabled: bool) {
+        for (node, flags) in self.layout.nodes.iter().zip(&mut self.persistence_flags) {
+            if !matches!(node.destination, ColourDestination::Mesh(_)) {
+                continue;
+            }
+            let class = crate::animation_shadow::shadow_class(
+                node.source_node_type,
+                node.render_flags,
+                self.force_shadow_volume,
+            );
+            if class == crate::animation_shadow::ShadowClass::Volume {
+                continue;
+            }
+            let previous = flags.unwrap_or(renderer_constructor_flags(true));
+            *flags = Some(persistence_flags_for_class(previous, enabled, class));
+        }
     }
 
     pub fn renderer_node_binding(&self, node: usize) -> Result<Option<usize>, &'static str> {
@@ -463,6 +562,7 @@ impl ModelColourState {
             .map(|entries| entries.capacity() * std::mem::size_of::<ControllerEntry>())
             .sum::<usize>()
             + self.values.retained_bytes()
+            + self.persistence_flags.capacity() * std::mem::size_of::<Option<u8>>()
             + self.particle_targets.as_ref().map_or(0, |targets| {
                 targets.capacity() * std::mem::size_of::<Option<usize>>()
             })
@@ -496,6 +596,16 @@ impl ModelColourState {
     }
     pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
         fold(self.name_cursor as u32);
+        if self.force_shadow_volume {
+            fold(0x5950_0160);
+            fold(1);
+        }
+        if self.persistence_flags.iter().any(Option::is_some) {
+            fold(0x5950_059d);
+            for flag in &self.persistence_flags {
+                fold(flag.map_or(u32::MAX, u32::from));
+            }
+        }
         fold(u32::from(self.particle_targets.is_some()));
         if let Some(targets) = &self.particle_targets {
             fold(targets.len() as u32);
@@ -1233,3 +1343,7 @@ impl ModelColourState {
 #[cfg(test)]
 #[path = "../tests/unit/animation_colour/clone_auto_rate_binding_tests.rs"]
 mod clone_auto_rate_binding_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/animation_colour/persistence_tests.rs"]
+mod persistence_tests;

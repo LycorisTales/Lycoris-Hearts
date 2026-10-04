@@ -7,12 +7,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 [dependencies]
+lycoris-core.workspace = true
 lycoris-formats.workspace = true
 [lints]
 workspace = true
-
-[dev-dependencies]
-lycoris-core.workspace = true
 
 [[test]]
 name = "suite"

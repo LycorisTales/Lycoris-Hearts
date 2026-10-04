@@ -7,6 +7,7 @@ fn voice_test_shared() -> Shared {
         counters: Arc::new(Counters::default()),
         unsupported: Arc::new(Mutex::new(None)),
         bgm_overrun: Arc::new(Mutex::new(None)),
+        failure: Arc::new(Mutex::new(None)),
     }
 }
 
@@ -1105,6 +1106,7 @@ fn late_batch_controls_cannot_rewind_pause_or_its_seek_journal() -> io::Result<(
         counters: Arc::new(Counters::default()),
         unsupported: Arc::new(Mutex::new(None)),
         bgm_overrun: Arc::new(Mutex::new(None)),
+        failure: Arc::new(Mutex::new(None)),
     };
     let mut log = Vec::new();
     let mut serial = 0;
@@ -1336,6 +1338,7 @@ fn bank_deliveries_from_before_a_seek_cannot_rearm_residency() -> io::Result<()>
         counters: Arc::new(Counters::default()),
         unsupported: Arc::new(Mutex::new(None)),
         bgm_overrun: Arc::new(Mutex::new(None)),
+        failure: Arc::new(Mutex::new(None)),
     };
     for (generation, label) in [(1, "old"), (2, "current")] {
         let stamp = BankStamp {
@@ -1822,4 +1825,37 @@ fn a_state_code_round_trips() {
     ] {
         assert_eq!(ServiceState::from_code(state.code()), state);
     }
+}
+
+#[test]
+fn terminal_clock_retirement_keeps_the_last_accepted_generation_and_position() {
+    let cell = ClockCell::default();
+    let reading = AudioClockReading {
+        generation: 77,
+        consumed_sample: 3456,
+        playback_sample: 2039,
+        tick: 2,
+        tick_fraction: 0.54875,
+        uncertainty_frames: 1280,
+        lead_frames: 2944,
+        playback_delay_micros: 29521,
+        sample_rate: 48000,
+        playing: true,
+    };
+    cell.publish(reading);
+    cell.stop();
+    let retired = cell.read();
+    assert!(!retired.playing);
+    assert_eq!(retired.generation, reading.generation);
+    assert_eq!(retired.consumed_sample, reading.consumed_sample);
+    assert_eq!(retired.playback_sample, reading.playback_sample);
+    assert_eq!(retired.tick, reading.tick);
+    assert_eq!(
+        retired.tick_fraction.to_bits(),
+        reading.tick_fraction.to_bits()
+    );
+    assert_eq!(retired.uncertainty_frames, reading.uncertainty_frames);
+    assert_eq!(retired.lead_frames, reading.lead_frames);
+    assert_eq!(retired.playback_delay_micros, reading.playback_delay_micros);
+    assert_eq!(retired.sample_rate, reading.sample_rate);
 }

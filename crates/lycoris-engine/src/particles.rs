@@ -1,3 +1,4 @@
+pub mod frame;
 pub mod math;
 pub mod orbit;
 pub mod parameters;
@@ -136,6 +137,8 @@ pub enum ParticleEvent {
 
 #[derive(Debug, Clone)]
 pub struct Emitter {
+    /// CParticleEmitter2+4A0 substitutes zero elapsed time while nonzero.
+    pub halt_flags_4a0: u8,
     pub parameters: EmitterParameters,
     /// Raw polygon records for volume 11, bound through SSFPARTICLE `+0x10`.
     pub mesh: Option<Arc<MeshVolume>>,
@@ -442,7 +445,66 @@ impl ParticleWorld {
         }
     }
 
+    /// Check every reference needed by tree compaction without changing the
+    /// pools. Native detach callbacks must not run for an invalid portable owner.
+    pub fn validate_remove_tree(&self, emitters: &[usize]) -> io::Result<()> {
+        let removed: std::collections::BTreeSet<_> = emitters.iter().copied().collect();
+        if removed.len() != emitters.len()
+            || removed.iter().any(|index| *index >= self.emitters.len())
+        {
+            return Err(invalid(
+                "CreateTree teardown has duplicate or invalid emitter indices".to_owned(),
+            ));
+        }
+        let engines: std::collections::BTreeSet<_> = removed
+            .iter()
+            .map(|index| self.emitters[*index].engine)
+            .collect();
+        if engines.iter().any(|index| *index >= self.engines.len()) {
+            return Err(invalid(
+                "create tree teardown has an invalid engine owner".to_owned(),
+            ));
+        }
+        for (index, emitter) in self.emitters.iter().enumerate() {
+            if !removed.contains(&index)
+                && (emitter.engine >= self.engines.len() || engines.contains(&emitter.engine))
+            {
+                return Err(invalid(
+                    "create tree teardown refuses a pool shared across tree owners (attach engine)"
+                        .to_owned(),
+                ));
+            }
+        }
+        for (index, engine) in self.engines.iter().enumerate() {
+            if engines.contains(&index) {
+                continue;
+            }
+            if engine
+                .emitters
+                .iter()
+                .any(|emitter| *emitter >= self.emitters.len() || removed.contains(emitter))
+            {
+                return Err(invalid("retained engine lost emitter".to_owned()));
+            }
+            for binding in [&engine.inherit, &engine.repeat].into_iter().flatten() {
+                if binding.emitter >= self.emitters.len() {
+                    return Err(invalid(
+                        "retained engine has an invalid inherited emitter".to_owned(),
+                    ));
+                }
+            }
+            for slot in engine.pool.live_slots() {
+                let owner = usize::from(engine.pool.owner[slot]);
+                if owner >= self.emitters.len() || removed.contains(&owner) {
+                    return Err(invalid("retained particle lost emitter".to_owned()));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn remove_tree(&mut self, emitters: &[usize]) -> io::Result<Vec<Option<usize>>> {
+        self.validate_remove_tree(emitters)?;
         let removed: std::collections::BTreeSet<_> = emitters.iter().copied().collect();
         if removed.len() != emitters.len()
             || removed.iter().any(|index| *index >= self.emitters.len())
@@ -747,6 +809,7 @@ impl ParticleWorld {
             });
         }
         self.emitters.push(Emitter {
+            halt_flags_4a0: 0,
             parameters,
             mesh,
             engine,
@@ -854,7 +917,8 @@ impl ParticleWorld {
 
             let count = {
                 let emitter = &mut self.emitters[index];
-                let requested = Self::rate_clock(emitter, dt, random);
+                let elapsed = if emitter.halt_flags_4a0 == 0 { dt } else { 0.0 };
+                let requested = Self::rate_clock(emitter, elapsed, random);
                 if emitter.parameters.emitter_life_enabled
                     && emitter.age >= emitter.parameters.emitter_life[0]
                 {
@@ -971,6 +1035,51 @@ impl ParticleWorld {
         true
     }
 
+    pub fn set_emitter_halt(&mut self, emitter: usize, value: u8, mask: u8) -> bool {
+        let Some(emitter) = self.emitters.get_mut(emitter) else {
+            return false;
+        };
+        emitter.halt_flags_4a0 = (emitter.halt_flags_4a0 & !mask) | (value & mask);
+        true
+    }
+
+    pub fn fold_emitter_halt_digest(&self, fold: &mut dyn FnMut(u32)) {
+        if !self
+            .emitters
+            .iter()
+            .any(|emitter| emitter.halt_flags_4a0 != 0)
+        {
+            return;
+        }
+        fold(0xe117_04a0);
+        for emitter in &self.emitters {
+            fold(u32::from(emitter.halt_flags_4a0));
+        }
+    }
+
+    /// Include retained birth attenuation before any particle exposes it.
+    pub fn fold_attenuation_digest(&self, fold: &mut dyn FnMut(u32)) {
+        if !self
+            .emitters
+            .iter()
+            .any(|emitter| emitter.parameters.colour_attenuation.source_flags != [0; 4])
+        {
+            return;
+        }
+        fold(0xe117_040c);
+        fold(self.emitters.len() as u32);
+        for emitter in &self.emitters {
+            let attenuation = emitter.parameters.colour_attenuation;
+            fold(u32::from_le_bytes(attenuation.source_flags));
+            fold(attenuation.distance.to_bits());
+            for angle in attenuation.angles {
+                fold(angle.to_bits());
+            }
+            fold(attenuation.outer_cos_squared.to_bits());
+            fold(attenuation.inverse_cos_squared_span.to_bits());
+        }
+    }
+
     pub fn set_live_frame(
         &mut self,
         emitter: usize,
@@ -1029,7 +1138,7 @@ impl ParticleWorld {
             random,
             &mut self.diagnostics,
         );
-        let (local, world) = match outcome {
+        let (local, world, normal) = match outcome {
             SpawnOutcome::Abandoned(reason) => {
                 self.report.events.push(ParticleEvent::Dropped {
                     engine: engine_len,
@@ -1038,7 +1147,11 @@ impl ParticleWorld {
                 });
                 return;
             }
-            SpawnOutcome::Ready { local, world } => (local, world),
+            SpawnOutcome::Ready {
+                local,
+                world,
+                normal,
+            } => (local, world, normal),
         };
         let Some(slot) = self.engines[engine_len].pool.allocate() else {
             self.report.events.push(ParticleEvent::Dropped {
@@ -1048,11 +1161,12 @@ impl ParticleWorld {
             });
             return;
         };
-        let spawned = spawn::finish_with(
+        let spawned = spawn::finish_with_normal(
             &parameters,
             &frame,
             local,
             world,
+            normal,
             overrides,
             random,
             &mut self.diagnostics,

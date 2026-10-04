@@ -37,6 +37,9 @@ fn together_emitter_writes_partner_engine_and_restores() -> io::Result<()> {
                 node,
             };
             ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name_hash: native_name_hash(&name),
                 name,
                 object,

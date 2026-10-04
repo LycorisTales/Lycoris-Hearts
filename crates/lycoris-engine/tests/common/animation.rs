@@ -76,6 +76,9 @@ pub fn model_layout() -> std::sync::Arc<lycoris_engine::animation_colour::Colour
                     node,
                 };
                 ColourModelNode {
+                    source_node_type: 1,
+                    source_group_shadow_volume: false,
+                    render_flags: 0,
                     name,
                     name_hash: label.iter().map(|b| u32::from(*b)).sum(),
                     object,

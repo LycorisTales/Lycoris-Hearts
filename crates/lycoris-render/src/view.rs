@@ -29,6 +29,9 @@ pub const GS_DEPTH_AT_FAR: f32 = 0.0;
 
 pub const GS_DEPTH_AT_NEAR: f32 = 15_728_639.0;
 
+/// Common 24-bit GS Z domain for cameras sharing one scene depth buffer.
+pub const GS_DEPTH_MAX: f32 = 16_777_215.0;
+
 fn unsupported(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, message)
 }
@@ -386,18 +389,29 @@ impl GameCamera {
     pub fn screen_matrix(&self) -> io::Result<MatrixRows> {
         let [dx, dy] = self.placement.offsets();
         let (near, far) = (self.near(), self.far());
-        let span = far - near;
+        use lycoris_engine::camera_runtime::r5900;
+        let span = r5900::sub(far, near);
         if span == 0. {
             return Err(unsupported("degenerate camera depth window"));
         }
         let (ox, oy) = (self.placement.depth_3cc, self.placement.depth_3d0);
 
-        let depth_numerator = (ox * far) - (oy * near);
-        let offset_numerator = (far * near) * (oy - ox);
+        // Common CMatrix::ScreenMatrix USA1EBE00. MULA1EBE70 retains
+        // the rounded product before MSUB1EBE7C; this is not fused host math.
+        let product = r5900::mul(far, near);
+        let delta = r5900::sub(oy, ox);
+        let acc = r5900::mul(ox, far);
+        let offset_numerator = r5900::mul(product, delta);
+        let depth_numerator = r5900::sub(acc, r5900::mul(oy, near));
         let matrix = [
             [self.scale_x, 0., dx, 0.],
             [0., self.scale_y, dy, 0.],
-            [0., 0., depth_numerator / span, offset_numerator / span],
+            [
+                0.,
+                0.,
+                r5900::div(depth_numerator, span),
+                r5900::div(offset_numerator, span),
+            ],
             [0., 0., 1., 0.],
         ];
         finite(matrix.iter().flatten().copied(), "screen matrix overflow")?;
@@ -496,14 +510,18 @@ impl GameCamera {
 
     pub fn wgpu_projection(&self) -> io::Result<MatrixRows> {
         let window = self.window_projection()?;
+        let screen = self.screen_matrix()?;
+        // GS uses larger-is-nearer Z. Preserve each camera's actual 3CC/3D0
+        // range in the shared depth attachment; a per-camera near0/far1
+        // remap loses the ordinary SubCamera's FFFF9B..FFFFFF overlay range.
         let matrix = [
             window[0],
             window[1].map(|v| -v),
             [
                 0.,
                 0.,
-                (window[2][2] + 1.0) / 2.0,
-                (window[2][3] + 0.0) / 2.0,
+                (GS_DEPTH_MAX - screen[2][2]) / GS_DEPTH_MAX,
+                -screen[2][3] / GS_DEPTH_MAX,
             ],
             [0., 0., 1., 0.],
         ];
@@ -543,6 +561,38 @@ impl GameCamera {
         finite(window, "projected window coordinate overflow")?;
         Ok(Some(window))
     }
+}
+
+/// gp2DCamera startup, owned by gpSubCameraManager (USA1CFE54..1CFFBC).
+/// Its window uses InitializeDB's AA draw rectangle, independently of the
+/// gameplay lens, progressive display rectangle and SC2D portrait cameras.
+pub fn ordinary_sub_camera(dimensions: [u16; 2]) -> io::Result<GameCamera> {
+    let width =
+        i16::try_from(dimensions[0]).map_err(|_| unsupported("SubCamera width overflows"))?;
+    let height =
+        i16::try_from(dimensions[1]).map_err(|_| unsupported("SubCamera height overflows"))?;
+    if width <= 0 || height <= 0 {
+        return Err(unsupported("SubCamera draw rectangle is empty"));
+    }
+    let mut state = CameraProjectionState::background_defaults(width, height);
+    state.angle_260 = f32::from_bits(0x3fc9_0fdb);
+    state.ratio_27c = system_aspect(f32::from(width), f32::from(height));
+    state.viewport_290[2] = 100.0;
+    state.viewport_2a0[2] = 1800.0;
+    state.field_274 = 1.0;
+    state.flag_3dd = 0;
+    let placement = ScreenPlacement {
+        depth_3cc: GS_DEPTH_MAX - 100.0,
+        depth_3d0: GS_DEPTH_MAX,
+        ..Default::default()
+    };
+    let world = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, -320.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    GameCamera::new(&state, placement, &world)
 }
 
 /// How a viewer presents the anamorphic framebuffer.

@@ -209,19 +209,11 @@ fn reserve_bgm_delivery(
     budget: &Arc<Mutex<BgmDeliveryBudget>>,
     batch: &BgmCommittedBatch,
 ) -> io::Result<BgmDeliveryLease> {
-    let spans = batch.output.len();
-    let bytes = batch
-        .output
-        .iter()
-        .try_fold(0usize, |bytes, span| {
-            bytes.checked_add(span.pcm.len().checked_mul(4)?)
-        })
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "native BGM delivery size overflow",
-            )
-        })?;
+    if let Some(sound) = &batch.sound_output {
+        sound.validate()?;
+    }
+    let spans = batch.output.len() + usize::from(batch.sound_output.is_some());
+    let bytes = batch.pcm_bytes();
     let mut counted = budget
         .lock()
         .map_err(|_| io::Error::other("native BGM delivery budget poisoned"))?;
@@ -505,7 +497,7 @@ pub fn session_request(kind: &EngineAudioRequestKind) -> Option<AudioRequestKind
                 p8: params.p8,
             },
         }),
-        Engine::LoadBank { .. } | Engine::VoiceBase { .. } => return None,
+        Engine::LoadBank { .. } | Engine::VoiceBase { .. } | Engine::Room { .. } => return None,
     })
 }
 
@@ -913,6 +905,9 @@ pub fn translate_bgm_batch_for_delivery(
         span.ee_tick = tick(span.ee_tick)?;
     }
     translated.output = output.into();
+    if let Some(body) = &mut translated.sound_output {
+        body.ee_tick = tick(body.ee_tick)?;
+    }
     let mut effects = batch.effects.to_vec();
     for effect in &mut effects {
         effect.boundary.ee_tick = tick(effect.boundary.ee_tick)?;
@@ -999,7 +994,9 @@ impl SessionPublicationSender {
         let generation = publication
             .generation
             .max(self.cell.generation.load(Ordering::Acquire));
-        if let Some(demand) = self.demand.as_ref() {
+        let source_sound = matches!(&publication.bgm_dispatch,
+            BgmDispatch::NativeCommitted(batch) if batch.control.sound.is_some());
+        if let Some(demand) = self.demand.as_ref().filter(|_| !source_sound) {
             if let Some(map) = displayed_map {
                 demand.declare_scene(publication.tick, generation, map);
             }
@@ -1835,6 +1832,15 @@ impl ClockCell {
         self.sequence.store(sequence + 2, Ordering::Release);
     }
 
+    /// The sole writer retires its last accepted clock on every error exit.
+    /// Keep the position and generation intact; a stopped device cannot remain
+    /// the picture selector's master clock.
+    fn stop(&self) {
+        let mut reading = self.read();
+        reading.playing = false;
+        self.publish(reading);
+    }
+
     fn read(&self) -> AudioClockReading {
         for _ in 0..64 {
             let first = self.sequence.load(Ordering::Acquire);
@@ -1890,6 +1896,15 @@ impl AudioClockHandle {
 // ---------------------------------------------------------------------------
 // Diagnostics
 // ---------------------------------------------------------------------------
+
+/// Sticky physical worker failure, independent of an engine accuracy refusal.
+/// The original error is also returned by join; live inspectors need not join
+/// the owner to observe why its published clock stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceFailure {
+    pub kind: io::ErrorKind,
+    pub message: String,
+}
 
 /// The service's counters. Four independent groups, as finding 3 requires.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -2926,6 +2941,7 @@ pub struct AudioPlaybackService {
     unsupported: Arc<Mutex<Option<crate::timeline::UnsupportedAudioEffect>>>,
     bgm_budget: Arc<Mutex<BgmDeliveryBudget>>,
     bgm_overrun: Arc<Mutex<Option<BgmDeliveryOverrun>>>,
+    failure: Arc<Mutex<Option<ServiceFailure>>>,
     worker: Option<JoinHandle<io::Result<ServiceReport>>>,
 }
 
@@ -2964,6 +2980,7 @@ impl AudioPlaybackService {
         let counters = Arc::new(Counters::default());
         let unsupported = Arc::new(Mutex::new(None));
         let bgm_overrun = Arc::new(Mutex::new(None));
+        let failure = Arc::new(Mutex::new(None));
         let (control, commands) = mpsc::channel();
         let host = Arc::new(HostAudioState::default());
         let shared = Shared {
@@ -2972,6 +2989,7 @@ impl AudioPlaybackService {
             counters: Arc::clone(&counters),
             unsupported: Arc::clone(&unsupported),
             bgm_overrun: Arc::clone(&bgm_overrun),
+            failure: Arc::clone(&failure),
         };
         let worker = thread::Builder::new()
             .name("lycoris-audio-playback".to_owned())
@@ -2986,11 +3004,23 @@ impl AudioPlaybackService {
                 {
                     *status = Some(fault.clone());
                 }
-                if result.is_err() {
+                if let Err(error) = &result {
+                    let failure = ServiceFailure {
+                        kind: error.kind(),
+                        message: error.to_string(),
+                    };
+                    *shared.failure.lock().unwrap_or_else(|error| error.into_inner()) =
+                        Some(failure);
+                    shared.cell.stop();
                     shared
                         .counters
                         .state
                         .store(ServiceState::Failed.code(), Ordering::Release);
+                    let last = shared.cell.read();
+                    eprintln!(
+                        "audio playback worker failed: {error}; generation={} playback_sample={} playing=false",
+                        last.generation, last.playback_sample,
+                    );
                 }
                 result
             })?;
@@ -3002,6 +3032,7 @@ impl AudioPlaybackService {
             unsupported,
             bgm_budget: Arc::new(Mutex::new(BgmDeliveryBudget::default())),
             bgm_overrun,
+            failure,
             worker: Some(worker),
         })
     }
@@ -3026,6 +3057,12 @@ impl AudioPlaybackService {
     }
     pub fn state(&self) -> ServiceState {
         ServiceState::from_code(self.counters.state.load(Ordering::Acquire))
+    }
+    pub fn failure(&self) -> Option<ServiceFailure> {
+        self.failure
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     fn send(&self, command: ServiceCommand) -> io::Result<()> {
@@ -3088,6 +3125,7 @@ struct Shared {
     counters: Arc<Counters>,
     unsupported: Arc<Mutex<Option<crate::timeline::UnsupportedAudioEffect>>>,
     bgm_overrun: Arc<Mutex<Option<BgmDeliveryOverrun>>>,
+    failure: Arc<Mutex<Option<ServiceFailure>>>,
 }
 
 fn apply_committed_bgm(
@@ -5022,6 +5060,26 @@ where
             }
         }
 
+        // A qualified sound owner cannot fall back to a silent native BGM
+        // bus after physical delivery was detached. Stop the physical worker
+        // at that explicit fault; canonical source work keeps its own ledger.
+        if timeline.native_sound_delivery()
+            && let Some(overrun) = timeline
+                .bgm_consumer_probe()
+                .and_then(|value| value.overrun)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                format!(
+                    "qualified source sound delivery stopped: {:?} at service {} ({} spans, {} PCM bytes)",
+                    overrun.reason,
+                    overrun.service_serial,
+                    overrun.attempted_spans,
+                    overrun.attempted_pcm_bytes,
+                ),
+            ));
+        }
+
         // --- device loss --------------------------------------------------
         if let Some(cause) = sink.poll_loss() {
             state = ServiceState::Recovering;
@@ -5311,6 +5369,23 @@ where
                         };
                         next_producer_serial = next_producer_serial.saturating_add(1);
                         se_output_probe.request("received", &request, timeline.clock().tick());
+                        if timeline.native_sound_delivery() {
+                            // The joined source owner admitted its bank bodies,
+                            // voices and wet DSP before producing this PCM.
+                            // Keep raw requests in the provenance schedule/log;
+                            // a second asset hold or decoder would duplicate it.
+                            submit_and_log(
+                                &mut timeline,
+                                shared,
+                                &mut log,
+                                &mut next_serial,
+                                config.request_log_limit,
+                                request,
+                                producer,
+                                &mut se_output_probe,
+                            );
+                            continue;
+                        }
                         let key = request_asset(&request);
                         let domain = request_domain(&request);
                         let secondary_key = match &request.kind {
@@ -5377,6 +5452,12 @@ where
             }
         }
 
+        // The ordinary publisher can close with fixed-EE deliveries still
+        // queued. Retain one bounded lookahead instead of treating its absence
+        // of ordinary watermarks as completion of the physical source prefix.
+        if source_finished && pending_bgm_delivery.is_none() {
+            pending_bgm_delivery = source.next_bgm_service();
+        }
         timing.mark(
             2,
             timeline.clock().tick(),
@@ -5534,10 +5615,27 @@ where
             }
             probe.note_wanted(tick);
             let host_hold_mode = shared.host.mode.load(Ordering::Acquire);
-            let mut host_hold = reconstruction.is_none()
-                && started_device
-                && host_hold_mode != 0
+            // Before the first ordinary publication, accepted source sound
+            // is the startup hold. It must be allowed to prime and then drain
+            // at the existing bounded device lead during host preparation.
+            // Every block still requires complete credited PCM below; this
+            // neither grants an IOP credit nor advances the EE watermark.
+            // An ordinary watermark ends this automatic startup scope. Later
+            // holds require the explicit host-work flag as before.
+            let source_startup_hold =
+                published_through.is_none() && timeline.native_sound_delivery();
+            // At EOF, drain only the already credited terminal PCM without
+            // creating another ordinary tick. A missing promised watermark
+            // is handled as an explicit incomplete source prefix below.
+            let source_terminal_hold = source_finished
+                && timeline.native_sound_delivery()
                 && published_through.is_none_or(|through| through < tick);
+            let mut host_hold = reconstruction.is_none()
+                && (source_startup_hold
+                    || source_terminal_hold
+                    || ((started_device || timeline.native_sound_delivery())
+                        && host_hold_mode != 0
+                        && published_through.is_none_or(|through| through < tick)));
             if published_through.is_none_or(|through| through < tick) && !host_hold {
                 let lead = sink
                     .cursor()
@@ -5625,9 +5723,11 @@ where
                 .saturating_sub(sink.consumed_timeline_sample());
             let bound = if started_device && host_hold {
                 // Held PCM advances sound while picture time is stopped.
-                // Preparation keeps the native prime reserve for bursty source
-                // delivery. Live work and pending live assets use the callback reserve so
-                // it cannot queue a startup-sized pause after the fence ends.
+                // Explicit preparation and automatic source startup keep the
+                // native prime reserve for bursty delivery. An explicit live
+                // hold still uses the callback reserve, including at startup.
+                // Live work and pending live assets cannot queue a startup-sized
+                // pause after the fence ends.
                 // Both paths consume only committed PCM within the lead bound.
                 let callback_frames = u64::try_from(
                     (u128::from(sink.frames_per_callback()) * u128::from(config.timeline_rate))
@@ -5639,7 +5739,8 @@ where
                     .saturating_add(block_frames as u64);
                 lead_frames.min(
                     if timeline.native_bgm_delivery()
-                        && host_hold_mode == HostAudioState::PREPARATION
+                        && (host_hold_mode == HostAudioState::PREPARATION
+                            || (source_startup_hold && host_hold_mode == 0))
                     {
                         reserve.max(prime_frames)
                     } else {
@@ -5658,9 +5759,23 @@ where
                 break;
             }
             if reconstruction.is_none()
-                && !source_finished
+                && (!source_finished || timeline.native_sound_delivery())
                 && !timeline.native_bgm_ready_for_render()
             {
+                if source_finished
+                    && timeline.native_sound_delivery()
+                    && pending_bgm_delivery.is_none()
+                    && pending_tick_batch.is_none()
+                    && (timeline.native_sound_delivery_pending()
+                        || published_through.is_some_and(|through| tick <= through))
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        format!(
+                            "source sound history ended before a complete credited block at EE tick {tick} (ordinary watermark {published_through:?})",
+                        ),
+                    ));
+                }
                 // Wait for already-produced ordered PCM rather than insert a
                 // zero BGM block while an active source's delivery is pending.
                 // No EE/IOP work, voice frame or source sample advances here.
@@ -5842,7 +5957,9 @@ where
         }
 
         let source_rendered = source_finished
-            && published_through.is_none_or(|through| timeline.clock().tick() > through);
+            && published_through.is_none_or(|through| timeline.clock().tick() > through)
+            && pending_bgm_delivery.is_none()
+            && !timeline.native_sound_delivery_pending();
         if source_rendered && reconstruction.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,

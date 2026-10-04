@@ -48,15 +48,16 @@ impl World {
     }
     pub(crate) fn field_has_modal_window(&self) -> bool {
         use crate::message::window::WindowProcessState;
-        self.messages.windows.processes().iter().any(|window| {
-            !window.finished()
-                && !matches!(
-                    window.state,
-                    WindowProcessState::Clock(_)
-                        | WindowProcessState::MapName(_)
-                        | WindowProcessState::NameDisp(_)
-                )
-        })
+        self.battle.presentation.results.is_some()
+            || self.messages.windows.processes().iter().any(|window| {
+                !window.finished()
+                    && !matches!(
+                        window.state,
+                        WindowProcessState::Clock(_)
+                            | WindowProcessState::MapName(_)
+                            | WindowProcessState::NameDisp(_)
+                    )
+            })
     }
     pub(crate) fn field_has_modal_owner(&self) -> bool {
         self.talk.runtime.window_open() || self.field_has_modal_window()

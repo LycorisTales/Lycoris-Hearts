@@ -179,6 +179,9 @@ fn retained_source_reaches_main_root_sub_clone_and_private_script_consumers() ->
     };
     actor.animation.colours = Some(ModelColourState::new(Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name,
             name_hash: 704,
             object,

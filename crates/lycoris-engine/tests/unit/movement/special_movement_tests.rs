@@ -240,3 +240,70 @@ fn downward_throw_needs_ground_and_bound_threshold_ends_it() {
     assert_eq!(contact.world_position, Some([0.0, 5.0, 0.0]));
     assert_eq!(movement.throw(), None);
 }
+
+#[test]
+fn native_stop_releases_special_controllers_but_preserves_other_native_owners() {
+    let mut movement = CharacterMove::new();
+    assert_eq!(movement.move_position([0.0; 3], [5.0; 3], 10.0, 1.0), 0);
+    let position_rate = movement.position_rate();
+    movement.move_pause(2, &input([0.0; 3]));
+    let straight = straight_set_param(
+        [0.0, 0.0, 0.0, 1.0],
+        Some([0.0, 0.0, 2.0, 1.0]),
+        None,
+        None,
+        5.0,
+    );
+    assert!(movement.straight_move(straight));
+    movement.run(&input([0.0; 3]));
+    let pending = movement.special_pending;
+    movement.catch_camera_position(super::catch_camera_params([2.0, 1.0, 3.0, 6.0]));
+    let catch = movement.catch_camera();
+    // Retained native pointers can coexist independently of current state.
+    movement.throw = Some(ThrowParams {
+        attribute: 0,
+        field_08: 0.0,
+        field_0c: 1.0,
+        field_10: 0.0,
+        field_14: 0.0,
+        field_18: 0.0,
+        field_1c: 0.0,
+        field_20: 1.0,
+        field_24: 0.5,
+    });
+    movement.vibration = Some(VibrationParams {
+        attribute: 1,
+        count: VibrationCount::Frames(2.0),
+        field_0c: 0.0,
+        field_10: 0.0,
+        field_14: 0.0,
+        field_18: 10.0,
+        field_1c: 0.0,
+        field_20: 0.0,
+        field_24: 0.0,
+    });
+    let controllers = (movement.vibration(), movement.throw(), movement.straight());
+    assert_eq!(movement.move_pause(1, &input([0.0; 3])).result, 1);
+    assert_eq!(
+        (movement.vibration(), movement.throw(), movement.straight()),
+        controllers
+    );
+    assert_eq!(movement.move_pause(0, &input([0.0; 3])).result, 0);
+    assert_eq!(
+        (movement.vibration(), movement.throw(), movement.straight()),
+        controllers
+    );
+    let mut restored = movement.clone();
+    assert_eq!(
+        movement.move_pause(2, &input([0.0; 3])),
+        restored.move_pause(2, &input([0.0; 3]))
+    );
+    assert_eq!(
+        (movement.vibration(), movement.throw(), movement.straight()),
+        (None, None, None)
+    );
+    assert_eq!(movement.position_rate(), position_rate);
+    assert_eq!(movement.catch_camera(), catch);
+    assert_eq!(movement.special_pending, pending);
+    assert_eq!(movement.state(), move_state::IDLE);
+}

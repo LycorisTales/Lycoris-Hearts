@@ -263,6 +263,9 @@ impl EventAssets for QualifiedSource {
         };
         Ok(Some(std::sync::Arc::new(ColourModelLayout {
             nodes: vec![ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name: [0; 16],
                 name_hash: 0,
                 object,

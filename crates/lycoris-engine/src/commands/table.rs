@@ -479,7 +479,7 @@ const ROWS: &[CommandInfo] = &[
         opcode: 0x4a,
         name: "position_vibration_param",
         family: CommandFamily::Background,
-        route: CommandRoute::GenericUnowned,
+        route: CommandRoute::GenericWorldOwner,
     },
     CommandInfo {
         opcode: 0x4b,

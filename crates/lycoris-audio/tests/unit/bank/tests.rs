@@ -164,3 +164,153 @@ fn rejects_bad_magic_and_out_of_range_extents() -> io::Result<()> {
     assert!(Bank::parse(&data).is_err());
     Ok(())
 }
+
+fn bank_body_raw_hash(bytes: &[u8]) -> [u8; 32] {
+    let mut hash = lycoris_core::sha256::Sha256::new();
+    hash.update(bytes);
+    hash.finish()
+}
+
+fn bank_future_words(bank: SeBank) -> Vec<u32> {
+    let mut banks = SeBankSet::new();
+    banks.insert(bank);
+    let mut words = Vec::new();
+    banks.fold_future(&mut |word| words.push(word));
+    words
+}
+
+#[test]
+fn cached_bank_body_digest_preserves_raw_future_words_and_checkpoint_storage() -> io::Result<()> {
+    let bytes = Arc::new(container());
+    let bank = SeBank::load_shared(1, "first source", Arc::clone(&bytes))?;
+    let same = SeBank::load_shared(1, "second label", Arc::clone(&bytes))?;
+    let checkpoint = bank.clone();
+    let raw = bank_body_raw_hash(bytes.as_slice());
+    assert_eq!(bank.bytes_sha256, raw);
+    assert_eq!(same.bytes_sha256, raw);
+    assert!(Arc::ptr_eq(&bank.bytes, &checkpoint.bytes));
+    let expected_hash_words: Vec<_> = raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_le_bytes(*word))
+        .collect();
+    let words = bank_future_words(bank);
+    assert_eq!(
+        words.get(4..12),
+        Some(expected_hash_words.as_slice()),
+        "future folding must keep the original raw-body SHA word order"
+    );
+    assert_eq!(
+        bank_future_words(same),
+        words,
+        "labels do not alter the source future"
+    );
+    assert_eq!(
+        bank_future_words(checkpoint),
+        words,
+        "a shared checkpoint keeps the exact future"
+    );
+    Ok(())
+}
+
+#[test]
+fn localized_bank_digest_refreshes_only_after_successful_atomic_admission() -> io::Result<()> {
+    let mut original = container();
+    for zone in [0x44, 0x64] {
+        original[zone..zone + 2].copy_from_slice(&(-1i16).to_le_bytes());
+    }
+    let mut bank = SeBank::load(1, "active source", original.clone())?;
+    let checkpoint = bank.clone();
+    let before = bank_future_words(bank.clone());
+    let mut missing_program = original.clone();
+    // Preserve the first requested program and omit the second. Preparation
+    // finds one replacement before refusing the remaining source admission.
+    missing_program[0x62..0x64].copy_from_slice(&0x60u16.to_le_bytes());
+    let missing_program = SeBank::load(1, "incomplete alternate", missing_program)?;
+    assert!(
+        bank.replace_voice_programs(&missing_program, &[0x20, 0x40])
+            .is_err()
+    );
+    assert!(Arc::ptr_eq(&bank.bytes, &checkpoint.bytes));
+    assert_eq!(bank.bytes(), original.as_slice());
+    assert_eq!(bank.bytes_sha256, checkpoint.bytes_sha256);
+    assert_eq!(bank_future_words(bank.clone()), before);
+
+    let mut alternate_bytes = original.clone();
+    alternate_bytes[0xa0..0xc0].fill(0x22);
+    let alternate = SeBank::load(1, "complete alternate", alternate_bytes)?;
+    assert_eq!(bank.replace_voice_programs(&alternate, &[0x70])?, 0);
+    assert_eq!(
+        bank_future_words(bank.clone()),
+        before,
+        "no replacement keeps the same cache"
+    );
+    assert_eq!(bank.replace_voice_programs(&alternate, &[0x20])?, 1);
+    assert!(!Arc::ptr_eq(&bank.bytes, &checkpoint.bytes));
+    assert_ne!(bank.bytes_sha256, checkpoint.bytes_sha256);
+    assert_eq!(bank.bytes_sha256, bank_body_raw_hash(bank.bytes()));
+    assert_eq!(
+        checkpoint.bytes_sha256,
+        bank_body_raw_hash(checkpoint.bytes())
+    );
+    assert_eq!(checkpoint.bytes(), original.as_slice());
+    assert_eq!(bank_future_words(checkpoint), before);
+    let expected_hash_words: Vec<_> = bank_body_raw_hash(bank.bytes())
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_le_bytes(*word))
+        .collect();
+    assert_eq!(
+        bank_future_words(bank.clone()).get(4..12),
+        Some(expected_hash_words.as_slice())
+    );
+
+    // Another legitimate replacement must refresh again, not reuse birth SHA.
+    let first_replacement = bank.bytes_sha256;
+    assert_eq!(bank.replace_voice_programs(&alternate, &[0x20])?, 1);
+    assert_ne!(bank.bytes_sha256, first_replacement);
+    assert_eq!(bank.bytes_sha256, bank_body_raw_hash(bank.bytes()));
+    Ok(())
+}
+
+#[test]
+#[ignore = "bounded immutable-bank hashing diagnostic; no timing assertion"]
+fn source_bank_digest_cache_probe() -> io::Result<()> {
+    use std::{hint::black_box, time::Instant};
+    const ITERATIONS: usize = 32;
+    let mut bytes = container();
+    bytes.resize(4 * 1024 * 1024 + 0x80, 0x11);
+    bytes[0x34..0x38].copy_from_slice(&(4 * 1024 * 1024u32).to_le_bytes());
+    let bank = SeBank::load(0, "four MiB immutable bank probe", bytes)?;
+    let raw = bank_body_raw_hash(bank.bytes());
+    assert_eq!(bank.bytes_sha256, raw);
+    let started = Instant::now();
+    for _ in 0..ITERATIONS {
+        black_box(bank_body_raw_hash(black_box(bank.bytes())));
+    }
+    let uncached = started.elapsed();
+    let started = Instant::now();
+    for _ in 0..ITERATIONS {
+        black_box(black_box(&bank).bytes_sha256);
+    }
+    let cached = started.elapsed();
+    let mut banks = SeBankSet::new();
+    banks.insert(bank);
+    let started = Instant::now();
+    for _ in 0..ITERATIONS {
+        banks.fold_future(&mut |word| {
+            black_box(word);
+        });
+    }
+    let folded = started.elapsed();
+    eprintln!(
+        "SE_BANK_DIGEST_PROBE bytes={} iterations={ITERATIONS} old_body_hash_us={} cached_body_lookup_us={} cached_full_future_us={}",
+        4 * 1024 * 1024 + 0x80,
+        uncached.as_micros(),
+        cached.as_micros(),
+        folded.as_micros(),
+    );
+    Ok(())
+}

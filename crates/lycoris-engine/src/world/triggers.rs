@@ -4,6 +4,12 @@ use super::{
 };
 use crate::wait::TriggerRecord;
 
+/// USA2F3448/2AB8E0: live animation attachment plus raw file read bits.
+/// Both script waits and battle lifecycle loading must accept ready status4.
+pub(super) fn animations_loading(world: &World) -> bool {
+    super::loading::animations_loading(world)
+}
+
 pub(super) fn check_trigger(host: &mut WorldHost<'_>, record: &mut TriggerRecord) -> Option<bool> {
     match record.kind {
         0x02 => {
@@ -78,15 +84,12 @@ fn background_animation(world: &mut World, record: TriggerRecord) -> Option<bool
             }
         }
     }
-    for (bit, kind) in [(0x0002u16, 1u32), (0x0004, 3), (0x0008, 5)] {
-        if record.flags & bit != 0 {
-            unowned(
-                world,
-                "session.trigger.background_rate_unowned",
-                "trigger type 10 flags 0x0002 / 0x0004 / 0x0008 (,) ask is working about kinds 1, 3 and 5 of the manager at background state+0x14EC, written by opcode 0x4d, which this session decodes only",
-            );
-            let _ = kind;
-            unowned_bit = true;
+    // USA2F3DFC/2F3E34/2F3E6C: background+14EC IsWorking(kind,
+    // maskFF,NULL,false). Unlike animation flag1, these manager checks
+    // ignore the resolved payload object, child flag and rate index.
+    for (bit, kind) in [(0x0002u16, 1u8), (0x0004, 3), (0x0008, 5)] {
+        if record.flags & bit != 0 && world.map.auto_rate.kind_is_working(kind) {
+            return Some(true);
         }
     }
     if record.flags & 0x0010 != 0 {
@@ -151,9 +154,27 @@ fn loading_mask(world: &mut World, record: &mut TriggerRecord) -> u16 {
             continue;
         }
 
-        if bit == 1 && world.talk_resources.is_loading(-1) {
+        if bit == 4 {
             owned_bits |= 1 << bit;
-            residual |= 1 << bit;
+            if animations_loading(world) {
+                residual |= 1 << bit;
+            }
+            continue;
+        }
+
+        let busy = match bit {
+            0 => Some(super::loading::vibration_loading(world)),
+            1 => Some(super::loading::dialogue_loading(world)),
+            2 => Some(super::loading::textures_loading(world)),
+            6 => super::loading::sound_loading(world),
+            9 => Some(super::loading::pafs_loading(world)),
+            _ => None,
+        };
+        if let Some(busy) = busy {
+            owned_bits |= 1 << bit;
+            if busy {
+                residual |= 1 << bit;
+            }
             continue;
         }
         if bit == 15
@@ -377,22 +398,28 @@ fn camera(world: &mut World, flags: u16) -> Option<bool> {
 
 fn map_change(world: &mut World, flags: u16) -> Option<bool> {
     match flags {
-        0 => {
-            world.note_once(
-                "session.trigger.game_mode_bit_assumed_clear",
-                "trigger type 9 flags 0 first holds on application+0x174 bit 0; no step0_00 instruction writes that bit — the byte's writers there are attach modeling (bit 4), change game mode (bits 2-3), opcode 0x68 (bit 1) and opcode 0xc5 (bits 2-3) — and its only writers are in step1_01 (,), the field/battle overlay a playback session never enters, so it is read as its power-on zero and the map change decides this wait"
-                    .to_owned(),
-                Some(0x03),
-            );
-
-            Some(world.map.transition.is_some())
-        }
-        1 => Some(world.map.time_transition.is_some()),
+        // USA 2F3D38..68: the application request is tested before the
+        // background manager's low-six-bit transition mode.
+        0 => Some(
+            world.application.flags_174 & 1 != 0
+                || world.background_mode_low6().is_some_and(|mode| mode != 0),
+        ),
+        // USA 2F3D70..8C: these bits are the pending time-change mode.
+        // A retained transition record is not this request byte.
+        1 => Some(world.application.flags_174 & 0x0c != 0),
 
         _ => Some(false),
     }
 }
 
 #[cfg(test)]
+#[path = "../../tests/unit/world/triggers/vibration_loading_tests.rs"]
+mod vibration_loading_tests;
+
+#[cfg(test)]
 #[path = "../../tests/unit/world/triggers/model_loading_tests.rs"]
 mod model_loading_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/triggers/background_rate_tests.rs"]
+mod background_rate_tests;

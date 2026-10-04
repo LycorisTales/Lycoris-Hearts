@@ -176,6 +176,7 @@ fn map_without_saf_composes_recursive_named_and_whole_background_visibility() ->
     node.parameters.rate_percent = 100.0;
     node.parameters.life = parameters::Life::Never;
     let mut assets = Assets(Arc::new(MapParticlePack {
+        camera_hierarchy: None,
         map: 6,
         source_address: "fixture/no-saf".into(),
         content_digest: "fixture".into(),
@@ -330,6 +331,7 @@ fn displayed_map_constructs_runs_once_and_releases_particles_on_transition() -> 
     node.parameters.life_param = 100.0;
     let mut assets = Assets {
         pack: Arc::new(MapParticlePack {
+            camera_hierarchy: None,
             map: 6,
             source_address: "fixture/3~0".to_owned(),
             content_digest: "fixture".to_owned(),
@@ -743,6 +745,7 @@ fn a_map_transition_renumbers_the_actor_trees_that_survive_it() -> io::Result<()
         }
     }
     let mut assets = Assets(Arc::new(MapParticlePack {
+        camera_hierarchy: None,
         map: 6,
         source_address: "fixture/3~0".to_owned(),
         content_digest: "fixture".to_owned(),
@@ -887,6 +890,7 @@ fn the_particle_sampler_is_handed_backgroundprocess_00287b1c_play_records() -> i
     impl Assets {
         fn pack() -> io::Result<Arc<MapParticlePack>> {
             Ok(Arc::new(MapParticlePack {
+                camera_hierarchy: None,
                 map: 501,
                 source_address: "fixture/3~0".into(),
                 content_digest: "fixture".into(),

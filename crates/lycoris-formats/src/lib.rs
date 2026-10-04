@@ -1,4 +1,7 @@
 //! Bounded, read-only binary and source access, independent of GUI/audio.
+pub mod apc;
+pub mod battle_sets;
+pub mod bcb;
 pub mod build;
 pub mod camera;
 pub mod camp_technique;

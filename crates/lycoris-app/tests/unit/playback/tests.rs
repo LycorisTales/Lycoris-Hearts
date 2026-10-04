@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "tests/native_room.rs"]
+mod native_room;
+
 #[path = "tests/debug_room.rs"]
 mod debug_room;
 #[path = "tests/guard_dialogue.rs"]
@@ -8,6 +11,7 @@ mod guard_dialogue;
 mod phonobox;
 #[path = "tests/playtest_bgm.rs"]
 mod playtest_bgm;
+#[cfg(feature = "step2-debug")]
 #[path = "tests/playtest_camp_use.rs"]
 mod playtest_camp_use;
 #[path = "tests/playtest_cursor.rs"]
@@ -343,6 +347,7 @@ fn real_native_title_request() -> io::Result<PlayRequest> {
         .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH USA source is required"))?;
     Ok(PlayRequest {
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: false,
         voice_source_2: None,
         primary_voice_source: None,
@@ -1846,6 +1851,7 @@ fn real_implicit_map_manifest_contains_501_actor_without_running_a_tick() -> io:
     for (file, script) in [(501, 1), (757, 2)] {
         let request = PlayRequest {
             dialogue_mode: Default::default(),
+            sound_output: 0,
             accuracy_preview: false,
             // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
             voice_source_2: None,
@@ -1920,6 +1926,7 @@ fn real_501_packet15_fades_jack_and_keeps_clive_opaque() -> io::Result<()> {
         .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH is required"))?;
     let request = PlayRequest {
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: false,
         // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
         voice_source_2: None,
@@ -1991,6 +1998,8 @@ fn placement(model_index: u32, disk: u32, position: [f32; 3]) -> ScenePlacement 
         world: [[0.0; 4]; 4],
     });
     ScenePlacement {
+        model_camera_binding: None,
+        object_registration: 0,
         actor: ActorId {
             index: model_index as u16,
             generation: 1,
@@ -2149,6 +2158,8 @@ fn map_only_animation_changes_the_presenters_content_word() {
     let scene = Arc::new(crate::picture_worker::map_scene_fixture(6, 1, 0, false));
     let mut packet = FramePacket {
         map: Some(MapPlacement {
+            renderer_constructor_flags_59d: None,
+            object_registration: 0,
             object_alphas: Vec::new(),
             map: 6,
             disk: 212,
@@ -2184,6 +2195,12 @@ fn map_only_animation_changes_the_presenters_content_word() {
     assert_eq!(layout, after_layout);
     assert!(packet.placements.is_empty());
     assert_eq!(packet.particle_content, 0);
+    let animated = packet.content_word();
+    packet.map.as_mut().unwrap().renderer_constructor_flags_59d = Some(0x09);
+    let born_off = packet.content_word();
+    assert_ne!(animated, born_off);
+    packet.map.as_mut().unwrap().renderer_constructor_flags_59d = Some(0x0b);
+    assert_ne!(born_off, packet.content_word());
 }
 
 #[test]
@@ -2192,6 +2209,8 @@ fn fog_uniforms_stay_out_of_content_but_the_baked_classification_does_not()
     let scene = Arc::new(crate::picture_worker::map_scene_fixture(6, 1, 0, false));
     let mut packet = FramePacket {
         map: Some(MapPlacement {
+            renderer_constructor_flags_59d: None,
+            object_registration: 0,
             object_alphas: Vec::new(),
             map: 6,
             disk: 212,
@@ -3060,6 +3079,7 @@ fn the_playback_clock_input_uses_the_console_counter_units() {
 fn both_playback_aspects_reach_the_engine_policy() {
     let mut request = PlayRequest {
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: false,
         // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
         voice_source_2: None,
@@ -3295,3 +3315,169 @@ fn a_rateless_timeline_falls_back_to_the_wall_clock() {
 
 #[path = "tests/item_pop.rs"]
 mod item_pop;
+
+#[test]
+fn startup_first_picture_receipt_admits_its_exact_tick_without_advancing_audio()
+-> Result<(), String> {
+    let sets = Arc::new(FrameBufferSets::new(3));
+    let clock = SampleClockTimeline::new(48_000, "held startup audio fixture".to_owned());
+    clock.publish(0); // Real held PCM has a constant logical picture position.
+    let timeline: SharedTimeline = Arc::new(Mutex::new(Box::new(clock.clone())));
+    let simulation = Arc::new(Mutex::new(crate::simulation_worker::SimulationStatus {
+        epoch: 17,
+        tick: Tick(1),
+        first_picture_pending: Some(Tick(1)),
+        first_picture_admission: Some((17, Tick(1))),
+        ..Default::default()
+    }));
+    let slot = PacketSlot::with_clock(
+        Arc::clone(&sets),
+        timeline,
+        Arc::clone(&simulation),
+        PictureSelector::default(),
+    );
+    let mut first = sets.acquire().ok_or("missing startup picture set")?;
+    first.epoch = 17;
+    first.tick = Tick(1);
+    assert!(
+        slot.publish(first, Instant::now() + Duration::from_secs(60))
+            .is_none()
+    );
+    assert_eq!(slot.newest_due_tick(), Some((17, Tick(1))));
+    let first = slot
+        .take()
+        .ok_or("the live first picture stayed behind held audio")?;
+    assert_eq!((first.epoch, first.tick), (17, Tick(1)));
+    sets.release(first);
+    assert_eq!(clock.position_frames(), Some(0));
+
+    // Once acknowledged, an ordinary next picture still needs real audio time.
+    {
+        let mut status = simulation
+            .lock()
+            .map_err(|_| "startup status fixture poisoned")?;
+        status.first_picture_pending = None;
+        status.first_picture_admission = None;
+        status.tick = Tick(2);
+    }
+    let mut next = sets.acquire().ok_or("missing ordinary picture set")?;
+    next.epoch = 17;
+    next.tick = Tick(2);
+    assert!(slot.publish(next, Instant::now()).is_none());
+    assert!(slot.newest_due_tick().is_none());
+    assert!(slot.take().is_none());
+    clock.publish(1600);
+    let next = slot
+        .take()
+        .ok_or("ordinary picture missing after its real audio credit")?;
+    assert_eq!(next.tick, Tick(2));
+    sets.release(next);
+
+    // A transition is a separate wait and must preserve its intervening fades.
+    {
+        let mut status = simulation
+            .lock()
+            .map_err(|_| "startup status fixture poisoned")?;
+        status.tick = Tick(3);
+        status.transition_picture_pending =
+            Some((Tick(3), crate::simulation_worker::TransitionPicture::FadeIn));
+        status.first_picture_admission = Some((17, Tick(1))); // Retired receipt is harmless.
+    }
+    let mut transition = sets.acquire().ok_or("missing transition picture set")?;
+    transition.epoch = 17;
+    transition.tick = Tick(3);
+    assert!(slot.publish(transition, Instant::now()).is_none());
+    assert!(slot.take().is_none());
+    clock.publish(2400);
+    let transition = slot
+        .take()
+        .ok_or("transition missing at its real audio boundary")?;
+    assert_eq!(transition.tick, Tick(3));
+    sets.release(transition);
+    assert_eq!(slot.dropped(), 0);
+    assert_eq!(sets.free_sets(), 3);
+    Ok(())
+}
+
+#[test]
+fn stale_first_picture_receipts_do_not_authorize_a_matching_numeric_tick() -> Result<(), String> {
+    let sets = Arc::new(FrameBufferSets::new(3));
+    let clock = SampleClockTimeline::new(48_000, "stale startup receipt fixture".to_owned());
+    clock.publish(0);
+    let timeline: SharedTimeline = Arc::new(Mutex::new(Box::new(clock)));
+    let simulation = Arc::new(Mutex::new(crate::simulation_worker::SimulationStatus {
+        epoch: 8,
+        tick: Tick(1),
+        first_picture_pending: Some(Tick(1)),
+        ..Default::default()
+    }));
+    let slot = PacketSlot::with_clock(
+        Arc::clone(&sets),
+        timeline,
+        Arc::clone(&simulation),
+        PictureSelector::default(),
+    );
+    let mut first = sets.acquire().ok_or("missing stale-receipt picture set")?;
+    first.epoch = 8;
+    first.tick = Tick(1);
+    assert!(slot.publish(first, Instant::now()).is_none());
+
+    for receipt in [
+        None,
+        Some((7, Tick(1))),
+        Some((8, Tick(0))),
+        Some((8, Tick(2))),
+    ] {
+        simulation
+            .lock()
+            .map_err(|_| "receipt status fixture poisoned")?
+            .first_picture_admission = receipt;
+        assert!(slot.newest_due_tick().is_none());
+        assert!(
+            slot.take().is_none(),
+            "stale receipt {receipt:?} admitted the packet"
+        );
+    }
+    {
+        let mut status = simulation
+            .lock()
+            .map_err(|_| "receipt status fixture poisoned")?;
+        status.first_picture_admission = Some((8, Tick(1)));
+        status.tick = Tick(2);
+    }
+    assert!(
+        slot.take().is_none(),
+        "the simulation already left the held tick"
+    );
+    {
+        let mut status = simulation
+            .lock()
+            .map_err(|_| "receipt status fixture poisoned")?;
+        status.tick = Tick(1);
+        status.epoch = 9;
+    }
+    assert!(slot.take().is_none(), "a new epoch reused the old receipt");
+    {
+        let mut status = simulation
+            .lock()
+            .map_err(|_| "receipt status fixture poisoned")?;
+        status.epoch = 8;
+        status.first_picture_pending = None;
+    }
+    assert!(
+        slot.take().is_none(),
+        "a retired pending hold reused its receipt"
+    );
+    simulation
+        .lock()
+        .map_err(|_| "receipt status fixture poisoned")?
+        .first_picture_pending = Some(Tick(1));
+    let first = slot
+        .take()
+        .ok_or("current exact worker receipt was not admitted")?;
+    assert_eq!((first.epoch, first.tick), (8, Tick(1)));
+    sets.release(first);
+    assert_eq!(slot.dropped(), 0);
+    assert_eq!(sets.free_sets(), 3);
+    Ok(())
+}

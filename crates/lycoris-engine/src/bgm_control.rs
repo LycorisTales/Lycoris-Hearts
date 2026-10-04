@@ -3,14 +3,16 @@
 
 use crate::bgm_source::{BgmBoundary, BgmBoundaryKind, BgmToken};
 use crate::camera_runtime::r5900;
-use std::{fmt, mem};
+use std::{fmt, io, mem};
 
 pub const MUSIC_COUNT: u32 = 134;
 pub const MUSIC_DISK_BASE: u32 = 41;
 pub const MUSIC_MASTER_VOLUME: i32 = 0x4000;
 pub const PLAYBACK_RAMP_TARGET: i32 = 127;
 pub const PLAYBACK_RAMP_DIVISOR: i32 = 128;
-pub const MAX_BGM_COMMANDS: usize = 32;
+// One native FadeoutAllSE can publish sixty independent handle operations.
+// Music and the query/room tail retain the same ordered producer queue.
+pub const MAX_BGM_COMMANDS: usize = 128;
 pub const MAX_BGM_EFFECTS: usize = 32;
 pub const MAX_BGM_RETIRED: usize = 32;
 
@@ -246,6 +248,7 @@ pub struct BgmOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BgmSourceCommand {
+    Sound(crate::native_sound::NativeSoundCommand),
     EnsurePrepared {
         token: BgmToken,
         music: u32,
@@ -293,6 +296,7 @@ pub struct StampedBgmSourceCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BgmReceiptKind {
+    Sound(crate::native_sound::NativeSoundReceipt),
     Prepared { music: u32 },
     RequestAdmission { accepted: bool },
     PlayReply { handle: i32 },
@@ -429,6 +433,9 @@ pub struct BgmControlSnapshot {
     pub master: i32,
     pub reset_id: u64,
     pub manager: BgmEeManagerSnapshot,
+    /// The same CSoundManager task/busy bytes arbitrate music and room work.
+    /// None keeps providers without the USA IOP witnesses explicitly separate.
+    pub sound: Option<crate::native_sound::NativeSoundControl>,
     pub bank_tokens: [Option<BgmToken>; 3],
     pub pending_token: Option<BgmToken>,
     pub pending_origin: BgmOrigin,
@@ -502,6 +509,7 @@ impl BgmController {
                     returned_played: 0,
                     published_played: 0,
                 },
+                sound: None,
                 bank_tokens: [None; 3],
                 pending_token: None,
                 pending_origin: BgmOrigin::default(),
@@ -578,11 +586,202 @@ impl BgmController {
     /// the distinct native PushMusic call; duplicating it here rewinds music.
     pub fn stack(
         &mut self,
-        _pushed: bool,
-        _fade: u32,
-        _origin: BgmOrigin,
+        pushed: bool,
+        fade: u32,
+        origin: BgmOrigin,
     ) -> Result<BgmCommandOutcome, BgmUnsupported> {
-        Ok(BgmCommandOutcome::Ignored)
+        if self.state.sound.is_none() {
+            return Ok(BgmCommandOutcome::Ignored);
+        }
+        self.sound_request(origin, |sound, _, _| {
+            Ok((true, sound.stack(pushed, fade as u16)))
+        })
+    }
+
+    pub fn install_sound(
+        &mut self,
+        profile: crate::native_sound::NativeSoundProfile,
+    ) -> Result<(), BgmUnsupported> {
+        if self.state.sound.is_some() || self.state.last_boundary.iop_frame != 0 {
+            return Err(unsupported(
+                "native sound installs only at its qualified initial cut",
+            ));
+        }
+        self.state.sound = Some(crate::native_sound::NativeSoundControl::new(profile));
+        Ok(())
+    }
+    pub fn has_native_sound(&self) -> bool {
+        self.state.sound.is_some()
+    }
+    /// CheckLoading2F353C/2F3568 reads RadiSound+E0 and68, not the
+    /// separate SoundManager+110 task. No native sound owner is unknown.
+    pub fn sound_loading(&self) -> Option<bool> {
+        self.state
+            .sound
+            .as_ref()
+            .map(|sound| sound.pending_room != -1 || self.state.phase != BgmPhase::Idle)
+    }
+    pub fn stage_sound_bank_load(
+        &mut self,
+        source: crate::native_sound::NativeBankLoad,
+    ) -> Result<bool, BgmUnsupported> {
+        self.state
+            .sound
+            .as_mut()
+            .ok_or_else(|| unsupported("bank loading requires the qualified native sound driver"))?
+            .stage_bank_load(source)
+            .map_err(|error| unsupported(error.to_string()))
+    }
+    pub fn take_completed_sound_bank_load(
+        &mut self,
+    ) -> Option<crate::native_sound::NativeBankLoad> {
+        self.state.sound.as_mut()?.take_completed_bank_load()
+    }
+    pub fn has_sound_source(&self, token: u64) -> bool {
+        self.state.sound.as_ref().is_some_and(|sound| {
+            sound
+                .rows
+                .iter()
+                .flatten()
+                .any(|row| row.spatial_token == Some(token))
+        })
+    }
+    pub fn sound_distance_curve(&self) -> Option<[i16; 4]> {
+        self.state.sound.as_ref().map(|sound| sound.distance_curve)
+    }
+    pub fn set_sound_play_gate(&mut self, value: u8) {
+        if let Some(sound) = &mut self.state.sound {
+            sound.play_gate = value;
+        }
+    }
+    pub fn sound_bound_reverb(&self) -> Option<u8> {
+        self.state.sound.as_ref().map(|sound| sound.bound_reverb)
+    }
+    pub fn set_sound_bound_reverb(&mut self, value: u8) {
+        if let Some(sound) = &mut self.state.sound {
+            sound.bound_reverb = value;
+        }
+    }
+    pub fn request_room(
+        &mut self,
+        room: u8,
+        origin: BgmOrigin,
+    ) -> Result<BgmCommandOutcome, BgmUnsupported> {
+        self.sound_request(origin, |sound, _, _| {
+            sound.request_room(room);
+            Ok((true, Vec::new()))
+        })
+    }
+    pub fn set_sound_output(
+        &mut self,
+        mode: u8,
+        origin: BgmOrigin,
+    ) -> Result<BgmCommandOutcome, BgmUnsupported> {
+        if self
+            .state
+            .sound
+            .as_ref()
+            .is_some_and(|sound| sound.speaker_mode == mode)
+        {
+            return Ok(BgmCommandOutcome::Ignored);
+        }
+        self.sound_request(origin, |sound, _, _| {
+            Ok((true, sound.set_speaker_mode(mode)))
+        })
+    }
+    pub fn request_se(
+        &mut self,
+        request: crate::native_sound::NativeSePlay,
+        origin: BgmOrigin,
+    ) -> Result<BgmCommandOutcome, BgmUnsupported> {
+        self.sound_request(origin, |sound, task, disabled| {
+            sound.play(request, task, disabled)
+        })
+    }
+    pub fn stop_se(
+        &mut self,
+        key: u32,
+        mask: u32,
+        fade: u32,
+        origin: BgmOrigin,
+    ) -> Result<BgmCommandOutcome, BgmUnsupported> {
+        self.sound_request(origin, |sound, _, disabled| {
+            Ok((
+                true,
+                if disabled {
+                    Vec::new()
+                } else {
+                    sound.stop(key, mask, fade as u16)
+                },
+            ))
+        })
+    }
+    pub fn spatial_se(
+        &mut self,
+        value: crate::world::audio::SpatialVolume,
+        origin: BgmOrigin,
+    ) -> Result<BgmCommandOutcome, BgmUnsupported> {
+        self.sound_request(origin, |_, _, disabled| {
+            Ok((
+                true,
+                if disabled {
+                    Vec::new()
+                } else {
+                    vec![crate::native_sound::NativeSoundCommand::Spatial(value)]
+                },
+            ))
+        })
+    }
+    pub fn stop_se_bank(
+        &mut self,
+        bank: i32,
+        fade: u32,
+        origin: BgmOrigin,
+    ) -> Result<BgmCommandOutcome, BgmUnsupported> {
+        self.sound_request(origin, |sound, _, disabled| {
+            Ok((
+                true,
+                if disabled {
+                    Vec::new()
+                } else {
+                    sound.stop_bank(bank, fade as u16)
+                },
+            ))
+        })
+    }
+    fn sound_request(
+        &mut self,
+        origin: BgmOrigin,
+        request: impl FnOnce(
+            &mut crate::native_sound::NativeSoundControl,
+            u8,
+            bool,
+        )
+            -> io::Result<(bool, Vec<crate::native_sound::NativeSoundCommand>)>,
+    ) -> Result<BgmCommandOutcome, BgmUnsupported> {
+        let mut candidate = self.clone();
+        candidate.state.last_boundary = candidate.state.last_boundary.with_ee_tick(origin.tick);
+        candidate.state.last_boundary.kind = BgmBoundaryKind::Command;
+        let sound = candidate
+            .state
+            .sound
+            .as_mut()
+            .ok_or_else(|| unsupported("native room/SE driver is not source-qualified"))?;
+        let (accepted, commands) = request(
+            sound,
+            candidate.state.manager.task,
+            candidate.state.manager.disabled,
+        )
+        .map_err(|error| unsupported(error.to_string()))?;
+        for command in commands {
+            candidate.command(origin, BgmSourceCommand::Sound(command))?;
+        }
+        *self = candidate;
+        Ok(if accepted {
+            BgmCommandOutcome::Accepted
+        } else {
+            BgmCommandOutcome::Refused
+        })
     }
 
     pub fn request(
@@ -838,6 +1037,36 @@ impl BgmController {
         candidate.state.last_boundary = boundary;
         candidate.ramp_step(sync_count)?;
         candidate.run_phase(selected_clock_word)?;
+        if let Some(sound) = candidate.state.sound.as_mut() {
+            let commands = sound.sync_bank_load(&mut candidate.state.manager.task);
+            let origin = BgmOrigin {
+                session: 1,
+                tick: boundary.ee_tick,
+                order: u32::MAX,
+                serial: 0,
+            };
+            for command in commands {
+                candidate.command(origin, BgmSourceCommand::Sound(command))?;
+            }
+        }
+        if let Some(sound) = candidate.state.sound.as_mut() {
+            let commands = sound
+                .run_room(
+                    &mut candidate.state.manager.task,
+                    candidate.state.manager.busy,
+                    candidate.state.manager.disabled,
+                )
+                .map_err(|error| unsupported(error.to_string()))?;
+            let origin = BgmOrigin {
+                session: 1,
+                tick: boundary.ee_tick,
+                order: u32::MAX,
+                serial: 0,
+            };
+            for command in commands {
+                candidate.command(origin, BgmSourceCommand::Sound(command))?;
+            }
+        }
         *self = candidate;
         Ok(self.take_step())
     }
@@ -1187,6 +1416,8 @@ impl BgmController {
                 self.state.manager.slots[index].play_command = Some(serial);
             }
             return Ok(()); // Native task dispatch exits before the query tail.
+        } else if matches!(self.state.manager.task, 4 | 9) && self.state.sound.is_some() {
+            return Ok(());
         } else if self.state.manager.task != 0 {
             return Err(unsupported("BGM manager task is unqualified"));
         }
@@ -1312,6 +1543,14 @@ impl BgmController {
         origin: BgmOrigin,
         command: BgmSourceCommand,
     ) -> Result<u64, BgmUnsupported> {
+        self.command_at_boundary(origin, command, self.state.last_boundary)
+    }
+    fn command_at_boundary(
+        &mut self,
+        origin: BgmOrigin,
+        command: BgmSourceCommand,
+        boundary: BgmBoundary,
+    ) -> Result<u64, BgmUnsupported> {
         if self.state.commands.len() == MAX_BGM_COMMANDS {
             return Err(unsupported("BGM command capacity reached"));
         }
@@ -1319,7 +1558,7 @@ impl BgmController {
         self.state.commands.push(StampedBgmSourceCommand {
             serial,
             origin,
-            boundary: self.state.last_boundary,
+            boundary,
             command,
         });
         Ok(serial)
@@ -1376,6 +1615,9 @@ impl BgmController {
         candidate.state.active_bank = -1;
         candidate.state.phase = BgmPhase::Idle;
         candidate.state.bank2_owns = false;
+        if let Some(sound) = &mut candidate.state.sound {
+            sound.reset_radi_sound();
+        }
         let mut ramp = candidate.ramp();
         ramp.elapsed = -1.0;
         candidate.state.ramp = ramp.into();
@@ -1391,20 +1633,103 @@ fn bank_index(bank: i32) -> Option<usize> {
 
 impl BgmController {
     pub fn observe(&mut self, receipts: &[BgmReceipt]) -> Result<(), BgmReceiptError> {
+        self.observe_with_scope(receipts, None)
+    }
+    /// Consume source receipts at this Run's already-admitted joined cut.
+    /// Receipt lineage stays unchanged; only commands newly emitted by an EE
+    /// callback (such as a pending Stop after Play) belong to this consumer.
+    pub(crate) fn observe_in_run(
+        &mut self,
+        receipts: &[BgmReceipt],
+        consumer: BgmBoundary,
+    ) -> Result<(), BgmReceiptError> {
+        if consumer.kind != BgmBoundaryKind::Sound
+            || consumer.ee_tick < self.state.last_boundary.ee_tick
+            || consumer.iop_frame < self.state.last_boundary.iop_frame
+            || consumer.service_serial < self.state.last_boundary.service_serial
+        {
+            return Err(receipt_error(
+                "BGM observation consumer is not a current joined Run",
+            ));
+        }
+        self.observe_with_scope(receipts, Some(consumer))
+    }
+    fn observe_with_scope(
+        &mut self,
+        receipts: &[BgmReceipt],
+        consumer: Option<BgmBoundary>,
+    ) -> Result<(), BgmReceiptError> {
         if receipts.len() > 128 {
             return Err(receipt_error("BGM receipt batch capacity reached"));
         }
         let mut candidate = self.clone();
         for receipt in receipts {
-            candidate.observe_one(receipt)?;
+            if let Some(consumer) = consumer
+                && (receipt.boundary.ee_tick > consumer.ee_tick
+                    || receipt.boundary.iop_frame > consumer.iop_frame
+                    || receipt.boundary.service_serial > consumer.service_serial
+                    || receipt.boundary.iop_frame < candidate.state.last_boundary.iop_frame)
+            {
+                return Err(receipt_error(
+                    "BGM receipt is outside its joined observation scope",
+                ));
+            }
+            candidate.observe_one(receipt, consumer)?;
+        }
+        // Do not move the EE cursor before consuming the batch: several held
+        // callbacks can share the earlier EE tick and ordered source credits.
+        if let Some(consumer) = consumer {
+            candidate.state.last_boundary = consumer;
         }
         candidate.state.validate()?;
         *self = candidate;
         Ok(())
     }
-    fn observe_one(&mut self, receipt: &BgmReceipt) -> Result<(), BgmReceiptError> {
+    fn observe_one(
+        &mut self,
+        receipt: &BgmReceipt,
+        consumer: Option<BgmBoundary>,
+    ) -> Result<(), BgmReceiptError> {
         if receipt.serial <= self.state.last_receipt {
             return Err(receipt_error("BGM duplicate or unordered receipt"));
+        }
+        if let BgmReceiptKind::Sound(sound_receipt) = &receipt.kind {
+            if receipt.boundary.ee_tick < self.state.last_boundary.ee_tick
+                || receipt.boundary.service_serial < self.state.last_boundary.service_serial
+                || receipt.command_serial.is_none()
+            {
+                return Err(receipt_error(
+                    "native sound callback boundary or producer is invalid",
+                ));
+            }
+            let sound = self
+                .state
+                .sound
+                .as_mut()
+                .ok_or_else(|| receipt_error("native sound callback has no qualified owner"))?;
+            let commands = sound
+                .observe(sound_receipt)
+                .map_err(|error| receipt_error(error.to_string()))?;
+            self.state.last_boundary = receipt.boundary;
+            self.state.last_receipt = receipt.serial;
+            let boundary = match consumer {
+                Some(consumer) => BgmBoundary {
+                    kind: BgmBoundaryKind::Command,
+                    ..consumer
+                },
+                None => receipt.boundary,
+            };
+            let origin = BgmOrigin {
+                session: 1,
+                tick: boundary.ee_tick,
+                order: u32::MAX,
+                serial: 0,
+            };
+            for command in commands {
+                self.command_at_boundary(origin, BgmSourceCommand::Sound(command), boundary)
+                    .map_err(|error| receipt_error(error.to_string()))?;
+            }
+            return Ok(());
         }
         let slot_index = self
             .state
@@ -1456,6 +1781,7 @@ impl BgmController {
             ));
         }
         match &receipt.kind {
+            BgmReceiptKind::Sound(_) => unreachable!("native sound callback handled above"),
             BgmReceiptKind::Prepared { music } => {
                 let index = self
                     .state
@@ -1661,6 +1987,19 @@ impl BgmControlSnapshot {
             + self.retired.capacity() * mem::size_of::<BgmToken>()
             + self.commands.capacity() * mem::size_of::<StampedBgmSourceCommand>()
             + self.effects.capacity() * mem::size_of::<StampedBgmEffect>()
+            + self.sound.as_ref().map_or(0, |sound| {
+                sound
+                    .retained_bytes()
+                    .saturating_sub(mem::size_of_val(sound))
+            })
+            + self
+                .commands
+                .iter()
+                .map(|command| match &command.command {
+                    BgmSourceCommand::Sound(sound) => sound.retained_bytes(),
+                    _ => 0,
+                })
+                .sum::<usize>()
     }
     pub fn validate(&self) -> Result<(), BgmReceiptError> {
         if self.profile.version != 1
@@ -1712,7 +2051,8 @@ impl BgmControlSnapshot {
             || (self.manager.slots.is_empty() && self.manager.selected_slot != -1)
             || (!self.manager.slots.is_empty()
                 && !(0..self.manager.slots.len() as i32).contains(&self.manager.selected_slot))
-            || !matches!(self.manager.task, 0 | 3 | 7)
+            || !(matches!(self.manager.task, 0 | 3 | 7)
+                || matches!(self.manager.task, 4 | 9) && self.sound.is_some())
         {
             return Err(receipt_error(
                 "BGM snapshot manager slots/counts/task are invalid",
@@ -1805,8 +2145,22 @@ impl BgmControlSnapshot {
                 ));
             }
         }
-        if self.manager.task != 0 && self.manager.slots.is_empty() {
+        if let Some(sound) = &self.sound {
+            sound
+                .validate()
+                .map_err(|error| receipt_error(error.to_string()))?;
+        }
+        if !matches!(self.manager.task, 0 | 4 | 9) && self.manager.slots.is_empty() {
             return Err(receipt_error("BGM snapshot task has no slot"));
+        }
+        if self.manager.task == 4
+            && self.sound.as_ref().is_none_or(|sound| {
+                sound
+                    .bank_transfer
+                    .is_none_or(|transfer| !matches!(transfer.stage, 2 | 3))
+            })
+        {
+            return Err(receipt_error("sound task4 has no admitted ReadyData owner"));
         }
         if let Some(query) = &self.manager.query {
             if query.command_serial == 0
@@ -1845,6 +2199,10 @@ impl BgmControlSnapshot {
     pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
         word(0x4247_4d43);
         word(1);
+        if let Some(sound) = &self.sound {
+            word(0x534E_4443);
+            sound.fold_digest(word);
+        }
         word(self.profile.version);
         word(u32::from(self.profile.manager_disabled));
         word(self.profile.ring_bytes);
@@ -1983,6 +2341,10 @@ impl BgmControlSnapshot {
 impl BgmSourceCommand {
     pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
         match self {
+            Self::Sound(sound) => {
+                word(7);
+                sound.fold_digest(word);
+            }
             Self::EnsurePrepared { token, music } => {
                 word(0);
                 token.fold_digest(word);
@@ -2041,7 +2403,7 @@ impl BgmSourceCommand {
             | Self::Push { token, .. }
             | Self::QueryPlayed { token, .. }
             | Self::RequestLiveness { token, .. } => Some(*token),
-            Self::SetRegister { .. } => None,
+            Self::SetRegister { .. } | Self::Sound(_) => None,
         }
     }
 }
@@ -2114,3 +2476,7 @@ fn fold_token(value: Option<BgmToken>, word: &mut dyn FnMut(u32)) {
 #[cfg(test)]
 #[path = "../tests/unit/bgm_control/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/bgm_control/observation_scope_tests.rs"]
+mod observation_scope_tests;

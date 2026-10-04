@@ -167,6 +167,20 @@ pub trait PreparedGroundSource {
         to: NativeQuad,
     ) -> io::Result<Option<crate::movement::CrossSegment>>;
     fn runtime(&self) -> io::Result<Option<field_landscape::Runtime>>;
+    /// USA294284: the attached RLF object's immediate parent Y, provided
+    /// that parent is itself attached. This is distinct from a DNAL query.
+    fn water_surface_height(&mut self, _group: u8) -> io::Result<Option<f32>> {
+        Err(gap(
+            "prepared source does not own the water surface hierarchy",
+        ))
+    }
+    /// CLandscapeLineIterator's group/edge order over this exact prepared RLF
+    /// incarnation. Origins/attributes use retained native group state.
+    fn battle_lines(&mut self) -> io::Result<Vec<crate::combat::movement::LandscapeLine>> {
+        Err(gap(
+            "prepared source does not own battlefield line iteration",
+        ))
+    }
 }
 
 pub struct VacantGroundSource {
@@ -211,6 +225,12 @@ impl PreparedGroundSource for VacantGroundSource {
     }
     fn runtime(&self) -> io::Result<Option<field_landscape::Runtime>> {
         Ok(None)
+    }
+    fn water_surface_height(&mut self, _group: u8) -> io::Result<Option<f32>> {
+        Ok(None)
+    }
+    fn battle_lines(&mut self) -> io::Result<Vec<crate::combat::movement::LandscapeLine>> {
+        Ok(Vec::new())
     }
 }
 
@@ -299,6 +319,36 @@ impl PreparedFallGround {
 
     pub fn query_state(&self) -> &BackgroundQueryState {
         &self.query
+    }
+
+    pub fn water_surface_height(&mut self, group: u8) -> io::Result<Option<f32>> {
+        if self.failed {
+            return Err(gap("ground transaction contains a refused query"));
+        }
+        let result = self.source.water_surface_height(group).and_then(|height| {
+            if height.is_some_and(|height| !height.is_finite()) {
+                Err(gap("water surface height is nonfinite"))
+            } else {
+                Ok(height)
+            }
+        });
+        self.failed |= result.is_err();
+        result
+    }
+
+    pub fn battle_lines(&mut self) -> io::Result<Vec<crate::combat::movement::LandscapeLine>> {
+        if self.failed {
+            return Err(gap("ground transaction contains a refused query"));
+        }
+        let result = self.source.battle_lines().and_then(|lines| {
+            if lines.len() > crate::combat::movement::MAX_BATTLE_LINES {
+                Err(gap("prepared battlefield line budget exceeded"))
+            } else {
+                Ok(lines)
+            }
+        });
+        self.failed |= result.is_err();
+        result
     }
 
     pub fn validate(&self, world: &World, actor: ActorId) -> io::Result<()> {

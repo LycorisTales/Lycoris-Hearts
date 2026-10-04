@@ -13,7 +13,7 @@ impl World {
             ));
         }
         self.persons.assets = assets.person_schedule_assets()?;
-        let _ = assets.chara_put_groups()?;
+        self.prepare_field_chara_put_manager(assets)?;
         let seed = self.session_seed.as_ref().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -46,6 +46,7 @@ impl World {
         self.initialize_person_records();
         self.policy.hero_loaded_at_entry = true;
 
+        self.initialize_ground_water_resources(assets)?;
         self.initialize_field_effect_resources(assets)?;
         self.hero_loading(assets)?;
         self.settle_entry_shared_models(assets)?;
@@ -81,6 +82,7 @@ impl World {
         map_change::resume_field_initializer(self, map);
         let _ = map_change::setting_map_with_init_suppressed(self, assets, 7, true)?;
         self.reset_native_field_placement(assets)?;
+        self.chara_put_manager.register();
         self.field_active = true;
         self.resume_field_step3_after_attachment();
         self.battle_transition.native_reset_parameter_ready = ordinary_boot;
@@ -126,12 +128,14 @@ impl World {
             return self.enter_native_field(assets);
         }
         self.persons.assets = assets.person_schedule_assets()?;
-        let _ = assets.chara_put_groups()?;
+        self.prepare_field_chara_put_manager(assets)?;
         self.initialize_person_records();
         self.policy.hero_loaded_at_entry = true;
+        self.initialize_ground_water_resources(assets)?;
         self.initialize_field_effect_resources(assets)?;
         self.hero_loading(assets)?;
         self.settle_entry_shared_models(assets)?;
+        self.chara_put_manager.register();
         self.field_active = true;
         self.battle_transition.native_reset_parameter_ready = ordinary_boot;
         Ok(())

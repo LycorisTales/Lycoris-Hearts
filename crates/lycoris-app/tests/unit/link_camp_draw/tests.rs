@@ -33,6 +33,22 @@ fn actual_usa_link_child_uses_source_art_and_name_packets() -> io::Result<()> {
     link.equipped_ids[0] = 1;
     link.tick_animation(9.0);
     menu.link = Some(link);
+    let mut flags = lycoris_engine::flags::EventFlags::from_words([0; 256]);
+    flags.set(1715, true); // Native slot0's eight-bit equipped ID is1.
+    assert!(menu.run_native_cursor(&textures.cursor_layout, false, 1.0));
+    let initial_position = menu.native_cursor.draw_position().unwrap();
+    let mut initial_cursor = (Vec::new(), Vec::new(), Vec::new());
+    crate::camp_cursor_draw::draw(
+        &mut initial_cursor.0,
+        &mut initial_cursor.1,
+        &textures,
+        None,
+        &menu,
+        None,
+        view::DisplayMode::FourThree,
+        &mut initial_cursor.2,
+    )?;
+    assert!(!initial_cursor.0.is_empty());
     let mut navi = (Vec::new(), Vec::new(), Vec::new());
     let navi_count = draw(
         &mut navi.0,
@@ -51,7 +67,44 @@ fn actual_usa_link_child_uses_source_art_and_name_packets() -> io::Result<()> {
         navi_count > 0 && !navi.1.is_empty(),
         "Navi source PAF and pages should draw"
     );
-    menu.link.as_mut().unwrap().slot = 1;
+    menu.link
+        .as_mut()
+        .unwrap()
+        .run_input(lycoris_engine::pad::UP, &mut flags)
+        .unwrap();
+    assert_eq!(menu.link.as_ref().unwrap().slot, 1);
+    // The Link child owns the stop userdata; the common Camp cursor owns
+    // the six-frame movement and paints its feather/orbit separately.
+    assert!(menu.run_native_cursor(&textures.cursor_layout, false, 1.0));
+    assert_eq!(menu.native_cursor.draw_position(), Some(initial_position));
+    assert!(menu.native_cursor.moving());
+    for _ in 0..6 {
+        assert!(menu.run_native_cursor(&textures.cursor_layout, false, 1.0));
+    }
+    let selected_target = textures
+        .cursor_layout
+        .point_object(
+            &menu,
+            lycoris_engine::world::game_mode::CampCursorPoint::LinkNavi(1),
+            false,
+        )
+        .unwrap()
+        .target()
+        .unwrap();
+    assert_eq!(menu.native_cursor.draw_position(), Some(selected_target));
+    assert_ne!(initial_position, selected_target);
+    assert!(!menu.native_cursor.moving());
+    let mut moved_cursor = (Vec::new(), Vec::new(), Vec::new());
+    crate::camp_cursor_draw::draw(
+        &mut moved_cursor.0,
+        &mut moved_cursor.1,
+        &textures,
+        None,
+        &menu,
+        None,
+        view::DisplayMode::FourThree,
+        &mut moved_cursor.2,
+    )?;
     let mut moved = (Vec::new(), Vec::new(), Vec::new());
     draw(
         &mut moved.0,
@@ -66,12 +119,18 @@ fn actual_usa_link_child_uses_source_art_and_name_packets() -> io::Result<()> {
         None,
         &mut moved.2,
     )?;
-    assert_ne!(
-        navi.0, moved.0,
-        "native cursor PAF must move between Navi slots"
+    assert!(
+        initial_cursor.0 != moved_cursor.0,
+        "the shared native cursor art must move between sourced Navi stops"
     );
-    menu.link.as_mut().unwrap().slot = 0;
-    menu.link.as_mut().unwrap().equipped_ids[0] = 0;
+    flags.set(1715, false);
+    menu.link
+        .as_mut()
+        .unwrap()
+        .run_input(lycoris_engine::pad::LEFT, &mut flags)
+        .unwrap();
+    assert_eq!(menu.link.as_ref().unwrap().slot, 0);
+    assert_eq!(menu.link.as_ref().unwrap().equipped_ids[0], 0);
     let mut unnamed = (Vec::new(), Vec::new(), Vec::new());
     draw(
         &mut unnamed.0,

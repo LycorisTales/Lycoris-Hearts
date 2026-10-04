@@ -15,6 +15,7 @@ pub fn prepare(source: &dyn AssetSource, number: u8) -> io::Result<Option<TaskAr
         2 => (28, 3),
         3 => (30, 5),
         4 => (29, 4),
+        5 => (31, 6),
         _ => return Ok(None),
     };
     let disk_index = DiskIndex(disk);

@@ -129,3 +129,21 @@ fn retained_publication_origin_preserves_request_order_and_rejects_overflow() {
     assert!(translate_publication(&p, u64::MAX).is_err());
     assert_eq!(p.tick, 3);
 }
+
+#[test]
+fn sound_delivery_translation_preserves_credit_pcm_and_logical_controller() -> io::Result<()> {
+    let original = crate::bgm_output::tests::sound_batch(1, 1, 3, [17, -23], Some([29, -31]));
+    let translated = translate_bgm_batch_for_delivery(&original, 100, 7)?;
+    assert_eq!(translated.ee_tick, 103);
+    assert_eq!(translated.sound_output.as_ref().unwrap().ee_tick, 103);
+    assert_eq!(translated.sound_output.as_ref().unwrap().service_serial, 1);
+    assert_eq!(translated.sound_output.as_ref().unwrap().iop_frame, 1);
+    assert_eq!(
+        translated.sound_output.as_ref().unwrap().sha256,
+        original.sound_output.as_ref().unwrap().sha256
+    );
+    assert_eq!(translated.control, original.control);
+    assert!(translate_bgm_batch_for_delivery(&original, u64::MAX, 7).is_err());
+    assert_eq!(original.sound_output.as_ref().unwrap().ee_tick, 3);
+    Ok(())
+}

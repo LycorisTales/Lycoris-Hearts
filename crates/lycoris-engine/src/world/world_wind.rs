@@ -76,13 +76,14 @@ impl World {
             };
         }
         if let Some(pack) = self.map_wind.pack.as_ref() {
-            assets.sample_map_wind(
+            assets.sample_map_wind_with_root(
                 pack,
                 self.map.animation.evaluated_frame(),
                 self.map.background_phase()?,
                 &mut self.map_wind.locals,
                 &mut self.map_wind.euler,
                 &mut self.map_wind.winds,
+                self.map.root_position_before_animation(),
             )?;
         }
         Ok(())

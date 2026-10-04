@@ -13,13 +13,16 @@
 //!
 //! Summing. Voices add into a signed 32-bit accumulator and the block is
 //! clamped once, at the end, into `i16`. The SPU2 sums its 24 voices per core
-//! the same way before the core's master volume; this port has no master
-//! volume, no wet return and no core-to-core routing, and
+//! the same way before the core's master volume. `render_buses` exposes the
+//! two physical wet inputs to an admitted native sound service; the legacy
+//! `render` path still produces dry output. This mixer owns no effect tail,
+//! master volume or core-to-core routing, and
 //! [`RenderStats::clipped`] counts every sample the clamp had to move so an
 //! over-hot mix is visible rather than silently distorted.
 use crate::bank::SeBankSet;
 use crate::sequencer::{Synth, VoiceEvent};
 use crate::voice::Voice;
+use std::{io, mem::size_of};
 
 /// Frames a block holds by default: one 60 Hz engine frame at 48 kHz, so a
 /// block is exactly the work one `Csm::7` frame routine produced.
@@ -40,11 +43,22 @@ pub struct RenderStats {
     pub energy: u64,
 }
 
+/// Borrowed interleaved stereo sums before any core/output clamp or EVOL.
+/// The caller applies actual hardware wet masks and processes each physical
+/// effect core once per native sample. No voice is advanced a second time.
+pub struct MixBuses<'a> {
+    pub frames: usize,
+    pub sounding: usize,
+    pub dry: &'a [i32],
+    pub wet: [&'a [i32]; 2],
+}
+
 /// The SPU2 voice bank.
 #[derive(Debug)]
 pub struct Mixer {
     voices: Vec<Option<Voice>>,
     accumulator: Vec<i32>,
+    wet_accumulator: [Vec<i32>; 2],
     retired: Vec<usize>,
     block_frames: usize,
 }
@@ -58,6 +72,7 @@ impl Mixer {
         Self {
             voices: vec![None; voice_count],
             accumulator: vec![0; block_frames * 2],
+            wet_accumulator: std::array::from_fn(|_| vec![0; block_frames * 2]),
             retired,
             block_frames,
         }
@@ -77,6 +92,24 @@ impl Mixer {
             .iter()
             .flatten()
             .any(|voice| voice.key().body_bank == bank)
+    }
+
+    /// Inline mixer plus owned voice and reused sample/index scratch.
+    pub(crate) fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            .saturating_add(
+                self.voices
+                    .capacity()
+                    .saturating_mul(size_of::<Option<Voice>>()),
+            )
+            .saturating_add(self.accumulator.capacity().saturating_mul(size_of::<i32>()))
+            .saturating_add(
+                self.wet_accumulator
+                    .iter()
+                    .map(|bus| bus.capacity().saturating_mul(size_of::<i32>()))
+                    .fold(0usize, usize::saturating_add),
+            )
+            .saturating_add(self.retired.capacity().saturating_mul(size_of::<usize>()))
     }
 
     pub(crate) fn fold_future(&self, word: &mut dyn FnMut(u32)) {
@@ -134,32 +167,8 @@ impl Mixer {
     pub fn render(&mut self, banks: &SeBankSet, synth: &mut Synth, out: &mut [i16]) -> RenderStats {
         let frames = (out.len() / 2).min(self.block_frames);
         let samples = frames * 2;
-        let accumulator = &mut self.accumulator[..samples];
-        accumulator.fill(0);
-        self.retired.clear();
-        let mut sounding = 0;
-        for (index, slot) in self.voices.iter_mut().enumerate() {
-            let Some(voice) = slot.as_mut() else { continue };
-            let key = *voice.key();
-            let body = banks
-                .bank(key.body_bank)
-                .and_then(|bank| bank.bytes().get(key.body_start..));
-            let Some(body) = body else {
-                *slot = None;
-                self.retired.push(index);
-                continue;
-            };
-            if voice.render_into(body, accumulator) > 0 {
-                sounding += 1;
-            }
-            if voice.finished() {
-                *slot = None;
-                self.retired.push(index);
-            }
-        }
-        for index in &self.retired {
-            synth.retire_voice(*index);
-        }
+        let sounding = self.accumulate(banks, synth, frames, false);
+        let accumulator = &self.accumulator[..samples];
         let mut stats = RenderStats {
             frames,
             sounding,
@@ -179,6 +188,76 @@ impl Mixer {
         }
         stats
     }
+
+    /// Produce dry and native core0/core1 wet buses from the same samples.
+    /// Extent errors are explicit and occur before any physical voice moves.
+    pub fn render_buses<'a>(
+        &'a mut self,
+        banks: &SeBankSet,
+        synth: &mut Synth,
+        frames: usize,
+    ) -> io::Result<MixBuses<'a>> {
+        if frames > self.block_frames || self.voices.len() > 48 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "native mixer bus extent exceeds its block or48 physical voices",
+            ));
+        }
+        let sounding = self.accumulate(banks, synth, frames, true);
+        let samples = frames * 2;
+        Ok(MixBuses {
+            frames,
+            sounding,
+            dry: &self.accumulator[..samples],
+            wet: [
+                &self.wet_accumulator[0][..samples],
+                &self.wet_accumulator[1][..samples],
+            ],
+        })
+    }
+
+    fn accumulate(
+        &mut self,
+        banks: &SeBankSet,
+        synth: &mut Synth,
+        frames: usize,
+        wet: bool,
+    ) -> usize {
+        let samples = frames * 2;
+        let accumulator = &mut self.accumulator[..samples];
+        accumulator.fill(0);
+        if wet {
+            for bus in &mut self.wet_accumulator {
+                bus[..samples].fill(0);
+            }
+        }
+        self.retired.clear();
+        let mut sounding = 0;
+        for (index, slot) in self.voices.iter_mut().enumerate() {
+            let Some(voice) = slot.as_mut() else { continue };
+            let key = *voice.key();
+            let body = banks
+                .bank(key.body_bank)
+                .and_then(|bank| bank.bytes().get(key.body_start..));
+            let Some(body) = body else {
+                *slot = None;
+                self.retired.push(index);
+                continue;
+            };
+            let wet = wet.then(|| &mut self.wet_accumulator[index / 24][..samples]);
+            if voice.render_into_buses(body, accumulator, wet) > 0 {
+                sounding += 1;
+            }
+            if voice.finished() {
+                *slot = None;
+                self.retired.push(index);
+            }
+        }
+        for index in &self.retired {
+            synth.retire_voice(*index);
+        }
+        sounding
+    }
 }
 
 /// A mixer clones by value so a timeline checkpoint can reproduce a block
@@ -192,6 +271,7 @@ impl Clone for Mixer {
         Self {
             voices: self.voices.clone(),
             accumulator: self.accumulator.clone(),
+            wet_accumulator: self.wet_accumulator.clone(),
             retired,
             block_frames: self.block_frames,
         }
@@ -201,3 +281,7 @@ impl Clone for Mixer {
 #[cfg(test)]
 #[path = "../tests/unit/mixer/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/mixer/buses.rs"]
+mod buses_tests;

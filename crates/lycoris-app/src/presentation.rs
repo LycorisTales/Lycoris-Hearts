@@ -22,7 +22,9 @@
 //! A layout generation replaces prepared scene content transactionally, retiring
 //! removed materials and caster volumes while keeping the target and pipelines.
 //! A session epoch change frees the native texture and drops [`GeometryView`]
-//! at one named point. `runtime-tests-audit.md` legacy compromise 5 records a
+//! at one named point. Native Reset(1) retires the scene while preserving the
+//! running display-buffer and persistence histories for the title continuation.
+//! `runtime-tests-audit.md` legacy compromise 5 records a
 //! generation that retired only after `gc.collect()`; these are explicit
 //! ownership points, with no per-event GPU asset history.
 use crate::{
@@ -34,6 +36,74 @@ use crate::{
 use egui_wgpu::{RenderState, wgpu};
 use lycoris_render::view::{DisplayMode, GameCamera};
 use std::time::Instant;
+
+/// Full-resolution progressive AA history, distinct from native S/H media.
+/// The cut may occur during a movie, after the last accepted scene picture.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct HostAaDrawMediaState {
+    pub cut_tick: u64,
+    pub prepared: crate::native_visual::PreparedStamp,
+    pub pixels: crate::host_aa_pass::HostAaMediaState,
+}
+impl HostAaDrawMediaState {
+    pub fn validate(&self, target: u64) -> Result<(), String> {
+        if self.cut_tick != target
+            || self.prepared.tick > target
+            || self.prepared.identity == [0; 32]
+        {
+            return Err("host AA media does not name the saved prepared picture".into());
+        }
+        self.pixels.validate()
+    }
+}
+
+/// Choose the native CPU packet that MainLoop selected BEFORE its rebuild.
+/// Only the initial pre-Run picture uses the constructor's initial packet.
+fn host_aa_plan(
+    packet: &FramePacket,
+) -> Result<lycoris_engine::world::global_visual::CopyPlan, String> {
+    let owner = &packet.global_visual;
+    if !owner.source_qualified_host_aa() {
+        return Err("host AA picture has no source-qualified compiler".into());
+    }
+    let plan = match owner.main_loop {
+        Some(phase) if phase.serial == owner.main_loop_serial => phase.swap_plan,
+        None if owner.main_loop_serial == 0 && packet.tick.0 == 0 => owner
+            .plans
+            .get(usize::from(owner.active_bank))
+            .copied()
+            .flatten(),
+        _ => return Err("host AA picture has no matching CPU MainLoop boundary".into()),
+    }
+    .ok_or("host AA MainLoop selected no compiled packet")?;
+    plan.validate().map_err(|error| error.to_string())?;
+    Ok(plan)
+}
+
+fn picture_target(
+    owner: &lycoris_engine::world::global_visual::GlobalVisualState,
+) -> CaptureTarget {
+    if owner.source_qualified_video() {
+        CaptureTarget::console_draw_target()
+    } else {
+        CaptureTarget::default()
+    }
+}
+
+fn host_aa_advance(
+    previous: Option<crate::native_visual::PreparedStamp>,
+    picture: crate::native_visual::PreparedStamp,
+) -> Result<bool, String> {
+    if picture.identity == [0; 32] {
+        return Err("host AA picture has no prepared identity".into());
+    }
+    if let Some(previous) = previous
+        && (previous.tick > picture.tick || (previous.tick == picture.tick && previous != picture))
+    {
+        return Err("host AA picture regressed or changed a duplicate prepared identity".into());
+    }
+    Ok(previous != Some(picture))
+}
 
 /// What the viewing area is showing, as one explicit state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +157,51 @@ impl DissolveMediaState {
                 self.rgba.len(),
                 Self::BYTE_LEN
             ));
+        }
+        Ok(())
+    }
+}
+
+/// Bounded captured-image and previous-output ownership for a native battle
+/// entry. A restore reinstalls both images and the last completed sequence.
+/// All four image channels retain native GS bytes, including alpha 128=one.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct BattleInMediaState {
+    pub schema: u32,
+    pub frozen_frame: u64,
+    pub last_sequence: Option<u64>,
+    pub last_frame_words: Vec<u32>,
+    pub capture_ready: Option<u64>,
+    pub capture_rgba: Vec<u8>,
+    pub feedback_rgba: Vec<u8>,
+}
+impl BattleInMediaState {
+    const SCHEMA: u32 = 1;
+    fn validate(&self) -> Result<(), String> {
+        if self.schema != Self::SCHEMA {
+            return Err(format!(
+                "unsupported battle-entry media schema {}",
+                self.schema
+            ));
+        }
+        if self.capture_rgba.len() != crate::battle_in_pass::IMAGE_BYTES
+            || self.feedback_rgba.len() != crate::battle_in_pass::IMAGE_BYTES
+        {
+            return Err("battle-entry media requires two complete 640x224 RGBA images".into());
+        }
+        let expected = if self.last_sequence.is_some() {
+            crate::battle_in_pass::FRAME_WORDS
+        } else {
+            0
+        };
+        if self.last_frame_words.len() != expected {
+            return Err(format!(
+                "battle-entry media has {} frame words; expected {expected}",
+                self.last_frame_words.len()
+            ));
+        }
+        if self.capture_ready.is_some_and(|id| id != self.frozen_frame) {
+            return Err("battle-entry readiness belongs to another capture".into());
         }
         Ok(())
     }
@@ -252,7 +367,20 @@ pub struct Presenter {
     dissolve_capture_ready: Option<u64>,
 
     staged_dissolve_media: Option<DissolveMediaState>,
+    battle_in_pass: Option<crate::battle_in_pass::BattleInPass>,
+    battle_capture_ready: Option<u64>,
+    staged_battle_in_media: Option<BattleInMediaState>,
     staged_native_media: Option<crate::native_visual::NativeMediaState>,
+    staged_persistence_media: Option<crate::native_visual::PersistenceMediaState>,
+    /// A host sampler change rebuilds geometry but preserves native CPP history.
+    staged_persistence_pass: Option<crate::persistence_pass::PersistencePass>,
+    persistence_draw: Option<crate::native_visual::PreparedStamp>,
+    staged_persistence_draw: Option<crate::native_visual::PersistenceDrawMediaState>,
+    /// Host AA advances only at accepted ordinary picture boundaries. A
+    /// speculative lookahead submit never changes these retained pixels.
+    host_aa: Option<crate::host_aa_pass::HostAaPass>,
+    host_aa_draw: Option<crate::native_visual::PreparedStamp>,
+    staged_host_aa: Option<HostAaDrawMediaState>,
     native_video: Option<crate::native_visual::NativeVideo>,
     native_gpu: Option<crate::antialias_pass::AntialiasPass>,
     native_prepared: Option<crate::playback::RetainedPicture>,
@@ -263,6 +391,9 @@ pub struct Presenter {
         Option<std::sync::mpsc::Receiver<lycoris_render::antialias_copy::CompletedSource>>,
     native_pending_copies: Vec<lycoris_engine::world::global_visual::CopyOperation>,
     sampler_reset_pending: bool,
+    /// CGame::Reset(1) retires scene/process owners, while CDB and CPP live
+    /// across the freshly created title task and its next MainLoop boundary.
+    native_reset_pending: bool,
     view: Option<GeometryView>,
     texture: Option<egui::TextureId>,
     snapshots: Option<[DisplaySnapshot; 2]>,
@@ -544,7 +675,17 @@ impl Default for Presenter {
             dissolve_pass: None,
             dissolve_capture_ready: None,
             staged_dissolve_media: None,
+            battle_in_pass: None,
+            battle_capture_ready: None,
+            staged_battle_in_media: None,
             staged_native_media: None,
+            staged_persistence_media: None,
+            staged_persistence_pass: None,
+            persistence_draw: None,
+            staged_persistence_draw: None,
+            host_aa: None,
+            host_aa_draw: None,
+            staged_host_aa: None,
             native_video: None,
             native_gpu: None,
             native_prepared: None,
@@ -586,6 +727,7 @@ impl Default for Presenter {
             unrendered: 0,
             epoch: 0,
             runtime_reset_pending: false,
+            native_reset_pending: false,
             state: PresentationState::Idle,
             label: String::new(),
             last_swap: None,
@@ -630,6 +772,12 @@ impl Presenter {
                     .as_ref()
                     .map(|gpu| gpu.texture_id)
                     .or_else(|| {
+                        self.host_aa
+                            .as_ref()
+                            .filter(|pass| pass.initialized())
+                            .map(|pass| pass.texture_id)
+                    })
+                    .or_else(|| {
                         self.snapshots
                             .as_ref()
                             .map(|snapshots| snapshots[self.display_snapshot].id)
@@ -663,7 +811,15 @@ impl Presenter {
         if self.native_video.is_some() {
             [640, 448]
         } else {
-            [1280, 720]
+            self.host_aa
+                .as_ref()
+                .map(crate::host_aa_pass::HostAaPass::dimensions)
+                .or_else(|| {
+                    self.view
+                        .as_ref()
+                        .map(|view| [view.target.width, view.target.height])
+                })
+                .unwrap_or([1280, 720])
         }
     }
     pub(crate) fn display_content_rect(&self, aspect: f32) -> Option<[u32; 4]> {
@@ -673,6 +829,11 @@ impl Presenter {
             let target = self.display_dimensions();
             crate::picture_placement::content_rect(target[0], target[1], aspect).ok()
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn host_aa_active(&self) -> bool {
+        self.host_aa.as_ref().is_some_and(|pass| pass.initialized())
     }
 
     pub(crate) fn native_video_active(&self) -> bool {
@@ -704,10 +865,15 @@ impl Presenter {
     ) -> Result<(), String> {
         if let Some(media) = &media {
             media.validate()?;
+            if self.staged_host_aa.is_some() {
+                return Err("saved picture has both host AA and native S/H media".into());
+            }
             if media.target_tick() != target {
                 return Err("native media cut does not name the saved prepared tick".into());
             }
         }
+        self.staged_persistence_media = None;
+        self.staged_persistence_pass = None;
         self.staged_native_media = media;
         Ok(())
     }
@@ -738,7 +904,206 @@ impl Presenter {
             .as_ref()
             .ok_or("native export has no S/H executor")?
             .read_images(render)?;
-        video.export(source, history).map(Some)
+        let persistence = if let Some(staged) = &self.staged_persistence_media {
+            staged.clone()
+        } else if let Some(pass) = &self.staged_persistence_pass {
+            crate::native_visual::PersistenceMediaState::new(
+                pass.read_history(&render.device, &render.queue)?,
+            )?
+        } else {
+            self.view
+                .as_ref()
+                .ok_or("native export has no scene history owner")?
+                .export_persistence_media(&render.device, &render.queue)?
+        };
+        video.export(source, history, persistence).map(Some)
+    }
+
+    pub(crate) fn stage_persistence_media(
+        &mut self,
+        media: Option<crate::native_visual::PersistenceDrawMediaState>,
+        target: u64,
+    ) -> Result<(), String> {
+        if let Some(media) = &media {
+            media.validate(target)?;
+            if self.staged_native_media.is_some() {
+                return Err("saved picture has two persistence media owners".into());
+            }
+        }
+        self.staged_persistence_draw = media;
+        Ok(())
+    }
+
+    pub(crate) fn export_persistence_media(
+        &self,
+        render: &RenderState,
+        target: u64,
+    ) -> Result<Option<crate::native_visual::PersistenceDrawMediaState>, String> {
+        if self.native_video.is_some() {
+            return Ok(None);
+        }
+        let Some(prepared) = self.persistence_draw else {
+            return Ok(None);
+        };
+        if let Some((_, message)) = &self.failed_picture {
+            return Err(format!(
+                "persistence media is unavailable after presentation refusal: {message}"
+            ));
+        }
+        let pixels = if let Some(media) = &self.staged_persistence_media {
+            media.clone()
+        } else if let Some(pass) = &self.staged_persistence_pass {
+            crate::native_visual::PersistenceMediaState::new(
+                pass.read_history(&render.device, &render.queue)?,
+            )?
+        } else {
+            self.view
+                .as_ref()
+                .ok_or("persistence export has no retained scene owner")?
+                .export_persistence_media(&render.device, &render.queue)?
+        };
+        let media = crate::native_visual::PersistenceDrawMediaState {
+            cut_tick: target,
+            prepared,
+            pixels,
+        };
+        media.validate(target)?;
+        Ok(Some(media))
+    }
+
+    pub(crate) fn stage_host_aa_media(
+        &mut self,
+        media: Option<HostAaDrawMediaState>,
+        target: u64,
+    ) -> Result<(), String> {
+        if let Some(media) = &media {
+            media.validate(target)?;
+            if self.staged_native_media.is_some() {
+                return Err("saved picture has both host AA and native S/H media".into());
+            }
+            let target = self
+                .view
+                .as_ref()
+                .map_or_else(CaptureTarget::default, |view| view.target);
+            if media.pixels.dimensions != [target.width, target.height] {
+                return Err("saved host AA dimensions differ from the selected host target".into());
+            }
+        }
+        self.staged_host_aa = media;
+        Ok(())
+    }
+
+    pub(crate) fn export_host_aa_media(
+        &self,
+        render: &RenderState,
+        target: u64,
+    ) -> Result<Option<HostAaDrawMediaState>, String> {
+        if self.native_video.is_some() {
+            return Ok(None);
+        }
+        if let Some(staged) = &self.staged_host_aa {
+            staged.validate(target)?;
+            return Ok(Some(staged.clone()));
+        }
+        let Some(prepared) = self.host_aa_draw else {
+            return Ok(None);
+        };
+        if let Some((_, message)) = &self.failed_picture {
+            return Err(format!(
+                "host AA media is unavailable after presentation refusal: {message}"
+            ));
+        }
+        let media = HostAaDrawMediaState {
+            cut_tick: target,
+            prepared,
+            pixels: self
+                .host_aa
+                .as_ref()
+                .ok_or("host AA export lost its retained output")?
+                .export(render)?,
+        };
+        media.validate(target)?;
+        Ok(Some(media))
+    }
+
+    /// A port display derivative: the complete current host scene/overlay is
+    /// blended with the previous ACCEPTED host output, using MainLoop's old
+    /// compiled coefficient. This is not native Swap/Copy/FIELD scheduling.
+    /// A duplicate paint or canceled speculative submit performs no operation.
+    fn accept_host_aa_picture(
+        &mut self,
+        render: &RenderState,
+        packet: &FramePacket,
+        snapshot: Option<usize>,
+    ) -> Result<(), String> {
+        if !packet.global_visual.source_qualified_host_aa() {
+            if self.staged_host_aa.is_some() || self.host_aa.is_some() {
+                return Err("host AA history cannot attach to an unqualified picture".into());
+            }
+            return Ok(());
+        }
+        let plan = host_aa_plan(packet)?;
+        let picture = crate::native_visual::PreparedStamp {
+            tick: packet.tick.0,
+            identity: packet.prepared_identity,
+        };
+        let advance = host_aa_advance(self.host_aa_draw, picture)?;
+        let view = self
+            .view
+            .as_ref()
+            .ok_or("host AA picture has no complete resolved scene")?;
+        let dimensions = [view.target.width, view.target.height];
+        if self
+            .host_aa
+            .as_ref()
+            .is_some_and(|pass| pass.dimensions() != dimensions)
+        {
+            return Err("host AA target dimensions changed without a new display owner".into());
+        }
+        if let Some(staged) = &self.staged_host_aa {
+            staged.validate(packet.tick.0)?;
+            if staged.pixels.dimensions != dimensions
+                || (staged.prepared.tick == picture.tick && staged.prepared != picture)
+            {
+                return Err("restored host AA media disagrees with the prepared picture".into());
+            }
+        }
+        if self.host_aa.is_none() {
+            self.host_aa = Some(crate::host_aa_pass::HostAaPass::new(render, dimensions)?);
+        }
+        let pass = self
+            .host_aa
+            .as_mut()
+            .ok_or("host AA executor is unavailable")?;
+        if let Some(staged) = &self.staged_host_aa {
+            // The movie may have held an older scene while the CPU cut advanced.
+            // Import that actual output, then tag the restore paint as consumed
+            // so neither it nor another repaint blends the history a second time.
+            pass.import(render, &staged.pixels)?;
+            self.host_aa_draw = Some(picture);
+            self.staged_host_aa = None;
+            return Ok(());
+        }
+        if !advance {
+            if !pass.initialized() {
+                return Err("duplicate host AA picture lost its retained output".into());
+            }
+            return Ok(());
+        }
+        let source = match snapshot {
+            Some(index) => {
+                &self
+                    .snapshots
+                    .as_ref()
+                    .and_then(|pictures| pictures.get(index))
+                    .ok_or("host AA lookahead promotion lost its raw snapshot")?
+                    .texture
+            }
+            None => &view.texture,
+        };
+        pass.apply(render, source, plan.enabled, plan.coefficient)?;
+        self.host_aa_draw = Some(picture);
+        Ok(())
     }
 
     fn poll_native_receipt(&mut self) -> Result<(), String> {
@@ -848,6 +1213,7 @@ impl Presenter {
                 let video = media.restore(&packet.global_visual, picture)?;
                 let mut gpu = crate::antialias_pass::AntialiasPass::new(render, video.config())?;
                 gpu.import(render, &media.source, &media.history)?;
+                self.staged_persistence_media = Some(media.persistence.clone());
                 crate::antialias_pass::drain(render)?;
                 self.native_video = Some(video);
                 self.native_gpu = Some(gpu);
@@ -1041,9 +1407,11 @@ impl Presenter {
 
     fn enter_epoch(&mut self, epoch: u64, render: Option<&RenderState>) {
         if self.runtime_reset_pending || epoch != self.epoch {
-            let preserve_native = self.sampler_reset_pending
-                && epoch == self.epoch
-                && (self.native_video.is_some() || self.native_waiting.is_some());
+            let native_reset = self.native_reset_pending;
+            let preserve_media =
+                native_reset || (self.sampler_reset_pending && epoch == self.epoch);
+            let preserve_native =
+                preserve_media && (self.native_video.is_some() || self.native_waiting.is_some());
             let native = preserve_native.then(|| {
                 (
                     self.native_video.take(),
@@ -1056,10 +1424,42 @@ impl Presenter {
                     self.uploaded_tick,
                     self.uploaded_native_camera,
                     self.pending_picture.take(),
+                    self.staged_persistence_media.take(),
+                    self.staged_persistence_pass.take().or_else(|| {
+                        self.view
+                            .as_ref()
+                            .and_then(GeometryView::take_persistence_pass)
+                    }),
                 )
             });
             let new_runtime = self.runtime_reset_pending;
+            let persistence = (preserve_media && !preserve_native).then(|| {
+                (
+                    self.persistence_draw.take().filter(|_| !native_reset),
+                    self.staged_persistence_media.take(),
+                    self.staged_persistence_pass.take().or_else(|| {
+                        self.view
+                            .as_ref()
+                            .and_then(GeometryView::take_persistence_pass)
+                    }),
+                )
+            });
+            let host_aa = preserve_media.then(|| {
+                (
+                    self.host_aa.take(),
+                    self.host_aa_draw.take().filter(|_| !native_reset),
+                )
+            });
             self.retire(render);
+            if let Some((pass, draw)) = host_aa {
+                self.host_aa = pass;
+                self.host_aa_draw = draw;
+            }
+            if let Some((draw, media, pass)) = persistence {
+                self.persistence_draw = draw;
+                self.staged_persistence_media = media;
+                self.staged_persistence_pass = pass;
+            }
             if let Some((
                 video,
                 gpu,
@@ -1071,6 +1471,8 @@ impl Presenter {
                 tick,
                 camera,
                 picture,
+                persistence_media,
+                persistence_pass,
             )) = native
             {
                 self.native_video = video;
@@ -1083,6 +1485,8 @@ impl Presenter {
                 self.uploaded_tick = tick;
                 self.uploaded_native_camera = camera;
                 self.pending_picture = picture;
+                self.staged_persistence_media = persistence_media;
+                self.staged_persistence_pass = persistence_pass;
                 if let Some((_, message)) = &self.failed_picture {
                     self.state = PresentationState::Failed {
                         message: message.clone(),
@@ -1091,6 +1495,7 @@ impl Presenter {
             }
             self.runtime_reset_pending = false;
             self.sampler_reset_pending = false;
+            self.native_reset_pending = false;
             self.epoch = epoch;
             self.last_swap = None;
             self.counters = PictureCounters::default();
@@ -1475,6 +1880,121 @@ impl Presenter {
     pub fn take_dissolve_capture_ready(&mut self) -> Option<u64> {
         self.dissolve_capture_ready.take()
     }
+    pub fn take_battle_capture_ready(&mut self) -> Option<u64> {
+        self.battle_capture_ready.take()
+    }
+    pub(crate) fn export_battle_in_media(
+        &self,
+        render: &RenderState,
+    ) -> Result<Option<BattleInMediaState>, String> {
+        let Some(pass) = self.battle_in_pass.as_ref() else {
+            return Ok(None);
+        };
+        let Some(frozen_frame) = pass.frozen else {
+            return Ok(None);
+        };
+        let (capture_rgba, feedback_rgba) = pass.export(&render.device, &render.queue)?;
+        Ok(Some(BattleInMediaState {
+            schema: BattleInMediaState::SCHEMA,
+            frozen_frame,
+            last_sequence: pass.sequence,
+            last_frame_words: pass.words.clone(),
+            capture_ready: self.battle_capture_ready,
+            capture_rgba,
+            feedback_rgba,
+        }))
+    }
+    pub(crate) fn import_battle_in_media(
+        &mut self,
+        render: &RenderState,
+        state: Option<&BattleInMediaState>,
+    ) -> Result<(), String> {
+        if let Some(state) = state {
+            state.validate()?;
+        }
+        self.staged_battle_in_media = state.cloned();
+        self.battle_in_pass = None;
+        self.battle_capture_ready = None;
+        let _ = render;
+        Ok(())
+    }
+    fn prepare_battle_in(
+        &mut self,
+        render: &RenderState,
+        packet: &FramePacket,
+    ) -> Result<(), String> {
+        let Some(frame) = packet.battle_in else {
+            return Ok(());
+        };
+        if self.battle_in_pass.is_none() {
+            let artwork = self
+                .overlay_assets
+                .as_ref()
+                .and_then(|assets| assets.battle_in.as_ref())
+                .ok_or("battle-entry Draw lacks the prepared USA ucMaskSif source")?;
+            self.battle_in_pass = Some(crate::battle_in_pass::BattleInPass::new(
+                &render.device,
+                &render.queue,
+                artwork,
+            ));
+        }
+        if let Some(staged) = self.staged_battle_in_media.as_ref()
+            && staged.frozen_frame == frame.id
+        {
+            self.battle_in_pass
+                .as_mut()
+                .ok_or("battle-entry GPU owner is absent")?
+                .import(
+                    &render.queue,
+                    staged.frozen_frame,
+                    staged.last_sequence,
+                    &staged.last_frame_words,
+                    &staged.capture_rgba,
+                    &staged.feedback_rgba,
+                )?;
+            self.battle_capture_ready = staged.capture_ready;
+            self.staged_battle_in_media = None;
+        }
+        Ok(())
+    }
+    fn composite_battle_in(
+        &mut self,
+        render: &RenderState,
+        packet: &FramePacket,
+    ) -> Result<(), String> {
+        let Some(frame) = packet.battle_in else {
+            if let Some(pass) = self.battle_in_pass.as_mut() {
+                pass.clear();
+            }
+            self.battle_capture_ready = None;
+            return Ok(());
+        };
+        let pass = self
+            .battle_in_pass
+            .as_mut()
+            .ok_or("battle-entry GPU owner was not prepared")?;
+        let target = self
+            .view
+            .as_ref()
+            .ok_or("battle-entry scene target is absent")?
+            .resolved_view();
+        if pass.frozen != Some(frame.id) {
+            if !frame.capture_pending {
+                return Err(
+                    "battle-entry frame was released without its retained outgoing capture".into(),
+                );
+            }
+            pass.capture(&render.device, &render.queue, target, frame.id);
+            self.staged_battle_in_media = None;
+        }
+        if frame.capture_pending {
+            self.battle_capture_ready = Some(frame.id);
+            pass.copy_feedback(&render.device, &render.queue, target)?;
+        } else {
+            pass.draw(&render.device, &render.queue, target, frame)?;
+        }
+        Ok(())
+    }
 
     /// Persist the captured outgoing picture. None means no dissolve image
     /// has been captured, so a save coordinator must wait when the engine says
@@ -1519,19 +2039,47 @@ impl Presenter {
         Ok(())
     }
 
+    /// Native fatal-battle Reset(1), not a new source or a user restart. The
+    /// next title Run retains the actual previous Draw/Copy/CPP owners. Its
+    /// launch must carry the next CPU MainLoop serial, and must not publish a
+    /// second tick-zero picture for the already consumed reset boundary.
+    pub(crate) fn retire_for_native_reset(
+        &mut self,
+        render: Option<&RenderState>,
+    ) -> Result<(), String> {
+        if self.native_video.is_some() {
+            self.drain_native(render.ok_or("native reset requires its active GPU executor")?)?;
+        }
+        self.reset_measurements();
+        self.native_reset_pending = true;
+        Ok(())
+    }
+
     pub fn retire(&mut self, render: Option<&RenderState>) {
+        self.native_reset_pending = false;
         if let Some(gpu) = self.native_gpu.take()
             && let Some(render) = render
         {
             gpu.retire(render);
         }
+        if let Some(pass) = self.host_aa.take()
+            && let Some(render) = render
+        {
+            pass.retire(render);
+        }
+        self.host_aa_draw = None;
         self.native_video = None;
         self.native_prepared = None;
         self.native_waiting = None;
         self.native_receipt = None;
         self.native_pending_copies.clear();
+        self.staged_persistence_media = None;
+        self.staged_persistence_pass = None;
+        self.persistence_draw = None;
         self.dissolve_pass = None;
         self.dissolve_capture_ready = None;
+        self.battle_in_pass = None;
+        self.battle_capture_ready = None;
         if let (Some(render), Some(texture)) = (render, self.texture.take()) {
             render.renderer.write().free_texture(&texture);
         }
@@ -1704,7 +2252,7 @@ impl Presenter {
             return false;
         }
 
-        if packet.dissolve.is_some() {
+        if packet.dissolve.is_some() || packet.global_visual.source_qualified_persistence() {
             slot.restore_ahead(ahead);
             return false;
         }
@@ -1798,6 +2346,11 @@ impl Presenter {
             return false;
         };
         let tick = packet.tick.0;
+        if let Err(message) = self.accept_host_aa_picture(render, packet, Some(snapshot)) {
+            self.failed_picture = Some((tick, message.clone()));
+            self.state = PresentationState::Failed { message };
+            return false;
+        }
         let lead_ms = completed_at.elapsed().as_secs_f64() * 1000.0;
         deferred.apply(self);
         self.observe(packet);
@@ -1949,12 +2502,25 @@ impl Presenter {
             }
             self.submit(render, &packet)
         })();
+        // Validate/copy the complete raw work image before committing temporal
+        // history. A refused snapshot must leave the previous host output intact.
+        let mut copied_snapshot = None;
         if matches!(&outcome, Ok(Submission::Drawn)) && self.snapshots.is_some() {
             let inactive = 1 - self.display_snapshot;
             match self.copy_work_to_snapshot(render, inactive) {
-                Ok(()) => self.display_snapshot = inactive,
+                Ok(()) => copied_snapshot = Some(inactive),
                 Err(message) => outcome = Err(message),
             }
+        }
+        if matches!(&outcome, Ok(Submission::Drawn))
+            && let Err(message) = self.accept_host_aa_picture(render, &packet, None)
+        {
+            outcome = Err(message);
+        }
+        if matches!(&outcome, Ok(Submission::Drawn))
+            && let Some(snapshot) = copied_snapshot
+        {
+            self.display_snapshot = snapshot;
         }
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
         self.timings.record(Stage::UploadSubmit, elapsed);
@@ -1979,6 +2545,9 @@ impl Presenter {
                     self.reported_map_shadows = self.current_map_shadow_report();
                     self.uploaded_tick = Some(tick);
                     self.uploaded_native_camera = published_game_camera(&packet).is_some();
+                    if packet.global_visual.source_qualified_host_aa() {
+                        self.capture_tick(render, packet.epoch, tick);
+                    }
                     crate::metrics::cadence_probe::preparation("picture_upload", || {
                         format!(
                             "{},{},{},{:.3},{:.3}",
@@ -2436,28 +3005,40 @@ impl Presenter {
             .map_err(|error| error.to_string())?,
         };
         let request = crate::geometry_view::FrameRequest {
+            projected: &[],
             clip,
             view: view_rows,
             viewport: Some(viewport),
-            background: match &packet.map {
-                Some(map) => match map.environment_colour {
-                    Some(word) => {
-                        crate::map_view::clear_colour(lycoris_render::map_scene::BackgroundColour {
-                            rgb: [
-                                (word & 0xFF) as u8,
-                                ((word >> 8) & 0xFF) as u8,
-                                ((word >> 16) & 0xFF) as u8,
-                            ],
-                        })
-                    }
-                    None => crate::map_view::clear_colour(map.scene.prepared.controls.background),
-                },
-                None => wgpu::Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 1.0,
-                },
+            background: {
+                let mut colour = match &packet.map {
+                    Some(map) => match map.environment_colour {
+                        Some(word) => crate::map_view::clear_colour(
+                            lycoris_render::map_scene::BackgroundColour {
+                                rgb: [
+                                    (word & 0xFF) as u8,
+                                    ((word >> 8) & 0xFF) as u8,
+                                    ((word >> 16) & 0xFF) as u8,
+                                ],
+                            },
+                        ),
+                        None => {
+                            crate::map_view::clear_colour(map.scene.prepared.controls.background)
+                        }
+                    },
+                    None => wgpu::Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 1.0,
+                    },
+                };
+                // USA273FEC..27401C supplies map alpha0x80 independently of
+                // authored RGB; MainLoop2B5CE8 initializes no-map alpha0x81.
+                // CPersistence reads that byte in its destination-alpha test.
+                if packet.global_visual.source_qualified_persistence() {
+                    colour.a = if packet.map.is_some() { 128.0 } else { 129.0 } / 255.0;
+                }
+                colour
             },
             shadows: &[],
             // The near-plane policy and the depth key's eye come from the
@@ -2471,6 +3052,60 @@ impl Presenter {
             .then_some(packet.camera.focus),
             shadow_clip: None,
         };
+
+        view.set_myopia(packet.myopia);
+        view.set_persistence(packet.global_visual.persistence);
+        let persistence_stamp = crate::native_visual::PreparedStamp {
+            tick: packet.tick.0,
+            identity: packet.prepared_identity,
+        };
+        if let Some(staged) = self.staged_persistence_draw.take() {
+            staged.validate(packet.tick.0)?;
+            if !packet.global_visual.source_qualified_persistence()
+                || (staged.prepared.tick == packet.tick.0 && staged.prepared != persistence_stamp)
+            {
+                return Err(
+                    "restored persistence media disagrees with the prepared picture".into(),
+                );
+            }
+            // A movie may have held an older scene Draw at this CPU cut. The
+            // restore paint uses those exact pixels without recapturing the
+            // current scene; a duplicate paint of the cut must do the same.
+            self.persistence_draw = Some(persistence_stamp);
+            self.staged_persistence_media = Some(staged.pixels);
+        }
+        if self
+            .persistence_draw
+            .is_some_and(|prior| prior.tick == packet.tick.0 && prior != persistence_stamp)
+        {
+            return Err("duplicate persistence Draw changed its prepared identity".into());
+        }
+        // The full GS scheduler can accept several Draws of one prepared
+        // list. Its admission owns advancement; ordinary duplicate refreshes
+        // only redraw the already accepted picture.
+        view.set_persistence_advance(
+            packet.global_visual.source_qualified_video()
+                || self.persistence_draw != Some(persistence_stamp),
+        );
+        if let Some(pass) = self.staged_persistence_pass.take() {
+            view.restore_persistence_pass(pass);
+        }
+        if let Some(staged) = self.staged_persistence_media.as_ref() {
+            view.import_persistence_media(&render.device, &render.queue, staged)?;
+            self.staged_persistence_media = None;
+        }
+        view.set_registration_order(
+            packet
+                .map
+                .iter()
+                .map(|map| (crate::map_view::MAP_MODEL_INDEX, map.object_registration))
+                .chain(
+                    packet
+                        .placements
+                        .iter()
+                        .map(|placement| (placement.model_index, placement.object_registration)),
+                ),
+        );
 
         let plan = match (&packet.map, self.shadows.as_ref()) {
             (Some(_), Some(shadows)) if !shadows.plan.draws.is_empty() => Some(&shadows.plan),
@@ -2497,6 +3132,9 @@ impl Presenter {
             }
         }
         let scene_done = probe.map(|_| Instant::now());
+        if packet.global_visual.source_qualified_persistence() {
+            self.persistence_draw = Some(persistence_stamp);
+        }
 
         if request.focus.is_some_and(|state| state.active()) {
             let focus = packet.camera.focus;
@@ -2530,8 +3168,13 @@ impl Presenter {
         // The pending capture packet still owns the outgoing scene. Include
         // its native colour overlays before freezing it: early title skip has
         // completed held black, while later skip has no black overlay.
+        self.prepare_battle_in(render, packet)?;
         let capture_new = packet.dissolve.is_some_and(|frame| {
             self.dissolve_pass
+                .as_ref()
+                .is_none_or(|pass| pass.frozen != Some(frame.id))
+        }) || packet.battle_in.is_some_and(|frame| {
+            self.battle_in_pass
                 .as_ref()
                 .is_none_or(|pass| pass.frozen != Some(frame.id))
         });
@@ -2573,17 +3216,18 @@ impl Presenter {
             // but never reuse the previous effect's frozen image identity.
             dissolve.frozen = None;
         }
+        self.composite_battle_in(render, packet)?;
         if !capture_new {
             self.composite_overlay(render, packet, viewport)?;
         }
         let overlay_done = probe.map(|_| Instant::now());
-        if !packet.global_visual.source_qualified_video()
+        if !packet.global_visual.source_qualified_aa()
             && let Some(view) = self.view.as_ref()
         {
             view.seal_display_alpha(&render.device, &render.queue);
         }
         let seal_done = probe.map(|_| Instant::now());
-        if !packet.global_visual.source_qualified_video() {
+        if !packet.global_visual.source_qualified_aa() {
             self.capture_tick(render, packet.epoch, packet.tick.0);
         }
         let capture_done = probe.map(|_| Instant::now());
@@ -2715,6 +3359,16 @@ impl Presenter {
             push_span(&mut self.overlay_page_spans, packet.tick.0);
         }
         let Some(assets) = self.overlay_assets.clone() else {
+            if packet.overlay.battle_windows.is_some() {
+                return Err(self.refuse_overlay(
+                    "overlay.battle-assets-unavailable",
+                    packet.tick.0,
+                    std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "battle overlay compositor has no admitted base assets",
+                    ),
+                ));
+            }
             if packet
                 .overlay
                 .camp_menu
@@ -2779,6 +3433,56 @@ impl Presenter {
         }
 
         self.composite_debug_text(&assets, packet, &mut composed);
+        if let Some(frame) = &packet.overlay.battle_windows {
+            crate::battle_window_draw::draw(
+                &mut composed.items,
+                &mut composed.images,
+                frame,
+                self.display,
+            )
+            .map_err(|error| {
+                self.refuse_overlay("overlay.battle-window-draw-failed", packet.tick.0, error)
+            })?;
+            if !frame.menus.is_empty() {
+                let Some(page) = assets.battle_tactics.as_ref() else {
+                    return Err(self.refuse_overlay("overlay.battle-menu-assets-unavailable", packet.tick.0,
+                        std::io::Error::new(std::io::ErrorKind::NotFound, "active battle menus require their prepared names, descriptions and face icons")));
+                };
+                crate::battle_tactics_draw::draw(
+                    &mut composed.items,
+                    &mut composed.images,
+                    frame,
+                    page,
+                    self.display,
+                    &assets.font,
+                    assets.glyph_raster().as_ref(),
+                    &mut composed.diagnostics,
+                )
+                .map_err(|error| {
+                    self.refuse_overlay("overlay.battle-menu-draw-failed", packet.tick.0, error)
+                })?;
+            }
+            if !frame.results.is_empty() {
+                let Some(page) = assets.battle_results.as_ref() else {
+                    return Err(self.refuse_overlay("overlay.battle-results-assets-unavailable", packet.tick.0,
+                        std::io::Error::new(std::io::ErrorKind::NotFound, "active battle results require their prepared item, weapon and face icons")));
+                };
+                crate::battle_results_draw::draw(
+                    &mut composed.items,
+                    &mut composed.images,
+                    frame,
+                    &frame.results,
+                    page,
+                    self.display,
+                    &assets.font,
+                    assets.glyph_raster().as_ref(),
+                    &mut composed.diagnostics,
+                )
+                .map_err(|error| {
+                    self.refuse_overlay("overlay.battle-results-draw-failed", packet.tick.0, error)
+                })?;
+            }
+        }
         #[cfg(feature = "step2-debug")]
         if let (Some(frame), Some(font)) = (
             packet.overlay.debug_free_camera.as_ref(),
@@ -3320,6 +4024,8 @@ impl Presenter {
                     .map_err(|error| error.to_string())?;
                 file.write_all(&bytes).map_err(|error| error.to_string())
             })
+        } else if let Some(pass) = self.host_aa.as_ref().filter(|pass| pass.initialized()) {
+            pass.export_png(render, &path)
         } else {
             match self.view.as_ref() {
                 Some(view) => view
@@ -3371,15 +4077,17 @@ impl Presenter {
                 &render.queue,
                 &packages,
                 &live,
-                if packet.global_visual.source_qualified_video() {
-                    CaptureTarget::console_draw_target()
-                } else {
-                    CaptureTarget::default()
-                },
+                picture_target(&packet.global_visual),
                 SceneOptions {
+                    sub_camera_dimensions: packet.global_visual.native_dimensions().map(|d| d.draw),
                     texture_filter: self.texture_filter,
                     texture_filtering: self.texture_filtering,
                     fog,
+                    polygon_alpha_cap_enabled: packet
+                        .global_visual
+                        .persistence
+                        .as_ref()
+                        .is_some_and(|state| state.alpha_cap_enabled),
                     ..SceneOptions::default()
                 },
                 lights,
@@ -3689,6 +4397,7 @@ pub(crate) fn compose_scene<'a>(
             package.prepared_materials = map.scene.prepared_materials.as_deref();
 
             package.colour_rate = map.colour_rate;
+            package.renderer_constructor_flags_59d = map.renderer_constructor_flags_59d;
             packages.push(package);
         }
 
@@ -3717,6 +4426,8 @@ pub(crate) fn compose_scene<'a>(
             continue;
         };
         packages.push(ScenePackage {
+            model_camera_binding: placement.model_camera_binding,
+            renderer_constructor_flags_59d: None,
             filter_capture_mode: None,
             label: placement
                 .address

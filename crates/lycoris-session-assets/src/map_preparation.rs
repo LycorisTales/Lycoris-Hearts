@@ -20,6 +20,7 @@ pub struct PreparedMapBundle {
     map_rbad: BTreeMap<u32, lycoris_engine::world::background_global::PreparedRbad>,
     map_phase_consumers: BTreeMap<u32, Arc<background_globals::PhaseConsumers>>,
     map_vibration: BTreeMap<u32, lycoris_engine::world::vibration::PreparedVibMember>,
+    map_sound: BTreeMap<u32, lycoris_engine::world::audio::MapSoundBank>,
 }
 
 #[cfg(test)]
@@ -67,6 +68,7 @@ impl PreparedMapBundle {
             map_rbad,
             map_phase_consumers,
             map_vibration,
+            map_sound,
             map_rails,
             map_exits
         );
@@ -110,6 +112,7 @@ impl PreparedMapBundle {
         let needs_rbad = !self.map_rbad.contains_key(&map);
         let needs_phase_consumers = !self.map_phase_consumers.contains_key(&map);
         let needs_vibration = !self.map_vibration.contains_key(&map);
+        let needs_sound = !self.map_sound.contains_key(&map);
         let needs_field_binding = self
             .landscapes
             .get(&map)
@@ -127,6 +130,7 @@ impl PreparedMapBundle {
             && !needs_rbad
             && !needs_phase_consumers
             && !needs_vibration
+            && !needs_sound
             && !needs_cameras
             && !needs_field_binding
             && self.map_rails.contains_key(&map)
@@ -139,6 +143,16 @@ impl PreparedMapBundle {
                 io::ErrorKind::Interrupted,
                 "provider preparation cancelled",
             ));
+        }
+        if needs_sound {
+            match prepare_map_sound_bank(archive) {
+                Ok(member) => {
+                    self.map_sound.insert(map, member);
+                }
+                Err(error) => report
+                    .notes
+                    .push(format!("map {map} sound member9: {error}")),
+            }
         }
         if needs_landscape {
             let result = archive
@@ -544,6 +558,9 @@ impl PreparedMapBundle {
         if !self.map_vibration.contains_key(&map) {
             missing.push("map_vibration");
         }
+        if !self.map_sound.contains_key(&map) {
+            missing.push("map_sound");
+        }
         if self
             .landscapes
             .get(&map)
@@ -699,6 +716,9 @@ impl PreparedMapBundle {
         for (map, value) in self.map_vibration {
             assets.map_vibration.entry(map).or_insert(value);
         }
+        for (map, value) in self.map_sound {
+            assets.map_sound.entry(map).or_insert(value);
+        }
         Ok(())
     }
 
@@ -708,6 +728,8 @@ impl PreparedMapBundle {
     pub fn retained_bytes(&self) -> usize {
         use std::mem::{size_of, size_of_val};
         let mut bytes = size_of::<Self>() + 4096;
+        bytes +=
+            self.map_sound.len() * (size_of::<lycoris_engine::world::audio::MapSoundBank>() + 64);
         bytes += self.map_ground.len() * (size_of::<fall_ground::PreparedMetadata>() + 64);
         bytes += self
             .map_vibration
@@ -814,5 +836,43 @@ impl PreparedMapBundle {
                     .sum::<usize>();
         }
         bytes
+    }
+}
+
+fn prepare_map_sound_bank(
+    archive: Option<&PreparedMapArchive>,
+) -> io::Result<lycoris_engine::world::audio::MapSoundBank> {
+    use lycoris_engine::world::audio::MapSoundBank;
+    use lycoris_formats::seqw::{self, MapSlot, Seqw};
+    let Some(archive) = archive else {
+        return Ok(MapSoundBank::Absent);
+    };
+    match seqw::map_bank_from_archive(
+        archive.bytes(),
+        lycoris_engine::native_sound::SOUND_BANK_LIMIT,
+    )? {
+        MapSlot::Absent => Ok(MapSoundBank::Absent),
+        MapSlot::NotABank => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "present map member9 has no valid compressed sound body",
+        )),
+        MapSlot::Bank(bytes) => {
+            let seqw = Seqw::parse(&bytes)?;
+            let bank = seqw.sequence_bank()?;
+            if !bank.indexed {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "map sound bank has no native indexed sequence-count table",
+                ));
+            }
+            let member = MapSoundBank::Bank {
+                content_digest: lycoris_formats::sac::work::hash(&bytes),
+                bytes: bytes.len() as u64,
+                sequence_count: u32::try_from(bank.id_count)
+                    .map_err(|_| io::Error::other("map sequence count overflow"))?,
+            };
+            member.validate()?;
+            Ok(member)
+        }
     }
 }

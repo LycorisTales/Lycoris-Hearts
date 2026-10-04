@@ -73,6 +73,8 @@ struct LaunchDto {
     widescreen: bool,
     #[serde(default)]
     dialogue_mode: u8,
+    #[serde(default)]
+    sound_output: u8,
     world_clock_start_ticks: i32,
     ticks: Option<u64>,
     witness: Option<u64>,
@@ -157,15 +159,23 @@ struct BoundaryDto {
     movie_feedback: Option<MovieFeedbackDto>,
     pad: Option<PadDto>,
     dissolve_capture: Option<u64>,
+    #[serde(default)]
+    battle_capture: Option<u64>,
     wide_display: Option<bool>,
     #[serde(default)]
     dialogue_mode: Option<u8>,
+    #[serde(default)]
+    sound_output: Option<u8>,
+    #[serde(default)]
+    battle_camera_homing: Option<bool>,
     #[serde(default)]
     settings_completion: Option<SettingsCompletionDto>,
     #[serde(default)]
     prepare_normal_save: bool,
     #[serde(default)]
     native_save: Option<NativeSaveDto>,
+    #[serde(default)]
+    title_after_reset: Option<bool>,
     window_inputs: Vec<WindowInputDto>,
     #[serde(default)]
     save_load_events: Vec<SaveLoadHostEventDto>,
@@ -178,6 +188,8 @@ struct SettingsCompletionDto {
     outcome: SettingsOutcomeDto,
     #[serde(default)]
     vibration: Option<NativeVibrationOptionDto>,
+    #[serde(default)]
+    battle_camera_homing: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -199,6 +211,7 @@ impl From<lycoris_engine::world::game_mode::CampSettingsCompletion> for Settings
         Self {
             sequence: value.request.sequence,
             opened_tick: value.request.opened_tick,
+            battle_camera_homing: value.battle_camera_homing,
             vibration: value.vibration.map(|option| NativeVibrationOptionDto {
                 enabled: option.enabled,
                 confirmation: option.confirmation,
@@ -215,6 +228,7 @@ impl From<SettingsCompletionDto> for lycoris_engine::world::game_mode::CampSetti
     fn from(value: SettingsCompletionDto) -> Self {
         use lycoris_engine::world::game_mode::{CampSettingsOutcome, CampSettingsRequest};
         Self {
+            battle_camera_homing: value.battle_camera_homing,
             vibration: value.vibration.map(|option| {
                 lycoris_engine::world::game_mode::NativeVibrationOption {
                     enabled: option.enabled,
@@ -585,6 +599,7 @@ impl LaunchDto {
             current_character: request.current_character,
             widescreen: request.widescreen,
             dialogue_mode: request.dialogue_mode.native_bits(),
+            sound_output: decode_sound_output(request.sound_output)?,
             world_clock_start_ticks: request.world_clock_start_ticks,
             ticks: request.ticks,
             witness: request.witness,
@@ -628,6 +643,7 @@ impl LaunchDto {
             current_character: self.current_character,
             widescreen: self.widescreen,
             dialogue_mode: decode_dialogue_mode(self.dialogue_mode)?,
+            sound_output: decode_sound_output(self.sound_output)?,
             world_clock_start_ticks: self.world_clock_start_ticks,
             ticks: self.ticks,
             witness: self.witness,
@@ -811,11 +827,15 @@ impl From<ReplayBoundary> for BoundaryDto {
             movie_feedback: value.movie_feedback.map(Into::into),
             pad: value.pad.map(Into::into),
             dissolve_capture: value.dissolve_capture,
+            battle_capture: value.battle_capture,
             wide_display: value.wide_display,
             dialogue_mode: value.dialogue_mode.map(|mode| mode.native_bits()),
+            sound_output: value.sound_output,
+            battle_camera_homing: value.battle_camera_homing,
             settings_completion: value.settings_completion.map(Into::into),
             prepare_normal_save: value.prepare_normal_save,
             native_save: value.native_save.map(Into::into),
+            title_after_reset: value.title_after_reset,
             window_inputs: value.window_inputs.into_iter().map(Into::into).collect(),
             save_load_events: value.save_load_events.into_iter().map(Into::into).collect(),
         }
@@ -830,11 +850,15 @@ impl TryFrom<BoundaryDto> for ReplayBoundary {
             movie_feedback: value.movie_feedback.map(Into::into),
             pad: value.pad.map(Into::into),
             dissolve_capture: value.dissolve_capture,
+            battle_capture: value.battle_capture,
             wide_display: value.wide_display,
             dialogue_mode: value.dialogue_mode.map(decode_dialogue_mode).transpose()?,
+            sound_output: value.sound_output.map(decode_sound_output).transpose()?,
+            battle_camera_homing: value.battle_camera_homing,
             settings_completion: value.settings_completion.map(Into::into),
             prepare_normal_save: value.prepare_normal_save,
             native_save: value.native_save.map(Into::into),
+            title_after_reset: value.title_after_reset,
             window_inputs: value.window_inputs.into_iter().map(Into::into).collect(),
             save_load_events: value
                 .save_load_events
@@ -1132,6 +1156,14 @@ fn take_u64(bytes: &[u8], cursor: &mut usize) -> io::Result<u64> {
             .map_err(io::Error::other)?,
     ))
 }
+fn decode_sound_output(value: u8) -> io::Result<u8> {
+    if value > 3 {
+        Err(invalid("native sound output is outside config bits2..3"))
+    } else {
+        Ok(value)
+    }
+}
+
 fn decode_dialogue_mode(value: u8) -> io::Result<lycoris_engine::game_state::DialogueMode> {
     if value > 2 {
         return Err(invalid(format!("invalid saved dialogue mode {value}")));

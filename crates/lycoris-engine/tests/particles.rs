@@ -181,6 +181,665 @@ fn one_record_sequence(duration_ticks: f32) -> Vec<SpriteRecord> {
 
 const DT: f32 = f32::from_bits(0x3c88_8889);
 
+// USA Emit1FB130/1FD310 reads the raw emission point, not its placed copy.
+#[test]
+fn position_colour_uses_raw_emission_xyz_for_both_rgba_blocks() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::COLOUR_MODE, 2)
+        .byte(off::COLOUR_SPEED_MODE, 2)
+        .vector(off::COLOUR, [250.0, -200.0, 42.0, 128.0])
+        .vector(off::COLOUR_RANGE, [2.0, 50.0, -10.0, 25.6])
+        .vector(off::COLOUR_SPEED, [-255.0, -255.0, 0.0, 64.0])
+        .vector(off::COLOUR_SPEED_RANGE, [0.0, 0.0, 0.0, 25.6])
+        .decode()?;
+    let mut random = ParticleRandom::new(73, 19);
+    let before = random.parts();
+    let mut diagnostics = Vec::new();
+    let first = spawn::finish(
+        &parameters,
+        &spawn::BirthFrame::default(),
+        [300.0, 400.0, 0.0, 12345.0],
+        [9000.0, 8000.0, 7000.0, 1.0],
+        &mut random,
+        &mut diagnostics,
+    );
+    // Scalar USA sequence: sqrt(0 + (90000 + 160000)) * 3C23D70A.
+    // Its mul.s/add.s truncations yield factor409FFFFF. The old slot colour
+    // is clamped at1FB208, then overwritten at1FB440; these new lanes retain
+    // their negative/>255 values rather than passing through that clamp.
+    assert_eq!(
+        first.colour.map(f32::to_bits),
+        [0x4381_ffff, 0x4247_fff8, 0xc0ff_fff0, 0x437f_ffff]
+    );
+    assert_eq!(
+        first.colour_speed.map(f32::to_bits),
+        [0xc37f_0000, 0xc37f_0000, 0, 0x433f_ffff]
+    );
+    let mut frame = spawn::BirthFrame::default();
+    frame.emitter[3] = [-5000.0, 6000.0, 9000.0, 1.0];
+    frame.engine_inverse[0][0] = 7.0;
+    frame.engine_inverse[3] = [500.0, -600.0, 900.0, 1.0];
+    let second = spawn::finish_with(
+        &parameters,
+        &frame,
+        [300.0, 400.0, 0.0, -98765.0],
+        [-8.0, 9.0, -10.0, 1.0],
+        &spawn::Overrides {
+            position: Some([1.0e6, -2.0e6, 3.0e6, 1.0]),
+            ..Default::default()
+        },
+        &mut random,
+        &mut diagnostics,
+    );
+    assert_eq!(second.colour, first.colour);
+    assert_eq!(second.colour_speed, first.colour_speed);
+    assert_eq!(random.parts(), before);
+    assert_eq!(random.counts(), DrawCounts::default());
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+#[test]
+fn position_colour_zero_distance_inherits_tint_after_sampling_only_initial_rgba() -> io::Result<()>
+{
+    let parameters = point_emitter()
+        .byte(off::COLOUR_MODE, 2)
+        .byte(off::COLOUR_SPEED_MODE, 2)
+        .vector(off::COLOUR, [255.0, 128.0, 40.0, 64.0])
+        .vector(off::COLOUR_RANGE, [8000.0; 4])
+        .vector(off::COLOUR_SPEED, [-255.0, -20.0, 40.0, 64.0])
+        .vector(off::COLOUR_SPEED_RANGE, [4000.0; 4])
+        .decode()?;
+    let mut random = ParticleRandom::new(7, 9);
+    let mut diagnostics = Vec::new();
+    let spawned = spawn::finish_with(
+        &parameters,
+        &spawn::BirthFrame::default(),
+        [0.0, 0.0, 0.0, 10000.0],
+        [5000.0, 8000.0, 9000.0, 1.0],
+        &spawn::Overrides {
+            colour: Some([127.5, 255.0, 0.0, 64.0]),
+            ..Default::default()
+        },
+        &mut random,
+        &mut diagnostics,
+    );
+    // Emit1FB3F0/400 uses scalar mul.s twice with3B808081, not an
+    // ideal divide by255 or host nearest multiplication. Keep the exact
+    // native result, including the red lane which catches a one-ULP error.
+    assert_eq!(
+        spawned.colour.map(f32::to_bits),
+        [0x42ff_0000, 0x4300_0000, 0, 0x4200_0000]
+    );
+    assert_eq!(spawned.colour_speed, [-255.0, -20.0, 40.0, 64.0]);
+    assert_eq!(random.counts(), DrawCounts::default());
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+#[test]
+fn position_colour_speed_does_not_shift_later_randomized_birth_fields() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::COLOUR_MODE, 1)
+        .vector(off::COLOUR, [10.0, 20.0, 30.0, 40.0])
+        .vector(off::COLOUR_RANGE, [4.0, 8.0, 12.0, 16.0])
+        .byte(off::LAUNCH_MODE, 1)
+        .vector(off::LAUNCH_BASE, [100.0, 200.0, 300.0, 0.0])
+        .vector(off::LAUNCH_RANGE, [20.0, 40.0, 60.0, 0.0])
+        .byte(off::ACCEL_MODE, 1)
+        .vector(off::ACCEL_BASE, [-10.0, -20.0, -30.0, 0.0])
+        .vector(off::ACCEL_RANGE, [2.0, 4.0, 6.0, 0.0])
+        .byte(off::COLOUR_SPEED_MODE, 2)
+        .vector(off::COLOUR_SPEED_RANGE, [100.0; 4])
+        .byte(off::ROTATION_MODE, 1)
+        .float(off::ROTATION, 90.0)
+        .float(off::ROTATION_RANGE, 10.0)
+        .decode()?;
+    let mut random = ParticleRandom::new(0x1234_5678, 37);
+    let mut reference = ReferenceLcg(0x1234_5678);
+    let mut diagnostics = Vec::new();
+    let spawned = spawn::finish(
+        &parameters,
+        &spawn::BirthFrame::default(),
+        [3.0, 4.0, 0.0, 0.0],
+        [700.0, 800.0, 900.0, 1.0],
+        &mut random,
+        &mut diagnostics,
+    );
+    for lane in 0..4 {
+        assert_eq!(
+            spawned.colour[lane].to_bits(),
+            reference
+                .ranged(parameters.colour[lane], parameters.colour_range[lane])
+                .to_bits()
+        );
+    }
+    for lane in 0..3 {
+        assert_eq!(
+            spawned.velocity[lane].to_bits(),
+            reference
+                .ranged(parameters.launch_base[lane], parameters.launch_range[lane])
+                .to_bits()
+        );
+    }
+    for lane in 0..3 {
+        assert_eq!(
+            spawned.acceleration[lane].to_bits(),
+            reference
+                .ranged(parameters.accel_base[lane], parameters.accel_range[lane])
+                .to_bits()
+        );
+    }
+    assert_eq!(
+        spawned.rotation[0].to_bits(),
+        reference.ranged(90.0, 10.0).to_bits()
+    );
+    assert_eq!(random.parts().0.seed(), reference.0);
+    assert_eq!(random.counts(), DrawCounts { fast: 11, knuth: 0 });
+    assert_eq!(spawn::spawn_fast_draws(&parameters), 11);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+#[test]
+fn normal_launch_uses_the_same_sampled_mesh_vertex_and_three_fast_draws() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::RANGE_MODE, 11)
+        .byte(off::LAUNCH_MODE, 6)
+        .vector(off::EXTENT, [0.0; 4])
+        .float(off::MESH_NORMAL_PUSH, 2.0)
+        .float(0xec, 0.0)
+        .float(0xf0, 180.0)
+        .float(0xf4, 0.0)
+        .float(0xf8, 999.0) // unused Cartesian span; not the Normal speed span
+        .float(0xfc, 40.0)
+        .decode()?;
+    let mesh = MeshVolume {
+        records: vec![MeshVolumeRecord {
+            flags: 0,
+            positions: vec![[10.0, 20.0, 30.0], [40.0, 50.0, 60.0]],
+            normals: vec![[0.0, 0.0, 1.0], [0.0, 2.0, 0.0]],
+        }],
+    };
+    let mut native_knuth = lycoris_engine::rng::EngineRandom::from_seed(5);
+    // Native Random(0) for the one-record choice draws nothing; Random(2)
+    // selects both the vertex and its normal with this one shared draw.
+    let vertex = (native_knuth.draw() % 2) as usize;
+    let position = mesh.records[0].positions[vertex];
+    let normal = mesh.records[0].normals[vertex];
+    let mut random = ParticleRandom::new(123, 5);
+    let mut diagnostics = Vec::new();
+    let spawn::SpawnOutcome::Ready {
+        local,
+        world,
+        normal: sampled,
+    } = spawn::begin_with_mesh(
+        &parameters,
+        &spawn::BirthFrame::default(),
+        &spawn::Overrides::default(),
+        Some(&mesh),
+        &mut random,
+        &mut diagnostics,
+    )
+    else {
+        return Err(other("mesh volume refused".into()));
+    };
+    assert_eq!(sampled, Some([normal[0], normal[1], normal[2], 0.0]));
+    assert_eq!(
+        &local[..3],
+        &std::array::from_fn::<_, 3, _>(|lane| position[lane] + 2.0 * normal[lane])
+    );
+    let spawned = spawn::finish_with_normal(
+        &parameters,
+        &spawn::BirthFrame::default(),
+        local,
+        world,
+        sampled,
+        &spawn::Overrides::default(),
+        &mut random,
+        &mut diagnostics,
+    );
+    let mut reference = ReferenceLcg(123);
+    for _ in 0..5 {
+        reference.unit(); // three volume draws, then yaw and pitch
+    }
+    let speed = reference.ranged(180.0, 40.0);
+    // Emit1FBD38/44 calls fast_sincosf even for zero-width yaw/pitch.
+    // Its polynomial cosine at zero is not exactly1. The zero-angle local
+    // Z velocity retains BOTH cosine factors before the sampled-normal basis.
+    let [cos_yaw, _] = lycoris_engine::particles::math::fast_sincos(0.0);
+    let [cos_pitch, _] = lycoris_engine::particles::math::fast_sincos(0.0);
+    let forward_speed = (-cos_yaw * cos_pitch) * speed;
+    let expected = if normal[1] != 0.0 {
+        [0.0, forward_speed, 0.0]
+    } else {
+        [0.0, 0.0, forward_speed]
+    };
+    for lane in 0..3 {
+        assert!((spawned.velocity[lane] - expected[lane]).abs() < 0.001);
+    }
+    assert_eq!(random.parts().0.seed(), reference.0);
+    assert_eq!(random.parts().1, native_knuth);
+    assert_eq!(random.counts(), DrawCounts { fast: 6, knuth: 1 });
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+#[test]
+fn normal_launch_keeps_native_pitch_and_applies_the_common_emitter_frame() -> io::Result<()> {
+    use lycoris_engine::particles::math::fast_sincos;
+    let parameters = point_emitter()
+        .byte(off::LAUNCH_MODE, 6)
+        .float(0xec, 1.1)
+        .float(0xf0, 40.0)
+        .float(0xf4, 0.7)
+        .float(0xf8, 999.0)
+        .float(0xfc, 0.0)
+        .decode()?;
+    let frame = spawn::BirthFrame {
+        emitter: [
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [5000.0, 6000.0, 7000.0, 1.0],
+        ],
+        ..Default::default()
+    };
+    let mut random = ParticleRandom::new(83, 97);
+    let mut reference = ReferenceLcg(83);
+    let yaw = reference.ranged(0.0, 1.1);
+    let pitch = reference.ranged(0.0, 0.7);
+    let speed = reference.ranged(40.0, 0.0);
+    let [cy, sy] = fast_sincos(yaw);
+    let [cp, sp] = fast_sincos(pitch);
+    let mut diagnostics = Vec::new();
+    let spawned = spawn::finish_with_normal(
+        &parameters,
+        &frame,
+        [0.0; 4],
+        [0.0; 4],
+        Some([0.0, 0.0, 7.0, 0.0]), // nonunit normal, identity look-at basis
+        &spawn::Overrides::default(),
+        &mut random,
+        &mut diagnostics,
+    );
+    // Native local [sin(yaw), sin(pitch), -cos(yaw)*cos(pitch)] * speed,
+    // rotated by the emitter's quarter turn. Translation never enters velocity.
+    let expected = [cy * cp * speed, sp * speed, sy * speed, 0.0];
+    assert!(expected[1].abs() > 0.1);
+    for lane in 0..4 {
+        assert!((spawned.velocity[lane] - expected[lane]).abs() < 0.0001);
+    }
+    assert_eq!(random.parts().0.seed(), reference.0);
+    assert_eq!(random.counts(), DrawCounts { fast: 3, knuth: 0 });
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+#[test]
+fn spot_launch_reads_speed_span_from_raw_fc_instead_of_f8() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::LAUNCH_MODE, 2)
+        .float(0xec, 0.0)
+        .float(0xf0, 180.0)
+        .float(0xf4, 0.0)
+        .float(0xf8, 999.0)
+        .float(0xfc, 40.0)
+        .decode()?;
+    let mut random = ParticleRandom::new(23, 29);
+    let mut reference = ReferenceLcg(23);
+    reference.unit();
+    reference.unit();
+    let speed = reference.ranged(180.0, 40.0);
+    let mut diagnostics = Vec::new();
+    let spawned = spawn::finish(
+        &parameters,
+        &spawn::BirthFrame::default(),
+        [0.0; 4],
+        [0.0; 4],
+        &mut random,
+        &mut diagnostics,
+    );
+    assert_eq!(spawned.velocity[0], 0.0);
+    assert_eq!(spawned.velocity[2], 0.0);
+    // Spot1FB758/764 also calls the native polynomial at zero. Its
+    // local Y retains the yaw/pitch cosine product before multiplying speed.
+    let [cos_yaw, _] = lycoris_engine::particles::math::fast_sincos(0.0);
+    let [cos_pitch, _] = lycoris_engine::particles::math::fast_sincos(0.0);
+    let expected_y = (cos_yaw * cos_pitch) * speed;
+    assert!((spawned.velocity[1] - expected_y).abs() < 0.001);
+    assert_eq!(random.parts().0.seed(), reference.0);
+    assert_eq!(random.counts(), DrawCounts { fast: 3, knuth: 0 });
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    Ok(())
+}
+
+#[test]
+fn a_full_normal_launch_pool_draws_only_its_volume_and_replays_the_same_state() -> io::Result<()> {
+    use lycoris_engine::particles::{ParticleTreeEmitter, math::IDENTITY};
+    let parameters = point_emitter()
+        .word(off::POOL_SIZE, 1)
+        .byte(off::RANGE_MODE, 11)
+        .byte(off::LAUNCH_MODE, 6)
+        .byte(off::COLOUR_MODE, 2)
+        .byte(off::COLOUR_SPEED_MODE, 2)
+        .vector(off::EXTENT, [0.0; 4])
+        .float(0xf0, 100.0)
+        .decode()?;
+    let tree = [ParticleTreeEmitter {
+        node_index: 1,
+        camera_frame_flags: 0,
+        multipass: Default::default(),
+        light_mask: 0,
+        parameters,
+        sequence: one_record_sequence(600.0),
+        loop_mode: LoopMode::Restart,
+        mesh: Some(std::sync::Arc::new(MeshVolume {
+            records: vec![MeshVolumeRecord {
+                flags: 0,
+                positions: vec![[3.0, 4.0, 0.0]],
+                normals: vec![[0.0, 1.0, 0.0]],
+            }],
+        })),
+        emitter_matrix: IDENTITY,
+        engine_matrix: IDENTITY,
+        engine_inverse: IDENTITY,
+    }];
+    let mut world = ParticleWorld::new(5, 7);
+    let emitter = world.add_tree(&tree)?[0];
+    assert_eq!(world.emit_now(emitter, 1, None), 1);
+    assert!(world.engines[0].pool.velocity[0][1] < -99.9);
+    let mut restored = world.clone();
+    assert_eq!(world.emit_now(emitter, 1, None), 0);
+    assert_eq!(restored.emit_now(emitter, 1, None), 0);
+    let mut reference = ReferenceLcg(5);
+    for _ in 0..9 {
+        reference.unit(); // accepted volume3+launch3, full-pool volume3
+    }
+    assert_eq!(world.random().parts().0.seed(), reference.0);
+    assert_eq!(world.random().counts(), DrawCounts { fast: 9, knuth: 2 });
+    assert_eq!(world.random().parts(), restored.random().parts());
+    assert_eq!(
+        world.engines[0].pool.velocity,
+        restored.engines[0].pool.velocity
+    );
+    assert_eq!(world.report().events, restored.report().events);
+    assert!(matches!(
+        world.report().events.last(),
+        Some(ParticleEvent::Dropped {
+            reason: DropReason::PoolFull,
+            ..
+        })
+    ));
+    assert!(world.diagnostics().is_empty(), "{:?}", world.diagnostics());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// USA birth attenuation: channel admission, distance and the local +Y cone.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn birth_attenuation_preserves_source_flags_and_native_channel_admission() -> io::Result<()> {
+    let payload = point_emitter()
+        .byte(off::COLOUR_ATTENUATION_FLAGS + 2, 99)
+        .byte(off::COLOUR_ATTENUATION_FLAGS + 3, 7)
+        .float(off::ATTENUATION_DISTANCE, 120.0)
+        .float(off::ATTENUATION_INNER_ANGLE, 0.34906545)
+        .float(off::ATTENUATION_OUTER_ANGLE, 0.8726637);
+    // CreateParticles234AE8 requires an RGB/alpha channel before either
+    // setter. A dormant mode/spot byte must not enable or refuse this source.
+    let parameters = payload.decode()?;
+    let attenuation = parameters.colour_attenuation;
+    assert_eq!(attenuation.source_flags, [0, 0, 99, 7]);
+    assert_eq!(attenuation.distance, 120.0);
+    assert!(!attenuation.enabled());
+    assert!(!attenuation.spot_enabled());
+    assert_eq!(attenuation.outer_cos_squared, 0.0);
+    assert_eq!(attenuation.inverse_cos_squared_span, 0.0);
+    let mut diagnostics = Vec::new();
+    let active = payload.byte(off::COLOUR_ATTENUATION_FLAGS + 1, 1);
+    assert!(parameters::decode(&active.0, &mut diagnostics)?.is_none());
+    assert_eq!(
+        diagnostics,
+        [Diagnostic::UnknownRangeMode {
+            field: "colour-attenuation",
+            value: 99,
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn birth_distance_attenuation_selects_channels_and_linear_or_squared_law() -> io::Result<()> {
+    for (flags, point, expected) in [
+        (
+            [0, 1, 0, 0],
+            [3.0, 4.0, 0.0, 999.0],
+            [64.0, 128.0, 256.0, 64.0],
+        ),
+        (
+            [1, 0, 0, 0],
+            [3.0, 4.0, 0.0, 999.0],
+            [32.0, 64.0, 128.0, 128.0],
+        ),
+        (
+            [7, 9, 0, 0],
+            [0.0, 0.0, 0.0, 999.0],
+            [64.0, 128.0, 256.0, 128.0],
+        ),
+        (
+            [1, 1, 0, 0],
+            [3.0, 0.0, 0.0, 999.0],
+            [40.0, 80.0, 160.0, 80.0],
+        ),
+        (
+            [1, 1, 1, 0],
+            [3.0, 4.0, 0.0, 999.0],
+            [32.0, 64.0, 128.0, 64.0],
+        ),
+    ] {
+        let mut payload = point_emitter()
+            .vector(off::COLOUR, [64.0, 128.0, 256.0, 128.0])
+            .float(off::ATTENUATION_DISTANCE, 5.0);
+        for (lane, flag) in flags.into_iter().enumerate() {
+            payload = payload.byte(off::COLOUR_ATTENUATION_FLAGS + lane, flag);
+        }
+        let parameters = payload.decode()?;
+        let mut random = ParticleRandom::new(13, 17);
+        let mut diagnostics = Vec::new();
+        let spawned = spawn::finish(
+            &parameters,
+            &spawn::BirthFrame::default(),
+            point,
+            [5000.0, -6000.0, 7000.0, 1.0],
+            &mut random,
+            &mut diagnostics,
+        );
+        assert_eq!(spawned.colour, expected, "flags{flags:?} point{point:?}");
+        assert_eq!(random.counts(), DrawCounts::default());
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+    // Squared mode at a different distance is 25/(9+25), not 5/(3+5).
+    let parameters = point_emitter()
+        .byte(off::COLOUR_ATTENUATION_FLAGS + 1, 1)
+        .byte(off::COLOUR_ATTENUATION_FLAGS + 2, 1)
+        .float(off::ATTENUATION_DISTANCE, 5.0)
+        .vector(off::COLOUR, [0.0, 0.0, 0.0, 34.0])
+        .decode()?;
+    let spawned = spawn::finish(
+        &parameters,
+        &spawn::BirthFrame::default(),
+        [3.0, 0.0, 0.0, 0.0],
+        [0.0; 4],
+        &mut ParticleRandom::new(1, 2),
+        &mut Vec::new(),
+    );
+    assert!((spawned.colour[3] - 25.0).abs() < 0.00001);
+    Ok(())
+}
+
+#[test]
+fn birth_spot_attenuation_uses_local_positive_y_and_clamps_cone_boundaries() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::COLOUR_ATTENUATION_FLAGS + 1, 1)
+        .byte(off::COLOUR_ATTENUATION_FLAGS + 3, 1)
+        .float(off::ATTENUATION_DISTANCE, 120.0)
+        .float(off::ATTENUATION_INNER_ANGLE, 0.34906545)
+        .float(off::ATTENUATION_OUTER_ANGLE, 0.8726637)
+        .vector(off::COLOUR, [236.0, 255.0, 78.0, 128.0])
+        .decode()?;
+    let attenuation = parameters.colour_attenuation;
+    assert!((attenuation.outer_cos_squared - 0.8213938).abs() < 0.000002);
+    assert!((attenuation.inverse_cos_squared_span - 6.7360954).abs() < 0.000002);
+    for (point, alpha) in [
+        ([0.0, 120.0, 0.0, 999.0], 64.0), // above inner cone: clamp to one
+        ([0.0, -120.0, 0.0, 999.0], 0.0), // opposite direction: max(Y,0)
+        ([120.0, 0.0, 0.0, 999.0], 0.0),  // outside outer cone: clamp to zero
+        ([0.0, 0.0, 0.0, 999.0], 0.0),    // zero local vector has no +Y direction
+    ] {
+        let mut random = ParticleRandom::new(19, 23);
+        let mut diagnostics = Vec::new();
+        let spawned = spawn::finish(
+            &parameters,
+            &spawn::BirthFrame::default(),
+            point,
+            [0.0, 120.0, 0.0, 1.0],
+            &mut random,
+            &mut diagnostics,
+        );
+        assert_eq!(spawned.colour, [236.0, 255.0, 78.0, alpha]);
+        assert_eq!(random.counts(), DrawCounts::default());
+        assert!(diagnostics.is_empty());
+    }
+    // Native squared-cosine ramp between the authored half angles; magnitude
+    // changes distance attenuation, while W and placed world Y do not enter.
+    let point = [0.34_f32, 0.94_f32, 0.0, 10000.0];
+    let length = (point[0] * point[0] + point[1] * point[1]).sqrt();
+    let direction_y = point[1] / length;
+    let inner = (0.34906545_f32 * 0.5).cos().powi(2);
+    let outer = (0.8726637_f32 * 0.5).cos().powi(2);
+    let expected = 128.0
+        * (120.0 / (length + 120.0))
+        * ((direction_y * direction_y - outer) / (inner - outer));
+    assert!(expected > 0.0 && expected < 128.0);
+    let spawned = spawn::finish(
+        &parameters,
+        &spawn::BirthFrame::default(),
+        point,
+        [0.0; 4],
+        &mut ParticleRandom::new(29, 31),
+        &mut Vec::new(),
+    );
+    assert!((spawned.colour[3] - expected).abs() < 0.001);
+    Ok(())
+}
+
+#[test]
+fn birth_attenuation_precedes_inherited_tint_and_keeps_later_rng_fields() -> io::Result<()> {
+    let parameters = point_emitter()
+        .byte(off::COLOUR_ATTENUATION_FLAGS + 1, 1)
+        .float(off::ATTENUATION_DISTANCE, 5.0)
+        .byte(off::COLOUR_MODE, 1)
+        .vector(off::COLOUR, [128.0, 128.0, 128.0, 128.0])
+        .vector(off::COLOUR_RANGE, [16.0; 4])
+        .byte(off::LAUNCH_MODE, 1)
+        .vector(off::LAUNCH_RANGE, [2.0; 4])
+        .byte(off::ACCEL_MODE, 1)
+        .vector(off::ACCEL_RANGE, [2.0; 4])
+        .byte(off::COLOUR_SPEED_MODE, 1)
+        .vector(off::COLOUR_SPEED_RANGE, [2.0; 4])
+        .decode()?;
+    let mut plain = parameters.clone();
+    plain.colour_attenuation.source_flags = [0; 4];
+    let mut random = ParticleRandom::new(37, 41);
+    let mut plain_random = random.clone();
+    let mut diagnostics = Vec::new();
+    let raw = spawn::finish(
+        &plain,
+        &spawn::BirthFrame::default(),
+        [3.0, 4.0, 0.0, 0.0],
+        [0.0; 4],
+        &mut plain_random,
+        &mut diagnostics,
+    );
+    let tinted = spawn::finish_with(
+        &parameters,
+        &spawn::BirthFrame::default(),
+        [3.0, 4.0, 0.0, 0.0],
+        [0.0; 4],
+        &spawn::Overrides {
+            colour: Some([255.0, 255.0, 255.0, 64.0]),
+            ..Default::default()
+        },
+        &mut random,
+        &mut diagnostics,
+    );
+    assert!((tinted.colour[3] - raw.colour[3] * 0.25).abs() < 0.00001);
+    assert_eq!(tinted.velocity, raw.velocity);
+    assert_eq!(tinted.acceleration, raw.acceleration);
+    assert_eq!(tinted.colour_speed, raw.colour_speed);
+    assert_eq!(tinted.colour_accel, raw.colour_accel);
+    assert_eq!(random.parts(), plain_random.parts());
+    assert_eq!(random.counts(), DrawCounts { fast: 14, knuth: 0 });
+    assert!(diagnostics.is_empty());
+    Ok(())
+}
+
+#[test]
+fn attenuation_checkpoint_and_digest_retain_latent_birth_configuration() -> io::Result<()> {
+    use lycoris_engine::particles::{ParticleTreeEmitter, math::IDENTITY};
+    let parameters = point_emitter()
+        .byte(off::COLOUR_ATTENUATION_FLAGS + 1, 1)
+        .byte(off::COLOUR_ATTENUATION_FLAGS + 3, 1)
+        .float(off::ATTENUATION_DISTANCE, 120.0)
+        .float(off::ATTENUATION_INNER_ANGLE, 0.34906545)
+        .float(off::ATTENUATION_OUTER_ANGLE, 0.8726637)
+        .decode()?;
+    let tree = [ParticleTreeEmitter {
+        node_index: 1,
+        camera_frame_flags: 0,
+        multipass: Default::default(),
+        light_mask: 0,
+        parameters,
+        sequence: one_record_sequence(600.0),
+        loop_mode: LoopMode::Restart,
+        mesh: None,
+        emitter_matrix: IDENTITY,
+        engine_matrix: IDENTITY,
+        engine_inverse: IDENTITY,
+    }];
+    let mut world = ParticleWorld::new(43, 47);
+    let emitter = world.add_tree(&tree)?[0];
+    let digest = |world: &ParticleWorld| {
+        let mut words = Vec::new();
+        world.fold_attenuation_digest(&mut |word| words.push(word));
+        words
+    };
+    let mut restored = world.clone();
+    assert_eq!(digest(&world), digest(&restored));
+    let mut different = world.clone();
+    different.emitters[emitter]
+        .parameters
+        .colour_attenuation
+        .distance = 240.0;
+    assert_ne!(
+        digest(&world),
+        digest(&different),
+        "latent source state must affect replay digest"
+    );
+    assert_eq!(world.emit_now(emitter, 1, None), 1);
+    assert_eq!(restored.emit_now(emitter, 1, None), 1);
+    assert_eq!(
+        world.engines[0].pool.colour,
+        restored.engines[0].pool.colour
+    );
+    assert_eq!(world.random().parts(), restored.random().parts());
+    assert_eq!(world.report().events, restored.report().events);
+    assert_eq!(digest(&world), digest(&restored));
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Rule 1: the spawn volume is drawn before the pool slot is claimed
 // ---------------------------------------------------------------------------
@@ -224,7 +883,7 @@ fn mesh_volume_picks_a_stored_vertex_without_barycentric_sampling() -> io::Resul
         &mut random,
         &mut diagnostics,
     );
-    let spawn::SpawnOutcome::Ready { local, world } = outcome else {
+    let spawn::SpawnOutcome::Ready { local, world, .. } = outcome else {
         return Err(other("a valid mesh volume produced no point".into()));
     };
     let selected = triangle[vertex];
@@ -257,7 +916,7 @@ fn a_particle_lost_to_a_full_pool_has_still_spent_its_volume_draws() -> io::Resu
     let mut pool = Pool::new(1)?;
 
     // First spawn: volume, then a successful claim, then everything else.
-    let spawn::SpawnOutcome::Ready { local, world } =
+    let spawn::SpawnOutcome::Ready { local, world, .. } =
         spawn::begin(&parameters, &frame, &mut random, &mut diagnostics)
     else {
         return Err(other("the box volume produced no point".into()));
@@ -322,7 +981,7 @@ fn colour_is_drawn_before_the_velocity_and_the_acceleration_after_it() -> io::Re
     let mut random = ParticleRandom::new(seed, 7);
     let mut diagnostics = Vec::new();
     let frame = spawn::BirthFrame::default();
-    let spawn::SpawnOutcome::Ready { local, world } =
+    let spawn::SpawnOutcome::Ready { local, world, .. } =
         spawn::begin(&parameters, &frame, &mut random, &mut diagnostics)
     else {
         return Err(other("a point volume always yields the origin".into()));
@@ -453,7 +1112,7 @@ fn independent_colour_speed_range_mode_spends_its_four_draws() -> io::Result<()>
     let mut random = ParticleRandom::new(seed, 3);
     let mut diagnostics = Vec::new();
     let frame = spawn::BirthFrame::default();
-    let spawn::SpawnOutcome::Ready { local, world } =
+    let spawn::SpawnOutcome::Ready { local, world, .. } =
         spawn::begin(&parameters, &frame, &mut random, &mut diagnostics)
     else {
         return Err(other("a point volume always yields the origin".into()));
@@ -819,7 +1478,7 @@ fn per_mode_draw_counts_match_the_dispatch_arms() -> io::Result<()> {
         (Launch::AllDirection, 3),
         (Launch::PositionBased, 1),
         (Launch::Tangent, 1),
-        (Launch::Normal, 0),
+        (Launch::Normal, 3),
         (Launch::PositionBasedXz, 2),
     ] {
         assert_eq!(spawn::launch_draws(launch), draws, "{}", launch.name());
@@ -1212,7 +1871,8 @@ fn undecodable_behaviour_is_reported_not_defaulted() -> io::Result<()> {
             .contains(&Diagnostic::MeshVolumeUnsupported)
     );
 
-    // Launch mode 6's axis convention has not been read out.
+    // LaunchNormal needs the raw normal of the selected mesh vertex. This
+    // unauthored nonmesh combination would read unwritten native scratch.
     let parameters = point_emitter().byte(off::LAUNCH_MODE, 6).decode()?;
     let mut world = ParticleWorld::new(1, 1);
     world.add_emitter(parameters, one_record_sequence(600.0), LoopMode::Restart)?;

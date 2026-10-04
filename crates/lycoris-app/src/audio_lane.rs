@@ -1323,6 +1323,16 @@ impl AudioLane {
             ),
         };
         let mut notes = self.notes.clone();
+        if let Some(failure) = self
+            .service
+            .as_ref()
+            .and_then(AudioPlaybackService::failure)
+        {
+            notes.push(format!(
+                "audio playback worker failed ({:?}): {}",
+                failure.kind, failure.message,
+            ));
+        }
         if self.attached() {
             let media = self.media_output.counters().since(self.media_baseline);
             notes.push(format!(

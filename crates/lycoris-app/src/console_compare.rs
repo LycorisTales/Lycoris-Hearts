@@ -1078,6 +1078,8 @@ fn build_scene_with_actors(
         .map_err(other)?;
 
     packages.push(crate::scene_pass::ScenePackage {
+        model_camera_binding: None,
+        renderer_constructor_flags_59d: None,
         prepared_materials: None,
         label: prepared.address.clone(),
         bytes: &prepared.scene,
@@ -1705,6 +1707,7 @@ pub fn run(request: &ConsoleCompareRequest) -> Result<(), Box<dyn std::error::Er
         );
     }
     let frame = FrameRequest {
+        projected: &[],
         clip: camera.wgpu_clip()?,
         view: *camera.view(),
         viewport: None,

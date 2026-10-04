@@ -1,0 +1,241 @@
+//! Immutable SEQW preparation for the qualified Csd/Csm owner.
+//! Source access remains outside Run and physical audio callbacks. Bank bodies
+//! selected here carry their content identities into the retained sound work.
+use lycoris_audio::bank::SeBank;
+use lycoris_core::DiskIndex;
+use lycoris_engine::native_sound::{
+    NativeSoundBankAdmission, NativeVocalBank, SOUND_BANK_LIMIT, SOUND_WORK_LIMIT,
+};
+use lycoris_formats::{
+    revision::SourceRevision,
+    seqw::{self, SOUND_KINDS, SoundIndex},
+    source::{AssetSource, DEFAULT_READ_LIMIT, open_source},
+};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+const INDEX_LIMIT: u64 = 8 * 1024 * 1024;
+const VOCAL_BANKS: [u32; 5] = [515060, 654040, 658040, 658060, 658070];
+const VOCAL_PROGRAMS: [u16; 4] = [4133, 4134, 4135, 4136];
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    slot: i32,
+    kind: u8,
+    alias: u32,
+    primary: Option<PathBuf>,
+    secondary: Option<PathBuf>,
+}
+struct SelectedSource {
+    source: Box<dyn AssetSource>,
+    index: Option<SoundIndex>,
+    revision: SourceRevision,
+}
+#[derive(Default)]
+pub(super) struct Cache {
+    index: Option<SoundIndex>,
+    revision: Option<SourceRevision>,
+    selected: BTreeMap<PathBuf, SelectedSource>,
+    banks: BTreeMap<Key, NativeSoundBankAdmission>,
+}
+
+impl Cache {
+    pub fn prepare(
+        &mut self,
+        source: &dyn AssetSource,
+        slot: i32,
+        kind: u8,
+        alias: u32,
+        primary: Option<&Path>,
+        secondary: Option<&Path>,
+    ) -> io::Result<Option<NativeSoundBankAdmission>> {
+        let key = Key {
+            slot,
+            kind,
+            alias,
+            primary: primary.map(Path::to_path_buf),
+            secondary: secondary.map(Path::to_path_buf),
+        };
+        let revision = source.revision()?;
+        if self.revision.as_ref().is_some_and(|old| old != &revision) {
+            return Err(invalid("native sound source changed after preparation"));
+        }
+        self.revision = Some(revision.clone());
+        if let Some(bank) = self.banks.get(&key) {
+            source.validate_revision(&revision)?;
+            return Ok(Some(bank.clone()));
+        }
+        let original = match slot {
+            0 => Some(read_disk(source, DiskIndex(seqw::KEEP_SE_DISK))?),
+            8 => match seqw::map_bank(source, alias, SOUND_BANK_LIMIT)? {
+                seqw::MapSlot::Bank(bytes) => Some(bytes.into()),
+                _ => None,
+            },
+            _ => read_indexed(source, &mut self.index, kind, alias)?,
+        };
+        let Some(original) = original else {
+            source.validate_revision(&revision)?;
+            return Ok(None);
+        };
+        let spoken =
+            matches!(kind, 0 | 4) && matches!(slot, 1..=7) || matches!(kind, 1..=3) && slot < 0;
+        let bytes = if spoken && let Some(path) = primary {
+            self.read_selected(path, kind, alias)?
+                .ok_or_else(|| invalid("required selected primary sound bank is missing"))?
+        } else {
+            original
+        };
+        let _ = SeBank::load_shared(slot, format!("native source:{kind}/{alias}"), bytes.clone())?;
+        let vocal = if kind == 5
+            && VOCAL_BANKS.contains(&alias)
+            && let Some(path) = primary
+        {
+            let body = self
+                .read_selected(path, kind, alias)?
+                .ok_or_else(|| invalid("required selected event vocal bank is missing"))?;
+            let _ = SeBank::load_shared(slot, "native event vocal validation", body.clone())?;
+            Some(vocal_bank(body, VOCAL_PROGRAMS.as_slice()))
+        } else {
+            None
+        };
+        let alternate = if kind == 3
+            && let Some(path) = secondary
+        {
+            self.read_selected(path, 3, alias)?
+                .map(|body| vocal_bank(body, &[]))
+        } else {
+            None
+        };
+        let admission = NativeSoundBankAdmission {
+            slot,
+            kind,
+            alias,
+            content_sha256: lycoris_formats::sac::work::hash(&bytes),
+            bytes,
+            vocal,
+            alternate,
+        };
+        admission.validate()?;
+        source.validate_revision(&revision)?;
+        for selected in self.selected.values() {
+            selected.source.validate_revision(&selected.revision)?;
+        }
+        let size = retained(&admission);
+        if size > SOUND_WORK_LIMIT {
+            return Err(invalid(
+                "native sound preparation exceeds retained byte budget",
+            ));
+        }
+        while self.banks.len() >= 64
+            || self
+                .banks
+                .values()
+                .map(retained)
+                .sum::<usize>()
+                .saturating_add(size)
+                > SOUND_WORK_LIMIT
+        {
+            let Some(old) = self.banks.keys().next().cloned() else {
+                break;
+            };
+            self.banks.remove(&old);
+        }
+        self.banks.insert(key, admission.clone());
+        Ok(Some(admission))
+    }
+    fn read_selected(
+        &mut self,
+        path: &Path,
+        kind: u8,
+        alias: u32,
+    ) -> io::Result<Option<Arc<Vec<u8>>>> {
+        if !self.selected.contains_key(path) {
+            if self.selected.len() >= 2 {
+                return Err(invalid(
+                    "native audio supports only primary and optional secondary sources",
+                ));
+            }
+            let source = open_source(path, DEFAULT_READ_LIMIT)?;
+            let revision = source.revision()?;
+            self.selected.insert(
+                path.to_path_buf(),
+                SelectedSource {
+                    source,
+                    index: None,
+                    revision,
+                },
+            );
+        }
+        let selected = self.selected.get_mut(path).unwrap();
+        selected.source.validate_revision(&selected.revision)?;
+        let bytes = read_indexed(selected.source.as_ref(), &mut selected.index, kind, alias)?;
+        selected.source.validate_revision(&selected.revision)?;
+        Ok(bytes)
+    }
+}
+fn vocal_bank(bytes: Arc<Vec<u8>>, programs: &[u16]) -> NativeVocalBank {
+    NativeVocalBank {
+        content_sha256: lycoris_formats::sac::work::hash(&bytes),
+        bytes,
+        programs: programs.into(),
+    }
+}
+fn retained(bank: &NativeSoundBankAdmission) -> usize {
+    bank.bytes.len()
+        + bank.vocal.as_ref().map_or(0, |value| value.bytes.len())
+        + bank.alternate.as_ref().map_or(0, |value| value.bytes.len())
+}
+fn read_disk(source: &dyn AssetSource, disk: DiskIndex) -> io::Result<Arc<Vec<u8>>> {
+    let size = source.size(disk)?;
+    if size == 0 || size > SOUND_BANK_LIMIT as u64 {
+        return Err(invalid("native sound disk extent exceeds source bounds"));
+    }
+    let bytes = source.read_range(disk, 0, size)?;
+    if bytes.len() as u64 != size {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "short native sound bank",
+        ));
+    }
+    Ok(bytes.into())
+}
+fn read_indexed(
+    source: &dyn AssetSource,
+    index: &mut Option<SoundIndex>,
+    kind: u8,
+    alias: u32,
+) -> io::Result<Option<Arc<Vec<u8>>>> {
+    let descriptor = SOUND_KINDS
+        .iter()
+        .find(|entry| entry.kind == u32::from(kind))
+        .ok_or_else(|| invalid("native sound source kind is outside its table"))?;
+    if index.is_none() {
+        *index = Some(SoundIndex::load(source, INDEX_LIMIT)?);
+    }
+    let table = index.as_ref().unwrap().table(descriptor)?;
+    let Ok(slot) = table.slot_of(alias) else {
+        return Ok(None);
+    };
+    let Some(span) = table.span(slot, source.size(table.disk())?)? else {
+        return Ok(None);
+    };
+    let size = span.end - span.start;
+    if size == 0 || size > SOUND_BANK_LIMIT as u64 {
+        return Err(invalid("native indexed sound extent exceeds source bounds"));
+    }
+    let bytes = source.read_range(table.disk(), span.start, size)?;
+    if bytes.len() as u64 != size {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "short indexed native sound bank",
+        ));
+    }
+    Ok(Some(bytes.into()))
+}
+fn invalid(detail: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, detail)
+}

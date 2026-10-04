@@ -348,6 +348,76 @@ pub fn mesh_states(
     Ok(output)
 }
 
+/// TEX1_1 write made by the resident material block, when this record uploads
+/// one. USA MakeTag20C588 and VU q7..q20 admit the four-A+D material family.
+/// Its ALPHA/TEX0/TEX0/PRIM addresses leave the camera's TEX1_1 unchanged.
+/// Upper ADDR bits are metadata (including ZMSK), not another GS address.
+///
+/// A listed bound draw overwrites these VU quads before MSCAL. The caller must
+/// use `draw_tex1_1` for that effective copy instead of folding both blocks.
+pub fn record_tex1_1(data: &[u8], record: &fps::Record) -> io::Result<Option<u64>> {
+    if record.flags & offsets::GEOMETRY_STATE_BLOCK == 0 {
+        return Ok(None);
+    }
+    let start = record
+        .offset
+        .checked_add(offsets::RECORD_STATE)
+        .ok_or_else(|| invalid("resident GS material offset overflows"))?;
+    let end = start
+        .checked_add(0xf0)
+        .ok_or_else(|| invalid("resident GS material length overflows"))?;
+    let raw = data
+        .get(start..end)
+        .ok_or_else(|| invalid("resident GS material is truncated"))?;
+    material_tex1_1(raw, false)
+}
+
+/// TEX1_1 write from the effective bound material's selected slot. Slot B
+/// emits only when the record asks for a second pass and +84 enables it;
+/// the caller owns the former gate. B substitutes its three A+D pairs while
+/// retaining the common PRIM placeholder, so it also preserves TEX1_1.
+pub fn draw_tex1_1(draw: &fps::DrawRecord<'_>, slot_b: bool) -> io::Result<Option<u64>> {
+    material_tex1_1(draw.raw, slot_b)
+}
+
+fn material_tex1_1(raw: &[u8], slot_b: bool) -> io::Result<Option<u64>> {
+    if slot_b
+        && read_u32(raw, 0, offsets::DRAW_SLOT_B_ENABLE)
+            .ok_or_else(|| invalid("GS material slot-B enable is truncated"))?
+            == 0
+    {
+        return Ok(None);
+    }
+    let tag = read_u64(raw, 0, 0x10).ok_or_else(|| invalid("GS material GIFtag is truncated"))?;
+    let registers =
+        read_u64(raw, 0, 0x18).ok_or_else(|| invalid("GS material GIF registers are truncated"))?;
+    if tag & 0x7fff != 4 || (tag >> 58) & 3 != 0 || (tag >> 60) & 15 != 1 || registers & 15 != 0xe {
+        return Err(unsupported(
+            "GS material TEX1 carry requires the native four-A+D family".into(),
+        ));
+    }
+    let pairs: &[(usize, u8)] = if slot_b {
+        &[(0x90, 0x42), (0xa0, 6), (0xb0, 6)]
+    } else {
+        &[(0x20, 0x42), (0x30, 6), (0x40, 6), (0x50, 0)]
+    };
+    for &(offset, expected) in pairs {
+        let address = read_u64(raw, 0, offset + 8)
+            .ok_or_else(|| invalid("GS material A+D address is truncated"))?
+            as u8;
+        if address != expected {
+            // TEX0 values are relocated by InitTexturePage20D0C0 and VU also
+            // changes PRIM. An arbitrary address cannot be interpreted as a
+            // raw unrelocated TEX1 write without its corresponding producer.
+            return Err(unsupported(format!(
+                "GS material slot{} +{offset:X} address{address:X} has no qualified TEX1 producer",
+                if slot_b { "B" } else { "A" },
+            )));
+        }
+    }
+    Ok(None)
+}
+
 /// The second rasterisation a draw record's slot B asks for.
 ///
 /// The geometry is re-sent verbatim; only the texture, the ALPHA and the PRIM

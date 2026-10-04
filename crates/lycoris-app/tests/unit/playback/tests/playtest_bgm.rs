@@ -3,11 +3,9 @@
 //! original map initializer and qualifies its source prefix/held cuts only.
 //! Source output is observed before endpoint delivery; no device tail, timer,
 //! cached readiness or fabricated music catalog supplies the reference.
-//! The authored Command78 argument2 still has no retained room/reverb owner.
-//! Its production Strict refusal is checked separately; the PCM fixture uses
-//! explicit Preview and retains the omission through portable cold replay.
-//! Native room work shares task+110 with BGM admission, so this does not prove
-//! native map163 startup ordering or independence from that omitted task.
+//! The authored room request runs through the source-qualified sound owner.
+//! A Strict companion verifies that exact supported prefix; the existing
+//! PCM/cold fixture retains its explicit policy and observed music scope.
 use super::*;
 use crate::lycostate::LycoState;
 use lycoris_core::sha256::Sha256;
@@ -133,96 +131,26 @@ fn request() -> io::Result<PlayRequest> {
         preload_trigger_map: false,
         starting_map: Some(MAP),
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: true,
     })
 }
 
-fn strict_e0_refusal(request: &PlayRequest) -> io::Result<Value> {
-    let mut strict_request = request.clone();
-    strict_request.accuracy_preview = false;
-    let (mut strict, _) = start_session(&strict_request, || false)?;
-    for _ in 0..3 {
-        match strict.run() {
-            Ok(outcome) => assert!(
-                outcome.tick.0 < 3,
-                "Strict unexpectedly admitted source Command78"
-            ),
-            Err(error) => {
-                let fault = error
-                    .get_ref()
-                    .and_then(|inner| {
-                        inner.downcast_ref::<lycoris_engine::accuracy::UnsupportedBehavior>()
-                    })
-                    .ok_or_else(|| {
-                        io::Error::other(format!(
-                            "source launch refused before its expected IN01: {error}"
-                        ))
-                    })?;
-                assert_eq!(fault.finding, "IN01");
-                assert_eq!(fault.tick, 3);
-                assert_eq!(fault.opcode, Some(0x78));
-                assert_eq!(fault.offset, Some(328));
-                assert_eq!(fault.slot, Some(0));
-                assert_eq!(fault.script, Some(0));
-                assert_eq!(
-                    fault.form,
-                    "opcode 0x78 positional/stack admission has no native owner"
-                );
-                return Ok(json!({"finding": fault.finding, "tick": fault.tick,
-                    "opcode": fault.opcode, "offset": fault.offset, "slot": fault.slot,
-                    "script": fault.script, "production_reason": fault.form,
-                    "actual_source_form": "Command78 argument2, no operands; unowned room/reverb request through gpRadiSound+E0",
-                    "possible_bgm_admission_dependency": "omitted SetRoom/Main work shares task+110 with PlayMusic"}));
-            }
-        }
-    }
-    Err(io::Error::other(
-        "Strict did not retain the source Command78 refusal",
-    ))
+fn strict_room_prefix(request: &PlayRequest) -> io::Result<Value> {
+    super::native_room::strict_prefix(request, MAP, &[(328, 2)])
 }
 
-fn preview_e0_omission(session: &PlaybackSession) -> Value {
-    let command = session
-        .interpreter()
-        .trace()
-        .iter()
-        .find(|row| row.slot == 0 && row.script == 0 && row.offset == 328 && row.opcode == 0x78)
-        .expect("ordinary map163 initializer must execute its actual Command78");
-    assert_eq!(command.tick, 3);
-    assert_eq!(command.argument, 2);
-    assert_eq!(command.operand_count, 0);
-    assert!(command.operands.is_empty());
-    assert!(session.world().audio.unresolved_commands > 0);
-    let diagnostics = session.diagnostics();
+fn source_room_receipt(session: &PlaybackSession) -> Value {
+    super::native_room::reject_preview_omissions(session);
     assert!(
-        diagnostics
+        session
+            .interpreter()
+            .trace()
             .iter()
-            .any(|row| row.code == "script.command.unimplemented"
-                && row.opcode == Some(0x78)
-                && row.message.contains("byte 0x148"))
+            .any(|row| row.mode == 3 && row.slot == 0 && row.script == 0 && row.opcode == 0x78),
+        "ordinary map initializer must execute its actual source room request"
     );
-    assert!(
-        diagnostics
-            .iter()
-            .any(|row| row.code == "session.audio.positional" && row.opcode == Some(0x78))
-    );
-    let other_omissions: Vec<_> = diagnostics
-        .iter()
-        .filter(|row| {
-            (row.code == "accuracy.preview.fallback" || row.code.starts_with("script.command."))
-                && row.opcode != Some(0x78)
-        })
-        .collect();
-    assert!(
-        other_omissions.is_empty(),
-        "additional source limitations need separate qualification: {other_omissions:?}"
-    );
-    json!({"accuracy_preview": true, "source_header": "0x80020078", "source_argument": 2,
-        "source_operands": [], "unresolved_audio_commands": session.world().audio.unresolved_commands,
-        "actual_source_form": "unowned room/reverb request; native argument&15 and later SetRoom/Main task are omitted",
-        "possible_bgm_admission_dependency": "room-manager work shares task+110 with PlayMusic",
-        "native_map_startup_order_qualified": false, "full_mix_qualified": false,
-        "diagnostics": diagnostics})
+    super::native_room::receipt(session, MAP, &[(328, 2)])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -453,7 +381,7 @@ fn save_and_read_next(
             "fixture": "executed FreshR1 seed placed at actual map163 stand1; original map163 initializer",
             "historical_wait13_caller_qualified": false, "map": MAP,
             "map_script0_sha256": SCRIPT_HASH, "source_pcm": pcm_report(&prefix),
-            "preview_omission": preview_e0_omission(session),
+            "source_room": source_room_receipt(session),
             "frozen": {"head_sha256": hex(&expected.head), "decoder_sha256": hex(&expected.decoder),
                 "returns": expected.full_returns, "first_on": expected.first_on,
                 "played_counter": expected.played_counter, "ring_read": expected.ring_read,
@@ -494,10 +422,10 @@ fn save_and_read_next(
 fn source_bgm_lycostate_cold_reconstructs_every_prefix_span_then_next_held_dma() -> io::Result<()> {
     let directory = output_directory()?;
     let request = request()?;
-    let strict_refusal = strict_e0_refusal(&request)?;
+    let strict_receipt = strict_room_prefix(&request)?;
     std::fs::write(
-        directory.join("strict-command78-refusal.json"),
-        serde_json::to_vec_pretty(&strict_refusal)?,
+        directory.join("strict-command78-prefix.json"),
+        serde_json::to_vec_pretty(&strict_receipt)?,
     )?;
     let (mut original, facts) = start_session(&request, || false)?;
     assert_eq!(facts.build, GameBuild::Usa);
@@ -599,7 +527,7 @@ fn source_bgm_lycostate_cold_reconstructs_every_prefix_span_then_next_held_dma()
         assert_eq!(restored_request.starting_map, Some(MAP));
         assert!(
             restored_request.accuracy_preview,
-            "cold replay must preserve the explicit source omission policy"
+            "cold replay must preserve the declared accuracy policy"
         );
         let (mut cold, _) = start_session(&restored_request, || false)?;
         let observed = Arc::new(Mutex::new(Vec::<BatchRow>::new()));
@@ -628,7 +556,7 @@ fn source_bgm_lycostate_cold_reconstructs_every_prefix_span_then_next_held_dma()
             "{} omitted or changed a complete source prefix span",
             saved.label
         );
-        let retained_omission = preview_e0_omission(&cold);
+        let source_room = source_room_receipt(&cold);
         let checked = cold.export_replay_transcript_checked()?;
         assert_eq!(checked.target_digest, state.saved_digest());
         assert_eq!(checked.bgm_credits, saved.transcript.bgm_credits);
@@ -657,7 +585,7 @@ fn source_bgm_lycostate_cold_reconstructs_every_prefix_span_then_next_held_dma()
             "saved_tick": state.saved_tick(), "saved_digest": state.saved_digest(),
             "production_codec": true, "complete_prefix_equal": true, "next_dma_equal": true,
             "historical_wait13_caller_qualified": false, "full_mix_qualified": false,
-            "strict_command78_refusal": strict_refusal, "preview_omission": retained_omission});
+            "strict_room_supported_prefix": strict_receipt, "source_room": source_room});
         std::fs::write(
             directory.join(format!("{}-cold-source-receipt.json", saved.label)),
             serde_json::to_vec_pretty(&receipt)?,

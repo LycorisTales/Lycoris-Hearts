@@ -38,6 +38,16 @@ Each captured-memory case contains `eeMemory.bin`:
 | `rail-camera`, `rail-camera-wide` | Camera projection and live character placement |
 | `scripted-camera`, `scripted-fade` | Scripted placement and dialogue state |
 | `field-two-actors`, `equipped-actors`, `interior-player`, `night-field`, `title-scene`, `single-player`, `single-title-actor` | Live-world and message-state decoding |
+| `battle-start-gain-control`, `jack-attacking`, `jack-square-attack`, `win`, `game-over` | Combat Status2 formulas and attack-effect borrowed status, with executable-qualified DEBUG layouts |
+
+The combat comparison uses the `eeMemory.bin` member from each corresponding
+Combat States archive. The supplied captures boot a USA disc but contain the
+DEBUG executable; the test verifies instruction signatures before following its
+battle pointers. Run it explicitly with all five case directories available:
+
+```powershell
+cargo test -p lycoris-engine --lib captured_status2_matches_usa_rules_in_debug_combat_states -- --ignored
+```
 
 The reference root can also contain:
 

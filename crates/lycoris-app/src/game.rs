@@ -12,6 +12,8 @@ use crate::{
 use lycoris_engine::pad::InputContext;
 #[path = "game_menu_input.rs"]
 mod menu_input;
+#[path = "game_native_reset.rs"]
+mod native_reset;
 #[path = "game_playtest.rs"]
 mod playtest;
 #[path = "game_settings_host.rs"]
@@ -494,6 +496,9 @@ struct Game {
     fade: Option<(bool, u16, u16)>,
     black: f32,
     title_picture_epoch: Option<u64>,
+    native_title_reset_boot: bool,
+    native_title_reset_consumed: Option<(u64, u64)>,
+    native_title_reset_resume_start: bool,
     next_tick: Instant,
     focused: bool,
     paused: bool,
@@ -778,6 +783,9 @@ impl Game {
             fade: None,
             black: 1.0,
             title_picture_epoch: None,
+            native_title_reset_boot: false,
+            native_title_reset_consumed: None,
+            native_title_reset_resume_start: false,
             next_tick: Instant::now(),
             focused: true,
             paused: false,
@@ -917,6 +925,9 @@ impl Game {
         self.fade = None;
         self.black = 1.0;
         self.title_picture_epoch = None;
+        self.native_title_reset_boot = false;
+        self.native_title_reset_consumed = None;
+        self.native_title_reset_resume_start = false;
         self.deferred_boot_picture.clear();
         self.last_movie_picture = None;
         self.endpoint = None;
@@ -1240,6 +1251,7 @@ impl Game {
             current_character: 1,
             widescreen: self.settings.aspect_ratio == AspectRatio::Wide16x9,
             dialogue_mode: self.playback_settings.dialogue_mode,
+            sound_output: self.playback_settings.audio.output_mode.native_mode(),
             world_clock_start_ticks: 0,
             ticks: None,
             witness: None,
@@ -1547,13 +1559,17 @@ impl Game {
         if (warming || self.boot.state() == BootState::LoadTitle)
             && !self.runtime.as_ref().is_some_and(|runtime| {
                 let status = runtime.game_status();
-                title_initial_picture_ready(
-                    runtime.epoch(),
-                    self.presenter.epoch(),
-                    self.presenter.uploaded_tick(),
-                    status.preparation_pending,
-                    status.first_picture_pending.is_some(),
-                )
+                if self.native_title_reset_boot {
+                    status.native_title_after_reset_prepared && !status.preparation_pending
+                } else {
+                    title_initial_picture_ready(
+                        runtime.epoch(),
+                        self.presenter.epoch(),
+                        self.presenter.uploaded_tick(),
+                        status.preparation_pending,
+                        status.first_picture_pending.is_some(),
+                    )
+                }
             })
         {
             return;
@@ -1612,7 +1628,11 @@ impl Game {
                 BootRequest::ReleaseLogo => self.logo_visible = false,
                 BootRequest::Fade { to_black, frames } => self.fade = Some((to_black, frames, 0)),
                 BootRequest::StartTitleScript { .. } => {
-                    if let Some(runtime) = &self.runtime
+                    if self.native_title_reset_boot {
+                        if let Err(error) = self.start_reset_title_script() {
+                            self.error = Some(error);
+                        }
+                    } else if let Some(runtime) = &self.runtime
                         && let Err(error) = runtime.send(TransportCommand::Play)
                     {
                         self.error = Some(error);
@@ -1626,6 +1646,9 @@ impl Game {
                     self.fade = None; // The authored script owns title fades.
                 }
                 BootRequest::CleanupTitle => {
+                    self.native_title_reset_boot = false;
+                    self.native_title_reset_consumed = None;
+                    self.native_title_reset_resume_start = false;
                     self.title_flags_before_cleanup = self
                         .runtime
                         .as_ref()
@@ -1745,13 +1768,23 @@ impl Game {
                 }
                 BootRequest::InitializeTitle => {
                     self.title_picture_epoch = None;
-                    if let Some(window) = &self.window {
-                        self.presenter.retire(Some(window.surface.render_state()));
+                    if !self.native_title_reset_boot {
+                        if let Some(window) = &self.window {
+                            self.presenter.retire(Some(window.surface.render_state()));
+                        }
+                        self.presenter = game_presenter(self.settings.aspect_ratio);
                     }
-                    self.presenter = game_presenter(self.settings.aspect_ratio);
                 }
                 BootRequest::LoadMap { .. } => {
-                    if self.runtime.is_none() {
+                    if self.native_title_reset_boot {
+                        if let Some(runtime) = &self.runtime
+                            && !runtime.game_status().native_title_after_reset_prepared
+                            && let Err(error) =
+                                runtime.send(TransportCommand::PrepareTitleAfterReset)
+                        {
+                            self.error = Some(error);
+                        }
+                    } else if self.runtime.is_none() {
                         self.prepare_title(lycoris_engine::boot::TITLE_SCRIPT, 0, 3);
                     }
                 }
@@ -1983,6 +2016,7 @@ impl Game {
                 }
             }
             if matches!(status.phase, PlaybackPhase::Completed)
+                && status.native_title_reset.is_none()
                 && retains_title_menu_audio(self.field_mode, status.title_flags, self.continue_slot)
                 && self.retained_title_audio.is_none()
             {
@@ -1995,6 +2029,7 @@ impl Game {
                 }
             }
             if matches!(status.phase, PlaybackPhase::Completed)
+                && status.native_title_reset.is_none()
                 && !retains_title_menu_audio(
                     self.field_mode,
                     status.title_flags,
@@ -2006,6 +2041,7 @@ impl Game {
                 runtime.complete_audio();
             }
         }
+        self.poll_native_title_reset();
         if let Some(recovery) = preview_recovery {
             let context = recovery.context();
             let result = if self.preview_recovery_needs_control {
@@ -2158,6 +2194,7 @@ impl Game {
             return Ok(());
         }
         let vibration_available = self.native_vibration_available();
+        let battle_camera_available = self.native_battle_camera_available();
         self.presenter
             .set_texture_filter(self.playback_settings.texture_filter);
         self.presenter
@@ -2214,6 +2251,12 @@ impl Game {
                     id,
                 });
             }
+            if let Some(id) = self.presenter.take_battle_capture_ready() {
+                let _ = runtime.send(TransportCommand::BattleCaptureReady {
+                    epoch: runtime.epoch(),
+                    id,
+                });
+            }
             if runtime.slot().native_fifo()
                 && let Some((tick, message)) = self.presenter.native_picture_failure()
                 && !matches!(runtime.game_status().phase, PlaybackPhase::Failed { .. })
@@ -2243,7 +2286,13 @@ impl Game {
                     runtime.fail_native_picture(self.presenter.epoch(), tick, message.to_owned());
             }
         }
-        if !self.deferred_boot_picture.is_empty() && self.presenter.uploaded_tick() == Some(0) {
+        if !self.deferred_boot_picture.is_empty()
+            && (self.presenter.uploaded_tick() == Some(0)
+                || (self.native_title_reset_boot
+                    && self.runtime.as_ref().is_some_and(|runtime| {
+                        runtime.game_status().native_title_after_reset_prepared
+                    })))
+        {
             self.presenter
                 .prepare_title_resources(state.surface.render_state())?;
         }
@@ -2468,6 +2517,7 @@ impl Game {
                                 message_font_supported: self.normal_save_build.is_none_or(|build|
                                     lycoris_render::font_glyphs::switchable(build).is_ok()),
                                 vibration_available,
+                                battle_camera_available,
                                 error: self.controller_error.as_deref(),
                             });
                     });

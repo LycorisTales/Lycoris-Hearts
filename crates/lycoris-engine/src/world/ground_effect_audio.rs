@@ -11,6 +11,14 @@ const FOOT_NODES: [[u8; crate::animation_driver::TRACK_NAME_BYTES]; 4] = [
 const CONTACT_DISTANCE: f32 = 3.0;
 const RUN_SPEED: f32 = 8.0;
 
+/// ChrGroundEffectRun2946F0..294750 captures the current world position and
+/// local yaw once, before audio and effect callbacks can alter actor state.
+#[derive(Clone, Copy)]
+pub(super) struct GroundEffectOrigin {
+    pub position: crate::placement::Vector3,
+    pub yaw: f32,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
     actor: ActorId,
@@ -59,21 +67,121 @@ fn footstep_id(surface: u8, gait: u8, speed: f32) -> Option<u32> {
 }
 
 impl World {
+    /// CChrEffectManager293C00 runs at priority6800, before Option7000,
+    /// Collision8000 and Reflect9000, for each admitted actor.
+    pub(super) fn ground_effects_stage_selected(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+        sync: f32,
+        only: Option<ActorId>,
+    ) -> io::Result<()> {
+        // The outer manager293C14..28 rejects these modes before calling
+        // ChrGroundEffectRun, including its disabled-water cleanup.
+        if matches!(self.background_mode_low6(), Some(3..=8)) {
+            return Ok(());
+        }
+        self.collect_stage_actors(only);
+        let ids = self.stage_ids.clone();
+        for id in ids {
+            let Some(actor) = self.actors.get(id) else {
+                continue;
+            };
+            if !actor.ground_effect_enabled {
+                //294538 precedes the inner background/collision/warmup gates.
+                self.release_ground_water_effect(assets, interpreter.as_deref_mut(), id)?;
+                continue;
+            }
+            if self.map.slots.slots()[0].status == 0x2000
+                || self.map.data_map().is_none()
+                || !actor.collision_present
+            {
+                continue;
+            }
+            if actor.ground_effect_warmup != 0 {
+                self.actors.get_mut(id).unwrap().ground_effect_warmup -= 1;
+                continue;
+            }
+            let origin = self.ground_effect_origin(assets, id)?;
+            // Native foot audio294F80 precedes persistent water295520 and
+            // the navigator pulse295C60. All share the pre-Reflect differ.
+            self.ground_effect_audio_stage_selected(assets, sync, Some(id))?;
+            self.ground_water_effects_stage_selected(
+                assets,
+                interpreter.as_deref_mut(),
+                Some(id),
+                Some(origin),
+            )?;
+            self.battle_ground_pulses_selected(
+                assets,
+                interpreter.as_deref_mut(),
+                Some(id),
+                Some(origin),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn ground_effect_origin(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+    ) -> io::Result<GroundEffectOrigin> {
+        //2946F0 calls MakeMatrix before copying hierarchy+9C/AC/BC; the
+        // display-stage cache can still describe the preceding Run here.
+        let root = self.position_character_matrix(
+            assets,
+            id,
+            crate::commands::actor_semantics::NodeName::None,
+            &mut Vec::new(),
+        )?;
+        Ok(GroundEffectOrigin {
+            position: root.map_or(crate::placement::Vector3::ZERO, |root| {
+                crate::placement::Vector3::new(root[0][3], root[1][3], root[2][3])
+            }),
+            yaw: self
+                .actors
+                .get(id)
+                .map_or(0.0, |actor| actor.local_posture().yaw),
+        })
+    }
+
+    #[cfg(test)]
     pub(super) fn ground_effect_audio_stage(
         &mut self,
         assets: &mut dyn EventAssets,
     ) -> io::Result<()> {
-        if !self.field_active
+        self.ground_effect_audio_stage_selected(assets, 1.0, None)
+    }
+
+    pub(super) fn ground_effect_audio_stage_selected(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        only: Option<ActorId>,
+    ) -> io::Result<()> {
+        if (!self.field_active && !self.battle.active())
+            || self.map.slots.slots()[0].status == 0x2000
             || self.map.data_map().is_none()
             || matches!(self.background_mode_low6(), Some(3..=8))
         {
             return Ok(());
         }
 
-        self.collect_unhalted_slot_order();
+        self.collect_stage_actors(only);
         let ids = self.stage_ids.clone();
         let mut candidates = Vec::with_capacity(ids.len());
         for actor in ids {
+            // USA294538..294588 returns before warmup and foot history when
+            // F0 bit0 is clear;2945C8 also returns before warmup when its
+            // native Collision class is absent.
+            if self
+                .actors
+                .get(actor)
+                .is_none_or(|actor| !actor.ground_effect_enabled || !actor.collision_present)
+            {
+                continue;
+            }
             if let Some(actor) = self.actors.get_mut(actor)
                 && actor.ground_effect_warmup != 0
             {
@@ -96,14 +204,18 @@ impl World {
                             // (USA293D60..293EE4).
                             && actor.clone_of.is_none()
                             && actor.attributes.is_some_and(|facts| facts.ground_effect)
-                            && actor.render.drawn(actor.data_attached)
+                            && (only.is_some() || actor.render.drawn(actor.data_attached))
                             && actor.floor.attribute & 2 != 0
                             && actor.floor_hit
                             && flags & 0x40 == 0,
                         actor.ground_airborne_mask,
                         (actor.floor.land_normal & 0x0f) as u8,
                         (flags >> 3) & 7,
-                        (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt(),
+                        // USA2947A4 normalizes the pending differ by sync;
+                        // 2947A8..B4 then limits the sound/effect speed to15.
+                        ((delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt()
+                            / sync)
+                            .min(15.0),
                         delta[1].max(10.0),
                     )
                 })
@@ -121,7 +233,12 @@ impl World {
             let mut feet = [None; 4];
             for (lane, name) in FOOT_NODES.iter().enumerate() {
                 feet[lane] = self
-                    .actor_node_matrix(assets, actor, name)?
+                    .position_character_matrix(
+                        assets,
+                        actor,
+                        crate::commands::actor_semantics::NodeName::Inline(*name),
+                        &mut Vec::new(),
+                    )?
                     .map(|matrix| [matrix[0][3], matrix[1][3], matrix[2][3]]);
             }
             candidates.push(Candidate {

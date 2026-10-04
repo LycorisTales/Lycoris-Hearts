@@ -89,6 +89,10 @@ impl PreparedVibMember {
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VibrationSources {
+    /// CRadiDataCenter+58 CFileObject::GetLoadStatus (raw ushort+18).
+    /// Its constructor2AD620 initializes zero. A positive global load cannot
+    /// publish this state until Command80 has qualified source metadata.
+    pub global_file_status: u16,
     pub character: std::collections::BTreeMap<
         (crate::character_files::CharacterFileKey, u64),
         PreparedVibMember,
@@ -116,6 +120,7 @@ impl VibrationSources {
                 .sum::<usize>()
     }
     pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        word(u32::from(self.global_file_status));
         word(self.character.len() as u32);
         for ((key, incarnation), member) in &self.character {
             word(u32::from(key.character));
@@ -257,9 +262,10 @@ impl World {
                     (self.resolve_inventory_character(u32::from(character))?,u32::from(variant))
                 };
                 descriptor.identity=character as u16; descriptor.variant=variant as u16;
-                if !self.field_active {
-                    QualifiedVibSource::Unsupported("battle action vibration source lacks an admitted native action owner".into())
-                } else if variant == 0 && self.persons.get(character as u16).is_some_and(|p|
+                // USA Command81 2D9AFC calls _get_act_data283360 in every
+                // scene. Only its person-phase gate requires task2 ready;
+                // battle actions use the same selected archive member3.
+                if self.application.task_readiness(2) == 4 && variant == 0 && self.persons.get(character as u16).is_some_and(|p|
                     p.list != 0 && (p.phase < 2 || p.flags[1] & 64 != 0)) {
                     QualifiedVibSource::Absent
                 } else if let Some(id)=self.actors.find(character, variant) {

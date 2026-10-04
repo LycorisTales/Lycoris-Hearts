@@ -118,10 +118,15 @@ pub mod offsets {
     pub const VERSION: usize = 0x1ce;
 
     pub const EMITTER_LIFE_ENABLE: usize = 0x1cf;
+    /// `+0x1D0`..`+0x1D3`: RGB, alpha, distance mode and spot enable.
+    pub const COLOUR_ATTENUATION_FLAGS: usize = 0x1d0;
     pub const COLOUR_SPEED: usize = 0x1d8;
     pub const COLOUR_SPEED_RANGE: usize = 0x1e8;
     pub const COLOUR_ACCEL: usize = 0x1f8;
     pub const EMITTER_LIFE: usize = 0x208;
+    pub const ATTENUATION_DISTANCE: usize = 0x210;
+    pub const ATTENUATION_INNER_ANGLE: usize = 0x214;
+    pub const ATTENUATION_OUTER_ANGLE: usize = 0x218;
 
     pub const RECORD_BASE: usize = 0x248;
     pub const RECORD_SPAN: usize = 0x249;
@@ -449,6 +454,34 @@ impl Inherit {
     pub const COLOUR: u8 = 8;
 }
 
+/// Birth attenuation installed by USA CreateParticles234AE8..234B70.
+/// Source flags are retained even when the channel gate skips both setters.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ColourAttenuation {
+    /// Authored RGB enable, alpha enable, distance mode and spot enable.
+    pub source_flags: [u8; 4],
+    /// Runtime `+0x40C`, used as distance or squared distance by mode 0/1.
+    pub distance: f32,
+    /// The full authored cone angles (`+0x410`/`+0x414`).
+    pub angles: [f32; 2],
+    /// `+0x418`: square of native fast cosine of half the outer angle.
+    pub outer_cos_squared: f32,
+    /// `+0x41C`: reciprocal difference of the squared half-angle cosines.
+    pub inverse_cos_squared_span: f32,
+}
+
+impl ColourAttenuation {
+    #[must_use]
+    pub fn enabled(self) -> bool {
+        self.source_flags[0] != 0 || self.source_flags[1] != 0
+    }
+
+    #[must_use]
+    pub fn spot_enabled(self) -> bool {
+        self.enabled() && self.source_flags[3] != 0
+    }
+}
+
 /// One decoded `SSFPARTICLE`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmitterParameters {
@@ -509,6 +542,7 @@ pub struct EmitterParameters {
     pub colour_mode: ColourMode,
     pub colour: Vector,
     pub colour_range: Vector,
+    pub colour_attenuation: ColourAttenuation,
     pub colour_speed_mode: ColourMode,
     pub colour_speed: Vector,
     pub colour_speed_range: Vector,
@@ -704,6 +738,38 @@ pub fn decode(
     )?;
     let kind = byte_at(reader, offsets::KIND)?;
     let angle_radius_enabled = kind >= 3 && byte_at(reader, offsets::ANGLE_RADIUS_ENABLE)? != 0;
+    let mut colour_attenuation = ColourAttenuation {
+        source_flags: std::array::from_fn(|lane| payload[offsets::COLOUR_ATTENUATION_FLAGS + lane]),
+        distance: f32_at(reader, offsets::ATTENUATION_DISTANCE)?,
+        angles: [
+            f32_at(reader, offsets::ATTENUATION_INNER_ANGLE)?,
+            f32_at(reader, offsets::ATTENUATION_OUTER_ANGLE)?,
+        ],
+        ..ColourAttenuation::default()
+    };
+    if colour_attenuation.enabled() {
+        // Emit1FB250..1FB300 has only modes 0/1; other bytes leave f20
+        // unwritten. Refuse an enabled unknown mode rather than invent it.
+        if colour_attenuation.source_flags[2] > 1 {
+            diagnostics.push(Diagnostic::UnknownRangeMode {
+                field: "colour-attenuation",
+                value: colour_attenuation.source_flags[2],
+            });
+            return Ok(None);
+        }
+        if colour_attenuation.spot_enabled() {
+            // EnableSpotAttenuation1F8BB4..1F8BF4 calls native fast_cosf
+            // with each half angle, then scalar mul/sub/div in this order.
+            use crate::camera_runtime::r5900::{div, mul, sub};
+            let inner = super::math::fast_sincos(mul(0.5, colour_attenuation.angles[0]))[0];
+            let outer = super::math::fast_sincos(mul(0.5, colour_attenuation.angles[1]))[0];
+            let inner_squared = mul(inner, inner);
+            let outer_squared = mul(outer, outer);
+            colour_attenuation.outer_cos_squared = outer_squared;
+            colour_attenuation.inverse_cos_squared_span =
+                div(1.0, sub(inner_squared, outer_squared));
+        }
+    }
     let mut orbit = [super::orbit::Parameter::default(); 6];
     if angle_radius_enabled {
         // CSsfHandler::CreateParticles USA2347A8..234FB8.
@@ -791,6 +857,7 @@ pub fn decode(
         colour_mode: colour_kind,
         colour: vector_at(reader, offsets::COLOUR)?,
         colour_range: vector_at(reader, offsets::COLOUR_RANGE)?,
+        colour_attenuation,
         colour_speed_mode: colour_speed_kind,
         colour_speed: vector_at(reader, offsets::COLOUR_SPEED)?,
         colour_speed_range: vector_at(reader, offsets::COLOUR_SPEED_RANGE)?,

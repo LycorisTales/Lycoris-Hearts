@@ -29,7 +29,7 @@ use common::evd;
 use common::command;
 
 /// A script that creates one actor and then waits, so every Run after the
-/// first walks a live world through all eight phases.
+/// first walks a live world through the complete Run order.
 fn payload() -> Vec<u8> {
     let mut words = vec![0u32, 0u32];
     words.extend(command(0x20, 0x01, &[1 | (1 << 16), 0x0000_0001, 1]));
@@ -63,13 +63,18 @@ fn every_phase_of_the_run_order_maps_onto_exactly_one_plan_stage() {
         };
         seen[index] += 1;
     }
-    assert_eq!(seen, [12, 1, 1]); // SceneAfter, CGame, then independent vibration.
+    // Includes the battle Scene/Main owners and their formation/visual tails.
+    assert_eq!(seen, [18, 1, 1]);
     assert_eq!(seen.iter().sum::<usize>(), RUN_ORDER.len());
     // The anchors the map is built on.
     assert_eq!(RunPhase::Actors.stage(), RunStage::AnimationDynamics);
     assert_eq!(RunPhase::Publication.stage(), RunStage::Publication);
     assert_eq!(RunPhase::Camera.stage(), RunStage::ScriptWorld);
     assert_eq!(RunPhase::PrimitiveAnimation.stage(), RunStage::ScriptWorld);
+    assert_eq!(RunPhase::CharacterTails.stage(), RunStage::ScriptWorld);
+    let index = |phase| RUN_ORDER.iter().position(|value| *value == phase).unwrap();
+    assert!(index(RunPhase::BattleVisuals) < index(RunPhase::CharacterTails));
+    assert!(index(RunPhase::CharacterTails) < index(RunPhase::BattleVisualTail));
 }
 
 #[test]

@@ -16,6 +16,42 @@ fn span(sector: u32) -> SourceSpan {
 }
 
 #[test]
+fn battle_talk_slots_load_independently_and_keep_completion_identity() {
+    let mut talk = TalkResources::default();
+    talk.load_fixed_at(1, 5, span(500), LoadAdmission::Ready(bytes(5)));
+    let LoadResult::Started {
+        ticket,
+        closed_window: false,
+    } = talk.load_fixed_at(2, 3, span(300), LoadAdmission::Pending)
+    else {
+        panic!("battle slot2 did not enter loading");
+    };
+    assert_eq!(talk.pending().collect::<Vec<_>>(), vec![(2, 3, ticket)]);
+    assert_eq!(
+        talk.complete(1, ticket, Some(bytes(3))),
+        CompleteResult::Stale
+    );
+    assert_eq!(talk.ready_bytes(1).unwrap().as_ref(), &[5]);
+    let mut restored = talk.clone();
+    assert_eq!(
+        restored.complete(2, ticket, Some(bytes(3))),
+        CompleteResult::Installed
+    );
+    assert!(restored.open_window(2));
+    assert!(!restored.release(1).closed_window);
+    assert_eq!(restored.active_window(), Some(2));
+    assert!(restored.release(2).closed_window);
+    assert_eq!(restored.active_window(), None);
+    assert!(talk.is_loading(2));
+    assert_eq!(
+        restored.load_fixed_at(4, 1, span(100), LoadAdmission::Pending),
+        LoadResult::Refused {
+            closed_window: false
+        }
+    );
+}
+
+#[test]
 fn command88_reuses_the_native_span_and_replaces_different_data() {
     let mut talk = TalkResources::default();
     assert_eq!(

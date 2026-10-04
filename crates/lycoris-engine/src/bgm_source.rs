@@ -270,8 +270,8 @@ pub struct BgmWorkBudget {
 impl Default for BgmWorkBudget {
     fn default() -> Self {
         Self {
-            max_operations: 48,
-            max_receipts: 64,
+            max_operations: 192,
+            max_receipts: 192,
             max_output_bytes: 64 * 1024,
         }
     }
@@ -290,6 +290,7 @@ pub struct BgmWorkState {
     pub current: Option<BgmSourceOwner>,
     pub retained: Option<BgmRetainedProducer>,
     pub controls: BgmIopControls,
+    pub sound: Option<Arc<dyn crate::native_sound::NativeSoundWork>>,
 }
 #[derive(Clone, Debug)]
 pub struct BgmSourceOwner {
@@ -322,6 +323,61 @@ pub struct BgmSourceStep {
     pub receipts: Vec<BgmReceipt>,
     pub work_receipts: Vec<work::WorkReceipt>,
     pub output: Vec<BgmOutputSpan>,
+    pub sound_output: Option<crate::native_sound::NativeSoundPcm>,
+}
+
+/// One finite service job's checked predecessor. The owned work and its digest
+/// cannot be replaced independently, and no mutable work reference escapes.
+/// This is deliberately not a cache on the public, mutable `BgmWorkState`.
+///
+/// Shared descendants must obey `NativeSoundWork`'s immutable checkpoint
+/// contract: bind/advance return new numeric owners without changing this cut.
+/// The service still freshly hashes its live head at finish, so an illicit
+/// shared mutation refuses acceptance rather than relying on Arc identity.
+pub(super) struct BgmCheckedPredecessor {
+    work: BgmWorkState,
+    digest: [u8; 32],
+}
+
+impl BgmCheckedPredecessor {
+    pub(super) fn capture(work: &BgmWorkState) -> Self {
+        let work = work.clone();
+        let digest = work.digest();
+        Self { work, digest }
+    }
+
+    pub(super) fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+
+    pub(super) fn execute_with_sound(
+        &self,
+        prepared: &[BgmPreparedAdmission],
+        sound_banks: &[crate::native_sound::NativeSoundBankAdmission],
+        credit: &BgmClockCredit,
+        commands: &[StampedBgmSourceCommand],
+        budget: BgmWorkBudget,
+    ) -> io::Result<BgmSourceStep> {
+        self.work.execute_with_sound_from_predecessor(
+            prepared,
+            sound_banks,
+            credit,
+            commands,
+            budget,
+            Some(self),
+        )
+    }
+
+    pub(super) fn validate_step(
+        &self,
+        step: &BgmSourceStep,
+        credit: &BgmClockCredit,
+        commands: &[StampedBgmSourceCommand],
+        budget: BgmWorkBudget,
+    ) -> io::Result<()> {
+        self.work
+            .validate_step_from_predecessor(step, credit, commands, budget, Some(self))
+    }
 }
 
 impl BgmWorkState {
@@ -343,6 +399,7 @@ impl BgmWorkState {
             last_command_serial: 0,
             current: None,
             retained: None,
+            sound: None,
             controls: BgmIopControls {
                 register: 0,
                 ramp: crate::native_audio_ramp::LevelRamp::settled(127),
@@ -364,6 +421,10 @@ impl BgmWorkState {
             + self.retained.as_ref().map_or(0, |saved| {
                 saved.producer.retained_bytes() + descriptor_bytes(&saved.descriptor)
             })
+            + self
+                .sound
+                .as_ref()
+                .map_or(0, |sound| sound.retained_bytes())
     }
     pub fn validate(&self) -> io::Result<()> {
         if self.profile.version != 1
@@ -403,7 +464,27 @@ impl BgmWorkState {
                 return Err(invalid("BGM retained producer identity mismatch"));
             }
         }
-        if self.retained_bytes() > work::CHECKPOINT_LIMIT + work::PRODUCER_LIMIT + 16 * 1024 {
+        if let Some(sound) = &self.sound {
+            sound.validate()?;
+            if sound.iop_frame() != self.controls.iop_frame {
+                return Err(invalid("native sound and SAC do not own the same IOP cut"));
+            }
+        }
+        // A private ring identity proof is bounded implementation storage,
+        // not additional source/PCM state. Physical retention still reports it.
+        // current's inline Option payload also includes one proof header,
+        // even when there is no active source owner.
+        let digest_cache_bytes = work::CHECKPOINT_DIGEST_CACHE_HEADER_BYTES
+            + self
+                .current
+                .as_ref()
+                .map_or(0, |owner| owner.checkpoint.digest_cache_retained_bytes());
+        if self.retained_bytes().saturating_sub(digest_cache_bytes)
+            > work::CHECKPOINT_LIMIT
+                + work::PRODUCER_LIMIT
+                + 16 * 1024
+                + crate::native_sound::SOUND_WORK_LIMIT
+        {
             return Err(invalid(
                 "BGM source owner retention exceeds bounded checkpoint",
             ));
@@ -455,6 +536,10 @@ impl BgmWorkState {
             saved.producer.fold_digest(&mut sha);
             fold_hash(sha.finish(), word);
         }
+        if let Some(sound) = &self.sound {
+            word(0x534e_4457);
+            sound.fold_digest(word);
+        }
     }
     /// Execute one admitted portable 60Hz wake and its finite lower cuts. This
     /// never advances a device queue and never consults a wall clock.
@@ -465,11 +550,42 @@ impl BgmWorkState {
         commands: &[StampedBgmSourceCommand],
         budget: BgmWorkBudget,
     ) -> io::Result<BgmSourceStep> {
+        self.execute_with_sound(prepared, &[], credit, commands, budget)
+    }
+    pub fn execute_with_sound(
+        &self,
+        prepared: &[BgmPreparedAdmission],
+        sound_banks: &[crate::native_sound::NativeSoundBankAdmission],
+        credit: &BgmClockCredit,
+        commands: &[StampedBgmSourceCommand],
+        budget: BgmWorkBudget,
+    ) -> io::Result<BgmSourceStep> {
+        self.execute_with_sound_from_predecessor(
+            prepared,
+            sound_banks,
+            credit,
+            commands,
+            budget,
+            None,
+        )
+    }
+
+    fn execute_with_sound_from_predecessor(
+        &self,
+        prepared: &[BgmPreparedAdmission],
+        sound_banks: &[crate::native_sound::NativeSoundBankAdmission],
+        credit: &BgmClockCredit,
+        commands: &[StampedBgmSourceCommand],
+        budget: BgmWorkBudget,
+        predecessor: Option<&BgmCheckedPredecessor>,
+    ) -> io::Result<BgmSourceStep> {
+        let mut cost =
+            crate::bgm_service::BgmCostProbe::start("source", credit.ee_tick, Some(*credit));
         self.validate()?;
         if credit.dma_frames != 800
             || Some(credit.serial) != self.last_credit_serial.checked_add(1)
             || Some(credit.iop_frame) != self.controls.iop_frame.checked_add(1)
-            || commands.len() > 32
+            || commands.len() > crate::bgm_control::MAX_BGM_COMMANDS
         {
             return Err(invalid(
                 "BGM source credit is incompatible, stale or skipped",
@@ -483,14 +599,30 @@ impl BgmWorkState {
         for admission in prepared {
             admission.validate()?;
         }
+        let before_digest = self.predecessor_digest(predecessor)?;
+        if let Some(cost) = &mut cost {
+            cost.mark();
+        }
         let mut step = BgmSourceStep {
-            before_digest: self.digest(),
+            before_digest,
             credit_serial: credit.serial,
             next: self.clone(),
             receipts: Vec::new(),
             work_receipts: Vec::new(),
             output: Vec::new(),
+            sound_output: None,
         };
+        if sound_banks.len() > 64 {
+            return Err(invalid(
+                "native sound preparation exceeds its bounded admission list",
+            ));
+        }
+        for admission in sound_banks {
+            let sound = step.next.sound.as_ref().ok_or_else(|| {
+                unsupported("native sound admission has no qualified source driver")
+            })?;
+            step.next.sound = Some(sound.bind_bank(admission)?);
+        }
         step.next.last_boundary.ee_tick = credit.ee_tick;
         step.next.last_boundary.iop_frame = credit.iop_frame;
         step.next.last_boundary.kind = BgmBoundaryKind::Service;
@@ -498,6 +630,7 @@ impl BgmWorkState {
         let mut queries = Vec::new();
         let mut replies = Vec::new();
         let mut received_eof = false;
+        let mut sound_commands = Vec::new();
         for stamped in commands {
             // Immutable preparation is an independently admitted source job.
             // A held credit may encounter its demand first. Retain that FIFO
@@ -581,27 +714,54 @@ impl BgmWorkState {
                             .retained
                             .clone()
                             .ok_or_else(|| unsupported("BGM Pop has no retained producer"))?;
+                        if saved.descriptor.as_ref() != admission.descriptor.as_ref() {
+                            step.next.emit(
+                                &mut step.receipts,
+                                token,
+                                Some(stamped.serial),
+                                BgmReceiptKind::Unsupported {
+                                    reason: "BGM Pop retained producer does not match the requested source"
+                                        .into(),
+                                },
+                            )?;
+                            continue;
+                        }
                         let owner =
                             step.next.current.as_mut().ok_or_else(|| {
                                 unsupported("BGM Pop has no live synthesis owner")
                             })?;
-                        if saved.descriptor.as_ref() != admission.descriptor.as_ref()
-                            || owner.descriptor.as_ref() != admission.descriptor.as_ref()
-                        {
-                            step.next.emit(&mut step.receipts,token,Some(stamped.serial),BgmReceiptKind::Unsupported{reason:"BGM different-source Pop synthesis lineage is not qualified".into()})?;
-                            continue;
-                        }
+                        // USA Csd 0x37F0 matches the requested source to Push,
+                        // while both manager Play/Pop use CSound+0x90's CSac
+                        // (0x12F3A8/0x12F508). Rebind only the IOP producer;
+                        // the latest track's live EE history/ring continue.
                         owner.checkpoint.restore_producer(&saved.producer)?;
+                        admission.work.validate_checkpoint(&owner.checkpoint)?;
+                        owner.descriptor = admission.descriptor.clone();
                         owner.token = token;
                         owner.handle = 1;
                         owner.fault = None;
+                        // Successful Csd admission consumes saved-valid at
+                        // 0x3800. A later Push may establish another snapshot.
+                        step.next.retained = None;
                         step.next.controls.ramp = crate::native_audio_ramp::LevelRamp::settled(0);
                         step.next.controls.ramp.to(127, ramp);
                     } else {
+                        let checkpoint = if let Some(owner) = &step.next.current {
+                            // CSac::Play 0x13B3D0 resets queues on the existing
+                            // object; synthesis is zeroed only by its constructor
+                            // at 0x13C830. Replacement must keep this lineage for
+                            // a subsequent different-source Pop as well.
+                            let mut checkpoint = owner.checkpoint.clone();
+                            checkpoint.restart_producer(&admission.work.identity)?;
+                            admission.work.validate_checkpoint(&checkpoint)?;
+                            checkpoint
+                        } else {
+                            admission.work.checkpoint()
+                        };
                         step.next.current = Some(BgmSourceOwner {
                             descriptor: admission.descriptor.clone(),
                             token,
-                            checkpoint: admission.work.checkpoint(),
+                            checkpoint,
                             handle: 1,
                             stop_pending: false,
                             retiring_stage: 0,
@@ -610,12 +770,15 @@ impl BgmWorkState {
                         // The legacy start_offset name denotes CSound Play
                         // request+8: Csd 4AD4 latches its low16 fade-in duration,
                         // not a compressed-byte or PCM seek. Fresh Play resets
-                        // the producer and retained ramp together; the actual
-                        // wake below steps that ramp before the first Prepare.
+                        // the producer and ramp; the existing EE synthesis and
+                        // IOP ring owner survive. The wake below steps the ramp
+                        // before the first Prepare.
                         step.next.controls.ramp = crate::native_audio_ramp::LevelRamp::settled(0);
                         step.next.controls.ramp.to(127, start_offset as u16);
-                        step.next.controls.played_counter = 0;
                     }
+                    // Csd 0x4B54 clears the native played counter for both
+                    // ordinary Play and producer Pop before the first wake.
+                    step.next.controls.played_counter = 0;
                     step.next.emit(
                         &mut step.receipts,
                         token,
@@ -704,6 +867,7 @@ impl BgmWorkState {
                         )?;
                     }
                 }
+                BgmSourceCommand::Sound(command) => sound_commands.push((stamped.serial, command)),
             }
         }
         // The counter sees first-on at wake entry; the twelfth return below
@@ -1001,8 +1165,37 @@ impl BgmWorkState {
                 )?;
             }
         }
+        if let Some(sound) = &step.next.sound {
+            let result = sound.advance(credit, &sound_commands)?;
+            if result.next.profile() != sound.profile()
+                || result.next.iop_frame() != credit.iop_frame
+            {
+                return Err(invalid(
+                    "native sound completion changed its source profile or credit",
+                ));
+            }
+            result.output.validate()?;
+            step.next.sound = Some(result.next);
+            step.sound_output = Some(result.output);
+            for (serial, receipt) in result.receipts {
+                step.next.emit(
+                    &mut step.receipts,
+                    BgmToken::default(),
+                    Some(serial),
+                    BgmReceiptKind::Sound(receipt),
+                )?;
+            }
+        } else if !sound_commands.is_empty() {
+            return Err(unsupported("native sound command has no qualified driver"));
+        }
         step.next.last_credit_serial = credit.serial;
-        self.validate_step(&step, credit, commands, budget)?;
+        if let Some(cost) = &mut cost {
+            cost.mark();
+        }
+        self.validate_step_from_predecessor(&step, credit, commands, budget, predecessor)?;
+        if let Some(cost) = &mut cost {
+            cost.mark();
+        }
         Ok(step)
     }
     fn cut(&mut self) -> io::Result<()> {
@@ -1041,7 +1234,29 @@ impl BgmWorkState {
         commands: &[StampedBgmSourceCommand],
         budget: BgmWorkBudget,
     ) -> io::Result<()> {
-        if step.before_digest != self.digest()
+        self.validate_step_from_predecessor(step, credit, commands, budget, None)
+    }
+
+    fn predecessor_digest(
+        &self,
+        predecessor: Option<&BgmCheckedPredecessor>,
+    ) -> io::Result<[u8; 32]> {
+        match predecessor {
+            None => Ok(self.digest()),
+            Some(checked) if std::ptr::eq(self, &checked.work) => Ok(checked.digest),
+            Some(_) => Err(invalid("BGM checked digest names another predecessor")),
+        }
+    }
+
+    fn validate_step_from_predecessor(
+        &self,
+        step: &BgmSourceStep,
+        credit: &BgmClockCredit,
+        commands: &[StampedBgmSourceCommand],
+        budget: BgmWorkBudget,
+        predecessor: Option<&BgmCheckedPredecessor>,
+    ) -> io::Result<()> {
+        if step.before_digest != self.predecessor_digest(predecessor)?
             || step.credit_serial != credit.serial
             || step.next.last_credit_serial != credit.serial
             || step.next.last_boundary.ee_tick != credit.ee_tick
@@ -1076,11 +1291,18 @@ impl BgmWorkState {
                 return Err(invalid("BGM receipt order/credit lineage is invalid"));
             }
             if let Some(serial) = receipt.command_serial {
-                if !commands.iter().any(|command| {
-                    command.serial == serial
-                        && command_token(&command.command)
-                            .is_some_and(|token| token == receipt.token)
-                }) {
+                let sound_receipt = matches!(receipt.kind, BgmReceiptKind::Sound(_))
+                    && self.sound.is_some()
+                    && receipt.token == BgmToken::default()
+                    && serial != 0
+                    && serial <= step.next.last_command_serial;
+                if !sound_receipt
+                    && !commands.iter().any(|command| {
+                        command.serial == serial
+                            && command_token(&command.command)
+                                .is_some_and(|token| token == receipt.token)
+                    })
+                {
                     return Err(invalid("BGM receipt command/token lineage is invalid"));
                 }
             } else if !matches!(
@@ -1097,6 +1319,21 @@ impl BgmWorkState {
                     "BGM unsolicited callback does not own a retiring source",
                 ));
             }
+        }
+        match (&self.sound, &step.sound_output) {
+            (Some(_), Some(output)) => {
+                output.validate()?;
+                if output.ee_tick != credit.ee_tick
+                    || output.iop_frame != credit.iop_frame
+                    || output.service_serial != credit.serial
+                {
+                    return Err(invalid(
+                        "native sound output does not own this accepted credit",
+                    ));
+                }
+            }
+            (None, None) => {}
+            _ => return Err(invalid("native sound credit lost or invented its output")),
         }
         if step.next.next_receipt_serial
             != self
@@ -1208,7 +1445,7 @@ fn command_token(command: &BgmSourceCommand) -> Option<BgmToken> {
         | BgmSourceCommand::Push { token, .. }
         | BgmSourceCommand::QueryPlayed { token, .. }
         | BgmSourceCommand::RequestLiveness { token, .. } => Some(*token),
-        BgmSourceCommand::SetRegister { .. } => None,
+        BgmSourceCommand::SetRegister { .. } | BgmSourceCommand::Sound(_) => None,
     }
 }
 fn owns(owner: BgmToken, token: BgmToken) -> bool {
@@ -1250,3 +1487,7 @@ fn fold_hash(value: [u8; 32], word: &mut dyn FnMut(u32)) {
 fn hex(value: [u8; 32]) -> String {
     value.iter().map(|byte| format!("{byte:02x}")).collect()
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/bgm_source/ring_cache_bound.rs"]
+mod ring_cache_bound_tests;

@@ -12,6 +12,23 @@ use crate::{
 use lycoris_core::GameBuild;
 use std::io;
 
+/// Full Run has consumed Character+10. Preserve the numerical motion check
+/// through applied local travel, and independently require pending consumption.
+fn applied_root_step(actor: &crate::actors::Actor, before: [f32; 3]) -> [f32; 3] {
+    assert_eq!(
+        actor.animation.root_delta, [0.0; 3],
+        "Reflect consumed the pending step"
+    );
+    assert!(!actor.animation.root_delta_world_space);
+    assert!(!actor.animation.root_delta_native_frame);
+    assert!(
+        actor.render.differential_motion,
+        "fixture admits applied translation"
+    );
+    let after = actor.local_position().as_array();
+    std::array::from_fn(|lane| after[lane] - before[lane])
+}
+
 struct MovingClip;
 impl EventAssets for MovingClip {
     fn actor_colour_layout(
@@ -74,6 +91,7 @@ fn command24_stored_rate_drives_next_frame_and_restores() -> io::Result<()> {
     {
         let actor = world.actors.get_mut(id).unwrap();
         actor.data_attached = true;
+        actor.render.differential_motion = true;
         actor.anim.set_data_attached();
         actor.set_animation_slot(3, 5122);
         actor.animation.direct_motion_count = 1;
@@ -90,9 +108,10 @@ fn command24_stored_rate_drives_next_frame_and_restores() -> io::Result<()> {
     }
     // Establish a moving controller before the rate command, as in a live event.
     world.run_actors(&mut MovingClip, 1.0)?;
+    let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
     world.run_actors(&mut MovingClip, 1.0)?;
     assert_eq!(
-        world.actors.get(id).unwrap().animation.root_delta,
+        applied_root_step(world.actors.get(id).unwrap(), before_root_step),
         [1.0, 0.0, 0.0]
     );
     let command = EngineRequest::Actor(ActorCommand {
@@ -140,13 +159,15 @@ fn command24_stored_rate_drives_next_frame_and_restores() -> io::Result<()> {
             saved.restore(&mut world)?;
         }
         let mut samples = MovingClip;
+        let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
         world.run_actors(&mut samples, 1.0)?;
         let actor = world.actors.get(id).unwrap();
-        assert_eq!(actor.animation.root_delta, [1.0, 0.0, 0.0]);
+        assert_eq!(applied_root_step(actor, before_root_step), [1.0, 0.0, 0.0]);
         assert_eq!(actor.anim.play_speed(), 0.5);
+        let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
         world.run_actors(&mut samples, 1.0)?;
         let actor = world.actors.get(id).unwrap();
-        assert_eq!(actor.animation.root_delta, [0.5, 0.0, 0.0]);
+        assert_eq!(applied_root_step(actor, before_root_step), [0.5, 0.0, 0.0]);
         assert_eq!(actor.anim.play_speed(), 0.25);
         traces.push((
             actor.anim.counter(),

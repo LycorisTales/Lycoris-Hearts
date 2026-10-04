@@ -84,6 +84,39 @@ impl OrbitCamera {
             .max(self.limits[1]);
         self.accelerated = true;
     }
+    /// CRLHCamera::AddAcceleration(delta,true), USA2C15F0. Reversing orbit
+    /// direction clears angular velocity before adding the new acceleration.
+    pub fn add_acceleration_reset_direction(&mut self, value: f32) {
+        if (self.velocity < 0.0) != (value < 0.0) {
+            self.velocity = 0.0;
+        }
+        self.add_acceleration(value);
+    }
+    pub fn pending_yaw(&self) -> Option<f32> {
+        (self.target != NO_TARGET).then_some(self.target)
+    }
+    pub fn clear_pending_yaw(&mut self) {
+        self.target = NO_TARGET;
+        self.approaching = false;
+    }
+    /// CRLHCamera::SetRotate(target,accel), USA2C1690. Acceleration is distinct
+    /// from the stored friction/limits. A request within its tolerance leaves
+    /// the existing target and velocity unchanged.
+    pub fn set_rotate(&mut self, value: f32, acceleration: f32) {
+        let delta = arc(self.yaw, value);
+        if delta.abs() > acceleration.abs() {
+            let mut target = wrap(value);
+            if delta < 0.0 && self.yaw < target {
+                target = sub(target, TAU);
+            }
+            if delta >= 0.0 && self.yaw > target {
+                target = add(target, TAU);
+            }
+            self.target = target;
+            self.acceleration = acceleration;
+            self.approaching = true;
+        }
+    }
     pub fn set_yaw(&mut self, value: f32, frames: u16) {
         match frames {
             0 => {
@@ -257,3 +290,7 @@ impl OrbitCamera {
         Ok(eye)
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/camera_runtime/battle_controls.rs"]
+mod battle_controls_tests;

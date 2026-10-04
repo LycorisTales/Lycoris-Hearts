@@ -46,6 +46,8 @@ fn p12_source_active_material_restore_reproduces_final_rgba()
     let render =
         |capture: &SessionCapture| -> Result<(Vec<u8>, usize), Box<dyn std::error::Error>> {
             let packages = [ScenePackage {
+                model_camera_binding: None,
+                renderer_constructor_flags_59d: None,
                 filter_capture_mode: None,
                 prepared_materials: None,
                 label: model.to_owned(),

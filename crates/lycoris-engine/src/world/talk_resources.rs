@@ -114,20 +114,37 @@ impl TalkResources {
         span: SourceSpan,
         admission: LoadAdmission,
     ) -> LoadResult {
-        if matches!(self.slot(FIXED_SLOT), Some(Slot {
+        self.load_fixed_at(FIXED_SLOT, number, span, admission)
+    }
+
+    /// CTalk::LoadData accepts any of its four file slots (USA2EC9B8).
+    /// Event Command88 selects slot1; battle additionally owns slot2.
+    pub fn load_fixed_at(
+        &mut self,
+        index: u8,
+        number: u16,
+        span: SourceSpan,
+        admission: LoadAdmission,
+    ) -> LoadResult {
+        if usize::from(index) >= SLOT_COUNT {
+            return LoadResult::Refused {
+                closed_window: false,
+            };
+        }
+        if matches!(self.slot(index), Some(Slot {
             source: SlotSource::Fixed { span: old, .. }, ..
         }) if *old == span)
         {
             return LoadResult::Reused;
         }
-        let released = self.release(FIXED_SLOT);
+        let released = self.release(index);
         match admission {
             LoadAdmission::Refused => LoadResult::Refused {
                 closed_window: released.closed_window,
             },
             LoadAdmission::Pending => {
                 let ticket = self.allocate_ticket();
-                self.slots[usize::from(FIXED_SLOT)] = Some(Slot {
+                self.slots[usize::from(index)] = Some(Slot {
                     source: SlotSource::Fixed { number, span },
                     phase: SlotPhase::Pending { ticket },
                 });
@@ -137,7 +154,7 @@ impl TalkResources {
                 }
             }
             LoadAdmission::Ready(bytes) => {
-                self.slots[usize::from(FIXED_SLOT)] = Some(Slot {
+                self.slots[usize::from(index)] = Some(Slot {
                     source: SlotSource::Fixed { number, span },
                     phase: ready_phase(bytes),
                 });

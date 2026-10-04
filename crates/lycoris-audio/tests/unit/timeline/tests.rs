@@ -817,3 +817,114 @@ fn a_direct_bgm_volume_command_is_applied_without_advancing_a_held_fade() -> io:
     assert!(!schedule.state().ramp().running());
     Ok(())
 }
+
+#[test]
+fn qualified_source_sound_consumes_one_mix_without_legacy_dialogue_or_se_restart() -> io::Result<()>
+{
+    let mut timeline = voice_timeline()?;
+    timeline.arm_secondary_voice_lane();
+    timeline.submit_voice(ScheduledVoice {
+        tick: 0,
+        order: 0,
+        request: fixture_voice(1, 0x2000_0001),
+    });
+    timeline.submit_se(ScheduledRequest {
+        tick: 0,
+        order: 1,
+        request: AudioRequest::StopSe {
+            key: 0,
+            mask: 0,
+            fade: 0,
+        },
+    });
+    let first = crate::bgm_output::tests::sound_batch(1, 1, 1, [17, -23], Some([29, -31]));
+    timeline.commit_bgm(&first, 1)?;
+    let banks = SeBankSet::new();
+    let mut primary = vec![0; 1600];
+    let mut alternate = primary.clone();
+    let report = timeline.render_tick_dual(&banks, &mut primary, Some(&mut alternate))?;
+    assert_eq!((report.se.sounding, report.voice.sounding), (2, 1));
+    // Canonical source PCM still passes through the native0x3FFF master.
+    // The signed multiply shifts positive samples down by one at this gain.
+    assert!(primary.chunks_exact(2).all(|pair| pair == [16, -23]));
+    assert!(alternate.chunks_exact(2).all(|pair| pair == [28, -31]));
+    assert_eq!(timeline.secondary_voice_counts(), (0, 0));
+    assert_eq!(timeline.se_synth().playing(), 0);
+    assert!(timeline.se_events().is_empty());
+    assert_eq!(timeline.positions().voice_alias, None);
+    assert!(timeline.take_reports().is_empty());
+    let before = timeline.checkpoint();
+    let digest = (
+        timeline.voice_future_digest(),
+        timeline.bgm_consumer_inspection(),
+    );
+    assert_eq!(
+        timeline
+            .render_tick(&banks, &mut primary)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        (
+            timeline.voice_future_digest(),
+            timeline.bgm_consumer_inspection()
+        ),
+        digest
+    );
+    timeline.commit_bgm(
+        &crate::bgm_output::tests::sound_batch(1, 2, 1, [41, -43], Some([47, -53])),
+        1,
+    )?;
+    let held_clock = timeline.clock();
+    timeline.render_host_hold_dual(&banks, &mut primary, Some(&mut alternate))?;
+    assert_eq!(timeline.clock(), held_clock);
+    assert!(primary.chunks_exact(2).all(|pair| pair == [40, -43]));
+    assert!(alternate.chunks_exact(2).all(|pair| pair == [46, -53]));
+    let future = (
+        timeline.voice_future_digest(),
+        timeline.bgm_consumer_inspection(),
+    );
+    timeline.restore(&before)?;
+    timeline.commit_bgm(
+        &crate::bgm_output::tests::sound_batch(1, 2, 1, [41, -43], Some([47, -53])),
+        1,
+    )?;
+    timeline.render_host_hold_dual(&banks, &mut primary, Some(&mut alternate))?;
+    assert_eq!(
+        (
+            timeline.voice_future_digest(),
+            timeline.bgm_consumer_inspection()
+        ),
+        future
+    );
+    Ok(())
+}
+
+#[test]
+fn silent_source_reconstruction_replays_provenance_then_resumes_credited_output() -> io::Result<()>
+{
+    let mut timeline = voice_timeline()?;
+    timeline.arm_secondary_voice_lane();
+    timeline.begin_bgm_reconstruction(2, 1)?;
+    timeline.commit_bgm(
+        &crate::bgm_output::tests::sound_batch(2, 1, 1, [17, -23], Some([29, -31])),
+        2,
+    )?;
+    let banks = SeBankSet::new();
+    let mut primary = vec![99; 1600];
+    let mut alternate = primary.clone();
+    timeline.render_tick_dual(&banks, &mut primary, Some(&mut alternate))?;
+    assert!(primary.iter().chain(&alternate).all(|sample| *sample == 0));
+    let cut = timeline.bgm_consumer_inspection().unwrap().cut;
+    timeline.finish_bgm_reconstruction(2, cut)?;
+    timeline.commit_bgm(
+        &crate::bgm_output::tests::sound_batch(2, 2, 2, [41, -43], Some([47, -53])),
+        2,
+    )?;
+    timeline.render_tick_dual(&banks, &mut primary, Some(&mut alternate))?;
+    assert!(primary.chunks_exact(2).all(|pair| pair == [40, -43]));
+    assert!(alternate.chunks_exact(2).all(|pair| pair == [46, -53]));
+    assert_eq!(timeline.clock().tick(), 2);
+    Ok(())
+}

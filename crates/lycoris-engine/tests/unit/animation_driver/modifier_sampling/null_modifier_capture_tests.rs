@@ -17,6 +17,9 @@ fn null_modifier_rgb_skips_but_morph_scalar_stamps_zero() -> io::Result<()> {
     };
     let mut model = crate::animation_colour::ModelColourState::new(Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name,
             name_hash: 429,
             object,

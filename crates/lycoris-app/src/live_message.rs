@@ -3498,6 +3498,7 @@ pub const BALLOON_TEXT_PRIORITY: u16 = overlay::priority::DIALOGUE_TEXT;
 pub struct OverlayAssets {
     pub font: Font,
     pub(crate) pause: Option<crate::pause_draw::PauseArtwork>,
+    pub(crate) battle_in: Option<crate::battle_in_pass::BattleInArtwork>,
     #[cfg(feature = "step2-debug")]
     pub(crate) debug_font: Option<crate::debug_menu::DebugFont>,
     pub roster: Option<RosterNames>,
@@ -3511,6 +3512,8 @@ pub struct OverlayAssets {
     pub item_card: Option<crate::item_window_draw::CampCardPage>,
     pub camp_menu: Option<crate::camp_menu_draw::CampMenuPage>,
     pub camp_items: Option<crate::camp_items_draw::CampItemsPage>,
+    pub(crate) battle_tactics: Option<crate::battle_tactics_draw::TacticsDrawPage>,
+    pub(crate) battle_results: Option<crate::battle_results_draw::ResultsDrawPage>,
     pub link_camp: Option<crate::link_camp_draw::LinkCampPage>,
     pub warp_window: Option<crate::warp_window_draw::WarpWindowPage>,
     pub friend_dictionary: Option<crate::friend_dictionary_draw::FriendDictionaryPage>,
@@ -3847,6 +3850,22 @@ impl OverlayAssets {
                 None
             }
         };
+        let battle_tactics =
+            match crate::battle_tactics_draw::TacticsDrawPage::load(source.as_ref(), build) {
+                Ok(page) => Some(page),
+                Err(error) => {
+                    notes.push(format!("overlay.battle-tactics-unreadable: {error}"));
+                    None
+                }
+            };
+        let battle_results =
+            match crate::battle_results_draw::ResultsDrawPage::load(source.as_ref(), build) {
+                Ok(page) => Some(page),
+                Err(error) => {
+                    notes.push(format!("overlay.battle-results-unreadable: {error}"));
+                    None
+                }
+            };
         let link_camp = match crate::link_camp_draw::LinkCampPage::load(source.as_ref(), build) {
             Ok(page) => Some(page),
             Err(error) => {
@@ -3895,6 +3914,13 @@ impl OverlayAssets {
                 None
             }
         };
+        let battle_in = match crate::battle_in_pass::BattleInArtwork::load(source.as_ref(), build) {
+            Ok(artwork) => Some(artwork),
+            Err(error) => {
+                notes.push(format!("overlay.battle-entry-mask-unreadable: {error}"));
+                None
+            }
+        };
         #[cfg(feature = "step2-debug")]
         let debug_font = match crate::debug_menu::DebugFont::load(source.as_ref()) {
             Ok(page) => Some(page),
@@ -3906,6 +3932,7 @@ impl OverlayAssets {
         Ok(Self {
             font,
             pause,
+            battle_in,
             #[cfg(feature = "step2-debug")]
             debug_font,
             roster,
@@ -3916,6 +3943,8 @@ impl OverlayAssets {
             item_card,
             camp_menu,
             camp_items,
+            battle_tactics,
+            battle_results,
             link_camp,
             warp_window,
             clock_window,

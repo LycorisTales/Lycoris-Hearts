@@ -19,8 +19,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "scene_projected_shadow.rs"]
+mod projected;
 #[path = "scene_shadow_objects.rs"]
 mod shadow_objects;
+#[path = "scene_tails.rs"]
+mod tails;
 
 #[cfg(test)]
 #[path = "../tests/unit/scene_pass_draw_tests.rs"]
@@ -228,6 +232,20 @@ const FLAG_SPHERE_MAP: u32 = 16;
 const FLAG_GS_ADD_TRUNCATE: u32 = 32;
 /// Cd + floor(-Cs*As/128) = Cd - ceil(Cs*As/128).
 const FLAG_GS_SUBTRACT_CEIL: u32 = 64;
+/// Node+59D bit1 supplies renderer FBA_1; the GS ORs written alpha with 128.
+const FLAG_FRAMEBUFFER_ALPHA: u32 = 256;
+
+fn framebuffer_alpha_flag(persistence_flags: Option<u8>) -> u32 {
+    // Ordinary MainLoop sets global37F130=1 at USA2B5AF0. The renderer
+    // constructor2195D8..2195F0 captures it in node+59D bit1. Inspection
+    // nodes without a publication use that ordinary constructor value;
+    // live objects publish their retained creation flags and later writes.
+    if persistence_flags.unwrap_or(0x0b) & 2 != 0 {
+        FLAG_FRAMEBUFFER_ALPHA
+    } else {
+        0
+    }
+}
 
 fn dx12_hal_attachment_probe() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -482,6 +500,11 @@ pub struct SceneOptions {
     /// The live strict session's tick. Standalone inspection and explicit
     /// preview leave this absent; only an executed session can accuracy-stop.
     pub accuracy_tick: Option<u64>,
+    /// Actual InitializeDB AA draw dimensions for gpSubCameraManager.
+    pub sub_camera_dimensions: Option<[u16; 2]>,
+    /// Native global37F130. Only renderer objects whose retained +59D bit1
+    /// is clear receive the polygon alpha cap at LIGHTSTATE preparation.
+    pub polygon_alpha_cap_enabled: bool,
     /// Passed to `scene::BuildOptions`. **True** here, unlike the render
     /// crate's structural-comparison default: the console submits these records
     /// and this pass retains them and reports them rather than dropping them
@@ -516,6 +539,8 @@ impl Default for SceneOptions {
     fn default() -> Self {
         Self {
             accuracy_tick: None,
+            sub_camera_dimensions: None,
+            polygon_alpha_cap_enabled: false,
             include_shadow: true,
             include_effects: true,
             backface: BackfacePolicy::default(),
@@ -637,6 +662,9 @@ struct SceneItem {
     node: Option<(usize, u32)>,
     key: PipelineKey,
     material: usize,
+    /// Material packet's qualified TEX1_1 carry, checked when CPersistence
+    /// consumes the preceding GS state. Inspection can retain unknown packets.
+    tex1_1: Result<Option<u64>, String>,
     /// The selector-8 second pass whose UVs are generated from the camera.
     /// Retained separately from the shader flag for the sphere-only boundary
     /// control that distinguished the first Queen camera case.
@@ -733,6 +761,8 @@ pub struct SceneParticles {
     /// One entry per publishing owner, in publication order: the map's tree
     /// first, then each actor's in slot order.
     pub sources: Vec<ParticleSourceDraws>,
+    /// Character effect task level9 publishes fixed world-space ribbon strips.
+    pub tails: Vec<lycoris_engine::tail_effects::TailDraw>,
     /// What the preparation refused or could not complete, already named.
     pub notes: Vec<String>,
 }
@@ -745,11 +775,22 @@ impl SceneParticles {
     /// particle half of [`crate::playback::FramePacket::content`].
     #[must_use]
     pub fn digest(&self) -> u64 {
-        particle_draw::draw_digest(
+        let mut digest = particle_draw::draw_digest(
             self.sources
                 .iter()
                 .map(|source| (source.pack.content_digest.as_str(), source.draws.as_slice())),
-        )
+        );
+        if !self.tails.is_empty() {
+            for tail in &self.tails {
+                tail.fold_digest(&mut |word| {
+                    for byte in word.to_le_bytes() {
+                        digest ^= u64::from(byte);
+                        digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
+                    }
+                });
+            }
+        }
+        digest
     }
 }
 
@@ -821,6 +862,9 @@ struct ParticleBuild {
     /// The expanded corner stream, which is a function of the camera and is
     /// rewritten by [`ScenePass::expand_particles`] whenever the basis moves.
     vertex_bytes: Vec<u8>,
+    /// Native Tail mesh bytes are independent of the picture camera.
+    tail_vertex_bytes: Vec<u8>,
+    tail_textures: Vec<Option<Arc<lycoris_engine::tail_effects::TailTexture>>>,
     /// Package-local: `vertex_base` and every triangle index start at zero.
     items: Vec<SceneItem>,
     paint: Vec<DrawItem>,
@@ -849,6 +893,8 @@ impl ParticleBuild {
         self.page = None;
         self.positions.clear();
         self.vertex_bytes.clear();
+        self.tail_vertex_bytes.clear();
+        self.tail_textures.clear();
         self.items.clear();
         self.paint.clear();
         self.images.clear();
@@ -868,6 +914,8 @@ impl ParticleBuild {
         self.page.clone_from(&source.page);
         self.positions.clone_from(&source.positions);
         self.vertex_bytes.clone_from(&source.vertex_bytes);
+        self.tail_vertex_bytes.clone_from(&source.tail_vertex_bytes);
+        self.tail_textures.clone_from(&source.tail_textures);
         self.items.clone_from(&source.items);
         self.paint.clone_from(&source.paint);
         self.images.clone_from(&source.images);
@@ -1102,6 +1150,7 @@ fn build_particle_content(
             key,
             // Symbolic until the GPU owner resolves the image.
             material: 0,
+            tex1_1: Ok(None),
             sphere_map: false,
             multipass_target: None,
             shadow: false,
@@ -1119,6 +1168,7 @@ fn build_particle_content(
         build.paint.try_reserve(1).map_err(other)?;
         build.paint.push(paint);
     }
+    tails::append_content(&particles.tails, options, build)?;
     // The corner stream needs a camera, which this stage does not have. It is
     // sized here so assembly's offsets are final, and written by
     // `ScenePass::expand_particles` before the first picture is encoded.
@@ -1159,6 +1209,7 @@ fn expand_particle_corners(
             append_particle_quad(&quad, flags, out);
         }
     }
+    out.extend_from_slice(&build.tail_vertex_bytes);
     if out.len() != build.positions.len() * VERTEX_STRIDE as usize {
         return Err(other(
             "the particle corner stream and its retained positions are different lengths",
@@ -1240,6 +1291,7 @@ fn resolve_particle_materials(
             None => 0,
         };
     }
+    tails::resolve_materials(device, queue, library, build)?;
     Ok(())
 }
 
@@ -1263,6 +1315,10 @@ struct ClipState {
     index_base: usize,
     /// Exact rows uploaded for this camera, absent for synthetic/unknown data.
     clip_rows: Option<[[f32; 4]; 4]>,
+    sub_camera_clip_rows: Option<[[f32; 4]; 4]>,
+    sub_camera_records: Vec<ClipRecord>,
+    sub_camera_indices: Vec<usize>,
+    sub_camera_diagnostics: Vec<RecordDiagnostic>,
     scratch: ClipScratch,
     ordered: Vec<u32>,
     output: Vec<u32>,
@@ -1930,6 +1986,15 @@ fn triangle_coverage(
 /// retained in its own content and concatenated into the scene's list.
 #[derive(Clone)]
 pub struct RetainedShadow {
+    /// Actual renderer+59D bit1 restored by the primary colour epilogue.
+    pub framebuffer_alpha_msb: bool,
+    pub native: lycoris_engine::animation_shadow::ShadowObject,
+    pub model_index: u32,
+    pub registration: u64,
+    pub sorted_at_map_attach: bool,
+    /// Original material records, rebased into the scene's item array.
+    pub records: Vec<usize>,
+    pub projected_parameters: Option<crate::shadow_pass::ProjectedShadowParameters>,
     pub attachment: Option<lycoris_assets::assembly::AttachmentSource>,
     pub mesh_segment: usize,
     pub flags: u32,
@@ -1953,10 +2018,15 @@ pub struct RetainedShadow {
 }
 
 pub struct ScenePass {
+    camera_layout: wgpu::BindGroupLayout,
+    projected_pass: RefCell<Option<projected::ProjectedPass>>,
     pipelines: BTreeMap<PipelineKey, wgpu::RenderPipeline>,
     front_face: wgpu::FrontFace,
     camera_buffer: wgpu::Buffer,
     camera_bind: wgpu::BindGroup,
+    sub_camera: Option<GameCamera>,
+    sub_camera_buffer: wgpu::Buffer,
+    sub_camera_bind: wgpu::BindGroup,
 
     bustup_camera_buffer: [wgpu::Buffer; 2],
     bustup_camera_bind: [wgpu::BindGroup; 2],
@@ -1975,6 +2045,7 @@ pub struct ScenePass {
 
     reflect_scratch: RefCell<Vec<u8>>,
     list: PaintList,
+    registration_order: RefCell<BTreeMap<u32, u64>>,
     items: Vec<SceneItem>,
     visibility: NodeVisibility,
 
@@ -2025,7 +2096,6 @@ pub struct ScenePass {
     /// Exact frame transform inputs for the opt-in disjoint-pass diagnostic.
     /// A missing viewport makes every candidate triangle uncertain/singleton.
     pass_viewport: Cell<Option<PassViewport>>,
-    pass_clip_rows: Cell<[[f32; 4]; 4]>,
     #[cfg(test)]
     bundles: RefCell<bundle::BundleCache>,
     #[cfg(test)]
@@ -2084,7 +2154,12 @@ pub(crate) struct SceneColourTarget<'a> {
 /// a character gets the lower index and therefore paints first inside bucket 0
 /// — which is exactly where the shadow resolve is inserted.
 pub struct ScenePackage<'a> {
+    /// Ordinary AttachData/clone camera receipt, distinct from SC2D bustups.
+    pub model_camera_binding: Option<lycoris_engine::session::ModelCameraBinding>,
     pub filter_capture_mode: Option<u8>,
+    /// +59D at CreateTree for a retained map resource. This remains valid for
+    /// static maps and every FSS tree, independently of a sampled animation.
+    pub renderer_constructor_flags_59d: Option<u8>,
     /// Optional immutable pixels from the loader, pinned to these exact bytes.
     pub prepared_materials: Option<&'a materials::PreparedMaterials>,
     /// VFS address, for diagnostics and the capture report.
@@ -2418,6 +2493,10 @@ impl ScenePass {
                 "picture CPU preparation did not complete for this layout",
             ));
         }
+        let mut options = options;
+        if let Some(prepared) = prepared {
+            options.polygon_alpha_cap_enabled = prepared.polygon_alpha_cap_enabled;
+        }
         let adapter_info = device.adapter_info();
         let nvidia_dx12_msaa_boundary =
             uses_nvidia_dx12_msaa_boundary(adapter_info.backend, adapter_info.vendor, sample_count);
@@ -2480,7 +2559,13 @@ impl ScenePass {
                 )?,
                 None => library.register_package(&package.label, package.bytes)?,
             };
-            keys.push(content_key(package, placement, light_digest, fog_key));
+            keys.push(content_key_with_alpha(
+                package,
+                placement,
+                light_digest,
+                fog_key,
+                options.polygon_alpha_cap_enabled,
+            ));
             let mut build = PackageBuild::new(Some(package_id));
             if let Some(prepared) = prepared {
                 let source = prepared
@@ -2637,6 +2722,24 @@ impl ScenePass {
             library.timing(),
         );
 
+        let sub_camera = options
+            .sub_camera_dimensions
+            .map(lycoris_render::view::ordinary_sub_camera)
+            .transpose()?;
+        let sub_camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ordinary SubCamera"),
+            size: CAMERA_UNIFORM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sub_camera_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ordinary SubCamera"),
+            layout: &camera_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: sub_camera_buffer.as_entire_binding(),
+            }],
+        });
         let bustup_camera_buffer = std::array::from_fn(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("bust-up camera"),
@@ -2696,7 +2799,12 @@ impl ScenePass {
             pipelines,
             front_face: front_face(),
             camera_buffer,
+            camera_layout,
+            projected_pass: RefCell::new(None),
             camera_bind,
+            sub_camera,
+            sub_camera_buffer,
+            sub_camera_bind,
             bustup_camera_buffer,
             bustup_camera_bind,
             multipass,
@@ -2707,6 +2815,7 @@ impl ScenePass {
             positions: assembled.positions,
             reflect_scratch: RefCell::new(Vec::new()),
             list: assembled.list,
+            registration_order: RefCell::new(BTreeMap::new()),
             items: assembled.items,
             visibility: NodeVisibility::default(),
             builds,
@@ -2729,7 +2838,6 @@ impl ScenePass {
             pass_probe: std::env::var_os("LYCORIS_SCENE_PASS_PROBE")
                 .map(|_| RefCell::new(ScenePassProbe::default())),
             pass_viewport: Cell::new(None),
-            pass_clip_rows: Cell::new([[0.0; 4]; 4]),
             #[cfg(test)]
             bundles: RefCell::new(bundle::BundleCache::default()),
             #[cfg(test)]
@@ -2777,6 +2885,7 @@ impl ScenePass {
                 "replacement CPU preparation did not complete for this layout",
             ));
         }
+        self.options.polygon_alpha_cap_enabled = prepared.polygon_alpha_cap_enabled;
         let discovery = multipass_sources(packages)?;
         let incoming_multipass = discovery.sources;
         let retained_multipass: Vec<_> =
@@ -2796,11 +2905,12 @@ impl ScenePass {
             .iter()
             .enumerate()
             .map(|(index, package)| {
-                content_key(
+                content_key_with_alpha(
                     package,
                     live.get(index).and_then(Option::as_ref),
                     light_digest,
                     fog_key,
+                    self.options.polygon_alpha_cap_enabled,
                 )
             })
             .collect();
@@ -2843,6 +2953,7 @@ impl ScenePass {
                 .particle_sources
                 .iter()
                 .map(|source| source.content_digest.clone())
+                .chain(tails::material_digests(&prepared.particles.tail_textures))
                 .collect(),
         );
         let mut builds = Vec::new();
@@ -3016,6 +3127,9 @@ impl ScenePass {
         if prepared.is_some_and(|content| !content.valid) {
             return Err(other("picture CPU preparation did not complete"));
         }
+        if let Some(prepared) = prepared {
+            self.options.polygon_alpha_cap_enabled = prepared.polygon_alpha_cap_enabled;
+        }
         if packages.len() != self.builds.len() {
             return Err(other(
                 "a content rewrite was handed a different number of packages than the uploaded \
@@ -3057,7 +3171,13 @@ impl ScenePass {
         let mut relayout = false;
         for (index, package) in packages.iter().enumerate() {
             let placement = live.get(index).and_then(Option::as_ref);
-            let key = content_key(package, placement, light_digest, fog_key);
+            let key = content_key_with_alpha(
+                package,
+                placement,
+                light_digest,
+                fog_key,
+                self.options.polygon_alpha_cap_enabled,
+            );
             let retained = self
                 .keys
                 .get(index)
@@ -3336,9 +3456,16 @@ impl ScenePass {
                 self.splice_particles(device, queue, &mut rewrite)?;
             }
             let (scene_box, focus_box, receiver_box) = package_boxes(&self.builds, packages);
-            self.scene_box = scene_box.ok_or_else(|| other("scene produced no bounds"))?;
+            let clear_only = completed_empty_scene(&self.builds, packages);
+            self.scene_box = scene_box
+                .or_else(|| clear_only.then_some(([0.0; 3], [0.0; 3])))
+                .ok_or_else(|| other("scene produced no bounds"))?;
             self.receiver_box = receiver_box;
-            let (center, extent) = fitted_view(focus_box.or(scene_box))?;
+            let (center, extent) = if clear_only {
+                ([0.0; 3], 1.0)
+            } else {
+                fitted_view(focus_box.or(scene_box))?
+            };
             self.center = center;
             self.extent = extent;
             let mut stats = SceneStats::default();
@@ -3798,7 +3925,18 @@ impl ScenePass {
             self.prepare_camera_scrolls(queue, eye, None, Some(pass_index))?;
             self.prepare_camera_vertex_materials(queue, eye, view, None, Some(pass_index))?;
             let tail = [
-                0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, eye[0], eye[1], eye[2], 1.0,
+                0.0f32,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                eye[0],
+                eye[1],
+                eye[2],
+                target.camera.far(),
             ];
             for (chunk, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(
                 clip.iter()
@@ -3843,6 +3981,7 @@ impl ScenePass {
                     },
                     &state,
                     &target.camera_bind,
+                    false,
                     vec![(0..state.draws.len()).into()],
                 )?;
             }
@@ -3892,6 +4031,13 @@ impl ScenePass {
                     .get(record.item)
                     .ok_or_else(|| other("camera scroll has no planned submission"))?
                     .material;
+                let eye = if record.screen_locked && !bustup && multipass.is_none() {
+                    camera_eye(self.sub_camera.as_ref().ok_or_else(|| other(
+                        "ordinary specified-camera object has no InitializeDB SubCamera receipt"
+                    ))?)
+                } else {
+                    eye
+                };
                 self.materials
                     .update_camera_scroll(queue, material, &record.world, eye)?;
             }
@@ -3934,6 +4080,15 @@ impl ScenePass {
                 if record.bustup != bustup || !in_context {
                     continue;
                 }
+                let (eye, view_rows) =
+                    if record.screen_locked && !bustup && multipass_target.is_none() {
+                        let sub_camera = self.sub_camera.as_ref().ok_or_else(|| other(
+                        "ordinary specified-camera object has no InitializeDB SubCamera receipt"
+                    ))?;
+                        (camera_eye(sub_camera), sub_camera.view())
+                    } else {
+                        (eye, view_rows)
+                    };
                 let count = record.positions.len();
                 let start = record
                     .vertex_base
@@ -3999,7 +4154,6 @@ impl ScenePass {
     ) -> io::Result<Option<usize>> {
         let mut phase = cost.as_ref().map(|_| Instant::now());
         self.draw_stats.set(SceneDrawStats::default());
-        self.pass_clip_rows.set(*clip_rows);
         if let Some(probe) = &self.pass_probe {
             probe.borrow_mut().begin_picture();
         }
@@ -4018,7 +4172,7 @@ impl ScenePass {
             threshold: None,
         });
         let eye = self.eye(view_rows, camera)?;
-        if camera.is_some() {
+        if camera.is_some() || self.sub_camera.is_some() {
             self.prepare_camera_scrolls(queue, eye, None, None)?;
         }
         self.prepare_camera_vertex_materials(queue, eye, view_rows, None, None)?;
@@ -4034,7 +4188,7 @@ impl ScenePass {
             eye[0],
             eye[1],
             eye[2],
-            1.0,
+            camera.map_or(0.0, GameCamera::far),
         ];
         for (chunk, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(
             clip_rows
@@ -4046,6 +4200,33 @@ impl ScenePass {
             chunk.copy_from_slice(&value.to_le_bytes());
         }
         queue.write_buffer(&self.camera_buffer, 0, &bytes);
+        if let Some(sub_camera) = &self.sub_camera {
+            let clip = sub_camera.wgpu_clip()?;
+            let eye = camera_eye(sub_camera);
+            let tail = [
+                0.0f32,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                eye[0],
+                eye[1],
+                eye[2],
+                sub_camera.far(),
+            ];
+            for (chunk, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(
+                clip.iter()
+                    .flatten()
+                    .chain(sub_camera.view().iter().flatten())
+                    .chain(tail.iter()),
+            ) {
+                chunk.copy_from_slice(&value.to_le_bytes());
+            }
+            queue.write_buffer(&self.sub_camera_buffer, 0, &bytes);
+        }
         self.expand_particles(queue, view_rows)?;
         if let Some(cost) = cost.as_deref_mut() {
             cost.uniform = preparation_mark(&mut phase);
@@ -4112,7 +4293,18 @@ impl ScenePass {
         self.prepare_camera_scrolls(queue, eye, Some(slot), None)?;
         self.prepare_camera_vertex_materials(queue, eye, view_rows, Some(slot), None)?;
         let tail = [
-            0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, eye[0], eye[1], eye[2], 1.0,
+            0.0f32,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            eye[0],
+            eye[1],
+            eye[2],
+            camera.far(),
         ];
         for (chunk, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(
             clip_rows
@@ -4165,6 +4357,7 @@ impl ScenePass {
             target,
             &state,
             &self.camera_bind,
+            true,
             ranges,
         )
     }
@@ -4190,6 +4383,7 @@ impl ScenePass {
             target,
             &state,
             &self.bustup_camera_bind[usize::from(slot)],
+            false,
             vec![(0..state.draws.len()).into()],
         )
     }
@@ -4350,6 +4544,16 @@ impl ScenePass {
         Ok(())
     }
 
+    fn item_clip_rows(&self, state: &ClipState, item: usize) -> Option<[[f32; 4]; 4]> {
+        if self.list.items.get(item)?.screen_locked
+            && let Some(rows) = state.sub_camera_clip_rows
+        {
+            Some(rows)
+        } else {
+            state.clip_rows
+        }
+    }
+
     fn feedback_triangle_bounds(
         &self,
         state: &ClipState,
@@ -4379,6 +4583,7 @@ impl ScenePass {
             .checked_sub(state.index_base)?;
         let size = target.colour.texture().size();
         let indices = state.output.get(begin..begin.checked_add(3)?)?;
+        let clip_rows = self.item_clip_rows(state, item)?;
         let frame = PassViewport {
             target: [size.width, size.height],
             viewport: target.viewport.unwrap_or([0, 0, size.width, size.height]),
@@ -4392,11 +4597,11 @@ impl ScenePass {
                 indices,
                 &self.particle_scratch.borrow(),
                 self.particle_offset.vertex_base,
-                &state.clip_rows?,
+                &clip_rows,
                 frame,
             )
         } else {
-            triangle_coverage(indices, &self.positions, &state.clip_rows?, frame)
+            triangle_coverage(indices, &self.positions, &clip_rows, frame)
         }?;
         Some(coverage.with_cull(self.items.get(item)?.key.cull, self.front_face))
     }
@@ -4471,6 +4676,7 @@ impl ScenePass {
         target: &SceneColourTarget<'_>,
         state: &ClipState,
         camera: &wgpu::BindGroup,
+        allow_sub_camera: bool,
         ranges: Vec<ScenePassRange>,
     ) -> io::Result<()> {
         let draws = &state.draws;
@@ -4576,7 +4782,13 @@ impl ScenePass {
                 pass.set_scissor_rect(x, y, width, height);
             }
             pass.set_bind_group(2, snapshot.feedback_bind(), &[]);
-            self.encode_draws(&mut pass, &selected, camera, Some((state, target)))?;
+            self.encode_draws(
+                &mut pass,
+                &selected,
+                camera,
+                allow_sub_camera,
+                Some((state, target)),
+            )?;
         }
         Ok(())
     }
@@ -4588,6 +4800,7 @@ impl ScenePass {
             pass,
             &state.draws,
             &self.bustup_camera_bind[usize::from(slot)],
+            false,
             None,
         )
     }
@@ -4596,6 +4809,10 @@ impl ScenePass {
     /// [`Self::prepare`] must have run for this camera first.
     #[cfg(test)]
     pub fn encode_span(&self, pass: &mut wgpu::RenderPass<'_>, span: SceneSpan) -> io::Result<()> {
+        #[cfg(test)]
+        if self.list.items.iter().any(|item| item.screen_locked) {
+            return self.encode_span_reference(pass, span);
+        }
         #[cfg(test)]
         if !self.reference_encoding.get() {
             return self.encode_span_coalesced_candidate(pass, span);
@@ -4708,7 +4925,6 @@ impl ScenePass {
             .get(span.clone())
             .ok_or_else(|| other("submission span is outside the prepared order"))?;
         let frame = self.pass_viewport.get();
-        let clip_rows = self.pass_clip_rows.get();
         let mut ranges = Vec::new();
         let mut stats = DisjointPassStats::default();
         let mut ordinary_start = span.start;
@@ -4745,7 +4961,7 @@ impl ScenePass {
                     triangle_pixel_bounds(
                         state.output.get(begin..end)?,
                         &self.positions,
-                        &clip_rows,
+                        &self.item_clip_rows(&state, item_index)?,
                         frame,
                     )
                 })?;
@@ -4942,6 +5158,7 @@ impl ScenePass {
                 pass,
                 &[(item, indices.start, count)],
                 &self.camera_bind,
+                true,
                 None,
             )
         })();
@@ -4981,7 +5198,7 @@ impl ScenePass {
             .draws
             .get(range)
             .ok_or_else(|| other("submission span is outside the prepared order"))?;
-        self.encode_draws(pass, draws, &self.camera_bind, None)
+        self.encode_draws(pass, draws, &self.camera_bind, true, None)
     }
 
     /// One prepared order, recorded against one camera bind group.
@@ -4990,6 +5207,7 @@ impl ScenePass {
         pass: &mut wgpu::RenderPass<'_>,
         draws: &[(usize, u32, u32)],
         camera: &wgpu::BindGroup,
+        allow_sub_camera: bool,
         coverage: Option<(&ClipState, &SceneColourTarget<'_>)>,
     ) -> io::Result<()> {
         if draws.is_empty() {
@@ -5008,6 +5226,7 @@ impl ScenePass {
         let attachment_boundary_probe = same_pass_additive_draws && dx12_hal_attachment_probe();
         let mut current = None;
         let mut material = None;
+        let mut camera_is_sub = false;
         let mut previous_was_isolated = false;
         let mut saw_draw = false;
         let mut stats = self.draw_stats.get();
@@ -5021,6 +5240,30 @@ impl ScenePass {
                 .ok_or_else(|| other("submission names no scene item"))?;
             if item.shadow {
                 continue;
+            }
+            let use_sub = allow_sub_camera
+                && self
+                    .list
+                    .items
+                    .get(index)
+                    .ok_or_else(|| other("submission names no paint camera binding"))?
+                    .screen_locked;
+            if camera_is_sub != use_sub {
+                if use_sub && self.sub_camera.is_none() {
+                    return Err(other(
+                        "specified-camera draw has no InitializeDB SubCamera receipt",
+                    ));
+                }
+                pass.set_bind_group(
+                    0,
+                    if use_sub {
+                        &self.sub_camera_bind
+                    } else {
+                        camera
+                    },
+                    &[],
+                );
+                camera_is_sub = use_sub;
             }
             if current != Some(item.key) {
                 pass.set_pipeline(
@@ -5131,6 +5374,43 @@ impl ScenePass {
         (state.resolve_at, state.draws.len())
     }
 
+    /// USA1F1BE8..1F1C30 queues CPersistence after buckets0..3 and before4..12.
+    /// Return the boundary in the same prepared submission coordinates used
+    /// by `encode_colour_range`, retaining even fully clipped records.
+    pub(crate) fn persistence_boundary(&self) -> io::Result<usize> {
+        let state = self.clip.borrow();
+        for (position, (index, _, _)) in state.draws.iter().enumerate() {
+            let item = self
+                .list
+                .items
+                .get(*index)
+                .ok_or_else(|| other("persistence boundary names no painted object"))?;
+            if item.bucket >= 4 {
+                return Ok(position);
+            }
+        }
+        Ok(state.draws.len())
+    }
+
+    /// Camera Setup programs TEX1_1=0x61 (USA1B55F4..1B5644). Fold the
+    /// effective material packets in actual paint order up to CPersistence;
+    /// clipping geometry does not remove a preceding GS register packet.
+    pub(crate) fn persistence_tex1(&self) -> io::Result<u64> {
+        let boundary = self.persistence_boundary()?;
+        let state = self.clip.borrow();
+        let mut tex1 = 0x61;
+        for (index, _, _) in state.draws.iter().take(boundary) {
+            let item = self
+                .items
+                .get(*index)
+                .ok_or_else(|| other("persistence state names no prepared object"))?;
+            if let Some(value) = item.tex1_1.as_ref().map_err(other)? {
+                tex1 = *value;
+            }
+        }
+        Ok(tex1)
+    }
+
     /// Submissions per paint bucket, in ascending bucket order. The resolve
     /// point can only be inside bucket 0, so a scene whose receivers are all
     /// transparent has nothing painted before it.
@@ -5193,7 +5473,36 @@ impl ScenePass {
         &self,
         filters: &[crate::wave_filter_pass::FrameFilter<'_>],
     ) -> io::Result<crate::wave_filter_pass::Order> {
+        self.filter_order_impl(filters, None)
+    }
+    pub(crate) fn myopia_filter_order(
+        &self,
+        filters: &[crate::wave_filter_pass::FrameFilter<'_>],
+        myopia: &lycoris_engine::combat::myopia::MyopiaFrame,
+    ) -> io::Result<crate::wave_filter_pass::Order> {
+        self.filter_order_impl(filters, Some(myopia))
+    }
+    pub(crate) fn set_registration_order(&self, orders: impl IntoIterator<Item = (u32, u64)>) {
+        let mut retained = self.registration_order.borrow_mut();
+        retained.clear();
+        retained.extend(orders.into_iter().filter(|(_, serial)| *serial != 0));
+        // Tail mesh indices encode their shared object-manager admission key,
+        // so unsorted strips interleave with model births in native order.
+        retained.extend(tails::registration_order(&self.particles.paint));
+    }
+    fn filter_order_impl(
+        &self,
+        filters: &[crate::wave_filter_pass::FrameFilter<'_>],
+        myopia: Option<&lycoris_engine::combat::myopia::MyopiaFrame>,
+    ) -> io::Result<crate::wave_filter_pass::Order> {
         let state = self.clip.borrow();
+        let registrations = self.registration_order.borrow();
+        let registration = |model: u32| {
+            registrations
+                .get(&model)
+                .copied()
+                .unwrap_or(u64::from(model))
+        };
         let objects: Vec<_> = state
             .draws
             .iter()
@@ -5201,11 +5510,22 @@ impl ScenePass {
                 self.list
                     .items
                     .get(*index)
-                    .map(|item| (item.bucket, item.model_index, item.node_index))
+                    .map(|item| (item.bucket, registration(item.model_index), item.node_index))
                     .ok_or_else(|| other("filter insertion names no painted object"))
             })
             .collect::<io::Result<_>>()?;
-        crate::wave_filter_pass::order(&objects, filters)
+        let filters = filters
+            .iter()
+            .map(|filter| {
+                Ok((
+                    registration(filter.model),
+                    u32::try_from(filter.node).map_err(other)?,
+                ))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(crate::wave_filter_pass::registered_order(
+            &objects, &filters, myopia,
+        ))
     }
 
     pub(crate) fn filter_capture_mode(&self) -> io::Result<u8> {
@@ -5265,9 +5585,21 @@ impl ScenePass {
         multipass: Option<u8>,
     ) -> io::Result<usize> {
         let mut phase = cost.as_ref().map(|_| Instant::now());
-        let mut order = self
-            .list
-            .paint_order(self.eye(view_rows, camera)?, self.options.depth)?;
+        // The ordinary camera pointer survives model cloning independently
+        // of the constructor-cleared bucket bit. A sorted inherited object
+        // must therefore score depth from SubCamera, like its draw/culling.
+        // Explicit portrait and multipass contexts override that pointer.
+        let specified_eye = if bustup_slot.is_none() && multipass.is_none() {
+            self.sub_camera.as_ref().map(camera_eye)
+        } else {
+            None
+        };
+        let mut order = self.list.paint_order_with_camera_eyes(
+            self.eye(view_rows, camera)?,
+            specified_eye,
+            self.options.depth,
+            &self.registration_order.borrow(),
+        )?;
 
         order.retain(|index| {
             let Some(item) = self.items.get(*index) else {
@@ -5311,6 +5643,18 @@ impl ScenePass {
             }
         }
         let policy = clip_policy(camera);
+        let sub_camera = if bustup_slot.is_none()
+            && multipass.is_none()
+            && order
+                .iter()
+                .any(|&index| self.list.items.get(index).is_some_and(|p| p.screen_locked))
+        {
+            Some(self.sub_camera.as_ref().ok_or_else(|| {
+                other("ordinary specified-camera object has no InitializeDB SubCamera receipt")
+            })?)
+        } else {
+            None
+        };
 
         let mut state = if let Some(slot) = bustup_slot {
             self.bustup_clip[usize::from(slot)].borrow_mut()
@@ -5320,6 +5664,10 @@ impl ScenePass {
         let state = &mut *state;
         state.index_base = index_base;
         state.clip_rows = None;
+        state.sub_camera_clip_rows = sub_camera.map(GameCamera::wgpu_clip).transpose()?;
+        state.sub_camera_records.clear();
+        state.sub_camera_indices.clear();
+        state.sub_camera_diagnostics.clear();
         state.ordered.clear();
         state.records.clear();
         state.bases.clear();
@@ -5341,12 +5689,32 @@ impl ScenePass {
             for triangle in &item.triangles {
                 state.ordered.extend_from_slice(triangle);
             }
+            let selected_camera =
+                sub_camera.filter(|_| self.list.items.get(index).is_some_and(|p| p.screen_locked));
+            if let Some(selected) = selected_camera {
+                state.sub_camera_indices.try_reserve(1).map_err(other)?;
+                state.sub_camera_indices.push(state.records.len());
+                state.sub_camera_records.try_reserve(1).map_err(other)?;
+                state.sub_camera_records.push(ClipRecord {
+                    vertex_base: item.vertex_base,
+                    vertex_count: item.vertex_count,
+                    index_base: base,
+                    index_count: state.ordered.len() - base,
+                    skip: false,
+                    rows: selected.clip_rows(&[
+                        [1.0, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.0],
+                        [0.0, 0.0, 0.0, 1.0],
+                    ]),
+                });
+            }
             state.records.push(ClipRecord {
                 vertex_base: item.vertex_base,
                 vertex_count: item.vertex_count,
                 index_base: base,
                 index_count: state.ordered.len() - base,
-                skip: false,
+                skip: selected_camera.is_some(),
                 rows,
             });
             state.bases.push(base);
@@ -5378,6 +5746,33 @@ impl ScenePass {
             &mut state.output,
             &mut state.diagnostics,
         )?;
+        if let Some(selected) = sub_camera {
+            state
+                .sub_camera_diagnostics
+                .try_reserve(state.sub_camera_records.len())
+                .map_err(other)?;
+            state
+                .sub_camera_diagnostics
+                .resize(state.sub_camera_records.len(), RecordDiagnostic::default());
+            near_clip::clip_records(
+                &selected.clip_policy(),
+                &self.positions,
+                &state.ordered,
+                &state.sub_camera_records,
+                &mut state.scratch,
+                &mut state.output,
+                &mut state.sub_camera_diagnostics,
+            )?;
+            for (&index, diagnostic) in state
+                .sub_camera_indices
+                .iter()
+                .zip(&state.sub_camera_diagnostics)
+            {
+                *state.diagnostics.get_mut(index).ok_or_else(|| {
+                    other("SubCamera clipping diagnostic leaves the submission order")
+                })? = *diagnostic;
+            }
+        }
         if let Some(cost) = cost.as_deref_mut() {
             cost.clip = preparation_mark(&mut phase);
         }
@@ -5608,7 +6003,9 @@ impl ContentRewrite {
 /// a different one; the presenter does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ContentKey {
+    model_camera_binding: Option<lycoris_engine::session::ModelCameraBinding>,
     filter_capture_mode: Option<u8>,
+    renderer_constructor_flags_59d: Option<u8>,
     /// `ScenePackage::bytes` as `(address, length)`.
     bytes: (usize, usize),
 
@@ -5627,6 +6024,8 @@ pub struct ContentKey {
     focus: bool,
 
     colour: (u64, u64),
+    polygon_alpha_cap_enabled: bool,
+    persistence_flags: u64,
 
     morph: palette_morph::LiveParameters,
     morph_record_digest: u64,
@@ -5657,7 +6056,8 @@ impl ContentKey {
     /// because the material identity, the paint order and the buffer offsets
     /// were all minted against it.
     fn same_slot(&self, other: &Self) -> bool {
-        self.bytes == other.bytes
+        self.model_camera_binding == other.model_camera_binding
+            && self.bytes == other.bytes
             && self.hidden == other.hidden
             && self.model_index == other.model_index
             && self.receiver == other.receiver
@@ -5678,6 +6078,7 @@ impl ContentKey {
     fn same_geometry(&self, other: &Self) -> bool {
         self.same_slot(other)
             && self.filter_capture_mode == other.filter_capture_mode
+            && self.renderer_constructor_flags_59d == other.renderer_constructor_flags_59d
             && self.page == other.page
             && self.root == other.root
             && self.position == other.position
@@ -5685,6 +6086,7 @@ impl ContentKey {
             && self.morph_record_digest == other.morph_record_digest
             && self.texture_record_digest == other.texture_record_digest
             && self.static_texture_comparison == other.static_texture_comparison
+            && self.persistence_flags == other.persistence_flags
             && self.bustup == other.bustup
             && self.fog == other.fog
     }
@@ -5815,11 +6217,22 @@ fn mesh_texture_records(
         .collect()
 }
 
+#[cfg(test)]
 fn content_key(
     package: &ScenePackage<'_>,
     live: Option<&LivePlacement<'_>>,
     lights: u64,
     fog: u64,
+) -> ContentKey {
+    content_key_with_alpha(package, live, lights, fog, false)
+}
+
+fn content_key_with_alpha(
+    package: &ScenePackage<'_>,
+    live: Option<&LivePlacement<'_>>,
+    lights: u64,
+    fog: u64,
+    polygon_alpha_cap_enabled: bool,
 ) -> ContentKey {
     let mut root = [0u32; 32];
     if let Some(placement) = live {
@@ -5841,7 +6254,9 @@ fn content_key(
             hash.wrapping_mul(0x100_0000_01b3) ^ row.0 as u64 ^ (u64::from(row.1) << 32)
         });
     ContentKey {
+        model_camera_binding: package.model_camera_binding,
         filter_capture_mode: package.filter_capture_mode,
+        renderer_constructor_flags_59d: package.renderer_constructor_flags_59d,
         bytes: (package.bytes.as_ptr() as usize, package.bytes.len()),
         hidden: (hidden_digest, package.hidden_nodes.len()),
         page: live.map_or(0, |placement| placement.page),
@@ -5852,6 +6267,19 @@ fn content_key(
         receiver: package.receiver,
         focus: package.focus,
         colour: (live.map_or(0, |placement| placement.colour_page), lights),
+        polygon_alpha_cap_enabled,
+        persistence_flags: live.map_or(0, |placement| {
+            let mut hash = 0u64;
+            for index in 0..placement.pose.node_count() {
+                if let Some(flags) = placement.pose.node(index).persistence_flags_59d {
+                    hash = hash.wrapping_mul(0x100_0000_01b3)
+                        ^ index as u64
+                        ^ (u64::from(flags) << 32)
+                        ^ (1 << 40);
+                }
+            }
+            hash
+        }),
         morph: package.palette_morph,
         morph_record_digest: palette_record_digest(package.node_palette_morphs),
         texture_record_digest: texture_record_digest(package.texture_modifiers),
@@ -5936,6 +6364,7 @@ struct PlannedSubmission {
     mesh: Option<lycoris_engine::animation_colour::ColourObjectId>,
     /// Bind index in the material library.
     material: usize,
+    tex1_1: Result<Option<u64>, String>,
     /// One-based runtime target this material samples, when named by `MlPs`.
     multipass_target: Option<u8>,
     animation: Option<lycoris_render::map_material::AnimatedBinding>,
@@ -5948,8 +6377,13 @@ struct PlannedSubmission {
 
 #[derive(Clone)]
 struct PackagePlan {
+    model_camera_binding: Option<lycoris_engine::session::ModelCameraBinding>,
     /// The command-plan identity this plan was built under.
     paint: u64,
+    renderer_constructor_flags_59d: Option<u8>,
+    /// Map tree nodes after AttachData's SetPersistenceAll(false). Keys use
+    /// the actual chain segment and local node, including unanimated trees.
+    constructor_persistence: BTreeMap<(usize, usize), u8>,
 
     morph: palette_morph::LiveParameters,
     morph_record_digest: u64,
@@ -5982,6 +6416,7 @@ struct ReflectRecord {
     /// beside Reflect so a draw carrying both updates one vertex block once.
     fresnel: Option<lycoris_render::fresnel::Fresnel>,
     bustup: bool,
+    screen_locked: bool,
     render_pass: u8,
     clone_passes: u32,
 }
@@ -5992,6 +6427,7 @@ struct CameraScrollRecord {
     item: usize,
     world: lycoris_assets::skin::MatrixRows,
     bustup: bool,
+    screen_locked: bool,
     render_pass: u8,
     clone_passes: u32,
 }
@@ -6048,6 +6484,12 @@ struct PackageBuild {
 
 #[derive(Default)]
 struct ShadeInputs {
+    /// Class110 calls PrepareLight again after installing flatten*world.
+    /// Own the exact manager facts used by this retained picture.
+    projected_lights: Option<Arc<materials::LightBindings>>,
+    /// Native class110 replaces +560.W before PrepareLight's cap and VU FTOI.
+    /// Keep the remaining renderer/manager factors separately from its bytes.
+    projected_alpha: Vec<Option<ProjectedVertexAlpha>>,
     /// The posed normals `_$Vu1ShaderLambert` reduces against the light
     /// directions, in vertex order. Zero for a vertex whose record was not lit,
     /// which never reads them.
@@ -6074,7 +6516,7 @@ struct ShadeInputs {
     /// LIGHTSTATE from, or `None` where the full write found no FSS node and
     /// said so. Both are pose-dependent and neither is light-dependent, so they
     /// stand for as long as the geometry half of the content key does.
-    objects: Vec<Option<(u32, [f32; 3], Option<u32>)>>,
+    objects: Vec<Option<(u32, [f32; 3], Option<u32>, Option<usize>, Option<u8>)>>,
     /// Whether the full write that filled this had a light manager at all. A
     /// scene that gains or loses one changes which records shade, which
     /// [`Self::shaded`] cannot express, so the shade-only path refuses when it
@@ -6088,6 +6530,8 @@ struct ShadeInputs {
 
 impl ShadeInputs {
     fn clear(&mut self) {
+        self.projected_lights = None;
+        self.projected_alpha.clear();
         self.normals.clear();
         self.stored.clear();
         self.pose_nodes.clear();
@@ -6099,6 +6543,8 @@ impl ShadeInputs {
     }
 
     fn clone_from_source(&mut self, source: &Self) {
+        self.projected_lights.clone_from(&source.projected_lights);
+        self.projected_alpha.clone_from(&source.projected_alpha);
         self.normals.clone_from(&source.normals);
         self.stored.clone_from(&source.stored);
         self.pose_nodes.clone_from(&source.pose_nodes);
@@ -6107,6 +6553,44 @@ impl ShadeInputs {
         self.objects.clone_from(&source.objects);
         self.lit_scene = source.lit_scene;
         self.complete = source.complete;
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ProjectedVertexAlpha {
+    rate: [f32; 4],
+    cap: bool,
+    renderer: f32,
+    base: f32,
+    limit: Option<f32>,
+}
+
+impl ProjectedVertexAlpha {
+    fn prepare(bindings: &materials::LightBindings, rate: [f32; 4], cap: bool) -> io::Result<Self> {
+        let base = lycoris_render::lighting::base_colour(rate, bindings.manager_340)?[3];
+        Ok(Self {
+            rate,
+            cap,
+            renderer: rate[3],
+            base,
+            // SetPersistenceAll always clears class110's FBA bit. PrepareLight
+            // reads the live global; its cap follows the projected rate product.
+            limit: (cap || bindings.limit_alpha)
+                .then_some(lycoris_render::lighting::PREPARED_ALPHA_LIMIT),
+        })
+    }
+
+    #[cfg(test)]
+    fn byte(self, stored: u8, projected: f32) -> io::Result<u8> {
+        let mut rate = self.base * projected;
+        if let Some(limit) = self.limit {
+            rate = rate.min(limit);
+        }
+        let alpha = f32::from(stored) * rate;
+        if alpha.is_nan() {
+            return Err(other("nonfinite projected vertex alpha"));
+        }
+        Ok(alpha.clamp(0.0, 255.0).trunc() as u8)
     }
 }
 
@@ -6152,6 +6636,7 @@ pub struct PreparedSceneContent {
     /// GPU-side replacement and rewrite use the same word when consuming this
     /// prepared content, so a camera crossing cannot key as unchanged.
     fog_key: u64,
+    polygon_alpha_cap_enabled: bool,
 
     particles: ParticleBuild,
     /// The immutable particle source those quads' images are decoded from,
@@ -6222,6 +6707,7 @@ impl PreparedSceneContent {
         self.builds.clear();
         self.keys.clear();
         self.fog_key = 0;
+        self.polygon_alpha_cap_enabled = false;
         self.particles.clear();
         self.particle_sources.clear();
     }
@@ -6251,7 +6737,13 @@ impl PreparedSceneContent {
         self.keys.truncate(packages.len());
         for (index, package) in packages.iter().enumerate() {
             let placement = live.get(index).and_then(Option::as_ref);
-            let key = content_key(package, placement, light_digest, fog_key);
+            let key = content_key_with_alpha(
+                package,
+                placement,
+                light_digest,
+                fog_key,
+                options.polygon_alpha_cap_enabled,
+            );
             if was_valid && self.keys.get(index) == Some(&key) {
                 self.stats.unchanged += 1;
                 continue;
@@ -6356,6 +6848,7 @@ impl PreparedSceneContent {
         // and Subtract ceils the positive term before reverse subtraction.
         self.valid = true;
         self.fog_key = fog_key;
+        self.polygon_alpha_cap_enabled = options.polygon_alpha_cap_enabled;
         Ok(())
     }
 }
@@ -6428,6 +6921,7 @@ fn apply_prepared_package(
 
     let replanned = !target.plan.as_ref().is_some_and(|plan| {
         plan.paint == source_plan.paint
+            && plan.renderer_constructor_flags_59d == source_plan.renderer_constructor_flags_59d
             && plan.morph == source_plan.morph
             && plan.morph_record_digest == source_plan.morph_record_digest
             && plan.texture_record_digest == source_plan.texture_record_digest
@@ -6511,6 +7005,9 @@ fn apply_prepared_package(
     target.bustup = source.bustup;
     target.bustup_node = source.bustup_node;
     target.vertex_bytes.clone_from(&source.vertex_bytes);
+    // Projected SPF reuses the current stored colours before its own alpha
+    // rate/cap/FTOI, including a colour-only worker rewrite.
+    target.colours.clone_from(&source.colours);
     // A colour-lane rewrite moved four bytes of each vertex and nothing else,
     // so the positions, the shadow corners, their centres, the bounds and the
     // wave filters this slot already holds are this picture's. Copying them
@@ -6655,6 +7152,7 @@ fn rebase_item(item: &SceneItem, base: usize) -> io::Result<SceneItem> {
         node: item.node,
         key: item.key,
         material: item.material,
+        tex1_1: item.tex1_1.clone(),
         sphere_map: item.sphere_map,
         multipass_target: item.multipass_target,
         shadow: item.shadow,
@@ -6674,6 +7172,13 @@ fn merge_bounds(slot: &mut Option<Bounds>, bounds: Bounds) {
         minimum[axis] = minimum[axis].min(bounds.0[axis]);
         maximum[axis] = maximum[axis].max(bounds.1[axis]);
     }
+}
+
+fn completed_empty_scene(builds: &[PackageBuild], packages: &[ScenePackage<'_>]) -> bool {
+    packages.len() == builds.len()
+        && builds
+            .iter()
+            .all(|build| build.plan.as_ref().is_some_and(|plan| plan.empty))
 }
 
 /// `(whole scene, focus packages, receiver packages)`.
@@ -6767,7 +7272,15 @@ fn assemble(
         list.items.try_reserve(paint.len()).map_err(other)?;
         list.items.extend(paint.iter().cloned());
         shadows.try_reserve(build.shadows.len()).map_err(other)?;
-        shadows.extend(build.shadows.iter().cloned());
+        for object in &build.shadows {
+            let mut object = object.clone();
+            for record in &mut object.records {
+                *record = record
+                    .checked_add(offset.item_base)
+                    .ok_or_else(|| other("shadow material record index overflow"))?;
+            }
+            shadows.push(object);
+        }
         sphere_centers
             .try_reserve(build.sphere_centers.len())
             .map_err(other)?;
@@ -6777,10 +7290,7 @@ fn assemble(
     // A scene whose valid packages currently submit nothing is also a clear
     // picture. Keep malformed/incomplete builds refused; only completed empty
     // plans qualify. This drops the previous frame's geometry while hidden.
-    let clear_only = packages.len() == builds.len()
-        && builds
-            .iter()
-            .all(|build| build.plan.as_ref().is_some_and(|plan| plan.empty));
+    let clear_only = completed_empty_scene(builds, packages);
     if positions.is_empty() && !clear_only {
         return Err(other("scene package has no stored triangles"));
     }
@@ -6944,14 +7454,19 @@ fn splice_package(
         }
     }
     for (index, shadow) in build.shadows.iter().enumerate() {
+        let mut shadow = shadow.clone();
+        for record in &mut shadow.records {
+            *record = record
+                .checked_add(offset.item_base)
+                .ok_or_else(|| other("rewritten shadow record index overflow"))?;
+        }
         let at = offset
             .shadow_base
             .checked_add(index)
             .ok_or_else(|| other("rewritten shadow range overflows"))?;
         *shadows
             .get_mut(at)
-            .ok_or_else(|| other("rewritten shadow does not fit its retained range"))? =
-            shadow.clone();
+            .ok_or_else(|| other("rewritten shadow does not fit its retained range"))? = shadow;
         *centers
             .get_mut(at)
             .ok_or_else(|| other("rewritten shadow centre does not fit its retained range"))? =
@@ -6994,6 +7509,10 @@ fn build_plan(
         include_effects: options.include_effects,
         limits: content_limits(),
         model_index: package.model_index,
+        specified_camera: package.model_camera_binding.map(|_| false),
+        specified_camera_sets_bucket: package
+            .model_camera_binding
+            .is_none_or(lycoris_engine::session::ModelCameraBinding::sets_screen_bucket),
         ..Default::default()
     };
     let mut preparation = match placement {
@@ -7017,7 +7536,13 @@ fn build_plan(
         ));
     }
     let mut plan = PackagePlan {
+        model_camera_binding: package.model_camera_binding,
         paint,
+        renderer_constructor_flags_59d: package.renderer_constructor_flags_59d,
+        constructor_persistence: map_constructor_persistence_flags(
+            package.renderer_constructor_flags_59d,
+            segments,
+        )?,
         morph: package.palette_morph,
         morph_record_digest: palette_record_digest(package.node_palette_morphs),
         texture_record_digest: texture_record_digest(package.texture_modifiers),
@@ -7131,7 +7656,7 @@ fn build_plan(
     plan.submissions
         .try_reserve_exact(preparation.list.items.len())
         .map_err(other)?;
-    for (index, (item, &(instance_index, _))) in
+    for (index, (item, &(instance_index, record_index))) in
         preparation.list.items.iter().zip(&sources).enumerate()
     {
         let instance = instances
@@ -7141,6 +7666,21 @@ fn build_plan(
         let segment = segments
             .get(segment_index)
             .ok_or_else(|| other("assembled instance names no segment"))?;
+        let prepared_mesh = instance
+            .prepared
+            .meshes
+            .get(record_index)
+            .ok_or_else(|| other("paint item names no prepared material owner"))?;
+        let tex1_1 = match prepared_mesh.material {
+            Some(material) => instance
+                .prepared
+                .materials
+                .get(material)
+                .ok_or_else(|| other("paint item names no effective material packet"))
+                .and_then(|draw| blend::draw_tex1_1(draw, item.second_pass)),
+            None => Ok(None),
+        }
+        .map_err(|error| error.to_string());
         let entries = match entry_cache.entry(segment_index) {
             std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
             std::collections::btree_map::Entry::Vacant(slot) => {
@@ -7278,11 +7818,25 @@ fn build_plan(
         }
         let mut key = PipelineKey::from_item(item, options.backface);
         key.textured = textured;
-        let flags = submission_shader_flags(key, options.alpha_test, item.sphere_map);
+        let flags = submission_shader_flags(key, options.alpha_test, item.sphere_map)
+            | framebuffer_alpha_flag(
+                object_persistence_flags(
+                    placement,
+                    attachment_pose_node(placement, instance.attachment, segments),
+                )
+                .or_else(|| {
+                    instance.attachment.and_then(|source| {
+                        plan.constructor_persistence
+                            .get(&(source.tree_segment, source.node))
+                            .copied()
+                    })
+                }),
+            );
         plan.submissions.push(PlannedSubmission {
             segment_index,
             mesh,
             material,
+            tex1_1,
             multipass_target,
             animation,
             key,
@@ -7584,7 +8138,9 @@ fn prepare_package_content_inner(
     let planned = std::time::Instant::now();
 
     let replanned = !build.plan.as_ref().is_some_and(|plan| {
-        plan.paint == paint
+        plan.model_camera_binding == package.model_camera_binding
+            && plan.paint == paint
+            && plan.renderer_constructor_flags_59d == package.renderer_constructor_flags_59d
             && plan.morph == package.palette_morph
             && plan.morph_record_digest == palette_record_digest(package.node_palette_morphs)
             && plan.texture_record_digest == texture_record_digest(package.texture_modifiers)
@@ -7713,6 +8269,91 @@ fn object_colour_rate(
         .unwrap_or(fallback)
 }
 
+/// A pose uses local indices in one actual FSS tree. Concatenated ordinals
+/// select actor colour rates, but cannot select this renderer's +59D flags.
+fn attachment_pose_node(
+    placement: Option<&LivePlacement<'_>>,
+    attachment: Option<lycoris_assets::assembly::AttachmentSource>,
+    segments: &[lycoris_formats::chain::Segment<'_>],
+) -> Option<usize> {
+    let placement = placement?;
+    let attachment = attachment?;
+    let tree = segments.get(attachment.tree_segment)?;
+    (tree.magic == *b"FSS\0" && placement.pose.applies_to(tree.offset)).then_some(attachment.node)
+}
+
+fn object_persistence_flags(
+    placement: Option<&LivePlacement<'_>>,
+    pose_node: Option<usize>,
+) -> Option<u8> {
+    placement
+        .zip(pose_node)
+        .and_then(|(placement, node)| placement.pose.node(node).persistence_flags_59d)
+}
+
+/// Map AttachData invokes SetPersistenceAll(false) after each CreateTree
+/// (USA275928/275F44). A map need not have an animation or a LivePlacement:
+/// the renderer's birth flags belong to its resource, not its sampled pose.
+fn map_constructor_persistence_flags(
+    constructor: Option<u8>,
+    segments: &[lycoris_formats::chain::Segment<'_>],
+) -> io::Result<BTreeMap<(usize, usize), u8>> {
+    let mut flags = BTreeMap::new();
+    let Some(constructor) = constructor else {
+        return Ok(flags);
+    };
+    for (tree_index, segment) in segments
+        .iter()
+        .enumerate()
+        .filter(|(_, segment)| segment.magic == *b"FSS\0")
+    {
+        let tree = lycoris_formats::ssf::parse(segment, 65536, 65536)?;
+        for (node_index, node) in tree.nodes.iter().enumerate() {
+            if !matches!(node.category(), 0 | 2) || !matches!(node.node_type(), 1 | 8) {
+                continue;
+            }
+            let class = lycoris_engine::animation_shadow::shadow_class(
+                node.node_type(),
+                node.shadow_flags()?,
+                false,
+            );
+            flags.insert(
+                (tree_index, node_index),
+                lycoris_engine::animation_colour::persistence_flags_for_class(
+                    constructor,
+                    false,
+                    class,
+                ),
+            );
+        }
+    }
+    Ok(flags)
+}
+
+fn lighting_colour_rate(
+    placement: Option<&LivePlacement<'_>>,
+    ordinal: Option<u32>,
+    pose_node: Option<usize>,
+    fallback: [f32; 4],
+) -> [f32; 4] {
+    let extra = object_colour_rate(placement, ordinal, fallback);
+    let Some(posed) = placement
+        .zip(pose_node)
+        .map(|(placement, node)| placement.pose.node(node))
+        .filter(|node| node.colour_rate_written)
+    else {
+        return extra;
+    };
+    let mut rate = posed.effective_colour_rate();
+    for channel in 0..3 {
+        rate[channel] *= extra[channel];
+    }
+    if !posed.extra_alpha_applied {
+        rate[3] *= extra[3];
+    }
+    rate
+}
+
 fn shade_only_content(
     placement: Option<&LivePlacement<'_>>,
     context: &ContentContext<'_>,
@@ -7743,6 +8384,13 @@ fn shade_only_content(
     written?;
     for shadow in &mut build.shadows {
         shadow.programmable_colour_rate = shadow_colour_rate;
+        let node = shadow
+            .records
+            .first()
+            .and_then(|record| build.shade.pose_nodes.get(*record).copied().flatten());
+        if let Some(flags) = object_persistence_flags(placement, node) {
+            shadow.framebuffer_alpha_msb = flags & 2 != 0;
+        }
     }
     if context.probe {
         eprintln!(
@@ -7813,20 +8461,38 @@ fn shade_only_rows(
     // full write assembles it - from the same mask and the same world position,
     // which the geometry half of the key says have not moved.
     let mut object_states: Vec<Option<materials::ObjectLightState>> = Vec::new();
+    build.shade.projected_alpha.clear();
+    if build.shade.projected_lights.is_some() {
+        build.shade.projected_lights = lights.map(|bindings| Arc::new(bindings.clone()));
+    }
     if let Some(bindings) = lights {
         object_states
             .try_reserve_exact(build.shade.objects.len())
             .map_err(other)?;
         for identity in &build.shade.objects {
             match *identity {
-                Some((mask, position, ordinal)) => {
-                    object_states.push(Some(bindings.object_state_with_rate(
+                Some((mask, position, ordinal, pose_node, constructor_flags)) => {
+                    let rate = lighting_colour_rate(placement, ordinal, pose_node, colour_rate);
+                    build
+                        .shade
+                        .projected_alpha
+                        .push(Some(ProjectedVertexAlpha::prepare(
+                            bindings,
+                            rate,
+                            context.options.polygon_alpha_cap_enabled,
+                        )?));
+                    object_states.push(Some(bindings.object_state_with_persistence(
                         mask,
                         position,
-                        object_colour_rate(placement, ordinal, colour_rate),
+                        lighting_colour_rate(placement, ordinal, pose_node, colour_rate),
+                        context.options.polygon_alpha_cap_enabled,
+                        object_persistence_flags(placement, pose_node).or(constructor_flags),
                     )?));
                 }
-                None => object_states.push(None),
+                None => {
+                    build.shade.projected_alpha.push(None);
+                    object_states.push(None);
+                }
             }
         }
     }
@@ -8085,19 +8751,42 @@ fn write_posed_content(
                     .get(&(source.tree_segment, source.node))
                     .copied()
             });
-            build
-                .shade
-                .objects
-                .push(identity.map(|(position, mask)| (mask, position, ordinal)));
+            let pose_node = attachment_pose_node(placement, instance.attachment, segments);
+            let constructor_flags = instance.attachment.and_then(|source| {
+                plan.constructor_persistence
+                    .get(&(source.tree_segment, source.node))
+                    .copied()
+            });
+            build.shade.objects.push(
+                identity.map(|(position, mask)| {
+                    (mask, position, ordinal, pose_node, constructor_flags)
+                }),
+            );
             match identity {
                 Some((position, mask)) => {
-                    let rate = object_colour_rate(placement, ordinal, package.colour_rate);
-                    let state = bindings.object_state_with_rate(mask, position, rate)?;
+                    let rate =
+                        lighting_colour_rate(placement, ordinal, pose_node, package.colour_rate);
+                    build
+                        .shade
+                        .projected_alpha
+                        .push(Some(ProjectedVertexAlpha::prepare(
+                            bindings,
+                            rate,
+                            context.options.polygon_alpha_cap_enabled,
+                        )?));
+                    let state = bindings.object_state_with_persistence(
+                        mask,
+                        position,
+                        rate,
+                        context.options.polygon_alpha_cap_enabled,
+                        object_persistence_flags(placement, pose_node).or(constructor_flags),
+                    )?;
                     build.stats.shaded_objects += 1;
                     build.stats.light_rows += state.rows.len();
                     object_states.push(Some(state));
                 }
                 None => {
+                    build.shade.projected_alpha.push(None);
                     diagnostics.push(format!(
                         "{}: instance {index} has no FSS node, so no LIGHTSTATE was assembled and \
                          its records keep their stored colour",
@@ -8138,14 +8827,13 @@ fn write_posed_content(
             // The one FSS node whose `NodePose` the modifier scale comes from,
             // resolved once and retained: a colour-lane rewrite reads the same
             // node of the **new** pose and needs no segment walk to find it.
-            let pose_node = placement.and_then(|placement| {
-                let attachment = instances.get(instance_index)?.attachment?;
-                let tree = segments.get(attachment.tree_segment)?;
-                placement
-                    .pose
-                    .applies_to(tree.offset)
-                    .then_some(attachment.node)
-            });
+            let pose_node = attachment_pose_node(
+                placement,
+                instances
+                    .get(instance_index)
+                    .and_then(|instance| instance.attachment),
+                segments,
+            );
             let posed = placement
                 .zip(pose_node)
                 .map(|(placement, node)| placement.pose.node(node));
@@ -8373,6 +9061,13 @@ fn write_item_rows<const PROBE: bool>(
         package_fogged,
         replanned,
     } = input;
+    let shadow_admissions = shadow_objects::admissions(segments, placement)?;
+    if shadow_admissions
+        .values()
+        .any(|object| object.class == lycoris_engine::animation_shadow::ShadowClass::Projected)
+    {
+        build.shade.projected_lights = context.lights.map(|bindings| Arc::new(bindings.clone()));
+    }
     let detail_started = PROBE.then(std::time::Instant::now);
     let mut shade_time = std::time::Duration::ZERO;
     let mut retention_time = std::time::Duration::ZERO;
@@ -8661,6 +9356,7 @@ fn write_item_rows<const PROBE: bool>(
                 item: index,
                 world: *world,
                 bustup: package.bustup.is_some(),
+                screen_locked: item.screen_locked,
                 render_pass: item.render_pass,
                 clone_passes: item.clone_passes,
             });
@@ -8690,6 +9386,7 @@ fn write_item_rows<const PROBE: bool>(
                     blocks,
                     fresnel,
                     bustup: package.bustup.is_some(),
+                    screen_locked: item.screen_locked,
                     render_pass: item.render_pass,
                     clone_passes: item.clone_passes,
                 });
@@ -8780,6 +9477,7 @@ fn write_item_rows<const PROBE: bool>(
                 }),
                 key: submission.key,
                 material: submission.material,
+                tex1_1: submission.tex1_1.clone(),
                 sphere_map: item.sphere_map,
                 multipass_target: submission.multipass_target,
                 shadow: item.shadow,
@@ -8834,13 +9532,23 @@ fn write_item_rows<const PROBE: bool>(
             build.stats.shadow_items += 1;
         }
         let shadow_started = detail_started.map(|_| std::time::Instant::now());
-        if item.shadow && !item.second_pass {
-            build.stats.shadow_triangles += triangle_count;
+        if item.shadow
+            && (!item.second_pass
+                || instance
+                    .attachment
+                    .and_then(|source| shadow_admissions.get(&(source.tree_segment, source.node)))
+                    .is_some_and(|object| {
+                        object.class == lycoris_engine::animation_shadow::ShadowClass::Projected
+                    }))
+        {
+            if !item.second_pass {
+                build.stats.shadow_triangles += triangle_count;
+            }
             let mut corners = Vec::new();
             corners
                 .try_reserve_exact(triangle_count * 3)
                 .map_err(other)?;
-            for triangle in &submitted.triangles {
+            for triangle in submitted.triangles.iter().filter(|_| !item.second_pass) {
                 for index in triangle {
                     corners.push(
                         *build
@@ -8888,6 +9596,40 @@ fn write_item_rows<const PROBE: bool>(
                 &mut build.shadows,
                 &mut build.sphere_centers,
                 RetainedShadow {
+                    framebuffer_alpha_msb: object_persistence_flags(
+                        placement,
+                        attachment_pose_node(placement, instance.attachment, segments),
+                    )
+                    .or_else(|| {
+                        instance.attachment.and_then(|source| {
+                            plan.constructor_persistence
+                                .get(&(source.tree_segment, source.node))
+                                .copied()
+                        })
+                    })
+                    .unwrap_or(0x0b)
+                        & 2
+                        != 0,
+                    native: shadow_key
+                        .and_then(|key| shadow_admissions.get(&key).copied())
+                        .ok_or_else(|| other("shadow record has no admitted native object"))?,
+                    model_index: package.model_index,
+                    registration: placement
+                        .and_then(|live| live.pose.shadow_publication())
+                        .map_or(0, |publication| publication.registration),
+                    sorted_at_map_attach: placement
+                        .and_then(|live| live.pose.shadow_publication())
+                        .is_some_and(|publication| publication.sorted_at_map_attach),
+                    records: vec![index],
+                    projected_parameters: shadow_key
+                        .map(|(tree, node)| {
+                            let tree =
+                                lycoris_formats::ssf::parse(&segments[tree], 65_536, 65_536)?;
+                            crate::shadow_pass::ProjectedShadowParameters::from_node(
+                                &tree.nodes[node],
+                            )
+                        })
+                        .transpose()?,
                     attachment: instance.attachment,
                     mesh_segment: instance.segment_index,
                     flags: instance.shadow_flags,
@@ -8975,6 +9717,7 @@ struct ColourProbe {
     /// clip `w` is 1.0, so `A` **is** the fog byte the whole triangle carries.
     fog: Option<(f32, [u8; 3])>,
     exact: bool,
+    framebuffer_alpha: bool,
 }
 
 #[must_use]
@@ -9166,6 +9909,7 @@ pub fn check_colour_arithmetic(
             bind: None,
             fog: None,
             exact: true,
+            framebuffer_alpha: false,
         },
         ColourProbe {
             name: "textured.modulate",
@@ -9175,6 +9919,7 @@ pub fn check_colour_arithmetic(
             bind: Some(modulate),
             fog: None,
             exact: true,
+            framebuffer_alpha: false,
         },
         ColourProbe {
             name: "textured.modulate.saturates",
@@ -9184,6 +9929,7 @@ pub fn check_colour_arithmetic(
             bind: Some(saturating),
             fog: None,
             exact: true,
+            framebuffer_alpha: false,
         },
         // Source alpha 1 of 128: the GS truncates (255*1)>>7 to 1, the float
         // pipeline rounds 1.992 at framebuffer write.
@@ -9195,6 +9941,7 @@ pub fn check_colour_arithmetic(
             bind: None,
             fog: None,
             exact: true,
+            framebuffer_alpha: false,
         },
         ColourProbe {
             name: "alpha.zero-preserves-destination",
@@ -9204,6 +9951,7 @@ pub fn check_colour_arithmetic(
             bind: None,
             fog: None,
             exact: true,
+            framebuffer_alpha: false,
         },
         // Source alpha 255 is 1.992 on the GS scale, so the destination term
         // (1 - As) is negative. A UNORM target clamps the blend factor at 1.0.
@@ -9215,6 +9963,7 @@ pub fn check_colour_arithmetic(
             bind: None,
             fog: None,
             exact: true,
+            framebuffer_alpha: false,
         },
         ColourProbe {
             name: "subtract",
@@ -9224,6 +9973,7 @@ pub fn check_colour_arithmetic(
             bind: None,
             fog: None,
             exact: true,
+            framebuffer_alpha: false,
         },
         // Fog. F = 255 is the GS's own "no fog" byte and is **not** the
         // identity: (C*255 + FC*0) >> 8 loses the top LSB, which is why the
@@ -9237,6 +9987,7 @@ pub fn check_colour_arithmetic(
             bind: None,
             fog: Some((255.0, [0, 0, 0])),
             exact: true,
+            framebuffer_alpha: false,
         },
         ColourProbe {
             name: "fog.f0",
@@ -9246,6 +9997,7 @@ pub fn check_colour_arithmetic(
             bind: None,
             fog: Some((0.0, [148, 188, 205])),
             exact: true,
+            framebuffer_alpha: false,
         },
         // Map 312's own FOGCOL at map 312's own far-plane fog byte.
         ColourProbe {
@@ -9256,6 +10008,7 @@ pub fn check_colour_arithmetic(
             bind: None,
             fog: Some((120.0, [148, 188, 205])),
             exact: true,
+            framebuffer_alpha: false,
         },
         // The fogged colour is what the alpha blend then reads: fogging sits
         // before the pixel tests and before blending in the GS pixel pipeline.
@@ -9267,6 +10020,7 @@ pub fn check_colour_arithmetic(
             bind: None,
             fog: Some((120.0, [148, 188, 205])),
             exact: true,
+            framebuffer_alpha: false,
         },
         // MODULATE first, then fog: the texture function is the stage the fog
         // stage consumes.
@@ -9278,6 +10032,7 @@ pub fn check_colour_arithmetic(
             bind: Some(modulate),
             fog: Some((200.0, [148, 188, 205])),
             exact: true,
+            framebuffer_alpha: false,
         },
     ];
     // Add's GS equation truncates the source contribution before adding the
@@ -9291,6 +10046,7 @@ pub fn check_colour_arithmetic(
         bind: None,
         fog: None,
         exact: true,
+        framebuffer_alpha: false,
     });
     // Exercise the same rule after TFX=MODULATE has produced both Cs and the
     // effective As: texel [64,128,255,128] times this Cf yields
@@ -9303,7 +10059,35 @@ pub fn check_colour_arithmetic(
         bind: Some(modulate),
         fog: None,
         exact: true,
+        framebuffer_alpha: false,
     });
+
+    // FBA affects the stored byte after RGB blending. As64 must keep its
+    // half-strength RGB coefficient while producing framebuffer alpha192;
+    // As0 with TEST disabled writes128 without making the RGB opaque.
+    for (name, blend, alpha, bind) in [
+        ("fba.opaque.zero", BlendMode::Opaque, 0, None),
+        ("fba.alpha.half", BlendMode::Alpha, 64, None),
+        ("fba.add.low-bits", BlendMode::Add, 1, None),
+        ("fba.subtract.high-bit", BlendMode::Subtract, 129, None),
+        (
+            "fba.textured.modulated-alpha",
+            BlendMode::Alpha,
+            16,
+            Some(modulate),
+        ),
+    ] {
+        cases.push(ColourProbe {
+            name,
+            destination: [111, 151, 191, 213],
+            source: [37, 83, 127, alpha],
+            blend,
+            bind,
+            fog: None,
+            exact: true,
+            framebuffer_alpha: true,
+        });
+    }
 
     let mut results = Vec::new();
     results.try_reserve_exact(cases.len()).map_err(other)?;
@@ -9315,6 +10099,7 @@ pub fn check_colour_arithmetic(
         bind,
         fog,
         exact,
+        framebuffer_alpha,
     } in cases
     {
         write_fog(fog);
@@ -9339,7 +10124,12 @@ pub fn check_colour_arithmetic(
                     textured: bind.is_some(),
                 }
                 .shader_flags(AlphaTestPolicy::Off)
-                    | if fog.is_some() { FLAG_FOGGED } else { 0 },
+                    | if fog.is_some() { FLAG_FOGGED } else { 0 }
+                    | if framebuffer_alpha {
+                        FLAG_FRAMEBUFFER_ALPHA
+                    } else {
+                        0
+                    },
             ),
         ] {
             for point in [[-3.0f32, -1.0], [3.0, -1.0], [0.0, 3.0]] {
@@ -9470,6 +10260,9 @@ pub fn check_colour_arithmetic(
             .get(centre..centre + 3)
             .and_then(|slice| <[u8; 3]>::try_from(slice).ok())
             .ok_or_else(|| other("colour check readback is short"))?;
+        let observed_alpha = *mapped
+            .get(centre + 3)
+            .ok_or_else(|| other("colour check alpha readback is short"))?;
         drop(mapped);
         readback.unmap();
 
@@ -9509,6 +10302,16 @@ pub fn check_colour_arithmetic(
                 // (0 - Cs) * As >> 7 + Cd
                 BlendMode::Subtract => gs_blend(0, cs, alpha, cd),
             };
+        }
+        let alpha = match bind {
+            Some(_) => ((texel[3] * i32::from(source[3])) >> 7).min(255) as u8,
+            None => source[3],
+        };
+        let expected_alpha = alpha | if framebuffer_alpha { 128 } else { 0 };
+        if observed_alpha != expected_alpha {
+            return Err(other(format!(
+                "{name}: framebuffer alpha {observed_alpha} differs from native byte {expected_alpha}"
+            )));
         }
         results.push(ColourCase {
             name,

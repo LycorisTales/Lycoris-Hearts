@@ -6,6 +6,38 @@ use crate::{
 };
 
 impl World {
+    /// CSsfHandler.CreateTree admission, not raw package preload/readiness.
+    /// Retain the constructor input before late metadata preparation; callbacks
+    /// observe the same already-created objects throughout this model lifetime.
+    pub(super) fn prepare_actor_renderer_constructors(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+    ) -> io::Result<()> {
+        let Some(actor) = self.actors.get(id) else {
+            return Ok(());
+        };
+        if !actor.data_attached {
+            return Ok(());
+        }
+        if actor.animation.renderer_constructors.is_none() {
+            let birth = crate::animation_colour::RendererConstructors {
+                flags_59d: self.global_visual.renderer_constructor_flags(),
+                // USA281E24..281EC8 temporarily sets global37F160 from +9bit5.
+                force_shadow_volume: actor.attributes.is_some_and(|attr| attr.attach_flag),
+            };
+            let actor = self.actors.get_mut(id).unwrap();
+            actor.animation.renderer_constructors = Some(birth);
+            if let Some(state) = actor.animation.colours.as_mut() {
+                state.initialize_renderer_constructors(birth);
+                state.set_persistence_all(false);
+            }
+        }
+        AnimationDriver::prepare_colour_model(&mut self.actors, assets, id)?;
+        self.defer_particle_node_billboards(id);
+        Ok(())
+    }
+
     /// Existing field-entry API represents the settled post-load boundary.
     /// This completes only shared resources; it does not simulate elapsed game Runs.
     pub(crate) fn settle_entry_shared_models(
@@ -87,7 +119,8 @@ impl World {
             )?;
             self.require_loadcheck_actor(id)?;
             self.detach_shared_actor_model_resource(id);
-            let model_detached = self.detach_actor_model(id)?;
+            let model_detached =
+                self.detach_actor_model_with_scripts(assets, interpreter.as_deref_mut(), id)?;
             if model_detached {
                 self.actors.get_mut(id).unwrap().modelling_selector = None;
             }
@@ -562,7 +595,9 @@ impl World {
             entry.arm_attach_dynamics_blend();
         }
         self.faces.detach_model(id);
+        self.object_registration.register_actor(id)?;
         self.install_package_facts(assets, id)?;
+        self.tail_model_attached(assets, id)?;
         self.ensure_actor_particle_tree(assets, id)?;
         if shared {
             let slot_attached = self.attach_shared_actor_animation_with_scripts(

@@ -1385,6 +1385,8 @@ fn persistent_object_colours_do_not_rebind_duplicate_names_or_other_trees() -> i
         },
         name: track("Mesh", TrackPose::default()).name,
         value: [0.2, 0.3, 0.4, 0.5],
+        value_written: true,
+        persistence_flags_59d: None,
     };
     published.object_colours = Some(vec![
         colour,
@@ -1435,6 +1437,8 @@ fn persistent_object_colours_reject_wrong_node_identity() -> io::Result<()> {
         },
         name: track("Wrong", TrackPose::default()).name,
         value: [0.5; 4],
+        value_written: true,
+        persistence_flags_59d: None,
     }]);
     assert!(
         bridge(&package, &published)
@@ -1449,6 +1453,33 @@ fn persistent_object_colours_reject_wrong_node_identity() -> io::Result<()> {
             .to_string()
             .contains("outside tree")
     );
+    Ok(())
+}
+
+#[test]
+fn persistence_publication_does_not_write_colour_and_changes_only_paint_cache() -> io::Result<()> {
+    use lycoris_engine::{animation_colour::ColourObjectId, session::PublishedObjectColour};
+    let package = tree_package(&["Mesh"])?;
+    let mut published = publication(Vec::new());
+    let (before, _) = bridge(&package, &published)?;
+    published.object_colours = Some(vec![PublishedObjectColour {
+        object: ColourObjectId {
+            tree_offset: 0,
+            node: 0,
+        },
+        name: track("Mesh", TrackPose::default()).name,
+        value: [0.5; 4],
+        value_written: false,
+        persistence_flags_59d: Some(1),
+    }]);
+    let (after, _) = bridge(&package, &published)?;
+    assert!(!after.node(0).colour_rate_written);
+    assert_eq!(after.node(0).colour_rate, [1.0; 4]);
+    assert_eq!(after.node(0).persistence_flags_59d, Some(1));
+    let before = lycoris_render::map_pose::pose_digest_parts(&before);
+    let after = lycoris_render::map_pose::pose_digest_parts(&after);
+    assert_eq!(before.geometry, after.geometry);
+    assert_ne!(before.colour, after.colour);
     Ok(())
 }
 

@@ -148,3 +148,37 @@ fn query_refresh_preserves_live_origin_when_hidden_attachment_skips_matrix_read(
     assert_eq!(states[0].origin, [40.0, 50.0, 60.0]);
     Ok(())
 }
+
+#[test]
+fn water_surface_uses_immediate_parent_only_with_another_parent() -> io::Result<()> {
+    let mut binding = binding();
+    assert_eq!(binding.water_surface_height(0, None, 0.0, &[])?, None);
+    binding.nodes = vec![
+        Node {
+            name: b"Root".to_vec(),
+            parent: None,
+            accepts_visibility: true,
+        },
+        Node {
+            name: b"water".to_vec(),
+            parent: Some(0),
+            accepts_visibility: true,
+        },
+        Node {
+            name: b"RLF_Normal02".to_vec(),
+            parent: Some(1),
+            accepts_visibility: true,
+        },
+    ]
+    .into();
+    binding.attachments = vec![Some(2)].into();
+    binding.static_positions = vec![
+        Some([0.0, 123.0, 0.0]),
+        Some([0.0, 75.0, 0.0]),
+        Some([0.0, 20.0, 0.0]),
+    ]
+    .into();
+    assert_eq!(binding.water_surface_height(0, None, 0.0, &[])?, Some(75.0));
+    assert_eq!(binding.water_surface_height(1, None, 0.0, &[])?, None);
+    Ok(())
+}

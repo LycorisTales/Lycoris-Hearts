@@ -208,6 +208,8 @@ impl World {
                 }
             }
             crate::movement::RotateCapture::Posture(posture) => Some(*posture),
+            // The asset-bearing capture stage publishes its actual node first.
+            crate::movement::RotateCapture::ConnectedNode { .. } => None,
         }
     }
 
@@ -725,6 +727,23 @@ impl World {
         only: Option<ActorId>,
         frame: &mut CollisionFrame,
     ) -> io::Result<()> {
+        let battle = self
+            .session_seed
+            .as_ref()
+            .is_some_and(|seed| seed.state.flags.get(220));
+        self.floor_stage_selected_mode(assets, sync, only, frame, battle)
+    }
+
+    /// USA2A2D98 selects Battle2 using live configuration flag220. Standalone
+    /// callers above use the admitted save flag; the manager passes live flags.
+    pub(super) fn floor_stage_selected_mode(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+        only: Option<ActorId>,
+        frame: &mut CollisionFrame,
+        battle: bool,
+    ) -> io::Result<()> {
         // USA2A2520 initializes/refreshes the cache before loading the nullable
         // per-character Collision row at2A2594 (null branch2A26F8). A qualified
         // reciprocal is only required by a present row's later Collision tail.
@@ -824,6 +843,18 @@ impl World {
         let walk_freely = self.debug_walk_freely();
         #[cfg(not(feature = "step2-debug"))]
         let walk_freely = false;
+        let battle_lines = if battle
+            && self.actors.iter().any(|actor| {
+                only.is_none_or(|id| id == actor.id)
+                    && actor.collision_present
+                    && actor.floor.landscape_follow
+                    && actor.floor.attribute & 4 != 0
+                    && actor.attachment.is_none()
+            }) {
+            super::fall_ground::PreparedFallGround::new(self, assets)?.battle_lines()?
+        } else {
+            Vec::new()
+        };
         let mut query = AssetGround::with_background_query(
             assets,
             map,
@@ -855,6 +886,35 @@ impl World {
                     *cached = current;
                 }
             }
+            // Battle choices read each current root and radius directly, in
+            // physical slot order; they do not use Field's cached walk centres,
+            // vertical overlap, visibility filter, or walk-box dimensions.
+            let battle_bodies: Vec<_> = if battle {
+                self.actors
+                    .iter()
+                    .map(|actor| {
+                        let character = self.battle.character(actor.id);
+                        crate::movement::battle_floor::BattleBody {
+                            slot: usize::from(actor.id.index),
+                            position: actor.placement.position.as_array(),
+                            radius: actor.animation.collision_fields.move_collision_radius(),
+                            eligible: actor.data_attached
+                                && actor.collision_present
+                                && actor.attachment.is_none()
+                                && actor.floor.attribute & 1 != 0,
+                            team: character.map(|character| character.team),
+                            teammate_collision_disabled: character
+                                .is_some_and(|character| character.teammate_collision_disabled),
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let rushing = self
+                .battle
+                .character(id)
+                .is_some_and(|character| character.rushing);
             let Some(actor) = self.actors.get_mut(id) else {
                 continue;
             };
@@ -908,11 +968,37 @@ impl World {
                 );
                 return Err(fault.into_error());
             }
-            let outcome = character_run_field(&mut actor.floor, &input, &collision, &mut query);
+            let outcome = if battle {
+                let body = battle_bodies
+                    .iter()
+                    .find(|body| body.slot == usize::from(id.index))
+                    .copied()
+                    .ok_or_else(|| {
+                        io::Error::other("Battle2 current collision body disappeared")
+                    })?;
+                crate::movement::battle_floor::character_run_battle(
+                    &mut actor.floor,
+                    &input,
+                    body,
+                    &battle_bodies,
+                    actor.attachment.is_some(),
+                    rushing,
+                    &battle_lines,
+                    &mut query,
+                )
+            } else {
+                character_run_field(&mut actor.floor, &input, &collision, &mut query)
+            };
             if let Some(state) = query.background_query() {
                 self.background_query.clone_from(state);
             }
             let outcome = outcome?;
+            if !battle
+                && outcome.hit
+                && let Some(payload) = query.background_query().and_then(|state| state.payload)
+            {
+                actor.floor.battle.payload = payload.words_1430_145f;
+            }
             let contacted = outcome.character_contacts;
             let player = actor.number == u32::from(self.policy.current_character);
             let moved = outcome.differ[1].to_bits() != input.differ[1].to_bits();
@@ -922,7 +1008,11 @@ impl World {
             // frame". Whether the Y lane also *moved* is a separate fact: once
             // the actor sits on the surface the differ is zero and it is still
             // grounded.
-            let grounded = follow && landscape_owned && outcome.hit;
+            let grounded = follow
+                && landscape_owned
+                && outcome.hit
+                && (!battle
+                    || outcome.world_position[1].to_bits() == actor.floor.last_height.to_bits());
             actor.floor_hit = outcome.hit;
             actor.floor_regrounded = grounded;
             casts = casts.saturating_add(1);
@@ -974,7 +1064,7 @@ impl World {
                 .then_some(id);
             // USA2A27E4 and2A2950 set the other actor when this is the hero,
             // or this actor when the hit character is the hero.
-            for slot in contacted.into_iter().flatten() {
+            for slot in contacted.into_iter().flatten().filter(|_| !battle) {
                 if let Some(other) = self.actors.id_at_index(slot) {
                     if player {
                         if let Some(actor) = self.actors.get_mut(other) {
@@ -1350,9 +1440,9 @@ impl World {
         }
         if let Some(pack) = pack {
             self.note_once("session.particles.authored_map_frames",
-                format!("PlaybackPolicy::particle_authored_map_frames={} (default true): create tree supplies initial attachment matrices, now updated by map SAF set values; particle emitter run camera-relative frame writers remain unowned. {}",
+                format!("PlaybackPolicy::particle_authored_map_frames={} (default true): create tree supplies initial attachment matrices, updated by map SAF set values and native particle camera-posture Run before hierarchy composition. {}",
                     self.policy.particle_authored_map_frames,
-                    if self.policy.particle_authored_map_frames { "Using live SAF attachment frames with the authored camera-relative fallback." } else { "Refusing map particle installation; no identity matrix is substituted." }), None);
+                    if self.policy.particle_authored_map_frames { "Using the admitted live local hierarchy." } else { "Refusing map particle installation; no identity matrix is substituted." }), None);
             if !self.policy.particle_authored_map_frames {
                 self.particles = particles;
                 self.particle_owners = actor_owners;
@@ -1477,8 +1567,10 @@ impl World {
 
     // A dormant tree does not activate its draw or life consumer. Native
     // callback life with no installed callback is a valid no-op.
-    fn active_particle_gap(&self) -> Option<(&'static str, String)> {
-        let gap_in_pack = |pack: &super::MapParticlePack, emitters: &[usize]| {
+    pub(super) fn active_particle_gap(&self) -> Option<(&'static str, String)> {
+        let gap_in_pack = |pack: &super::MapParticlePack,
+                           emitters: &[usize],
+                           actor: Option<ActorId>| {
             pack.tree
                 .iter()
                 .zip(emitters)
@@ -1487,7 +1579,12 @@ impl World {
                     let entry = self.particles.emitters.get(emitter)?;
                     let engine = self.particles.engines.get(entry.engine)?;
 
-                    if entry.alive && node.camera_frame_flags & 0x384 != 0 {
+                    let camera_owned = node.camera_frame_flags & 4 == 0 && (actor.is_none() && pack.camera_hierarchy.is_some() || actor.is_some_and(|id| {
+                        self.actors.get(id).is_some_and(|actor| {
+                            u32::try_from(node.node_index).ok().is_some_and(|node| actor.billboards.owns_particle_node(node))
+                        })
+                    }));
+                    if entry.alive && node.camera_frame_flags & 0x384 != 0 && !camera_owned {
                         return Some((
                             "PA04",
                             format!(
@@ -1513,16 +1610,16 @@ impl World {
                     None
                 })
         };
-        if let Some(owner) = &self.map_particle_owner {
-            if let Some(gap) = gap_in_pack(&owner.pack, &owner.emitters) {
-                return Some(gap);
-            }
+        if let Some(owner) = &self.map_particle_owner
+            && let Some(gap) = gap_in_pack(&owner.pack, &owner.emitters, None)
+        {
+            return Some(gap);
         }
         for owner in &self.actor_particle_owners {
-            if let Some(pack) = &owner.pack {
-                if let Some(gap) = gap_in_pack(pack, &owner.emitters) {
-                    return Some(gap);
-                }
+            if let Some(pack) = &owner.pack
+                && let Some(gap) = gap_in_pack(pack, &owner.emitters, Some(owner.actor))
+            {
+                return Some(gap);
             }
         }
         None

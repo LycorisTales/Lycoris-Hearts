@@ -3,6 +3,18 @@ use lycoris_assets::assembly::AttachmentSource;
 
 fn record(node: usize, mesh: usize, x: f32) -> RetainedShadow {
     RetainedShadow {
+        framebuffer_alpha_msb: true,
+        native: lycoris_engine::animation_shadow::ShadowObject {
+            tree_offset: 128,
+            node,
+            primary: node,
+            class: lycoris_engine::animation_shadow::ShadowClass::Volume,
+        },
+        model_index: 1,
+        registration: 1,
+        sorted_at_map_attach: false,
+        records: vec![0],
+        projected_parameters: None,
         attachment: Some(AttachmentSource {
             tree_segment: 1,
             node,
@@ -87,6 +99,8 @@ fn original_actor_shadow_records_share_their_authored_object() -> io::Result<()>
     for address in ["1207#0.1/1~0", "1207#0.43/1~0", "1486#0.1/1~0"] {
         let bytes = vfs.read(&address.parse()?)?;
         let package = ScenePackage {
+            model_camera_binding: None,
+            renderer_constructor_flags_59d: None,
             filter_capture_mode: None,
             label: address.to_owned(),
             bytes: &bytes,
@@ -148,8 +162,36 @@ fn shadow_object_records_resolve_once_on_gpu() -> Result<(), Box<dyn std::error:
         for samples in [1, 4] {
             for same_object in [true, false] {
                 for receiver in [0.5, 0.1, 0.9] {
-                    check_object_pixels(&device, &queue, samples, same_object, receiver)?;
+                    check_object_pixels(&device, &queue, samples, same_object, false, receiver)?;
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires DX12 and Vulkan hardware; verifies native grouped children and sole primary resolve"]
+fn grouped_volume_children_resolve_once_on_gpu() -> Result<(), Box<dyn std::error::Error>> {
+    use egui_wgpu::wgpu;
+    for backend in [wgpu::Backends::DX12, wgpu::Backends::VULKAN] {
+        let mut descriptor = wgpu::InstanceDescriptor {
+            backends: backend,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        };
+        let dxc = if backend == wgpu::Backends::DX12 {
+            crate::configured_dynamic_dxc_path()?
+        } else {
+            None
+        };
+        crate::apply_dynamic_dxc_override(&mut descriptor, dxc.as_deref());
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        eprintln!("GROUPED SHADOW GPU {:?}", adapter.get_info());
+        for samples in [1, 4] {
+            for receiver in [0.5, 0.1, 0.9] {
+                check_object_pixels(&device, &queue, samples, false, true, receiver)?;
             }
         }
     }
@@ -162,6 +204,7 @@ fn check_object_pixels(
     queue: &egui_wgpu::wgpu::Queue,
     samples: u32,
     same_object: bool,
+    grouped: bool,
     receiver: f32,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::{shadow_pass, shadow_resolve::ShadowResolve, shadow_volume::ShadowVolume};
@@ -174,6 +217,10 @@ fn check_object_pixels(
         retain_record(&mut shadows, &mut centers, input, [0.; 3], 2)?;
     }
     assert_eq!(shadows.len(), if same_object { 1 } else { 2 });
+    if grouped {
+        assert!(!same_object);
+        shadows[1].native.primary = shadows[0].native.node;
+    }
     let flatten = lycoris_assets::shadow::flatten_matrix(
         lycoris_assets::shadow::Light::Directional([0., 0., 1.]),
         [0., 0., 1., -0.75],
@@ -186,8 +233,8 @@ fn check_object_pixels(
     ];
     let volume = ShadowVolume::new(device, samples);
     let colour = ShadowResolve::new(device, samples);
-    let mut submissions = Vec::new();
-    for object in &shadows {
+    let mut plan = shadow_pass::SceneShadowPlan::default();
+    for (caster, object) in shadows.iter().enumerate() {
         let triangles: Vec<_> = (0..object.vertices.len() / 3)
             .map(|index| {
                 let base = (index * 3) as u32;
@@ -196,9 +243,41 @@ fn check_object_pixels(
             .collect();
         let vertices =
             lycoris_assets::shadow::volume_vertices(&object.vertices, &triangles, &flatten, 2)?;
+        plan.draws.push(shadow_pass::SceneShadowDraw {
+            setup: shadow_pass::SCENE_COUNTER_SETUP,
+            phase: shadow_pass::ShadowPhase {
+                resolve_colour: true,
+                framebuffer_alpha_msb: object.framebuffer_alpha_msb,
+            },
+            vertices,
+            rgb: if grouped && caster != 0 {
+                [201, 7, 130]
+            } else {
+                [19, 51, 43]
+            },
+            alpha: if grouped && caster != 0 { 117 } else { 56 },
+            light_rank: 0,
+            light_index: caster,
+            plane: [0., 0., 1., -0.75],
+            caster_node: object.native.node as i32,
+            caster,
+            identity: caster as u64,
+        });
+        plan.selected_slots.push((caster, 1));
+    }
+    crate::shadow_native::arrange(&shadows, &mut plan)?;
+    assert_eq!(plan.draws.len(), shadows.len());
+    if grouped {
+        assert!(plan.draws[0].setup.prime_seven);
+        assert!(!plan.draws[0].phase.resolve_colour);
+        assert!(!plan.draws[1].setup.prime_seven);
+        assert!(plan.draws[1].phase.resolve_colour);
+    }
+    let mut submissions = Vec::new();
+    for draw in &plan.draws {
         submissions.push(
             volume
-                .upload(device, &vertices, &clip, 48)?
+                .upload(device, &draw.vertices, &clip, 48)?
                 .ok_or("missing shadow fixture volume")?,
         );
     }
@@ -279,11 +358,13 @@ fn check_object_pixels(
         .collect();
     let batches: Vec<_> = references
         .iter()
-        .map(|references| shadow_pass::SceneBatch {
+        .zip(&plan.draws)
+        .map(|(references, draw)| shadow_pass::SceneBatch {
+            phase: draw.phase,
             volumes: references,
-            rgb: [19, 51, 43],
-            alpha: 56,
-            setup: shadow_pass::SCENE_COUNTER_SETUP,
+            rgb: draw.rgb,
+            alpha: draw.alpha,
+            setup: draw.setup,
         })
         .collect();
     shadow_pass::encode_scene(
@@ -292,6 +373,7 @@ fn check_object_pixels(
         &colour,
         &volume,
         shadow_pass::SceneTargets {
+            scissor: None,
             colour: [&zero_view, &one_view],
             resolved: &output_view,
             depth: &depth_view,
@@ -327,7 +409,7 @@ fn check_object_pixels(
     let data = readback.slice(..).get_mapped_range()?;
     let mut expected = [128; 3];
     if receiver == 0.5 {
-        for _ in 0..shadows.len() {
+        for _ in plan.draws.iter().filter(|draw| draw.phase.resolve_colour) {
             expected = lycoris_assets::shadow::resolve_rgb([19, 51, 43], expected, 56)?;
         }
     }
@@ -335,16 +417,16 @@ fn check_object_pixels(
     assert_eq!(
         &center[..3],
         &expected,
-        "{samples}x same_object={same_object} receiver={receiver}: object/light resolve count"
+        "{samples}x same_object={same_object} grouped={grouped} receiver={receiver}: object/light resolve count"
     );
-    assert_eq!(center[3], 128);
+    assert_eq!(center[3], if receiver == 0.5 { 56 | 128 } else { 112 });
     assert_eq!(
         &data[0..4],
-        &[128; 4],
-        "outside both records stays unchanged"
+        &[128, 128, 128, 112],
+        "prime7 writes raw alpha112 outside both records"
     );
     eprintln!(
-        "M4SHADOW {samples}x same_object={same_object} receiver={receiver} center={center:?} expected={expected:?}"
+        "M4SHADOW {samples}x same_object={same_object} grouped={grouped} receiver={receiver} center={center:?} expected={expected:?}"
     );
     drop(data);
     readback.unmap();

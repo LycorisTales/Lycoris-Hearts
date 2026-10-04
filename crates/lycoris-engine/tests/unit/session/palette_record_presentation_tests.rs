@@ -8,6 +8,7 @@ use crate::{
         TextureModifierLayout, TextureModifierOwner, TextureModifierRuntimeState,
         TextureModifierValue,
     },
+    world::object_registration::ObjectRegistration,
 };
 
 #[test]
@@ -23,6 +24,9 @@ fn actor_snapshot_reads_live_visibility_instead_of_pending_rate_start() -> io::R
     let actor = store.get_mut(id).unwrap();
     actor.animation.colours = Some(ModelColourState::new(Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name: [0; 16],
             name_hash: 0,
             object,
@@ -47,7 +51,10 @@ fn actor_snapshot_reads_live_visibility_instead_of_pending_rate_start() -> io::R
     actor
         .auto_rate
         .play_visibility(0, &[0], 4.0, Some(0.0), 1.0);
-    assert_eq!(presentation(&store)[0].node_visibility[0].value, 0.6);
+    assert_eq!(
+        presentation(&store, &ObjectRegistration::default())[0].node_visibility[0].value,
+        0.6
+    );
     let actor = store.get_mut(id).unwrap();
     actor.animation.applied.write_visibility_for_node(
         actor.animation.colours.as_ref().unwrap(),
@@ -55,7 +62,7 @@ fn actor_snapshot_reads_live_visibility_instead_of_pending_rate_start() -> io::R
         0.7,
     )?;
     assert_eq!(
-        presentation(&store)[0].node_visibility[0].value,
+        presentation(&store, &ObjectRegistration::default())[0].node_visibility[0].value,
         0.7,
         "later SAF object writes must not be hidden by the rate cache"
     );
@@ -85,7 +92,10 @@ fn actor_snapshot_reads_retained_scale_after_saf_and_auto_rate() -> io::Result<(
             .auto_rate
             .play_scale_nodes(&[0], 0, 4.0, Some([1.; 3]), [2.; 3])
     );
-    assert_eq!(presentation(&store)[0].node_scales[0].value, [1.; 3]);
+    assert_eq!(
+        presentation(&store, &ObjectRegistration::default())[0].node_scales[0].value,
+        [1.; 3]
+    );
     // SAF or a later rate write changes the same retained object owner.
     assert!(
         store
@@ -94,7 +104,10 @@ fn actor_snapshot_reads_retained_scale_after_saf_and_auto_rate() -> io::Result<(
             .animation
             .set_node_scale(0, [1.25; 3])
     );
-    assert_eq!(presentation(&store)[0].node_scales[0].value, [1.25; 3]);
+    assert_eq!(
+        presentation(&store, &ObjectRegistration::default())[0].node_scales[0].value,
+        [1.25; 3]
+    );
     Ok(())
 }
 #[test]
@@ -112,6 +125,9 @@ fn actor_snapshot_uses_shared_per_record_palette_owner() -> io::Result<()> {
     let actor = store.get_mut(id).unwrap();
     actor.animation.colours = Some(ModelColourState::new(Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name_hash: 429,
             name,
             object: mesh,
@@ -141,7 +157,7 @@ fn actor_snapshot_uses_shared_per_record_palette_owner() -> io::Result<()> {
         .set_palette_value(mesh, 7, 0.75)
         .map_err(io::Error::other)?;
     actor.auto_rate.play_palette_morph(0, 7, 0.0, None, 0.25);
-    let published = presentation(&store);
+    let published = presentation(&store, &ObjectRegistration::default());
     let row = &published[0];
     assert!(
         row.palette_morph.is_empty(),

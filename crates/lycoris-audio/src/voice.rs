@@ -457,6 +457,9 @@ pub struct VoiceKeyOn {
     /// `Csm_ sub_00126C`'s `VOLL`/`VOLR`, each `0..=0x3FFF`.
     pub voll: i16,
     pub volr: i16,
+    /// Csm VoiceRecord+0x16 is nonzero: this voice also contributes to its
+    /// physical core's wet bus. Native dry VMIXL/R remains enabled.
+    pub wet: bool,
 }
 
 /// A running SPU2 voice.
@@ -501,6 +504,11 @@ impl VoiceKeyOn {
             self.volr as u32,
         ] {
             word(value);
+        }
+        // Preserve existing dry-only checkpoint words. Wet is a new future
+        // routing fact; its tagged suffix cannot be an ADSR boolean field.
+        if self.wet {
+            word(0x5745_5431);
         }
     }
 }
@@ -674,15 +682,34 @@ impl Voice {
     /// resolved from [`VoiceKeyOn::body_bank`]. Returns the frames rendered,
     /// which is short only when the voice finished inside the block.
     pub fn render_into(&mut self, body: &[u8], out: &mut [i32]) -> usize {
+        self.render_into_buses(body, out, None)
+    }
+
+    /// One sample advance supplies both native routes. The mixer owns equally
+    /// sized preallocated buffers; a second render would advance the decoder
+    /// and envelope twice and produce the wrong wet signal.
+    pub(crate) fn render_into_buses(
+        &mut self,
+        body: &[u8],
+        out: &mut [i32],
+        mut wet: Option<&mut [i32]>,
+    ) -> usize {
         let left = i32::from(volume_register(self.key.voll));
         let right = i32::from(volume_register(self.key.volr));
         let mut frames = 0;
-        for frame in out.as_chunks_mut::<2>().0 {
+        for (index, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let Some(value) = self.sample(body) else {
                 break;
             };
-            frame[0] += (left * value) >> 15;
-            frame[1] += (right * value) >> 15;
+            let stereo = [(left * value) >> 15, (right * value) >> 15];
+            frame[0] += stereo[0];
+            frame[1] += stereo[1];
+            if self.key.wet
+                && let Some(wet) = wet.as_deref_mut()
+            {
+                wet[index * 2] += stereo[0];
+                wet[index * 2 + 1] += stereo[1];
+            }
             frames += 1;
         }
         frames

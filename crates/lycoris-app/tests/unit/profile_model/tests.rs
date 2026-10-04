@@ -67,7 +67,7 @@ fn a_read_only_field_is_refused_in_plain_words() {
         Err(error) => {
             assert!(error.starts_with("Level is set by the game"), "{error}");
             assert_eq!(
-                error.contains("character parameter 012"),
+                error.contains("character parameter 067"),
                 crate::shell::DEBUG_UI,
                 "provenance belongs to debug-ui only: {error}"
             );

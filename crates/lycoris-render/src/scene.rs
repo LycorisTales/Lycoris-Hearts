@@ -49,6 +49,9 @@ pub struct BuildOptions {
     pub include_effects: bool,
 
     pub specified_camera: Option<bool>,
+    /// AttachData also writes renderer+20E bit0 for marked objects. Clones
+    /// inherit camera+80 but their constructor clears that bucket bit.
+    pub specified_camera_sets_bucket: bool,
 
     pub runtime_bucket: Option<u8>,
 
@@ -68,6 +71,7 @@ impl Default for BuildOptions {
             include_shadow: false,
             include_effects: true,
             specified_camera: None,
+            specified_camera_sets_bucket: true,
             runtime_bucket: None,
             extend_transparent: false,
             sphere: SpherePolicy::default(),
@@ -356,7 +360,7 @@ fn append_node(
     let paint_bucket = match options.runtime_bucket {
         Some(value) => value,
         None => bucket::assign(bucket::BucketInputs {
-            screen_locked,
+            screen_locked: screen_locked && options.specified_camera_sets_bucket,
             fade_object_active: false,
             forced_transparent: render_flags & FORCED_TRANSPARENT != 0,
             runtime_layer: false,

@@ -179,6 +179,8 @@ fn source_item_pop_publishes_animated_geometry() -> Result<(), Box<dyn std::erro
                 "pose":format!("{:?}",pose.node(index)),"world":worlds[index].map(|matrix|matrix.world)
             })).collect::<Vec<_>>() }));
         let packages = [ScenePackage {
+            model_camera_binding: None,
+            renderer_constructor_flags_59d: None,
             filter_capture_mode: None,
             prepared_materials: None,
             label: "source pickup effect".into(),
@@ -248,6 +250,7 @@ fn source_item_pop_publishes_animated_geometry() -> Result<(), Box<dyn std::erro
             tick: snapshot.tick.0,
             page: Some(Arc::new(snapshot.sprites.clone())),
             sources: particle_sources,
+            tails: snapshot.tails.clone(),
             notes: Vec::new(),
         };
         prepared.prepare_picture(
@@ -279,6 +282,7 @@ fn source_item_pop_publishes_animated_geometry() -> Result<(), Box<dyn std::erro
             &device,
             &queue,
             &FrameRequest {
+                projected: &[],
                 clip: camera.wgpu_clip()?,
                 view: *camera.view(),
                 viewport: None,
@@ -340,6 +344,7 @@ fn source_item_pop_publishes_animated_geometry() -> Result<(), Box<dyn std::erro
             &device,
             &queue,
             &FrameRequest {
+                projected: &[],
                 clip: camera.wgpu_clip()?,
                 view: *camera.view(),
                 viewport: None,

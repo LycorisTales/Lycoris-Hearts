@@ -14,6 +14,48 @@ fn attached(store: &mut ActorStore, number: u32) -> ActorId {
 }
 
 #[test]
+fn native_attachment_prepend_survives_reattach_and_store_checkpoint() -> io::Result<()> {
+    let mut store = ActorStore::new();
+    let parent = attached(&mut store, 1);
+    let first = attached(&mut store, 2);
+    let second = attached(&mut store, 3);
+    let leaf = attached(&mut store, 4);
+    let attachment = |parent| {
+        Some(Attachment::CharacterBone {
+            parent,
+            bone: [0; 16],
+            transform: crate::placement::AttachedTransform::default(),
+        })
+    };
+    store.set_attachment_native(first, attachment(parent))?;
+    store.set_attachment_native(second, attachment(parent))?;
+    store.set_attachment_native(leaf, attachment(second))?;
+    assert_eq!(store.children_native(parent), [second, first]);
+    assert_eq!(
+        store.descendants_native(parent),
+        [parent, second, leaf, first]
+    );
+    let mut checkpoint = store.clone();
+    store.set_attachment_native(first, None)?;
+    store.set_attachment_native(first, attachment(parent))?;
+    checkpoint.set_attachment_native(first, None)?;
+    checkpoint.set_attachment_native(first, attachment(parent))?;
+    assert_eq!(store.children_native(parent), [first, second]);
+    assert_eq!(
+        checkpoint.children_native(parent),
+        store.children_native(parent)
+    );
+    assert_eq!(
+        checkpoint.get(first).unwrap().attachment_serial,
+        store.get(first).unwrap().attachment_serial
+    );
+    assert!(store.remove(parent));
+    assert!(store.get(first).unwrap().attachment.is_none());
+    assert_eq!(store.get(first).unwrap().attachment_serial, 0);
+    Ok(())
+}
+
+#[test]
 fn a_clone_keeps_the_number_and_takes_the_bustup_variant() {
     let mut store = ActorStore::new();
     let source = attached(&mut store, 1);
@@ -169,6 +211,9 @@ fn clone_retargets_live_named_rate_by_first_handler_name() -> io::Result<()> {
                 node: index,
             };
             ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name_hash: label.iter().map(|byte| u32::from(*byte)).sum(),
                 name,
                 object,

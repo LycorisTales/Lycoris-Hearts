@@ -43,6 +43,8 @@ fn actual_map_filter_rewrites_and_replays_through_geometry_view()
         .collect::<io::Result<Vec<_>>>()?;
     let root = lycoris_assets::transform::translated_root([0.; 3])?;
     let packages = [ScenePackage {
+        model_camera_binding: None,
+        renderer_constructor_flags_59d: None,
         filter_capture_mode: Some(lycoris_render::wave_filter::package_capture_mode(&scene)?),
         prepared_materials: None,
         label: "map634 wave GPU fixture".into(),
@@ -100,6 +102,7 @@ fn actual_map_filter_rewrites_and_replays_through_geometry_view()
     ];
     let clip = lycoris_assets::transform::multiply_rows(&projection, &inverse);
     let frame = FrameRequest {
+        projected: &[],
         clip,
         view: inverse,
         viewport: None,
@@ -178,6 +181,8 @@ fn actual_map_filter_rewrites_and_replays_through_geometry_view()
         .collect::<Result<_, Box<dyn std::error::Error>>>()?;
     let [package] = packages;
     let hidden_packages = [ScenePackage {
+        model_camera_binding: None,
+        renderer_constructor_flags_59d: None,
         hidden_nodes: &hidden,
         ..package
     }];
@@ -253,8 +258,14 @@ fn shared_snapshot_never_feeds_back_and_filters_preserve_scene_depth()
                     [0, 0, 232]
                 }
             );
+            assert_eq!(
+                image[(32 * 64 + 16) * 4 + 3],
+                if depth < 0.5 && !always { 0 } else { 128 },
+                "native alpha byte, samples{samples}, depth{depth}, always{always}"
+            );
             // Disk/quads stay bounded; no fullscreen post-effect is substituted.
             assert_eq!(at(0, 0), [251, 0, 0]);
+            assert_eq!(image[3], 0, "outside filter retains background alpha");
         }
     }
     for samples in [1, 4] {
@@ -266,6 +277,11 @@ fn shared_snapshot_never_feeds_back_and_filters_preserve_scene_depth()
                 &image[(32 * 64 + 16) * 4..(32 * 64 + 16) * 4 + 3],
                 expected,
                 "alpha{alpha}, samples{samples}"
+            );
+            assert_eq!(
+                image[(32 * 64 + 16) * 4 + 3],
+                if alpha < 1.0 { 0 } else { 1 },
+                "raw alpha preserves native AREF truncation, samples{samples}"
             );
         }
     }
@@ -523,6 +539,8 @@ fn actual_map_block_filter_rewrites_and_replays_through_geometry_view()
         .collect::<io::Result<Vec<_>>>()?;
     let root = lycoris_assets::transform::translated_root([0.; 3])?;
     let packages = [ScenePackage {
+        model_camera_binding: None,
+        renderer_constructor_flags_59d: None,
         filter_capture_mode: Some(lycoris_render::wave_filter::package_capture_mode(&scene)?),
         prepared_materials: None,
         label: "map840 block GPU fixture".into(),
@@ -579,6 +597,7 @@ fn actual_map_block_filter_rewrites_and_replays_through_geometry_view()
     ];
     let clip = lycoris_assets::transform::multiply_rows(&projection, &inverse);
     let frame = FrameRequest {
+        projected: &[],
         clip,
         view: inverse,
         viewport: None,

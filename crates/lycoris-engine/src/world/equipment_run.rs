@@ -77,6 +77,7 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
         if let Some(Attachment::CharacterBone { transform, .. }) = actor.attachment {
             actor.placement = transform.local;
             actor.attachment = None;
+            actor.attachment_serial = 0;
         }
         // A remaining background root is the native root+208 rejection.
         if actor.attachment.is_some() {
@@ -92,7 +93,10 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
         }
         let mut name = [0u8; 16];
         name[..9].copy_from_slice(bone);
-        let node = match self.world.attach_node_matrix(self.assets, *parent, &name)? {
+        let node = match self
+            .world
+            .attachment_parent_matrix(self.assets, *parent, &name)?
+        {
             AttachNode::Resolved(node) => node,
             AttachNode::NameAbsent => return Ok(false),
             AttachNode::NotSearchable => {
@@ -107,7 +111,7 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
 
         let world = Placement::from_matrix(&crate::dynamics::multiply(&node, &local.matrix()));
         actor.placement = world;
-        actor.attachment = Some(Attachment::CharacterBone {
+        let attachment = Some(Attachment::CharacterBone {
             parent: *parent,
             bone: name,
             transform: AttachedTransform {
@@ -120,6 +124,9 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
         });
         // Manager AttachParent2906B8 also synchronizes the rotate controller.
         actor.rotate.set_chara_posture(local.posture);
+        self.world
+            .actors
+            .set_attachment_native(*child, attachment)?;
         self.world.event_leave_parent_changed(*child, true);
         Ok(true)
     }

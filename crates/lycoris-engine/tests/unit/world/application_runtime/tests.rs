@@ -1578,6 +1578,7 @@ fn checkpoint_midcamp_restores_application_and_environment() -> io::Result<()> {
     world.map.world_clock.selected = 1;
     world.camera_system.system.lens_mut().angle_260 = 47.5;
     world.camera_system.rail_frame = 8.25;
+    world.application.battle_tactics_pause_byte = 0xa5;
     let field_camera = world.camera_system.clone();
     world.script_pause = super::super::script_pause::ScriptPauseFloat::from_bits(4.0f32.to_bits());
     let bytes: std::sync::Arc<[u8]> = vec![1, 2, 3].into();
@@ -1616,6 +1617,11 @@ fn checkpoint_midcamp_restores_application_and_environment() -> io::Result<()> {
     );
     world.run_application_mode(&mut interpreter, Ps2PadState::default(), 1.)?;
     assert!(world.game_mode.menu.active);
+    assert_eq!(world.game_mode.menu.saved_pause_byte, Some(0xa5));
+    assert_eq!(world.application.battle_tactics_pause_byte, 1);
+    for group in 0..crate::script_sprites::GROUP_COUNT {
+        assert_eq!(world.script_sprites.helper_display(group), Some(false));
+    }
     assert_eq!(world.map.visibility.display(0), Some(false));
     assert!(world.actors.get(hero).unwrap().render.no_render);
     assert!(
@@ -1671,7 +1677,7 @@ fn checkpoint_midcamp_restores_application_and_environment() -> io::Result<()> {
         let mut saved = camera.saved().clone();
         saved.rail_frame = 9.0;
         changed.game_mode.environment.as_mut().unwrap().camera = Some(
-            super::super::camp_camera::CampCameraSnapshot::push(&mut saved),
+            super::super::camp_camera::CampCameraSnapshot::push(&mut saved)?,
         );
     }
     assert_ne!(
@@ -1722,6 +1728,23 @@ fn checkpoint_midcamp_restores_application_and_environment() -> io::Result<()> {
             .is_empty()
     );
     world.fade.replace(0, ColorFade::new(0, 0, 0., 17, 0)?)?;
+    assert!(
+        world
+            .run_application_mode(&mut interpreter, Ps2PadState::default(), 1.)?
+            .is_empty()
+    );
+    assert_eq!(world.application.task_readiness(3), 7);
+    let release_checkpoint = crate::checkpoint::WorldState::capture(&world);
+    world.application.records[1] = Default::default();
+    release_checkpoint.restore(&mut world)?;
+    assert_eq!(world.application.task_readiness(3), 7);
+    let mut assets = super::super::NoAssets;
+    world.run_battle_task_watcher(&mut assets, &mut interpreter)?;
+    assert_eq!(world.application.task_readiness(3), 6);
+    assert_eq!(world.application.battle_tactics_pause_byte, 0xa5);
+    for group in 0..crate::script_sprites::GROUP_COUNT {
+        assert_eq!(world.script_sprites.helper_display(group), Some(true));
+    }
     assert_eq!(
         world.run_application_mode(&mut interpreter, Ps2PadState::default(), 1.)?,
         vec![ModeEffect::RestoreField]
@@ -1735,12 +1758,17 @@ fn checkpoint_midcamp_restores_application_and_environment() -> io::Result<()> {
 
     assert_eq!(world.camera_system, field_camera);
     assert!(!world.game_mode.menu.active);
-    assert_eq!(world.application.task_readiness(3), 0);
+    assert_eq!(world.application.task_readiness(3), 6);
+    assert!(world.application.artifacts.iter().any(|artifact| {
+        artifact
+            .as_ref()
+            .is_some_and(|artifact| artifact.number == 3)
+    }));
     Ok(())
 }
 
 #[test]
-fn camp_task_only_starts_after_source_artifact_and_run_stage() {
+fn camp_task_only_starts_after_source_artifact_and_run_stage() -> io::Result<()> {
     let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
     world.field_active = true;
     let bytes: std::sync::Arc<[u8]> = vec![1, 2, 3].into();
@@ -1796,10 +1824,54 @@ fn camp_task_only_starts_after_source_artifact_and_run_stage() {
         vec![ModeEffect::BeginExitFade]
     );
     assert!(world.advance_application_mode(true).is_empty());
+    assert!(world.advance_application_mode(false).is_empty());
+    assert_eq!(world.application.task_readiness(3), 7);
+    assert!(world.battle.runtime.is_none());
+    let mut assets = super::super::NoAssets;
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    world.run_battle_task_watcher(&mut assets, &mut interpreter)?;
+    assert_eq!(world.application.task_readiness(3), 6);
     assert_eq!(
         world.advance_application_mode(false),
         vec![ModeEffect::RestoreField]
     );
     assert!(!world.messages.windows.overlay_running(Overlay::Camp));
     assert!(world.messages.windows.overlay_running(Overlay::Field));
+    let retained = world
+        .application
+        .artifacts
+        .iter()
+        .find_map(|artifact| artifact.as_ref().filter(|artifact| artifact.number == 3))
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        world.game_mode.request(3, &mut world.application, Some(0)),
+        super::super::game_mode::ModeRequest::Accepted
+    );
+    world.advance_application_mode(true);
+    // SetProcessTask reuses the retained decoded image at raw5/readiness3;
+    // a fresh disk-read stage3/readiness2 is not repeated.
+    assert_eq!(world.application.task_readiness(3), 3);
+    assert_eq!(
+        world
+            .application
+            .records
+            .iter()
+            .find(|row| row.number == 3)
+            .unwrap()
+            .status,
+        5
+    );
+    assert_eq!(
+        world
+            .application
+            .artifacts
+            .iter()
+            .find_map(|artifact| { artifact.as_ref().filter(|artifact| artifact.number == 3) }),
+        Some(&retained)
+    );
+    Ok(())
 }

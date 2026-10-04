@@ -9,6 +9,7 @@ fn stationary_particle() -> SceneParticles {
         page: Some(Arc::new(Vec::new())),
         sources: vec![ParticleSourceDraws {
             pack: Arc::new(lycoris_engine::world::MapParticlePack {
+                camera_hierarchy: None,
                 map: 0,
                 source_address: "test/stationary-particle".into(),
                 content_digest: "stationary-particle".into(),
@@ -56,6 +57,7 @@ fn stationary_particle() -> SceneParticles {
                 colour_rate: None,
             }],
         }],
+        tails: Vec::new(),
         notes: Vec::new(),
     }
 }
@@ -112,6 +114,7 @@ fn native_point_particle_covers_one_raster_pixel_at_every_camera_distance()
         let mut clip = identity;
         clip[3][3] = distance;
         let frame = FrameRequest {
+            projected: &[],
             clip,
             view: identity,
             viewport: None,
@@ -201,6 +204,7 @@ fn mesh_visibility_relayout_preserves_unchanged_particle_pixels()
         [0.0, 0.0, 0.0, 1.0],
     ];
     let frame = FrameRequest {
+        projected: &[],
         clip: identity,
         view: identity,
         viewport: None,

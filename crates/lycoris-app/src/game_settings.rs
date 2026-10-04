@@ -739,6 +739,9 @@ pub(crate) struct GameSettings {
     /// Transient native Camp draft. Persistence belongs to ConfigState/save.
     #[serde(skip)]
     pub vibration: bool,
+    /// Transient native Camp draft; persisted in ConfigState and normal saves.
+    #[serde(skip)]
+    pub battle_camera_homing: bool,
     pub binding_version: u32,
     pub binding_revision: u64,
     pub keyboard_actions: Vec<ActionBinding>,
@@ -759,6 +762,7 @@ impl Default for GameSettings {
     fn default() -> Self {
         Self {
             vibration: false,
+            battle_camera_homing: false,
             binding_version: 3,
             binding_revision: 0,
             keyboard_actions: Vec::new(),

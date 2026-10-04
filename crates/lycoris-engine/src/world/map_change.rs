@@ -32,6 +32,11 @@ pub const INIT_TRIGGER_RESUME_SETTING_MAP_ARGUMENT: u16 =
 
 pub const STAND_PLACEMENT_FLAG: u32 = 220;
 
+/// ClearMapInitScriptFlag271850..271A38 writes each flag separately, in
+/// this order. Every flag receives the argument's low bit; the intervening
+/// native shifts do not select subsequent argument bits.
+pub const MAP_INIT_SCRIPT_FLAGS: [u32; 8] = [266, 267, 268, 269, 270, 275, 921, 4696];
+
 pub const CHANGE_FADE_FRAMES: f32 = 60.0;
 pub const CHANGE_FADE_END: u32 = 0x8000_0000;
 pub const CHANGE_FADE_FLAGS: u32 = 17;
@@ -74,6 +79,17 @@ fn publish_flag(
     }
 }
 
+pub(crate) fn clear_map_init_script_flags(
+    world: &mut World,
+    mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+    argument: u32,
+) {
+    let value = argument & 1 != 0;
+    for flag in MAP_INIT_SCRIPT_FLAGS {
+        publish_flag(world, interpreter.as_deref_mut(), flag, value);
+    }
+}
+
 pub(crate) fn resume_field_initializer(world: &mut World, map: u32) {
     let saved_model_fast = world.model_resources.fast();
     world.model_resources.set_fast(true);
@@ -93,9 +109,11 @@ pub(crate) fn resume_field_initializer(world: &mut World, map: u32) {
 
 pub(crate) fn change_map(world: &mut World, slot: usize, flags: u16) -> ChangeMapResult {
     if world.map.transition.is_some() {
+        clear_map_init_script_flags(world, None, 0); // USA275090..275098
         return ChangeMapResult::AlreadyInFlight;
     }
     if slot >= 4 {
+        clear_map_init_script_flags(world, None, 0);
         return ChangeMapResult::SlotOutOfRange;
     }
     let staged = world
@@ -105,6 +123,7 @@ pub(crate) fn change_map(world: &mut World, slot: usize, flags: u16) -> ChangeMa
         .get(slot)
         .and_then(|entry| entry.resource);
     let Some(resource) = staged else {
+        clear_map_init_script_flags(world, None, 0);
         return ChangeMapResult::NoStagedMap;
     };
 
@@ -144,6 +163,7 @@ pub(crate) fn setting_map_with_init_suppressed(
 ) -> io::Result<i32> {
     // Original USA SettingMap274470..2744A8 refuses pending raw data before
     // any scene query/publication. Command42 skips its wait on this -4 result.
+    let new_tree = world.map.slots.slots()[0].status & 0x40 == 0;
     if !world.map.slots.attach_main(0) {
         world.delete_background_data(0)?;
         world.map.displayed = None;
@@ -156,6 +176,24 @@ pub(crate) fn setting_map_with_init_suppressed(
         return Ok(-4);
     }
 
+    // USA AttachData_Main 0x275630 creates the Ssf object tree at 0x2758F4;
+    // retained status0x2000 also recreates its tree at 0x275F24.
+    // Raw-load status4 has not registered objects yet. Publish this admission
+    // before attachment callbacks can admit characters or frame filters.
+    world.reconcile_object_registration_maps();
+    if let Some(resource) = world.map.slots.slots()[0].resource {
+        world
+            .object_registration
+            .register_map_tree(resource, new_tree)?;
+        world
+            .object_registration
+            .capture_map_renderer_constructor_flags(
+                resource,
+                new_tree,
+                world.global_visual.renderer_constructor_flags(),
+            )?;
+        world.attach_map_sound_bank(assets, resource.map, new_tree)?;
+    }
     world.attach_background_global_primary(assets, true)?;
     let map = world
         .map
@@ -195,6 +233,7 @@ pub(crate) fn setting_map_with_init_suppressed(
     }
 
     world.map.background_pose = super::BackgroundPoseState::default();
+    world.reset_background_pose_to_primary();
     world.map.visibility.clear();
     world.map.landscape_visibility.clear();
     if let Some(map) = map {
@@ -238,7 +277,11 @@ pub(crate) fn setting_map_with_init_suppressed(
     {
         return Ok(-2);
     }
-    if argument & 2 == 0 || suppress_init {
+    if argument & 2 == 0 {
+        clear_map_init_script_flags(world, None, 0); // USA274C78..274C84
+        return Ok(-2);
+    }
+    if suppress_init {
         return Ok(-2);
     }
     if !world.policy.change_map_runs_map_script {
@@ -307,13 +350,17 @@ pub(crate) fn process_with_scripts(
                 continue;
             }
             3 => {
-                world.note_once(
-                    "session.map.sound_gate_unowned",
-                    format!(
-                        "change map process state 3 (debug {arm:#010x}) writes [gpRadiSound+0xE9] = 1 and state 7 clears it; this session owns no audio runtime, so the gate is recorded and nothing is muted"
-                    ),
-                    Some(0x44),
-                );
+                if let Some(sound) = world
+                    .audio
+                    .native_bgm
+                    .as_mut()
+                    .filter(|owner| owner.has_native_sound())
+                {
+                    sound.set_sound_play_gate(1);
+                } else {
+                    world.note_once("session.map.sound_gate_unowned",
+                        format!("change map state3 (debug {arm:#010x}) requires the CRadiSound+E9 play gate; the native sound owner is unavailable"), Some(0x44));
+                }
                 if transition.flags & 2 != 0 {
                     let victims: Vec<_> = world
                         .actors
@@ -420,9 +467,22 @@ pub(crate) fn process_with_scripts(
                     return Ok(());
                 }
                 // USA271E2C..271E40 deletes slot0 only on attachment failure.
+                let new_tree = world.map.slots.slots()[0].status & 0x40 == 0;
                 if !world.map.slots.attach_main(0) {
                     world.delete_background_data(0)?;
                 } else if let Some(resource) = world.map.slots.slots()[0].resource {
+                    world.reconcile_object_registration_maps();
+                    world
+                        .object_registration
+                        .register_map_tree(resource, new_tree)?;
+                    world
+                        .object_registration
+                        .capture_map_renderer_constructor_flags(
+                            resource,
+                            new_tree,
+                            world.global_visual.renderer_constructor_flags(),
+                        )?;
+                    world.attach_map_sound_bank(assets, resource.map, new_tree)?;
                     world.attach_background_global_primary(assets, false)?;
                     world.bind_field_landscape_resource(assets, resource)?;
                 }
@@ -445,6 +505,9 @@ pub(crate) fn process_with_scripts(
                 if world.packing_files.load_status(1) & 3 != 0 {
                     return Ok(());
                 }
+                if let Some(sound) = world.audio.native_bgm.as_mut() {
+                    sound.set_sound_play_gate(0);
+                }
                 let argument = transition.flags >> 4;
                 let started = setting_map(world, assets, argument)?;
                 let _ = started;
@@ -456,6 +519,10 @@ pub(crate) fn process_with_scripts(
                 }
                 // USA271F00..271F2C restores the saved bit, not always false.
                 world.model_resources.set_fast(transition.saved_model_fast);
+                // USA271F40 follows initializer completion and precedes the
+                // state increment. Battle-only map initializers may leave
+                // flag270 set; the next normal map uses it to skip FadeIn.
+                clear_map_init_script_flags(world, interpreter.as_deref_mut(), 0);
                 advance(world);
 
                 let wait_runs = world.policy.loading_wait_runs;

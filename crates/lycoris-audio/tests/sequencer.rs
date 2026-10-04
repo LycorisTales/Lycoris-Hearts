@@ -1487,6 +1487,7 @@ fn spatial_gain_updates_live_voice_without_restarting_sequence() -> io::Result<(
         token: 7,
         left: 12000,
         right: 6000,
+        reverb: 0,
     });
     synth.play_se(&banks, &play)?;
     let first = run(&mut synth, &banks, 1);
@@ -1503,6 +1504,7 @@ fn spatial_gain_updates_live_voice_without_restarting_sequence() -> io::Result<(
         token: 7,
         left: 120,
         right: 60,
+        reverb: 0,
     });
     let events = synth.frame(&banks);
     assert!(!events.iter().any(|e| matches!(e, VoiceEvent::KeyOn { .. })));
@@ -1514,5 +1516,195 @@ fn spatial_gain_updates_live_voice_without_restarting_sequence() -> io::Result<(
         })
         .unwrap();
     assert!(quiet_left < left / 90 && quiet_right < right / 90);
+    Ok(())
+}
+
+#[test]
+fn usa_lfo_decoded_controllers_change_live_pcm_and_clone_replay_exactly() -> io::Result<()> {
+    let sequence = |depth| Sequence {
+        kind: 0,
+        priority: 32,
+        tempo: 75,
+        gate_mode: 0,
+        tracks: vec![track(&[
+            program(0, 0),
+            control(0x01, depth, 0),
+            control(0x02, 2, 0),
+            control(0x03, 64, 0),
+            control(0x04, 4, 0),
+            note(60, 100, 100, 127),
+            end_of_track(),
+        ])],
+    };
+    let mut body = one_shot();
+    for (index, block) in body.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        block.fill([0x77, 0x25, 0xb3][index]);
+        block[0] = 0;
+        block[1] = if index == 0 {
+            4
+        } else if index == 2 {
+            3
+        } else {
+            0
+        };
+    }
+    let banks = banks_with(build(
+        &[sequence(0), sequence(127)],
+        &[Instrument {
+            program: 0,
+            zone: Zone::full(0),
+        }],
+        &body,
+    ))?;
+    let mut ordinary = Synth::new();
+    let mut modulated = Synth::new();
+    ordinary.play_se(&banks, &request(0))?;
+    modulated.play_se(&banks, &request(1))?;
+    let mut ordinary_mixer = Mixer::new(48, 800);
+    let mut modulated_mixer = Mixer::new(48, 800);
+    let block = |synth: &mut Synth, mixer: &mut Mixer| {
+        synth.begin_frame();
+        let events = synth.frame(&banks).to_vec();
+        mixer.apply(&events);
+        let mut samples = vec![0; 1600];
+        mixer.render(&banks, synth, &mut samples);
+        assert_eq!(synth.accuracy_gap(), None);
+        (events, samples)
+    };
+    // The first two key-on/frame walks consume delay. PCM remains identical
+    // even though the source commands and retained future state differ.
+    for _ in 0..2 {
+        assert_eq!(
+            block(&mut ordinary, &mut ordinary_mixer).1,
+            block(&mut modulated, &mut modulated_mixer).1
+        );
+    }
+    let baseline = block(&mut ordinary, &mut ordinary_mixer);
+    let onset = block(&mut modulated, &mut modulated_mixer);
+    assert_ne!(onset.1, baseline.1);
+    assert!(
+        onset
+            .0
+            .iter()
+            .any(|event| matches!(event, VoiceEvent::Retune { .. }))
+    );
+    assert!(onset.1.iter().any(|sample| *sample != 0));
+    let checkpoint = (modulated.clone(), modulated_mixer.clone());
+    let first: Vec<_> = (0..10)
+        .map(|_| block(&mut modulated, &mut modulated_mixer))
+        .collect();
+    (modulated, modulated_mixer) = checkpoint;
+    let replay: Vec<_> = (0..10)
+        .map(|_| block(&mut modulated, &mut modulated_mixer))
+        .collect();
+    assert_eq!(
+        replay, first,
+        "LFO counters, register writes and resampler state survive the held cut"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires original USA assets via LYCORIS_USA_ISO or LYCORIS_GAME_PATH"]
+fn original_usa_keep_combat_lfo_random_and_gate_records_render_and_replay() -> io::Result<()> {
+    use lycoris_formats::seqw::CommandKind;
+    let path =
+        game_path().ok_or_else(|| io::Error::other("original USA asset path is required"))?;
+    let source =
+        lycoris_formats::source::open_source(&path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
+    let revision = source.revision()?;
+    let disk = lycoris_core::DiskIndex(lycoris_formats::seqw::KEEP_SE_DISK);
+    let bytes = source.read_range(disk, 0, source.size(disk)?)?;
+    source.validate_revision(&revision)?;
+    assert_eq!(
+        lycoris_core::sha256::Sha256::digest_hex(&bytes),
+        "6c3f69094524ed95beeed06f78af7abc174f47df5897d5975d61dc3d08ca68d3"
+    );
+    let bank = SeBank::load(0, "original USA KEEP combat controllers", bytes)?;
+    // Native combat SC75 directly calls27/135/137/138/139 and Jack motion11
+    // calls199. The source records are untouched, including their loops,
+    // zone selection, latent LFO depth0, gate timings and ADPCM bodies.
+    let witnesses: &[(usize, usize, u8, u8, usize)] = &[
+        (27, 0, 0x17, 10, 0x100c),
+        (27, 1, 0x0d, 127, 0x1044),
+        (135, 3, 0x17, 20, 0x3f98),
+        (135, 3, 0x0d, 127, 0x3f9c),
+        (137, 0, 0x0d, 64, 0x4060),
+        (137, 1, 0x7b, 50, 0x4098),
+        (138, 2, 0x0d, 64, 0x4158),
+        (138, 3, 0x7b, 50, 0x4188),
+        (139, 2, 0x0d, 64, 0x4240),
+        (139, 3, 0x7b, 50, 0x4264),
+        (199, 4, 0x02, 127, 0x55c4),
+        (199, 4, 0x03, 6, 0x55c8),
+        (199, 4, 0x04, 60, 0x55cc),
+    ];
+    let container = bank.container()?;
+    for &(id, index, controller, value, offset) in witnesses {
+        let record = container.sequence_record(id)?;
+        let track = container.track(&record, index)?;
+        assert!(
+            track.commands.iter().any(|command| {
+                command.offset == offset
+                    && matches!(command.kind,
+                CommandKind::Control { controller: found, value: found_value, .. }
+                if found == controller && found_value == value)
+            }),
+            "original KEEP{id} track{index} controller{controller:02x} witness changed"
+        );
+    }
+    let mut banks = SeBankSet::new();
+    banks.insert(bank);
+    for id in [27, 135, 137, 138, 139, 196, 197, 199, 200] {
+        let mut synth = Synth::new();
+        let mut mixer = Mixer::new(48, 800);
+        synth
+            .play_se(&banks, &request(id))?
+            .ok_or_else(|| io::Error::other(format!("original KEEP{id} did not start")))?;
+        let mut keyed = 0usize;
+        let mut audible = false;
+        let render = |synth: &mut Synth, mixer: &mut Mixer| {
+            synth.begin_frame();
+            let events = synth.frame(&banks).to_vec();
+            assert_eq!(synth.accuracy_gap(), None, "original KEEP{id}");
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, VoiceEvent::Dropped { .. })),
+                "original KEEP{id} dropped a source voice: {events:?}"
+            );
+            mixer.apply(&events);
+            let mut pcm = vec![0i16; 1600];
+            mixer.render(&banks, synth, &mut pcm);
+            (events, pcm)
+        };
+        for _ in 0..37 {
+            let (events, pcm) = render(&mut synth, &mut mixer);
+            keyed += events
+                .iter()
+                .filter(|event| matches!(event, VoiceEvent::KeyOn { .. }))
+                .count();
+            audible |= pcm.iter().any(|sample| *sample != 0);
+        }
+        let checkpoint = (synth.clone(), mixer.clone());
+        let first: Vec<_> = (0..64).map(|_| render(&mut synth, &mut mixer)).collect();
+        (synth, mixer) = checkpoint;
+        let replay: Vec<_> = (0..64).map(|_| render(&mut synth, &mut mixer)).collect();
+        assert_eq!(
+            replay, first,
+            "original KEEP{id} shared RNG/counters/PCM checkpoint replay"
+        );
+        for (events, pcm) in first {
+            keyed += events
+                .iter()
+                .filter(|event| matches!(event, VoiceEvent::KeyOn { .. }))
+                .count();
+            audible |= pcm.iter().any(|sample| *sample != 0);
+        }
+        assert!(
+            keyed > 0 && audible,
+            "original KEEP{id} source playback was silent"
+        );
+    }
     Ok(())
 }

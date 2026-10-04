@@ -22,6 +22,8 @@ struct Source {
     map: u32,
     actor: Option<crate::actors::ActorId>,
     name: [u8; 16],
+    /// A null selector means Character+5C, unlike SearchName("").
+    root: bool,
     key: u32,
     volume: SpatialVolume,
     expires: u64,
@@ -39,7 +41,10 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            listener: 0,
+            // CRadiSound::ResetSoundSystem calls SetListenerPointByCamera(-1)
+            // before any event script runs (USA 2DF254). Combat's direct
+            // PlaySe calls therefore already have the camera listener.
+            listener: 4,
             direct: [0; 3],
 
             offset: 500f32.to_bits(),
@@ -85,12 +90,19 @@ impl State {
                 word(actor.generation);
             }
             word(s.key);
+            if s.root {
+                word(0x524f_4f54);
+            }
             word(s.expires as u32);
             word((s.expires >> 32) as u32);
             word(s.volume.token as u32);
             word((s.volume.token >> 32) as u32);
             word(s.volume.left as u32);
             word(s.volume.right as u32);
+            if s.volume.reverb != 0 {
+                word(0x5256_4552);
+                word(u32::from(s.volume.reverb));
+            }
             for b in s.name.chunks_exact(4) {
                 word(u32::from_le_bytes(b.try_into().unwrap()));
             }
@@ -144,10 +156,42 @@ pub fn stereo_volume(
         token,
         left: (left * width).clamp(-16383.0, 16383.0) as i16,
         right: (right * width).clamp(-16383.0, 16383.0) as i16,
+        reverb: 0,
     })
 }
+/// USA12E90C..944: signed room-table curve and retained manager+451 byte.
+pub fn native_reverb_send(mut relative: [f32; 3], offset: f32, curve: [i16; 4]) -> io::Result<u8> {
+    relative[2] -= offset;
+    if relative.iter().any(|value| !value.is_finite()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "nonfinite bound sound position",
+        ));
+    }
+    let distance = relative
+        .iter()
+        .map(|value| value * value)
+        .sum::<f32>()
+        .max(1.0)
+        .sqrt();
+    let [low, high, near, far] = curve.map(f32::from);
+    let send = if distance < near {
+        low
+    } else if distance > far {
+        high
+    } else {
+        low + (high - low) * (distance - near) / (far - near)
+    };
+    if !send.is_finite() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "native sound curve has an undefined interpolation",
+        ));
+    }
+    Ok((send.clamp(1.0, 126.0).trunc() as u8) | 0x80)
+}
 impl World {
-    fn position_sound_volume(
+    pub(super) fn position_sound_volume(
         &self,
         source: [f32; 3],
         token: u64,
@@ -163,13 +207,21 @@ impl World {
             5 => std::array::from_fn(|i| source[i] - f32::from_bits(state.direct[i])),
             _ => return Ok(None),
         };
-        stereo_volume(
+        let mut volume = stereo_volume(
             token,
             relative,
             f32::from_bits(state.offset),
             f32::from_bits(state.radius),
-        )
-        .map(Some)
+        )?;
+        if let Some(curve) = self
+            .audio
+            .native_bgm
+            .as_ref()
+            .and_then(|owner| owner.sound_distance_curve())
+        {
+            volume.reverb = native_reverb_send(relative, f32::from_bits(state.offset), curve)?;
+        }
+        Ok(Some(volume))
     }
 
     fn foot_sound_volume(
@@ -179,7 +231,43 @@ impl World {
         name: &[u8; 16],
         token: u64,
     ) -> io::Result<Option<SpatialVolume>> {
-        let Some((graph, node, root)) = self.actor_node_index(assets, actor, name)? else {
+        self.character_sound_volume(assets, actor, Some(name), token)
+    }
+
+    fn character_sound_node(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: crate::actors::ActorId,
+        name: Option<&[u8; 16]>,
+    ) -> io::Result<Option<(usize, usize, crate::dynamics::Matrix)>> {
+        if let Some(name) = name {
+            return self.actor_node_index(assets, actor, name);
+        }
+        let Some(root) = self.actors.get(actor).map(|owner| owner.placement.matrix()) else {
+            return Ok(None);
+        };
+        let Some(graph) = self.attach_graph(assets, actor)? else {
+            return Ok(None);
+        };
+        let node = self.attach_graphs[graph]
+            .skeleton
+            .as_ref()
+            .and_then(|skeleton| {
+                (0..self.attach_graphs[graph].names.len())
+                    .find(|index| skeleton.parent(*index).is_none())
+            });
+        Ok(node.map(|node| (graph, node, root)))
+    }
+
+    fn character_sound_volume(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: crate::actors::ActorId,
+        name: Option<&[u8; 16]>,
+        token: u64,
+    ) -> io::Result<Option<SpatialVolume>> {
+        let resolved = self.character_sound_node(assets, actor, name)?;
+        let Some((graph, node, root)) = resolved else {
             return Ok(None);
         };
         self.pose_attach_graph(graph, root)?;
@@ -208,6 +296,14 @@ impl World {
         if hidden {
             volume.left = 0;
             volume.right = 0;
+            volume.reverb = self
+                .audio
+                .native_bgm
+                .as_ref()
+                .and_then(|owner| owner.sound_bound_reverb())
+                .unwrap_or(0);
+        } else if let Some(owner) = self.audio.native_bgm.as_mut() {
+            owner.set_sound_bound_reverb(volume.reverb);
         }
         Ok(Some(volume))
     }
@@ -234,6 +330,7 @@ impl World {
             map,
             actor: Some(actor),
             name,
+            root: false,
             key,
             volume,
             expires: u64::MAX,
@@ -243,6 +340,9 @@ impl World {
         {
             self.audio.spatial.sources[index] = Some(source);
         } else {
+            if self.audio.spatial.sources.len() >= crate::native_sound::SE_ADMIN_ROWS {
+                return Ok(None);
+            }
             self.audio.spatial.sources.push(Some(source));
         }
         Ok(Some(volume))
@@ -314,6 +414,14 @@ impl World {
         {
             volume.left = 0;
             volume.right = 0;
+            volume.reverb = self
+                .audio
+                .native_bgm
+                .as_ref()
+                .and_then(|owner| owner.sound_bound_reverb())
+                .unwrap_or(0);
+        } else if let Some(owner) = self.audio.native_bgm.as_mut() {
+            owner.set_sound_bound_reverb(volume.reverb);
         }
         Ok(Some(volume))
     }
@@ -322,6 +430,7 @@ impl World {
         assets: &mut dyn EventAssets,
         command: &DecodedCommand,
         kind: &mut AudioRequestKind,
+        values: Option<&crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<bool> {
         let AudioRequestKind::SePlay {
             packed, spatial, ..
@@ -329,16 +438,25 @@ impl World {
         else {
             return Ok(true);
         };
-        if command.argument >> 6 != 2 || (command.argument >> 1) & 3 != 1 {
+        if command.argument >> 6 != 2 {
             return Ok(true);
         }
-        let Some(words) = command.operands.get(3..7) else {
-            return Ok(true);
+        let native = self
+            .audio
+            .native_bgm
+            .as_ref()
+            .is_some_and(|owner| owner.has_native_sound());
+        let name = match (command.argument >> 1) & 3 {
+            1 => sound_inline_name(command, 3)?,
+            2 if native => values
+                .and_then(|values| {
+                    let defaults = values.character_context().0;
+                    (defaults.status & 0x80 != 0).then_some(defaults.object_name)
+                })
+                .unwrap_or_else(background_root_name),
+            _ if native => background_root_name(),
+            _ => return Ok(true),
         };
-        let mut name = [0u8; 16];
-        for (i, w) in words.iter().enumerate() {
-            name[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
-        }
         let Some(map) = self.map.data_map() else {
             return Ok(false);
         };
@@ -380,20 +498,31 @@ impl World {
                     map,
                     actor: None,
                     name,
+                    root: false,
                     key: *packed,
                     volume: spatial.unwrap(),
                     expires: u64::MAX,
                 });
             } else {
+                if native && self.audio.spatial.sources.len() >= crate::native_sound::SE_ADMIN_ROWS
+                {
+                    return Ok(false);
+                }
                 self.audio.spatial.sources.push(Some(Source {
                     map,
                     actor: None,
                     name,
+                    root: false,
                     key: *packed,
                     volume: spatial.unwrap(),
                     expires: u64::MAX,
                 }));
             }
+        } else if native {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "native bound sound has no qualified listener pose",
+            ));
         }
         Ok(true)
     }
@@ -402,7 +531,13 @@ impl World {
             let Some(source) = self.audio.spatial.sources[i] else {
                 continue;
             };
-            if self.tick >= source.expires
+            let native = self
+                .audio
+                .native_bgm
+                .as_ref()
+                .filter(|owner| owner.has_native_sound());
+            let still_live = native.is_none_or(|owner| owner.has_sound_source(source.volume.token));
+            if (!still_live || (native.is_none() && self.tick >= source.expires))
                 || self.map.data_map() != Some(source.map)
                 || source.actor.is_some_and(|id| self.actors.get(id).is_none())
             {
@@ -410,9 +545,12 @@ impl World {
                 continue;
             }
             let volume = match source.actor {
-                Some(actor) => {
-                    self.foot_sound_volume(assets, actor, &source.name, source.volume.token)?
-                }
+                Some(actor) => self.character_sound_volume(
+                    assets,
+                    actor,
+                    (!source.root).then_some(&source.name),
+                    source.volume.token,
+                )?,
                 None => self.background_sound_volume(
                     assets,
                     source.map,
@@ -436,6 +574,160 @@ impl World {
 mod tests;
 
 impl World {
+    /// USA2D8FE0..92DC: character sources use the actual selected hierarchy,
+    /// including the null Character+5C path, before resolving a resident bank.
+    pub(super) fn bind_character_sound(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        command: &DecodedCommand,
+        kind: &mut AudioRequestKind,
+        values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
+    ) -> io::Result<bool> {
+        if !self
+            .audio
+            .native_bgm
+            .as_ref()
+            .is_some_and(|owner| owner.has_native_sound())
+        {
+            return self.bind_character_file_sound(command, kind, values);
+        }
+        let AudioRequestKind::SePlay {
+            bank,
+            id,
+            packed,
+            positional,
+            spatial,
+            ..
+        } = kind
+        else {
+            return Ok(true);
+        };
+        if command.argument >> 6 != 1 {
+            return Ok(true);
+        }
+        let (defaults, locals) = values
+            .as_ref()
+            .map(|values| {
+                let (defaults, locals) = values.character_context();
+                (defaults.clone(), locals.clone())
+            })
+            .unwrap_or_else(|| {
+                (
+                    crate::defaults::ScriptDefaults {
+                        status: 0,
+                        character: self.slot_defaults.0,
+                        variant: self.slot_defaults.1,
+                        object_name: [0; 16],
+                    },
+                    crate::event_values::ScriptValues {
+                        local: [0; 10],
+                        mode: 0,
+                    },
+                )
+            });
+        let explicit = command.argument & 1 != 0;
+        let raw = if explicit {
+            command.word(3)?
+        } else {
+            u32::from(defaults.character) | (u32::from(defaults.variant) << 16)
+        };
+        let (number, variant) = crate::abstraction::character(
+            raw & 0xffff,
+            (raw >> 16) & 255,
+            &defaults,
+            &locals,
+            |number| self.resolve_inventory_character(number),
+            |_| {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "bound sound external character owner unavailable",
+                ))
+            },
+        )?;
+        let Some(actor) = self.actors.find(number, variant).filter(|id| {
+            self.actors
+                .get(*id)
+                .is_some_and(|actor| actor.data_attached)
+        }) else {
+            return Ok(false);
+        };
+        let name = match (command.argument >> 1) & 3 {
+            1 => Some(sound_inline_name(command, 3 + usize::from(explicit))?),
+            2 if defaults.status & 0x80 != 0 => Some(defaults.object_name),
+            _ => None,
+        };
+        if self
+            .character_sound_node(assets, actor, name.as_ref())?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        if (*packed >> 28) & 7 == 3 {
+            *packed =
+                (*packed & 0xf00000ff) | ((((variant & 0x7f) << 13) | (number & 0x1fff)) << 8);
+        }
+        if matches!(*bank, -2 | -3) {
+            *id = id.wrapping_mul(10000).wrapping_add(number);
+            *positional = false;
+            *spatial = None;
+            return Ok(true);
+        }
+        if *bank == 15 {
+            let alias = number.wrapping_add(10000);
+            let Some(index) = self
+                .audio
+                .prepared_battle_banks
+                .iter()
+                .position(|source| source.is_some_and(|source| source.request.alias == alias))
+            else {
+                return Ok(false);
+            };
+            *bank = index as i32 + 1;
+        }
+        let Some(map) = self.map.data_map() else {
+            return Ok(false);
+        };
+        let existing = self.audio.spatial.sources.iter().position(|source| {
+            source.is_some_and(|source| {
+                source.actor == Some(actor)
+                    && source.root == name.is_none()
+                    && source.name == name.unwrap_or([0; 16])
+                    && source.key == *packed
+            })
+        });
+        let token = existing
+            .and_then(|slot| self.audio.spatial.sources[slot])
+            .map_or(self.audio.requests_seen, |source| source.volume.token);
+        let volume = self
+            .character_sound_volume(assets, actor, name.as_ref(), token)?
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "native bound sound has no qualified listener pose",
+                )
+            })?;
+        let slot = existing.or_else(|| self.audio.spatial.sources.iter().position(Option::is_none));
+        let source = Some(Source {
+            map,
+            actor: Some(actor),
+            name: name.unwrap_or([0; 16]),
+            root: name.is_none(),
+            key: *packed,
+            volume,
+            expires: u64::MAX,
+        });
+        if let Some(slot) = slot {
+            self.audio.spatial.sources[slot] = source;
+        } else if self.audio.spatial.sources.len() < crate::native_sound::SE_ADMIN_ROWS {
+            self.audio.spatial.sources.push(source);
+        } else {
+            return Ok(false);
+        }
+        *spatial = Some(volume);
+        *positional = true;
+        Ok(true)
+    }
+
     /// Command75 character-bank branch2F8070..2F80E4. File sounds encode
     /// the resolved character in their alias and deliberately lose 3D position.
     pub(super) fn bind_character_file_sound(
@@ -522,6 +814,19 @@ impl World {
         }
         Ok(true)
     }
+}
+
+fn sound_inline_name(command: &DecodedCommand, first: usize) -> io::Result<[u8; 16]> {
+    let mut name = [0; 16];
+    for (index, bytes) in name.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        bytes.copy_from_slice(&command.word(first + index)?.to_le_bytes());
+    }
+    Ok(name)
+}
+fn background_root_name() -> [u8; 16] {
+    let mut name = [0; 16];
+    name[..4].copy_from_slice(b"Root");
+    name
 }
 
 #[cfg(test)]

@@ -950,3 +950,222 @@ fn the_radius_is_zero_at_the_focus_plane() {
     assert!(optics.blur_radius(200.0) > 0.0);
     assert!(optics.blur_radius(5000.0) > 0.0);
 }
+
+#[test]
+#[ignore = "requires DX12 GPU; production DoF native shared GS depth carrier"]
+fn gpu_native_gs_depth_preserves_clear_main_and_subcamera_samples()
+-> Result<(), Box<dyn std::error::Error>> {
+    const GS_MAX: f32 = 16_777_215.0;
+    const MAIN_NEAR_GS: f32 = 15_728_639.0;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::DX12,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let colour = probe_texture(&device, &queue, |_| [0, 0, 0, 255]);
+    let colour_view = colour.create_view(&Default::default());
+    let depth = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("native common-depth DoF source"),
+        size: colour.size(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let depth_view = depth.create_view(&Default::default());
+
+    // Native ScreenPlacement ranges: main0..EFFFFF, SubFFFF9B..FFFFFF.
+    // Each rebuilt cell samples two source pixels. This checks max GS depth
+    // for mixed owners, and that two cleared host1 pixels rebuild native GS0.
+    let gs_samples = [
+        0.0,
+        0.0,
+        MAIN_NEAR_GS,
+        0.0,
+        GS_MAX - 50.0,
+        GS_MAX - 100.0,
+        0.0,
+        GS_MAX,
+    ];
+    let host_samples = gs_samples.map(|gs| (GS_MAX - gs) / GS_MAX);
+    let source_bytes: Vec<u8> = host_samples
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let source_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("source-derived common GS depth words"),
+        size: 32,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&source_uniform, 0, &source_bytes);
+    let fill_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("DoF depth fixture writer"),
+        source: wgpu::ShaderSource::Wgsl(
+            r#"
+struct Source { values: array<vec4<f32>, 2>, }
+@group(0) @binding(0) var<uniform> source: Source;
+@vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let points = array<vec2<f32>, 3>(vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.));
+    return vec4(points[i], 0., 1.);
+}
+@fragment fn fragment(@builtin(position) point: vec4<f32>) -> @builtin(frag_depth) f32 {
+    let x = u32(point.x);
+    if x >= 8u { return 1.0; }
+    return source.values[x / 4u][x % 4u];
+}
+"#
+            .into(),
+        ),
+    });
+    let fill_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("native common-depth fixture writer"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &fill_shader,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &fill_shader,
+            entry_point: Some("fragment"),
+            compilation_options: Default::default(),
+            targets: &[],
+        }),
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let fill_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("source GS depth fixture words"),
+        layout: &fill_pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: source_uniform.as_entire_binding(),
+        }],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&fill_pipeline);
+        pass.set_bind_group(0, &fill_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    queue.submit([encoder.finish()]);
+    if let Some(error) = pollster::block_on(validation.pop()) {
+        return Err(io::Error::other(error.to_string()).into());
+    }
+
+    let dof = DofPass::new(
+        &device,
+        crate::scene_pass::COLOUR_FORMAT,
+        64,
+        64,
+        1,
+        &colour_view,
+        &depth_view,
+    )?;
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    let probe = GpuProbe {
+        device: &device,
+        queue: &queue,
+        dof: &dof,
+        sampler: &sampler,
+    };
+    let rebuilt = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("readable production DoF native Z carrier"),
+        size: colour.size(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: CONSOLE_DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let rebuilt_view = rebuilt.create_view(&Default::default());
+    let mut uniform = Uniform {
+        rect: [0., 0., 8., 1.],
+        region: [4., 1., 0., 1.],
+        grid: [4., 1., 1., 0.],
+        depth: [1800. / 1700., -180000. / 1700., 0., 4.],
+        console: [0., 0., 100., 1800.],
+        ..Default::default()
+    };
+    probe.draw(ProbeDraw {
+        pipeline: &dof.console_depth_pipeline,
+        source: &colour_view,
+        mask: &colour_view,
+        target: &rebuilt_view,
+        uniform,
+        keep: false,
+        second: Some(&dof.depth_group),
+    })?;
+    let bytes = probe_read(&device, &queue, &rebuilt)?;
+    let values: Vec<f32> = bytes
+        .chunks_exact(4)
+        .take(4)
+        .map(|word| f32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+        .collect();
+    assert_eq!(values, [0., MAIN_NEAR_GS, GS_MAX - 50., GS_MAX]);
+
+    // The generic projection owner retains its existing stored-distance law.
+    // The same sampled depth values must not silently take the native path
+    // when no GameCamera receipt was supplied.
+    uniform.depth[3] = 0.;
+    probe.draw(ProbeDraw {
+        pipeline: &dof.console_depth_pipeline,
+        source: &colour_view,
+        mask: &colour_view,
+        target: &rebuilt_view,
+        uniform,
+        keep: false,
+        second: Some(&dof.depth_group),
+    })?;
+    let bytes = probe_read(&device, &queue, &rebuilt)?;
+    let values: Vec<f32> = bytes
+        .chunks_exact(4)
+        .take(4)
+        .map(|word| f32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+        .collect();
+    // The rounded generic coefficients decode z=1 below 1800, so the far
+    // clamp does not fire. WGSL division permits 2.5 ULP; at this result's
+    // exponent one f32 ULP is 2^-13 (WGSL section 15.7.4.1).
+    let expected_clear = f64::from(uniform.depth[1]) / (1.0 - f64::from(uniform.depth[0]));
+    let clear_ulp = 2.0_f64.powi(-13);
+    assert!(
+        (f64::from(values[0]) - expected_clear).abs() <= 2.5 * clear_ulp,
+        "generic clear follows its rounded projection coefficients"
+    );
+    assert!((100.0..200.0).contains(&values[1]));
+    assert!((100.0..100.01).contains(&values[2]));
+    assert!((99.99..100.01).contains(&values[3]));
+    Ok(())
+}

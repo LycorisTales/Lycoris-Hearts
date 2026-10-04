@@ -1032,3 +1032,72 @@ fn one_baseline_model_builds_its_recorded_draw_list() -> io::Result<()> {
     assert_eq!(scene.list.shadow_resolve_index(&order, &[]), None);
     Ok(())
 }
+
+#[test]
+fn ordinary_attachment_selects_only_marked_nodes_and_clone_keeps_camera_without_screen_bucket()
+-> io::Result<()> {
+    let ordinary = NodeSpec {
+        name: "ordinary",
+        visibility: 1.0,
+        mesh: mesh(0, 0, vec![record(0x015, 0)]),
+        ..Default::default()
+    };
+    let marked = NodeSpec {
+        name: "marked",
+        screen_locked: true,
+        ..ordinary.clone()
+    };
+    let nodes = [ordinary, marked];
+    let unbound = prepare(&nodes, &BuildOptions::default())?;
+    assert!(unbound.list.items.iter().all(|item| !item.screen_locked));
+    let attached = prepare(
+        &nodes,
+        &BuildOptions {
+            specified_camera: Some(false),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(
+        attached
+            .list
+            .items
+            .iter()
+            .map(|item| item.screen_locked)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert_eq!(
+        attached
+            .list
+            .items
+            .iter()
+            .map(|item| item.bucket)
+            .collect::<Vec<_>>(),
+        [bucket::UNSORTED_DEFAULT, bucket::SCREEN_LOCKED]
+    );
+    let inherited = prepare(
+        &nodes,
+        &BuildOptions {
+            specified_camera: Some(false),
+            specified_camera_sets_bucket: false,
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(
+        inherited
+            .list
+            .items
+            .iter()
+            .map(|item| item.screen_locked)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert!(
+        inherited
+            .list
+            .items
+            .iter()
+            .all(|item| item.bucket == bucket::UNSORTED_DEFAULT)
+    );
+    Ok(())
+}

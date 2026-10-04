@@ -91,6 +91,7 @@ fn kernel_child(world: &World, flags: &EventFlags, index: u8) -> io::Result<Camp
         token: 1,
         provider,
         cards,
+        battle_targets: Vec::new(),
         selected: 0,
         all: false,
         phase: CampUsePhase::AskResult,
@@ -112,6 +113,7 @@ fn kernel_child(world: &World, flags: &EventFlags, index: u8) -> io::Result<Camp
             card_alias: 0,
             ask_alias: 0,
             fx_alias: 0,
+            enemy_alias: 0,
         },
     })
 }

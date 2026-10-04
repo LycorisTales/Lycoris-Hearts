@@ -27,6 +27,8 @@ pub const HALF_BYTES: usize = RING_BYTES / 2;
 pub const BLOCK_FRAMES: usize = 1024;
 pub const BLOCK_BYTES: usize = 0x1000;
 pub const CHECKPOINT_LIMIT: usize = 192 * 1024;
+/// Private identity storage included inline by enclosing checkpoint owners.
+pub const CHECKPOINT_DIGEST_CACHE_HEADER_BYTES: usize = std::mem::size_of::<RingDigest>();
 pub const PRODUCER_LIMIT: usize = 16 * 1024;
 pub const TABLE_LENGTHS: [usize; 3] = [4400, 4144, 2208];
 pub const TABLE_HASHES: [&str; 3] = [
@@ -627,6 +629,38 @@ pub struct RingWrite {
     pub origins: Vec<PcmOrigin>,
 }
 
+// Own the exact immutable allocation, so pointer reuse or public copy-on-write
+// cannot make a stale digest appear current. The proof itself is never folded.
+#[derive(Clone)]
+struct RingDigest {
+    bytes: Arc<[u8]>,
+    sha256: [u8; 32],
+}
+impl RingDigest {
+    fn new(bytes: Arc<[u8]>) -> Self {
+        let sha256 = hash(&bytes);
+        Self { bytes, sha256 }
+    }
+    fn for_ring(&self, ring: &Arc<[u8]>) -> [u8; 32] {
+        if Arc::ptr_eq(&self.bytes, ring) {
+            self.sha256
+        } else {
+            // Imported/replaced public rings lack this checkpoint's proof.
+            // The bounded worker cache still avoids hashing those bytes
+            // repeatedly, with Weak ownership protecting copy-on-write.
+            ring_digest(ring)
+        }
+    }
+}
+impl std::fmt::Debug for RingDigest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RingDigest")
+            .field("bytes", &self.bytes.len())
+            .field("sha256", &self.sha256)
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Checkpoint {
     pub identity: SourceIdentity,
@@ -641,6 +675,7 @@ pub struct Checkpoint {
     pub return_submitted: bool,
     /// Native planar blocks, including initially zeroed unread halves.
     pub ring: Arc<[u8]>,
+    ring_digest: RingDigest,
     pub ring_origins: Vec<RingWrite>,
     pub ring_write: u32,
     pub ring_read: u32,
@@ -653,6 +688,8 @@ pub struct Checkpoint {
 }
 impl Checkpoint {
     pub fn new(identity: SourceIdentity) -> Self {
+        let ring: Arc<[u8]> = vec![0; RING_BYTES].into();
+        let ring_digest = RingDigest::new(Arc::clone(&ring));
         Self {
             producer: ProducerState {
                 cursor: StreamCursor {
@@ -675,7 +712,8 @@ impl Checkpoint {
             pending_return: None,
             transfer_pending: false,
             return_submitted: false,
-            ring: vec![0; RING_BYTES].into(),
+            ring,
+            ring_digest,
             ring_origins: Vec::new(),
             ring_write: 0,
             // Fresh midpoint first-on loads BASE at Csd 0x2148, then +0x800
@@ -706,16 +744,46 @@ impl Checkpoint {
         }
         Ok(saved)
     }
+    /// Start another producer on the existing native CSac/IOP ring owner.
+    /// USA manager 0x12F3A8 and Pop 0x12F508 use the same CSound+0x90
+    /// object. Play 0x13B3D0 reinitializes queues, not synthesis history.
+    pub fn restart_producer(&mut self, identity: &SourceIdentity) -> io::Result<()> {
+        self.restore_producer(&ProducerCheckpoint {
+            identity: identity.clone(),
+            producer: ProducerState {
+                cursor: StreamCursor {
+                    offset: identity.first_frame,
+                    finished: false,
+                },
+                entropy: [[0; 28]; 2],
+                awaiting_independent: false,
+                loop_cycle: 0,
+                loop_next: false,
+                input_end: identity.first_frame,
+                eof: false,
+            },
+            cells: VecDeque::new(),
+            next_frame: 1,
+        })
+    }
+    /// Restore the IOP producer while the sole EE synthesis/ring owner lives.
+    /// Csd 0x37C0..0x385C matches the requested source to the saved Push;
+    /// an intervening source does not change that admission. Table/arithmetic
+    /// qualification must still agree, and the caller must bind the resulting
+    /// checkpoint to the matching PreparedSource before executing lower work.
     pub fn restore_producer(&mut self, saved: &ProducerCheckpoint) -> io::Result<()> {
-        if saved.identity != self.identity {
+        self.validate()?;
+        saved.validate()?;
+        if saved.identity.version != self.identity.version
+            || saved.identity.table_hashes != self.identity.table_hashes
+            || saved.identity.profile_hash != self.identity.profile_hash
+        {
             return Err(unsupported(
-                "SAC Pop requires the same qualified source identity",
+                "SAC source rebind requires the same qualified synthesis profile",
             ));
         }
-        if producer_bytes(saved) > PRODUCER_LIMIT {
-            return Err(invalid("SAC retained producer exceeds 16 KiB"));
-        }
         let mut next = self.clone();
+        next.identity = saved.identity.clone();
         next.producer = saved.producer.clone();
         next.cells.clear();
         next.next_frame = saved.next_frame;
@@ -728,13 +796,30 @@ impl Checkpoint {
         next.first_on = false;
         next.ring_write = 0;
         next.ring_read = 0x800;
+        // Csd Play 0x4A9C/0x4AB8 calls 0x1644, which clears ring flags
+        // and resets cursors without clearing PCM. Keep its bytes, provenance
+        // and immutable digest proof until an actual return overwrites them.
         next.validate()?;
         *self = next;
         Ok(())
     }
+    /// Auxiliary identity proof, including one old body after public ring
+    /// replacement. Account it physically without shrinking the existing
+    /// source/PCM checkpoint domain.
+    pub fn digest_cache_retained_bytes(&self) -> usize {
+        CHECKPOINT_DIGEST_CACHE_HEADER_BYTES + self.stale_ring_digest_bytes()
+    }
+    fn stale_ring_digest_bytes(&self) -> usize {
+        if Arc::ptr_eq(&self.ring, &self.ring_digest.bytes) {
+            0
+        } else {
+            self.ring_digest.bytes.len()
+        }
+    }
     pub fn retained_bytes(&self) -> usize {
         RING_BYTES
             + std::mem::size_of::<Self>()
+            + self.stale_ring_digest_bytes()
             + self.cells.iter().map(cell_bytes).sum::<usize>()
             + self.partial.len() * 4
             + self.partial_origins.len() * std::mem::size_of::<PcmOrigin>()
@@ -817,7 +902,12 @@ impl Checkpoint {
             }
             validate_origins(&write.origins, BLOCK_FRAMES)?;
         }
-        if self.retained_bytes() > CHECKPOINT_LIMIT {
+        if self.ring_digest.bytes.len() != RING_BYTES
+            || self
+                .retained_bytes()
+                .saturating_sub(self.digest_cache_retained_bytes())
+                > CHECKPOINT_LIMIT
+        {
             return Err(invalid("SAC checkpoint exceeds 192 KiB"));
         }
         Ok(())
@@ -843,6 +933,7 @@ impl Checkpoint {
             ring[left..left + 2].copy_from_slice(&pair[0].to_le_bytes());
             ring[left + 512..left + 514].copy_from_slice(&pair[1].to_le_bytes());
         }
+        self.ring_digest = RingDigest::new(Arc::clone(&self.ring));
         self.ring_origins
             .retain(|write| write.offset != self.ring_write);
         self.ring_origins.push(RingWrite {
@@ -985,7 +1076,7 @@ impl Checkpoint {
             sha.update(&pcm_hash(&block.pcm));
             fold_origins(&block.origins, sha);
         }
-        sha.update(&ring_digest(&self.ring));
+        sha.update(&self.ring_digest.for_ring(&self.ring));
         for value in [self.ring_write, self.ring_read] {
             sha.update(&value.to_le_bytes());
         }
@@ -1006,9 +1097,9 @@ impl Checkpoint {
     }
 }
 
-// A work step hashes its predecessor and candidate several times. Most steps
-// only move cursors or decoder state: their 96 KiB ring allocation is unchanged.
-// Reuse that byte hash without changing any portable checkpoint or digest.
+// The checkpoint's owned proof handles ordinary lower work without a lookup.
+// Imported/replaced public rings can lack that proof; reuse their 96 KiB byte
+// hash across predecessor/candidate checks without changing portable digests.
 // Weak owners prevent address reuse and make Arc::make_mut detach before a
 // write, including a caller mutating the public ring with no other strong owner.
 // Four entries cover predecessor/candidate rings; retention is bounded per

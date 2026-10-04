@@ -363,7 +363,7 @@ impl World {
             let mut lens = *self.camera_system.system.lens();
             lens.field_250 = f32::from_bits(0x4033_3333);
             self.debug_runtime.free_camera = Some(DebugFreeCamera {
-                eye: self.camera_system.system.camera().world_position(),
+                eye: self.camera_system.system.camera_world_position()?,
                 target: self.camera_system.system.target().world_position(),
                 lens_mode: false,
                 lens,
@@ -428,7 +428,11 @@ impl World {
         {
             camera.source_map = self.camera_system.scene_map;
             camera.source_camera = self.camera_system.selected_camera;
-            camera.eye = self.camera_system.system.camera().world_position();
+            camera.eye = self
+                .camera_system
+                .system
+                .camera_world_position()
+                .unwrap_or(camera.eye);
             camera.target = self.camera_system.system.target().world_position();
             camera.lens = *self.camera_system.system.lens();
             // 457144 branches directly to the task return. The adoption Run

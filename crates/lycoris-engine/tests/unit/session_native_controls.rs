@@ -511,3 +511,65 @@ fn free_camera_adopts_the_camera_changed_by_this_run_script_after_scene_managers
         Ok(())
     })
 }
+
+#[test]
+fn native_paused_run_still_cleans_the_global_se_owner_and_replays() -> io::Result<()> {
+    with_controls_stack(|| {
+        use crate::combat::{
+            effects::{EffectActor, EffectOwner, EffectRevisions},
+            runtime::BattleRuntime,
+            setup::BattleSetup,
+        };
+        fn prepared_timer_session() -> io::Result<PlaybackSession> {
+            let mut session = control_session()?;
+            session.world.battle.runtime = Some(BattleRuntime::test_with_initialized_finish(
+                BattleSetup::default(),
+                true,
+            ));
+            session.world.battle.tables = Some(std::sync::Arc::new(
+                crate::combat::assets::BattleSourceTables::default(),
+            ));
+            // Declared post-Finish owner: combat Finish has already discharged
+            // its class and only the native second-pass list owner remains.
+            session.world.battle.effects.owners.push(EffectOwner {
+                identity: EffectActor {
+                    actor: crate::actors::ActorId {
+                        index: 0,
+                        generation: 1,
+                    },
+                    character: 1,
+                    instance: 0,
+                },
+                revision_owner: None,
+                revisions: EffectRevisions::default(),
+                elements: Vec::new(),
+            });
+            session.interpreter.flags.set(220, true);
+            session.refresh_initial_checkpoint();
+            Ok(session)
+        }
+        let mut session = prepared_timer_session()?;
+        let slots = session.interpreter.slots_snapshot();
+        press(&mut session, crate::pad::START);
+        let outcome = session.run()?;
+        assert!(outcome.audio.pause.scene_held);
+        assert_eq!(outcome.report.commands, 0);
+        assert_eq!(session.interpreter.slots_snapshot(), slots);
+        assert!(
+            session.world.battle.effects.owners.is_empty(),
+            "global SE cleanup must run despite scene suspension"
+        );
+        let transcript = session.export_replay_transcript();
+        let mut replay = prepared_timer_session()?;
+        replay.install_replay_transcript(transcript.clone())?;
+        replay.replay_transcript_step()?;
+        assert_eq!(replay.last_digest(), transcript.target_digest);
+        assert!(replay.world.battle.effects.owners.is_empty());
+        session.seek(Tick(0), |_| false)?;
+        assert_eq!(session.world.battle.effects.owners.len(), 1);
+        session.seek(Tick(1), |_| false)?;
+        assert_eq!(session.last_digest(), transcript.target_digest);
+        assert!(session.world.battle.effects.owners.is_empty());
+        Ok(())
+    })
+}

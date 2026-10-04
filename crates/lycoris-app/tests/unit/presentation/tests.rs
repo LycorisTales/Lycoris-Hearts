@@ -1,5 +1,82 @@
 use super::*;
 
+#[test]
+fn native_reset_retains_cpp_history_once_across_the_title_runtime() -> Result<(), String> {
+    let media = crate::native_visual::PersistenceMediaState::new(Some(vec![59; 128 * 256 * 4]))?;
+    let mut presenter = Presenter {
+        epoch: 7,
+        persistence_draw: Some(crate::native_visual::PreparedStamp {
+            tick: 900,
+            identity: [17; 32],
+        }),
+        staged_persistence_media: Some(media.clone()),
+        uploaded_tick: Some(900),
+        layout: Some(4),
+        ..Default::default()
+    };
+    presenter.retire_for_native_reset(None)?;
+    assert!(presenter.texture().is_none());
+    assert!(presenter.native_reset_pending);
+    // Title initialization resets its reporting after the CGame receipt.
+    presenter.reset_measurements();
+    presenter.enter_epoch(8, None);
+    assert_eq!(presenter.staged_persistence_media.as_ref(), Some(&media));
+    assert!(presenter.persistence_draw.is_none());
+    assert!(presenter.layout.is_none());
+    assert!(!presenter.native_reset_pending);
+    // An unrelated new runtime still releases the old game's media.
+    presenter.enter_epoch(9, None);
+    assert!(presenter.staged_persistence_media.is_none());
+
+    presenter.staged_persistence_media = Some(media);
+    presenter.retire_for_native_reset(None)?;
+    presenter.retire(None);
+    presenter.enter_epoch(10, None);
+    assert!(presenter.staged_persistence_media.is_none());
+    Ok(())
+}
+
+#[test]
+fn ordinary_persistence_history_survives_preferences_but_not_a_new_epoch() -> Result<(), String> {
+    let prepared = crate::native_visual::PreparedStamp {
+        tick: 72,
+        identity: [9; 32],
+    };
+    let media = crate::native_visual::PersistenceMediaState::new(Some(vec![35; 128 * 256 * 4]))?;
+    let mut presenter = Presenter {
+        epoch: 6,
+        persistence_draw: Some(prepared),
+        staged_persistence_media: Some(media.clone()),
+        ..Default::default()
+    };
+    assert!(presenter.native_video.is_none());
+    presenter.set_texture_filter(crate::materials::TextureFilter::Nearest);
+    presenter.enter_epoch(6, None);
+    assert_eq!(presenter.persistence_draw, Some(prepared));
+    assert_eq!(presenter.staged_persistence_media.as_ref(), Some(&media));
+    presenter.enter_epoch(7, None);
+    assert!(presenter.persistence_draw.is_none());
+    assert!(presenter.staged_persistence_media.is_none());
+
+    // A saved cut is staged before the restored runtime chooses its new host
+    // epoch. Its portable owner must survive this cold attachment boundary.
+    let portable = crate::native_visual::PersistenceDrawMediaState {
+        cut_tick: 72,
+        prepared,
+        pixels: media,
+    };
+    presenter.stage_persistence_media(Some(portable.clone()), 72)?;
+    presenter.enter_epoch(8, None);
+    assert_eq!(presenter.staged_persistence_draw.as_ref(), Some(&portable));
+    assert!(
+        presenter
+            .stage_persistence_media(Some(portable.clone()), 73)
+            .is_err()
+    );
+    assert_eq!(presenter.staged_persistence_draw.as_ref(), Some(&portable));
+    Ok(())
+}
+
 fn native_wait_packet(
     sets: &crate::playback::FrameBufferSets,
     epoch: u64,
@@ -186,6 +263,12 @@ fn native_overlay_wait_keeps_empty_capture_queue_ready_and_retires_the_original_
         .take_for_presentation(&slot)
         .ok_or("capture did not admit its exact packet")?;
     presenter.wait_for_overlay(&slot, held);
+    let persistence_history = crate::native_visual::PersistenceMediaState::new(Some(
+        (0..128 * 256 * 4)
+            .map(|index| (index % 251) as u8)
+            .collect(),
+    ))?;
+    presenter.staged_persistence_media = Some(persistence_history.clone());
     assert_eq!(slot.newest_due_tick(), None);
     assert_eq!(
         crate::paced_redraw_admission(
@@ -203,6 +286,10 @@ fn native_overlay_wait_keeps_empty_capture_queue_ready_and_retires_the_original_
     presenter.set_texture_filter(crate::materials::TextureFilter::Nearest);
     presenter.enter_epoch(2, None);
     assert_eq!(
+        presenter.staged_persistence_media,
+        Some(persistence_history)
+    );
+    assert_eq!(
         presenter.ready_tick(&slot),
         Some((2, lycoris_core::Tick(29)))
     );
@@ -210,6 +297,8 @@ fn native_overlay_wait_keeps_empty_capture_queue_ready_and_retires_the_original_
     let new_sets = Arc::new(FrameBufferSets::new(3));
     let replacement = PacketSlot::new(Arc::clone(&new_sets));
     presenter.enter_epoch(3, None);
+    assert!(presenter.staged_persistence_media.is_none());
+    assert!(presenter.staged_persistence_pass.is_none());
     assert_eq!(old_sets.free_sets(), 3);
     assert_eq!(presenter.ready_tick(&replacement), None);
     assert_eq!(new_sets.free_sets(), 3);
@@ -500,6 +589,8 @@ fn a_camera_without_a_frame_is_not_a_script_camera() {
 /// reads.
 fn actor(model_index: u32) -> crate::playback::ScenePlacement {
     crate::playback::ScenePlacement {
+        model_camera_binding: None,
+        object_registration: 0,
         actor: lycoris_engine::actors::ActorId {
             index: model_index as u16,
             generation: 1,
@@ -555,6 +646,8 @@ fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> 
     ));
     let mut packet = FramePacket {
         map: Some(crate::playback::MapPlacement {
+            renderer_constructor_flags_59d: Some(0x09),
+            object_registration: 0,
             object_alphas: Vec::new(),
             lights: None,
             animation_frame: None,
@@ -590,6 +683,12 @@ fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> 
         packages[0].hidden_nodes,
         &[(0, 7)],
         "camera hides stay out of the geometry key"
+    );
+    assert_eq!(packages[0].renderer_constructor_flags_59d, Some(0x09));
+    assert!(
+        packages[1..]
+            .iter()
+            .all(|package| package.renderer_constructor_flags_59d.is_none())
     );
     assert!(packages[0].receiver, "the map's terrain bound to its scene");
     assert!(!packages[0].focus, "the orbit is fitted to the actors");
@@ -933,5 +1032,240 @@ fn a_new_layout_keeps_the_full_presentation_gap() -> Result<(), String> {
         &[2, 0],
         "a seek preserves the same runtime's earlier evidence"
     );
+    Ok(())
+}
+
+#[test]
+fn source_qualified_host_aa_keeps_the_host_target_and_explicit_reference_keeps_console_target()
+-> Result<(), String> {
+    use lycoris_engine::world::global_visual::{GlobalVisualState, ORDINARY_USA_VIRTUAL_GS};
+    let mut owner = GlobalVisualState::default();
+    owner
+        .install_host_aa(ORDINARY_USA_VIRTUAL_GS)
+        .map_err(|error| error.to_string())?;
+    assert!(owner.source_qualified_host_aa());
+    assert!(!owner.source_qualified_video());
+    assert_eq!(
+        picture_target(&owner),
+        CaptureTarget {
+            width: 1280,
+            height: 720,
+            sample_count: 4
+        }
+    );
+    let presenter = Presenter::default();
+    assert!(!presenter.native_video_active());
+    assert!(!presenter.host_aa_active());
+    assert_eq!(presenter.display_dimensions(), [1280, 720]);
+    owner
+        .install_virtual_gs(ORDINARY_USA_VIRTUAL_GS)
+        .map_err(|error| error.to_string())?;
+    assert_eq!(
+        picture_target(&owner),
+        CaptureTarget {
+            width: 576,
+            height: 416,
+            sample_count: 1
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn host_aa_uses_the_old_compiled_swap_packet_including_enabled_zero() -> Result<(), String> {
+    use lycoris_engine::{commands::DecodedCommand, world::global_visual::ORDINARY_USA_VIRTUAL_GS};
+    use lycoris_formats::evd::Instruction;
+    let sets = crate::playback::FrameBufferSets::new(1);
+    let mut packet = sets.acquire().ok_or("host AA test has no frame set")?;
+    packet
+        .global_visual
+        .install_host_aa(ORDINARY_USA_VIRTUAL_GS)
+        .map_err(|error| error.to_string())?;
+    assert!(!host_aa_plan(&packet)?.enabled); // Constructor picture, before Run.
+    packet.tick = lycoris_core::Tick(1);
+    let mut flags = 0;
+    packet
+        .global_visual
+        .begin_main_loop(&mut flags)
+        .map_err(|error| error.to_string())?;
+    let apply = |packet: &mut FramePacket, flags: &mut u8, blend: f32| -> Result<(), String> {
+        let words = [blend.to_bits().to_le_bytes(), 0u32.to_le_bytes()].concat();
+        let command = DecodedCommand::from_instruction(&Instruction {
+            offset: 0xf5c,
+            header: 0x0001_0268,
+            operands: &words,
+        })
+        .map_err(|error| error.to_string())?;
+        packet
+            .global_visual
+            .command(&command, flags)
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    };
+    apply(&mut packet, &mut flags, 0.5)?;
+    // A setter executed later in this Run cannot replace its selected packet.
+    assert!(!host_aa_plan(&packet)?.enabled);
+    packet.tick = lycoris_core::Tick(2);
+    packet
+        .global_visual
+        .begin_main_loop(&mut flags)
+        .map_err(|error| error.to_string())?;
+    assert!(!host_aa_plan(&packet)?.enabled);
+    apply(&mut packet, &mut flags, 1.0 / 256.0)?;
+    packet.tick = lycoris_core::Tick(3);
+    packet
+        .global_visual
+        .begin_main_loop(&mut flags)
+        .map_err(|error| error.to_string())?;
+    assert_eq!(host_aa_plan(&packet)?.coefficient, 64);
+    assert!(host_aa_plan(&packet)?.enabled);
+    packet.tick = lycoris_core::Tick(4);
+    packet
+        .global_visual
+        .begin_main_loop(&mut flags)
+        .map_err(|error| error.to_string())?;
+    assert_eq!(host_aa_plan(&packet)?.coefficient, 0);
+    assert!(host_aa_plan(&packet)?.enabled);
+    assert_eq!(
+        (
+            packet.global_visual.event_serial,
+            packet.global_visual.copy_serial
+        ),
+        (0, 0)
+    );
+    Ok(())
+}
+
+#[test]
+fn host_aa_prepared_stamp_rejects_regressions_changed_duplicates_and_missing_identity()
+-> Result<(), String> {
+    let first = crate::native_visual::PreparedStamp {
+        tick: 41,
+        identity: [7; 32],
+    };
+    let next = crate::native_visual::PreparedStamp {
+        tick: 42,
+        identity: [8; 32],
+    };
+    assert!(host_aa_advance(None, first)?);
+    let accepted = Some(first);
+    assert!(!host_aa_advance(accepted, first)?);
+    assert!(host_aa_advance(accepted, next)?);
+    assert!(!host_aa_advance(Some(next), next)?);
+    assert!(host_aa_advance(Some(next), first).is_err());
+    assert!(
+        host_aa_advance(
+            Some(first),
+            crate::native_visual::PreparedStamp {
+                identity: [9; 32],
+                ..first
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        host_aa_advance(
+            None,
+            crate::native_visual::PreparedStamp {
+                identity: [0; 32],
+                ..first
+            }
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn host_aa_portable_cut_is_separate_validated_and_survives_cold_epoch_attachment()
+-> Result<(), String> {
+    let prepared = crate::native_visual::PreparedStamp {
+        tick: 72,
+        identity: [9; 32],
+    };
+    let pixels = crate::host_aa_pass::HostAaMediaState::new([1280, 720], vec![35; 1280 * 720 * 4])?;
+    // A movie may advance the CPU cut without accepting another scene picture.
+    let portable = HostAaDrawMediaState {
+        cut_tick: 91,
+        prepared,
+        pixels,
+    };
+    portable.validate(91)?;
+    let encoded = serde_json::to_value(&portable).map_err(|error| error.to_string())?;
+    let restored: HostAaDrawMediaState =
+        serde_json::from_value(encoded.clone()).map_err(|error| error.to_string())?;
+    assert_eq!(portable, restored);
+    let mut presenter = Presenter::default();
+    presenter.stage_host_aa_media(Some(restored.clone()), 91)?;
+    presenter.enter_epoch(8, None);
+    assert_eq!(presenter.staged_host_aa.as_ref(), Some(&restored));
+    assert!(
+        presenter
+            .stage_host_aa_media(Some(restored.clone()), 92)
+            .is_err()
+    );
+    assert_eq!(presenter.staged_host_aa.as_ref(), Some(&restored));
+
+    let mut malformed = encoded;
+    malformed["pixels"]["pixels"][0] = serde_json::json!(44);
+    let malformed: HostAaDrawMediaState =
+        serde_json::from_value(malformed).map_err(|error| error.to_string())?;
+    assert!(presenter.stage_host_aa_media(Some(malformed), 91).is_err());
+    let wrong_extent = HostAaDrawMediaState {
+        pixels: crate::host_aa_pass::HostAaMediaState::new([67, 7], vec![1; 67 * 7 * 4])?,
+        ..restored.clone()
+    };
+    assert!(
+        presenter
+            .stage_host_aa_media(Some(wrong_extent), 91)
+            .is_err()
+    );
+    assert_eq!(presenter.staged_host_aa.as_ref(), Some(&restored));
+    let future = HostAaDrawMediaState {
+        prepared: crate::native_visual::PreparedStamp {
+            tick: 92,
+            ..prepared
+        },
+        ..restored.clone()
+    };
+    assert!(future.validate(91).is_err());
+    let no_identity = HostAaDrawMediaState {
+        prepared: crate::native_visual::PreparedStamp {
+            identity: [0; 32],
+            ..prepared
+        },
+        ..restored
+    };
+    assert!(no_identity.validate(91).is_err());
+    Ok(())
+}
+
+#[test]
+fn host_aa_stamp_survives_sampler_rebuild_but_restarts_at_native_reset() -> Result<(), String> {
+    let prepared = crate::native_visual::PreparedStamp {
+        tick: 72,
+        identity: [9; 32],
+    };
+    let mut presenter = Presenter {
+        epoch: 6,
+        host_aa_draw: Some(prepared),
+        ..Default::default()
+    };
+    presenter.set_texture_filter(crate::materials::TextureFilter::Nearest);
+    presenter.enter_epoch(6, None);
+    assert_eq!(presenter.host_aa_draw, Some(prepared));
+    presenter.retire_for_native_reset(None)?;
+    presenter.enter_epoch(7, None);
+    assert!(presenter.host_aa_draw.is_none());
+    assert!(host_aa_advance(
+        presenter.host_aa_draw,
+        crate::native_visual::PreparedStamp {
+            tick: 1,
+            identity: [3; 32]
+        }
+    )?);
+    presenter.host_aa_draw = Some(prepared);
+    presenter.enter_epoch(8, None);
+    assert!(presenter.host_aa_draw.is_none());
     Ok(())
 }

@@ -65,12 +65,16 @@ pub struct GameControlStatus {
     pub epoch: u64,
     pub motor_publication: Option<crate::simulation_worker::MotorPublication>,
     pub native_vibration: Option<bool>,
+    pub native_battle_camera_mode: Option<u8>,
     pub input_context: lycoris_engine::pad::InputContext,
     pub battle_transition_sequence: u64,
     pub battle_unavailable: bool,
     pub(crate) preview_field_recovery: Option<Arc<crate::preview_recovery::PreviewFieldRecovery>>,
     pub title_flags: lycoris_engine::boot::TitleScriptFlags,
     pub title_field_task_readiness: Option<u8>,
+    pub native_title_reset: Option<lycoris_engine::world::application_reset::TitleResetReceipt>,
+    pub native_title_after_reset_prepared: bool,
+    pub native_reset_display_masked: bool,
     pub settings_request: Option<lycoris_engine::world::game_mode::CampSettingsRequest>,
     pub phase: PlaybackPhase,
     pub unsupported_pause: Option<String>,
@@ -164,6 +168,7 @@ impl PlaybackRuntime {
             media_output,
             None,
             Vec::new(),
+            crate::playback::VisualRestoreMode::Host,
             None,
         )
     }
@@ -186,6 +191,7 @@ impl PlaybackRuntime {
             media_output,
             None,
             Vec::new(),
+            crate::playback::VisualRestoreMode::Host,
             Some(audio),
         )
     }
@@ -199,6 +205,7 @@ impl PlaybackRuntime {
         media_output: crate::media_output::MediaOutputClient,
         transcript: ReplayTranscript,
         audio_holds: Vec<lycoris_audio::playback_service::HostAudioHold>,
+        visual_mode: crate::playback::VisualRestoreMode,
     ) -> Self {
         Self::start_with_admission(
             request,
@@ -209,6 +216,7 @@ impl PlaybackRuntime {
             media_output,
             Some(transcript),
             audio_holds,
+            visual_mode,
             None,
         )
     }
@@ -222,6 +230,7 @@ impl PlaybackRuntime {
         media_output: crate::media_output::MediaOutputClient,
         restore: Option<ReplayTranscript>,
         audio_holds: Vec<lycoris_audio::playback_service::HostAudioHold>,
+        visual_mode: crate::playback::VisualRestoreMode,
         retained_audio: Option<AudioLane>,
     ) -> Self {
         let started = Instant::now();
@@ -284,6 +293,7 @@ impl PlaybackRuntime {
                 movie,
                 Some(transcript),
                 audio_holds,
+                visual_mode,
                 loading.preparation.clone(),
             ),
             None => SimulationWorker::spawn_with_preparation(
@@ -295,6 +305,7 @@ impl PlaybackRuntime {
                 movie,
                 None,
                 Vec::new(),
+                crate::playback::VisualRestoreMode::Host,
                 loading.preparation.clone(),
             ),
         };
@@ -528,6 +539,22 @@ impl PlaybackRuntime {
             .complete_settings_with_vibration(request, outcome, vibration)
             .map_err(|error| error.to_string())
     }
+    pub fn complete_settings_with_native_options(
+        &self,
+        request: lycoris_engine::world::game_mode::CampSettingsRequest,
+        outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
+        vibration: Option<lycoris_engine::world::game_mode::NativeVibrationOption>,
+        battle_camera_homing: Option<bool>,
+    ) -> Result<Receiver<Result<(), String>>, String> {
+        self.simulation
+            .complete_settings_with_native_options(
+                request,
+                outcome,
+                vibration,
+                battle_camera_homing,
+            )
+            .map_err(|error| error.to_string())
+    }
     pub fn encode_native_save(
         &self,
         request: lycoris_engine::normal_save_native::NativeSaveRequest,
@@ -602,12 +629,16 @@ impl PlaybackRuntime {
             epoch: status.epoch,
             motor_publication: status.motor_publication,
             native_vibration: status.native_vibration,
+            native_battle_camera_mode: status.native_battle_camera_mode,
             input_context: status.input_context,
             battle_transition_sequence: status.battle_transition_sequence,
             battle_unavailable: status.battle_unavailable,
             preview_field_recovery: status.preview_field_recovery.clone(),
             title_flags: status.title_flags,
             title_field_task_readiness: status.title_field_task_readiness,
+            native_title_reset: status.native_title_reset,
+            native_title_after_reset_prepared: status.native_title_after_reset_prepared,
+            native_reset_display_masked: status.native_reset_display_masked,
             settings_request: status.settings_request,
             phase: status.phase.clone(),
             unsupported_pause: status.unsupported_pause.clone(),
@@ -718,6 +749,22 @@ impl PlaybackRuntime {
     ) -> Result<(), String> {
         self.simulation
             .set_dialogue_mode(mode)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn set_sound_output(&self, mode: u8) -> Result<(), String> {
+        self.simulation
+            .set_sound_output(mode)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn set_battle_camera_homing(
+        &self,
+        epoch: u64,
+        homing: bool,
+    ) -> Result<Receiver<Result<(), String>>, String> {
+        self.simulation
+            .set_battle_camera_homing(epoch, homing)
             .map_err(|error| error.to_string())
     }
 
@@ -2590,6 +2637,7 @@ impl CutsceneState {
             current_character: self.current_character,
             widescreen: self.presenter.display == DisplayMode::SixteenNine,
             dialogue_mode: self.settings.dialogue_mode,
+            sound_output: self.settings.audio.output_mode.native_mode(),
             world_clock_start_ticks: crate::playback::world_clock_ticks(
                 self.clock_day,
                 self.clock_hour,
@@ -3906,6 +3954,9 @@ pub fn sync(
             && state.presenter.present(render, runtime.slot(), epoch));
     if let Some(id) = state.presenter.take_dissolve_capture_ready() {
         let _ = runtime.send(crate::playback::TransportCommand::DissolveCaptureReady { epoch, id });
+    }
+    if let Some(id) = state.presenter.take_battle_capture_ready() {
+        let _ = runtime.send(crate::playback::TransportCommand::BattleCaptureReady { epoch, id });
     }
     if let crate::presentation::PresentationState::Failed { message } = state.presenter.state() {
         let pending = runtime

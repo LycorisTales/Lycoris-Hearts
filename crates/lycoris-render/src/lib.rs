@@ -20,6 +20,7 @@ pub mod paf_draw;
 pub mod paint;
 pub mod particle_draw;
 pub mod particle_sprite3d;
+pub mod persistence;
 pub mod pose;
 pub mod published;
 pub mod reflect;

@@ -1,14 +1,20 @@
 //! Native captured-image dissolve. All capture and blending stays on the GPU.
 use egui_wgpu::wgpu;
 
+#[cfg(test)]
+#[path = "../tests/unit/dissolve_pass/tests.rs"]
+mod tests;
+
 pub(crate) struct DissolvePass {
     snapshot: wgpu::Texture,
     snapshot_view: wgpu::TextureView,
     capture: wgpu::RenderPipeline,
     draw: wgpu::RenderPipeline,
+    draw_alpha: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     colour: wgpu::Buffer,
     draw_bind: wgpu::BindGroup,
+    draw_alpha_bind: wgpu::BindGroup,
     pub(crate) frozen: Option<u64>,
 }
 impl DissolvePass {
@@ -17,7 +23,7 @@ impl DissolvePass {
             label: Some("dissolve transition captured image"),
             source: wgpu::ShaderSource::Wgsl(include_str!("dissolve_pass.wgsl").into()),
         });
-        let pipeline = |entry, blend| {
+        let pipeline = |entry, blend, write_mask| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: None,
@@ -34,7 +40,7 @@ impl DissolvePass {
                     targets: &[Some(wgpu::ColorTargetState {
                         format: crate::scene_pass::COLOUR_FORMAT,
                         blend,
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask,
                     })],
                 }),
                 primitive: Default::default(),
@@ -44,7 +50,7 @@ impl DissolvePass {
                 cache: None,
             })
         };
-        let capture = pipeline("capture", None);
+        let capture = pipeline("capture", None, wgpu::ColorWrites::ALL);
         let draw = pipeline(
             "draw",
             Some(wgpu::BlendState {
@@ -55,7 +61,9 @@ impl DissolvePass {
                 },
                 alpha: wgpu::BlendComponent::REPLACE,
             }),
+            wgpu::ColorWrites::COLOR,
         );
+        let draw_alpha = pipeline("draw_alpha", None, wgpu::ColorWrites::ALPHA);
         let snapshot = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("native dissolve 640x224 image"),
             size: wgpu::Extent3d {
@@ -103,14 +111,24 @@ impl DissolvePass {
                 },
             ],
         });
+        let draw_alpha_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("dissolve native alpha byte"),
+            layout: &draw_alpha.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 2,
+                resource: colour.as_entire_binding(),
+            }],
+        });
         Self {
             snapshot,
             snapshot_view,
             capture,
             draw,
+            draw_alpha,
             sampler,
             colour,
             draw_bind,
+            draw_alpha_bind,
             frozen: None,
         }
     }
@@ -242,6 +260,15 @@ impl DissolvePass {
             .collect();
         queue.write_buffer(&self.colour, 0, &bytes);
         self.encode(device, queue, target, &self.draw, &self.draw_bind);
+        // RGB's fixed-function coefficient uses As/128. Store the separate
+        // native alpha byte without repeating RGB blending or saturation.
+        self.encode(
+            device,
+            queue,
+            target,
+            &self.draw_alpha,
+            &self.draw_alpha_bind,
+        );
     }
     fn encode(
         &self,

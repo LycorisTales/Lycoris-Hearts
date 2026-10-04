@@ -44,6 +44,169 @@ fn admission(event_serial: u64, queue_primary: bool) -> SwapAdmission {
     }
 }
 
+fn persistence_only() -> DecodedCommand {
+    DecodedCommand {
+        offset: 0,
+        header: 0x0002_0268,
+        opcode: 0x68,
+        argument: 2,
+        operand_count: 2,
+        keep_going: false,
+        operands: vec![0x0202, 0.3f32.to_bits()],
+    }
+}
+
+#[test]
+fn native_db_dimensions_require_main_loop_proof_without_installing_aa() -> io::Result<()> {
+    let mut owner = GlobalVisualState::default();
+    assert_eq!(owner.native_dimensions(), None);
+    owner.config = Some(CopyConfig::ordinary(true));
+    assert_eq!(owner.native_dimensions(), None);
+    owner.config = None;
+    owner.install_persistence_main_loop(ORDINARY_USA_PERSISTENCE)?;
+    let before = owner.clone();
+    assert_eq!(
+        owner.native_dimensions(),
+        Some(NativeDimensions {
+            draw: [576, 416],
+            display: [640, 224],
+            progressive: false,
+        })
+    );
+    assert_eq!(owner, before);
+    assert!(!owner.source_qualified_video());
+    assert_eq!(owner.config, None);
+    assert!(owner.plans.iter().all(Option::is_none));
+    assert_eq!(owner.main_loop, None);
+
+    owner.install_config(CopyConfig::ordinary(true))?;
+    assert_eq!(
+        owner.native_dimensions(),
+        Some(NativeDimensions {
+            draw: [576, 416],
+            display: [640, 448],
+            progressive: true,
+        })
+    );
+    assert_eq!(owner.video_provider, None);
+    // A foreign descriptor must not turn into ordinary dimensions by default.
+    owner.config.as_mut().unwrap().draw_width = 640;
+    assert_eq!(owner.native_dimensions(), None);
+    Ok(())
+}
+
+#[test]
+fn retail_cpu_persistence_initialization_is_independent_idempotent_and_atomic() -> io::Result<()> {
+    let mut owner = GlobalVisualState::default();
+    assert!(owner.install_persistence_main_loop(ORDINARY_USA_PERSISTENCE)?);
+    assert_eq!(
+        owner.persistence,
+        Some(persistence::PersistenceState::ordinary_main_loop())
+    );
+    assert!(owner.source_qualified_persistence());
+    assert!(!owner.source_qualified_video());
+    assert_eq!(owner.config, None);
+    assert_eq!(owner.video_provider, None);
+    let mut flags = 0x95;
+    assert!(owner.command(&persistence_only(), &mut flags)?);
+    assert_eq!(
+        owner.persistence.unwrap().capture_coefficient_bits,
+        0.3f32.to_bits()
+    );
+    assert_eq!(flags, 0x95);
+    let stored = owner.clone();
+    assert!(!owner.install_persistence_main_loop(ORDINARY_USA_PERSISTENCE)?);
+    assert_eq!(owner, stored);
+    assert_eq!(
+        owner
+            .install_persistence_main_loop([0; 32])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(owner, stored);
+    owner.install_virtual_gs(ORDINARY_USA_VIRTUAL_GS)?;
+    assert_eq!(owner.persistence, stored.persistence);
+    assert!(owner.source_qualified_video());
+    Ok(())
+}
+
+#[test]
+fn retail_bootstrap_requires_source_receipt_and_cpp_does_not_admit_aa() -> io::Result<()> {
+    struct Assets(Option<[u8; 32]>);
+    impl EventAssets for Assets {
+        fn persistence_main_loop_identity(&self) -> Option<[u8; 32]> {
+            self.0
+        }
+    }
+    let qualified = Assets(Some(ORDINARY_USA_PERSISTENCE));
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    assert!(!world.install_native_persistence_main_loop(&qualified)?);
+    assert!(world.global_visual.is_pristine());
+    world.field_active = true;
+    assert!(
+        world.install_field_application_task(crate::world::application::TaskArtifact {
+            number: 2,
+            disk: 28,
+            overlay_index: 3,
+            sha256: "structural-fixture-alone-is-not-main-loop-proof".into(),
+            decoded: vec![1, 2, 3].into(),
+        })
+    );
+    assert!(!world.install_native_persistence_main_loop(&Assets(None))?);
+    assert!(world.global_visual.is_pristine());
+    world.build = GameBuild::Japan;
+    assert!(!world.install_native_persistence_main_loop(&qualified)?);
+    world.build = GameBuild::Usa;
+    assert!(world.install_native_persistence_main_loop(&qualified)?);
+    world.application.flags_174 = 1;
+    let request = |command| {
+        EngineRequest::Effect(EffectCommand {
+            origin: RequestOrigin {
+                tick: 0,
+                slot: 2,
+                mode: 1,
+                script: 1,
+            },
+            command,
+        })
+    };
+    world.execute(&mut Assets(None), request(persistence_only()))?;
+    assert_eq!(world.application.flags_174, 1);
+    assert_eq!(
+        world
+            .global_visual
+            .persistence
+            .unwrap()
+            .capture_coefficient_bits,
+        0.3f32.to_bits()
+    );
+    assert!(!world.global_visual.source_qualified_video());
+    let stored = world.global_visual.clone();
+    for mut command in [tenth(), persistence_only()] {
+        if command.argument == 2 {
+            command.argument = 3;
+            command.operands.splice(0..0, [0.1f32.to_bits(), 0]);
+            command.operand_count = 4;
+        }
+        let error = world
+            .execute(&mut Assets(None), request(command))
+            .unwrap_err();
+        assert!(error.to_string().contains("CB10d"));
+        assert_eq!(world.global_visual, stored);
+        assert_eq!(world.application.flags_174, 1);
+    }
+    let digest = world.seeded_digest("cpp-only".into());
+    let checkpoint = WorldState::capture(&world);
+    world.global_visual.persistence.as_mut().unwrap().enabled = false;
+    assert_ne!(world.seeded_digest("cpp-only".into()), digest);
+    checkpoint.restore(&mut world)?;
+    assert_eq!(world.global_visual, stored);
+    assert_eq!(world.seeded_digest("cpp-only".into()), digest);
+    assert!(!world.install_native_persistence_main_loop(&qualified)?);
+    Ok(())
+}
+
 #[test]
 fn shipped_raw_stores_preserve_map_busy_and_ignore_the_second_word() -> io::Result<()> {
     let mut owner = GlobalVisualState::default();
@@ -64,6 +227,44 @@ fn shipped_raw_stores_preserve_map_busy_and_ignore_the_second_word() -> io::Resu
     assert_eq!(one().keep_going, true);
     owner.command(&one(), &mut flags)?;
     assert_eq!((owner.blend_bits, owner.writer_serial), (0x3f80_0000, 2));
+    Ok(())
+}
+
+#[test]
+fn map241_zero_persistence_control_has_no_store_and_ignores_trailing_operands() -> io::Result<()> {
+    let command = DecodedCommand {
+        offset: 0,
+        header: 0x0022_0668,
+        opcode: 0x68,
+        argument: 0x22,
+        operand_count: 6,
+        keep_going: false,
+        operands: vec![0, 0x3e4c_cccd, 0x43c8_0000, 0, 0xc248_0000, 0],
+    };
+    let mut owner = GlobalVisualState::default();
+    let before = owner.clone();
+    let mut flags = 0x95;
+    assert!(command_persistence_is_noop(&command));
+    assert!(!owner.command(&command, &mut flags)?);
+    assert_eq!(owner, before);
+    assert_eq!(flags, 0x95);
+
+    let mut combined = tenth();
+    combined.argument = 3;
+    combined.operands.extend([0, u32::MAX]);
+    combined.operand_count = 4;
+    assert!(command_persistence_is_noop(&combined));
+    assert!(owner.command(&combined, &mut flags)?);
+    assert_eq!(owner.blend_bits, 0x3dcc_cccd);
+    assert_eq!(owner.writer_serial, 1);
+    assert_eq!(flags, 0x97);
+    combined.operands[2] = 1;
+    let before = owner.clone();
+    assert_eq!(
+        owner.command(&combined, &mut flags).unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(owner, before);
     Ok(())
 }
 
@@ -520,5 +721,161 @@ fn qualified_ordinary_usa_admits_raw_setter_but_keeps_other_forms_guarded() -> i
             .contains("CB10d")
     );
     assert_eq!(world.global_visual, before);
+    Ok(())
+}
+
+#[test]
+fn native_startup_qualifies_host_aa_without_console_video_and_reuses_the_same_owner()
+-> io::Result<()> {
+    struct Assets;
+    impl EventAssets for Assets {
+        fn native_video_main_loop_identity(&self) -> Option<[u8; 32]> {
+            Some(ORDINARY_USA_VIRTUAL_GS)
+        }
+    }
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    assert!(!world.install_native_persistence_main_loop(&Assets)?);
+    assert!(world.global_visual.is_pristine());
+    world.application.installed = true;
+    assert!(world.install_native_persistence_main_loop(&Assets)?);
+    assert!(world.global_visual.source_qualified_host_aa());
+    assert!(world.global_visual.source_qualified_aa());
+    assert!(!world.global_visual.source_qualified_video());
+    assert_eq!(world.global_visual.event_serial, 0);
+    assert_eq!(world.global_visual.copy_serial, 0);
+    assert!(world.global_visual.source_qualified_persistence());
+    let mut prior_coefficient = 0;
+    // USA e247#4.1/3 +148,+208,+230 and e301#4.1/3 +2A4.
+    for (bits, coefficient) in [
+        (0x3ecc_cccd, 51),
+        (0x3f4c_cccd, 102),
+        (0, 0),
+        (0x3f00_0000, 64),
+        (0, 0),
+    ] {
+        let mut command = tenth();
+        command.header = 0x8001_0268;
+        command.argument = 1;
+        command.operand_count = 2;
+        command.operands = vec![bits, 0];
+        world.execute(
+            &mut Assets,
+            EngineRequest::Effect(EffectCommand {
+                origin: RequestOrigin {
+                    tick: 0,
+                    slot: 0,
+                    mode: 4,
+                    script: 3,
+                },
+                command,
+            }),
+        )?;
+        world
+            .global_visual
+            .begin_main_loop(&mut world.application.flags_174)?;
+        assert_eq!(
+            world
+                .global_visual
+                .main_loop
+                .unwrap()
+                .swap_plan
+                .unwrap()
+                .coefficient,
+            prior_coefficient
+        );
+        assert_eq!(
+            world.global_visual.plans[usize::from(world.global_visual.active_bank)]
+                .unwrap()
+                .coefficient,
+            coefficient
+        );
+        let before = world.global_visual.clone();
+        assert!(!world.install_native_persistence_main_loop(&Assets)?);
+        assert_eq!(
+            world.global_visual, before,
+            "repeated capability admission cannot rebuild or erase history"
+        );
+        let cut = WorldState::capture(&world);
+        world
+            .global_visual
+            .begin_main_loop(&mut world.application.flags_174)?;
+        cut.restore(&mut world)?;
+        assert_eq!(world.global_visual, before);
+        prior_coefficient = coefficient;
+    }
+    Ok(())
+}
+
+#[test]
+fn startup_rejects_an_invalid_video_receipt_without_partially_installing_persistence() {
+    struct Assets;
+    impl EventAssets for Assets {
+        fn persistence_main_loop_identity(&self) -> Option<[u8; 32]> {
+            Some(ORDINARY_USA_PERSISTENCE)
+        }
+
+        fn native_video_main_loop_identity(&self) -> Option<[u8; 32]> {
+            Some([0; 32])
+        }
+    }
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.application.installed = true;
+    let before = world.global_visual.clone();
+    let error = world
+        .install_native_persistence_main_loop(&Assets)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(world.global_visual, before);
+}
+
+#[test]
+fn native_reference_video_requires_explicit_pre_run_promotion_and_is_not_downgraded()
+-> io::Result<()> {
+    let mut owner = GlobalVisualState::default();
+    assert!(owner.install_host_aa(ORDINARY_USA_VIRTUAL_GS)?);
+    assert!(owner.source_qualified_host_aa());
+    let config = owner.config;
+    let plans = owner.plans;
+    owner.install_virtual_gs(ORDINARY_USA_VIRTUAL_GS)?;
+    assert!(owner.source_qualified_video());
+    assert!(!owner.source_qualified_host_aa());
+    assert_eq!(owner.config, config);
+    assert_eq!(owner.plans, plans);
+    let native = owner.clone();
+    assert!(!owner.install_host_aa(ORDINARY_USA_VIRTUAL_GS)?);
+    assert_eq!(owner, native);
+
+    let mut host = GlobalVisualState::default();
+    host.install_host_aa(ORDINARY_USA_VIRTUAL_GS)?;
+    host.begin_main_loop(&mut 0)?;
+    let before = host.clone();
+    assert!(host.install_virtual_gs(ORDINARY_USA_VIRTUAL_GS).is_err());
+    assert_eq!(host, before);
+    assert!(host.install_host_aa([0; 32]).is_err());
+    assert_eq!(host, before);
+    Ok(())
+}
+
+#[test]
+fn tiny_positive_host_aa_retains_enabled_zero_coefficient_and_old_packet_after_restore()
+-> io::Result<()> {
+    let mut owner = GlobalVisualState::default();
+    owner.install_host_aa(ORDINARY_USA_VIRTUAL_GS)?;
+    let mut flags = 0;
+    let mut command = tenth();
+    command.operands[0] = (1.0f32 / 256.0).to_bits();
+    owner.command(&command, &mut flags)?;
+    let phase = owner.begin_main_loop(&mut flags)?;
+    assert!(phase.swap_plan.is_some_and(|plan| !plan.enabled));
+    let before = owner.clone();
+    let phase = owner.begin_main_loop(&mut flags)?;
+    let plan = phase
+        .swap_plan
+        .ok_or_else(|| io::Error::other("missing host AA packet"))?;
+    assert!(plan.enabled);
+    assert_eq!(plan.coefficient, 0);
+    owner = before;
+    assert_eq!(owner.begin_main_loop(&mut flags)?.swap_plan, Some(plan));
+    assert_eq!((owner.event_serial, owner.copy_serial), (0, 0));
     Ok(())
 }

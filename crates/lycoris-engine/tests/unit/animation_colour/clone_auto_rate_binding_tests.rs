@@ -8,6 +8,9 @@ fn node(index: usize, label: &[u8], particle: bool) -> ColourModelNode {
         node: index,
     };
     ColourModelNode {
+        source_node_type: 1,
+        source_group_shadow_volume: false,
+        render_flags: 0,
         name_hash: native_name_hash(&name),
         name,
         object,

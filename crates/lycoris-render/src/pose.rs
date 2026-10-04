@@ -153,6 +153,11 @@ pub struct NodePose {
     /// Whether anything wrote the rate at all. A rate of exactly one is not the
     /// same as no rate for reporting, though it is for arithmetic.
     pub colour_rate_written: bool,
+    /// Publication has already combined the actor's extra programmable alpha
+    /// into this renderer value. LIGHTSTATE must not multiply that slot again.
+    pub extra_alpha_applied: bool,
+    /// Native SetPersistence's renderer +59D bits0..1, independently of colour.
+    pub persistence_flags_59d: Option<u8>,
 
     pub rgba_colour: Option<[f32; 3]>,
     /// The same quad's w.
@@ -188,6 +193,8 @@ impl Default for NodePose {
             visibility_gate_enabled: false,
             colour_rate: [1.0; 4],
             colour_rate_written: false,
+            extra_alpha_applied: false,
+            persistence_flags_59d: None,
             rgba_colour: None,
             rgba_alpha: None,
             rgba_components: [None; 4],
@@ -292,6 +299,10 @@ impl NodePose {
 /// which is what [`crate::scene::build_package`] has always built.
 #[derive(Debug, Default, Clone)]
 pub struct ScenePose {
+    shadow_publication: Option<lycoris_engine::animation_shadow::ShadowPublication>,
+    /// SC4A writes the category3 map root's real hierarchy object. Other
+    /// published actor roots continue to use their supplied placement matrix.
+    background_runtime_root: Option<usize>,
     /// Package offset of the `FSS\0` segment this pose was resolved against, so
     /// it cannot be applied to a different tree of the same package by
     /// accident. `None` for [`ScenePose::stored`], which applies to any tree
@@ -311,6 +322,63 @@ pub struct ScenePose {
 }
 
 impl ScenePose {
+    pub(crate) fn set_background_runtime_root(&mut self, node: usize) -> io::Result<()> {
+        if node >= self.nodes.len() {
+            return Err(invalid("background runtime root is outside its pose"));
+        }
+        self.background_runtime_root = Some(node);
+        Ok(())
+    }
+
+    pub fn background_runtime_root(&self) -> Option<usize> {
+        self.background_runtime_root
+    }
+
+    pub fn runtime_root_matrix(
+        &self,
+        node: usize,
+        supplied: lycoris_assets::transform::NodeMatrices,
+    ) -> io::Result<lycoris_assets::transform::NodeMatrices> {
+        if self.background_runtime_root != Some(node) {
+            return Ok(supplied);
+        }
+        // CBaseObject ctor1B3D60 sets quaternion W/scale XYZ=1; the replacement
+        // map Root is a constructed CHierarchicalObject, not authored FSS PRS.
+        let identity = TransformChannels {
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            position: [0.0; 3],
+            scale: [1.0; 3],
+        };
+        lycoris_assets::transform::compose_node(
+            self.node(node).local_transform(identity),
+            identity,
+            None,
+            lycoris_assets::transform::CONSTRUCTED_OBJECT_FLAGS,
+            lycoris_assets::transform::ScaleFlagMode::Authored,
+        )
+    }
+
+    pub fn set_shadow_publication(
+        &mut self,
+        publication: &lycoris_engine::animation_shadow::ShadowPublication,
+    ) -> io::Result<()> {
+        let mut copied = publication.clone();
+        copied.objects.clear();
+        copied
+            .objects
+            .try_reserve_exact(publication.objects.len())
+            .map_err(io::Error::other)?;
+        copied.objects.extend_from_slice(&publication.objects);
+        self.shadow_publication = Some(copied);
+        Ok(())
+    }
+
+    pub fn shadow_publication(
+        &self,
+    ) -> Option<&lycoris_engine::animation_shadow::ShadowPublication> {
+        self.shadow_publication.as_ref()
+    }
+
     pub fn with_measured_node_rotation(
         &self,
         tree_offset: usize,
@@ -787,6 +855,30 @@ impl ScenePose {
         )
     }
 
+    /// Apply native hierarchy SetPosition stores before the FAS controllers.
+    /// A position-axis channel keeps the unselected stored lanes; a whole
+    /// position channel replaces the store, exactly as a later SetValue call.
+    pub fn apply_with_set_positions(
+        tree: &ssf::Tree<'_>,
+        tree_offset: usize,
+        animation: &Animation<'_>,
+        frame: f32,
+        sampled: &Pose,
+        include_script_only: bool,
+        positions: &[(usize, [f32; 3])],
+    ) -> io::Result<Self> {
+        Self::apply_for_target_and_positions(
+            tree,
+            tree_offset,
+            animation,
+            frame,
+            sampled,
+            include_script_only,
+            false,
+            positions,
+        )
+    }
+
     /// Apply a sampled character pose with the same motion-proxy destination
     /// rule as [`Self::sample_actor`]. The sampled lanes remain untouched.
     pub fn apply_actor(
@@ -817,13 +909,43 @@ impl ScenePose {
         include_script_only: bool,
         actor: bool,
     ) -> io::Result<Self> {
+        Self::apply_for_target_and_positions(
+            tree,
+            tree_offset,
+            animation,
+            frame,
+            sampled,
+            include_script_only,
+            actor,
+            &[],
+        )
+    }
+
+    fn apply_for_target_and_positions(
+        tree: &ssf::Tree<'_>,
+        tree_offset: usize,
+        animation: &Animation<'_>,
+        frame: f32,
+        sampled: &Pose,
+        include_script_only: bool,
+        actor: bool,
+        positions: &[(usize, [f32; 3])],
+    ) -> io::Result<Self> {
         let bindings = bind_tracks_cached(tree, animation, 0)?;
         let mut nodes = Vec::new();
         nodes
             .try_reserve_exact(tree.nodes.len())
             .map_err(io::Error::other)?;
         nodes.resize(tree.nodes.len(), NodePose::default());
+        for &(index, position) in positions {
+            let node = nodes
+                .get_mut(index)
+                .ok_or_else(|| invalid("SetPosition names a node outside the FAS tree"))?;
+            node.position = Some(position);
+        }
         let mut this = Self {
+            shadow_publication: None,
+            background_runtime_root: None,
             tree_offset: Some(tree_offset),
             nodes,
             dynamics: Vec::new(),
@@ -1295,7 +1417,8 @@ pub fn evaluate_tree_posed(
         if node.category() == 3 {
             *result
                 .get_mut(index)
-                .ok_or_else(|| invalid("hierarchy index out of range"))? = Some(runtime_root);
+                .ok_or_else(|| invalid("hierarchy index out of range"))? =
+                Some(pose.runtime_root_matrix(index, runtime_root)?);
             continue;
         }
 
@@ -1461,6 +1584,21 @@ pub fn prepare_posed_geometry_retained<'a>(
     prepare_posed_staged(segments, root, mode, limits, pose, Some(unpack), false)
 }
 
+/// Keep stored vertex colours before renderer +580 multiplication. Native
+/// PrepareLight combines that multiplier with the manager and caps alpha;
+/// the subsequent VU shader multiplies each stored vertex exactly once.
+pub fn prepare_posed_retained_for_lighting<'a>(
+    segments: &[lycoris_formats::chain::Segment<'a>],
+    root: lycoris_assets::transform::NodeMatrices,
+    mode: lycoris_assets::transform::ScaleFlagMode,
+    limits: lycoris_formats::model::Limits,
+    pose: &ScenePose,
+    unpack: &mut PackageUnpack,
+) -> io::Result<Vec<lycoris_assets::assembly::Instance<'a>>> {
+    prepare_posed_staged(segments, root, mode, limits, pose, Some(unpack), false)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn prepare_posed_staged<'a>(
     segments: &[lycoris_formats::chain::Segment<'a>],
     root: lycoris_assets::transform::NodeMatrices,
@@ -1567,7 +1705,7 @@ fn prepare_posed_staged<'a>(
                 segment,
                 &mut prepared,
             )?;
-            if apply_colours {
+            if apply_colours && pose.applies_to(fss.offset) {
                 apply_colour_rate(pose.node(index), &mut prepared)?;
             }
             let mut modifier = None;
@@ -2304,6 +2442,7 @@ impl ScenePose {
         frame: f32,
     ) -> io::Result<()> {
         self.tree_offset = Some(tree_offset);
+        self.background_runtime_root = None;
         self.nodes.clear();
         self.nodes
             .try_reserve(node_count)
@@ -2327,6 +2466,7 @@ impl ScenePose {
     /// sampled nothing for.
     pub(crate) fn restart_stored(&mut self) {
         self.tree_offset = None;
+        self.background_runtime_root = None;
         self.nodes.clear();
         self.dynamics.clear();
         self.bindings.clear();
@@ -2382,6 +2522,13 @@ impl ScenePose {
             fold((material >> 32) as u32);
         }
         for node in &self.nodes {
+            if let Some(flags) = node.persistence_flags_59d {
+                fold(0x5950_059d);
+                fold(u32::from(flags));
+            }
+            if node.extra_alpha_applied {
+                fold(0x414c_5048);
+            }
             if node.visibility_gate_enabled {
                 fold(0x20);
             }

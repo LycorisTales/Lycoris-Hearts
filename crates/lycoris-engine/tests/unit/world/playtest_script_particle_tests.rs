@@ -179,6 +179,7 @@ fn pack() -> io::Result<Arc<MapParticlePack>> {
     let parameters = parameters::decode(&bytes, &mut Vec::new())?
         .ok_or_else(|| io::Error::other("particle fixture refused"))?;
     Ok(Arc::new(MapParticlePack {
+        camera_hierarchy: None,
         map: 2139,
         source_address: "batch2-fixture".into(),
         content_digest: "batch2-fixture".into(),

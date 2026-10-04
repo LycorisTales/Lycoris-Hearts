@@ -544,6 +544,7 @@ pub fn scene_particles(
             pack: Arc::clone(pack),
             draws,
         }],
+        tails: Vec::new(),
         notes,
     })
 }

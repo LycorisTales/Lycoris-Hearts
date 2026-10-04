@@ -383,6 +383,134 @@ impl PersonalEquipment {
 }
 
 impl World {
+    fn camp_equipment_in_battle(&self) -> bool {
+        self.session_seed
+            .as_ref()
+            .is_some_and(|seed| seed.state.flags.get(220))
+    }
+
+    /// Camp Disarm/DisplaySpEffect use the same main effect owner as battle
+    /// scripts (USA31A100/31A190). Only the live instance-zero actor receives
+    /// the effect; the field collection is a different owner.
+    fn camp_battle_equipment_effect(
+        &mut self,
+        character: u16,
+        id: u32,
+        value: u32,
+        abort: bool,
+        mut random: Option<&mut crate::rng::EngineRandom>,
+    ) -> io::Result<()> {
+        if id == 0 {
+            return Ok(());
+        }
+        let actor = self
+            .battle
+            .characters
+            .iter()
+            .find(|actor| {
+                actor.order.character == u32::from(character) && actor.order.instance as u8 == 0
+            })
+            .map(|actor| actor.actor)
+            .ok_or_else(|| {
+                io::Error::other("battle equipment effect has no instance-zero actor")
+            })?;
+        let output = if abort {
+            self.battle_abort_special_effect(
+                actor,
+                id,
+                0xffff,
+                Some(value),
+                self.battle
+                    .plugins
+                    .get(&actor)
+                    .is_some_and(|plugin| plugin.attached),
+            )?
+        } else {
+            let subject = super::battle_effects::effect_subject(
+                &self.battle.characters,
+                &self.battle.parameters,
+                &self.battle.progression,
+                actor,
+            )?;
+            let frame = self.battle_effect_frame(false);
+            self.battle.effects.execute_equipment(
+                crate::combat::effects::EffectRequest {
+                    id,
+                    value,
+                    executor: Some(subject.identity),
+                    target: subject.identity,
+                    damage: 0,
+                    // DisplaySpEffect zeroes all nine CSEParameter_Base words
+                    // before assigning its two identities, ID and value.
+                    aux: 0,
+                    result_flags: [0; 2],
+                },
+                &subject,
+                frame,
+                random.as_deref_mut().ok_or_else(|| {
+                    io::Error::other("battle equipment effect needs the native shared random owner")
+                })?,
+            )?
+        };
+        self.battle_apply_effect_output_with_random(output, random)?;
+        Ok(())
+    }
+
+    fn camp_apply_equipment_effect(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+        character: u16,
+        effect: (u32, u32),
+        abort: bool,
+    ) -> io::Result<()> {
+        if effect.0 == 0 {
+            return Ok(());
+        }
+        if self.camp_equipment_in_battle() {
+            match interpreter {
+                Some(interpreter) => {
+                    self.camp_battle_equipment_effect(
+                        character,
+                        effect.0,
+                        effect.1,
+                        abort,
+                        Some(&mut interpreter.random),
+                    )?;
+                    // Execute/Abort invokes its native hooks synchronously,
+                    // before the following compact-index or model operation.
+                    self.battle_flush_effects_with_scripts(assets, interpreter)?;
+                }
+                None => {
+                    self.camp_battle_equipment_effect(character, effect.0, effect.1, abort, None)?;
+                    if !self.battle.progression.pending_effects.is_empty() {
+                        return Err(io::Error::other(
+                            "battle equipment hooks need the live interpreter",
+                        ));
+                    }
+                }
+            }
+        } else {
+            let state = &mut self.session_seed.as_mut().unwrap().state;
+            state.config.set_world_clock(self.map.world_clock);
+            let effects = self
+                .special_effects
+                .as_mut()
+                .ok_or_else(|| io::Error::other("field equipment effect manager absent"))?;
+            if abort {
+                effects.abort_equipment_effect(state, u32::from(character), effect.0, effect.1)?;
+            } else {
+                effects.execute_equipment_effect(
+                    state,
+                    u32::from(character),
+                    effect.0,
+                    effect.1,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn normalize_camp_accessories(&mut self) -> io::Result<()> {
         let Some(child) = self.game_mode.menu.status_personal else {
             return Ok(());
@@ -419,8 +547,26 @@ impl World {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub(super) fn open_camp_equipment(&mut self) -> io::Result<()> {
-        self.require_field_effect_context()?;
+        self.open_camp_equipment_with_random(None)
+    }
+
+    pub(super) fn open_camp_equipment_with_scripts(
+        &mut self,
+        interpreter: &mut crate::interpreter::Interpreter,
+    ) -> io::Result<()> {
+        self.open_camp_equipment_with_random(Some(&mut interpreter.random))
+    }
+
+    fn open_camp_equipment_with_random(
+        &mut self,
+        mut random: Option<&mut crate::rng::EngineRandom>,
+    ) -> io::Result<()> {
+        let in_battle = self.camp_equipment_in_battle();
+        if !in_battle {
+            self.require_field_effect_context()?;
+        }
         let Some(personal) = self.game_mode.menu.status_personal else {
             return Ok(());
         };
@@ -481,31 +627,55 @@ impl World {
             let mut preview_state = seed.state.clone();
             preview_state.config.set_world_clock(self.map.world_clock);
             if old_parameter.special_effect() != 0 || new_parameter.special_effect() != 0 {
-                let Some(mut effects) = self.special_effects.clone().filter(|e| e.equipment_owned)
-                else {
-                    continue;
-                };
-                // USA GetItemStatusDiff31A6EC..31A700 temporarily removes the
-                // old effect and installs the candidate. Isolate this preview
-                // so even HP clamping/element-list churn cannot leak to play.
-                if effects
-                    .abort_equipment_effect(
-                        &mut preview_state,
-                        u32::from(personal.character),
+                if in_battle {
+                    let mut preview = self.clone();
+                    preview.camp_battle_equipment_effect(
+                        personal.character,
                         u32::from(old_parameter.special_effect()),
                         old_parameter.effect_parameter(),
-                    )
-                    .is_err()
-                    || effects
-                        .execute_equipment_effect(
+                        true,
+                        random.as_deref_mut(),
+                    )?;
+                    preview.camp_battle_equipment_effect(
+                        personal.character,
+                        u32::from(new_parameter.special_effect()),
+                        new_parameter.effect_parameter(),
+                        false,
+                        random.as_deref_mut(),
+                    )?;
+                    preview_state = preview
+                        .session_seed
+                        .take()
+                        .ok_or_else(|| io::Error::other("equipment preview lost its session seed"))?
+                        .state;
+                } else {
+                    let Some(mut effects) =
+                        self.special_effects.clone().filter(|e| e.equipment_owned)
+                    else {
+                        continue;
+                    };
+                    // USA GetItemStatusDiff31A6EC..31A700 temporarily removes the
+                    // old effect and installs the candidate. Isolate this preview
+                    // so even HP clamping/element-list churn cannot leak to play.
+                    if effects
+                        .abort_equipment_effect(
                             &mut preview_state,
                             u32::from(personal.character),
-                            u32::from(new_parameter.special_effect()),
-                            new_parameter.effect_parameter(),
+                            u32::from(old_parameter.special_effect()),
+                            old_parameter.effect_parameter(),
                         )
                         .is_err()
-                {
-                    continue;
+                        || effects
+                            .execute_equipment_effect(
+                                &mut preview_state,
+                                u32::from(personal.character),
+                                u32::from(new_parameter.special_effect()),
+                                new_parameter.effect_parameter(),
+                            )
+                            .is_err()
+                    {
+                        continue;
+                    }
                 }
             }
             let preview = preview_state
@@ -715,7 +885,10 @@ impl World {
         assets: &mut dyn super::EventAssets,
         mut interpreter: Option<&mut crate::interpreter::Interpreter>,
     ) -> io::Result<()> {
-        self.require_field_effect_context()?;
+        let in_battle = self.camp_equipment_in_battle();
+        if !in_battle {
+            self.require_field_effect_context()?;
+        }
         let Some(personal) = self.game_mode.menu.status_personal else {
             return Ok(());
         };
@@ -733,7 +906,8 @@ impl World {
             .session_seed
             .as_ref()
             .ok_or_else(|| io::Error::other("equipment seed absent"))?;
-        let table = ItemParameters::parse(&seed.resources.item_parameters, 1024)?;
+        let item_source = seed.resources.item_parameters.clone();
+        let table = ItemParameters::parse(&item_source, 1024)?;
         let person = seed
             .state
             .people
@@ -750,7 +924,8 @@ impl World {
         let new_parameter = table.record(u32::from(row.item))?;
         let old_parameter = table.record(u32::from(list.old_item))?;
         let effect_supported = |id: u16| {
-            id == 0
+            in_battle
+                || id == 0
                 || (self
                     .special_effects
                     .as_ref()
@@ -761,8 +936,6 @@ impl World {
             || !effect_supported(old_parameter.special_effect())
         {
             Some("P24 equipment special-effect abort/install")
-        } else if seed.state.flags.get(220) {
-            Some("P27 battle-camp equipment refresh")
         } else {
             None
         };
@@ -786,12 +959,18 @@ impl World {
             u32::from(new_parameter.special_effect()),
             new_parameter.effect_parameter(),
         );
-        // Stage compact-index changes on a clone. Never use item-ID search to
-        // replace one of two identically numbered accessory copies.
-        let mut inventory = person.inventory.clone();
+        // OnPush3FEBCC..3FEC40 mutates each compact index before that item's
+        // effect callback. The surrounding World transaction makes host errors
+        // atomic without combining these two native mutation phases.
         if let Some(index) = old_index {
             crate::equipment::set_equipped_index(
-                Some(&mut inventory),
+                self.session_seed
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("equipment commit lost its session seed"))?
+                    .state
+                    .people
+                    .get_mut(u32::from(personal.character))
+                    .map(|person| &mut person.inventory),
                 &table,
                 u32::from(personal.character),
                 index,
@@ -800,8 +979,21 @@ impl World {
                 |_| Ok(()),
             )?;
         }
+        self.camp_apply_equipment_effect(
+            assets,
+            interpreter.as_deref_mut(),
+            personal.character,
+            old_effect,
+            true,
+        )?;
         let result = crate::equipment::set_equipped_index(
-            Some(&mut inventory),
+            self.session_seed
+                .as_mut()
+                .ok_or_else(|| io::Error::other("equipment commit lost its session seed"))?
+                .state
+                .people
+                .get_mut(u32::from(personal.character))
+                .map(|person| &mut person.inventory),
             &table,
             u32::from(personal.character),
             u32::from(row.index),
@@ -814,35 +1006,13 @@ impl World {
                 "native equipment selection refused: {result}"
             )));
         }
-        if list.kind == 3 {
-            let item = inventory.get_mut(u32::from(row.index)).unwrap();
-            item.0[3] = (item.0[3] & !0x80) | ((list.slot.saturating_sub(2) & 1) << 7);
-        }
-        self.session_seed
-            .as_mut()
-            .unwrap()
-            .state
-            .people
-            .get_mut(u32::from(personal.character))
-            .unwrap()
-            .inventory = inventory;
-        if old_effect.0 != 0 || new_effect.0 != 0 {
-            let state = &mut self.session_seed.as_mut().unwrap().state;
-            state.config.set_world_clock(self.map.world_clock);
-            let effects = self.special_effects.as_mut().unwrap();
-            effects.abort_equipment_effect(
-                state,
-                u32::from(personal.character),
-                old_effect.0,
-                old_effect.1,
-            )?;
-            effects.execute_equipment_effect(
-                state,
-                u32::from(personal.character),
-                new_effect.0,
-                new_effect.1,
-            )?;
-        }
+        self.camp_apply_equipment_effect(
+            assets,
+            interpreter.as_deref_mut(),
+            personal.character,
+            new_effect,
+            false,
+        )?;
         // Effects precede native model callbacks, so expose their aliases now.
         self.camp_effect_aliases_to_interpreter(interpreter.as_deref_mut());
         self.apply_equipment_with_scripts(
@@ -855,11 +1025,42 @@ impl World {
                 update_inventory_equipment: false,
                 equipment_flags: 0,
                 display_type: list.kind,
-                display_operation: 2,
+                // OnPush3FEB44..54 passes direct display mode1 for battle
+                // weapons and mode2 otherwise. EquipmentRequest encodes
+                // that native mode plus one (the EVD zero means no call).
+                display_operation: if in_battle && list.kind == 1 { 2 } else { 3 },
             },
         )?;
+        if list.kind == 3 {
+            let person = self
+                .session_seed
+                .as_mut()
+                .ok_or_else(|| io::Error::other("accessory commit lost its session seed"))?
+                .state
+                .people
+                .get_mut(u32::from(personal.character))
+                .ok_or_else(|| io::Error::other("accessory commit person is absent"))?;
+            let item = person
+                .inventory
+                .get_mut(u32::from(row.index))
+                .ok_or_else(|| io::Error::other("accessory commit inventory row is absent"))?;
+            item.0[3] = (item.0[3] & !0x80) | ((list.slot.saturating_sub(2) & 1) << 7);
+        }
         if let Some(model) = armor {
-            self.reload_camp_armor(assets, interpreter.as_deref_mut(), model)?;
+            if in_battle {
+                // USA3FEE10 stores the low byte, then3FEE28 skips the field
+                // Detach/Load/idle branch while config flag220 is set.
+                self.session_seed
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("battle armor commit lost its session seed"))?
+                    .state
+                    .people
+                    .get_mut(1)
+                    .ok_or_else(|| io::Error::other("battle armor commit hero is absent"))?
+                    .set_armor_model(model as u8);
+            } else {
+                self.reload_camp_armor(assets, interpreter.as_deref_mut(), model)?;
+            }
         }
         self.camp_effect_aliases_from_interpreter(interpreter.as_deref());
         let list = self
@@ -1015,9 +1216,12 @@ impl World {
     pub fn prepare_camp_equipment_return_with_scripts(
         &mut self,
         assets: &mut dyn super::EventAssets,
-        interpreter: Option<&mut crate::interpreter::Interpreter>,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
     ) -> io::Result<()> {
-        if !self.game_mode.equipment_return_pending
+        // USA3A6710's reload task is independent of Character::Run, which
+        // camp holds. Continue this owner while Exit2 waits for attachment.
+        self.battle_run_equipment_reload_tasks(assets, interpreter.as_deref_mut())?;
+        if (!self.game_mode.equipment_return_pending && !self.camp_equipment_in_battle())
             || self.game_mode.menu.exit_stage != 1
             || self.fade.get(0).is_some_and(|fade| fade.working() == 1)
         {
@@ -1034,6 +1238,36 @@ impl World {
         mut interpreter: Option<&mut crate::interpreter::Interpreter>,
     ) -> io::Result<()> {
         use crate::commands::actor_semantics::{ActorRef, Call};
+        if self.camp_equipment_in_battle() {
+            if self.game_mode.menu.exit_stage != 1
+                || self.fade.get(0).is_some_and(|fade| fade.working() == 1)
+                || self.game_mode.menu.battle_equipment_refreshed
+            {
+                return Ok(());
+            }
+            let current = self
+                .session_seed
+                .as_ref()
+                .ok_or_else(|| io::Error::other("battle equipment return lost its session seed"))?
+                .state
+                .config
+                .current_character();
+            if let Some(actor) = self
+                .battle
+                .characters
+                .iter()
+                .find(|actor| {
+                    actor.order.character == u32::from(current) && actor.order.instance as u8 == 0
+                })
+                .map(|actor| actor.actor)
+            {
+                // Exit2 performs this call even when no equipment was changed.
+                // Its flag is written only after a real actor was found.
+                self.battle_camp_equipment_changed(assets, actor, interpreter)?;
+                self.game_mode.menu.battle_equipment_refreshed = true;
+            }
+            return Ok(());
+        }
         if !self.game_mode.equipment_return_pending
             || self.game_mode.menu.exit_stage != 1
             || self.fade.get(0).is_some_and(|fade| fade.working() == 1)
@@ -1116,6 +1350,80 @@ impl World {
         }
         self.game_mode.equipment_return_pending = false;
         Ok(())
+    }
+
+    /// USA38A200: Loader::Reload first, ResetAction only when its return is1,
+    /// then the selected parameter's EquipmentChanged. Standard's numeric
+    /// SetEquipment hook is separate from the loader's later APC reattachment.
+    pub(crate) fn battle_camp_equipment_changed(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        actor: crate::actors::ActorId,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
+        if self.battle_reload_equipment(assets, interpreter.as_deref_mut(), actor)? {
+            self.battle_reset_action(assets, actor, interpreter.as_deref_mut())?;
+        }
+        if self
+            .battle
+            .plugins
+            .get(&actor)
+            .is_none_or(|plugin| plugin.ids[3] != 0x401)
+        {
+            return Ok(());
+        }
+        let character = self
+            .battle
+            .character(actor)
+            .ok_or_else(|| io::Error::other("Camp equipment actor retired during action reset"))?;
+        let number = character.order.character;
+        let defence_zero = character.ailment == 5 || character.has_effect(0x59);
+        let tables = self.battle_effect_tables()?;
+        let items = ItemParameters::parse(&tables.item_parameters, 1024)?;
+        let person = self
+            .session_seed
+            .as_ref()
+            .and_then(|seed| seed.state.people.get(number));
+        let parameters = self
+            .battle
+            .parameters
+            .get_mut(&actor)
+            .ok_or_else(|| io::Error::other("Camp Standard equipment status absent"))?;
+        parameters.refresh_equipment(person, &items, defence_zero)?;
+        let stats = parameters.damage_stats();
+        self.battle
+            .character_mut(actor)
+            .ok_or_else(|| {
+                io::Error::other("Camp equipment actor retired during parameter refresh")
+            })?
+            .damage_stats = stats;
+        self.battle_sync_parameter_aliases()?;
+        Ok(())
+    }
+
+    /// SieveByHero3B8440 selects the configured number and instance byte zero,
+    /// independently of its selected Pad/Action plugin. Exit2 waits for only
+    /// those characters' attach statuses1..3 and does not create an absent one.
+    pub(super) fn battle_camp_equipment_return_ready(&self) -> bool {
+        if !self.camp_equipment_in_battle() {
+            return true;
+        }
+        let current = self
+            .session_seed
+            .as_ref()
+            .unwrap()
+            .state
+            .config
+            .current_character();
+        let configured_present = self.battle.characters.iter().any(|actor| {
+            actor.order.character == u32::from(current) && actor.order.instance as u8 == 0
+        });
+        (!configured_present || self.game_mode.menu.battle_equipment_refreshed)
+            && !self.battle.characters.iter().any(|actor| {
+                actor.order.character == u32::from(current)
+                    && actor.order.instance as u8 == 0
+                    && matches!(actor.attach_status, 1..=3)
+            })
     }
 }
 

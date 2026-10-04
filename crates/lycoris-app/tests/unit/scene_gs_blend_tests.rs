@@ -259,6 +259,7 @@ impl Fixture {
                 node: None,
                 key,
                 material: 0,
+                tex1_1: Ok(None),
                 sphere_map: false,
                 multipass_target: None,
                 shadow: false,
@@ -293,9 +294,7 @@ impl Fixture {
             camera[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
         queue.write_buffer(&scene.camera_buffer, 0, &camera);
-        // A portrait may have a camera unrelated to the world camera. Bounds
-        // must use the matrix saved with this prepared order, below.
-        scene.pass_clip_rows.set(IDENTITY);
+        // Bounds use the camera matrix retained with this prepared order.
         scene.set_pass_partition_viewport([SIZE, SIZE], None)?;
         // These are retained mesh vertices, so the planner can inspect their
         // actual bounds rather than treating them as dynamic particle corners.
@@ -701,8 +700,8 @@ fn depth_cases() -> Vec<Case> {
                     &[primitive([255, 255, 255, 0], 0.125)],
                 ),
             ],
-            // The established scene target-alpha convention writes 128/128.
-            preserved_alpha: Some(255),
+            // A discarded primitive preserves the complete native byte.
+            preserved_alpha: Some(128),
         },
         Case {
             name: "alpha-test-off-zero-alpha-still-writes-depth".into(),
@@ -1078,6 +1077,7 @@ fn run_fresnel_camera_materials(samples: u32) -> TestResult {
         for (item, operation) in [(1usize, body), (2, sheen)] {
             let geometry = &fixture.scene.items[item];
             build.reflect_records.push(ReflectRecord {
+                screen_locked: false,
                 vertex_base: geometry.vertex_base,
                 positions: fixture.scene.positions
                     [geometry.vertex_base..geometry.vertex_base + geometry.vertex_count]

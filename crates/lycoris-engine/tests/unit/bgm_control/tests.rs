@@ -50,6 +50,147 @@ fn observe(
 fn controller() -> BgmController {
     BgmController::new(QualifiedBgmInit::usa_small_ring(false)).unwrap()
 }
+
+#[test]
+fn native_sound_loading_reads_radi_requests_and_music_phase_not_manager_activity() {
+    use crate::native_sound::{NativeSoundProfile, RoomParameters};
+    let mut live = controller();
+    assert_eq!(live.sound_loading(), None);
+    live.install_sound(NativeSoundProfile {
+        libsd_sha256: [0; 32],
+        driver_sha256: [[0; 32]; 3],
+        room_table_sha256: [0; 32],
+        rooms: [RoomParameters {
+            mode: 5,
+            depth: 0x1fff,
+            delay: 0,
+            feedback: 0,
+            distance_curve: [1, 126, 5000, -31072],
+        }; 8],
+    })
+    .unwrap();
+    assert_eq!(live.sound_loading(), Some(false));
+    // CheckLoading2F34E0..3578 does not read the separate manager+110.
+    for task in [0, 3, 4, 7, 9] {
+        live.state.manager.task = task;
+        assert_eq!(live.sound_loading(), Some(false), "manager task {task}");
+    }
+    live.state.manager.task = 0;
+    for request in [0, 7, 0x100] {
+        live.state.sound.as_mut().unwrap().pending_room = request;
+        assert_eq!(live.sound_loading(), Some(true));
+    }
+    live.state.sound.as_mut().unwrap().pending_room = -1;
+    for phase in [
+        BgmPhase::FadeOld,
+        BgmPhase::WaitRampAndStop,
+        BgmPhase::ReleaseOld,
+        BgmPhase::PreparePending,
+        BgmPhase::AwaitFile,
+        BgmPhase::AdmitPending,
+        BgmPhase::AwaitPlayedPublication,
+    ] {
+        live.state.phase = phase;
+        assert_eq!(live.sound_loading(), Some(true), "RadiSound+68 {phase:?}");
+    }
+    live.state.phase = BgmPhase::Idle;
+    assert_eq!(live.sound_loading(), Some(false));
+}
+
+#[test]
+fn readydata_completion_survives_same_sound_phase_room_admission_and_snapshot_restore() {
+    use crate::native_sound::{
+        NativeBankLoad, NativeSoundCommand, NativeSoundProfile, NativeSoundReceipt, RoomParameters,
+    };
+    let mut live = controller();
+    live.install_sound(NativeSoundProfile {
+        libsd_sha256: [0; 32],
+        driver_sha256: [[0; 32]; 3],
+        room_table_sha256: [0; 32],
+        rooms: [RoomParameters {
+            mode: 5,
+            depth: 0x1fff,
+            delay: 0,
+            feedback: 0,
+            distance_curve: [1, 126, 5000, -31072],
+        }; 8],
+    })
+    .unwrap();
+    let source = NativeBankLoad {
+        request: 1,
+        slot: 8,
+        kind: 5,
+        alias: 121,
+        content_sha256: [17; 32],
+    };
+    live.stage_sound_bank_load(source).unwrap();
+    live.request_room(0, origin(1, 0)).unwrap();
+    let queued = sound(&mut live, 1);
+    assert_eq!(queued.snapshot.manager.task, 4);
+    let serial = queued
+        .commands
+        .iter()
+        .find_map(|row| {
+            matches!(
+                row.command,
+                BgmSourceCommand::Sound(NativeSoundCommand::LoadBank { .. })
+            )
+            .then_some(row.serial)
+        })
+        .unwrap();
+    observe(
+        &mut live,
+        Default::default(),
+        Some(serial),
+        BgmReceiptKind::Sound(NativeSoundReceipt::LoadBank {
+            request: source.request,
+            slot: source.slot,
+            kind: source.kind,
+            alias: source.alias,
+            content_sha256: source.content_sha256,
+        }),
+    );
+    assert_eq!(
+        live.take_completed_sound_bank_load(),
+        None,
+        "Sync has not run"
+    );
+    let ready = live.snapshot();
+    let mut restored = controller();
+    restored.restore(&ready).unwrap();
+    for candidate in [&mut live, &mut restored] {
+        let step = sound(candidate, 2);
+        assert_eq!(step.snapshot.manager.task, 9, "room starts after bank Sync");
+        assert_eq!(
+            step.snapshot
+                .sound
+                .as_ref()
+                .unwrap()
+                .bank_transfer
+                .unwrap()
+                .stage,
+            4
+        );
+        step.snapshot.validate().unwrap();
+        let mut at_publication = controller();
+        at_publication.restore(&step.snapshot).unwrap();
+        assert_eq!(
+            at_publication.take_completed_sound_bank_load(),
+            Some(source)
+        );
+        assert_eq!(candidate.take_completed_sound_bank_load(), Some(source));
+        assert_eq!(candidate.take_completed_sound_bank_load(), None);
+        assert_eq!(candidate.snapshot(), at_publication.snapshot());
+        let mut invalid = step.snapshot;
+        invalid.manager.task = 4;
+        assert!(
+            invalid.validate().is_err(),
+            "completed latch no longer owns task4"
+        );
+    }
+    assert_eq!(live.snapshot(), restored.snapshot());
+}
+
 fn stage_start(controller: &mut BgmController, tick: u64, bank: i32, music: u32) -> BgmToken {
     controller
         .request(
@@ -807,6 +948,57 @@ fn bgm_control_reset_retires_old_tokens_without_accepting_their_prepared_receipt
 }
 
 #[test]
+fn bgm_control_reset_retains_sound_manager_and_replays_the_radi_room_request() {
+    use crate::native_sound::{NativeSoundProfile, RoomParameters};
+    let mut live = controller();
+    // This fixture qualifies the retained control law, not an IOP source body.
+    live.install_sound(NativeSoundProfile {
+        libsd_sha256: [0; 32],
+        driver_sha256: [[0; 32]; 3],
+        room_table_sha256: [0; 32],
+        rooms: [RoomParameters {
+            mode: 5,
+            depth: 0x1fff,
+            delay: 0,
+            feedback: 0,
+            distance_curve: [1, 126, 5000, -31072],
+        }; 8],
+    })
+    .unwrap();
+    let sound = live.state.sound.as_mut().unwrap();
+    sound.room = 3;
+    sound.play_gate = 1;
+    sound.speaker_mode = 3;
+    sound.bound_reverb = 0xbd;
+    sound.request_room(6);
+    let mut expected = sound.clone();
+    expected.pending_room = 0;
+    expected.play_gate = 0;
+    let reset = live.reset(origin(9, 0)).unwrap();
+    assert_eq!(reset.snapshot.sound.as_ref(), Some(&expected));
+
+    let mut restored = controller();
+    restored.restore(&reset.snapshot).unwrap();
+    for candidate in [&mut live, &mut restored] {
+        let next = candidate.run_sound(1.0, boundary(10)).unwrap();
+        assert_eq!(next.snapshot.sound.as_ref().unwrap().room, 0);
+        assert_eq!(next.snapshot.manager.task, 9);
+        assert!(next.commands.iter().any(|command| matches!(
+            &command.command,
+            BgmSourceCommand::Sound(crate::native_sound::NativeSoundCommand::SetReverb {
+                parameters: RoomParameters {
+                    mode: 5,
+                    depth: 0x1fff,
+                    ..
+                },
+                ..
+            })
+        )));
+    }
+    assert_eq!(live.snapshot(), restored.snapshot());
+}
+
+#[test]
 fn bgm_control_unsupported_reset_and_source_forms_do_not_partially_commit() {
     let mut controller = controller();
     stage_start(&mut controller, 1, 0, 6);
@@ -1049,6 +1241,7 @@ fn supplied_source_callbacks(
             BgmSourceCommand::Stop { token, .. } => (token, vec![BgmReceiptKind::SourceRetired]),
             BgmSourceCommand::SetRegister { .. } => continue,
             BgmSourceCommand::Push { .. } => panic!("authored Set/Play fixture never pushes"),
+            BgmSourceCommand::Sound(_) => panic!("music-only fixture has no sound driver"),
         };
         for kind in kinds {
             *serial += 1;

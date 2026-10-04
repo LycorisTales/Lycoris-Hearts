@@ -521,7 +521,7 @@ fn an_unattached_character_is_untouched_and_no_graph_is_built() -> io::Result<()
 }
 
 #[test]
-fn a_hidden_parent_never_folds_so_its_bones_stay_in_the_model_frame() -> io::Result<()> {
+fn a_hidden_parent_keeps_current_model_world_for_visible_children() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let parent = actor(&mut world.actors, 1142, 0)?;
     let child = actor(&mut world.actors, 4089, 0)?;
@@ -537,9 +537,11 @@ fn a_hidden_parent_never_folds_so_its_bones_stay_in_the_model_frame() -> io::Res
     };
     attach(&mut world, child, parent, name("HandBox_R"), false);
     world.run_actors(&mut assets, 1.0)?;
-    // The bone's own model-local offset, not the parent's world hand.
+    // USA SetCharaPosition28AE34 writes the model's local PRS while hidden;
+    // MakeMatrixEx2A8BD0 still follows its dirty hierarchy. Visibility does
+    // not replace the parent root with an initial identity display receipt.
     assert!(
-        close(placed(&world, child), [20.0, -75.0, 13.0]),
+        close(placed(&world, child), [-9616.0, -75.0, 1344.0]),
         "{:?}",
         placed(&world, child)
     );
@@ -557,7 +559,7 @@ fn a_hidden_parent_never_folds_so_its_bones_stay_in_the_model_frame() -> io::Res
     attach(&mut world, root_child, parent, [0u8; 16], false);
     world.run_actors(&mut assets, 1.0)?;
     assert!(
-        close(placed(&world, root_child), [5.0, -145.0, 21.0]),
+        close(placed(&world, root_child), [-9631.0, -145.0, 1352.0]),
         "{:?}",
         placed(&world, root_child)
     );
@@ -578,7 +580,7 @@ fn a_hidden_parent_never_folds_so_its_bones_stay_in_the_model_frame() -> io::Res
 }
 
 #[test]
-fn a_parent_hidden_after_it_folded_freezes_the_frame_its_children_ride() -> io::Result<()> {
+fn a_parent_hidden_after_it_folded_still_publishes_current_child_world() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let parent = actor(&mut world.actors, 1142, 0)?;
     let child = actor(&mut world.actors, 4089, 0)?;
@@ -593,18 +595,19 @@ fn a_parent_hidden_after_it_folded_freezes_the_frame_its_children_ride() -> io::
     world.run_actors(&mut assets, 1.0)?;
     assert!(close(placed(&world, child), [-9616.0, -75.0, 1344.0]));
 
-    // Hide it and move it: the hidden character's own local moves, the frame
-    // its child rides does not.
+    // SetNoRenderFlagWithChild28AD10 changes render bits, not model PRS or
+    // dirty flags. The visible child must follow an explicit parent setter
+    // even while the parent's old display receipt remains retained.
     world.actors.set_no_render_with_children(parent, true);
     if let Some(entry) = world.actors.get_mut(parent) {
         entry.render.no_render_with_child = true;
-        entry.placement.position = Vector3::new(0.0, 0.0, 0.0);
+        entry.set_local_position(Vector3::new(0.0, 0.0, 0.0));
     }
 
     world.actors.set_no_render_with_children(child, false);
     world.run_actors(&mut assets, 1.0)?;
     assert!(
-        close(placed(&world, child), [-9616.0, -75.0, 1344.0]),
+        close(placed(&world, child), [20.0, -75.0, 13.0]),
         "{:?}",
         placed(&world, child)
     );

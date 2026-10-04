@@ -30,6 +30,7 @@ struct Qualified {
     boot_revision: FileRevision,
     binding_hash: [u8; 32],
     native_init_hash: [u8; 32],
+    room_table: Arc<[u8]>,
 }
 pub(crate) struct BgmSourceFactory {
     path: PathBuf,
@@ -75,6 +76,7 @@ impl BgmSourceFactory {
             binding_sha.update(setter);
             let binding_hash = binding_sha.finish();
             let native_init_hash = work::hash(init);
+            let room_table: Arc<[u8]> = virtual_bytes(&boot, 0x146960, 128)?.to_vec().into();
             // Every selected kind and disk comes from the checked source row;
             // the numeric music->disk relation is not the source authority.
             for row in catalog.as_chunks::<4>().0 {
@@ -95,17 +97,40 @@ impl BgmSourceFactory {
                 boot_revision: revision,
                 binding_hash,
                 native_init_hash,
+                room_table,
             });
             self.attempted = true;
         }
         Ok(self.qualified.as_ref())
     }
-    pub(crate) fn service(&mut self) -> io::Result<Option<Arc<dyn BgmServicePort>>> {
+    pub(crate) fn service(
+        &mut self,
+        _source: &dyn AssetSource,
+        _secondary: bool,
+    ) -> io::Result<Option<Arc<dyn BgmServicePort>>> {
         if self.qualify()?.is_none() {
             return Ok(None);
         }
         Ok(Some(Arc::new(BgmService::new(
             QualifiedBgmInit::usa_small_ring(false),
+        )?)))
+    }
+    pub(crate) fn service_with_sound(
+        &mut self,
+        source: &dyn AssetSource,
+        secondary: bool,
+    ) -> io::Result<Option<Arc<dyn BgmServicePort>>> {
+        if self.qualify()?.is_none() {
+            return Ok(None);
+        }
+        let sound = super::native_sound_source::cold_work(
+            source,
+            &self.qualified.as_ref().unwrap().room_table,
+            secondary,
+        )?;
+        Ok(Some(Arc::new(BgmService::new_with_sound(
+            QualifiedBgmInit::usa_small_ring(false),
+            sound,
         )?)))
     }
     pub(crate) fn prepare(

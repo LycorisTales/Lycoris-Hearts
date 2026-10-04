@@ -19,6 +19,9 @@ fn owner() -> ModelColourState {
             node: i,
         };
         ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name,
             name_hash: native_name_hash(&name),
             object,

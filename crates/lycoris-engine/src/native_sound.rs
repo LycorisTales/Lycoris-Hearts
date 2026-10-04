@@ -1,0 +1,1269 @@
+//! USA EE sound administration and the source-owned IOP sound-work boundary.
+//!
+//! `CSoundManager::Sync` checks sixty EE administration rows, independently of
+//! Csd's forty-eight sequence slots. Completion comes from an admitted IOP
+//! query, never from a length estimate or an EE frame counter.
+use crate::{
+    bgm_service::BgmClockCredit,
+    world::audio::{SeParams, SpatialVolume},
+};
+use lycoris_core::sha256::Sha256;
+use std::{fmt, io, sync::Arc};
+
+pub const SE_ADMIN_ROWS: usize = 60;
+pub const SE_QUERY_ROWS: usize = 15;
+pub const SOUND_BANK_LIMIT: usize = 64 * 1024 * 1024;
+pub const SOUND_WORK_LIMIT: usize = 128 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoomParameters {
+    pub mode: i16,
+    pub depth: i16,
+    pub delay: i16,
+    pub feedback: i16,
+    /// Native LH, followed by CVT.S.W at USA12F644..12F6B4.
+    pub distance_curve: [i16; 4],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeSoundProfile {
+    pub libsd_sha256: [u8; 32],
+    /// Actual USA Csm_, Csd_, Csi_ witnesses, in load order.
+    pub driver_sha256: [[u8; 32]; 3],
+    pub rooms: [RoomParameters; 8],
+    pub room_table_sha256: [u8; 32],
+}
+
+// Actual USA libsd/Csm_/Csd_/Csi_ source witnesses, in load order.
+const USA_MODULE_HASHES: [[u8; 32]; 4] = [
+    [
+        0xd2, 0x6a, 0x8d, 0xcd, 0x12, 0x1f, 0xf4, 0xde, 0xd9, 0xc8, 0x19, 0xb7, 0x28, 0x64, 0xea,
+        0x7f, 0x4e, 0x72, 0x39, 0x32, 0xcc, 0x2e, 0xab, 0x1b, 0x4f, 0x0f, 0x1c, 0x93, 0xfa, 0xad,
+        0x43, 0xef,
+    ],
+    [
+        0x09, 0xd4, 0xda, 0xf8, 0x8a, 0x61, 0xd2, 0x75, 0x6a, 0x8f, 0x93, 0xcd, 0x2e, 0x1b, 0xe4,
+        0x93, 0x0f, 0x55, 0xd3, 0xba, 0x6d, 0x59, 0xd9, 0x2d, 0x52, 0xaa, 0x1a, 0x17, 0xdf, 0x48,
+        0x35, 0xa7,
+    ],
+    [
+        0x63, 0xbc, 0xcc, 0xc0, 0x75, 0xf4, 0x0b, 0x2a, 0xca, 0x48, 0x56, 0x35, 0x5f, 0x2f, 0xbf,
+        0xee, 0x7c, 0x7c, 0xcf, 0x4c, 0x41, 0x54, 0xf4, 0xbf, 0x10, 0x89, 0xda, 0xbb, 0x68, 0x21,
+        0xa5, 0x0c,
+    ],
+    [
+        0xda, 0x50, 0x85, 0x80, 0xb8, 0x9f, 0x62, 0xff, 0xee, 0x70, 0x37, 0xb2, 0x6e, 0x21, 0x08,
+        0x6e, 0x19, 0x44, 0xcf, 0x8a, 0xa4, 0x8f, 0x21, 0xcb, 0x80, 0xb7, 0x96, 0x58, 0x05, 0x03,
+        0xc2, 0xe5,
+    ],
+];
+
+impl NativeSoundProfile {
+    pub fn from_usa(room_table: &[u8], modules: [&[u8]; 4]) -> io::Result<Self> {
+        let expected_hashes = USA_MODULE_HASHES;
+        let expected_sizes = [28661, 37605, 30725, 5717];
+        if room_table.len() != 128
+            || modules.iter().enumerate().any(|(i, bytes)| {
+                bytes.len() != expected_sizes[i]
+                    || lycoris_formats::sac::work::hash(bytes) != expected_hashes[i]
+            })
+        {
+            return Err(invalid(
+                "native sound requires the qualified USA room table and libsd",
+            ));
+        }
+        let expected = [
+            [5, 0x1fff, 0, 0, 1, 126, 5000, -31072],
+            [1, 0x1fff, 0, 0, 1, 126, 1000, 20000],
+            [2, 0x1fff, 0, 0, 1, 126, 1000, 20000],
+            [3, 0x2fff, 0, 0, 1, 126, 1000, 15000],
+            [4, 0x3fff, 0, 0, 1, 126, 500, 10000],
+            [5, 0x2fff, 0, 0, 40, 126, 1, 20000],
+            [5, 0x4fff, 0, 0, 60, 126, 1, 10000],
+            [6, 0x3fff, 0, 0, 50, 126, 1, 10000],
+        ];
+        let mut rooms = [RoomParameters {
+            mode: 0,
+            depth: 0,
+            delay: 0,
+            feedback: 0,
+            distance_curve: [0; 4],
+        }; 8];
+        for (index, row) in room_table.as_chunks::<16>().0.iter().enumerate() {
+            let fields: [i16; 8] =
+                std::array::from_fn(|i| i16::from_le_bytes([row[i * 2], row[i * 2 + 1]]));
+            if fields != expected[index] {
+                return Err(invalid("USA146960 sound-room table identity mismatch"));
+            }
+            rooms[index] = RoomParameters {
+                mode: fields[0],
+                depth: fields[1],
+                delay: fields[2],
+                feedback: fields[3],
+                distance_curve: [fields[4], fields[5], fields[6], fields[7]],
+            };
+        }
+        let mut sha = Sha256::new();
+        sha.update(room_table);
+        Ok(Self {
+            libsd_sha256: expected_hashes[0],
+            driver_sha256: [expected_hashes[1], expected_hashes[2], expected_hashes[3]],
+            rooms,
+            room_table_sha256: sha.finish(),
+        })
+    }
+
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        for hash in [self.libsd_sha256, self.room_table_sha256]
+            .into_iter()
+            .chain(self.driver_sha256)
+        {
+            for part in hash.as_chunks::<4>().0 {
+                word(u32::from_le_bytes(*part));
+            }
+        }
+        for room in self.rooms {
+            for field in [room.mode, room.depth, room.delay, room.feedback]
+                .into_iter()
+                .chain(room.distance_curve)
+            {
+                word(field as u32);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NativeSoundBankAdmission {
+    pub slot: i32,
+    pub kind: u8,
+    pub alias: u32,
+    pub content_sha256: [u8; 32],
+    pub bytes: Arc<Vec<u8>>,
+    pub vocal: Option<NativeVocalBank>,
+    pub alternate: Option<NativeVocalBank>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NativeVocalBank {
+    pub content_sha256: [u8; 32],
+    pub bytes: Arc<Vec<u8>>,
+    /// Empty selects a complete dialogue container; otherwise only the
+    /// classified primary vocal programs replace the original bank's zones.
+    pub programs: Arc<[u16]>,
+}
+
+impl NativeSoundBankAdmission {
+    pub fn validate(&self) -> io::Result<()> {
+        if self.bytes.is_empty()
+            || self.bytes.len() > SOUND_BANK_LIMIT
+            || !matches!(self.slot, -3..=9)
+        {
+            return Err(invalid(
+                "native sound-bank admission exceeds its source domain",
+            ));
+        }
+        let mut sha = Sha256::new();
+        sha.update(&self.bytes);
+        if sha.finish() != self.content_sha256 {
+            return Err(invalid("native sound-bank content identity mismatch"));
+        }
+        for vocal in self.vocal.iter().chain(self.alternate.iter()) {
+            if vocal.bytes.is_empty()
+                || vocal.bytes.len() > SOUND_BANK_LIMIT
+                || vocal.programs.len() > 4
+                || lycoris_formats::sac::work::hash(&vocal.bytes) != vocal.content_sha256
+            {
+                return Err(invalid(
+                    "native vocal substitution exceeds its source identity or bound",
+                ));
+            }
+        }
+        if self.alternate.is_some() && self.kind != 3 {
+            return Err(invalid("secondary sound source selects dialogue only"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeSePlay {
+    pub bank: i32,
+    pub id: u32,
+    pub packed: u32,
+    pub positional: bool,
+    pub spatial: Option<SpatialVolume>,
+    pub params: SeParams,
+    /// Play RPC word7: bit7 locks the spatial send, low7 is Csm's split.
+    pub reverb: u8,
+}
+
+/// Exact immutable source for LoadSoundData12EB50. Preparation alone does
+/// not retire the ReadyData queue; an admitted source credit must select it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeBankLoad {
+    pub request: u64,
+    pub slot: i32,
+    pub kind: u8,
+    pub alias: u32,
+    pub content_sha256: [u8; 32],
+}
+
+impl NativeBankLoad {
+    pub fn validate(self) -> io::Result<()> {
+        if self.request == 0 || !(1..=8).contains(&self.slot) || self.kind > 5 {
+            return Err(invalid("native bank load identity is invalid"));
+        }
+        Ok(())
+    }
+    fn fold_digest(self, word: &mut dyn FnMut(u32)) {
+        fold64(self.request, word);
+        word(self.slot as u32);
+        word(u32::from(self.kind));
+        word(self.alias);
+        for bytes in self.content_sha256.as_chunks::<4>().0 {
+            word(u32::from_le_bytes(*bytes));
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeBankTransfer {
+    pub source: NativeBankLoad,
+    /// 1 waiting for manager idle; 2 queued; 3 actual source completion;
+    /// 4 native Sync retired task4, awaiting RadiSound's count/DC publication.
+    pub stage: u8,
+}
+
+/// Writes actually made to SPU2 by Csm/libsd, at an admitted IOP wake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeReverbWrite {
+    SetEffectAttr {
+        mode: u32,
+        depth: [i16; 2],
+        delay: u32,
+        feedback: u32,
+    },
+    OutputLevel([i16; 2]),
+    Enable(bool),
+    ClearWorkArea {
+        mode: u8,
+    },
+    ClearWorkRange {
+        offset: u32,
+        halfwords: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StampedNativeReverbWrite {
+    pub iop_frame: u64,
+    pub service_serial: u64,
+    /// Exact cut within this 800-frame native credit, including a DMA callback.
+    pub sample_offset: u16,
+    pub core: u8,
+    pub write: NativeReverbWrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeSoundCommand {
+    Play {
+        admin: u64,
+        request: NativeSePlay,
+    },
+    Stop {
+        handle: i32,
+        fade: u16,
+    },
+    Stack {
+        handle: i32,
+        pushed: bool,
+        fade: u16,
+    },
+    Spatial(SpatialVolume),
+    /// Source IsPlayIop2 request: at most fifteen actual admitted rows.
+    Query {
+        request: u64,
+        rows: Vec<(u64, i32)>,
+    },
+    SetReverb {
+        request: u64,
+        parameters: RoomParameters,
+    },
+    QueryReverb {
+        request: u64,
+    },
+    /// Csm F000 writes the complete low byte to its speaker-mode field.
+    Speaker {
+        mode: u8,
+    },
+    LoadBank {
+        request: u64,
+        slot: i32,
+        kind: u8,
+        alias: u32,
+        content_sha256: [u8; 32],
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeSoundReceipt {
+    Play {
+        admin: u64,
+        handle: Option<i32>,
+    },
+    Query {
+        request: u64,
+        rows: Vec<(u64, bool)>,
+    },
+    SetReverb {
+        request: u64,
+        accepted: bool,
+    },
+    QueryReverb {
+        request: u64,
+        ready: bool,
+    },
+    /// Qualified body/selection completion, not an elapsed SIF DMA estimate.
+    LoadBank {
+        request: u64,
+        slot: i32,
+        kind: u8,
+        alias: u32,
+        content_sha256: [u8; 32],
+    },
+    Unsupported {
+        finding: String,
+        detail: String,
+    },
+}
+
+/// Genuine SPU2 output from one accepted native sound credit. Silence and
+/// reverb tails still own all 800 hardware frames; they are not a missing DMA.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeSoundPcm {
+    pub ee_tick: u64,
+    pub iop_frame: u64,
+    pub service_serial: u64,
+    pub pcm: Arc<[[i16; 2]]>,
+    pub sha256: [u8; 32],
+    pub alternate_pcm: Option<Arc<[[i16; 2]]>>,
+    pub alternate_sha256: Option<[u8; 32]>,
+    pub sounding_se: u8,
+    pub sounding_voice: u8,
+    pub writes: Arc<[StampedNativeReverbWrite]>,
+}
+
+impl NativeSoundPcm {
+    pub fn validate(&self) -> io::Result<()> {
+        if self.service_serial == 0
+            || self.iop_frame == 0
+            || self.pcm.len() != 800
+            || self.sounding_se.saturating_add(self.sounding_voice) > 48
+            || self.writes.len() > 512
+            || self.sha256 != lycoris_formats::sac::work::pcm_hash(&self.pcm)
+        {
+            return Err(invalid(
+                "native sound output exceeds its exact source credit",
+            ));
+        }
+        if self
+            .alternate_pcm
+            .as_ref()
+            .map(|pcm| lycoris_formats::sac::work::pcm_hash(pcm))
+            != self.alternate_sha256
+            || self
+                .alternate_pcm
+                .as_ref()
+                .is_some_and(|pcm| pcm.len() != 800)
+        {
+            return Err(invalid(
+                "native alternate sound output lost its credited PCM identity",
+            ));
+        }
+        let mut cut = 0;
+        for write in self.writes.iter() {
+            if write.iop_frame != self.iop_frame
+                || write.service_serial != self.service_serial
+                || write.core > 1
+                || write.sample_offset > 800
+                || write.sample_offset < cut
+            {
+                return Err(invalid(
+                    "native reverb write is outside its ordered source credit",
+                ));
+            }
+            cut = write.sample_offset;
+        }
+        Ok(())
+    }
+    pub fn retained_bytes(&self) -> usize {
+        self.pcm.len() * 4
+            + self.alternate_pcm.as_ref().map_or(0, |pcm| pcm.len() * 4)
+            + self.writes.len() * std::mem::size_of::<StampedNativeReverbWrite>()
+    }
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        for value in [self.ee_tick, self.iop_frame, self.service_serial] {
+            fold64(value, word);
+        }
+        for part in self.sha256.as_chunks::<4>().0 {
+            word(u32::from_le_bytes(*part));
+        }
+        word(u32::from(self.sounding_se));
+        word(u32::from(self.alternate_sha256.is_some()));
+        if let Some(hash) = self.alternate_sha256 {
+            for part in hash.as_chunks::<4>().0 {
+                word(u32::from_le_bytes(*part));
+            }
+        }
+        word(u32::from(self.sounding_voice));
+        word(self.writes.len() as u32);
+        for write in self.writes.iter() {
+            write.fold_digest(word);
+        }
+    }
+}
+
+pub struct NativeSoundStep {
+    pub next: Arc<dyn NativeSoundWork>,
+    pub receipts: Vec<(u64, NativeSoundReceipt)>,
+    pub output: NativeSoundPcm,
+}
+
+/// Immutable checkpoint of the audio crate's genuine Csd/Csm/voice driver.
+/// Advancing clones its numeric state and consumes an existing clock credit;
+/// mutable provider caches and devices cannot influence this result.
+pub trait NativeSoundWork: fmt::Debug + Send + Sync {
+    fn profile(&self) -> &NativeSoundProfile;
+    fn iop_frame(&self) -> u64;
+    fn bank_prepared(&self, request: NativeSePlay) -> bool;
+    /// ReadyData commands can arrive on held credits before immutable bank
+    /// preparation. Their original identity remains a joined source demand.
+    fn pending_bank_load_demands(&self) -> Vec<NativeBankLoad> {
+        Vec::new()
+    }
+    /// Retained Play RPCs whose immutable source bank has not been admitted.
+    /// Preparing a bank does not advance a voice, callback, or IOP clock.
+    fn pending_bank_demands(&self) -> Vec<NativeSePlay> {
+        Vec::new()
+    }
+    fn bind_bank(
+        &self,
+        admission: &NativeSoundBankAdmission,
+    ) -> io::Result<Arc<dyn NativeSoundWork>>;
+    fn advance(
+        &self,
+        credit: &BgmClockCredit,
+        commands: &[(u64, NativeSoundCommand)],
+    ) -> io::Result<NativeSoundStep>;
+    fn fold_digest(&self, word: &mut dyn FnMut(u32));
+    fn retained_bytes(&self) -> usize;
+    fn validate(&self) -> io::Result<()>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeAdminRow {
+    pub admin: u64,
+    pub native_index: u32,
+    /// Actual physical bank byte returned by GetSEInfo, distinct from packed identity.
+    pub bank: i32,
+    /// Retained binding identity until the actual native completion query retires this row.
+    pub spatial_token: Option<u64>,
+    pub packed: u32,
+    pub handle: Option<i32>,
+    /// +2: stop requested before the asynchronous Play callback.
+    pub stop_pending: bool,
+    pub stop_fade: u16,
+    /// Native administration+1C; Push/Pop are per started incarnation.
+    pub pushed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeQuery {
+    pub request: u64,
+    pub rows: Vec<(u64, i32)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeSoundControl {
+    pub profile: NativeSoundProfile,
+    /// RadiSound+E0: -1 idle, 0x100 accepted/waiting, otherwise requested room.
+    pub pending_room: i32,
+    /// Manager+354/+355, constructor room FF.
+    pub room: u8,
+    pub room_stage: u8,
+    pub distance_curve: [i16; 4],
+    pub rows: [Option<SeAdminRow>; SE_ADMIN_ROWS],
+    /// Manager+451 resides in USA gBios BSS and survives hidden-source plays.
+    pub bound_reverb: u8,
+    /// CRadiSound+E9 suppresses only new Play, not existing voices or DSP.
+    pub play_gate: u8,
+    /// Selected speaker byte, mirrored into Csm by an ordered source command.
+    pub speaker_mode: u8,
+    pub allocation_cursor: u8,
+    pub query_cursor: u8,
+    pub next_native_index: u32,
+    pub next_identity: u64,
+    pub pending_query: Option<SeQuery>,
+    pub reverb_request: Option<u64>,
+    pub reverb_admitted: bool,
+    pub reverb_reply: Option<bool>,
+    pub bank_transfer: Option<NativeBankTransfer>,
+}
+
+impl NativeSoundControl {
+    pub fn new(profile: NativeSoundProfile) -> Self {
+        Self {
+            profile,
+            pending_room: -1,
+            room: 0xff,
+            room_stage: 0,
+            // Constructor1315F0..FC, before a room changes these floats.
+            distance_curve: [1, 126, 100, 2500],
+            bound_reverb: 0,
+            play_gate: 0,
+            // USA Csm Init409C clears6A40..6D3B, including speaker6A8C.
+            speaker_mode: 0,
+            rows: [None; SE_ADMIN_ROWS],
+            allocation_cursor: 0,
+            query_cursor: 0,
+            next_native_index: 0,
+            next_identity: 1,
+            pending_query: None,
+            reverb_request: None,
+            reverb_admitted: false,
+            reverb_reply: None,
+            bank_transfer: None,
+        }
+    }
+    pub fn request_room(&mut self, argument: u8) {
+        self.pending_room = i32::from(argument & 15);
+    }
+    /// ResetSoundSystem2DF1BC/1DC resets RadiSound's request and new-play
+    /// gate. The separate CSoundManager administration and current reverb
+    /// operation survive, as do the source driver's voices and effect RAM.
+    /// USA2DF2C4..D0 clears D8 and frees DC before ReadyData admission.
+    pub fn reset_radi_sound(&mut self) {
+        self.pending_room = 0;
+        self.play_gate = 0;
+        if self
+            .bank_transfer
+            .is_some_and(|transfer| transfer.stage == 1)
+        {
+            self.bank_transfer = None;
+        }
+    }
+    pub fn set_speaker_mode(&mut self, mode: u8) -> Vec<NativeSoundCommand> {
+        if self.speaker_mode == mode {
+            return Vec::new();
+        }
+        self.speaker_mode = mode;
+        vec![NativeSoundCommand::Speaker { mode }]
+    }
+    pub fn stage_bank_load(&mut self, source: NativeBankLoad) -> io::Result<bool> {
+        source.validate()?;
+        if let Some(transfer) = self.bank_transfer {
+            return Ok(transfer.source == source);
+        }
+        self.bank_transfer = Some(NativeBankTransfer { source, stage: 1 });
+        Ok(true)
+    }
+    /// Native task4 clears only after CSound's exact ReadyData source retires.
+    /// The portable source service supplies that completion at a credited
+    /// binding boundary; this does not claim physical SIF transfer timing.
+    pub fn sync_bank_load(&mut self, manager_task: &mut u8) -> Vec<NativeSoundCommand> {
+        let Some(transfer) = self.bank_transfer.as_mut() else {
+            return Vec::new();
+        };
+        if transfer.stage == 1 && *manager_task == 0 {
+            *manager_task = 4;
+            transfer.stage = 2;
+            let source = transfer.source;
+            return vec![NativeSoundCommand::LoadBank {
+                request: source.request,
+                slot: source.slot,
+                kind: source.kind,
+                alias: source.alias,
+                content_sha256: source.content_sha256,
+            }];
+        }
+        if transfer.stage == 3 && *manager_task == 4 {
+            *manager_task = 0;
+            // Run2DDE10..5C publishes count/DC before room admission2DDE60.
+            // Keep that completion even if the following SetRoom starts task9.
+            transfer.stage = 4;
+        }
+        Vec::new()
+    }
+    pub fn take_completed_bank_load(&mut self) -> Option<NativeBankLoad> {
+        let transfer = self.bank_transfer?;
+        if transfer.stage != 4 {
+            return None;
+        }
+        self.bank_transfer = None;
+        Some(transfer.source)
+    }
+    fn identity(&mut self) -> io::Result<u64> {
+        let value = self.next_identity;
+        self.next_identity = value
+            .checked_add(1)
+            .ok_or_else(|| invalid("native sound identity overflow"))?;
+        Ok(value)
+    }
+    pub fn play(
+        &mut self,
+        request: NativeSePlay,
+        manager_task: u8,
+        disabled: bool,
+    ) -> io::Result<(bool, Vec<NativeSoundCommand>)> {
+        if disabled {
+            return Ok((true, Vec::new()));
+        }
+        if manager_task == 9 || self.play_gate == 1 {
+            return Ok((false, Vec::new()));
+        }
+        let mut selected = None;
+        for _ in 0..SE_ADMIN_ROWS {
+            let index = usize::from(self.allocation_cursor);
+            self.allocation_cursor = ((index + 1) % SE_ADMIN_ROWS) as u8;
+            if self.rows[index].is_none() {
+                selected = Some(index);
+                break;
+            }
+        }
+        let Some(index) = selected else {
+            return Ok((false, Vec::new()));
+        };
+        while self
+            .rows
+            .iter()
+            .flatten()
+            .any(|row| row.native_index == self.next_native_index)
+        {
+            self.next_native_index = self.next_native_index.wrapping_add(1) & 0x7fff_ffff;
+        }
+        let admin = self.identity()?;
+        self.rows[index] = Some(SeAdminRow {
+            admin,
+            native_index: self.next_native_index,
+            bank: request.bank,
+            spatial_token: request.spatial.map(|volume| volume.token),
+            packed: request.packed | 0x8000_0000,
+            handle: None,
+            stop_pending: false,
+            stop_fade: 0,
+            pushed: false,
+        });
+        self.next_native_index = self.next_native_index.wrapping_add(1) & 0x7fff_ffff;
+        Ok((true, vec![NativeSoundCommand::Play { admin, request }]))
+    }
+    pub fn stop(&mut self, key: u32, mask: u32, fade: u16) -> Vec<NativeSoundCommand> {
+        let mut commands = Vec::new();
+        for row in self
+            .rows
+            .iter_mut()
+            .flatten()
+            .filter(|row| row.packed & mask == key)
+        {
+            if let Some(handle) = row.handle {
+                commands.push(NativeSoundCommand::Stop { handle, fade });
+            } else {
+                row.stop_pending = true;
+                row.stop_fade = fade;
+            }
+        }
+        commands
+    }
+    /// USA2DE150 compares GetSEInfo's bank byte before FadeoutSEIndex.
+    pub fn stop_bank(&mut self, bank: i32, fade: u16) -> Vec<NativeSoundCommand> {
+        let mut commands = Vec::new();
+        for row in self
+            .rows
+            .iter_mut()
+            .flatten()
+            .filter(|row| row.bank == bank)
+        {
+            if let Some(handle) = row.handle {
+                commands.push(NativeSoundCommand::Stop { handle, fade });
+            } else {
+                row.stop_pending = true;
+                row.stop_fade = fade;
+            }
+        }
+        commands
+    }
+    pub fn stack(&mut self, pushed: bool, fade: u16) -> Vec<NativeSoundCommand> {
+        let mut commands = Vec::new();
+        for row in self.rows.iter_mut().flatten() {
+            if let Some(handle) = row.handle
+                && row.pushed != pushed
+                && (!pushed || ((row.packed >> 28) & 7) != 5)
+            {
+                row.pushed = pushed;
+                commands.push(NativeSoundCommand::Stack {
+                    handle,
+                    pushed,
+                    fade,
+                });
+            }
+        }
+        commands
+    }
+    pub fn observe(&mut self, receipt: &NativeSoundReceipt) -> io::Result<Vec<NativeSoundCommand>> {
+        match receipt {
+            NativeSoundReceipt::Play { admin, handle } => {
+                let index = self
+                    .rows
+                    .iter()
+                    .position(|row| row.is_some_and(|row| row.admin == *admin))
+                    .ok_or_else(|| {
+                        invalid("SE Play callback has no retained administration row")
+                    })?;
+                let row = self
+                    .rows
+                    .get_mut(index)
+                    .and_then(Option::as_mut)
+                    .ok_or_else(|| {
+                        invalid("SE Play callback has no retained administration row")
+                    })?;
+                if row.handle.is_some() {
+                    return Err(invalid("duplicate SE Play callback"));
+                }
+                if let Some(handle) = handle {
+                    row.handle = Some(*handle);
+                    if row.stop_pending {
+                        let command = NativeSoundCommand::Stop {
+                            handle: *handle,
+                            fade: row.stop_fade,
+                        };
+                        // USA12EF50/58 retires the EE row on the pending Stop path.
+                        self.rows[index] = None;
+                        return Ok(vec![command]);
+                    }
+                } else {
+                    self.rows[index] = None;
+                }
+            }
+            NativeSoundReceipt::Query { request, rows } => {
+                if self.pending_query.as_ref().is_none_or(|query| {
+                    query.request != *request
+                        || query.rows.len() != rows.len()
+                        || query
+                            .rows
+                            .iter()
+                            .zip(rows)
+                            .any(|(expected, actual)| expected.0 != actual.0)
+                }) || rows.len() > SE_QUERY_ROWS
+                {
+                    return Err(invalid("SE completion query has no matching bounded owner"));
+                }
+                for (admin, playing) in rows {
+                    if !playing
+                        && let Some(index) = self
+                            .rows
+                            .iter()
+                            .position(|row| row.is_some_and(|row| row.admin == *admin))
+                    {
+                        self.rows[index] = None;
+                    }
+                }
+                self.pending_query = None;
+            }
+            NativeSoundReceipt::SetReverb { request, accepted } => {
+                if self.reverb_request != Some(*request) {
+                    return Err(invalid("room admission receipt has no owner"));
+                }
+                self.reverb_admitted = *accepted;
+                if !accepted {
+                    self.room_stage = 0;
+                    self.reverb_request = None;
+                }
+            }
+            NativeSoundReceipt::QueryReverb { request, ready } => {
+                if self.reverb_request != Some(*request) {
+                    return Err(invalid("room completion receipt has no owner"));
+                }
+                self.reverb_reply = Some(*ready);
+            }
+            NativeSoundReceipt::LoadBank {
+                request,
+                slot,
+                kind,
+                alias,
+                content_sha256,
+            } => {
+                let source = NativeBankLoad {
+                    request: *request,
+                    slot: *slot,
+                    kind: *kind,
+                    alias: *alias,
+                    content_sha256: *content_sha256,
+                };
+                let transfer = self
+                    .bank_transfer
+                    .as_mut()
+                    .ok_or_else(|| invalid("bank completion has no retained ReadyData owner"))?;
+                if transfer.stage != 2 || transfer.source != source {
+                    return Err(invalid(
+                        "bank completion does not match its ReadyData source",
+                    ));
+                }
+                transfer.stage = 3;
+            }
+            NativeSoundReceipt::Unsupported { .. } => {}
+        }
+        Ok(Vec::new())
+    }
+
+    /// The task9 portion of Sync, before its ordinary fifteen-row query tail.
+    pub fn sync_room(&mut self, manager_task: &mut u8) -> io::Result<Vec<NativeSoundCommand>> {
+        let mut commands = Vec::new();
+        if *manager_task == 9 {
+            match self.room_stage {
+                0 if self.rows.iter().all(Option::is_none) => {
+                    let parameters =
+                        *self
+                            .profile
+                            .rooms
+                            .get(usize::from(self.room))
+                            .ok_or_else(|| {
+                                invalid(
+                                    "native room request indexes outside the qualified USA table",
+                                )
+                            })?;
+                    let request = self.identity()?;
+                    self.reverb_request = Some(request);
+                    self.reverb_admitted = false;
+                    self.reverb_reply = None;
+                    self.distance_curve = parameters.distance_curve;
+                    self.room_stage = 1;
+                    commands.push(NativeSoundCommand::SetReverb {
+                        request,
+                        parameters,
+                    });
+                }
+                1 if self.reverb_admitted => {
+                    let request = self
+                        .reverb_request
+                        .ok_or_else(|| invalid("native room query has no admitted request"))?;
+                    self.room_stage = 2;
+                    commands.push(NativeSoundCommand::QueryReverb { request });
+                }
+                2 => {
+                    if let Some(ready) = self.reverb_reply.take() {
+                        if ready {
+                            *manager_task = 0;
+                        } else {
+                            self.room_stage = 0;
+                            self.reverb_request = None;
+                        }
+                    }
+                }
+                0 | 1 => {}
+                _ => {
+                    return Err(invalid(
+                        "native room substate exceeds the qualified task9 domain",
+                    ));
+                }
+            }
+        }
+        if self.pending_query.is_none() {
+            let mut rows = Vec::new();
+            // Sync12F8C4 loads +334, but never writes it. The scan advances
+            // only its local register; recurring queries start at the same row.
+            let mut cursor = usize::from(self.query_cursor);
+            for _ in 0..SE_ADMIN_ROWS {
+                let index = cursor;
+                cursor = (index + 1) % SE_ADMIN_ROWS;
+                if let Some(row) = self.rows[index]
+                    && let Some(handle) = row.handle
+                {
+                    rows.push((row.admin, handle));
+                    if rows.len() == SE_QUERY_ROWS {
+                        break;
+                    }
+                }
+            }
+            if !rows.is_empty() {
+                let request = self.identity()?;
+                self.pending_query = Some(SeQuery {
+                    request,
+                    rows: rows.clone(),
+                });
+                commands.push(NativeSoundCommand::Query { request, rows });
+            }
+        }
+        Ok(commands)
+    }
+
+    /// RadiSoundRun2DDE60. SetRoom is attempted after the music control stage.
+    pub fn run_room(
+        &mut self,
+        manager_task: &mut u8,
+        manager_busy: bool,
+        disabled: bool,
+    ) -> io::Result<Vec<NativeSoundCommand>> {
+        if self.pending_room < 0 {
+            return self.sync_room(manager_task);
+        }
+        if self.pending_room == 0x100 {
+            let commands = self.sync_room(manager_task)?;
+            if *manager_task == 0 {
+                self.pending_room = -1;
+            }
+            return Ok(commands);
+        }
+        if *manager_task != 0 || manager_busy {
+            return Ok(Vec::new());
+        }
+        let room = self.pending_room as u8;
+        if room != self.room && !disabled {
+            self.room = room;
+            self.room_stage = 0;
+            self.reverb_request = None;
+            self.reverb_admitted = false;
+            self.reverb_reply = None;
+            *manager_task = 9;
+        }
+        let mut commands = self.sync_room(manager_task)?;
+        if *manager_task == 9 {
+            commands.extend(self.stop(0, 0, 0));
+        }
+        self.pending_room = 0x100;
+        Ok(commands)
+    }
+
+    pub fn validate(&self) -> io::Result<()> {
+        if let Some(transfer) = self.bank_transfer {
+            transfer.source.validate()?;
+            if !(1..=4).contains(&transfer.stage) {
+                return Err(invalid("native bank transfer stage is invalid"));
+            }
+        }
+        if self.next_identity == 0
+            || self.room_stage > 2
+            || usize::from(self.allocation_cursor) >= SE_ADMIN_ROWS
+            || usize::from(self.query_cursor) >= SE_ADMIN_ROWS
+            || self.next_native_index > 0x7fff_ffff
+            || !matches!(self.pending_room, -1 | 0..=15 | 0x100)
+            || (self.room != 0xff && self.room > 15)
+        {
+            return Err(invalid("native sound administration cursors are invalid"));
+        }
+        for (index, row) in self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| row.map(|row| (i, row)))
+        {
+            if row.admin == 0
+                || row.admin >= self.next_identity
+                || !matches!(row.bank, -3..=8)
+                || self.rows[..index]
+                    .iter()
+                    .flatten()
+                    .any(|prior| prior.admin == row.admin || prior.native_index == row.native_index)
+            {
+                return Err(invalid(
+                    "native sound administration row identities are invalid",
+                ));
+            }
+        }
+        Ok(())
+    }
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.pending_query.as_ref().map_or(0, |query| {
+                query.rows.capacity() * std::mem::size_of::<(u64, i32)>()
+            })
+    }
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        self.profile.fold_digest(word);
+        for field in [
+            self.pending_room as u32,
+            u32::from(self.room),
+            u32::from(self.room_stage),
+            u32::from(self.allocation_cursor),
+            u32::from(self.query_cursor),
+            self.next_native_index,
+        ] {
+            word(field);
+        }
+        for field in self.distance_curve {
+            word(field as u32);
+        }
+        word(u32::from(self.bound_reverb));
+        word(u32::from(self.play_gate));
+        word(u32::from(self.speaker_mode));
+        fold64(self.next_identity, word);
+        word(u32::from(self.pending_query.is_some()));
+        if let Some(query) = &self.pending_query {
+            fold64(query.request, word);
+            word(query.rows.len() as u32);
+            for (admin, handle) in &query.rows {
+                fold64(*admin, word);
+                word(*handle as u32);
+            }
+        }
+        word(u32::from(self.reverb_request.is_some()));
+        if let Some(value) = self.reverb_request {
+            fold64(value, word);
+        }
+        word(u32::from(self.reverb_admitted));
+        word(self.reverb_reply.map_or(2, u32::from));
+        word(u32::from(self.bank_transfer.is_some()));
+        if let Some(transfer) = self.bank_transfer {
+            transfer.source.fold_digest(word);
+            word(u32::from(transfer.stage));
+        }
+        for row in self.rows {
+            word(u32::from(row.is_some()));
+            if let Some(row) = row {
+                fold64(row.admin, word);
+                word(row.native_index);
+                word(row.bank as u32);
+                word(u32::from(row.spatial_token.is_some()));
+                if let Some(token) = row.spatial_token {
+                    fold64(token, word);
+                }
+                word(row.packed);
+                word(u32::from(row.handle.is_some()));
+                if let Some(handle) = row.handle {
+                    word(handle as u32);
+                }
+                word(u32::from(row.stop_pending));
+                word(u32::from(row.stop_fade));
+                word(u32::from(row.pushed));
+            }
+        }
+    }
+}
+
+impl StampedNativeReverbWrite {
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        fold64(self.iop_frame, word);
+        fold64(self.service_serial, word);
+        word(u32::from(self.sample_offset));
+        word(u32::from(self.core));
+        match self.write {
+            NativeReverbWrite::SetEffectAttr {
+                mode,
+                depth,
+                delay,
+                feedback,
+            } => {
+                word(0);
+                word(mode);
+                word(depth[0] as u32);
+                word(depth[1] as u32);
+                word(delay);
+                word(feedback);
+            }
+            NativeReverbWrite::OutputLevel(depth) => {
+                word(1);
+                word(depth[0] as u32);
+                word(depth[1] as u32);
+            }
+            NativeReverbWrite::Enable(value) => {
+                word(2);
+                word(u32::from(value));
+            }
+            NativeReverbWrite::ClearWorkArea { mode } => {
+                word(3);
+                word(u32::from(mode));
+            }
+            NativeReverbWrite::ClearWorkRange { offset, halfwords } => {
+                word(4);
+                word(offset);
+                word(halfwords);
+            }
+        }
+    }
+}
+impl NativeSoundCommand {
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        match self {
+            Self::Play { admin, request } => {
+                word(0);
+                fold64(*admin, word);
+                word(request.bank as u32);
+                word(request.id);
+                word(request.packed);
+                word(u32::from(request.positional));
+                fold_spatial(request.spatial, word);
+                word(request.params.p5 as u32);
+                word(u32::from(request.params.p6));
+                word(u32::from(request.params.p7));
+                word(request.params.p8 as u32);
+                word(u32::from(request.reverb));
+            }
+            Self::Stop { handle, fade } => {
+                word(1);
+                word(*handle as u32);
+                word(u32::from(*fade));
+            }
+            Self::Stack {
+                handle,
+                pushed,
+                fade,
+            } => {
+                word(2);
+                word(*handle as u32);
+                word(u32::from(*pushed));
+                word(u32::from(*fade));
+            }
+            Self::Spatial(value) => {
+                word(3);
+                fold_spatial(Some(*value), word);
+            }
+            Self::Query { request, rows } => {
+                word(4);
+                fold64(*request, word);
+                word(rows.len() as u32);
+                for (admin, handle) in rows {
+                    fold64(*admin, word);
+                    word(*handle as u32);
+                }
+            }
+            Self::SetReverb {
+                request,
+                parameters,
+            } => {
+                word(5);
+                fold64(*request, word);
+                for value in [
+                    parameters.mode,
+                    parameters.depth,
+                    parameters.delay,
+                    parameters.feedback,
+                ]
+                .into_iter()
+                .chain(parameters.distance_curve)
+                {
+                    word(value as u32);
+                }
+            }
+            Self::QueryReverb { request } => {
+                word(6);
+                fold64(*request, word);
+            }
+            Self::Speaker { mode } => {
+                word(7);
+                word(u32::from(*mode));
+            }
+            Self::LoadBank {
+                request,
+                slot,
+                kind,
+                alias,
+                content_sha256,
+            } => {
+                word(8);
+                NativeBankLoad {
+                    request: *request,
+                    slot: *slot,
+                    kind: *kind,
+                    alias: *alias,
+                    content_sha256: *content_sha256,
+                }
+                .fold_digest(word);
+            }
+        }
+    }
+    pub fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Query { rows, .. } => rows.capacity() * std::mem::size_of::<(u64, i32)>(),
+            _ => 0,
+        }
+    }
+}
+impl NativeSoundReceipt {
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        match self {
+            Self::Play { admin, handle } => {
+                word(0);
+                fold64(*admin, word);
+                word(u32::from(handle.is_some()));
+                if let Some(handle) = handle {
+                    word(*handle as u32);
+                }
+            }
+            Self::Query { request, rows } => {
+                word(1);
+                fold64(*request, word);
+                word(rows.len() as u32);
+                for (admin, playing) in rows {
+                    fold64(*admin, word);
+                    word(u32::from(*playing));
+                }
+            }
+            Self::SetReverb { request, accepted } => {
+                word(2);
+                fold64(*request, word);
+                word(u32::from(*accepted));
+            }
+            Self::QueryReverb { request, ready } => {
+                word(3);
+                fold64(*request, word);
+                word(u32::from(*ready));
+            }
+            Self::LoadBank {
+                request,
+                slot,
+                kind,
+                alias,
+                content_sha256,
+            } => {
+                word(5);
+                NativeBankLoad {
+                    request: *request,
+                    slot: *slot,
+                    kind: *kind,
+                    alias: *alias,
+                    content_sha256: *content_sha256,
+                }
+                .fold_digest(word);
+            }
+            Self::Unsupported { finding, detail } => {
+                word(4);
+                fold_text(finding, word);
+                fold_text(detail, word);
+            }
+        }
+    }
+    pub fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Query { rows, .. } => rows.capacity() * std::mem::size_of::<(u64, bool)>(),
+            Self::Unsupported { finding, detail } => finding.capacity() + detail.capacity(),
+            _ => 0,
+        }
+    }
+}
+fn fold_spatial(value: Option<SpatialVolume>, word: &mut dyn FnMut(u32)) {
+    word(u32::from(value.is_some()));
+    if let Some(value) = value {
+        fold64(value.token, word);
+        word(value.left as u32);
+        word(value.right as u32);
+        word(u32::from(value.reverb));
+    }
+}
+fn fold_text(value: &str, word: &mut dyn FnMut(u32)) {
+    word(value.len() as u32);
+    let mut sha = Sha256::new();
+    sha.update(value.as_bytes());
+    for part in sha.finish().as_chunks::<4>().0 {
+        word(u32::from_le_bytes(*part));
+    }
+}
+pub fn fold64(value: u64, word: &mut dyn FnMut(u32)) {
+    word(value as u32);
+    word((value >> 32) as u32);
+}
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/native_sound/tests.rs"]
+mod tests;

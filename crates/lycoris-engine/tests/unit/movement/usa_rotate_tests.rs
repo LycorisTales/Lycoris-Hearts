@@ -63,3 +63,34 @@ fn timed_rotation_gate_uses_the_sampled_target_not_the_final_key() {
     assert!(!rotate.movement_allowed(0.3));
     assert!(rotate.movement_allowed(0.5));
 }
+
+#[test]
+fn set_character_quaternion_preserves_raw_sign_and_the_retained_turn_owner() {
+    let mut rotate = CharacterRotate::new(Posture::default());
+    rotate.arm(
+        super::RotateCapture::Vector([1.0, 2.0, 3.0]),
+        13.0,
+        5,
+        Posture::from_yaw(0.2),
+        Posture::default(),
+    );
+    rotate.set_chara_posture_smooth(Posture::from_yaw(0.9));
+    rotate.set_speed_limit(0.15, 4.0, None);
+    rotate.timed_linear(6.0);
+    let saved = rotate.clone();
+    let quaternion = crate::dynamics::root_quaternion([0.3, 0.6, -0.2]).map(|value| -value);
+
+    rotate.set_chara_quaternion(quaternion);
+
+    assert_eq!(rotate.current_quaternion(), quaternion);
+    assert_eq!(rotate.target_quaternion, quaternion);
+    assert_eq!(rotate.current, rotate.target);
+    assert_eq!(rotate.capture, saved.capture);
+    assert_eq!(rotate.duration, saved.duration);
+    assert_eq!(rotate.axis_mask, saved.axis_mask);
+    assert_eq!(rotate.offset, saved.offset);
+    assert_eq!(rotate.timed, saved.timed);
+    assert_eq!(rotate.speed_ramp, saved.speed_ramp);
+    assert_eq!(rotate.speed_limited, saved.speed_limited);
+    assert_eq!(rotate.active, saved.active);
+}

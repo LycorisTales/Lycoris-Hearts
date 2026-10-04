@@ -6,6 +6,8 @@ pub struct ShadowResolve {
     copy: wgpu::RenderPipeline,
     resolve: wgpu::RenderPipeline,
     prime: wgpu::RenderPipeline,
+    counter_alpha: wgpu::RenderPipeline,
+    clear_alpha: wgpu::RenderPipeline,
     samples: u32,
 }
 
@@ -56,7 +58,7 @@ impl ShadowResolve {
                 .into(),
             ),
         });
-        let pipeline = |entry, depth_stencil, prime| {
+        let pipeline = |entry, depth_stencil, prime, write_mask| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
@@ -73,11 +75,7 @@ impl ShadowResolve {
                     targets: &[Some(wgpu::ColorTargetState {
                         format: wgpu::TextureFormat::Rgba8Unorm,
                         blend: None,
-                        write_mask: if prime {
-                            wgpu::ColorWrites::empty()
-                        } else {
-                            wgpu::ColorWrites::ALL
-                        },
+                        write_mask,
                     })],
                 }),
                 primitive: Default::default(),
@@ -93,21 +91,64 @@ impl ShadowResolve {
         let mut always = crate::shadow_stencil::resolve_state();
         always.stencil.front.compare = wgpu::CompareFunction::Always;
         always.stencil.back.compare = wgpu::CompareFunction::Always;
-        let copy = pipeline("copy_colour", always.clone(), false);
+        let copy = pipeline("copy_colour", always.clone(), false, wgpu::ColorWrites::ALL);
+        let clear_alpha = {
+            let empty_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("native stencil clear"),
+                bind_group_layouts: &[],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("native stencil clear alpha128"),
+                layout: Some(&empty_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("fullscreen"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("clear_alpha128"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALPHA,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(always.clone()),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let mut matched = always.clone();
+        matched.stencil.front.compare = wgpu::CompareFunction::Equal;
+        matched.stencil.back.compare = wgpu::CompareFunction::Equal;
+        matched.stencil.read_mask = 31;
+        let counter_alpha = pipeline("counter_alpha", matched, true, wgpu::ColorWrites::ALPHA);
         always.stencil.front.pass_op = wgpu::StencilOperation::Replace;
         always.stencil.back.pass_op = wgpu::StencilOperation::Replace;
-        always.stencil.write_mask = 15;
-        let prime = pipeline("prime_stencil", always, true);
+        always.stencil.write_mask = 31;
+        let prime = pipeline("prime_stencil", always, true, wgpu::ColorWrites::empty());
         let resolve = pipeline(
             "shadow_colour",
             crate::shadow_stencil::resolve_state(),
             false,
+            wgpu::ColorWrites::ALL,
         );
         Self {
             layout,
             copy,
             resolve,
             prime,
+            counter_alpha,
+            clear_alpha,
             samples,
         }
     }
@@ -127,11 +168,23 @@ impl ShadowResolve {
         rgb: [u8; 3],
         alpha: u8,
     ) -> std::io::Result<wgpu::BindGroup> {
+        self.bind_fba(device, destination, rgb, alpha, false)
+    }
+
+    pub fn bind_fba(
+        &self,
+        device: &wgpu::Device,
+        destination: &wgpu::TextureView,
+        rgb: [u8; 3],
+        alpha: u8,
+        framebuffer_alpha_msb: bool,
+    ) -> std::io::Result<wgpu::BindGroup> {
         lycoris_assets::shadow::resolve_rgb(rgb, [0; 3], alpha)?;
         let bytes: Vec<u8> = rgb
             .into_iter()
-            .chain([alpha])
-            .flat_map(|value| u32::from(value).to_le_bytes())
+            .map(u32::from)
+            .chain([u32::from(alpha) | (u32::from(framebuffer_alpha_msb) << 8)])
+            .flat_map(u32::to_le_bytes)
             .collect();
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("shadow colour parameters"),
@@ -169,11 +222,33 @@ impl ShadowResolve {
         pass.set_pipeline(&self.prime);
         pass.set_bind_group(0, binding, &[]);
         let flags =
-            u32::from(setup.destination_alpha_test) * 16 + u32::from(setup.prime_seven) * 32;
-        for nibble in 0..16 {
-            pass.set_stencil_reference(nibble);
-            pass.draw(0..3, (flags + nibble)..(flags + nibble + 1));
+            u32::from(setup.destination_alpha_test) * 512 + u32::from(setup.prime_seven) * 1024;
+        for value in 0..32 {
+            pass.set_stencil_reference(value);
+            pass.draw(0..3, (flags + value)..(flags + value + 1));
         }
+    }
+
+    /// MakeTag22DA58 masks RGB in the current FRAME. Counter triangles update
+    /// that framebuffer's alpha, which later native draws and CPP consume.
+    pub fn publish_counter_alpha(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        binding: &wgpu::BindGroup,
+    ) {
+        pass.set_pipeline(&self.counter_alpha);
+        pass.set_bind_group(0, binding, &[]);
+        for nibble in 0..16 {
+            pass.set_stencil_reference(16 | nibble);
+            pass.draw(0..3, nibble..nibble + 1);
+        }
+    }
+
+    /// CStencilClearObject313478..570 writes raw alpha128 with RGB masked.
+    /// Its manager position is after the shadows and before actor geometry.
+    pub fn clear_alpha128(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.clear_alpha);
+        pass.draw(0..3, 0..1);
     }
 
     pub fn resolve(&self, pass: &mut wgpu::RenderPass<'_>, binding: &wgpu::BindGroup) {

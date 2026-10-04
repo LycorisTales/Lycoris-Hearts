@@ -194,6 +194,7 @@ impl FreshMapEntry {
             current_character: 1,
             widescreen: true,
             dialogue_mode: lycoris_engine::game_state::DialogueMode::default(),
+            sound_output: 0,
             world_clock_start_ticks: self
                 .clock_ticks
                 .unwrap_or(crate::playback::DEFAULT_WORLD_CLOCK_TICKS),

@@ -339,7 +339,7 @@ fn sprite_move_checks_native_slot_and_quantization_before_cb08() -> io::Result<(
 }
 
 #[test]
-fn camera_vibration_requires_a_selected_live_manager() -> io::Result<()> {
+fn camera_vibration_admits_both_selected_native_managers() -> io::Result<()> {
     let operands = [2, 0, 0, 0, 0, 0, 0, 0];
     let mut world = strict_world();
     world.execute(
@@ -349,20 +349,15 @@ fn camera_vibration_requires_a_selected_live_manager() -> io::Result<()> {
             command: command(0x57, 0, &operands),
         }),
     )?;
-    assert_eq!(
-        finding(
-            &world
-                .execute(
-                    &mut OwnerAssets::default(),
-                    EngineRequest::Camera(CameraCommand {
-                        origin: origin(),
-                        command: command(0x57, 1, &operands)
-                    })
-                )
-                .unwrap_err()
-        ),
-        "CB02"
-    );
+    for selection in [1, 2, 3] {
+        world.execute(
+            &mut OwnerAssets::default(),
+            EngineRequest::Camera(CameraCommand {
+                origin: origin(),
+                command: command(0x57, selection, &operands),
+            }),
+        )?;
+    }
     Ok(())
 }
 

@@ -389,3 +389,363 @@ fn dialogue_settings_preserve_other_native_config_bits() -> io::Result<()> {
     }
     Ok(())
 }
+
+fn source_control_settings_session() -> io::Result<PlaybackSession> {
+    // This fixture exercises the saved EE config/command ledger, not source
+    // decoder or DSP qualification, which have separate disc-backed tests.
+    let mut session = settings_session()?;
+    let crate::game_state::SessionSeed::Ready(mut seed) = crate::game_state::SessionSeed::blank(
+        GameBuild::Usa,
+        "settings-modal-test".into(),
+        Arc::from(vec![0u8; 28]),
+    )?
+    else {
+        unreachable!()
+    };
+    seed.state.config.set_current_character(1);
+    seed.state.config.set_party([1, 0, 0, 0, 0]);
+    session.world.install_session_seed(*seed);
+    let mut control = crate::bgm_control::BgmController::new(
+        crate::bgm_control::QualifiedBgmInit::usa_small_ring(false),
+    )
+    .map_err(io::Error::other)?;
+    control
+        .install_sound(crate::native_sound::NativeSoundProfile {
+            libsd_sha256: [0; 32],
+            driver_sha256: [[0; 32]; 3],
+            room_table_sha256: [0; 32],
+            rooms: [crate::native_sound::RoomParameters {
+                mode: 5,
+                depth: 0x1fff,
+                delay: 0,
+                feedback: 0,
+                distance_curve: [1, 126, 5000, -31072],
+            }; 8],
+        })
+        .map_err(io::Error::other)?;
+    session.world.audio.native_bgm = Some(control);
+    session.refresh_initial_checkpoint();
+    Ok(session)
+}
+
+#[test]
+fn sound_output_settings_preserve_other_saved_options() -> io::Result<()> {
+    use crate::game_state::{CONFIG_BYTES, ConfigState};
+    let bytes = vec![0xa5; CONFIG_BYTES];
+    let mut config = ConfigState::from_bytes(&bytes)?;
+    for raw in [0, 1, 2, 3, 0xff] {
+        config.set_sound_output(raw);
+        assert_eq!(config.sound_output(), raw & 3);
+        assert_eq!(config.bytes()[0] & !0x0c, bytes[0] & !0x0c);
+        assert_eq!(&config.bytes()[1..], &bytes[1..]);
+    }
+    Ok(())
+}
+
+#[test]
+fn sound_output_entry_and_settings_completion_replay_the_same_native_command() -> io::Result<()> {
+    with_settings_stack(|| {
+        for outcome in [CampSettingsOutcome::End, CampSettingsOutcome::Back] {
+            let mut session = source_control_settings_session()?;
+            session.configure_entry_sound_output(3)?;
+            session.seek(Tick(0), |_| false)?;
+            assert_eq!(
+                session
+                    .world
+                    .session_seed
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .config
+                    .sound_output(),
+                3
+            );
+            let mut rng = session.interpreter.random.clone();
+            // Every Sync samples the scene's event0 once, even during the
+            // settings pause. The speaker request must add no further draw.
+            rng.next_event_value();
+            let request = session.camp_settings_request().unwrap();
+            session.set_sound_output(1);
+            assert_eq!(
+                session
+                    .world
+                    .session_seed
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .config
+                    .sound_output(),
+                3
+            );
+            session.complete_camp_settings(request, outcome)?;
+            session.run()?;
+            assert_eq!(
+                session
+                    .world
+                    .session_seed
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .config
+                    .sound_output(),
+                1
+            );
+            let expected = session.world.audio.native_bgm.as_ref().unwrap().snapshot();
+            assert_eq!(expected.sound.as_ref().unwrap().speaker_mode, 1);
+            assert!(expected.commands.iter().any(|command| matches!(
+                &command.command,
+                crate::bgm_control::BgmSourceCommand::Sound(
+                    crate::native_sound::NativeSoundCommand::Speaker { mode: 1 }
+                )
+            )));
+            assert_eq!(session.interpreter.random, rng);
+            let transcript = session.export_replay_transcript();
+            assert_eq!(transcript.boundaries[0].sound_output, Some(1));
+            let mut restored = source_control_settings_session()?;
+            restored.configure_entry_sound_output(3)?;
+            restored.set_sound_output(0);
+            restored.install_replay_transcript(transcript.clone())?;
+            assert!(restored.pending_sound_output.is_none());
+            assert_eq!(
+                restored.replay_transcript_step()?.digest,
+                transcript.target_digest
+            );
+            assert_eq!(
+                restored.world.audio.native_bgm.as_ref().unwrap().snapshot(),
+                expected
+            );
+            session.seek(Tick(0), |_| false)?;
+            assert_eq!(
+                session
+                    .world
+                    .session_seed
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .config
+                    .sound_output(),
+                3
+            );
+            session.seek(Tick(1), |_| false)?;
+            assert_eq!(
+                session.world.audio.native_bgm.as_ref().unwrap().snapshot(),
+                expected
+            );
+            assert!(session.configure_entry_sound_output(0).is_err());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn sound_output_input_survives_cancelled_seek_and_invalid_replay_is_rejected() -> io::Result<()> {
+    with_settings_stack(|| {
+        let mut session = source_control_settings_session()?;
+        session.set_sound_output(3);
+        assert_eq!(
+            session.seek(Tick(2), |_| true).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(session.pending_sound_output, Some(3));
+        let request = session.camp_settings_request().unwrap();
+        session.complete_camp_settings(request, CampSettingsOutcome::End)?;
+        session.run()?;
+        let mut transcript = session.export_replay_transcript();
+        transcript.boundaries[0].sound_output = Some(4);
+        let mut restored = source_control_settings_session()?;
+        assert_eq!(
+            restored
+                .install_replay_transcript(transcript)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(restored.tick(), Tick(0));
+        Ok(())
+    })
+}
+
+#[test]
+fn battle_camera_option_preserves_other_saved_bits_and_replays_at_the_completion_sync()
+-> io::Result<()> {
+    let mut bytes = vec![0xa5; crate::game_state::CONFIG_BYTES];
+    bytes[0] = 0x7f;
+    let mut config = crate::game_state::ConfigState::from_bytes(&bytes)?;
+    for (homing, mode) in [(false, 0), (true, 2)] {
+        config.set_battle_camera_homing(homing);
+        assert_eq!(config.battle_camera_mode(), mode);
+        assert_eq!(config.bytes()[0] & 0x3f, bytes[0] & 0x3f);
+        assert_eq!(&config.bytes()[1..], &bytes[1..]);
+    }
+    with_settings_stack(|| {
+        let mut session = source_control_settings_session()?;
+        let request = session.camp_settings_request().unwrap();
+        let before = session
+            .world
+            .session_seed
+            .as_ref()
+            .unwrap()
+            .state
+            .config
+            .battle_camera_mode();
+        session.complete_camp_settings_with_native_options(
+            request,
+            CampSettingsOutcome::End,
+            None,
+            Some(true),
+        )?;
+        assert_eq!(
+            session
+                .world
+                .session_seed
+                .as_ref()
+                .unwrap()
+                .state
+                .config
+                .battle_camera_mode(),
+            before
+        );
+        session.run()?;
+        assert_eq!(
+            session
+                .world
+                .session_seed
+                .as_ref()
+                .unwrap()
+                .state
+                .config
+                .battle_camera_mode(),
+            2
+        );
+        let transcript = session.export_replay_transcript();
+        assert_eq!(
+            transcript.boundaries[0]
+                .settings_completion
+                .unwrap()
+                .battle_camera_homing,
+            Some(true)
+        );
+        let mut restored = source_control_settings_session()?;
+        restored.install_replay_transcript(transcript.clone())?;
+        restored.replay_transcript_step()?;
+        assert_eq!(
+            restored
+                .world
+                .session_seed
+                .as_ref()
+                .unwrap()
+                .state
+                .config
+                .battle_camera_mode(),
+            2
+        );
+        assert_eq!(restored.last_digest(), transcript.target_digest);
+        Ok(())
+    })
+}
+
+#[test]
+fn application_camera_setting_without_camp_commits_at_sync_and_survives_seek_replay()
+-> io::Result<()> {
+    with_settings_stack(|| {
+        let mut session = source_control_settings_session()?;
+        let request = session.camp_settings_request().unwrap();
+        session.complete_camp_settings(request, CampSettingsOutcome::End)?;
+        session.run()?;
+        assert!(session.camp_settings_request().is_none());
+        let original = session
+            .world
+            .session_seed
+            .as_ref()
+            .unwrap()
+            .state
+            .config
+            .battle_camera_mode();
+        session.set_battle_camera_homing(true)?;
+        assert_eq!(
+            session
+                .world
+                .session_seed
+                .as_ref()
+                .unwrap()
+                .state
+                .config
+                .battle_camera_mode(),
+            original
+        );
+        assert_eq!(
+            session.seek(Tick(3), |_| true).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(session.pending_battle_camera_homing, Some(true));
+        session.run()?;
+        assert_eq!(
+            session
+                .world
+                .session_seed
+                .as_ref()
+                .unwrap()
+                .state
+                .config
+                .battle_camera_mode(),
+            2
+        );
+        let transcript = session.export_replay_transcript();
+        assert!(
+            transcript
+                .boundaries
+                .iter()
+                .any(|boundary| boundary.battle_camera_homing == Some(true)
+                    && boundary.settings_completion.is_none())
+        );
+        let mut restored = source_control_settings_session()?;
+        restored.set_battle_camera_homing(false)?;
+        restored.install_replay_transcript(transcript.clone())?;
+        assert_eq!(restored.pending_battle_camera_homing, None);
+        for _ in 0..transcript.target_tick {
+            restored.replay_transcript_step()?;
+        }
+        assert_eq!(
+            restored
+                .world
+                .session_seed
+                .as_ref()
+                .unwrap()
+                .state
+                .config
+                .battle_camera_mode(),
+            2
+        );
+        assert_eq!(restored.last_digest(), transcript.target_digest);
+        session.seek(Tick(1), |_| false)?;
+        assert_eq!(
+            session
+                .world
+                .session_seed
+                .as_ref()
+                .unwrap()
+                .state
+                .config
+                .battle_camera_mode(),
+            original
+        );
+        session.seek(Tick(2), |_| false)?;
+        assert_eq!(
+            session
+                .world
+                .session_seed
+                .as_ref()
+                .unwrap()
+                .state
+                .config
+                .battle_camera_mode(),
+            2
+        );
+        let mut absent = settings_session()?;
+        assert_eq!(
+            absent.set_battle_camera_homing(true).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        Ok(())
+    })
+}

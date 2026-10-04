@@ -186,12 +186,48 @@ impl ConfigState {
         &self.bytes
     }
 
+    /// Native application flag bytes at the start of the party configuration.
+    pub(crate) fn update_application_flag_byte(
+        &mut self,
+        offset: u16,
+        clear: u8,
+        set: u8,
+    ) -> io::Result<()> {
+        if offset > 3 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "party application flag byte is outside 0..4",
+            ));
+        }
+        let byte = &mut self.bytes[usize::from(offset)];
+        *byte = (*byte & !clear) | set;
+        Ok(())
+    }
+
     /// Native config byte0 bit0; every other configuration bit is retained.
     pub fn vibration_enabled(&self) -> bool {
         self.bytes[0] & 1 != 0
     }
     pub fn set_vibration_enabled(&mut self, enabled: bool) {
         self.bytes[0] = (self.bytes[0] & !1) | u8::from(enabled);
+    }
+
+    /// CRadiApp::SetConfigSoundOutput USA276EE0 retains the selected output in
+    /// config byte0 bits2..3. The surrounding option bits are independent.
+    pub fn sound_output(&self) -> u8 {
+        (self.bytes[0] >> 2) & 3
+    }
+    pub fn set_sound_output(&mut self, mode: u8) {
+        self.bytes[0] = (self.bytes[0] & !0x0c) | ((mode & 3) << 2);
+    }
+
+    /// CConfigSetBtlCamTypeMode418ED0/418F00 owns byte0 bits6..7.
+    pub fn battle_camera_mode(&self) -> u8 {
+        self.bytes[0] >> 6
+    }
+    /// The native UI offers Manual0 and Homing2; existing1/3 read as Homing.
+    pub fn set_battle_camera_homing(&mut self, homing: bool) {
+        self.bytes[0] = (self.bytes[0] & 0x3f) | (u8::from(homing) << 7);
     }
 
     #[must_use]
@@ -434,6 +470,20 @@ impl ConfigState {
             self.u16(0x464 + 4 * usize::from(class))
         } else {
             0
+        }
+    }
+
+    pub fn weapon_skill_points(&self, class: u8) -> u32 {
+        if (1..=4).contains(&class) {
+            self.u32(0x464 + 4 * usize::from(class))
+        } else {
+            0
+        }
+    }
+
+    pub fn set_weapon_skill_points(&mut self, class: u8, value: u32) {
+        if (1..=4).contains(&class) {
+            self.put_u32(0x464 + 4 * usize::from(class), value.min(0x7fff_ffff));
         }
     }
 

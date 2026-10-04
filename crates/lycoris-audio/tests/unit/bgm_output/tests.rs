@@ -107,6 +107,7 @@ pub(crate) fn batch(
         }]),
         control,
         output: output.into(),
+        sound_output: None,
     }
 }
 
@@ -439,5 +440,110 @@ fn qualified_zero_ring_pcm_is_ready_and_consumed_rather_than_treated_as_missing(
     assert!(pcm.iter().all(|frame| *frame == [0; 2]));
     assert_eq!(consumer.consumed_source_frames(), 800);
     assert!(!consumer.render_ready(800));
+    Ok(())
+}
+
+// This is a transport fixture, not a retail source qualification witness.
+pub(crate) fn sound_batch(
+    attachment: u64,
+    serial: u64,
+    tick: u64,
+    primary: [i16; 2],
+    alternate: Option<[i16; 2]>,
+) -> BgmCommittedBatch {
+    use lycoris_engine::native_sound::{
+        NativeSoundControl, NativeSoundPcm, NativeSoundProfile, RoomParameters,
+    };
+    let mut value = batch(attachment, serial, tick, Vec::new());
+    value.control.sound = Some(NativeSoundControl::new(NativeSoundProfile {
+        libsd_sha256: [0; 32],
+        driver_sha256: [[0; 32]; 3],
+        room_table_sha256: [0; 32],
+        rooms: [RoomParameters {
+            mode: 5,
+            depth: 0x1fff,
+            delay: 0,
+            feedback: 0,
+            distance_curve: [1, 126, 5000, -31072],
+        }; 8],
+    }));
+    let pcm: Arc<[[i16; 2]]> = vec![primary; 800].into();
+    let other: Option<Arc<[[i16; 2]]>> = alternate.map(|pair| vec![pair; 800].into());
+    value.sound_output = Some(NativeSoundPcm {
+        ee_tick: tick,
+        iop_frame: serial,
+        service_serial: serial,
+        sha256: work::pcm_hash(&pcm),
+        pcm,
+        alternate_sha256: other.as_ref().map(|pcm| work::pcm_hash(pcm)),
+        alternate_pcm: other,
+        sounding_se: 2,
+        sounding_voice: 1,
+        writes: Arc::from([]),
+    });
+    value
+}
+
+#[test]
+fn sound_reconstruction_discards_source_pcm_and_replay_consumes_no_second_prefix() -> io::Result<()>
+{
+    let original = sound_batch(1, 1, 1, [17, -23], Some([29, -31]));
+    let mut consumer = NativeBgmConsumer::new(1, 48_000)?;
+    consumer.begin_reconstruction(2, 1);
+    let mut rebuilt = original.clone();
+    rebuilt.session_generation = 2;
+    assert_eq!(
+        consumer.apply(&rebuilt)?.disposition,
+        BgmDeliveryDisposition::Accepted
+    );
+    assert!(consumer.has_native_sound());
+    assert_eq!(consumer.sound.ready_frames(), 0);
+    let before = consumer.inspection();
+    let mut primary = vec![99; 1600];
+    let mut alternate = primary.clone();
+    assert_eq!(
+        consumer.read_sound(&mut primary, Some(&mut alternate))?,
+        ([0; 2], 800)
+    );
+    assert!(primary.iter().chain(&alternate).all(|sample| *sample == 0));
+    assert_eq!(consumer.inspection(), before);
+    consumer.finish_reconstruction(2, before.cut)?;
+    consumer.apply(&sound_batch(2, 2, 2, [41, -43], Some([47, -53])))?;
+    assert_eq!(
+        consumer.read_sound(&mut primary, Some(&mut alternate))?,
+        ([2, 1], 800)
+    );
+    assert!(primary.chunks_exact(2).all(|pair| pair == [41, -43]));
+    assert!(alternate.chunks_exact(2).all(|pair| pair == [47, -53]));
+    Ok(())
+}
+
+#[test]
+fn sound_short_delivery_is_atomic_and_joint_capacity_includes_both_languages() -> io::Result<()> {
+    let mut consumer = NativeBgmConsumer::new(1, 48_000)?;
+    consumer.apply(&sound_batch(1, 1, 1, [17, -23], Some([29, -31])))?;
+    let before = consumer.inspection();
+    let mut out = vec![99; 1602];
+    assert_eq!(
+        consumer.read_sound(&mut out, None).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(consumer.inspection(), before);
+    assert!(out.iter().all(|sample| *sample == 99));
+    for serial in 2..=8 {
+        consumer.apply(&sound_batch(1, serial, serial, [17, -23], Some([29, -31])))?;
+    }
+    assert_eq!(
+        consumer
+            .receipt(8, BgmDeliveryDisposition::Accepted)
+            .retained_pcm_bytes,
+        8 * 800 * 8
+    );
+    assert_eq!(
+        consumer
+            .apply(&sound_batch(1, 9, 9, [17, -23], Some([29, -31])))?
+            .disposition,
+        BgmDeliveryDisposition::DeliveryOverrun,
+    );
     Ok(())
 }

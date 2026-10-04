@@ -77,6 +77,7 @@ impl EventAssets for ModelAssets {
                 ground_sound_flags: 0,
                 ground_effect: false,
                 option_class: false,
+                ..Default::default()
             },
         }))
     }

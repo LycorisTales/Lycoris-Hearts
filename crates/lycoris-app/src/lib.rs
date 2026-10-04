@@ -23,6 +23,10 @@ mod audio_assets;
 mod audio_lane;
 mod audio_language;
 mod backend_selection;
+mod battle_in_pass;
+mod battle_results_draw;
+mod battle_tactics_draw;
+mod battle_window_draw;
 mod bgm_bridge;
 #[cfg(test)]
 #[path = "../tests/unit/blackjack_playback_tests.rs"]
@@ -76,6 +80,7 @@ mod geometry_view;
 #[cfg(test)]
 #[path = "../tests/unit/healing_playback_tests.rs"]
 mod healing_playback_tests;
+mod host_aa_pass;
 mod hud;
 mod inspection_camera;
 mod item_window_draw;
@@ -100,6 +105,7 @@ mod movement_audio_tests;
 mod movement_boundary_tests;
 mod movie_service;
 mod movie_view;
+mod myopia_pass;
 mod native_settings;
 mod native_visual;
 mod overlay_pass;
@@ -108,6 +114,7 @@ mod overlay_pass;
 mod party_window_art_tests;
 mod party_window_decor;
 mod pause_draw;
+mod persistence_pass;
 mod picture_placement;
 mod picture_worker;
 mod playback;
@@ -128,6 +135,7 @@ mod settings_audio;
 mod settings_draw;
 mod settings_service;
 mod shadow_gpu;
+mod shadow_native;
 mod shadow_pass;
 mod shadow_resolve;
 mod shadow_stencil;
@@ -1133,6 +1141,7 @@ fn play_request(args: &Args, spec: &str) -> Result<(playback::PlayRequest, Strin
         current_character: args.play_current_character,
         widescreen: matches!(args.play_aspect, OverlayAspect::SixteenNine),
         dialogue_mode: Default::default(),
+        sound_output: 0,
         world_clock_start_ticks: args.play_clock_ticks,
         ticks: Some(ticks),
         witness: args.play_seek,
@@ -3992,6 +4001,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut packages = Vec::new();
         if let Some(bytes) = &receiver_data {
             packages.push(scene_pass::ScenePackage {
+                model_camera_binding: None,
+                renderer_constructor_flags_59d: None,
                 filter_capture_mode: Some(lycoris_render::wave_filter::package_capture_mode(
                     bytes,
                 )?),
@@ -4223,6 +4234,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let model_hidden: Vec<(usize, u32)> =
             args.model_hide.iter().map(|node| (0usize, *node)).collect();
         packages.push(scene_pass::ScenePackage {
+            model_camera_binding: None,
+            renderer_constructor_flags_59d: None,
             filter_capture_mode: None,
             prepared_materials: None,
             label: args.model.clone().unwrap_or_default(),

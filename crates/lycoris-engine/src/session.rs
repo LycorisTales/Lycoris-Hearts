@@ -26,6 +26,8 @@
 //! that accepts one.
 #[path = "session_bgm.rs"]
 mod bgm;
+#[path = "session_title_reset.rs"]
+mod title_reset;
 
 use crate::{
     actors::{ActorId, ActorStore, FaceState},
@@ -246,6 +248,9 @@ pub enum RunPhase {
     /// Latch `gfSyncCount` for this Run.
     Sync,
 
+    /// CRadiScene game-mode transition, at level2 before SceneBefore.
+    BattleScene,
+
     EquipmentEffects,
 
     Script,
@@ -266,10 +271,20 @@ pub enum RunPhase {
     Sound,
     /// USA SceneAfter tail: shared model development, including while paused.
     ModelResources,
+    /// CBattleMain, after the shared SceneAfter managers at level3.
+    BattleMain,
     /// Native CGame task, inserted directly after SceneAfter at level3.
     FieldControl,
     /// Independent native vibration task, after model resources even on scene hold.
     Vibration,
+    /// Formation's independent CTask uses the default level3 and owns its timer.
+    FormationPause,
+    /// Independent level4 PRS, confusion and myopia tasks, each with its own pause gate.
+    BattleVisuals,
+    /// CTailEffectObjectRadi owns the default level9 task (USA2EA0D0).
+    CharacterTails,
+    /// Myopia cure emitter's level12 task continues while the scene is paused.
+    BattleVisualTail,
     /// Copy the dynamic presentation inputs into a `TickSnapshot`.
     Publication,
 }
@@ -288,6 +303,7 @@ impl RunPhase {
     pub fn stage(self) -> RunStage {
         match self {
             Self::Sync
+            | Self::BattleScene
             | Self::EquipmentEffects
             | Self::Script
             | Self::Background
@@ -297,8 +313,13 @@ impl RunPhase {
             | Self::Fade
             | Self::Sound
             | Self::ModelResources
+            | Self::BattleMain
             | Self::FieldControl
-            | Self::Vibration => RunStage::ScriptWorld,
+            | Self::Vibration
+            | Self::FormationPause
+            | Self::BattleVisuals
+            | Self::CharacterTails
+            | Self::BattleVisualTail => RunStage::ScriptWorld,
             Self::Actors => RunStage::AnimationDynamics,
             Self::Publication => RunStage::Publication,
         }
@@ -306,8 +327,9 @@ impl RunPhase {
 }
 
 /// The Run order, walked by index.
-pub const RUN_ORDER: [RunPhase; 14] = [
+pub const RUN_ORDER: [RunPhase; 20] = [
     RunPhase::Sync,
+    RunPhase::BattleScene,
     RunPhase::EquipmentEffects,
     RunPhase::Script,
     RunPhase::Background,
@@ -318,8 +340,13 @@ pub const RUN_ORDER: [RunPhase; 14] = [
     RunPhase::Fade,
     RunPhase::Sound,
     RunPhase::ModelResources,
+    RunPhase::BattleMain,
     RunPhase::FieldControl,
     RunPhase::Vibration,
+    RunPhase::FormationPause,
+    RunPhase::BattleVisuals,
+    RunPhase::CharacterTails,
+    RunPhase::BattleVisualTail,
     RunPhase::Publication,
 ];
 
@@ -341,7 +368,7 @@ pub struct PreparedIdentity {
     pub layout_version: u32,
 }
 
-pub const LAYOUT_VERSION: u32 = 11;
+pub const LAYOUT_VERSION: u32 = 15;
 
 /// Which script a session starts.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -702,6 +729,21 @@ fn collect(
                 dependencies.maps.push(entry);
             }
         }
+        // Native Start/SetParameter/FrameIn for CountDown carries no actor
+        // operand, but the USA factory always loads character4174 MODEL1.
+        0x1b if build == GameBuild::Usa => {
+            if command.operands.first().is_some_and(|word| {
+                word & 0xffff == u32::from(crate::combat::countdown::WINDOW)
+                    && matches!(word >> 16, 1 | 7 | 11)
+            }) {
+                let character = crate::combat::countdown::CHARACTER;
+                dependencies.characters.push(DependencyRef {
+                    opcode: 0x1b,
+                    value: character,
+                    disk: crate::placement::character_file(character, build).map(|file| file.disk),
+                });
+            }
+        }
         // Command_20: the character word is present only when argument bit 0 is
         // set; otherwise the target is the slot's default, which is runtime
         // state and not discoverable here.
@@ -913,6 +955,8 @@ fn fold_texture_modifier_value(
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActorPresentation {
     pub id: ActorId,
+    pub object_registration: u64,
+    pub shadows: crate::animation_shadow::ShadowPublication,
     pub character: u32,
     pub variant: u8,
     pub file: Option<DiskIndex>,
@@ -992,6 +1036,35 @@ pub struct ActorPresentation {
     pub scissor: Option<[i32; 4]>,
 
     pub fog: bool,
+}
+
+/// Ordinary model handler camera ownership. AttachData binds only authored
+/// SSF+8C bit0 objects; a clone inherits the camera pointer, while its renderer
+/// constructor clears +20E low3 instead of copying the source bucket bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ModelCameraBinding {
+    Attached,
+    Inherited,
+}
+
+impl ModelCameraBinding {
+    #[must_use]
+    pub fn sets_screen_bucket(self) -> bool {
+        self == Self::Attached
+    }
+}
+
+impl ActorPresentation {
+    /// Derived from the retained handler/clone lifetime; no additional mutable
+    /// owner is needed. SC2D's bustup_camera remains an independent context.
+    #[must_use]
+    pub fn model_camera_binding(&self) -> Option<ModelCameraBinding> {
+        self.data_attached.then_some(if self.clone_of.is_some() {
+            ModelCameraBinding::Inherited
+        } else {
+            ModelCameraBinding::Attached
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1404,6 +1477,9 @@ pub struct PublishedObjectColour {
     pub object: crate::animation_colour::ColourObjectId,
     pub name: [u8; TRACK_NAME_BYTES],
     pub value: [f32; 4],
+    pub value_written: bool,
+    /// Native renderer +59D bits0..1; None retains the constructor state.
+    pub persistence_flags_59d: Option<u8>,
 }
 
 pub(crate) fn publish_object_colours(
@@ -1415,15 +1491,18 @@ pub(crate) fn publish_object_colours(
             .nodes
             .iter()
             .zip(state.values.renderers())
-            .filter_map(|(node, value)| {
+            .zip(&state.persistence_flags)
+            .filter_map(|((node, value), persistence)| {
                 let crate::animation_colour::ColourDestination::Mesh(object) = node.destination
                 else {
                     return None;
                 };
-                value.written.then_some(PublishedObjectColour {
+                (value.written || persistence.is_some()).then_some(PublishedObjectColour {
                     object,
                     name: node.name,
                     value: value.value,
+                    value_written: value.written,
+                    persistence_flags_59d: *persistence,
                 })
             })
             .collect()
@@ -1479,6 +1558,11 @@ pub struct MessagePresentation {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapPresentation {
     pub displayed: Option<u32>,
+    pub object_registration: u64,
+    /// Base renderer +59D at this map resource's actual CreateTree admission.
+    /// Per-class SetPersistenceAll(false) follows creation, independently of
+    /// animation sampling and later changes to global37F130.
+    pub renderer_constructor_flags_59d: Option<u8>,
     pub transition: Option<MapTransition>,
     /// The four slots as `(map, status)`.
     pub slots: [(u16, u16); 4],
@@ -1488,6 +1572,8 @@ pub struct MapPresentation {
     pub environment_phases: Option<crate::world::background_global::EnvironmentPhases>,
 
     pub animation: crate::world::map_animation::MapAnimationClock,
+    /// Native SC4A absolute Root store made before the background SAF stage.
+    pub root_position_before_animation: Option<crate::world::background_vibration::RootPosition>,
     pub object_display: Vec<(usize, f32)>,
     pub object_animation: crate::world::map_object_animation::State,
 
@@ -1638,6 +1724,9 @@ pub struct TickSnapshot {
     /// The three fade slots' published colours.
     pub fade: [Option<[u32; 4]>; 3],
     pub dissolve: Option<crate::fade::DissolveFrame>,
+    pub battle_in: Option<crate::combat::presentation::BattleInFrame>,
+    pub myopia: Option<crate::combat::myopia::MyopiaFrame>,
+    pub battle_windows: Option<crate::combat::window_frame::BattleWindowFrame>,
     pub script_sprites: Vec<crate::script_sprites::PublishedSprite>,
     /// What the Particles stage produced this Run.
     pub particles: ParticlePresentation,
@@ -1646,6 +1735,8 @@ pub struct TickSnapshot {
     /// record's own corners and UVs. `M = R(theta) * diag(Sx, Sy)` is the
     /// renderer's, so the quad is published unapplied.
     pub sprites: Vec<crate::particles::SpriteElement>,
+    /// Fixed world-space Tail37 meshes, with native ring/material ownership.
+    pub tails: Vec<crate::tail_effects::TailDraw>,
     /// Immutable FISP/FIS sources and one binding per map engine, separate
     /// from the dynamic sprite rows. Assets stay pinned across map retirement.
     pub particle_map: Option<MapParticlePresentation>,
@@ -1696,6 +1787,8 @@ impl TickSnapshot {
                 .map(|actor| {
                     actor.node_visibility.capacity()
                         * std::mem::size_of::<NodeVisibilityPresentation>()
+                        + actor.shadows.objects.capacity()
+                            * std::mem::size_of::<crate::animation_shadow::ShadowObject>()
                         + actor.node_colour_rates.capacity()
                             * std::mem::size_of::<NodeColourRatePresentation>()
                         + actor.node_scales.capacity()
@@ -1721,6 +1814,12 @@ impl TickSnapshot {
                 })
                 .sum::<usize>()
             + self.sprites.len() * std::mem::size_of::<crate::particles::SpriteElement>()
+            + self.tails.capacity() * std::mem::size_of::<crate::tail_effects::TailDraw>()
+            + self
+                .tails
+                .iter()
+                .map(crate::tail_effects::TailDraw::retained_bytes)
+                .sum::<usize>()
             + self.script_sprites.len()
                 * std::mem::size_of::<crate::script_sprites::PublishedSprite>()
             + self
@@ -1738,6 +1837,10 @@ impl TickSnapshot {
             + self.active_slots.len() * std::mem::size_of::<usize>()
             + self.audio.retained_bytes()
             + self.face.retained_bytes()
+            + self.battle_windows.as_ref().map_or(
+                0,
+                crate::combat::window_frame::BattleWindowFrame::retained_bytes,
+            )
     }
 
     /// A stable digest of everything this snapshot publishes.
@@ -1787,6 +1890,13 @@ impl TickSnapshot {
             word(0x50313602);
             camp.fold_digest(&mut word);
         }
+        if !self.tails.is_empty() {
+            word(0x5441_494c);
+            word(self.tails.len() as u32);
+            for draw in &self.tails {
+                draw.fold_digest(&mut word);
+            }
+        }
         if let Some(window) = self.message.windows.message_box {
             word(0x4355_4F52);
             window.cursor_orbit.fold_digest(&mut word);
@@ -1829,6 +1939,21 @@ impl TickSnapshot {
         }
         word(self.actors.len() as u32);
         for actor in &self.actors {
+            if actor.object_registration != 0 {
+                word(actor.object_registration as u32);
+                word((actor.object_registration >> 32) as u32);
+            }
+            if !actor.shadows.objects.is_empty() {
+                word(0x5348_4457);
+                word(u32::from(actor.shadows.sorted_at_map_attach));
+                word(actor.shadows.objects.len() as u32);
+                for object in &actor.shadows.objects {
+                    word(object.tree_offset as u32);
+                    word(object.node as u32);
+                    word(object.class as u32);
+                    word(object.primary as u32);
+                }
+            }
             word(u32::from(actor.id.index));
             word(actor.id.generation);
             word(actor.character);
@@ -2101,6 +2226,11 @@ impl TickSnapshot {
                     for value in colour.value {
                         word(value.to_bits());
                     }
+                    if !colour.value_written || colour.persistence_flags_59d.is_some() {
+                        word(0x5950_059d);
+                        word(u32::from(colour.value_written));
+                        word(colour.persistence_flags_59d.map_or(u32::MAX, u32::from));
+                    }
                 }
             }
             word(pose.billboards.len() as u32);
@@ -2273,6 +2403,13 @@ impl TickSnapshot {
                 word(lane.to_bits());
             }
         }
+        if self.map.object_registration != 0 {
+            word(self.map.object_registration as u32);
+            word((self.map.object_registration >> 32) as u32);
+        }
+        if let Some(flags) = self.map.renderer_constructor_flags_59d {
+            word(0x59d0_0000 | u32::from(flags));
+        }
         if !self.map.object_animation.frames.is_empty()
             || self
                 .map
@@ -2315,6 +2452,10 @@ impl TickSnapshot {
         word(self.map.environment_phases.is_some() as u32);
         if let Some(phases) = self.map.environment_phases {
             phases.fold_digest(&mut word);
+        }
+        word(self.map.root_position_before_animation.is_some() as u32);
+        if let Some(root) = self.map.root_position_before_animation {
+            root.fold_digest(&mut word);
         }
         if let Some(digest) = self.map.field_landscape_digest {
             word(0x5445_5252);
@@ -2450,6 +2591,18 @@ impl TickSnapshot {
         // same channel level or the picture would differ from uninterrupted
         // play at the same tick.
         self.face.fold_digest(&mut word);
+        if let Some(frame) = &self.battle_in {
+            word(0x4249_4e46);
+            frame.fold_digest(&mut word);
+        }
+        if let Some(frame) = &self.myopia {
+            word(0x4d59_4f50);
+            frame.fold_digest(&mut word);
+        }
+        if let Some(frame) = &self.battle_windows {
+            word(0x4257_494e);
+            frame.fold_digest(&mut word);
+        }
         hasher.finish_hex()
     }
 }
@@ -2540,12 +2693,12 @@ pub enum SessionState {
     Closed,
 }
 
-// Version 70 includes the Playtest 3 native audio, field-camera, window and
-// particle changes. These change future state and retained presentation even
-// when the original controller input history is identical.
+// Version 75 retains native camera captures, equipment reload and HUD repeat
+// owners, and records active-game Battle Camera edits at Sync. Combat motion,
+// steering, intro hold and cross-track music restoration now follow USA owners.
 // Older input histories keep their archived executable instead of being replayed
 // with new semantics; their production identity and digest remain unchanged.
-pub const REPLAY_TRANSCRIPT_VERSION: u32 = 70;
+pub const REPLAY_TRANSCRIPT_VERSION: u32 = 75;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapReadiness {
@@ -2642,14 +2795,20 @@ pub struct ReplayBoundary {
     pub movie_feedback: Option<MovieFeedback>,
     pub pad: Option<crate::pad::Ps2PadState>,
     pub dissolve_capture: Option<u64>,
+    pub battle_capture: Option<u64>,
     pub wide_display: Option<bool>,
     pub dialogue_mode: Option<crate::game_state::DialogueMode>,
+    /// Native config output selection, applied at this recorded Sync.
+    pub sound_output: Option<u8>,
+    pub battle_camera_homing: Option<bool>,
     pub settings_completion: Option<crate::world::game_mode::CampSettingsCompletion>,
     pub window_inputs: Vec<crate::message::WindowInput>,
     pub save_load_events: Vec<SaveLoadHostEvent>,
     /// Native save-screen admission performed after this Run's script writes.
     pub prepare_normal_save: bool,
     pub native_save: Option<crate::normal_save_native::NativeSaveRequest>,
+    /// OpeningTitleInit on the retained MainLoop after a native Reset1.
+    pub title_after_reset: Option<bool>,
 }
 
 /// Portable deterministic inputs needed to reconstruct a running session from
@@ -2716,14 +2875,19 @@ pub struct PlaybackSession {
     pending_movie_input: MovieInput,
     pending_pad_state: Option<crate::pad::Ps2PadState>,
     pending_dissolve_capture: Option<u64>,
+    pending_battle_capture: Option<u64>,
     pending_wide_display: Option<bool>,
     pending_dialogue_mode: Option<crate::game_state::DialogueMode>,
+    pending_sound_output: Option<u8>,
+    pending_battle_camera_homing: Option<bool>,
     pending_settings_completion: Option<crate::world::game_mode::CampSettingsCompletion>,
     settings_input_release: bool,
     pending_window_inputs: Vec<crate::message::WindowInput>,
     pending_save_load_events: Vec<SaveLoadHostEvent>,
     pending_normal_save: bool,
     pending_native_save: Option<crate::normal_save_native::NativeSaveRequest>,
+    pending_title_after_reset: Option<bool>,
+    prepared_reset_title: Option<title_reset::PreparedResetTitle>,
     native_save_result: Option<io::Result<Vec<u8>>>,
     normal_save_result: Option<io::Result<crate::normal_save::SaveGame>>,
     /// External observations already applied to this timeline, for exact seek
@@ -2869,6 +3033,11 @@ impl PlaybackSession {
 
     pub fn is_field(&self) -> bool {
         self.field_active
+            && self
+                .world
+                .application
+                .reset
+                .is_none_or(|reset| reset.title_started_tick.is_none())
     }
 
     fn start_with_seed(
@@ -2912,10 +3081,11 @@ impl PlaybackSession {
             assets.bgm_service_port()?
         };
         if let Some(port) = &bgm_service {
-            world.audio.native_bgm = Some(
-                crate::bgm_control::BgmController::new(port.profile()).map_err(io::Error::other)?,
-            );
             let cut = port.freeze(crate::bgm_service::BgmBarrierKind::Checkpoint)?;
+            let mut controller =
+                crate::bgm_control::BgmController::new(port.profile()).map_err(io::Error::other)?;
+            controller.restore(&cut.control).map_err(io::Error::other)?;
+            world.audio.native_bgm = Some(controller);
             port.restore(cut.clone(), 1)?;
             world.bgm_work = Some(cut.clone());
             port.resume(cut.cut)?;
@@ -2964,14 +3134,19 @@ impl PlaybackSession {
             last_digest: String::new(),
             pending_movie_feedback: None,
             pending_dissolve_capture: None,
+            pending_battle_capture: None,
             pending_wide_display: None,
             pending_dialogue_mode: None,
+            pending_sound_output: None,
+            pending_battle_camera_homing: None,
             pending_settings_completion: None,
             settings_input_release: false,
             pending_window_inputs: Vec::new(),
             pending_save_load_events: Vec::new(),
             pending_normal_save: false,
             pending_native_save: None,
+            pending_title_after_reset: None,
+            prepared_reset_title: None,
             native_save_result: None,
             normal_save_result: None,
             pending_movie_input: MovieInput::default(),
@@ -3044,6 +3219,7 @@ impl PlaybackSession {
                     "field task source was prepared but its runtime start was refused",
                 ));
             }
+            world.install_native_persistence_main_loop(assets.as_ref())?;
             // enter_native_field retained native Step3 state4. Its ordinary
             // actor-phase owner waits for the initializer gate before task4
             // registration; the host then prepares the requested task artifact.
@@ -3061,6 +3237,7 @@ impl PlaybackSession {
             if !world.install_title_application_task(title) {
                 return Err(io::Error::other("title task runtime start refused"));
             }
+            world.install_native_persistence_main_loop(assets.as_ref())?;
             let camp = assets.prepare_process_task(3)?.ok_or_else(|| {
                 crate::accuracy::UnsupportedBehavior::new(
                     "FL02",
@@ -3093,6 +3270,13 @@ impl PlaybackSession {
         }
         if title_map.is_none() && !field_active {
             session.enter_trigger_map()?;
+        }
+
+        // SettingMap274C80 clears skipped initializer guards before the
+        // event is installed. Preload has no interpreter borrow, so publish
+        // its queued flag writes now, before an authored prologue can set them.
+        for (flag, value) in std::mem::take(&mut session.world.field_transition_flags) {
+            session.interpreter.flags.set(flag, value);
         }
 
         let entry_world = session.world.clone();
@@ -3610,7 +3794,7 @@ impl PlaybackSession {
             world.run_camera(self.assets.as_mut(), sync)?;
             world.script_sprites.run(sync)?;
             world.run_message_with_interpreter(self.assets.as_mut(), sync, &mut interpreter)?;
-            world.run_fade(sync)?;
+            world.run_battle_presentation_fade(sync, &mut interpreter.random)?;
             world.run_shared_model_resources(self.assets.as_mut())?;
             world.run_vibration(sync, interpreter.tick())?;
         }
@@ -3636,6 +3820,11 @@ impl PlaybackSession {
     }
     pub fn world(&self) -> &World {
         &self.world
+    }
+    /// Available only after native ResetParameter completed its task and
+    /// character teardown and registered the fresh title task1.
+    pub fn native_title_reset(&self) -> Option<crate::world::application_reset::TitleResetReceipt> {
+        self.world.native_title_reset()
     }
     /// Install source-qualified ordinary virtual video before the first Run.
     /// It changes no pad, audio, timer or physical host cadence input.
@@ -3719,6 +3908,22 @@ impl PlaybackSession {
         outcome: crate::world::game_mode::CampSettingsOutcome,
         vibration: Option<crate::world::game_mode::NativeVibrationOption>,
     ) -> io::Result<()> {
+        self.complete_camp_settings_with_native_options(request, outcome, vibration, None)
+    }
+
+    pub fn complete_camp_settings_with_native_options(
+        &mut self,
+        request: crate::world::game_mode::CampSettingsRequest,
+        outcome: crate::world::game_mode::CampSettingsOutcome,
+        vibration: Option<crate::world::game_mode::NativeVibrationOption>,
+        battle_camera_homing: Option<bool>,
+    ) -> io::Result<()> {
+        if battle_camera_homing.is_some() && self.world.session_seed.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "battle camera option requires native configuration",
+            ));
+        }
         if self.transcript_replay
             || self.silent
             || matches!(self.state, SessionState::Closed | SessionState::Failed)
@@ -3734,6 +3939,7 @@ impl PlaybackSession {
             request,
             outcome,
             vibration,
+            battle_camera_homing,
         });
         self.settings_input_release = true;
         self.pending_window_inputs.clear();
@@ -3923,6 +4129,11 @@ impl PlaybackSession {
         self.pending_dissolve_capture = Some(id);
     }
 
+    /// A completed battle image capture is a replayable Run-boundary input.
+    pub fn set_battle_capture_ready(&mut self, id: u64) {
+        self.pending_battle_capture = Some(id);
+    }
+
     pub fn set_pad_state(&mut self, pad: crate::pad::Ps2PadState) {
         if self.camp_settings_request().is_some() {
             return;
@@ -3959,6 +4170,46 @@ impl PlaybackSession {
     /// host-boundary journal so changing preferences cannot alter a replay.
     pub fn set_dialogue_mode(&mut self, mode: crate::game_state::DialogueMode) {
         self.pending_dialogue_mode = Some(mode);
+    }
+
+    /// The native config menu records output changes at Sync. Csm applies
+    /// them on its next credited wake, including already keyed voices.
+    pub fn set_sound_output(&mut self, mode: u8) {
+        self.pending_sound_output = Some(mode & 3);
+    }
+
+    /// Host Settings keeps the same native bit owner as Camp. Its accepted
+    /// edit is journaled at Sync so pauses, seeks, and portable replay agree.
+    pub fn set_battle_camera_homing(&mut self, homing: bool) -> io::Result<()> {
+        if self.world.session_seed.is_none()
+            || self.transcript_replay
+            || self.silent
+            || matches!(self.state, SessionState::Closed | SessionState::Failed)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "battle camera setting requires a live native game configuration",
+            ));
+        }
+        self.pending_battle_camera_homing = Some(homing);
+        Ok(())
+    }
+
+    pub fn configure_entry_sound_output(&mut self, mode: u8) -> io::Result<()> {
+        if mode > 3
+            || self.interpreter.tick() != 0
+            || self.transcript_replay
+            || self.silent
+            || matches!(self.state, SessionState::Closed | SessionState::Failed)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "entry sound output requires a native option and a fresh playback session",
+            ));
+        }
+        self.world.set_sound_output(mode)?;
+        self.refresh_initial_checkpoint();
+        Ok(())
     }
 
     /// The source-qualified launch baseline owns the entry configuration.
@@ -4069,8 +4320,11 @@ impl PlaybackSession {
         self.history.retire();
         self.pending_movie_feedback = None;
         self.pending_dissolve_capture = None;
+        self.pending_battle_capture = None;
         self.pending_wide_display = None;
         self.pending_dialogue_mode = None;
+        self.pending_sound_output = None;
+        self.pending_battle_camera_homing = None;
         self.pending_settings_completion = None;
         self.settings_input_release = false;
         self.pending_window_inputs.clear();
@@ -4080,6 +4334,8 @@ impl PlaybackSession {
         self.pending_native_save = None;
         self.native_save_result = None;
         self.pending_movie_input = MovieInput::default();
+        self.pending_title_after_reset = None;
+        self.prepared_reset_title = None;
         self.pending_pad_state = None;
         self.pending_map_loads.clear();
         self.assets.reset_map_preparation();
@@ -4185,13 +4441,17 @@ impl PlaybackSession {
             self.pending_movie_input,
             self.pending_pad_state,
             self.pending_dissolve_capture,
+            self.pending_battle_capture,
             self.pending_wide_display,
             self.pending_dialogue_mode,
+            self.pending_sound_output,
+            self.pending_battle_camera_homing,
             self.pending_settings_completion,
             self.pending_window_inputs.clone(),
             self.pending_save_load_events.clone(),
             self.pending_normal_save,
             self.pending_native_save,
+            self.pending_title_after_reset,
         );
         let replay = (
             self.replay_boundary_cursor,
@@ -4209,13 +4469,17 @@ impl PlaybackSession {
             || self.pending_movie_feedback.is_some()
             || self.pending_pad_state.is_some()
             || self.pending_dissolve_capture.is_some()
+            || self.pending_battle_capture.is_some()
             || self.pending_wide_display.is_some()
             || self.pending_dialogue_mode.is_some()
+            || self.pending_sound_output.is_some()
+            || self.pending_battle_camera_homing.is_some()
             || self.pending_settings_completion.is_some()
             || !self.pending_window_inputs.is_empty()
             || !self.pending_save_load_events.is_empty()
             || self.pending_normal_save
-            || self.pending_native_save.is_some();
+            || self.pending_native_save.is_some()
+            || self.pending_title_after_reset.is_some();
         let checkpoints = (self.tick().0 == 0
             || ((branching || (self.bgm_service.is_some() && self.replaying_recorded_inputs))
                 && self
@@ -4247,13 +4511,17 @@ impl PlaybackSession {
                     self.pending_movie_input,
                     self.pending_pad_state,
                     self.pending_dissolve_capture,
+                    self.pending_battle_capture,
                     self.pending_wide_display,
                     self.pending_dialogue_mode,
+                    self.pending_sound_output,
+                    self.pending_battle_camera_homing,
                     self.pending_settings_completion,
                     self.pending_window_inputs,
                     self.pending_save_load_events,
                     self.pending_normal_save,
                     self.pending_native_save,
+                    self.pending_title_after_reset,
                 ) = pending;
                 self.normal_save_result = None;
                 self.native_save_result = None;
@@ -4305,6 +4573,15 @@ impl PlaybackSession {
                 "a closed or failed session refuses further Runs",
             ));
         }
+        let title_after_reset = self
+            .pending_title_after_reset
+            .or_else(|| self.recorded_title_after_reset(self.tick().0.saturating_add(1)));
+        if let Some(save_available) = title_after_reset {
+            // A tick-zero fixture/portable origin still owns the pre-admission
+            // World. OpeningTitleInit belongs to Run1, not that checkpoint.
+            self.refresh_initial_checkpoint();
+            self.admit_native_title_after_reset(save_available)?;
+        }
         if let Some(request) = self.world.camp_settings_request() {
             let recorded_completion =
                 (self.transcript_replay || self.silent || self.replaying_recorded_inputs)
@@ -4332,6 +4609,39 @@ impl PlaybackSession {
         // into Background, Script, Actors or Publication.
         let mut preparation_probe =
             PreparationProbe::start(self.tick().0 + 1, self.world.map.displayed);
+        self.world.prepare_battle_sources(self.assets.as_mut())?;
+        if self.world.battle.active()
+            || self.world.battle.field_boot.is_some()
+            || self
+                .world
+                .audio
+                .native_bgm
+                .as_ref()
+                .is_some_and(|owner| owner.has_native_sound())
+        {
+            let pending: Vec<_> = self.world.audio.pending_sound_banks().collect();
+            for request in pending {
+                let admission = self
+                    .assets
+                    .prepare_sound_bank(request.kind(), request.alias)?
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::NotFound,
+                            format!(
+                                "battle sound source {}/{} was not admitted",
+                                request.kind(),
+                                request.alias
+                            ),
+                        )
+                    })?;
+                self.world.audio.admit_sound_bank_with_count(
+                    request,
+                    admission.content_digest,
+                    admission.bytes,
+                    Some(admission.sequence_count),
+                );
+            }
+        }
         self.queue_world_map_load_requests();
         let map_admissions = self.service_pending_map_loads()?;
         self.world.bind_field_landscape(self.assets.as_mut())?;
@@ -4429,9 +4739,78 @@ impl PlaybackSession {
                 }
             }
         }
+        if self.world.battle.runtime.is_some()
+            && self
+                .world
+                .application
+                .records
+                .iter()
+                .enumerate()
+                .any(|(index, row)| {
+                    row.number == 5
+                        && row.status == 1
+                        && self.world.application.artifacts[index].is_none()
+                })
+        {
+            let artifact = self.assets.prepare_process_task(5)?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "battle results task source is absent",
+                )
+            })?;
+            if artifact.number != 5 || artifact.disk != 31 || artifact.overlay_index != 6 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "battle results task source binding mismatch",
+                ));
+            }
+            // Task5 is a code overlay without a task class. Window3's native
+            // IsOverlayRunning(5,false) admits the loaded readiness3 owner,
+            // including while SetProcessTask's hold flag remains set.
+            if !self.world.application.publish_artifact(artifact)
+                || !self.world.application.publish_preloaded(5)
+            {
+                return Err(io::Error::other(
+                    "battle results task source lost its pending row",
+                ));
+            }
+            self.world
+                .messages
+                .windows
+                .set_overlay_running(crate::message::window::Overlay::BattleEnd, true);
+        }
+        if self.world.battle.runtime.is_some()
+            && self
+                .world
+                .application
+                .records
+                .iter()
+                .enumerate()
+                .any(|(index, row)| {
+                    row.number == 2
+                        && row.status == 1
+                        && self.world.application.artifacts[index].is_none()
+                })
+        {
+            let artifact = self.assets.prepare_process_task(2)?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "battle return field task source is absent",
+                )
+            })?;
+            if !self.world.application.publish_artifact(artifact)
+                || !self.world.application.publish_source_loaded(2)
+            {
+                return Err(io::Error::other(
+                    "field return task source lost its pending row",
+                ));
+            }
+        }
         if self.world.application.talk_paf_slot3_loading() == Some(true) {
             match self.assets.script_paf(2)? {
-                Some(archive) if self.world.application.publish_talk_primitive(&archive) => {}
+                Some(archive) if self.world.application.publish_talk_primitive(&archive) => {
+                    self.world.script_sprites.admit_prepared_paf(3, archive)?;
+                }
                 _ => {
                     return Err(crate::accuracy::UnsupportedBehavior::new(
                         "WG01",
@@ -4448,12 +4827,13 @@ impl PlaybackSession {
             probe.mark("task-and-model-resources");
         }
         self.world.storage_queue_idle = self.assets.storage_queue_idle();
-        self.refresh_initial_checkpoint();
+        if title_after_reset.is_none() {
+            self.refresh_initial_checkpoint();
+        }
         if let Some(probe) = &mut preparation_probe {
             probe.mark("initial-checkpoint");
         }
-        if self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
-            && self.world.event_file_ready_tick == u64::MAX
+        if self.world.event_file_ready_tick == u64::MAX
             && let Some(file) = self.world.event_file
         {
             match self.assets.script_file_ready(file)? {
@@ -4473,7 +4853,7 @@ impl PlaybackSession {
         // has succeeded. A transient IO retry cannot lose an admission.
         self.prepare_and_stage_bgm_run()?;
         self.commit_map_readiness(map_admissions)?;
-        if self.world.global_visual.source_qualified_video() {
+        if self.world.global_visual.source_qualified_aa() {
             // Host source preparation can fail before a Run. Commit the
             // early native header only once those admissions succeed, still
             // before Sync/task callbacks and the published prepared list.
@@ -4492,6 +4872,7 @@ impl PlaybackSession {
         let mut recorded_normal_save = false;
         let mut native_save = None;
         let mut recorded_native_save = false;
+        let session_field = self.is_field();
         let mut simulation_held = false;
         // Host diagnostics only, like `LYCORIS_ANIMATION_PROBE`: read once,
         // bounded, never part of a Run's state, a report or a digest. The
@@ -4509,11 +4890,17 @@ impl PlaybackSession {
             // Native scene pause keeps the outer frame/input/publication loop
             // alive. No gameplay task receives a zero delta: its Run is skipped.
             if simulation_held
+                && !(phase == RunPhase::BattleScene && self.world.in_game_pause.last_mask & 3 == 0)
                 && !matches!(
                     phase,
                     RunPhase::Sync
+                        | RunPhase::EquipmentEffects
                         | RunPhase::ModelResources
                         | RunPhase::Vibration
+                        | RunPhase::FormationPause
+                        | RunPhase::BattleVisuals
+                        | RunPhase::CharacterTails
+                        | RunPhase::BattleVisualTail
                         | RunPhase::Publication
                 )
             {
@@ -4534,6 +4921,7 @@ impl PlaybackSession {
                     self.interpreter.refresh_scene_random();
 
                     sync = self.world.game_speed * self.world.policy.frame_scale;
+                    self.world.battle.presentation.set_sync(sync)?;
 
                     self.world
                         .set_tick(self.interpreter.tick().saturating_add(1));
@@ -4555,13 +4943,17 @@ impl PlaybackSession {
                             && self.pending_movie_feedback.is_none()
                             && self.pending_pad_state.is_none()
                             && self.pending_dissolve_capture.is_none()
+                            && self.pending_battle_capture.is_none()
                             && self.pending_wide_display.is_none()
                             && self.pending_dialogue_mode.is_none()
+                            && self.pending_sound_output.is_none()
+                            && self.pending_battle_camera_homing.is_none()
                             && self.pending_settings_completion.is_none()
                             && self.pending_window_inputs.is_empty()
                             && self.pending_save_load_events.is_empty()
                             && !self.pending_normal_save
                             && self.pending_native_save.is_none()
+                            && self.pending_title_after_reset.is_none()
                             && !self.bgm_branch_pending)
                     {
                         self.movie_boundaries
@@ -4573,18 +4965,26 @@ impl PlaybackSession {
                         let feedback = self.pending_movie_feedback.take();
                         let pad = self.pending_pad_state.take();
                         let dissolve_capture = self.pending_dissolve_capture.take();
+                        let battle_capture = self.pending_battle_capture.take();
                         let wide_display = self.pending_wide_display.take();
                         let dialogue_mode = self.pending_dialogue_mode.take();
+                        let sound_output = self.pending_sound_output.take();
+                        let battle_camera_homing = self.pending_battle_camera_homing.take();
                         let settings_completion = self.pending_settings_completion.take();
+                        let title_after_reset = self.pending_title_after_reset.take();
                         let window_inputs = std::mem::take(&mut self.pending_window_inputs);
                         let save_load_events = std::mem::take(&mut self.pending_save_load_events);
                         if input != MovieInput::default()
                             || feedback.is_some()
                             || pad.is_some()
                             || dissolve_capture.is_some()
+                            || battle_capture.is_some()
                             || wide_display.is_some()
                             || dialogue_mode.is_some()
+                            || sound_output.is_some()
+                            || battle_camera_homing.is_some()
                             || settings_completion.is_some()
+                            || title_after_reset.is_some()
                             || !window_inputs.is_empty()
                             || !save_load_events.is_empty()
                             || self.pending_normal_save
@@ -4604,13 +5004,17 @@ impl PlaybackSession {
                                 movie_feedback: feedback,
                                 pad,
                                 dissolve_capture,
+                                battle_capture,
                                 wide_display,
                                 dialogue_mode,
+                                sound_output,
+                                battle_camera_homing,
                                 settings_completion,
                                 window_inputs,
                                 save_load_events,
                                 prepare_normal_save: false,
                                 native_save: None,
+                                title_after_reset,
                             };
                             self.movie_boundaries.push(record.clone());
                             Some(record)
@@ -4634,6 +5038,26 @@ impl PlaybackSession {
                     if let Some(mode) = boundary.as_ref().and_then(|record| record.dialogue_mode) {
                         self.world.set_dialogue_mode(mode);
                     }
+                    if let Some(mode) = boundary.as_ref().and_then(|record| record.sound_output) {
+                        self.world.set_sound_output(mode)?;
+                    }
+                    if let Some(homing) = boundary
+                        .as_ref()
+                        .and_then(|record| record.battle_camera_homing)
+                    {
+                        self.world
+                            .session_seed
+                            .as_mut()
+                            .ok_or_else(|| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "replayed battle camera setting has no native configuration",
+                                )
+                            })?
+                            .state
+                            .config
+                            .set_battle_camera_homing(homing);
+                    }
                     if let Some(completion) = boundary
                         .as_ref()
                         .and_then(|record| record.settings_completion)
@@ -4645,6 +5069,20 @@ impl PlaybackSession {
                         if let Some(option) = completion.vibration {
                             self.world
                                 .set_native_vibration_option(option.enabled, option.confirmation);
+                        }
+                        if let Some(homing) = completion.battle_camera_homing {
+                            self.world
+                                .session_seed
+                                .as_mut()
+                                .ok_or_else(|| {
+                                    io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        "replayed battle camera option has no native configuration",
+                                    )
+                                })?
+                                .state
+                                .config
+                                .set_battle_camera_homing(homing);
                         }
                         // Reset the native held/repeat state at the recorded
                         // Sync, equally for live, seek and portable replay.
@@ -4797,10 +5235,15 @@ impl PlaybackSession {
                     {
                         effect.capture_ready(id);
                     }
+                    if let Some(id) = boundary.as_ref().and_then(|record| record.battle_capture) {
+                        self.world.battle.presentation.capture_ready(id);
+                    }
                     // The movie/data-center tail is outside IsPause in the
                     // native scene handler; host completion remains live.
                     let feedback = boundary.as_ref().and_then(|record| record.movie_feedback);
                     self.world.run_movie_boundary(sync, input, feedback);
+                    self.world
+                        .run_battle_task_watcher(self.assets.as_mut(), &mut self.interpreter)?;
                     if simulation_held {
                         // ReadPad still samples and repeats during native
                         // pause, but the frozen window owners cannot buffer
@@ -4841,6 +5284,10 @@ impl PlaybackSession {
                             camp_window_edges,
                             sync,
                         )?;
+                        self.world.battle_flush_camp_item_use(
+                            self.assets.as_mut(),
+                            &mut self.interpreter,
+                        )?;
                         if let Some(seed) = self.world.session_seed.as_mut() {
                             seed.state
                                 .set_hero_speed_setting(self.interpreter.values.global[52] as i32);
@@ -4859,10 +5306,24 @@ impl PlaybackSession {
                             .advance_world_clock_gated(sync, &self.interpreter.flags);
                     }
                 }
+                RunPhase::BattleScene => {
+                    self.world.run_title_mode()?;
+                    if !self.world.native_reset_active() {
+                        self.world.run_battle_scene(
+                            self.assets.as_mut(),
+                            &mut self.interpreter,
+                            sync,
+                        )?;
+                    }
+                }
                 RunPhase::EquipmentEffects => {
-                    self.world.run_field_equipment_effects(
-                        &self.interpreter.flags,
+                    // Native global level2 SE task comes after Scene but before
+                    // Script/actors. Its own gate still performs cleanup during
+                    // pause, so this phase remains in the outer loop.
+                    self.world.battle_tick_effects(
                         self.assets.as_mut(),
+                        &mut self.interpreter,
+                        sync,
                     )?;
                     if let Some(seed) = self.world.session_seed.as_ref() {
                         self.interpreter.values.global[52] = seed.state.global_values[52];
@@ -4949,6 +5410,7 @@ impl PlaybackSession {
                     self.drain_pending_script_starts()?;
                 }
                 RunPhase::Actors => {
+                    self.world.battle.pad = self.field_pad;
                     {
                         let Self {
                             world,
@@ -4956,12 +5418,12 @@ impl PlaybackSession {
                             interpreter,
                             ..
                         } = self;
-                        if self.field_active {
+                        if session_field && !world.battle.active() {
                             // Derive script ownership before the actor manager consumes it.
                             world.refresh_person_script_ownership(interpreter);
                             world.sync_session_seed(&interpreter.flags, interpreter.values.global);
-                        } else if world.persons.requested_refresh
-                            || world.persons.rebuild_stage != 0
+                        } else if !world.battle.active()
+                            && (world.persons.requested_refresh || world.persons.rebuild_stage != 0)
                         {
                             crate::person::run_selection(world, assets.as_mut(), interpreter)?;
                         }
@@ -4979,7 +5441,10 @@ impl PlaybackSession {
                     world.publish_debug_camera_output(sync)?;
                     world.update_spatial_audio(assets.as_mut())?;
                 }
-                RunPhase::PrimitiveAnimation => self.world.script_sprites.run(sync)?,
+                RunPhase::PrimitiveAnimation => {
+                    self.world.script_sprites.run(sync)?;
+                    self.world.run_battle_presentation_primitives(sync)?;
+                }
                 RunPhase::Message => {
                     let Self {
                         world,
@@ -4988,14 +5453,40 @@ impl PlaybackSession {
                         ..
                     } = self;
                     world.run_message_with_interpreter(assets.as_mut(), sync, interpreter)?;
+                    world.run_battle_countdown_window(assets.as_mut(), interpreter)?;
+                    world.run_battle_tactics_window(
+                        assets.as_mut(),
+                        world.battle.pad,
+                        sync,
+                        interpreter,
+                    )?;
+                    world.run_battle_results_window(
+                        assets.as_mut(),
+                        world.battle.pad,
+                        sync,
+                        interpreter,
+                    )?;
+                    world.run_battle_presentation_windows_with_assets(assets.as_mut(), sync)?;
 
                     world.run_experience(assets.as_mut(), sync)?;
                 }
-                RunPhase::Fade => self.world.run_fade(sync)?,
+                RunPhase::Fade => {
+                    self.world
+                        .run_battle_presentation_fade(sync, &mut self.interpreter.random)?;
+                }
                 RunPhase::Sound => self.run_native_bgm_sound(sync)?,
                 RunPhase::ModelResources => self
                     .world
                     .run_shared_model_resources(self.assets.as_mut())?,
+                RunPhase::BattleMain => {
+                    if !self.world.native_reset_active() {
+                        self.world.run_battle_main(
+                            self.assets.as_mut(),
+                            &mut self.interpreter,
+                            sync,
+                        )?;
+                    }
+                }
                 RunPhase::FieldControl => {
                     {
                         let Self {
@@ -5004,10 +5495,18 @@ impl PlaybackSession {
                             interpreter,
                             ..
                         } = self;
+                        let field_starting = world.battle_field_starting();
+                        if world.battle.field_boot.is_some() {
+                            world.run_battle_field_return(assets.as_mut(), interpreter)?;
+                        }
                         // USA GameTaskWatcher2B5174..5190 inserts CGame after
                         // SceneAfter. In particular, Collision's map script gets
                         // the Circle edge before CheckAround can start an NPC.
-                        if self.field_active {
+                        if (session_field || world.field_active)
+                            && !world.battle.active()
+                            && !world.native_reset_active()
+                            && !field_starting
+                        {
                             #[cfg(feature = "step2-debug")]
                             world.poll_debug_map_change();
                             world.refresh_person_script_ownership(interpreter);
@@ -5023,7 +5522,10 @@ impl PlaybackSession {
                             crate::person::run(world, assets.as_mut(), interpreter)?;
                             world.sync_session_seed(&interpreter.flags, interpreter.values.global);
                         }
-                        if self.field_active {
+                        if (session_field || world.field_active)
+                            && !world.battle.active()
+                            && !field_starting
+                        {
                             let hero = u32::from(world.policy.current_character);
                             if let Some(player) = world.actors.find_any_variant(hero) {
                                 world.run_field_transition(
@@ -5055,7 +5557,34 @@ impl PlaybackSession {
                     self.drain_pending_script_starts()?;
                 }
                 RunPhase::Vibration => self.world.run_vibration(sync, self.interpreter.tick())?,
+                RunPhase::FormationPause => self.world.battle_formation_pause_run(sync)?,
+                RunPhase::BattleVisuals => {
+                    self.world
+                        .battle_run_visual_synchronizers(self.assets.as_mut())?;
+                    self.world.battle_run_hitmark_rotation_tasks(
+                        self.assets.as_mut(),
+                        &mut self.interpreter.random,
+                    )?;
+                    self.world
+                        .battle_run_ailment_visual_tasks(self.assets.as_mut(), sync)?;
+                    self.world
+                        .battle_myopia_mosaic_run(self.world.in_game_pause.last_mask != 0);
+                }
+                RunPhase::CharacterTails => self.world.run_character_tails(self.assets.as_mut())?,
+                RunPhase::BattleVisualTail => self.world.battle_myopia_cure_run()?,
                 RunPhase::Publication => {
+                    if let Some(reset_step) = self
+                        .world
+                        .run_application_reset(self.assets.as_mut(), &mut self.interpreter)?
+                    {
+                        if let Some(step) = self.bgm_control_step.as_mut() {
+                            step.commands.extend(reset_step.commands);
+                            step.effects.extend(reset_step.effects);
+                            step.snapshot = reset_step.snapshot;
+                        } else {
+                            self.bgm_control_step = Some(reset_step);
+                        }
+                    }
                     #[cfg(feature = "step2-debug")]
                     {
                         // Task list: SceneAfter3, CGame3, FreeCamera3, Target12.
@@ -5066,7 +5595,7 @@ impl PlaybackSession {
                     }
                     publication_probe = PublicationPhaseProbe::start(self.interpreter.tick());
 
-                    if !simulation_held {
+                    if !simulation_held && self.world.field_active && !self.world.battle.active() {
                         self.world
                             .run_event_leave_field(self.interpreter.flags.get(0));
                     }
@@ -5102,12 +5631,16 @@ impl PlaybackSession {
                                     && record.movie_feedback.is_none()
                                     && record.pad.is_none()
                                     && record.dissolve_capture.is_none()
+                                    && record.battle_capture.is_none()
                                     && record.wide_display.is_none()
                                     && record.dialogue_mode.is_none()
+                                    && record.sound_output.is_none()
+                                    && record.battle_camera_homing.is_none()
                                     && record.settings_completion.is_none()
                                     && record.window_inputs.is_empty()
                                     && record.save_load_events.is_empty()
                                     && record.native_save.is_none()
+                                    && record.title_after_reset.is_none()
                                     && native_save.is_none()
                                 {
                                     self.movie_boundaries.pop();
@@ -5234,7 +5767,12 @@ impl PlaybackSession {
             );
             self.checkpoints.insert(checkpoint);
         }
-        let finished = report.active.is_empty() && !self.field_active;
+        let finished = self.world.native_title_reset().is_some()
+            || (report.active.is_empty()
+                && !self.is_field()
+                && !self.world.field_active
+                && !self.world.battle.active()
+                && !self.world.battle_field_starting());
         if finished {
             self.state = SessionState::Completed;
         }
@@ -5316,13 +5854,17 @@ impl PlaybackSession {
                     && self.pending_movie_feedback.is_none()
                     && self.pending_pad_state.is_none()
                     && self.pending_dissolve_capture.is_none()
+                    && self.pending_battle_capture.is_none()
                     && self.pending_wide_display.is_none()
                     && self.pending_dialogue_mode.is_none()
+                    && self.pending_sound_output.is_none()
+                    && self.pending_battle_camera_homing.is_none()
                     && self.pending_settings_completion.is_none()
                     && self.pending_window_inputs.is_empty()
                     && self.pending_save_load_events.is_empty()
                     && !self.pending_normal_save
-                    && self.pending_native_save.is_none()));
+                    && self.pending_native_save.is_none()
+                    && self.pending_title_after_reset.is_none()));
         let mut admissions = PreparedMapAdmissions {
             tick,
             replay,
@@ -5507,10 +6049,15 @@ impl PlaybackSession {
         if let Some(probe) = &mut probe {
             probe.mark(4);
         }
-        let actors = presentation(&self.world.actors);
+        let actors = presentation(&self.world.actors, &self.world.object_registration);
         if let Some(probe) = &mut probe {
             probe.mark(5);
         }
+        // TalkRuntime refreshes its own message state independently of the
+        // portrait manager. Publish the live portrait owner with its actors,
+        // even if a battle script refreshed talk.snapshot after run_bustup.
+        let mut message = self.world.talk.snapshot.clone();
+        message.bustup = self.world.messages.bustup.publish();
         let snapshot = TickSnapshot {
             tick: Tick(self.interpreter.tick()),
             generation: self.generation,
@@ -5521,7 +6068,7 @@ impl PlaybackSession {
             poses,
             camera: camera(&self.world.camera, &self.world.camera_system.system),
             camera_frame: self.world.camera_system.frame,
-            message: self.world.talk.snapshot.clone(),
+            message,
             debug_text: self.world.debug_text.clone(),
             in_game_pause: self.world.in_game_pause.snapshot(),
             #[cfg(feature = "step2-debug")]
@@ -5542,6 +6089,22 @@ impl PlaybackSession {
             },
             map: MapPresentation {
                 displayed: self.world.map.displayed,
+                object_registration: self
+                    .world
+                    .map
+                    .primary_background_owner()?
+                    .map_or(0, |owner| {
+                        self.world.object_registration.map(owner.resource)
+                    }),
+                renderer_constructor_flags_59d: self
+                    .world
+                    .map
+                    .primary_background_owner()?
+                    .and_then(|owner| {
+                        self.world
+                            .object_registration
+                            .map_renderer_constructor_flags(owner.resource)
+                    }),
                 transition: self.world.map.transition,
                 slots: std::array::from_fn(|index| {
                     self.world
@@ -5559,6 +6122,7 @@ impl PlaybackSession {
                     .map(|owner| owner.resource),
                 environment_phases: self.world.map.environment_phases()?,
                 animation: self.world.map.animation,
+                root_position_before_animation: self.world.map.root_position_before_animation(),
                 object_display: self.world.map.object_display.alphas(),
                 object_animation: self.world.map.object_animation.clone(),
                 environment_colour: self.world.map.environment_colour,
@@ -5595,9 +6159,13 @@ impl PlaybackSession {
             },
             fade: self.world.fade_colors,
             dissolve: self.world.dissolve_frame,
+            battle_in: self.world.battle.presentation.battle_in_frame(),
+            myopia: self.world.battle_myopia_frame(),
+            battle_windows: self.world.battle_window_frame(),
             script_sprites: self.world.script_sprites.published(),
             particles: particle_state.0,
             sprites: particle_state.1,
+            tails: self.world.tails.draws.clone(),
             particle_map: map_particles(&self.world),
             particle_actors: actor_particles(&self.world),
             active_slots: report.active.clone(),
@@ -5679,6 +6247,12 @@ impl PlaybackSession {
                     "replay transcript boundaries must be strictly ordered inside the target",
                 ));
             }
+            if boundary.sound_output.is_some_and(|mode| mode > 3) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "replay sound output is outside native config bits2..3",
+                ));
+            }
             previous = boundary.tick;
         }
         if transcript.generation == 0 {
@@ -5703,6 +6277,8 @@ impl PlaybackSession {
         // boundaries own configuration until verification finishes; discard
         // launch-time pending preferences instead of applying them afterward.
         self.pending_dialogue_mode = None;
+        self.pending_sound_output = None;
+        self.pending_battle_camera_homing = None;
         self.pending_settings_completion = None;
         self.settings_input_release = false;
         if let Some(source_revision) = transcript.seed_source_revision.as_ref()
@@ -5844,12 +6420,16 @@ impl PlaybackSession {
             self.pending_movie_input,
             self.pending_pad_state,
             self.pending_dissolve_capture,
+            self.pending_battle_capture,
             self.pending_wide_display,
             self.pending_dialogue_mode,
+            self.pending_sound_output,
+            self.pending_battle_camera_homing,
             self.pending_settings_completion,
             self.pending_window_inputs.clone(),
             self.pending_save_load_events.clone(),
             self.pending_map_loads.clone(),
+            self.pending_title_after_reset,
         );
         let replay = (
             self.replaying_recorded_inputs,
@@ -5876,12 +6456,16 @@ impl PlaybackSession {
                     self.pending_movie_input,
                     self.pending_pad_state,
                     self.pending_dissolve_capture,
+                    self.pending_battle_capture,
                     self.pending_wide_display,
                     self.pending_dialogue_mode,
+                    self.pending_sound_output,
+                    self.pending_battle_camera_homing,
                     self.pending_settings_completion,
                     self.pending_window_inputs,
                     self.pending_save_load_events,
                     self.pending_map_loads,
+                    self.pending_title_after_reset,
                 ) = pending;
                 (
                     self.replaying_recorded_inputs,
@@ -5986,8 +6570,11 @@ impl PlaybackSession {
         self.pending_map_loads.clear();
         self.pending_movie_feedback = None;
         self.pending_dissolve_capture = None;
+        self.pending_battle_capture = None;
         self.pending_wide_display = None;
         self.pending_dialogue_mode = None;
+        self.pending_sound_output = None;
+        self.pending_battle_camera_homing = None;
         self.pending_settings_completion = None;
         self.settings_input_release = false;
         self.pending_window_inputs.clear();
@@ -5997,6 +6584,7 @@ impl PlaybackSession {
         self.pending_native_save = None;
         self.native_save_result = None;
         self.pending_movie_input = MovieInput::default();
+        self.pending_title_after_reset = None;
         self.pending_pad_state = None;
         self.state = SessionState::Running;
         // The old timeline is retired: its ticks are about to be re-derived,
@@ -6044,7 +6632,7 @@ impl PlaybackSession {
                         break;
                     }
                     replayed += 1;
-                    if outcome.finished {
+                    if outcome.finished && !self.has_recorded_title_continuation() {
                         terminal_digest = Some(outcome.digest);
                         break;
                     }
@@ -6063,15 +6651,17 @@ impl PlaybackSession {
                 format!("the seek to tick {} was cancelled", tick.0),
             ));
         }
-        let digest =
-            if self.interpreter.tick() < tick.0 && matches!(self.state, SessionState::Running) {
-                let outcome = self.run()?;
-                self.check_bgm_replay_delivery()?;
-                replayed += 1;
-                outcome.digest
-            } else {
-                terminal_digest.unwrap_or_else(|| checkpoint.digest.clone())
-            };
+        let digest = if self.interpreter.tick() < tick.0
+            && (matches!(self.state, SessionState::Running)
+                || self.has_recorded_title_continuation())
+        {
+            let outcome = self.run()?;
+            self.check_bgm_replay_delivery()?;
+            replayed += 1;
+            outcome.digest
+        } else {
+            terminal_digest.unwrap_or_else(|| checkpoint.digest.clone())
+        };
         // The final Run may have joined a source/IOP job while a host cancel
         // arrived. Its provisional picture and service cut must still roll
         // back with the rest of this seek, just like an earlier replay Run.
@@ -6127,11 +6717,24 @@ fn camera(state: &CameraState, system: &crate::camera_runtime::CameraSystem) -> 
     }
 }
 
-fn presentation(actors: &ActorStore) -> Vec<ActorPresentation> {
+fn presentation(
+    actors: &ActorStore,
+    registrations: &crate::world::object_registration::ObjectRegistration,
+) -> Vec<ActorPresentation> {
     actors
         .iter()
         .map(|actor| ActorPresentation {
             id: actor.id,
+            object_registration: registrations.actor(actor.id),
+            shadows: crate::animation_shadow::ShadowPublication {
+                registration: registrations.actor(actor.id),
+                sorted_at_map_attach: registrations.actor_shadow_sorted(actor.id),
+                objects: actor
+                    .animation
+                    .colours
+                    .as_ref()
+                    .map_or_else(Vec::new, crate::animation_shadow::admitted_objects),
+            },
             character: actor.number,
             variant: actor.packed as u8,
             file: actor.file.map(|file| file.disk),
@@ -6813,3 +7416,11 @@ mod settings_tests;
 #[cfg(test)]
 #[path = "../tests/unit/session_native_controls.rs"]
 mod native_controls_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/session/battle_digest_publication_tests.rs"]
+pub(crate) mod battle_digest_publication_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/session/model_camera_publication_tests.rs"]
+mod model_camera_publication_tests;

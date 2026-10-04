@@ -30,6 +30,9 @@ fn actor_colour_owner_restores_and_same_layout_replacement_starts_fresh() -> io:
     let mut assets = Assets {
         layout: Arc::new(ColourModelLayout {
             nodes: vec![ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name_hash: 429,
                 name,
                 object,

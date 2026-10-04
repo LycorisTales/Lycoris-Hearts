@@ -91,6 +91,27 @@ impl EngineRandom {
     pub fn next_event_value(&mut self) -> u32 {
         self.draw() & 0x7fff_ffff
     }
+
+    /// USA `Random(unsigned)` 0x1239F0. Zero consumes no table word.
+    pub fn draw_modulo(&mut self, upper: u32) -> u32 {
+        if upper == 0 { 0 } else { self.draw() % upper }
+    }
+
+    /// USA `RandomFloat()` 0x123940, using the same table as [`Self::draw`].
+    ///
+    /// The sign-bit path at 0x1239B0 converts the rounded half-word, then
+    /// doubles it. The native scale 0x2F800001 is slightly above 2^-32;
+    /// preserve it rather than clamping the occasional result above 1.0.
+    /// Particle `FastRandom` is a separate inlined LCG.
+    pub fn draw_float(&mut self) -> f32 {
+        let word = self.draw();
+        let value = if word & 0x8000_0000 == 0 {
+            word as f32
+        } else {
+            (((word >> 1) | (word & 1)) as f32) * 2.0
+        };
+        value * f32::from_bits(0x2f80_0001)
+    }
 }
 
 impl AsMut<EngineRandom> for EngineRandom {
@@ -98,3 +119,7 @@ impl AsMut<EngineRandom> for EngineRandom {
         self
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/rng/native_random_tests.rs"]
+mod native_random_tests;

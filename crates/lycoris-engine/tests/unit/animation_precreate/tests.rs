@@ -58,6 +58,9 @@ fn model_invalidation_clears_modifier_layout_values_and_bindings_then_restores()
     name[..4].copy_from_slice(b"Same");
     let mut colours = ModelColourState::new(Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name,
             name_hash: 390,
             object: mesh,
@@ -144,6 +147,7 @@ fn model_invalidation_clears_modifier_layout_values_and_bindings_then_restores()
             nodes: vec![CollisionNode {
                 name,
                 volume_index: 0,
+                ..CollisionNode::default()
             }],
             volume_count: 1,
             volume_words: vec![[0, 0, 0, 0, 0, 0, 0, 400.0f32.to_bits()]],

@@ -1072,6 +1072,34 @@ impl FaceWorld {
         self.controls.get(index).map(|(_, control)| control)
     }
 
+    /// CCharacterOption+2C6 is its embedded face controller's suspend byte.
+    pub fn set_suspend_mask(&mut self, actor: ActorId, value: u8, mask: u8) -> bool {
+        let Some(index) = self.index_of(actor) else {
+            return false;
+        };
+        let Some((_, control)) = self.controls.get_mut(index) else {
+            return false;
+        };
+        control.suspend = (control.suspend & !mask) | (value & mask);
+        true
+    }
+
+    pub fn fold_suspend_digest(&self, fold: &mut dyn FnMut(u32)) {
+        if !self
+            .controls
+            .iter()
+            .any(|(_, control)| control.suspend != 0)
+        {
+            return;
+        }
+        fold(0xface_02c6);
+        for (actor, control) in &self.controls {
+            fold(u32::from(actor.index));
+            fold(actor.generation);
+            fold(u32::from(control.suspend));
+        }
+    }
+
     pub fn rmf_start_speaking_cycle(&mut self, actor: ActorId) -> bool {
         let Some(index) = self.index_of(actor) else {
             return false;

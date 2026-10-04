@@ -1496,6 +1496,8 @@ fn upload(
         return Ok(());
     };
     let packages = [crate::scene_pass::ScenePackage {
+        model_camera_binding: None,
+        renderer_constructor_flags_59d: None,
         filter_capture_mode: None,
         prepared_materials: None,
         label: model.address.clone(),
@@ -1592,6 +1594,7 @@ fn present(
         &render.device,
         &render.queue,
         &crate::geometry_view::FrameRequest {
+            projected: &[],
             clip,
             view: camera_view,
             viewport: None,

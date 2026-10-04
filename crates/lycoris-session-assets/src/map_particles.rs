@@ -355,6 +355,45 @@ pub(crate) fn sample_pose<'a>(
     locals: &mut Vec<ssf::TransformChannels>,
     euler: &mut [f32; 3],
 ) -> io::Result<&'a Sampler> {
+    sample_pose_with_position(cache, prepared, frame, day, objects, locals, euler, None)
+}
+
+pub(crate) fn sample_pose_with_position<'a>(
+    cache: &'a mut Option<Sampler>,
+    prepared: &Arc<lycoris_engine::world::map_particles::PreparedAnimation>,
+    frame: Option<f32>,
+    day: f32,
+    objects: &[lycoris_engine::world::map_object_animation::Frame],
+    locals: &mut Vec<ssf::TransformChannels>,
+    euler: &mut [f32; 3],
+    position_before_animation: Option<(usize, [f32; 3])>,
+) -> io::Result<&'a Sampler> {
+    sample_pose_with_camera(
+        cache,
+        prepared,
+        frame,
+        day,
+        objects,
+        locals,
+        euler,
+        position_before_animation,
+        None,
+        &[],
+    )
+}
+
+fn sample_pose_with_camera<'a>(
+    cache: &'a mut Option<Sampler>,
+    prepared: &Arc<lycoris_engine::world::map_particles::PreparedAnimation>,
+    frame: Option<f32>,
+    day: f32,
+    objects: &[lycoris_engine::world::map_object_animation::Frame],
+    locals: &mut Vec<ssf::TransformChannels>,
+    euler: &mut [f32; 3],
+    position_before_animation: Option<(usize, [f32; 3])>,
+    camera: Option<lycoris_engine::particles::frame::CameraFrame>,
+    camera_nodes: &[(usize, u16)],
+) -> io::Result<&'a Sampler> {
     use lycoris_assets::animation::{Pose, Scratch, sample_into_with};
     let animation = prepared.parsed.animation();
     if cache
@@ -387,10 +426,32 @@ pub(crate) fn sample_pose<'a>(
         return Err(unsupported("map sampler missing"));
     };
     if locals.is_empty() {
-        *locals = prepared.nodes.iter().map(|node| node.local).collect();
+        *locals = prepared
+            .nodes
+            .iter()
+            .map(|node| {
+                if node.root {
+                    ssf::TransformChannels {
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        position: [0.0; 3],
+                        scale: [1.0; 3],
+                    }
+                } else {
+                    node.local
+                }
+            })
+            .collect();
     }
     if locals.len() != prepared.nodes.len() {
         return Err(unsupported("map SAF checkpoint local count mismatch"));
+    }
+    if let Some((node, position)) = position_before_animation {
+        locals
+            .get_mut(node)
+            .ok_or_else(|| {
+                unsupported("background Root position binding exceeds prepared SAF tree")
+            })?
+            .position = position;
     }
     let bindings = &prepared.bindings;
     sample_into_with(animation, true, pose, scratch, |_, track| {
@@ -423,6 +484,12 @@ pub(crate) fn sample_pose<'a>(
             apply_transform(kind, value, &mut locals[node], euler)?;
         }
     }
+    for &(node, flags) in camera_nodes {
+        let local = locals
+            .get_mut(node)
+            .ok_or_else(|| unsupported("particle camera node exceeds prepared map locals"))?;
+        lycoris_engine::particles::frame::apply(local, flags, camera)?;
+    }
     let mode = if prepared.authored_scale {
         ScaleFlagMode::Authored
     } else {
@@ -432,10 +499,27 @@ pub(crate) fn sample_pose<'a>(
     for &index in &prepared.order {
         let node = &prepared.nodes[index];
         if node.root {
-            matrices[index] = Some(NodeMatrices {
-                base: math::IDENTITY,
-                world: math::IDENTITY,
-            });
+            matrices[index] = Some(
+                if position_before_animation.is_some_and(|(root, _)| root == index) {
+                    let identity = ssf::TransformChannels {
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        position: [0.0; 3],
+                        scale: [1.0; 3],
+                    };
+                    transform::compose_node(
+                        locals[index],
+                        identity,
+                        None,
+                        transform::CONSTRUCTED_OBJECT_FLAGS,
+                        mode,
+                    )?
+                } else {
+                    NodeMatrices {
+                        base: math::IDENTITY,
+                        world: math::IDENTITY,
+                    }
+                },
+            );
             continue;
         }
         if !node.composes {
@@ -471,13 +555,139 @@ pub(crate) fn sample(
     locals: &mut Vec<ssf::TransformChannels>,
     euler: &mut [f32; 3],
 ) -> io::Result<Vec<lycoris_engine::world::map_particles::ParticleFrame>> {
+    sample_with_position(cache, pack, frame, day, objects, locals, euler, None)
+}
+
+pub(crate) fn sample_with_position(
+    cache: &mut Option<Sampler>,
+    pack: &MapParticlePack,
+    frame: Option<f32>,
+    day: f32,
+    objects: &[lycoris_engine::world::map_object_animation::Frame],
+    locals: &mut Vec<ssf::TransformChannels>,
+    euler: &mut [f32; 3],
+    position_before_animation: Option<(usize, [f32; 3])>,
+) -> io::Result<Vec<lycoris_engine::world::map_particles::ParticleFrame>> {
+    sample_with_camera(
+        cache,
+        pack,
+        frame,
+        day,
+        objects,
+        locals,
+        euler,
+        position_before_animation,
+        None,
+        &[],
+    )
+}
+
+pub(crate) fn sample_with_camera(
+    cache: &mut Option<Sampler>,
+    pack: &MapParticlePack,
+    frame: Option<f32>,
+    day: f32,
+    objects: &[lycoris_engine::world::map_object_animation::Frame],
+    locals: &mut Vec<ssf::TransformChannels>,
+    euler: &mut [f32; 3],
+    position_before_animation: Option<(usize, [f32; 3])>,
+    camera: Option<lycoris_engine::particles::frame::CameraFrame>,
+    active: &[bool],
+) -> io::Result<Vec<lycoris_engine::world::map_particles::ParticleFrame>> {
     use lycoris_assets::animation::RawSample;
     use lycoris_engine::world::map_particles::{ParticleFrame, ParticleWrite};
     let Some(prepared) = pack.animation.as_ref() else {
         *cache = None;
-        return Ok(Vec::new());
+        if let Some(hierarchy) = pack.camera_hierarchy.as_ref() {
+            return sample_static_camera(
+                pack,
+                hierarchy,
+                locals,
+                position_before_animation,
+                camera,
+                active,
+            );
+        }
+        let Some((root, position)) = position_before_animation else {
+            return Ok(Vec::new());
+        };
+        if root >= pack.visibility_nodes.len() {
+            return Err(unsupported(
+                "background Root position exceeds prepared particle hierarchy",
+            ));
+        }
+        let under_root = |node: usize| -> io::Result<bool> {
+            let mut current = Some(node);
+            for _ in 0..=pack.visibility_nodes.len() {
+                let Some(index) = current else {
+                    return Ok(false);
+                };
+                if index == root {
+                    return Ok(true);
+                }
+                current = pack
+                    .visibility_nodes
+                    .get(index)
+                    .ok_or_else(|| {
+                        unsupported("static particle hierarchy parent is outside its prepared tree")
+                    })?
+                    .parent;
+            }
+            Err(unsupported(
+                "static particle hierarchy contains a parent cycle",
+            ))
+        };
+        let translated = |mut matrix: skin::MatrixRows, applies: bool| {
+            if applies {
+                // Particle matrices are transposed for the native integrator.
+                // Start from the immutable loader matrix on every Run.
+                for axis in 0..3 {
+                    matrix[3][axis] += position[axis];
+                }
+            }
+            matrix
+        };
+        return pack
+            .tree
+            .iter()
+            .enumerate()
+            .map(|(slot, entry)| {
+                let follows_root = under_root(entry.node_index)?;
+                Ok(ParticleFrame {
+                    slot,
+                    emitter: translated(entry.emitter_matrix, follows_root),
+                    engine: (!entry.parameters.together).then(|| {
+                        translated(
+                            entry.engine_matrix,
+                            follows_root && entry.parameters.follow_node,
+                        )
+                    }),
+                    writes: Vec::new(),
+                })
+            })
+            .collect();
     };
-    let sampled = sample_pose(cache, prepared, frame, day, objects, locals, euler)?;
+    let camera_nodes: Vec<_> = pack
+        .tree
+        .iter()
+        .zip(active)
+        .filter_map(|(entry, active)| {
+            (*active && entry.camera_frame_flags & 0x380 != 0)
+                .then_some((entry.node_index, entry.camera_frame_flags & 0x380))
+        })
+        .collect();
+    let sampled = sample_pose_with_camera(
+        cache,
+        prepared,
+        frame,
+        day,
+        objects,
+        locals,
+        euler,
+        position_before_animation,
+        camera,
+        &camera_nodes,
+    )?;
     let pose = &sampled.pose;
     let matrices = &sampled.matrices;
     let animation = prepared.parsed.animation();
@@ -550,7 +760,11 @@ pub(crate) fn sample(
             };
             Some(transpose(
                 &transform::compose_node(
-                    node.local,
+                    if entry.parameters.follow_node {
+                        locals[entry.node_index]
+                    } else {
+                        node.local
+                    },
                     node.pivot,
                     parent.as_ref().map(|parent| &parent.base),
                     node.flags,
@@ -567,6 +781,165 @@ pub(crate) fn sample(
         });
     }
     Ok(output)
+}
+
+fn sample_static_camera(
+    pack: &MapParticlePack,
+    hierarchy: &lycoris_engine::world::map_particles::PreparedCameraHierarchy,
+    locals: &mut Vec<ssf::TransformChannels>,
+    position_before_animation: Option<(usize, [f32; 3])>,
+    camera: Option<lycoris_engine::particles::frame::CameraFrame>,
+    active: &[bool],
+) -> io::Result<Vec<lycoris_engine::world::map_particles::ParticleFrame>> {
+    use lycoris_engine::world::map_particles::ParticleFrame;
+    if locals.is_empty() {
+        *locals = hierarchy
+            .nodes
+            .iter()
+            .map(|node| {
+                if node.root {
+                    ssf::TransformChannels {
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        position: [0.0; 3],
+                        scale: [1.0; 3],
+                    }
+                } else {
+                    node.local
+                }
+            })
+            .collect();
+    }
+    if locals.len() != hierarchy.nodes.len()
+        || hierarchy.authored_scale.len() != hierarchy.nodes.len()
+    {
+        return Err(unsupported(
+            "map camera checkpoint local count differs from prepared hierarchy",
+        ));
+    }
+    if let Some((node, position)) = position_before_animation {
+        locals
+            .get_mut(node)
+            .ok_or_else(|| unsupported("map camera Root position exceeds prepared hierarchy"))?
+            .position = position;
+    }
+    for (entry, active) in pack.tree.iter().zip(active) {
+        if *active {
+            let local = locals
+                .get_mut(entry.node_index)
+                .ok_or_else(|| unsupported("map camera emitter exceeds prepared hierarchy"))?;
+            lycoris_engine::particles::frame::apply(
+                local,
+                entry.camera_frame_flags & 0x380,
+                camera,
+            )?;
+        }
+    }
+    let mut matrices: Vec<Option<NodeMatrices>> = vec![None; hierarchy.nodes.len()];
+    for &index in &hierarchy.order {
+        let node = hierarchy
+            .nodes
+            .get(index)
+            .ok_or_else(|| unsupported("map camera hierarchy order exceeds nodes"))?;
+        let mode = if hierarchy.authored_scale[index] {
+            ScaleFlagMode::Authored
+        } else {
+            ScaleFlagMode::ForceInherit
+        };
+        if node.root {
+            let identity = ssf::TransformChannels {
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                position: [0.0; 3],
+                scale: [1.0; 3],
+            };
+            matrices[index] = Some(transform::compose_node(
+                locals[index],
+                identity,
+                None,
+                transform::CONSTRUCTED_OBJECT_FLAGS,
+                mode,
+            )?);
+            continue;
+        }
+        if !node.composes {
+            continue;
+        }
+        let parent = node
+            .parent
+            .map(|parent| {
+                matrices.get(parent).copied().flatten().ok_or_else(|| {
+                    unsupported("map camera hierarchy parent has no admitted matrix")
+                })
+            })
+            .transpose()?;
+        matrices[index] = Some(transform::compose_node(
+            locals[index],
+            node.pivot,
+            parent.as_ref().map(|parent| &parent.base),
+            node.flags,
+            mode,
+        )?);
+    }
+    pack.tree
+        .iter()
+        .enumerate()
+        .map(|(slot, entry)| {
+            let emitter = matrices
+                .get(entry.node_index)
+                .copied()
+                .flatten()
+                .ok_or_else(|| unsupported("map camera emitter has no composed matrix"))?;
+            let engine = if entry.parameters.together {
+                None
+            } else if entry.parameters.follow_node {
+                Some(transpose(&emitter.world))
+            } else {
+                Some(entry.engine_matrix)
+            };
+            Ok(ParticleFrame {
+                slot,
+                emitter: transpose(&emitter.world),
+                engine,
+                writes: Vec::new(),
+            })
+        })
+        .collect()
+}
+
+fn prepare_camera_hierarchy(
+    package: &[u8],
+) -> io::Result<Arc<lycoris_engine::world::map_particles::PreparedCameraHierarchy>> {
+    use lycoris_engine::world::map_particles::{PreparedCameraHierarchy, PreparedNode};
+    let mut prepared = PreparedCameraHierarchy {
+        nodes: Vec::new(),
+        order: Vec::new(),
+        authored_scale: Vec::new(),
+    };
+    let segments = chain::segments(package, super::SEGMENT_LIMIT)?;
+    for segment in segments.iter().filter(|segment| segment.magic == *b"FSS\0") {
+        let tree = ssf::parse(segment, super::NODE_LIMIT, super::NODE_LIMIT)?;
+        let hierarchy = tree.hierarchy()?;
+        let base = prepared.nodes.len();
+        let authored_scale = tree
+            .commands
+            .iter()
+            .any(|command| command.opcode == 4 && command.payload.get(0x1d) == Some(&1));
+        for (index, node) in tree.nodes.iter().enumerate() {
+            prepared.nodes.push(PreparedNode {
+                local: transform::created_transform(node.node_type(), node.local_transform()?),
+                pivot: transform::created_transform(node.node_type(), node.pivot_transform()?),
+                parent: hierarchy.parents[index].map(|parent| base + parent),
+                flags: node.authored_render_flags()?,
+                root: node.category() == 3,
+                composes: transform::composes_hierarchy_matrix(node.category(), node.node_type())
+                    || matches!(node.node_type(), 10 | 29),
+            });
+            prepared.authored_scale.push(authored_scale);
+        }
+        prepared
+            .order
+            .extend(hierarchy.order.into_iter().map(|index| base + index));
+    }
+    Ok(Arc::new(prepared))
 }
 
 pub(crate) fn decode(
@@ -786,12 +1159,18 @@ pub(crate) fn decode(
         ));
     }
     let content_digest = lycoris_core::sha256::Sha256::digest_hex(&package);
+    let camera_hierarchy = emitters
+        .iter()
+        .any(|entry| entry.camera_frame_flags & 0x380 != 0)
+        .then(|| prepare_camera_hierarchy(&package))
+        .transpose()?;
     let pack = MapParticlePack {
         map,
         source_address: address,
         content_digest,
         package: Arc::new(package),
         animation: None,
+        camera_hierarchy,
         tree: emitters,
         names,
         visibility_nodes,

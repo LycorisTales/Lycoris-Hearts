@@ -220,6 +220,10 @@ fn composite_weight(layer: vec4<f32>, sample_alpha: f32) -> f32 {
     return select(0., alpha / 128., layer.x != 0.);
 }
 
+fn native_gs_depth() -> bool {
+    return (u32(dof.depth.w) & 4u) != 0u;
+}
+
 fn distance_from_z(z: f32) -> f32 {
     let far = dof.console.w;
     var distance = dof.depth.y / (z - dof.depth.x);
@@ -237,12 +241,20 @@ fn distance_from_z(z: f32) -> f32 {
     let samples = i32(max(dof.grid.z, 1.));
     let lo = vec2<i32>(dof.rect.xy);
     let hi = vec2<i32>(dof.rect.xy + dof.rect.zw) - vec2(1, 1);
-    var nearest = dof.console.w;
+    // Native GameCamera depth is 1 - GS_Z/FFFFFF. Preserve pixels written
+    // by an inherited SubCamera before this filter, without inventing a
+    // main-lens distance or clamping that camera's high GS band.
+    var nearest = select(dof.console.w, 0.0, native_gs_depth());
     for (var y = 0.; y < span.y; y = y + 1.) {
         for (var x = 0.; x < span.x; x = x + 1.) {
             let at = clamp(vec2<i32>(first + vec2(x, y)), lo, hi);
             for (var s = 0; s < samples; s = s + 1) {
-                nearest = min(nearest, distance_from_z(textureLoad(scene_depth, at, s)));
+                let depth = textureLoad(scene_depth, at, s);
+                if native_gs_depth() {
+                    nearest = max(nearest, 16777215.0 - depth * 16777215.0);
+                } else {
+                    nearest = min(nearest, distance_from_z(depth));
+                }
             }
         }
     }
@@ -255,8 +267,11 @@ fn console_grid_distance(at: vec2<i32>) -> f32 {
     return textureLoad(console_zbuf, clamp(at, vec2(0, 0), limit), 0).r;
 }
 
-fn console_depth(distance: f32) -> f32 {
-    return dof.console.x + dof.console.y / max(distance, 1e-6);
+fn console_depth(carrier: f32) -> f32 {
+    if native_gs_depth() {
+        return carrier;
+    }
+    return dof.console.x + dof.console.y / max(carrier, 1e-6);
 }
 
 fn z_probe_x(x: u32) -> i32 {

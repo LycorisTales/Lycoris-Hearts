@@ -79,6 +79,18 @@ impl EventAssets for BattleAssets {
         }))
     }
 
+    fn field_motion_presence(
+        &mut self,
+        _: DiskIndex,
+        set: u32,
+        group: u8,
+    ) -> io::Result<Option<u8>> {
+        // This synthetic source contains the two finite walk-half clips 3 and 4,
+        // without optional start/stop clips. Native transitions require this
+        // authored presence mask before admitting either half.
+        Ok((set == (BATTLE_SET & 0xffff) && group == 0).then_some(3))
+    }
+
     fn clip_facts_at(
         &mut self,
         _: ClipAddress,

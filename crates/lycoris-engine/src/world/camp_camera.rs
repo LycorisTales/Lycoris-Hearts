@@ -6,14 +6,22 @@ pub struct CampCameraSnapshot {
 }
 
 impl CampCameraSnapshot {
-    #[must_use]
-    pub fn push(camera: &mut SessionCamera) -> Self {
+    pub fn push(camera: &mut SessionCamera) -> std::io::Result<Self> {
         let mut fresh = SessionCamera::default();
         fresh.scene_map = camera.scene_map;
         fresh.display_option = camera.display_option;
-        Self {
+        // PushCameraSystem2C1E34..64 creates, initializes and activates the
+        // new camera. TransPers30B120..134 may build its matrix immediately,
+        // independently of the halted background camera-controller Run.
+        // This is the fresh constructor's actual pose, not the parked frame.
+        fresh.frame = Some(
+            fresh
+                .system
+                .frame(&crate::camera_runtime::TickInput::default())?,
+        );
+        Ok(Self {
             saved: std::mem::replace(camera, fresh),
-        }
+        })
     }
 
     /// Reinstalls the displaced field camera. Display options are global

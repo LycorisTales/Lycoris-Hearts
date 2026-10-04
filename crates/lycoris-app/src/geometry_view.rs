@@ -47,6 +47,7 @@ pub const INSPECTION_BACKGROUND: wgpu::Color = wgpu::Color {
 /// transform the paint order and near-plane stage read, the presentation
 /// viewport and the clear colour.
 pub struct FrameRequest<'a> {
+    pub projected: &'a [crate::shadow_pass::ProjectedShadowDraw],
     pub clip: lycoris_assets::skin::MatrixRows,
     pub view: lycoris_assets::skin::MatrixRows,
     /// `[x, y, width, height]` inside the render target, or `None` for the
@@ -528,6 +529,13 @@ pub struct GeometryView {
     /// `&self` and retaining a buffer is the only mutation it performs.
     shadow_volumes: std::cell::RefCell<crate::shadow_volume::RetainedVolumes>,
     wave_filter: std::cell::RefCell<Option<crate::wave_filter_pass::WaveFilterPass>>,
+    myopia_state: std::cell::RefCell<Option<lycoris_engine::combat::myopia::MyopiaFrame>>,
+    myopia_pass: std::cell::RefCell<Option<crate::myopia_pass::MyopiaPass>>,
+    persistence_state: std::cell::Cell<
+        Option<lycoris_engine::world::global_visual::persistence::PersistenceState>,
+    >,
+    persistence_pass: std::cell::RefCell<Option<crate::persistence_pass::PersistencePass>>,
+    persistence_advance: std::cell::Cell<bool>,
     /// The depth-of-field post pass, prepared before playback admission and
     /// retained while camera focus is inactive (`crate::dof_pass`).
     dof: std::cell::RefCell<Option<crate::dof_pass::DofPass>>,
@@ -638,6 +646,63 @@ pub(crate) fn pixel_diff_summary(before: &[u8], after: &[u8], width: u32) -> Str
 }
 
 impl GeometryView {
+    pub(crate) fn set_myopia(&self, frame: Option<lycoris_engine::combat::myopia::MyopiaFrame>) {
+        *self.myopia_state.borrow_mut() = frame;
+    }
+    pub(crate) fn set_persistence(
+        &self,
+        state: Option<lycoris_engine::world::global_visual::persistence::PersistenceState>,
+    ) {
+        self.persistence_state.set(state);
+    }
+    pub(crate) fn set_persistence_advance(&self, advance: bool) {
+        self.persistence_advance.set(advance);
+    }
+    pub(crate) fn export_persistence_media(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<crate::native_visual::PersistenceMediaState, String> {
+        let history = self
+            .persistence_pass
+            .borrow()
+            .as_ref()
+            .map(|pass| pass.read_history(device, queue))
+            .transpose()?
+            .flatten();
+        crate::native_visual::PersistenceMediaState::new(history)
+    }
+
+    pub(crate) fn take_persistence_pass(&self) -> Option<crate::persistence_pass::PersistencePass> {
+        self.persistence_pass.borrow_mut().take()
+    }
+
+    pub(crate) fn restore_persistence_pass(&self, pass: crate::persistence_pass::PersistencePass) {
+        *self.persistence_pass.borrow_mut() = Some(pass);
+    }
+    pub(crate) fn import_persistence_media(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        media: &crate::native_visual::PersistenceMediaState,
+    ) -> Result<(), String> {
+        media.validate()?;
+        let mut retained = self.persistence_pass.borrow_mut();
+        if retained.is_none() {
+            *retained = Some(crate::persistence_pass::PersistencePass::with_samples(
+                device,
+                [self.target.width, self.target.height],
+                self.target.sample_count,
+            )?);
+        }
+        retained
+            .as_mut()
+            .ok_or("native persistence history owner is absent")?
+            .import_history(queue, media.history.as_deref())
+    }
+    pub(crate) fn set_registration_order(&self, orders: impl IntoIterator<Item = (u32, u64)>) {
+        self.scene.set_registration_order(orders);
+    }
     pub(crate) fn resolved_view(&self) -> &wgpu::TextureView {
         &self.views.resolved
     }
@@ -1075,6 +1140,11 @@ impl GeometryView {
             shadow_batch_rows: std::cell::RefCell::default(),
             shadow_volumes,
             wave_filter: std::cell::RefCell::new(None),
+            myopia_state: std::cell::RefCell::new(None),
+            myopia_pass: std::cell::RefCell::new(None),
+            persistence_state: std::cell::Cell::new(None),
+            persistence_pass: std::cell::RefCell::new(None),
+            persistence_advance: std::cell::Cell::new(true),
             dof: std::cell::RefCell::new(None),
             display_alpha: std::cell::RefCell::new(None),
         };
@@ -1116,6 +1186,7 @@ impl GeometryView {
             device,
             queue,
             &FrameRequest {
+                projected: &[],
                 clip,
                 view: view_matrix,
                 viewport: None,
@@ -1208,6 +1279,14 @@ impl GeometryView {
                 .prepare(queue, &clip, &view_matrix, request.camera)?
         };
 
+        // Map admission creates the clear object even when every receiver is
+        // clipped/transparent. Then bucket0 starts at that clear, before any
+        // ordinary draw; absence of a surviving receiver is not its absence.
+        let resolve_at = if self.scene.receivers.is_empty() {
+            resolve_at
+        } else {
+            Some(resolve_at.unwrap_or(0))
+        };
         if std::env::var_os("LYCORIS_BUSTUP_PROBE").is_some() {
             eprintln!(
                 "BUSTUPPROBE packages {} with a bust-up {} items {}",
@@ -1217,10 +1296,38 @@ impl GeometryView {
             );
         }
         let bustups = self.scene.prepare_bustups(queue)?;
-        let split = resolve_at.is_some() && !shadows.is_empty();
+        let split = resolve_at.is_some();
+        let persistence = self.persistence_state.get();
+        let mut persistence_pass = self.persistence_pass.borrow_mut();
+        let persistence_at = if persistence.is_some() {
+            if persistence_pass.is_none() {
+                *persistence_pass = Some(
+                    crate::persistence_pass::PersistencePass::with_samples(
+                        device,
+                        [self.target.width, self.target.height],
+                        self.target.sample_count,
+                    )
+                    .map_err(io::Error::other)?,
+                );
+            }
+            persistence_pass
+                .as_mut()
+                .ok_or_else(|| io::Error::other("persistence target owner absent"))?
+                .configure_target(
+                    device,
+                    [self.target.width, self.target.height],
+                    self.target.sample_count,
+                )
+                .map_err(io::Error::other)?;
+            Some(self.scene.persistence_boundary()?)
+        } else {
+            None
+        };
         let filters = self.scene.frame_filters();
+        let myopia = *self.myopia_state.borrow();
         let mut wave_filter = self.wave_filter.borrow_mut();
-        let filter_order = if !filters.is_empty() {
+        let mut myopia_pass = self.myopia_pass.borrow_mut();
+        let filter_order = if !filters.is_empty() || myopia.is_some() {
             let capture_mode = self.scene.filter_capture_mode()?;
             if wave_filter
                 .as_ref()
@@ -1252,7 +1359,30 @@ impl GeometryView {
                     target: [self.target.width, self.target.height],
                 },
             )?;
-            Some(self.scene.filter_order(&filters)?)
+            if let Some(frame) = myopia {
+                let camera = request.camera.ok_or_else(|| {
+                    io::Error::other("Myopia Draw requires its published native camera")
+                })?;
+                if myopia_pass
+                    .as_ref()
+                    .is_none_or(|pass| pass.mode() != capture_mode)
+                {
+                    *myopia_pass = Some(crate::myopia_pass::MyopiaPass::new(
+                        device,
+                        pass.snapshot(),
+                        self.scene.feedback_layout(),
+                        self.target.sample_count,
+                        capture_mode,
+                    ));
+                }
+                myopia_pass
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("Myopia GPU owner is absent"))?
+                    .prepare(queue, camera, frame)?;
+                Some(self.scene.myopia_filter_order(&filters, &frame)?)
+            } else {
+                Some(self.scene.filter_order(&filters)?)
+            }
         } else {
             None
         };
@@ -1302,6 +1432,7 @@ impl GeometryView {
         } else {
             submissions
         };
+        let first_end = first_end.min(persistence_at.unwrap_or(submissions));
         self.scene.encode_colour_range(
             &mut encoder,
             &self.blend_snapshot,
@@ -1319,12 +1450,29 @@ impl GeometryView {
             ordered_blends,
         )?;
         let shadow_view = &self.views.shadow;
+        self.scene.encode_projected_shadows(
+            device,
+            &mut encoder,
+            &self.blend_snapshot,
+            colour_source,
+            &crate::scene_pass::SceneColourTarget {
+                colour: colour_view,
+                resolve: multisampled.then_some(view),
+                depth: depth_view,
+                clear_colour: None,
+                clear_depth: false,
+                viewport: request.viewport,
+                scissor: request.viewport,
+            },
+            request.projected,
+        )?;
         let slot = crate::shadow_pass::encode_scene_slots(
             device,
             &mut encoder,
             &self.shadow_colour,
             &self.shadow_volume,
             crate::shadow_pass::SceneTargets {
+                scissor: request.viewport,
                 colour: [msaa_view, shadow_view],
                 resolved: view,
                 depth: depth_view,
@@ -1350,14 +1498,57 @@ impl GeometryView {
             (shadow_view, &self.blend_sources.shadow)
         };
         if split {
+            // Native map admission appends CStencilClearObject after the shadow
+            // prefix. It writes alpha128 before later actor geometry (313478,
+            // MakePaintingListSub1F1940), regardless of whether any volume drew.
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("native post-shadow alpha clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: continued_view,
+                    depth_slice: None,
+                    resolve_target: multisampled.then_some(view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                }),
+                ..Default::default()
+            });
+            if let Some([x, y, w, h]) = request.viewport {
+                pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0., 1.);
+                pass.set_scissor_rect(x, y, w, h);
+            }
+            self.shadow_colour.clear_alpha128(&mut pass);
+        }
+        if split || persistence_at.is_some() {
             // The casters, after the resolve, into whichever slot the batches
             // ended in. Depth is loaded, so they still occlude. At one sample
             // the last batch already wrote `view`, so that is the slot.
-            let after_range = if let Some(order) = &filter_order {
-                resolve_at.unwrap_or(0).min(order.capture_at)..order.capture_at
+            let after_end = filter_order
+                .as_ref()
+                .map_or(submissions, |order| order.capture_at);
+            let after_start = if split {
+                resolve_at.unwrap_or(0).min(after_end)
             } else {
-                resolve_at.unwrap_or(0)..submissions
+                first_end
             };
+            let boundary = persistence_at.unwrap_or(after_end);
+            if boundary < after_start || boundary > after_end {
+                return Err(io::Error::other(
+                    "native persistence boundary falls outside the post-shadow, pre-filter scene span",
+                ));
+            }
             self.scene.encode_colour_range(
                 &mut encoder,
                 &self.blend_snapshot,
@@ -1371,9 +1562,46 @@ impl GeometryView {
                     viewport: request.viewport,
                     scissor: request.viewport,
                 },
-                after_range,
+                after_start..boundary,
                 ordered_blends,
             )?;
+            if let Some(state) = persistence {
+                persistence_pass
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("native persistence Draw owner is absent"))?
+                    .encode_target_with_advance(
+                        device,
+                        &mut encoder,
+                        view,
+                        continued_view,
+                        multisampled.then_some(view),
+                        request
+                            .viewport
+                            .unwrap_or([0, 0, self.target.width, self.target.height]),
+                        state,
+                        self.scene.persistence_tex1()?,
+                        self.persistence_advance.get(),
+                    )
+                    .map_err(io::Error::other)?;
+            }
+            if boundary < after_end {
+                self.scene.encode_colour_range(
+                    &mut encoder,
+                    &self.blend_snapshot,
+                    continued_source,
+                    &crate::scene_pass::SceneColourTarget {
+                        colour: continued_view,
+                        resolve: multisampled.then_some(view),
+                        depth: depth_view,
+                        clear_colour: None,
+                        clear_depth: false,
+                        viewport: request.viewport,
+                        scissor: request.viewport,
+                    },
+                    boundary..after_end,
+                    ordered_blends,
+                )?;
+            }
         }
         if let Some(order) = &filter_order {
             let filter = wave_filter
@@ -1429,6 +1657,41 @@ impl GeometryView {
                         });
                         restrict(&mut pass);
                         filter.encode(&mut pass, *index)?;
+                    }
+                    crate::wave_filter_pass::Command::Myopia(index) => {
+                        let mosaic = myopia_pass
+                            .as_ref()
+                            .ok_or_else(|| io::Error::other("Myopia GPU owner is absent"))?;
+                        self.blend_snapshot.capture(
+                            &mut encoder,
+                            continued_source,
+                            request.viewport,
+                        )?;
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("bucket8 Myopia GS filter"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: continued_view,
+                                depth_slice: None,
+                                resolve_target: resolve,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: depth_view,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            ..Default::default()
+                        });
+                        restrict(&mut pass);
+                        mosaic.encode(&mut pass, self.blend_snapshot.feedback_bind(), *index)?;
                     }
                 }
             }
@@ -1625,7 +1888,8 @@ impl GeometryView {
             reason = "a draw target width this run never brings near 2^24"
         )]
         let width = rect[2] as f32;
-        let Some(focus) = crate::dof_pass::FrameFocus::resolve(state, width, &request.clip) else {
+        let Some(mut focus) = crate::dof_pass::FrameFocus::resolve(state, width, &request.clip)
+        else {
             if std::env::var("LYCORIS_DOF_TRACE").is_ok() {
                 eprintln!("dof: FrameFocus::resolve refused this frame ({state:?})");
             }
@@ -1634,6 +1898,9 @@ impl GeometryView {
             }
             return Ok(());
         };
+        // FrameRequest::camera names the native camera that supplied clip/view.
+        // Every GameCamera shares GS Z; inspection matrices remain independent.
+        focus.native_gs_depth = request.camera.is_some();
         if let Err(error) = self.prepare_depth_of_field(device) {
             if let Some(command) = preceding {
                 queue.submit([command]);
@@ -1673,24 +1940,14 @@ impl GeometryView {
         queue: &wgpu::Queue,
         clip: &lycoris_assets::skin::MatrixRows,
         plan: &crate::shadow_pass::SceneShadowPlan,
-    ) -> io::Result<Vec<(crate::shadow_volume::VolumeKey, [u8; 3], u8)>> {
-        let mut retained = Vec::new();
-        retained
-            .try_reserve_exact(plan.draws.len())
-            .map_err(io::Error::other)?;
-        // `SceneShadowDraw::caster` is stated by whoever prepared the plan, and
-        // a caller that prepares one caster at a time — `map_view` does — states
-        // 0 for every draw, so the (caster, light) pair alone is not an identity
-        // and forty-one volumes would share one buffer. `repeat` is the draw's
-        // ordinal among the ones sharing its pair; a plan whose pairs are
-        // already distinct is keyed exactly as it was before.
-        let legacy = crate::shadow_pass::probe().legacy_keys;
-        let mut pairs = Vec::new();
-        pairs
-            .try_reserve_exact(plan.draws.len())
-            .map_err(io::Error::other)?;
-        pairs.extend(plan.draws.iter().map(|d| (d.caster, d.light_index)));
-        let keys = crate::shadow_volume::volume_keys(&pairs, legacy)?;
+    ) -> io::Result<Vec<RetainedShadowPhase>> {
+        let pairs: Vec<_> = plan
+            .draws
+            .iter()
+            .map(|d| (d.caster, d.light_index))
+            .collect();
+        let keys =
+            crate::shadow_volume::volume_keys(&pairs, crate::shadow_pass::probe().legacy_keys)?;
         let mut volumes = self.shadow_volumes.borrow_mut();
         volumes.begin(queue, clip)?;
         let mut inputs = Vec::new();
@@ -1699,19 +1956,16 @@ impl GeometryView {
             .map_err(io::Error::other)?;
         for (draw, key) in plan.draws.iter().zip(&keys) {
             lycoris_assets::shadow::resolve_rgb(draw.rgb, [0; 3], draw.alpha)?;
-            // A volume whose projected extent has no area is scissored to
-            // nothing: `draw_batch` already skipped its draw, and dropping it
-            // here keeps its vertices out of the arena, its bytes out of the
-            // frame's one upload and its key out of the batching. `get` answers
-            // only for this epoch, so an entry the frame did not retain is not
-            // drawn and `end` evicts it.
-            if !crate::shadow_pass::probe().legacy_empty
-                && crate::shadow_volume::draws_nothing(
-                    &draw.vertices,
-                    clip,
-                    self.target.width,
-                    self.target.height,
-                )
+            // Clipped/empty geometry still has a native prime/resolve phase.
+            // Keep that phase even when no vertex upload can affect a sample.
+            if draw.vertices.is_empty()
+                || (!crate::shadow_pass::probe().legacy_empty
+                    && crate::shadow_volume::draws_nothing(
+                        &draw.vertices,
+                        clip,
+                        self.target.width,
+                        self.target.height,
+                    ))
             {
                 continue;
             }
@@ -1723,68 +1977,51 @@ impl GeometryView {
             });
         }
         volumes.retain_many(device, queue, &inputs)?;
+        let mut retained = Vec::new();
+        retained
+            .try_reserve_exact(plan.draws.len())
+            .map_err(io::Error::other)?;
         for (draw, key) in plan.draws.iter().zip(keys) {
-            if volumes.get(key).is_some() {
-                retained.push((key, draw.rgb, draw.alpha));
-            }
+            retained.push(RetainedShadowPhase {
+                volume: volumes.get(key).map(|_| key),
+                rgb: draw.rgb,
+                alpha: draw.alpha,
+                setup: draw.setup,
+                phase: draw.phase,
+            });
         }
         volumes.end();
         Ok(retained)
     }
 
-    /// The batches this frame's retained volumes fall into, and how many.
-    ///
-    /// `shadow_pass::group_volumes` packs volumes whose counter scissors are
-    /// disjoint into one counter/stencil/resolve batch, which draws exactly
-    /// what one batch per volume draws; overlapping volumes stay in separate
-    /// batches, because a shared stencil would darken their overlap once
-    /// instead of twice.
+    /// A native phase cannot share a prime with a disjoint neighbour: prime7
+    /// writes viewport alpha, and each child resets all earlier child counters.
     fn batch_volumes(
         &self,
-        retained: &[(crate::shadow_volume::VolumeKey, [u8; 3], u8)],
+        retained: &[RetainedShadowPhase],
         volumes: &crate::shadow_volume::RetainedVolumes,
     ) -> io::Result<Vec<Vec<usize>>> {
-        let mut candidates = Vec::new();
-        candidates
-            .try_reserve_exact(retained.len())
-            .map_err(io::Error::other)?;
-        for (key, rgb, alpha) in retained {
-            let submission = volumes
-                .get(*key)
-                .ok_or_else(|| io::Error::other("a retained shadow volume went missing"))?;
-            candidates.push(crate::shadow_pass::BatchCandidate {
-                rect: submission.scissor(self.target.width, self.target.height),
-                rgb: *rgb,
-                alpha: *alpha,
-            });
-        }
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "a volume count this run never brings near 2^53"
-        )]
-        let unbounded = candidates.iter().filter(|c| c.rect.is_none()).count() as f64;
-        if ShadowTimingMode::selected() != ShadowTimingMode::Off {
-            self.shadow_timing.borrow_mut().pending.unbounded = unbounded;
-        }
-        let groups = crate::shadow_pass::group_volumes(&candidates)?;
-        let groups = crate::shadow_pass::drop_empty_volumes(groups, &candidates);
         let mut rows = self.shadow_batch_rows.borrow_mut();
         rows.clear();
-        rows.try_reserve(candidates.len())
-            .map_err(io::Error::other)?;
-        rows.extend(candidates.iter().enumerate().map(|(index, candidate)| {
-            ShadowBatchRow {
-                rect: candidate.rect,
-                rgb: candidate.rgb,
-                alpha: candidate.alpha,
-                batch: groups
-                    .iter()
-                    .position(|group| group.contains(&index))
-                    .unwrap_or(usize::MAX),
-            }
-        }));
-        drop(rows);
-        Ok(groups)
+        rows.try_reserve(retained.len()).map_err(io::Error::other)?;
+        let mut unbounded = 0;
+        for (index, phase) in retained.iter().enumerate() {
+            let rect = phase
+                .volume
+                .and_then(|key| volumes.get(key))
+                .map(|volume| volume.scissor(self.target.width, self.target.height));
+            unbounded += usize::from(rect == Some(None));
+            rows.push(ShadowBatchRow {
+                rect: rect.flatten().or(Some([0; 4])),
+                rgb: phase.rgb,
+                alpha: phase.alpha,
+                batch: index,
+            });
+        }
+        if ShadowTimingMode::selected() != ShadowTimingMode::Off {
+            self.shadow_timing.borrow_mut().pending.unbounded = unbounded as f64;
+        }
+        Ok((0..retained.len()).map(|index| vec![index]).collect())
     }
 
     /// What the last encoded frame's volumes were scissored to, in draw order.
@@ -1819,14 +2056,28 @@ impl GeometryView {
         plan: &crate::shadow_pass::SceneShadowPlan,
         setup: lycoris_assets::shadow::CounterSetup,
     ) -> io::Result<usize> {
-        let (clip, _) =
+        let (clip, view_matrix) =
             crate::inspection_camera::matrices(camera, self.scene.center(), self.scene.extent())?;
         let retained = self.retain_volumes(device, queue, &clip, plan)?;
         let volumes = self.shadow_volumes.borrow();
         let groups = self.batch_volumes(&retained, &volumes)?;
         let references = collect_batch_volumes(&groups, &retained, &volumes)?;
         let batches = collect_batches(&groups, &retained, &references, setup)?;
-        self.render_with_shadows(device, queue, camera, &batches)?;
+        self.render_frame(
+            device,
+            queue,
+            &FrameRequest {
+                clip,
+                view: view_matrix,
+                viewport: None,
+                background: INSPECTION_BACKGROUND,
+                shadows: &batches,
+                projected: &plan.projected,
+                camera: None,
+                focus: None,
+                shadow_clip: None,
+            },
+        )?;
         let count = batches.len();
         drop(batches);
         drop(references);
@@ -1912,6 +2163,7 @@ impl GeometryView {
             queue,
             &FrameRequest {
                 clip: request.clip,
+                projected: &plan.projected,
                 view: request.view,
                 viewport: request.viewport,
                 background: request.background,
@@ -2051,6 +2303,7 @@ impl GeometryView {
             .map_err(io::Error::other)?;
         batches.extend(uploaded.iter().enumerate().map(|(i, (_, draw))| {
             crate::shadow_pass::SceneBatch {
+                phase: crate::shadow_pass::ShadowPhase::COLOUR,
                 volumes: std::slice::from_ref(&references[i]),
                 rgb: draw.rgb,
                 alpha: draw.alpha,
@@ -2121,6 +2374,7 @@ impl GeometryView {
             queue,
             camera,
             &[crate::shadow_pass::SceneBatch {
+                phase: crate::shadow_pass::ShadowPhase::COLOUR,
                 volumes: &[&submission],
                 rgb: [19, 51, 43],
                 alpha: 128,
@@ -2158,6 +2412,7 @@ impl GeometryView {
                 queue,
                 Camera { yaw: 10., ..camera },
                 &[crate::shadow_pass::SceneBatch {
+                    phase: crate::shadow_pass::ShadowPhase::COLOUR,
                     volumes: &[&submission],
                     rgb: [19, 51, 43],
                     alpha: 128,
@@ -2248,71 +2503,65 @@ impl GeometryView {
     }
 }
 
-/// The retained submissions each batch draws, in batch order.
-///
-/// `groups` are index lists into `retained` from
-/// [`crate::shadow_pass::group_volumes`]; every referenced key must still be
-/// held by `volumes`, which [`GeometryView::retain_volumes`] guarantees for
-/// the frame that produced them.
+/// One actual native MakeTag phase, including a clipped phase with no vertices.
+struct RetainedShadowPhase {
+    volume: Option<crate::shadow_volume::VolumeKey>,
+    rgb: [u8; 3],
+    alpha: u8,
+    setup: lycoris_assets::shadow::CounterSetup,
+    phase: crate::shadow_pass::ShadowPhase,
+}
+
 fn collect_batch_volumes<'a>(
     groups: &[Vec<usize>],
-    retained: &[(crate::shadow_volume::VolumeKey, [u8; 3], u8)],
+    retained: &[RetainedShadowPhase],
     volumes: &'a crate::shadow_volume::RetainedVolumes,
 ) -> io::Result<Vec<Vec<&'a crate::shadow_volume::VolumeSubmission>>> {
     let mut references = Vec::new();
-    references
-        .try_reserve_exact(groups.len())
-        .map_err(io::Error::other)?;
     for group in groups {
         let mut members = Vec::new();
-        members
-            .try_reserve_exact(group.len())
-            .map_err(io::Error::other)?;
         for index in group {
-            let (key, _, _) = retained.get(*index).ok_or_else(|| {
-                io::Error::other("a shadow batch names a volume that was not retained")
-            })?;
-            let submission = volumes
-                .get(*key)
-                .ok_or_else(|| io::Error::other("a retained shadow volume went missing"))?;
-            members.push(submission);
+            let phase = retained
+                .get(*index)
+                .ok_or_else(|| io::Error::other("shadow phase index is outside retained plan"))?;
+            if let Some(key) = phase.volume {
+                members.push(
+                    volumes
+                        .get(key)
+                        .ok_or_else(|| io::Error::other("retained shadow volume went missing"))?,
+                );
+            }
         }
         references.push(members);
     }
     Ok(references)
 }
 
-/// One [`crate::shadow_pass::SceneBatch`] per group, carrying the colour and
-/// alpha its members share (`group_volumes` never mixes colours in a batch).
 fn collect_batches<'a>(
     groups: &[Vec<usize>],
-    retained: &[(crate::shadow_volume::VolumeKey, [u8; 3], u8)],
+    retained: &[RetainedShadowPhase],
     references: &'a [Vec<&'a crate::shadow_volume::VolumeSubmission>],
     setup: lycoris_assets::shadow::CounterSetup,
 ) -> io::Result<Vec<crate::shadow_pass::SceneBatch<'a>>> {
     let mut batches = Vec::new();
-    batches
-        .try_reserve_exact(groups.len())
-        .map_err(io::Error::other)?;
     for (group, members) in groups.iter().zip(references) {
-        let first = group
-            .first()
-            .and_then(|index| retained.get(*index))
-            .ok_or_else(|| io::Error::other("a shadow batch has no volumes"))?;
-        if group.iter().any(|index| {
-            retained
-                .get(*index)
-                .is_none_or(|(_, rgb, alpha)| *rgb != first.1 || *alpha != first.2)
-        }) {
+        if group.len() != 1 {
             return Err(io::Error::other(
-                "a shadow batch mixes colours; group_volumes must keep one colour per batch",
+                "native shadow phases cannot share a counter prime",
             ));
         }
+        let first = retained
+            .get(group[0])
+            .ok_or_else(|| io::Error::other("native shadow phase has no retained state"))?;
         batches.push(crate::shadow_pass::SceneBatch {
             volumes: members.as_slice(),
-            rgb: first.1,
-            alpha: first.2,
-            setup,
+            rgb: first.rgb,
+            alpha: first.alpha,
+            setup: lycoris_assets::shadow::CounterSetup {
+                destination_alpha_test: setup.destination_alpha_test,
+                prime_seven: first.setup.prime_seven,
+            },
+            phase: first.phase,
         });
     }
     Ok(batches)

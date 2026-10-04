@@ -28,6 +28,9 @@ impl EventAssets for CachedSource {
         };
         Ok(Some(Arc::new(ColourModelLayout {
             nodes: vec![ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name,
                 name_hash: 390,
                 object,
@@ -105,6 +108,9 @@ fn normal_morph_uses_one_cached_name_cursor_and_installs_live_owner() -> io::Res
                 node,
             };
             ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name,
                 name_hash: 390,
                 object,
@@ -241,6 +247,9 @@ fn get_saf_mode1_rebuilds_and_cached_mode2_reuses_exact_binding() -> io::Result<
     };
     let layout = ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name,
             name_hash: 390,
             object,

@@ -3,6 +3,135 @@ use crate::{game_state::SessionSeed, inventory::ItemInfo};
 use lycoris_core::GameBuild;
 use std::sync::Arc;
 
+fn battle_fixture() -> io::Result<(World, crate::actors::ActorId)> {
+    use crate::combat::{
+        action::ActionState,
+        assets::BattleSourceTables,
+        character::{BattleCharacter, CharacterParameters},
+        parameters::BattleParameters,
+        runtime::BattleRuntime,
+        setup::{BattleOrder, BattleSetup, OrderFlags},
+    };
+    let mut world = fixture()?;
+    let seed = world.session_seed.as_mut().unwrap();
+    seed.state.flags.set(220, true);
+    let person = seed.state.people.get_mut(1).unwrap();
+    for (at, value) in [(0, 73i32), (4, 100), (12, 9999)] {
+        person.prefix_mut()[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    person.prefix_mut()[0x14..0x16].copy_from_slice(&25i16.to_le_bytes());
+    person.prefix_mut()[0x24] = 80;
+    person.prefix_mut()[0x54] = 3;
+    person.set_armor_model(1);
+    let items = Arc::make_mut(&mut seed.resources.item_parameters);
+    items[28 + 0x18..28 + 0x1c].copy_from_slice(&(8u32 << 11).to_le_bytes());
+    items[5 * 28 + 0x18..5 * 28 + 0x1c].copy_from_slice(&(44u32 << 11).to_le_bytes());
+    let tables = Arc::new(BattleSourceTables {
+        item_parameters: seed.resources.item_parameters.clone(),
+        ..Default::default()
+    });
+    let order = BattleOrder {
+        character: 1,
+        instance: 0,
+        stand: 0,
+        placement_a: 0,
+        placement_b: 0,
+        placement_c: 0,
+        flags: OrderFlags(0),
+    };
+    let parameters = BattleParameters::initialize(order, seed.state.people.get(1), &tables)?;
+    world
+        .actors
+        .create(1, 0, crate::placement::character_file(1, GameBuild::Usa), 0)?;
+    let actor = world.actors.find(1, 0).unwrap();
+    world.equipment_character_created(actor)?;
+    // Modelled battle fixture: numeric-only equipment changes retain this
+    // body while the independent Standard loader performs its no-change run.
+    world.actors.get_mut(actor).unwrap().modelling_selector = Some(1);
+    world.actors.get_mut(actor).unwrap().data_attached = true;
+    world.actors.get_mut(actor).unwrap().shared_model_load = Some(0);
+    let mut character = BattleCharacter::new(
+        actor,
+        order,
+        CharacterParameters {
+            hp: parameters.hp(),
+            hp_max: parameters.hp_max(),
+            damage: parameters.damage_stats(),
+            volty: parameters.volty(),
+            ailment: parameters.ailment(),
+        },
+        ActionState::new(true, [0, 1, 2, 3, 4], 4),
+    )?;
+    character.attach_status = 4;
+    world.battle.characters.push(character);
+    world.battle.parameters.insert(actor, parameters);
+    world.battle.plugins.insert(
+        actor,
+        super::super::battle_actors::BattlePlugins {
+            ids: [0x101, 0x201, 0x301, 0x401, 0x501, 0x600],
+            attached: true,
+            loader_started: true,
+            loader_action_stage: 3,
+            ..Default::default()
+        },
+    );
+    world.battle.progression.attached.insert(actor);
+    world.battle.tables = Some(tables);
+    world.battle.runtime = Some(BattleRuntime::new(BattleSetup::default(), false));
+    world.battle.managers_present = true;
+    // Equipment replacement runs against live battle Param/SE callbacks. The
+    // field-only fixture below deliberately retains its original task state.
+    world.application.records[0] = super::super::application::ProcessTask {
+        status: 7,
+        number: 4,
+        task_present: true,
+        task_ready_byte: 1,
+        flags: 0,
+    };
+    world.refresh_camp_presentations(None)?;
+    Ok((world, actor))
+}
+
+fn select_alternative(world: &mut World, focus: u8) -> io::Result<()> {
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = focus;
+    world.open_camp_equipment()?;
+    let list = world
+        .game_mode
+        .menu
+        .status_personal
+        .as_mut()
+        .unwrap()
+        .equipment
+        .as_mut()
+        .unwrap();
+    list.selected = list.rows[..usize::from(list.count)]
+        .iter()
+        .position(|row| !row.equipped)
+        .unwrap() as u8;
+    list.commit_pending = true;
+    Ok(())
+}
+
+fn set_item_effect(world: &mut World, item: usize, id: u16, value: u32) {
+    let source = &mut world
+        .session_seed
+        .as_mut()
+        .unwrap()
+        .resources
+        .item_parameters;
+    let bytes = Arc::make_mut(source);
+    bytes[item * 28 + 6..item * 28 + 8].copy_from_slice(&id.to_le_bytes());
+    bytes[item * 28 + 8..item * 28 + 12].copy_from_slice(&value.to_le_bytes());
+    Arc::make_mut(world.battle.tables.as_mut().unwrap()).item_parameters = source.clone();
+}
+
+fn equipment_interpreter(world: &World) -> crate::interpreter::Interpreter {
+    crate::interpreter::Interpreter::new(
+        world.session_seed.as_ref().unwrap().state.flags.clone(),
+        crate::rng::EngineRandom::from_seed(91),
+    )
+}
+
 fn fixture() -> io::Result<World> {
     let mut parameters = vec![0u8; crate::game_state::ITEM_PARAMETER_BYTES];
     for (item, kind) in [(1, 1), (2, 2), (3, 3), (4, 3), (5, 1)] {
@@ -457,12 +586,150 @@ fn accessory_commit_preserves_the_other_identical_copy_and_returns() -> io::Resu
 }
 
 #[test]
-fn battle_commit_stops_before_inventory_or_audio_mutation() -> io::Result<()> {
+fn field_and_battle_weapon_commits_pass_native_hidden_and_visible_modes() -> io::Result<()> {
+    struct Assets;
+    impl super::super::EventAssets for Assets {
+        fn character_file_source_owned(&self) -> bool {
+            true
+        }
+        fn character_file_span(
+            &mut self,
+            character: u16,
+            kind: u8,
+            selector: u16,
+        ) -> io::Result<Option<crate::character_files::SourceSpan>> {
+            Ok((character == 3001 && kind == 0 && selector == 1).then_some(
+                crate::character_files::SourceSpan {
+                    disk: 2038,
+                    offset: 0,
+                    length: 40,
+                },
+            ))
+        }
+    }
+    for in_battle in [false, true] {
+        let (mut world, actor) = if in_battle {
+            battle_fixture()?
+        } else {
+            // Field equipment has neither flag220 nor a live battle
+            // task. Clearing only the flag on a battle fixture makes
+            // field effect admission correctly refuse the mixed state.
+            let mut world = fixture()?;
+            world
+                .actors
+                .create(1, 0, crate::placement::character_file(1, GameBuild::Usa), 0)?;
+            let actor = world.actors.find(1, 0).unwrap();
+            world.equipment_character_created(actor)?;
+            (world, actor)
+        };
+        let bytes = Arc::make_mut(
+            &mut world
+                .session_seed
+                .as_mut()
+                .unwrap()
+                .resources
+                .item_parameters,
+        );
+        bytes[5 * 28..5 * 28 + 2].copy_from_slice(&3001u16.to_le_bytes());
+        select_alternative(&mut world, 3)?;
+        let previous = in_battle.then(|| world.battle.parameters[&actor].clone());
+        if in_battle {
+            let plugin = world.battle.plugins.get_mut(&actor).unwrap();
+            plugin.attack_keys = [7, 8, 9];
+            plugin.runtime_set_flags.insert(14, 0x71);
+            plugin.ai_aux.revenge = [19; 13];
+        }
+        world.commit_camp_equipment(&mut Assets)?;
+        let person = world
+            .session_seed
+            .as_ref()
+            .unwrap()
+            .state
+            .people
+            .get(1)
+            .unwrap();
+        assert!(!person.inventory.get(0).unwrap().equipped());
+        assert!(person.inventory.get(5).unwrap().equipped());
+        let list = world.equipment_lists.get(usize::from(actor.index)).unwrap();
+        let element = list
+            .elements()
+            .iter()
+            .find(|element| element.item == 5)
+            .unwrap();
+        assert_eq!(element.models[0].number, 3001);
+        assert_eq!(element.models[0].character.is_some(), in_battle);
+        if !in_battle {
+            continue;
+        }
+        let previous = previous.unwrap();
+        let child = element.models[0].character.unwrap();
+        assert_eq!(world.actors.get(child).unwrap().shared_model_load, Some(1));
+        assert!(!world.actors.get(child).unwrap().data_attached);
+        assert_eq!(world.battle.parameters[&actor], previous);
+        world.game_mode.menu.exit_stage = 1;
+        world.prepare_camp_equipment_return(&mut Assets)?;
+        let refreshed = &world.battle.parameters[&actor];
+        assert_eq!(refreshed.equipment[0], Some(5));
+        assert_eq!(refreshed.status2.attack, 69);
+        assert_eq!(refreshed.life, previous.life);
+        assert_eq!(world.battle.plugins[&actor].attack_keys, [7, 8, 9]);
+        assert_eq!(world.battle.plugins[&actor].runtime_set_flags[&14], 0x71);
+        assert_eq!(world.battle.plugins[&actor].ai_aux.revenge, [19; 13]);
+        assert!(!world.battle_camp_equipment_return_ready());
+        world.prepare_camp_equipment_return(&mut Assets)?;
+        assert!(
+            !world.battle_camp_equipment_return_ready(),
+            "weapon read is pending"
+        );
+        // Advance only the fixture's explicit read receipt, not a game Run.
+        world.actors.get_mut(child).unwrap().shared_model_load = Some(0);
+        world.actors.get_mut(child).unwrap().model_load = crate::actors::ModelLoadState::Idle;
+        for _ in 0..4 {
+            world.prepare_camp_equipment_return(&mut Assets)?;
+        }
+        assert!(world.battle_camp_equipment_return_ready());
+        world
+            .battle
+            .character_mut(actor)
+            .unwrap()
+            .action
+            .pending_kind = Some(7);
+        world.prepare_camp_equipment_return(&mut Assets)?;
+        assert_eq!(
+            world.battle.character(actor).unwrap().action.pending_kind,
+            Some(7)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn battle_preview_uses_live_equipment_effects_without_leaking_hp_then_commit_and_exit_replay()
+-> io::Result<()> {
     struct Assets;
     impl super::super::EventAssets for Assets {}
-    let mut world = fixture()?;
+    let (mut world, actor) = battle_fixture()?;
+    set_item_effect(&mut world, 1, 0x2019, 0xffff_000a);
+    set_item_effect(&mut world, 5, 0x2019, 0xffff_001e);
+    let mut interpreter = equipment_interpreter(&world);
+    world.camp_battle_equipment_effect(
+        1,
+        0x2019,
+        0xffff_000a,
+        false,
+        Some(&mut interpreter.random),
+    )?;
+    world.battle_flush_effects_with_scripts(&mut Assets, &mut interpreter)?;
+    world.refresh_camp_presentations(None)?;
+    assert_eq!(world.battle.parameters[&actor].status2.attack, 43);
+    let previous = world.session_seed.as_ref().unwrap().state.clone();
+    let effects = format!("{:?}", world.battle.effects);
+    let parameter = world.battle.parameters[&actor].clone();
     world.game_mode.menu.status_personal.as_mut().unwrap().focus = 3;
-    world.open_camp_equipment()?;
+    world.open_camp_equipment_with_scripts(&mut interpreter)?;
+    assert_eq!(world.session_seed.as_ref().unwrap().state, previous);
+    assert_eq!(world.battle.parameters[&actor], parameter);
+    assert_eq!(format!("{:?}", world.battle.effects), effects);
     let list = world
         .game_mode
         .menu
@@ -472,29 +739,128 @@ fn battle_commit_stops_before_inventory_or_audio_mutation() -> io::Result<()> {
         .equipment
         .as_mut()
         .unwrap();
+    assert_eq!(list.rows[1].delta.unwrap()[1], 56);
     list.selected = 1;
     list.commit_pending = true;
-    world
-        .session_seed
-        .as_mut()
-        .unwrap()
-        .state
-        .flags
-        .set(220, true);
-    let audio_before = world.audio_requests.len();
-    let before = world
-        .session_seed
-        .as_ref()
-        .unwrap()
-        .state
-        .people
-        .get(1)
-        .unwrap()
-        .clone();
-    let error = world.commit_camp_equipment(&mut Assets).unwrap_err();
-    assert!(error.to_string().contains("inventory unchanged"));
+    let checkpoint = crate::checkpoint::WorldState::capture(&world);
+    let saved_interpreter = interpreter.transaction_snapshot();
+    let trace_len = interpreter.trace().len();
+    let mut expected = None;
+    for _ in 0..2 {
+        world.commit_camp_equipment_with_scripts(&mut Assets, Some(&mut interpreter))?;
+        let parameter = &world.battle.parameters[&actor];
+        assert_eq!(
+            i16::from_le_bytes(parameter.life[0x16..0x18].try_into().unwrap()),
+            30
+        );
+        assert_eq!(
+            parameter.equipment[0],
+            Some(1),
+            "SetEquipment is deferred to Exit2"
+        );
+        assert_eq!(parameter.status2.attack, 63);
+        let owner = world
+            .battle
+            .effects
+            .owner(super::super::battle_effects::effect_identity(
+                world.battle.character(actor).unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(owner.elements.len(), 1);
+        assert_eq!(owner.elements[0].value, 0xffff_001e);
+        world.game_mode.menu.exit_stage = 1;
+        world.prepare_camp_equipment_return_with_scripts(&mut Assets, Some(&mut interpreter))?;
+        assert_eq!(world.battle.parameters[&actor].status2.attack, 99);
+        let live = world.battle.character(actor).unwrap();
+        assert_eq!((live.hp, live.volty.value, live.ailment), (73, 80, 3));
+        let outcome = (
+            world.seeded_digest("battle-equipment".into()),
+            interpreter.random.state(),
+        );
+        if let Some(expected) = &expected {
+            assert_eq!(&outcome, expected);
+        } else {
+            expected = Some(outcome);
+        }
+        checkpoint.restore(&mut world)?;
+        interpreter.rollback(saved_interpreter.transaction_snapshot(), trace_len);
+    }
+    Ok(())
+}
+
+#[test]
+fn battle_equipment_failure_after_old_abort_restores_inventory_effects_hp_and_rng() -> io::Result<()>
+{
+    struct Assets;
+    impl super::super::EventAssets for Assets {}
+    let (mut world, actor) = battle_fixture()?;
+    let mut interpreter = equipment_interpreter(&world);
+    select_alternative(&mut world, 3)?;
+    // Native source cannot contain this marker type. Admission failure occurs
+    // after the old compact index/effect phase, so host rollback is essential.
+    set_item_effect(&mut world, 1, 0x2019, 0xffff_000a);
+    set_item_effect(&mut world, 5, 0x5083, 0);
+    world.camp_battle_equipment_effect(
+        1,
+        0x2019,
+        0xffff_000a,
+        false,
+        Some(&mut interpreter.random),
+    )?;
+    world.battle_flush_effects_with_scripts(&mut Assets, &mut interpreter)?;
+    let before = world.seeded_digest("battle-equipment-failure".into());
+    let random = interpreter.random.clone();
+    let trace = interpreter.trace().len();
+    let error = world
+        .commit_camp_equipment_with_scripts(&mut Assets, Some(&mut interpreter))
+        .unwrap_err();
+    assert!(error.to_string().contains("outside the retail switch"));
     assert_eq!(
-        &before,
+        world.seeded_digest("battle-equipment-failure".into()),
+        before
+    );
+    assert_eq!(interpreter.random, random);
+    assert_eq!(interpreter.trace().len(), trace);
+    assert_eq!(world.battle.character(actor).unwrap().hp, 73);
+    assert_eq!(
+        world
+            .battle
+            .effects
+            .owner(super::super::battle_effects::effect_identity(
+                world.battle.character(actor).unwrap()
+            ))
+            .unwrap()
+            .elements[0]
+            .value,
+        0xffff_000a
+    );
+    Ok(())
+}
+
+#[test]
+fn battle_armor_commit_changes_saved_selector_without_field_reload_or_motion_replacement()
+-> io::Result<()> {
+    struct NoReload;
+    impl super::super::EventAssets for NoReload {
+        fn model_selection_exists(
+            &mut self,
+            _: lycoris_core::DiskIndex,
+            _: u8,
+        ) -> io::Result<Option<bool>> {
+            panic!("battle armor must skip the native field model-read branch");
+        }
+    }
+    let (mut world, actor) = battle_fixture()?;
+    let seed = world.session_seed.as_mut().unwrap();
+    let bytes = Arc::make_mut(&mut seed.resources.item_parameters);
+    bytes[6 * 28..6 * 28 + 2].copy_from_slice(&3u16.to_le_bytes());
+    bytes[6 * 28 + 0x14] = 2 << 4;
+    bytes[6 * 28 + 0x16] = 8;
+    seed.state.people.get_mut(1).unwrap().inventory.second[6] = ItemInfo([6, 0, 1, 0]);
+    let before = format!("{:?}", world.actors.get(actor).unwrap().anim);
+    select_alternative(&mut world, 4)?;
+    world.commit_camp_equipment(&mut NoReload)?;
+    assert_eq!(
         world
             .session_seed
             .as_ref()
@@ -503,8 +869,170 @@ fn battle_commit_stops_before_inventory_or_audio_mutation() -> io::Result<()> {
             .people
             .get(1)
             .unwrap()
+            .armor_model(),
+        3
     );
-    assert_eq!(world.audio_requests.len(), audio_before);
+    assert_eq!(
+        format!("{:?}", world.actors.get(actor).unwrap().anim),
+        before
+    );
+    assert!(!world.game_mode.equipment_return_pending);
+    assert_eq!(world.battle.parameters[&actor].equipment[1], Some(2));
+    Ok(())
+}
+
+#[test]
+fn battle_exit2_refreshes_once_without_a_commit_and_waits_only_for_the_hero_attach_range()
+-> io::Result<()> {
+    struct Assets;
+    impl super::super::EventAssets for Assets {}
+    let (mut world, actor) = battle_fixture()?;
+    // Isolate Exit2's selected-hero gate with native LoaderBase (Reload=0).
+    // The Standard loader's retained task is covered in battle_actors tests.
+    world.battle.plugins.get_mut(&actor).unwrap().ids[1] = 0x200;
+    // SieveByHero uses the configured identity, not its Pad/Action selection.
+    world.battle.character_mut(actor).unwrap().controlled_hero = false;
+    world.battle.character_mut(actor).unwrap().attach_status = 2;
+    world
+        .battle
+        .character_mut(actor)
+        .unwrap()
+        .action
+        .pending_kind = Some(7);
+    world.game_mode.menu.exit_stage = 1;
+    world.prepare_camp_equipment_return(&mut Assets)?;
+    assert!(world.game_mode.menu.battle_equipment_refreshed);
+    assert!(!world.battle_camp_equipment_return_ready());
+    assert_eq!(
+        world.battle.character(actor).unwrap().action.pending_kind,
+        Some(7)
+    );
+    assert!(!world.battle.character(actor).unwrap().action.motion_locked);
+    world
+        .battle
+        .character_mut(actor)
+        .unwrap()
+        .action
+        .pending_kind = Some(8);
+    let saved = crate::checkpoint::WorldState::capture(&world);
+    world.prepare_camp_equipment_return(&mut Assets)?;
+    assert_eq!(
+        world.battle.character(actor).unwrap().action.pending_kind,
+        Some(8)
+    );
+    world.battle.character_mut(actor).unwrap().attach_status = 4;
+    assert!(world.battle_camp_equipment_return_ready());
+    saved.restore(&mut world)?;
+    assert!(world.game_mode.menu.battle_equipment_refreshed);
+    assert!(!world.battle_camp_equipment_return_ready());
+    // A missing configured character does not create an owner or set+187.
+    world.battle.characters.clear();
+    world.game_mode.menu.battle_equipment_refreshed = false;
+    world.prepare_camp_equipment_return(&mut Assets)?;
+    assert!(!world.game_mode.menu.battle_equipment_refreshed);
+    assert!(world.battle_camp_equipment_return_ready());
+    Ok(())
+}
+
+#[test]
+fn battle_camp_item_dispatch_waits_for_exit2_reset_and_attach_gate() -> io::Result<()> {
+    use crate::combat::action::ItemUse;
+    struct Assets;
+    impl super::super::EventAssets for Assets {
+        fn character_file_span(
+            &mut self,
+            character: u16,
+            kind: u8,
+            selector: u16,
+        ) -> io::Result<Option<crate::character_files::SourceSpan>> {
+            Ok((character == 1 && kind == 1 && selector == 1).then_some(
+                crate::character_files::SourceSpan {
+                    disk: 2038,
+                    offset: 0,
+                    length: 40,
+                },
+            ))
+        }
+    }
+    let (mut world, actor) = battle_fixture()?;
+    let item = ItemUse {
+        number: 1,
+        target_type: 3,
+        motion_variant: 0,
+        target: Some(actor),
+        revive_identity: None,
+    };
+    world
+        .battle
+        .character_mut(actor)
+        .unwrap()
+        .action
+        .base_status = 1;
+    world
+        .battle
+        .progression
+        .pending_camp_item_uses
+        .push(super::super::battle_effects::BattleCampItemUse { actor, item });
+    let mut interpreter = equipment_interpreter(&world);
+    let before = world.seeded_digest("camp-ask-item".into());
+    // Ask Work stores the request; repeated Runs before Exit2 do not invoke
+    // DoUseItem or consume a possession row.
+    for _ in 0..2 {
+        world.battle_flush_camp_item_use(&mut Assets, &mut interpreter)?;
+        assert_eq!(world.seeded_digest("camp-ask-item".into()), before);
+        assert!(world.battle.character(actor).unwrap().action.item.is_none());
+    }
+    world.game_mode.stage = 3;
+    world.game_mode.pending = 3;
+    world.application.records[0] = super::super::application::ProcessTask {
+        number: 3,
+        status: 7,
+        task_present: true,
+        task_ready_byte: 1,
+        ..Default::default()
+    };
+    world.game_mode.menu.request = Some(super::super::game_mode::CampRequest::Exit);
+    world.game_mode.menu.exit_stage = 1;
+    world.battle.character_mut(actor).unwrap().attach_status = 2;
+    world.prepare_camp_equipment_return(&mut Assets)?;
+    assert!(world.game_mode.menu.battle_equipment_refreshed);
+    assert!(world.battle.character(actor).unwrap().action.motion_locked);
+    world.advance_application_mode(false);
+    world.battle_flush_camp_item_use(&mut Assets, &mut interpreter)?;
+    assert_eq!(world.game_mode.menu.exit_stage, 1);
+    assert_eq!(world.battle.progression.pending_camp_item_uses.len(), 1);
+    assert!(world.battle.character(actor).unwrap().action.item.is_none());
+
+    let checkpoint = crate::checkpoint::WorldState::capture(&world);
+    let saved_interpreter = interpreter.transaction_snapshot();
+    let trace_len = interpreter.trace().len();
+    let mut expected = None;
+    for _ in 0..2 {
+        world.battle.character_mut(actor).unwrap().attach_status = 4;
+        world.advance_application_mode(false);
+        assert_eq!(world.game_mode.menu.exit_stage, 2);
+        world.battle_flush_camp_item_use(&mut Assets, &mut interpreter)?;
+        let action = &world.battle.character(actor).unwrap().action;
+        assert_eq!((action.item, action.item_state), (Some(item), 2));
+        // ResetMotion's +29 latch, not the separate freeze flag, admits the
+        // native DoUseItem request immediately after the reset.
+        assert!(action.motion_locked && !action.frozen);
+        assert_eq!(action.pending_kind, Some(0));
+        assert!(world.battle.progression.pending_camp_item_uses.is_empty());
+        let outcome = (
+            world.seeded_digest("camp-item-exit2".into()),
+            interpreter.random.state(),
+        );
+        world.battle_flush_camp_item_use(&mut Assets, &mut interpreter)?;
+        assert_eq!(world.seeded_digest("camp-item-exit2".into()), outcome.0);
+        if let Some(expected) = &expected {
+            assert_eq!(&outcome, expected);
+        } else {
+            expected = Some(outcome);
+        }
+        checkpoint.restore(&mut world)?;
+        interpreter.rollback(saved_interpreter.transaction_snapshot(), trace_len);
+    }
     Ok(())
 }
 

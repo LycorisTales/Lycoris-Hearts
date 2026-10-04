@@ -259,3 +259,223 @@ fn shared_actor_missing_status_clears_autoattach_and_restore_retains_pending() -
     assert_eq!(world.seeded_digest("pending-actor".into()), digest);
     Ok(())
 }
+
+struct RendererSource {
+    inner: Source,
+    metadata: bool,
+}
+impl EventAssets for RendererSource {
+    fn character_file_source_owned(&self) -> bool {
+        true
+    }
+    fn character_file_span(
+        &mut self,
+        character: u16,
+        kind: u8,
+        list: u16,
+    ) -> io::Result<Option<crate::character_files::SourceSpan>> {
+        self.inner.character_file_span(character, kind, list)
+    }
+    fn prepare_character_file(
+        &mut self,
+        span: crate::character_files::SourceSpan,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        self.inner.prepare_character_file(span)
+    }
+    fn package_facts_for(
+        &mut self,
+        _: lycoris_core::DiskIndex,
+        _: Option<u8>,
+    ) -> io::Result<Option<PackageFacts>> {
+        Ok(Some(PackageFacts {
+            present: true,
+            attributes: AttributeFacts {
+                attach_flag: true,
+                ..AttributeFacts::default()
+            },
+        }))
+    }
+    fn actor_colour_layout(
+        &mut self,
+        _: lycoris_core::DiskIndex,
+        _: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::animation_colour::ColourModelLayout>>> {
+        use crate::animation_colour::*;
+        if !self.metadata {
+            return Ok(None);
+        }
+        let nodes = [0, 0x80, 0x4000]
+            .into_iter()
+            .enumerate()
+            .map(|(node, flags)| {
+                let object = ColourObjectId {
+                    tree_offset: 0,
+                    node,
+                };
+                ColourModelNode {
+                    source_node_type: 1,
+                    source_group_shadow_volume: false,
+                    render_flags: flags,
+                    name_hash: 0,
+                    name: [0; 16],
+                    object,
+                    destination: ColourDestination::Mesh(object),
+                }
+            })
+            .collect();
+        Ok(Some(Arc::new(ColourModelLayout { nodes })))
+    }
+}
+
+#[test]
+fn retail_delayed_attach_captures_renderer_birth_before_late_colour_metadata() -> io::Result<()> {
+    use crate::world::global_visual::{ORDINARY_USA_VIRTUAL_GS, persistence::PersistenceState};
+    let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
+    assert_eq!(world.global_visual.renderer_constructor_flags(), 0x0b);
+    let mut source = RendererSource {
+        inner: source(),
+        metadata: false,
+    };
+    let id = actor(&mut world, 0);
+    world.actors.get_mut(id).unwrap().file =
+        crate::placement::character_file(3001, lycoris_core::GameBuild::Usa);
+    assert_eq!(
+        world.load_shared_actor_model(&mut source, id, 1, 0, false)?,
+        0
+    );
+    world.prepare_pending_shared_model_reads(&mut source)?;
+    world.model_resources.set_fast(true);
+    world.run_shared_model_resources(&mut source)?;
+    world.shared_model_load_check_stage(&mut source)?;
+    assert!(!world.actors.get(id).unwrap().data_attached);
+    assert!(
+        world
+            .actors
+            .get(id)
+            .unwrap()
+            .animation
+            .renderer_constructors
+            .is_none()
+    );
+    // GPU qualification is unrelated to file readiness. Turn off the sourced
+    // constructor global before genuine AttachData; colour metadata is late.
+    world
+        .global_visual
+        .install_virtual_gs(ORDINARY_USA_VIRTUAL_GS)?;
+    world.global_visual.persistence = Some(PersistenceState {
+        alpha_cap_enabled: false,
+        ..PersistenceState::ordinary_main_loop()
+    });
+    assert!(world.attach_actor_model_handler(&mut source, id, false)?);
+    let birth = world
+        .actors
+        .get(id)
+        .unwrap()
+        .animation
+        .renderer_constructors
+        .unwrap();
+    assert_eq!(birth.flags_59d, 0x09);
+    assert!(birth.force_shadow_volume);
+    assert!(world.actors.get(id).unwrap().animation.colours.is_none());
+    let saved = crate::checkpoint::WorldState::capture(&world);
+    let digest = world.seeded_digest(String::new());
+    world
+        .global_visual
+        .persistence
+        .as_mut()
+        .unwrap()
+        .alpha_cap_enabled = true;
+    source.metadata = true;
+    world.prepare_actor_renderer_constructors(&mut source, id)?;
+    let flags = &world
+        .actors
+        .get(id)
+        .unwrap()
+        .animation
+        .colours
+        .as_ref()
+        .unwrap()
+        .persistence_flags;
+    assert_eq!(flags, &vec![Some(0x0b), Some(0x09), Some(0x09)]);
+    // Clone21928C..2192CC copies the source bit1, rather than rereading global.
+    world
+        .actors
+        .get_mut(id)
+        .unwrap()
+        .animation
+        .colours
+        .as_mut()
+        .unwrap()
+        .set_persistence_all(true);
+    let crate::actors::CloneOutcome::Created(clone) =
+        world.actors.create_clone(id, 0, 0x4000_00f0, 1)?
+    else {
+        panic!("clone was not admitted");
+    };
+    assert_eq!(
+        world
+            .actors
+            .get(clone)
+            .unwrap()
+            .animation
+            .colours
+            .as_ref()
+            .unwrap()
+            .persistence_flags,
+        vec![Some(0x09), Some(0x09), Some(0x09)]
+    );
+    saved.restore(&mut world)?;
+    assert_eq!(world.seeded_digest(String::new()), digest);
+    source.metadata = true;
+    world.prepare_actor_renderer_constructors(&mut source, id)?;
+    assert_eq!(
+        world
+            .actors
+            .get(id)
+            .unwrap()
+            .animation
+            .renderer_constructors,
+        Some(birth)
+    );
+    assert!(world.detach_actor_model(id)?);
+    assert!(
+        world
+            .actors
+            .get(id)
+            .unwrap()
+            .animation
+            .renderer_constructors
+            .is_none()
+    );
+    world
+        .global_visual
+        .persistence
+        .as_mut()
+        .unwrap()
+        .alpha_cap_enabled = true;
+    assert!(world.attach_actor_model_handler(&mut source, id, false)?);
+    assert_eq!(
+        world
+            .actors
+            .get(id)
+            .unwrap()
+            .animation
+            .renderer_constructors
+            .unwrap()
+            .flags_59d,
+        0x0b
+    );
+    assert_eq!(
+        world
+            .actors
+            .get(id)
+            .unwrap()
+            .animation
+            .colours
+            .as_ref()
+            .unwrap()
+            .persistence_flags,
+        vec![Some(0x0b), Some(0x0b), Some(0x0b)]
+    );
+    Ok(())
+}

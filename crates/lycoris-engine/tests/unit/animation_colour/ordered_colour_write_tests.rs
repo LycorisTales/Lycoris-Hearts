@@ -13,6 +13,9 @@ fn owner(second_is_particle: bool) -> ModelColourState {
                 node,
             };
             ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name_hash: 429,
                 name,
                 object,

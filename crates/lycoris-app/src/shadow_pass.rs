@@ -7,6 +7,9 @@
 //! and the closed-volume extrusion, in the engine's order
 //! (`render-evidence-decisions.md` §2, cap before rejection).
 use egui_wgpu::wgpu;
+#[path = "shadow_projected.rs"]
+mod projected;
+use projected::prepare_projected_shadow;
 
 /// `CounterSetup` as a scene shadow pass declares it: no destination alpha
 /// test, and `LYCORIS_SHADOW_PRIME = draw` primes seven
@@ -24,6 +27,22 @@ pub struct SceneBatch<'a> {
     pub rgb: [u8; 3],
     pub alpha: u8,
     pub setup: lycoris_assets::shadow::CounterSetup,
+    pub phase: ShadowPhase,
+}
+
+/// Native MakeTag ownership: child+838 writes only the alpha counter, while
+/// its primary also emits the colour resolve and restores its own FBA_1 bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShadowPhase {
+    pub resolve_colour: bool,
+    pub framebuffer_alpha_msb: bool,
+}
+impl ShadowPhase {
+    /// Explicit non-FBA colour phase for independent counter research inputs.
+    pub const COLOUR: Self = Self {
+        resolve_colour: true,
+        framebuffer_alpha_msb: false,
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -245,6 +264,9 @@ pub fn probe() -> Probe {
 /// ping-pong pair every earlier batch alternates between, because a batch reads
 /// the previous colour as a texture and must not also write it.
 pub struct SceneTargets<'a> {
+    /// Native camera rectangle. Volume clip rows may already include its
+    /// letterbox transform; alpha sprites still need this actual GS scissor.
+    pub scissor: Option<[u32; 4]>,
     pub colour: [&'a wgpu::TextureView; 2],
     pub resolved: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
@@ -306,7 +328,7 @@ pub fn encode_scene(
 #[derive(Default)]
 pub struct SceneBindCache {
     views: Option<[wgpu::TextureView; 2]>,
-    entries: Vec<(usize, [u8; 3], u8, wgpu::BindGroup)>,
+    entries: Vec<(usize, [u8; 3], u8, bool, wgpu::BindGroup)>,
 }
 
 /// A retained render target may outlive many layouts and colour animations.
@@ -337,18 +359,25 @@ fn source_binding(
     view: &wgpu::TextureView,
     rgb: [u8; 3],
     alpha: u8,
+    framebuffer_alpha_msb: bool,
 ) -> std::io::Result<wgpu::BindGroup> {
     let Some(cache) = cache else {
-        return colour.bind(device, view, rgb, alpha);
+        return colour.bind_fba(device, view, rgb, alpha, framebuffer_alpha_msb);
     };
-    if let Some((_, _, _, binding)) = cache
-        .entries
-        .iter()
-        .find(|(cached, colours, value, _)| *cached == slot && *colours == rgb && *value == alpha)
+    if let Some((_, _, _, _, binding)) =
+        cache
+            .entries
+            .iter()
+            .find(|(cached, colours, value, fba, _)| {
+                *cached == slot
+                    && *colours == rgb
+                    && *value == alpha
+                    && *fba == framebuffer_alpha_msb
+            })
     {
         return Ok(binding.clone());
     }
-    let binding = colour.bind(device, view, rgb, alpha)?;
+    let binding = colour.bind_fba(device, view, rgb, alpha, framebuffer_alpha_msb)?;
     if cache.entries.len() >= MAX_SOURCE_BINDINGS {
         // FIFO eviction only drops the cache's handle. Bindings already
         // collected for this frame, or held by a submitted command buffer,
@@ -359,7 +388,9 @@ fn source_binding(
         .entries
         .try_reserve(1)
         .map_err(std::io::Error::other)?;
-    cache.entries.push((slot, rgb, alpha, binding.clone()));
+    cache
+        .entries
+        .push((slot, rgb, alpha, framebuffer_alpha_msb, binding.clone()));
     Ok(binding)
 }
 
@@ -384,6 +415,7 @@ pub fn encode_scene_slots(
         samples,
         bindings: mut cache,
         whole_target_copy,
+        scissor,
     } = targets;
     if batches.len() > max_batches {
         return Err(std::io::Error::other("scene shadow batch budget exceeded"));
@@ -417,6 +449,7 @@ pub fn encode_scene_slots(
             slots[slot],
             batch.rgb,
             batch.alpha,
+            batch.phase.framebuffer_alpha_msb,
         )?);
     }
     // The rectangle the previous batch's resolve may have written, which is the
@@ -444,11 +477,13 @@ pub fn encode_scene_slots(
                 } else {
                     carry_rect(index, slot, written)
                 },
+                scissor,
             },
             Batch {
                 source: binding,
                 volumes: batch.volumes,
                 setup: batch.setup,
+                resolve_colour: batch.phase.resolve_colour,
             },
         );
     }
@@ -501,6 +536,7 @@ pub fn batch_output(index: usize, count: usize, samples: u32) -> Option<usize> {
 }
 
 pub struct Attachments<'a> {
+    pub scissor: Option<[u32; 4]>,
     pub output: &'a wgpu::TextureView,
     pub resolve: Option<&'a wgpu::TextureView>,
     pub receiver_depth: &'a wgpu::TextureView,
@@ -519,6 +555,7 @@ pub struct Batch<'a> {
     /// Preserve manager/submission order; do not regroup by geometry resource.
     pub volumes: &'a [&'a crate::shadow_volume::VolumeSubmission],
     pub setup: lycoris_assets::shadow::CounterSetup,
+    pub resolve_colour: bool,
 }
 
 /// Encode one batch, and report the rectangle its resolve may have written.
@@ -580,7 +617,7 @@ pub fn encode(
                 store: wgpu::StoreOp::Store,
             }),
             stencil_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(clear.unwrap_or(0)),
+                load: wgpu::LoadOp::Clear(clear.map_or(0, |nibble| nibble | 16)),
                 store: wgpu::StoreOp::Store,
             }),
         }),
@@ -594,14 +631,30 @@ pub fn encode(
     }
     // Every draw below is either scissored to its own rectangle or meant to
     // cover the target, so the copy's rectangle must not survive it.
-    if let Some([_, _, width, height]) = full {
-        pass.set_scissor_rect(0, 0, width, height);
+    let draw_rect = match (full, attachments.scissor) {
+        (Some(target), Some(rect)) => Some(clip_rect(rect, target)),
+        (target, _) => target,
+    };
+    if let Some([x, y, w, h]) = draw_rect {
+        if w == 0 || h == 0 {
+            return full;
+        }
+        pass.set_scissor_rect(x, y, w, h);
     }
     if clear.is_none() {
         colour.prime(&mut pass, batch.source, batch.setup);
     }
     if probe.ablation != Ablation::CopyOnly {
-        volume.draw_batch(&mut pass, batch.volumes, attachments.viewport);
+        if clear.is_none() {
+            volume.mark_alpha_writes(&mut pass, batch.volumes, attachments.viewport, draw_rect);
+        }
+        volume.draw_batch_scissored(&mut pass, batch.volumes, attachments.viewport, draw_rect);
+    }
+    if let Some([x, y, w, h]) = draw_rect {
+        pass.set_scissor_rect(x, y, w, h);
+    }
+    if probe.ablation != Ablation::CopyOnly {
+        colour.publish_counter_alpha(&mut pass, batch.source);
     }
     // The resolve is a fullscreen draw: restore the whole target before it, so
     // a scissored counter draw cannot also shrink the resolve. When the primed
@@ -610,7 +663,8 @@ pub fn encode(
     // the same set of written pixels and a smaller draw. Any other priming
     // keeps the whole target, because a primed nibble at or above eight
     // resolves where no volume was drawn at all.
-    let resolves = matches!(probe.ablation, Ablation::Full | Ablation::NoCopy);
+    let resolves =
+        batch.resolve_colour && matches!(probe.ablation, Ablation::Full | Ablation::NoCopy);
     let Some([width, height]) = attachments.viewport else {
         if resolves {
             colour.resolve(&mut pass, batch.source);
@@ -621,14 +675,20 @@ pub fn encode(
         Some(nibble) if nibble < 8 => resolve_scissor(batch.volumes, width, height),
         _ => [0, 0, width, height],
     };
+    let rect = draw_rect.map_or(rect, |limit| {
+        crate::shadow_volume::intersect_scissor(rect, limit)
+    });
     if empty_rect(rect) {
-        return Some(rect);
+        // A prime/counter can write alpha even when its RGB resolve is empty.
+        return Some([0, 0, width, height]);
     }
     if resolves {
         pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
         colour.resolve(&mut pass, batch.source);
     }
-    Some(rect)
+    // Alpha priming touches the viewport; every subsequent phase must carry
+    // those bytes, including child-only phases and a clipped volume.
+    Some([0, 0, width, height])
 }
 
 /// `rect` clipped to `target`, which is always `[0, 0, width, height]` here.
@@ -719,14 +779,11 @@ pub fn empty_rect(rect: [u32; 4]) -> bool {
     rect[2] == 0 || rect[3] == 0
 }
 
-/// Whether two volumes can share one counter/stencil/resolve batch.
+/// Whether two counter geometry rectangles have disjoint sample coverage.
 ///
-/// A batch primes once, counts every volume into the **one** stencil and
-/// resolves once, so two volumes that cover a common sample would be darkened
-/// once where drawing them separately darkens twice. Their counter draws are
-/// scissored to their own extents, so a volume writes no stencil outside its
-/// rectangle: disjoint rectangles are therefore independent, and a batch of
-/// them reproduces one batch per volume sample for sample.
+/// This tests geometry alone. It does not prove that native phases can share
+/// a batch: their full-camera primes and raw framebuffer alpha writes remain
+/// observable even when their triangles are disjoint.
 #[must_use]
 pub fn volumes_are_disjoint(first: Option<[u32; 4]>, second: Option<[u32; 4]>) -> bool {
     match (first, second) {
@@ -743,10 +800,13 @@ pub fn volumes_are_disjoint(first: Option<[u32; 4]>, second: Option<[u32; 4]>) -
     }
 }
 
-/// Pack prepared volumes into the fewest batches that draw the same picture.
+/// Pack research counter geometry using RGB-only commutation assumptions.
 ///
 /// Returns one index list per batch, in the order the batches must be encoded.
-/// Two rules make the result identical to one batch per volume:
+/// Production native shadow phases do not use this helper. The source primes
+/// and writes framebuffer alpha per phase, so this grouping cannot preserve
+/// their complete RGBA result. Under the research assumption that only RGB
+/// resolves matter, two rules constrain grouping:
 ///
 /// * **Within a batch, every pair is disjoint.** Overlapping volumes accumulate
 ///   into one stencil and would resolve once instead of twice, so they never
@@ -806,15 +866,13 @@ pub fn group_volumes(candidates: &[BatchCandidate]) -> std::io::Result<Vec<Vec<u
     Ok(groups)
 }
 
-/// Drop the volumes a counter draw would skip, and the batches left empty.
+/// Drop empty geometry from research batches.
 ///
 /// A volume scissored to a rectangle with no area covers no sample:
 /// [`crate::shadow_volume::ShadowVolume::draw_batch`] already refuses its draw.
-/// Keeping it in a batch is therefore free of consequence for the picture and
-/// not free of cost — a batch is a render pass with a stencil clear, a carry
-/// copy and a resolve, so a batch whose every member is empty is pure overhead
-/// and is removed here. Removing it also shortens the ping-pong chain, which is
-/// exact: each remaining batch still reads the slot the previous one wrote.
+/// Production native phases remain scheduled even when every triangle is
+/// clipped, because their primes still write framebuffer alpha. This helper
+/// is only for research batches where those writes are not part of the result.
 ///
 /// Volumes with **no** rectangle are never dropped: those cover the whole
 /// target.
@@ -873,6 +931,27 @@ fn fold_floats<'a>(hash: &mut u64, values: impl IntoIterator<Item = &'a f32>) {
 #[must_use]
 pub fn caster_identity(caster: &crate::scene_pass::RetainedShadow) -> u64 {
     let mut hash = FNV_OFFSET;
+    for word in [
+        caster.native.class as u64,
+        caster.native.tree_offset as u64,
+        caster.native.node as u64,
+        caster.native.primary as u64,
+        caster.registration,
+        u64::from(caster.sorted_at_map_attach),
+        u64::from(caster.model_index),
+    ] {
+        fold(&mut hash, &word.to_le_bytes());
+    }
+    if let Some(parameters) = caster.projected_parameters {
+        fold_floats(
+            &mut hash,
+            [
+                &parameters.plane_height_bias,
+                &parameters.sample_spacing,
+                &parameters.sample_vertical_offset,
+            ],
+        );
+    }
     fold(&mut hash, &(caster.vertices.len() as u64).to_le_bytes());
     fold_floats(&mut hash, caster.vertices.iter().flatten());
     fold_floats(&mut hash, caster.shadow_position.iter());
@@ -924,6 +1003,11 @@ fn volume_identity(caster: u64, flatten: &lycoris_assets::skin::MatrixRows) -> u
 
 /// One prepared caster volume, ready for [`crate::shadow_volume::ShadowVolume::upload`].
 pub struct SceneShadowDraw {
+    pub setup: lycoris_assets::shadow::CounterSetup,
+    pub phase: ShadowPhase,
+    /// Rank in the caster's descending-weight light selection. Native paints
+    /// secondary slots2/1/0 before the original rank0 (22EB48..22EC40).
+    pub light_rank: usize,
     /// Closed prism triangle-list vertices in world space.
     pub vertices: Vec<[f32; 3]>,
     /// Authored FSS `+0x95..0x97`, the shadow's own RGB.
@@ -952,6 +1036,10 @@ pub struct SceneShadowDraw {
 #[derive(Default)]
 pub struct SceneShadowPlan {
     pub draws: Vec<SceneShadowDraw>,
+    pub projected: Vec<ProjectedShadowDraw>,
+    /// Selected slots before per-row colour suppression. The primary gates
+    /// child secondary painting on slot existence, not its own visible draw.
+    pub selected_slots: Vec<(usize, usize)>,
     pub diagnostics: Vec<String>,
     /// Casters whose light selection produced at least one surviving row.
     pub selected: usize,
@@ -961,6 +1049,41 @@ pub struct SceneShadowPlan {
     /// Rows whose colour rate returned `Preserve` and therefore kept the
     /// volume's retained rate rather than writing a new one.
     pub preserved: usize,
+}
+
+/// USA projected class110 loads its terrain sample parameters from
+/// SSF+AC/B0/B4 (23AC58..23AC6C), which are not volume parameters.
+#[derive(Debug, Clone, Copy)]
+pub struct ProjectedShadowParameters {
+    pub force_alpha: bool,
+    pub loaded: lycoris_formats::ssf::VolumeShadowParameters,
+    pub plane_height_bias: f32,
+    pub sample_spacing: f32,
+    pub sample_vertical_offset: f32,
+}
+impl ProjectedShadowParameters {
+    pub fn from_node(node: &lycoris_formats::ssf::Node<'_>) -> std::io::Result<Self> {
+        Ok(Self {
+            force_alpha: node.data[0x90] != 0,
+            loaded: node.volume_shadow_parameters()?.ok_or_else(|| {
+                std::io::Error::other("projected shadow has no source parameters")
+            })?,
+            plane_height_bias: node.floats::<1>(0xac)?[0],
+            sample_spacing: node.floats::<1>(0xb0)?[0],
+            sample_vertical_offset: node.floats::<1>(0xb4)?[0],
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectedShadowDraw {
+    pub force_alpha: bool,
+    pub caster: usize,
+    pub light_index: usize,
+    pub light_rank: usize,
+    pub records: Vec<usize>,
+    pub flatten: lycoris_assets::skin::MatrixRows,
+    pub colour_rate: f32,
 }
 
 pub struct MapTerrain<'a, 'data> {
@@ -1201,6 +1324,30 @@ pub fn prepare_scene_shadows(
     programmable: lycoris_assets::shadow::ProgrammableColourRate,
     planes: &mut ScenePlaneSource<'_>,
 ) -> std::io::Result<SceneShadowPlan> {
+    prepare_scene_shadows_with_shared(
+        casters,
+        lights,
+        global_shadow_limit,
+        base_rate,
+        max_triangles,
+        programmable,
+        planes,
+        None,
+    )
+}
+
+/// Group children keep their own sorted rows/planes, but USA22FC2C/22FDCC
+/// supplies the primary's f20 after its negative-weight accumulation.
+pub(crate) fn prepare_scene_shadows_with_shared(
+    casters: &[crate::scene_pass::RetainedShadow],
+    lights: &crate::materials::LightBindings,
+    global_shadow_limit: u8,
+    base_rate: f32,
+    max_triangles: usize,
+    programmable: lycoris_assets::shadow::ProgrammableColourRate,
+    planes: &mut ScenePlaneSource<'_>,
+    shared_rate: Option<f32>,
+) -> std::io::Result<SceneShadowPlan> {
     use lycoris_assets::shadow::{self, ColourRateUpdate};
     let mut plan = SceneShadowPlan::default();
     if shadows_suppressed() {
@@ -1226,6 +1373,24 @@ pub fn prepare_scene_shadows(
         ));
     }
     for (caster_index, caster) in casters.iter().enumerate() {
+        if caster
+            .parameters
+            .is_some_and(|parameters| parameters.caster_node < 0)
+        {
+            continue; // Native owner pointer staysNULL when FSS parent is negative.
+        }
+        if caster.native.class == lycoris_engine::animation_shadow::ShadowClass::Projected {
+            prepare_projected_shadow(
+                caster,
+                caster_index,
+                lights,
+                global_shadow_limit,
+                base_rate,
+                planes,
+                &mut plan,
+            )?;
+            continue;
+        }
         let caster_programmable =
             caster_programmable_rate(programmable, caster.programmable_colour_rate);
         let caster_word = caster_identity(caster);
@@ -1289,6 +1454,7 @@ pub fn prepare_scene_shadows(
             continue;
         }
         plan.selected += 1;
+        plan.selected_slots.push((caster_index, submissions.len()));
         let mut triangles = Vec::new();
         let count = caster.vertices.len() / 3;
         triangles
@@ -1298,8 +1464,20 @@ pub fn prepare_scene_shadows(
             let base = u32::try_from(index * 3).map_err(std::io::Error::other)?;
             triangles.push([base, base + 1, base + 2]);
         }
-        for submission in submissions {
-            let rate = match submission.update {
+        for (light_rank, submission) in submissions.into_iter().enumerate() {
+            let update = match shared_rate {
+                Some(shared) => shadow::prepare_colour_rate(
+                    &parameters,
+                    candidates[submission.light_index].weight,
+                    shared,
+                    prepared[submission.light_index].ok_or_else(|| {
+                        std::io::Error::other("group child has no prepared native plane")
+                    })?,
+                    caster.shadow_position,
+                )?,
+                None => submission.update,
+            };
+            let rate = match update {
                 ColourRateUpdate::Suppress => {
                     plan.suppressed += 1;
                     continue;
@@ -1330,6 +1508,12 @@ pub fn prepare_scene_shadows(
                 shadow::volume_vertices(&caster.vertices, &triangles, &flatten, max_triangles)?;
             plan.draws.try_reserve(1).map_err(std::io::Error::other)?;
             plan.draws.push(SceneShadowDraw {
+                setup: SCENE_COUNTER_SETUP,
+                phase: ShadowPhase {
+                    resolve_colour: true,
+                    framebuffer_alpha_msb: caster.framebuffer_alpha_msb,
+                },
+                light_rank,
                 vertices,
                 rgb: parameters.colour_rgb,
                 alpha: shadow::resolve_alpha(rate)?,

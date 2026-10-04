@@ -1,5 +1,39 @@
 use super::*;
 #[test]
+fn default_sound_listener_tracks_the_camera_without_a_script_command() -> io::Result<()> {
+    let mut world = World::new(
+        lycoris_core::GameBuild::Usa,
+        super::super::PlaybackPolicy::default(),
+    );
+    world
+        .camera_system
+        .system
+        .set_target_position([0.0, 0.0, 1.0]);
+    let mut camera = world
+        .camera_system
+        .system
+        .frame(&crate::camera_runtime::TickInput::default())?;
+    camera.world = [
+        [1.0, 0.0, 0.0, 100.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    world.camera_system.frame = Some(camera);
+    let near = world
+        .position_sound_volume([100.0, 0.0, 1500.0], 7)?
+        .unwrap();
+    assert_eq!((near.left, near.right), (11584, 11584));
+    camera.world[2][3] = -9000.0;
+    world.camera_system.frame = Some(camera);
+    let far = world
+        .position_sound_volume([100.0, 0.0, 1500.0], 8)?
+        .unwrap();
+    assert_eq!((far.left, far.right), (115, 115));
+    Ok(())
+}
+
+#[test]
 fn spatial_inverse_square_and_speaker_sector() -> io::Result<()> {
     let near = stereo_volume(1, [0.0, 0.0, 1500.0], 500.0, 1000.0)?;
     let far = stereo_volume(1, [0.0, 0.0, 10500.0], 500.0, 1000.0)?;
@@ -28,6 +62,7 @@ fn positional_foot_source_uses_the_existing_listener_and_survives_checkpoint() -
             generation: 7,
         }),
         name: *b"FootBox_L1\0\0\0\0\0\0",
+        root: false,
         key: 0x4000_0000,
         volume,
         expires: u64::MAX,

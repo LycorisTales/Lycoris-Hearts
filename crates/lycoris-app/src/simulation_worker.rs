@@ -27,6 +27,9 @@
 //! history refuses a publication because its oldest entry is leased, the Run
 //! has already executed; the refusal is counted and reported
 //! (`HistoryError::Leased`), which is backpressure on the reader.
+#[path = "simulation_worker_title_reset.rs"]
+mod title_reset;
+
 use crate::movie_view::MovieBridge;
 use crate::{
     audio_lane::AudioSeek,
@@ -335,6 +338,7 @@ pub struct SimulationStatus {
     pub motor_publication: Option<MotorPublication>,
     /// Accepted native config bit, absent when this session has no seeded owner.
     pub native_vibration: Option<bool>,
+    pub native_battle_camera_mode: Option<u8>,
     /// Actual World map at the completed boundary, independent of the sparse
     /// persistent-state view. None also represents an absent displayed map.
     pub boundary_map: Option<u32>,
@@ -359,6 +363,9 @@ pub struct SimulationStatus {
     pub native_save_bgm_state: u16,
 
     pub title_field_task_readiness: Option<u8>,
+    pub native_title_reset: Option<lycoris_engine::world::application_reset::TitleResetReceipt>,
+    pub native_title_after_reset_prepared: bool,
+    pub native_reset_display_masked: bool,
     /// Source-qualified persistent state captured only when playback reaches a
     /// user-visible result boundary (pause, Stop, tick limit, or natural end).
     /// It is never fed back into the session automatically.
@@ -400,6 +407,9 @@ pub struct SimulationStatus {
     pub preparation_pending: bool,
     /// First publication whose host picture must be painted before time resumes.
     pub first_picture_pending: Option<Tick>,
+    /// Exact worker-owned boundary, published with the pending hold. Numeric
+    /// ticks alone cannot authorize admission after an epoch change.
+    pub first_picture_admission: Option<(u64, Tick)>,
     pub last_digest: String,
     /// The digest published at `PlayRequest::witness` during uninterrupted
     /// playback. A seek to the same tick must reproduce it exactly.
@@ -506,6 +516,7 @@ impl Default for SimulationStatus {
             tick: Tick(0),
             motor_publication: None,
             native_vibration: None,
+            native_battle_camera_mode: None,
             boundary_map: None,
             boundary_map_tick: None,
             runs_executed: 0,
@@ -520,6 +531,9 @@ impl Default for SimulationStatus {
             settings_request: None,
             native_save_bgm_state: u16::MAX,
             title_field_task_readiness: None,
+            native_title_reset: None,
+            native_title_after_reset_prepared: false,
+            native_reset_display_masked: false,
             session_result: None,
             live_state: None,
             live_state_tick: Tick(0),
@@ -540,6 +554,7 @@ impl Default for SimulationStatus {
             visual_map_ids: Vec::new(),
             preparation_pending: false,
             first_picture_pending: None,
+            first_picture_admission: None,
             last_digest: String::new(),
             witness_digest: None,
             diagnostics: Vec::new(),
@@ -609,6 +624,12 @@ enum WorkerCommand {
 
     WideDisplay(bool),
     DialogueMode(lycoris_engine::game_state::DialogueMode),
+    SoundOutput(u8),
+    BattleCamera {
+        epoch: u64,
+        homing: bool,
+        reply: SyncSender<Result<(), String>>,
+    },
     Prepared {
         epoch: u64,
         result: Result<(), String>,
@@ -645,6 +666,7 @@ enum WorkerCommand {
         request: lycoris_engine::world::game_mode::CampSettingsRequest,
         outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
         vibration: Option<lycoris_engine::world::game_mode::NativeVibrationOption>,
+        battle_camera_homing: Option<bool>,
         reply: SyncSender<Result<(), String>>,
     },
     SettingsMusic {
@@ -726,6 +748,24 @@ impl SimulationWorker {
     ) -> Result<(), TransportError> {
         self.enqueue(WorkerCommand::DialogueMode(mode))
     }
+
+    pub fn set_sound_output(&self, mode: u8) -> Result<(), TransportError> {
+        self.enqueue(WorkerCommand::SoundOutput(mode & 3))
+    }
+    pub fn set_battle_camera_homing(
+        &self,
+        epoch: u64,
+        homing: bool,
+    ) -> Result<Receiver<Result<(), String>>, TransportError> {
+        let (reply, receiver) = sync_channel(1);
+        self.enqueue(WorkerCommand::BattleCamera {
+            epoch,
+            homing,
+            reply,
+        })?;
+        Ok(receiver)
+    }
+
     /// Start the worker with the audio lane attached.
     ///
     /// The session is *not* built yet: the first [`TransportCommand::Play`]
@@ -754,6 +794,7 @@ impl SimulationWorker {
             movie,
             None,
             Vec::new(),
+            crate::playback::VisualRestoreMode::Host,
             None,
         )
     }
@@ -779,6 +820,7 @@ impl SimulationWorker {
             movie,
             Some(transcript),
             audio_holds,
+            crate::playback::VisualRestoreMode::Host,
             None,
         )
     }
@@ -792,6 +834,7 @@ impl SimulationWorker {
         movie: MovieBridge,
         restore_transcript: Option<ReplayTranscript>,
         restore_audio_holds: Vec<lycoris_audio::playback_service::HostAudioHold>,
+        restore_visual_mode: crate::playback::VisualRestoreMode,
         preparation: Option<Arc<lycoris_session_assets::preparation_service::Service>>,
     ) -> Self {
         let (commands, receiver) = sync_channel(COMMAND_CAPACITY);
@@ -838,6 +881,8 @@ impl SimulationWorker {
                         committed_motor_unpaced: false,
                         audio_lifecycle_fault: None,
                         finish_audio_on_completion: false,
+                        preparing_native_title: false,
+                        native_title_admission_pending: false,
                         movie,
                         overlay,
                         status,
@@ -867,6 +912,7 @@ impl SimulationWorker {
                         runs_measured: 0,
                         restore_transcript,
                         restore_audio_holds,
+                        restore_visual_mode,
                     };
                     if worker.restore_transcript.is_some() {
                         worker.start();
@@ -920,12 +966,23 @@ impl SimulationWorker {
         outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
         vibration: Option<lycoris_engine::world::game_mode::NativeVibrationOption>,
     ) -> Result<Receiver<Result<(), String>>, TransportError> {
+        self.complete_settings_with_native_options(request, outcome, vibration, None)
+    }
+
+    pub fn complete_settings_with_native_options(
+        &self,
+        request: lycoris_engine::world::game_mode::CampSettingsRequest,
+        outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
+        vibration: Option<lycoris_engine::world::game_mode::NativeVibrationOption>,
+        battle_camera_homing: Option<bool>,
+    ) -> Result<Receiver<Result<(), String>>, TransportError> {
         let (reply, receiver) = sync_channel(1);
         self.enqueue(WorkerCommand::CompleteSettings {
             epoch: self.epoch(),
             request,
             outcome,
             vibration,
+            battle_camera_homing,
             reply,
         })?;
         Ok(receiver)
@@ -1211,6 +1268,8 @@ struct Worker {
     /// PlaybackRuntime owns enough state to construct another one.
     audio_lifecycle_fault: Option<lycoris_audio::timeline::UnsupportedAudioEffect>,
     finish_audio_on_completion: bool,
+    preparing_native_title: bool,
+    native_title_admission_pending: bool,
     movie: MovieBridge,
     /// The presenter's half of the message overlay: the laid page of each Run
     /// that had an open window, keyed by tick. `crate::live_message`'s
@@ -1258,6 +1317,7 @@ struct Worker {
     runs_measured: u64,
     restore_transcript: Option<ReplayTranscript>,
     restore_audio_holds: Vec<lycoris_audio::playback_service::HostAudioHold>,
+    restore_visual_mode: crate::playback::VisualRestoreMode,
 }
 
 impl Worker {
@@ -1279,6 +1339,13 @@ impl Worker {
                 .session_seed
                 .as_ref()
                 .map(|seed| seed.state.config.vibration_enabled())
+        });
+        let native_battle_camera_mode = self.session.as_ref().and_then(|session| {
+            session
+                .world()
+                .session_seed
+                .as_ref()
+                .map(|seed| seed.state.config.battle_camera_mode())
         });
         let eligible = self.playing
             && !self.strict_paused
@@ -1308,6 +1375,7 @@ impl Worker {
         });
         self.update(|status| {
             status.native_vibration = native_vibration;
+            status.native_battle_camera_mode = native_battle_camera_mode;
             status.motor_publication = publication
                 .filter(|_| {
                     matches!(
@@ -1455,6 +1523,10 @@ impl Worker {
         self.outside_the_run_window();
         if let Ok(mut status) = self.status.lock() {
             edit(&mut status);
+            // Publish the existing live wait under the same lock as its pending
+            // tick. Acknowledgement, timeout and transport changes retire it
+            // through this update; selection never invents a clock advance.
+            status.first_picture_admission = self.awaiting_first_picture;
         }
     }
 
@@ -1495,12 +1567,28 @@ impl Worker {
             .is_some_and(|session| session.camp_settings_request().is_some())
     }
 
+    fn set_battle_camera_homing(&mut self, epoch: u64, homing: bool) -> Result<(), String> {
+        self.outside_the_run_window();
+        if epoch != self.epoch.load(Ordering::Acquire) {
+            return Err("The settings game changed before the camera option was accepted.".into());
+        }
+        if self.strict_paused {
+            return Err("The accuracy-paused session cannot accept a camera option.".into());
+        }
+        self.session
+            .as_mut()
+            .ok_or_else(|| "No active game configuration is available.".to_owned())?
+            .set_battle_camera_homing(homing)
+            .map_err(|error| error.to_string())
+    }
+
     fn complete_settings(
         &mut self,
         epoch: u64,
         request: lycoris_engine::world::game_mode::CampSettingsRequest,
         outcome: lycoris_engine::world::game_mode::CampSettingsOutcome,
         vibration: Option<lycoris_engine::world::game_mode::NativeVibrationOption>,
+        battle_camera_homing: Option<bool>,
     ) -> Result<(), String> {
         self.outside_the_run_window();
         if epoch != self.epoch.load(Ordering::Acquire) {
@@ -1512,7 +1600,12 @@ impl Worker {
         self.session
             .as_mut()
             .ok_or_else(|| "no active camp settings session".to_owned())?
-            .complete_camp_settings_with_vibration(request, outcome, vibration)
+            .complete_camp_settings_with_native_options(
+                request,
+                outcome,
+                vibration,
+                battle_camera_homing,
+            )
             .map_err(|error| error.to_string())?;
         // A changed native option has not committed until the next Sync.
         // Do not resurrect an older pair while that completion is pending.
@@ -1573,6 +1666,24 @@ impl Worker {
                         if let Some(session) = self.session.as_mut() {
                             session.set_dialogue_mode(mode);
                         }
+                        true
+                    }
+                    WorkerCommand::SoundOutput(mode) => {
+                        if self.strict_paused {
+                            continue;
+                        }
+                        if let Some(session) = self.session.as_mut() {
+                            session.set_sound_output(mode);
+                        }
+                        true
+                    }
+                    WorkerCommand::BattleCamera {
+                        epoch,
+                        homing,
+                        reply,
+                    } => {
+                        let result = self.set_battle_camera_homing(epoch, homing);
+                        let _ = reply.try_send(result);
                         true
                     }
                     WorkerCommand::Prepared { epoch, result } => {
@@ -1669,9 +1780,16 @@ impl Worker {
                         request,
                         outcome,
                         vibration,
+                        battle_camera_homing,
                         reply,
                     } => {
-                        let result = self.complete_settings(epoch, request, outcome, vibration);
+                        let result = self.complete_settings(
+                            epoch,
+                            request,
+                            outcome,
+                            vibration,
+                            battle_camera_homing,
+                        );
                         let _ = reply.try_send(result);
                         true
                     }
@@ -1766,6 +1884,7 @@ impl Worker {
             {
                 self.apply_audio_accuracy_fault(fault);
             }
+            self.poll_native_title_preparation();
             let now = Instant::now();
             if self.resync {
                 self.resync = false;
@@ -1785,6 +1904,7 @@ impl Worker {
                 continue;
             }
             if self.awaiting_preparation.is_some()
+                || self.preparing_native_title
                 || self.awaiting_first_picture.is_some()
                 || self.awaiting_capture.is_some()
                 || self.awaiting_transition_picture.is_some()
@@ -2188,7 +2308,7 @@ impl Worker {
                 )
             });
         let battle_transition_sequence = session.world().battle_transition.sequence;
-        let battle_unavailable = session.world().battle_transition.last_request.is_some();
+        let battle_unavailable = session.world().battle_transition.unavailable();
         let preview_field_recovery =
             crate::preview_recovery::PreviewFieldRecovery::battle_boundary(
                 session.world(),
@@ -2214,6 +2334,11 @@ impl Worker {
             .session_seed
             .as_ref()
             .map(|seed| seed.state.config.vibration_enabled());
+        let native_battle_camera_mode = session
+            .world()
+            .session_seed
+            .as_ref()
+            .map(|seed| seed.state.config.battle_camera_mode());
         let result_boundary = finished || limit_reached || !self.playing;
         let session_result = result_boundary
             .then(|| session.session_seed().cloned())
@@ -2236,6 +2361,12 @@ impl Worker {
         let digest = outcome.digest;
         let witness = self.request.witness.filter(|witness| *witness == tick.0);
         let world = session.stats();
+        let native_title_reset = session.native_title_reset();
+        if native_title_reset.is_none() {
+            self.native_title_admission_pending = false;
+        }
+        let native_title_after_reset_prepared = session.native_title_after_reset_prepared();
+        let native_reset_display_masked = session.native_reset_display_masked();
         let title_field_task_readiness = session
             .world()
             .application
@@ -2387,6 +2518,15 @@ impl Worker {
             self.note(format!("audio publication refused: {message}"));
         }
         if finished
+            && native_title_reset.is_some()
+            && let Some(audio) = self.audio.seek.as_ref()
+        {
+            // Logos and source warming execute no engine Runs. Retain this
+            // logical audio cut rather than draining its lane past the reset.
+            audio.pause();
+        }
+        if finished
+            && native_title_reset.is_none()
             && self.finish_audio_on_completion
             && let Some(sender) = self.audio.sender.as_ref()
         {
@@ -2553,7 +2693,11 @@ impl Worker {
             status.settings_request = settings_request;
             status.native_save_bgm_state = native_save_bgm_state;
             status.native_vibration = native_vibration;
+            status.native_battle_camera_mode = native_battle_camera_mode;
             status.title_field_task_readiness = title_field_task_readiness;
+            status.native_title_reset = native_title_reset;
+            status.native_title_after_reset_prepared = native_title_after_reset_prepared;
+            status.native_reset_display_masked = native_reset_display_masked;
             control_changed = status.input_context != input_context;
             status.input_context = input_context;
             status.battle_transition_sequence = battle_transition_sequence;
@@ -2569,7 +2713,7 @@ impl Worker {
                 status.live_state_tick = tick;
             }
             status.world = world;
-            if current_event.is_some() {
+            if current_event.is_some() || native_reset_display_masked {
                 status.current_event = current_event;
             }
             status.history = history;
@@ -2745,6 +2889,12 @@ impl Worker {
                     self.prepare_initial_picture();
                 }
             }
+            TransportCommand::PrepareTitleAfterReset => self.prepare_native_reset_title(),
+            TransportCommand::StartTitleAfterReset { save_available } => {
+                if self.start_native_reset_title(save_available) {
+                    return self.apply(TransportCommand::Play);
+                }
+            }
             TransportCommand::TitleReturn => {
                 if let Some(session) = self.session.as_mut()
                     && let Err(error) = session.set_title_return_state()
@@ -2755,6 +2905,17 @@ impl Worker {
                 }
             }
             TransportCommand::Play => {
+                if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.native_title_reset().is_some())
+                    && !self.native_title_admission_pending
+                {
+                    // Reset1 waits for the genuine title host. An ordinary
+                    // resume cannot advance its completed cut without admission.
+                    self.playing = false;
+                    return true;
+                }
                 if self.session.is_none() {
                     self.start();
                 }
@@ -2806,6 +2967,13 @@ impl Worker {
                     && let Some(session) = self.session.as_mut()
                 {
                     session.set_dissolve_capture_ready(id);
+                }
+            }
+            TransportCommand::BattleCaptureReady { epoch, id } => {
+                if epoch == self.epoch.load(Ordering::Acquire)
+                    && let Some(session) = self.session.as_mut()
+                {
+                    session.set_battle_capture_ready(id);
                 }
             }
             TransportCommand::Pad(pad) => {
@@ -2871,6 +3039,19 @@ impl Worker {
                 }
             }
             TransportCommand::Step(count) => {
+                if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.native_title_reset().is_some())
+                    && !self.native_title_admission_pending
+                {
+                    self.update(|status| {
+                        status.step_runs_pending =
+                            status.step_runs_pending.saturating_sub(u64::from(count));
+                        status.step_target_runs = None;
+                    });
+                    return true;
+                }
                 if self.session.is_none() {
                     self.start();
                 }
@@ -2959,6 +3140,7 @@ impl Worker {
             status.playback_policy = None;
             status.unsupported_pause = None;
             status.native_vibration = None;
+            status.native_battle_camera_mode = None;
             status.session_result = None;
             status.live_state = None;
             status.clear_boundary_map();
@@ -2967,6 +3149,9 @@ impl Worker {
             status.settings_request = None;
             status.native_save_bgm_state = u16::MAX;
             status.title_field_task_readiness = None;
+            status.native_title_reset = None;
+            status.native_title_after_reset_prepared = false;
+            status.native_reset_display_masked = false;
             status.input_context = Default::default();
             status.battle_transition_sequence = 0;
             status.battle_unavailable = false;
@@ -2989,6 +3174,15 @@ impl Worker {
             self.preparation.clone(),
         ) {
             Ok((mut session, facts)) => {
+                // Select a validated saved native reference BEFORE transcript
+                // admission/replay. Ordinary source startup remains host mode.
+                if let Err(error) = self.restore_visual_mode.configure(&mut session) {
+                    self.set_phase(PlaybackPhase::Failed {
+                        message: format!("saved visual mode could not start: {error}"),
+                    });
+                    self.restore_transcript = None;
+                    return;
+                }
                 let bgm = match session
                     .bgm_service_port()
                     .map(|port| {
@@ -3054,6 +3248,11 @@ impl Worker {
                     .session_seed
                     .as_ref()
                     .map(|seed| seed.state.config.vibration_enabled());
+                let native_battle_camera_mode = session
+                    .world()
+                    .session_seed
+                    .as_ref()
+                    .map(|seed| seed.state.config.battle_camera_mode());
                 self.session = Some(session);
                 self.bgm = bgm;
                 self.bgm_frozen_for_host = native_reconstruction;
@@ -3074,6 +3273,7 @@ impl Worker {
                     status.epoch = epoch;
                     status.generation = generation;
                     status.native_vibration = native_vibration;
+                    status.native_battle_camera_mode = native_battle_camera_mode;
                     status.publish_boundary(Tick(0), boundary_map);
                     status.runs_executed = 0;
                     status.debt_ticks = 0.0;
@@ -3318,7 +3518,7 @@ impl Worker {
         let movie_active = session.movie_state().state_4c;
         let input_context = session.world().input_context();
         let battle_transition_sequence = session.world().battle_transition.sequence;
-        let battle_unavailable = session.world().battle_transition.last_request.is_some();
+        let battle_unavailable = session.world().battle_transition.unavailable();
         let title_flags =
             lycoris_engine::boot::TitleScriptFlags::from_event_flags(&session.interpreter().flags);
         let save_load = session.world().messages.windows.save_load_snapshot();
@@ -3329,6 +3529,14 @@ impl Worker {
             .session_seed
             .as_ref()
             .map(|seed| seed.state.config.vibration_enabled());
+        let native_battle_camera_mode = session
+            .world()
+            .session_seed
+            .as_ref()
+            .map(|seed| seed.state.config.battle_camera_mode());
+        let native_title_reset = session.native_title_reset();
+        let native_title_after_reset_prepared = session.native_title_after_reset_prepared();
+        let native_reset_display_masked = session.native_reset_display_masked();
         let title_field_task_readiness = session
             .world()
             .application
@@ -3382,7 +3590,11 @@ impl Worker {
             status.settings_request = settings_request;
             status.native_save_bgm_state = native_save_bgm_state;
             status.native_vibration = native_vibration;
+            status.native_battle_camera_mode = native_battle_camera_mode;
             status.title_field_task_readiness = title_field_task_readiness;
+            status.native_title_reset = native_title_reset;
+            status.native_title_after_reset_prepared = native_title_after_reset_prepared;
+            status.native_reset_display_masked = native_reset_display_masked;
             status.input_context = input_context;
             status.battle_transition_sequence = battle_transition_sequence;
             status.battle_unavailable = battle_unavailable;
@@ -3501,6 +3713,8 @@ impl Worker {
         self.displayed_map = None;
         self.deferred_seek = None;
         self.initial_picture_requested = false;
+        self.preparing_native_title = false;
+        self.native_title_admission_pending = false;
         if let Some(mut session) = self.session.take() {
             session.invalidate();
             session.close();
@@ -3510,9 +3724,13 @@ impl Worker {
         self.step_budget = 0;
         self.update(|status| {
             status.session_state = None;
+            status.native_title_reset = None;
+            status.native_title_after_reset_prepared = false;
+            status.native_reset_display_masked = false;
             status.clear_boundary_map();
             status.settings_request = None;
             status.native_vibration = None;
+            status.native_battle_camera_mode = None;
             // Keep the last session's policy as report evidence until start().
             status.preparation_pending = false;
             status.visual_map_ids.clear();
@@ -3653,6 +3871,8 @@ impl Worker {
     }
 
     fn seek(&mut self, target: Tick) {
+        self.preparing_native_title = false;
+        self.native_title_admission_pending = false;
         self.retire_motor_commit();
         self.outside_the_run_window();
         if let Some(reply) = self.pending_normal_save_reply.take() {
@@ -3976,6 +4196,13 @@ impl Worker {
                 .as_ref()
                 .map(|seed| seed.state.config.vibration_enabled())
         });
+        let native_battle_camera_mode = self.session.as_ref().and_then(|session| {
+            session
+                .world()
+                .session_seed
+                .as_ref()
+                .map(|seed| seed.state.config.battle_camera_mode())
+        });
         self.update(|status| {
             if let Some((tick, map)) = boundary {
                 status.publish_boundary(tick, map);
@@ -3987,10 +4214,12 @@ impl Worker {
             status.particle_cache = particle_cache;
             status.visual_map_ids = visual_map_ids;
             status.native_vibration = native_vibration;
+            status.native_battle_camera_mode = native_battle_camera_mode;
         });
         if !self.playing {
             self.capture_session_result();
         }
+        self.publish_native_title_reset_status();
         self.cancel_seek.store(false, Ordering::Release);
     }
 

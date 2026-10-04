@@ -1,5 +1,50 @@
 use super::*;
 
+fn native_material() -> Vec<u8> {
+    let mut raw = vec![0; 0xf0];
+    let write = |raw: &mut [u8], offset, value: u64| {
+        raw[offset..offset + 8].copy_from_slice(&value.to_le_bytes())
+    };
+    write(&mut raw, 0x10, 0x1000_0000_0000_8004);
+    write(&mut raw, 0x18, 0xeeee_eeee);
+    for (offset, address) in [
+        (0x28, 0x42),
+        (0x38, 6),
+        (0x48, 0xb350_0000_0006),
+        (0x58, 0),
+        (0x98, 0x42),
+        (0xa8, 6),
+        (0xb8, 6),
+    ] {
+        write(&mut raw, offset, address);
+    }
+    raw
+}
+
+#[test]
+fn native_material_preserves_camera_tex1_with_upper_address_metadata() -> io::Result<()> {
+    let mut raw = native_material();
+    let draw = fps::DrawRecord::read_at(&raw, 0)?;
+    assert_eq!(draw_tex1_1(&draw, false)?, None);
+    assert_eq!(draw_tex1_1(&draw, true)?, None);
+    raw[0x84..0x88].copy_from_slice(&1u32.to_le_bytes());
+    let draw = fps::DrawRecord::read_at(&raw, 0)?;
+    assert_eq!(draw_tex1_1(&draw, true)?, None);
+    Ok(())
+}
+
+#[test]
+fn tex1_carry_refuses_arbitrary_unrelocated_addresses_instead_of_inheriting() -> io::Result<()> {
+    let mut raw = native_material();
+    raw[0x38..0x40].copy_from_slice(&0x14u64.to_le_bytes());
+    let draw = fps::DrawRecord::read_at(&raw, 0)?;
+    assert_eq!(
+        draw_tex1_1(&draw, false).unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+    Ok(())
+}
+
 #[test]
 fn polygonizer_front_face_keeps_the_negative_screen_cross_product() {
     let vertices = [[0.0f32, 0.0], [0.0, 1.0], [1.0, 0.0]];

@@ -1,0 +1,697 @@
+//! USA CTailEffectObjectRadi / CTailEffectModifier (2EA370, 313A40..314F40).
+//! The paired-point ring belongs to the effect, independently of the actor's
+//! motion controller. Draw vertices are retained: an invalid ring segment does
+//! not replace the vertices last written by ApplyModifier.
+use crate::{actors::ActorId, animation_colour::ColourObjectId};
+use std::{io, sync::Arc};
+
+mod textures;
+pub use textures::{
+    NamedTexture, TextureDatabaseLayout, TextureHandler, TextureOwner, TextureRegistry,
+};
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TailLimits {
+    pub effects: usize,
+    pub points_per_effect: usize,
+    pub total_points: usize,
+}
+impl Default for TailLimits {
+    fn default() -> Self {
+        Self {
+            effects: 1_024,
+            points_per_effect: i16::MAX as usize,
+            total_points: 262_144,
+        }
+    }
+}
+
+/// Immutable FIS selected by the native global texture database. An absent
+/// lookup is an untextured tail, rather than a placeholder texture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TailTexture {
+    pub bytes: Arc<[u8]>,
+    pub content_digest: String,
+    pub fis_offset: usize,
+    pub csa: u16,
+    pub width: u32,
+    pub height: u32,
+}
+impl TailTexture {
+    pub fn retained_bytes(&self) -> usize {
+        self.bytes.len() + self.content_digest.capacity()
+    }
+}
+
+/// Bound SearchName result. Detaching the model releases its effect group;
+/// names alone never rebind an old tail to a replacement model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TailAnchor {
+    pub object: ColourObjectId,
+    pub node: u32,
+    pub name: [u8; 16],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TailParameters {
+    pub width: u8,
+    pub subdivisions: u8,
+    pub colour: [u32; 2],
+    pub transparent_mode: u8,
+}
+impl TailParameters {
+    fn dimensions(self, limits: TailLimits) -> io::Result<(usize, usize)> {
+        // Native head and wrap arithmetic sign-extend a short (313CF4..D1C).
+        // MakeSpf computes width*length before its length==0 replacement; that
+        // zero layout has no safe finite strip loop, and is not authored here.
+        let width = usize::from(self.width);
+        let subdivisions = usize::from(self.subdivisions);
+        let segments = width * subdivisions;
+        let points = (width + 1) * subdivisions;
+        if subdivisions == 0 || segments < 2 || points < 4 {
+            return Err(invalid(
+                "tail dimensions do not describe a native bounded strip",
+            ));
+        }
+        if points > limits.points_per_effect || points > i16::MAX as usize {
+            return Err(invalid(
+                "tail point ring exceeds its native short/budget bound",
+            ));
+        }
+        if self.transparent_mode > 10 {
+            return Err(invalid(
+                "tail transparency mode is outside the native alpha table",
+            ));
+        }
+        Ok((segments, points))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TailSettings {
+    /// Native Radi +850, command word bits26..27.
+    pub delete_when_invisible: Option<bool>,
+    /// CHierarchicalObject::EnableFog, command word bits28..29.
+    pub fog: Option<bool>,
+    /// Object +6C bit1000, command word bits30..31. This is not no-draw.
+    pub forced_transparent: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TailFrame {
+    pub root: [f32; 3],
+    pub points: [[f32; 3]; 2],
+    /// Anchor A's hierarchy +200 if its +6C bit20 is set, otherwise zero.
+    pub visibility: f32,
+    pub halted: bool,
+    /// Native CCharacter+58 SSF handler, independent of Collision+60.
+    pub model_present: bool,
+    pub owner_no_render: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TailVertex {
+    pub position: [f32; 3],
+    pub uv: [f32; 2],
+    /// Native 0..255 colour words; GS colour neutrality is 128.
+    pub rgba: [u8; 4],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TailDraw {
+    pub owner: ActorId,
+    pub serial: u64,
+    pub id: u16,
+    pub vertices: Vec<TailVertex>,
+    pub texture: Option<Arc<TailTexture>>,
+    pub transparent_mode: u8,
+    pub fog: bool,
+    pub forced_transparent: bool,
+    pub alpha: f32,
+    pub sphere: [f32; 4],
+}
+impl TailDraw {
+    pub fn retained_bytes(&self) -> usize {
+        self.vertices.capacity() * std::mem::size_of::<TailVertex>()
+            + self
+                .texture
+                .as_ref()
+                .map_or(0, |texture| texture.retained_bytes())
+    }
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(u32::from(self.owner.index));
+        fold(self.owner.generation);
+        fold(self.serial as u32);
+        fold((self.serial >> 32) as u32);
+        fold(u32::from(self.id));
+        fold(u32::from(self.transparent_mode));
+        fold(u32::from(self.fog));
+        fold(u32::from(self.forced_transparent));
+        fold(self.alpha.to_bits());
+        for value in self.sphere {
+            fold(value.to_bits());
+        }
+        fold_texture(self.texture.as_deref(), fold);
+        fold(self.vertices.len() as u32);
+        for vertex in &self.vertices {
+            fold_vertex(*vertex, fold);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct TailHistory {
+    centre: [f32; 3],
+    points: Vec<[[f32; 3]; 2]>,
+    valid: Vec<bool>,
+    head: usize,
+    live_count: u16,
+    subdivisions: usize,
+}
+impl TailHistory {
+    fn initialize(&mut self, root: [f32; 3], points: [[f32; 3]; 2]) {
+        self.centre = root;
+        self.points.fill(points.map(|point| subtract(point, root)));
+        self.valid.fill(false);
+        // Init3140C0 deliberately preserves +38 head and +3A live_count.
+    }
+    fn set_centre(&mut self, root: [f32; 3]) {
+        let delta = subtract(self.centre, root);
+        if delta == [0.0; 3] {
+            return;
+        }
+        self.centre = root; // Native SQ313C18 before translating every pair.
+        for pair in &mut self.points {
+            for point in pair {
+                *point = add(*point, delta);
+            }
+        }
+    }
+    fn add(&mut self, points: [[f32; 3]; 2], active: bool) {
+        // The native outgoing-valid test is head-4, not subdivisions or width.
+        let outgoing = (self.head + self.points.len() - 4) % self.points.len();
+        let first_live = !self.valid[outgoing] && active && self.live_count == 0;
+        match (self.valid[outgoing], active) {
+            (true, false) => self.live_count = self.live_count.wrapping_sub(1),
+            (false, true) => self.live_count = self.live_count.wrapping_add(1),
+            _ => {}
+        }
+        for _ in 0..self.subdivisions {
+            self.head = (self.head + self.points.len() - 1) % self.points.len();
+            self.valid[self.head] = active && !first_live;
+        }
+        self.points[self.head] = points.map(|point| subtract(point, self.centre));
+        if self.live_count == 0 {
+            return;
+        }
+        // 313E98..31407C constructs four .01-spaced keys independently for
+        // both edges, then fills the first two intervals. The native key's
+        // incoming/outgoing tangent uses its neighbouring two-key span.
+        for edge in 0..2 {
+            let keys = std::array::from_fn(|key| {
+                self.points[(self.head + key * self.subdivisions) % self.points.len()][edge]
+            });
+            let tangents = native_tangents(keys);
+            let step = f32::from_bits(0x3c23_d70a) / self.subdivisions as f32;
+            let mut time = 0.0f32;
+            let mut index = self.head;
+            for _ in 0..2 {
+                index = (index + 1) % self.points.len();
+                time += step;
+                for _ in 1..self.subdivisions {
+                    self.points[index][edge] = sample_hermite(keys, tangents, time);
+                    index = (index + 1) % self.points.len();
+                    time += step;
+                }
+            }
+        }
+    }
+}
+
+/// Four native Hermite keys fitted with the same no-pivot inverse used by
+/// CVectorHermiteController::CalcTangent21D590. Its small-pivot floor matters
+/// for .01-spaced keys, so a generic Catmull-Rom interpolation is not equivalent.
+fn native_tangents(points: [[f32; 3]; 4]) -> [[f32; 3]; 4] {
+    let times = [
+        0.0,
+        f32::from_bits(0x3c23_d70a),
+        f32::from_bits(0x3c23_d70a) + f32::from_bits(0x3c23_d70a),
+        (f32::from_bits(0x3c23_d70a) + f32::from_bits(0x3c23_d70a)) + f32::from_bits(0x3c23_d70a),
+    ];
+    std::array::from_fn(|key| {
+        let indices = if key == 0 {
+            [0, 1, 2]
+        } else if key == 3 {
+            [1, 2, 3]
+        } else {
+            [key - 1, key, key + 1]
+        };
+        let mut inverse = indices.map(|i| [times[i] * times[i], times[i], 1.0]);
+        let epsilon = f32::from_bits(0x3727_c5ac);
+        for pivot in 0..3 {
+            let divisor = if inverse[pivot][pivot] >= 0.0 {
+                inverse[pivot][pivot].max(epsilon)
+            } else {
+                inverse[pivot][pivot].min(-epsilon)
+            };
+            for value in &mut inverse[pivot] {
+                *value /= divisor;
+            }
+            inverse[pivot][pivot] = 1.0 / divisor;
+            for row in 0..3 {
+                if row == pivot {
+                    continue;
+                }
+                let value = inverse[row][pivot];
+                let pivot_values = inverse[pivot];
+                for (column, entry) in inverse[row].iter_mut().enumerate() {
+                    *entry = if column == pivot {
+                        -value / divisor
+                    } else {
+                        *entry - value * pivot_values[column]
+                    };
+                }
+            }
+        }
+        let span = times[indices[2]] - times[indices[0]];
+        let span = if key == 0 {
+            times[1] - times[0]
+        } else if key == 3 {
+            times[3] - times[2]
+        } else {
+            span
+        };
+        std::array::from_fn(|lane| {
+            let values = indices.map(|i| points[i][lane]);
+            let quadratic =
+                (inverse[0][0] * values[0] + inverse[0][1] * values[1]) + inverse[0][2] * values[2];
+            let linear =
+                (inverse[1][0] * values[0] + inverse[1][1] * values[1]) + inverse[1][2] * values[2];
+            span * (linear + (2.0 * quadratic) * times[key])
+        })
+    })
+}
+fn sample_hermite(points: [[f32; 3]; 4], tangents: [[f32; 3]; 4], time: f32) -> [f32; 3] {
+    let step = f32::from_bits(0x3c23_d70a);
+    let times = [0.0, step, step + step, (step + step) + step];
+    let key = if time < times[1] {
+        0
+    } else if time < times[2] {
+        1
+    } else {
+        2
+    };
+    let s = (time - times[key]) / (times[key + 1] - times[key]);
+    let c = crate::camera_runtime::hermite_coefficients(s);
+    std::array::from_fn(|lane| {
+        ((c[0] * points[key][lane] + c[1] * points[key + 1][lane]) + c[2] * tangents[key][lane])
+            + c[3] * tangents[key + 1][lane]
+    })
+}
+fn subtract(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TailEffect {
+    pub owner: ActorId,
+    pub serial: u64,
+    pub id: u16,
+    pub anchors: [TailAnchor; 2],
+    pub parameters: TailParameters,
+    pub texture: Option<Arc<TailTexture>>,
+    pub delete_when_invisible: bool,
+    pub fog: bool,
+    pub forced_transparent: bool,
+    history: TailHistory,
+    root: [f32; 3],
+    alpha: f32,
+    no_points: bool,
+    no_draw: bool,
+    vertices: Vec<TailVertex>,
+}
+impl TailEffect {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keeps native tail creation operands and the source admission limits together."
+    )]
+    fn new(
+        owner: ActorId,
+        serial: u64,
+        id: u16,
+        anchors: [TailAnchor; 2],
+        parameters: TailParameters,
+        texture: Option<Arc<TailTexture>>,
+        frame: TailFrame,
+        limits: TailLimits,
+    ) -> io::Result<Self> {
+        let (segments, points) = parameters.dimensions(limits)?;
+        if let Some(texture) = texture.as_ref()
+            && (texture.width == 0 || texture.height == 0)
+        {
+            return Err(invalid("tail texture has zero dimensions"));
+        }
+        let mut history = TailHistory {
+            centre: frame.root,
+            points: vec![[[0.0; 3]; 2]; points],
+            valid: vec![false; points],
+            head: 0,
+            live_count: 0,
+            subdivisions: usize::from(parameters.subdivisions),
+        };
+        history.initialize(frame.root, frame.points);
+        history.add(frame.points, true); // InitTailObject314C20 seeds one pair.
+        let mut vertices = Vec::with_capacity((segments - 1) * 4);
+        let mut current_uv = texture.as_ref().map_or([0.0; 2], |texture| {
+            [
+                (0x800 / texture.width) as f32 / 4096.0,
+                (0x800 / texture.height) as f32 / 4096.0,
+            ]
+        });
+        for remaining in (1..segments).rev() {
+            let next_uv = texture.as_ref().map_or([0.0; 2], |texture| {
+                let x = texture.width - (remaining as u32 * texture.width / segments as u32);
+                [
+                    ((x * 4096 + 0x800) / texture.width) as f32 / 4096.0,
+                    ((texture.height * 4096 + 0x800) / texture.height) as f32 / 4096.0,
+                ]
+            });
+            let alpha = [
+                ((remaining + 1) * 160 / segments) as u8,
+                (remaining * 160 / segments) as u8,
+            ];
+            for (edge, old) in [(0, true), (1, true), (0, false), (1, false)] {
+                let colour = parameters.colour[edge].to_le_bytes();
+                let u = if old { current_uv[0] } else { next_uv[0] };
+                let v = if edge == 0 { current_uv[1] } else { next_uv[1] };
+                vertices.push(TailVertex {
+                    position: [0.0, 0.0, 1.0],
+                    uv: [u, v],
+                    rgba: [colour[0], colour[1], colour[2], alpha[usize::from(!old)]],
+                });
+            }
+            current_uv[0] = next_uv[0];
+        }
+        Ok(Self {
+            owner,
+            serial,
+            id,
+            anchors,
+            parameters,
+            texture,
+            delete_when_invisible: false,
+            fog: true,
+            forced_transparent: true,
+            history,
+            root: frame.root,
+            alpha: 1.0,
+            no_points: true,
+            no_draw: false,
+            vertices,
+        })
+    }
+    pub fn point_count(&self) -> usize {
+        self.history.points.len()
+    }
+    pub fn live_count(&self) -> u16 {
+        self.history.live_count
+    }
+    pub fn head(&self) -> usize {
+        self.history.head
+    }
+    pub fn clear(&mut self, frame: TailFrame) {
+        self.root = frame.root;
+        self.history.initialize(frame.root, frame.points);
+        self.add_points(frame.points, true, frame.root);
+    }
+    fn add_points(&mut self, points: [[f32; 3]; 2], active: bool, root: [f32; 3]) {
+        self.root = root;
+        self.no_points = self.history.live_count == 0;
+        if !self.no_points {
+            self.history.set_centre(root);
+        }
+        self.history.add(points, active);
+    }
+    /// Returns true exactly when Radi::Run requests DeleteThis.
+    pub fn run(&mut self, frame: TailFrame, paused: bool) -> bool {
+        if paused {
+            return false;
+        }
+        if !frame.halted {
+            let active = frame.visibility > 0.0;
+            if active || self.history.live_count != 0 {
+                self.add_points(frame.points, active, frame.root);
+                self.alpha = frame.visibility;
+            }
+            if self.delete_when_invisible && frame.visibility < f32::from_bits(0x3a83_126f) {
+                return true;
+            }
+        }
+        self.no_draw = !frame.model_present || frame.owner_no_render;
+        false
+    }
+    pub fn set_settings(&mut self, settings: TailSettings) {
+        if let Some(value) = settings.delete_when_invisible {
+            self.delete_when_invisible = value;
+        }
+        if let Some(value) = settings.fog {
+            self.fog = value;
+        }
+        if let Some(value) = settings.forced_transparent {
+            self.forced_transparent = value;
+        }
+    }
+    pub fn draw(&mut self) -> Option<TailDraw> {
+        if self.no_points || self.no_draw || self.history.live_count == 0 {
+            return None;
+        }
+        for (segment, vertices) in self.vertices.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let current = (self.history.head + segment) % self.history.points.len();
+            let next = (current + 1) % self.history.points.len();
+            if self.history.valid[current] && self.history.valid[next] {
+                let positions = [
+                    self.history.points[current][0],
+                    self.history.points[current][1],
+                    self.history.points[next][0],
+                    self.history.points[next][1],
+                ];
+                for (vertex, point) in vertices.iter_mut().zip(positions) {
+                    vertex.position = point;
+                }
+            }
+        }
+        let mut vertices = self.vertices.clone();
+        for vertex in &mut vertices {
+            vertex.position = add(vertex.position, self.root);
+        }
+        Some(TailDraw {
+            owner: self.owner,
+            serial: self.serial,
+            id: self.id,
+            vertices,
+            texture: self.texture.clone(),
+            transparent_mode: self.parameters.transparent_mode,
+            fog: self.fog,
+            forced_transparent: self.forced_transparent,
+            alpha: self.alpha,
+            sphere: [
+                self.root[0],
+                self.root[1],
+                self.root[2],
+                f32::from(self.parameters.width) * 100.0,
+            ],
+        })
+    }
+    fn retained_bytes(&self) -> usize {
+        self.history.points.capacity() * std::mem::size_of::<[[f32; 3]; 2]>()
+            + self.history.valid.capacity()
+            + self.vertices.capacity() * std::mem::size_of::<TailVertex>()
+            + self
+                .texture
+                .as_ref()
+                .map_or(0, |texture| texture.retained_bytes())
+    }
+    fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(u32::from(self.owner.index));
+        fold(self.owner.generation);
+        fold(self.serial as u32);
+        fold((self.serial >> 32) as u32);
+        fold(u32::from(self.id));
+        for anchor in self.anchors {
+            fold(anchor.object.tree_offset as u32);
+            fold(anchor.object.node as u32);
+            fold(anchor.node);
+            for bytes in anchor.name.as_chunks::<4>().0 {
+                fold(u32::from_le_bytes(*bytes));
+            }
+        }
+        fold(u32::from(self.parameters.width));
+        fold(u32::from(self.parameters.subdivisions));
+        for colour in self.parameters.colour {
+            fold(colour);
+        }
+        fold(u32::from(self.parameters.transparent_mode));
+        fold_texture(self.texture.as_deref(), fold);
+        for value in [
+            self.delete_when_invisible,
+            self.fog,
+            self.forced_transparent,
+            self.no_points,
+            self.no_draw,
+        ] {
+            fold(u32::from(value));
+        }
+        for point in [self.root, self.history.centre] {
+            for value in point {
+                fold(value.to_bits());
+            }
+        }
+        fold(self.alpha.to_bits());
+        fold(self.history.head as u32);
+        fold(u32::from(self.history.live_count));
+        fold(self.history.points.len() as u32);
+        for (pair, valid) in self.history.points.iter().zip(&self.history.valid) {
+            for point in pair {
+                for value in point {
+                    fold(value.to_bits());
+                }
+            }
+            fold(u32::from(*valid));
+        }
+        for vertex in &self.vertices {
+            fold_vertex(*vertex, fold);
+        }
+    }
+}
+fn fold_texture(texture: Option<&TailTexture>, fold: &mut impl FnMut(u32)) {
+    fold(u32::from(texture.is_some()));
+    if let Some(texture) = texture {
+        fold(texture.fis_offset as u32);
+        fold(u32::from(texture.csa));
+        fold(texture.width);
+        fold(texture.height);
+        fold(texture.content_digest.len() as u32);
+        for byte in texture.content_digest.bytes() {
+            fold(u32::from(byte));
+        }
+    }
+}
+fn fold_vertex(vertex: TailVertex, fold: &mut impl FnMut(u32)) {
+    for value in vertex.position {
+        fold(value.to_bits());
+    }
+    for value in vertex.uv {
+        fold(value.to_bits());
+    }
+    fold(u32::from_le_bytes(vertex.rgba));
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TailStore {
+    effects: Vec<TailEffect>,
+    next_serial: u64,
+}
+impl TailStore {
+    pub fn effects(&self) -> &[TailEffect] {
+        &self.effects
+    }
+    pub fn effects_mut(&mut self) -> &mut [TailEffect] {
+        &mut self.effects
+    }
+    pub(crate) fn next_creation_serial(&self) -> u64 {
+        self.next_serial
+    }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keeps native tail creation operands and the source admission limits together."
+    )]
+    pub fn create(
+        &mut self,
+        owner: ActorId,
+        id: u16,
+        anchors: [TailAnchor; 2],
+        parameters: TailParameters,
+        texture: Option<Arc<TailTexture>>,
+        frame: TailFrame,
+        limits: TailLimits,
+    ) -> io::Result<bool> {
+        // CreateTailObject2EA6F0 returns NULL for the same native node pointer.
+        if anchors[0].object == anchors[1].object {
+            return Ok(false);
+        }
+        let (_, points) = parameters.dimensions(limits)?;
+        if self.effects.len() >= limits.effects
+            || self
+                .effects
+                .iter()
+                .map(TailEffect::point_count)
+                .sum::<usize>()
+                + points
+                > limits.total_points
+        {
+            return Err(invalid(
+                "native tail effect allocation exceeds its host budget",
+            ));
+        }
+        let serial = self.next_serial;
+        let effect = TailEffect::new(
+            owner, serial, id, anchors, parameters, texture, frame, limits,
+        )?;
+        let next_serial = self
+            .next_serial
+            .checked_add(1)
+            .ok_or_else(|| invalid("tail creation serial overflow"))?;
+        self.effects.try_reserve(1).map_err(io::Error::other)?;
+        self.effects.push(effect);
+        self.next_serial = next_serial;
+        Ok(true)
+    }
+    /// Search first result repeatedly: all same-kind/same-id objects are
+    /// deleted, preserving the creation order of surviving group members.
+    pub fn delete(&mut self, owner: ActorId, id: u16) {
+        self.effects
+            .retain(|effect| effect.owner != owner || effect.id != id);
+    }
+    pub fn release(&mut self, owner: ActorId) {
+        self.effects.retain(|effect| effect.owner != owner);
+    }
+    pub fn set_settings(&mut self, owner: ActorId, id: u16, settings: TailSettings) {
+        for effect in self
+            .effects
+            .iter_mut()
+            .filter(|effect| effect.owner == owner && effect.id == id)
+        {
+            effect.set_settings(settings);
+        }
+    }
+    pub fn remove_serial(&mut self, serial: u64) {
+        self.effects.retain(|effect| effect.serial != serial);
+    }
+    pub fn retained_bytes(&self) -> usize {
+        self.effects.capacity() * std::mem::size_of::<TailEffect>()
+            + self
+                .effects
+                .iter()
+                .map(TailEffect::retained_bytes)
+                .sum::<usize>()
+    }
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(self.next_serial as u32);
+        fold((self.next_serial >> 32) as u32);
+        fold(self.effects.len() as u32);
+        for effect in &self.effects {
+            effect.fold_digest(fold);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/tail_effects.rs"]
+mod tests;

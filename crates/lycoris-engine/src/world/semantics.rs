@@ -62,6 +62,18 @@ impl World {
             &crate::event_values::ScriptValues,
         )>,
     ) -> Result<WorldMutation, actor_semantics::Unimplemented> {
+        self.decode_actor_mutation_with_duration(command, script_context, None)
+    }
+
+    fn decode_actor_mutation_with_duration(
+        &mut self,
+        command: &DecodedCommand,
+        script_context: Option<(
+            &crate::defaults::ScriptDefaults,
+            &crate::event_values::ScriptValues,
+        )>,
+        indirect_duration: Option<i32>,
+    ) -> Result<WorldMutation, actor_semantics::Unimplemented> {
         self.refresh_actor_view();
         let defaults = self.slot_defaults;
         // `gpBackGround+0x06` / `+0x0C`: a session with no attached map data is
@@ -142,7 +154,11 @@ impl World {
                 armour_type: armour,
                 person_action_present: false,
             };
-            actor_semantics::execute(&args, &view)
+            if command.opcode == 0x32 && indirect_duration.is_some() {
+                actor_semantics::command_32_with_duration(&args, &view, indirect_duration)
+            } else {
+                actor_semantics::execute(&args, &view)
+            }
         }
     }
 
@@ -151,14 +167,40 @@ impl World {
         assets: &mut dyn EventAssets,
         origin: RequestOrigin,
         command: &DecodedCommand,
-        script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
+        mut script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<()> {
-        let outcome = self.decode_actor_mutation(
+        let mut outcome = self.decode_actor_mutation(
             command,
             script_values
                 .as_ref()
                 .map(|values| values.character_context()),
         );
+        if command.opcode == 0x32
+            && command.argument & 0x10 != 0
+            && outcome
+                .as_ref()
+                .is_ok_and(|mutation| mutation.target.is_some())
+        {
+            let Some(values) = script_values.as_deref_mut() else {
+                let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                    "AM20",
+                    "indirect AutoRate duration requires the originating script values",
+                    self.tick,
+                );
+                fault.opcode = Some(command.opcode);
+                fault.offset = Some(command.offset);
+                fault.slot = Some(origin.slot);
+                fault.script = Some(origin.script);
+                return Err(fault.into_error());
+            };
+            let cursor = usize::from(command.argument & 1 != 0);
+            let duration = values.get((command.word(cursor + 1)? & 0xffff) as i32)? as i32;
+            outcome = self.decode_actor_mutation_with_duration(
+                command,
+                Some(values.character_context()),
+                Some(duration),
+            );
+        }
         let mutation = match outcome {
             Ok(mutation) => mutation,
             Err(unimplemented) => {
@@ -255,35 +297,6 @@ impl World {
                 return Err(fault.into_error());
             }
             let mut gap: Option<(&str, &str)> = None;
-            for request in mutation.requests() {
-                use crate::commands::actor_requests::ActorRequest;
-                match request {
-                    ActorRequest::MoveConnect(request)
-                        if self.resolve_ref(request.actor, None).is_some()
-                            && request.connect_type < 5
-                            && match &request.target {
-                                Some(
-                                    crate::commands::actor_requests::ConnectTarget::Character {
-                                        character: (number, variant),
-                                    },
-                                ) => self.actors.find(*number, *variant).is_some(),
-                                Some(crate::commands::actor_requests::ConnectTarget::Map) => {
-                                    self.map.data_map().is_some()
-                                }
-                                Some(crate::commands::actor_requests::ConnectTarget::Camera) => {
-                                    true
-                                }
-                                None => request.connect_type == 0,
-                            } =>
-                    {
-                        gap = Some(("AM02", "live movement connect controller"));
-                    }
-                    _ => {}
-                }
-                if gap.is_some() {
-                    break;
-                }
-            }
             if gap.is_none() {
                 for effect in &mutation.effects {
                     let Effect::Call(call) = effect else { continue };
@@ -785,22 +798,6 @@ impl World {
         mutation: WorldMutation,
         mut script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<()> {
-        for request in mutation.requests() {
-            use crate::commands::actor_requests::ActorRequest;
-            let target = match request {
-                ActorRequest::MoveConnect(r) => {
-                    Some((r.actor, "movement-connect priority producer"))
-                }
-                _ => None,
-            };
-            if let Some((actor, form)) = target
-                && self.resolve_ref(actor, None).is_some()
-            {
-                return Err(
-                    crate::accuracy::UnsupportedBehavior::new("P24", form, self.tick).into_error(),
-                );
-            }
-        }
         let mut created: Option<ActorId> = None;
         let mut executed = false;
         for request in mutation.requests() {
@@ -815,14 +812,6 @@ impl World {
             }
         }
 
-        for request in mutation.requests() {
-            if let crate::commands::actor_requests::ActorRequest::AutoRate { actor, actions } =
-                request
-                && self.apply_auto_rate(assets, *actor, actions, created)?
-            {
-                executed = true;
-            }
-        }
         for effect in mutation.effects {
             match effect {
                 Effect::Write(write) => {
@@ -891,22 +880,6 @@ impl World {
         mutation: WorldMutation,
         interpreter: &mut crate::interpreter::Interpreter,
     ) -> io::Result<()> {
-        for request in mutation.requests() {
-            use crate::commands::actor_requests::ActorRequest;
-            let target = match request {
-                ActorRequest::MoveConnect(r) => {
-                    Some((r.actor, "movement-connect priority producer"))
-                }
-                _ => None,
-            };
-            if let Some((actor, form)) = target
-                && self.resolve_ref(actor, None).is_some()
-            {
-                return Err(
-                    crate::accuracy::UnsupportedBehavior::new("P24", form, self.tick).into_error(),
-                );
-            }
-        }
         let mut created: Option<ActorId> = None;
         let mut executed = false;
         for request in mutation.requests() {
@@ -921,14 +894,6 @@ impl World {
             }
         }
 
-        for request in mutation.requests() {
-            if let crate::commands::actor_requests::ActorRequest::AutoRate { actor, actions } =
-                request
-                && self.apply_auto_rate(assets, *actor, actions, created)?
-            {
-                executed = true;
-            }
-        }
         for effect in mutation.effects {
             match effect {
                 Effect::Write(write) => {
@@ -1327,12 +1292,23 @@ impl World {
         Ok(Some(pose))
     }
 
-    fn position_character_matrix(
+    pub(super) fn position_character_matrix(
         &mut self,
         assets: &mut dyn EventAssets,
         actor: ActorId,
         name: NodeName,
         ancestors: &mut Vec<ActorId>,
+    ) -> io::Result<Option<crate::dynamics::Matrix>> {
+        self.position_character_matrix_with_pivot(assets, actor, name, ancestors, true)
+    }
+
+    fn position_character_matrix_with_pivot(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        name: NodeName,
+        ancestors: &mut Vec<ActorId>,
+        include_pivot: bool,
     ) -> io::Result<Option<crate::dynamics::Matrix>> {
         if ancestors.contains(&actor) || ancestors.len() >= crate::actors::ACTOR_SLOTS {
             return Ok(None);
@@ -1357,8 +1333,17 @@ impl World {
                 } else {
                     NodeName::Inline(bone)
                 };
-                self.position_character_matrix(assets, parent, parent_name, ancestors)?
-                    .map(|parent| crate::dynamics::multiply(&parent, &transform.local.matrix()))
+                // AttachParent28AAE4 stores the target object in root+208.
+                // MakeMatrix1CEB4C inherits that object's base+D0; its own
+                // render pivot+90 must not enter the child's hierarchy.
+                self.position_character_matrix_with_pivot(
+                    assets,
+                    parent,
+                    parent_name,
+                    ancestors,
+                    false,
+                )?
+                .map(|parent| crate::dynamics::multiply(&parent, &transform.local.matrix()))
             }
             Some(Attachment::BackgroundRoot { name, transform })
                 if !transform.keep_world || transform.resolved =>
@@ -1402,10 +1387,13 @@ impl World {
         // prior reader posed the graph during the same Run.
         self.attach_graphs[index].posed_this_run = false;
         self.pose_attach_graph(index, root)?;
-        Ok(self.attach_graphs[index]
-            .skeleton
-            .as_mut()
-            .map(|tree| tree.render_world(node)))
+        Ok(self.attach_graphs[index].skeleton.as_mut().map(|tree| {
+            if include_pivot {
+                tree.render_world(node)
+            } else {
+                tree.world(node)
+            }
+        }))
     }
 
     fn query_node_transform(
@@ -1567,6 +1555,21 @@ impl World {
         mut interpreter: Option<&mut crate::interpreter::Interpreter>,
     ) -> io::Result<bool> {
         match call {
+            Call::ChrEffect { actor, actions } => {
+                let Some(id) = self.resolve_ref(actor, *created) else {
+                    return Ok(false);
+                };
+                self.apply_character_effects(assets, id, &actions)
+            }
+            Call::AutoRate { actor, actions } => {
+                self.apply_auto_rate(assets, actor, &actions, *created)
+            }
+            Call::MoveConnect { request } => {
+                let Some(id) = self.resolve_ref(request.actor, *created) else {
+                    return Ok(false);
+                };
+                self.apply_movement_connect(assets, id, &request)
+            }
             Call::FallControl { actor, request } => {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
@@ -1669,6 +1672,12 @@ impl World {
                 let _ = values.get(id as i32)?;
                 Ok(true)
             }
+            Call::AttributeSetup { request } => {
+                let Some(id) = self.resolve_ref(request.actor, *created) else {
+                    return Ok(false);
+                };
+                self.apply_actor_attribute_setup(id, &request)
+            }
             Call::LoadModelingData {
                 actor,
                 modelling,
@@ -1767,7 +1776,7 @@ impl World {
                         id,
                         1 << 7,
                     )?;
-                    self.detach_actor_model(id)?;
+                    self.detach_actor_model_with_scripts(assets, interpreter.as_deref_mut(), id)?;
                     self.equipment_character_detached_with_scripts(
                         assets,
                         interpreter.as_deref_mut(),
@@ -1829,6 +1838,7 @@ impl World {
                 // the render tree is not attached yet.
                 self.install_package_facts(assets, id)?;
                 if attach {
+                    self.object_registration.register_actor(id)?;
                     self.event_leave_character_attach(id);
                     if let Some(actor) = self.actors.get_mut(id) {
                         actor.setting_option_class();
@@ -2023,7 +2033,12 @@ impl World {
                 {
                     self.detach_shared_actor_model_resource(id);
                 }
-                let model_detached = mode & 1 != 0 && self.detach_actor_model(id)?;
+                let model_detached = mode & 1 != 0
+                    && self.detach_actor_model_with_scripts(
+                        assets,
+                        interpreter.as_deref_mut(),
+                        id,
+                    )?;
                 // USA2815D4 invokes loadcheck's action-release callback after
                 // model teardown, before the ordinary submanager callbacks.
                 if mode & 2 != 0 {
@@ -2321,10 +2336,10 @@ impl World {
                     return Ok(false);
                 };
                 let bone = node_bytes(&name);
-                if let Some(entry) = self.actors.get_mut(id) {
+                if let Some(entry) = self.actors.get(id) {
                     let local =
                         placement::attach_local(entry.attachment, entry.placement, flags & 1 != 0);
-                    entry.attachment = Some(Attachment::CharacterBone {
+                    let attachment = Some(Attachment::CharacterBone {
                         parent,
                         bone,
                         transform: crate::placement::AttachedTransform {
@@ -2335,6 +2350,7 @@ impl World {
                             keep_world: flags & 1 != 0,
                         },
                     });
+                    self.actors.set_attachment_native(id, attachment)?;
                 }
                 self.event_leave_parent_changed(id, true);
                 Ok(true)
@@ -2360,11 +2376,11 @@ impl World {
                     }
                 }
                 self.fold_attached_placement(assets, id)?;
-                if let Some(entry) = self.actors.get_mut(id) {
-                    if matches!(entry.attachment, Some(Attachment::BackgroundRoot { transform, .. }) if !transform.resolved)
-                    {
-                        entry.attachment = None;
-                    }
+                if let Some(entry) = self.actors.get_mut(id)
+                    && matches!(entry.attachment, Some(Attachment::BackgroundRoot { transform, .. }) if !transform.resolved)
+                {
+                    entry.attachment = None;
+                    entry.attachment_serial = 0;
                 }
 
                 self.event_leave_parent_changed(id, false);
@@ -2377,15 +2393,16 @@ impl World {
                 if flags & 1 != 0 {
                     self.fold_attached_placement(assets, id)?;
                 }
-                if let Some(entry) = self.actors.get_mut(id) {
-                    if let Some(Attachment::BackgroundRoot { transform, .. }) = entry.attachment {
-                        entry.placement = if flags & 1 != 0 {
-                            transform.world
-                        } else {
-                            transform.local
-                        };
-                        entry.attachment = None;
-                    }
+                if let Some(entry) = self.actors.get_mut(id)
+                    && let Some(Attachment::BackgroundRoot { transform, .. }) = entry.attachment
+                {
+                    entry.placement = if flags & 1 != 0 {
+                        transform.world
+                    } else {
+                        transform.local
+                    };
+                    entry.attachment = None;
+                    entry.attachment_serial = 0;
                 }
                 Ok(true)
             }
@@ -2393,9 +2410,7 @@ impl World {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
                 };
-                if let Some(entry) = self.actors.get_mut(id) {
-                    entry.attachment = None;
-                }
+                self.actors.set_attachment_native(id, None)?;
                 self.event_leave_parent_changed(id, false);
                 Ok(true)
             }
@@ -2426,6 +2441,9 @@ impl World {
                 entry
                     .movement
                     .alloc_buffer(request.points.len(), request.flags)?;
+                // AllocBuffer invokes Clear299CD0: the embedded connection
+                // survives, but Character+0C bit10 is explicitly cleared.
+                entry.fall_character_bits &= !(1 << 10);
                 for (index, (point, position)) in request.points.iter().zip(positions).enumerate() {
                     entry.movement.set_point_data(
                         index,
@@ -3587,6 +3605,8 @@ impl World {
         Ok(selected)
     }
 
+    /// Reports a qualified native consumer, including its unchanged-value and
+    /// empty-selection early-outs. It does not report whether a value changed.
     pub(super) fn apply_auto_rate(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -3624,6 +3644,7 @@ impl World {
                     )?;
                     for (target, nodes) in selected {
                         if let Some(actor) = self.actors.get_mut(target) {
+                            applied |= nodes.is_some();
                             applied |= match nodes {
                                 Some(nodes) => {
                                     let mut changed = false;
@@ -3701,6 +3722,7 @@ impl World {
                     )?;
                     for (target, nodes) in selected {
                         if let Some(actor) = self.actors.get_mut(target) {
+                            applied |= nodes.is_some();
                             applied |= match nodes {
                                 Some(nodes) => {
                                     let mut changed = false;
@@ -3783,6 +3805,7 @@ impl World {
                     )?;
                     for (target, nodes) in selected {
                         if let Some(actor) = self.actors.get_mut(target) {
+                            applied |= nodes.is_some();
                             applied |= match nodes {
                                 Some(nodes) => {
                                     let mut changed = false;
@@ -3859,6 +3882,9 @@ impl World {
                         else {
                             continue;
                         };
+                        // USA26F3E0 returns normally with no selected node;
+                        // PlayScaleAnim also accepts an unchanged endpoint.
+                        applied = true;
                         if nodes.is_empty() {
                             continue;
                         }
@@ -3921,6 +3947,7 @@ impl World {
                         else {
                             continue;
                         };
+                        applied = true;
                         if let Some(actor) = self.actors.get_mut(*target) {
                             for node in nodes {
                                 if from.is_none_or(|value| !(value >= 0.0)) {
@@ -4022,7 +4049,7 @@ impl World {
             && actor.look_attributes.is_some()
             && (!attached || actor.head_look.eye.binding_initialized)
         {
-            return Ok(());
+            return self.prepare_actor_renderer_constructors(assets, id);
         }
         let Some(disk) = actor.file.map(|file| file.disk) else {
             return Ok(());
@@ -4134,6 +4161,7 @@ impl World {
             }
             actor.camera_walk = camera_walk;
         }
+        self.prepare_actor_renderer_constructors(assets, id)?;
         if look.is_none() {
             self.note_once(
                 "session.actor.look_record_unresolved",

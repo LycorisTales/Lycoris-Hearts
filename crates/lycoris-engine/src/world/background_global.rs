@@ -730,6 +730,8 @@ impl super::MapState {
 
 impl super::World {
     pub(crate) fn reconcile_background_globals(&mut self) -> io::Result<()> {
+        self.reconcile_background_vibration();
+        self.reset_background_pose_to_primary();
         reconcile_owners(&mut self.map.background_globals, &self.map.slots)
     }
     pub(crate) fn attach_background_global_primary(
@@ -825,17 +827,11 @@ impl super::World {
         let original = owner.clone();
         let clock_word = self.map.world_clock.current() as u32;
         let global_frame = self.map.animation.frame;
-        let combat_requested = self.battle_transition.last_request.is_some();
         let mut fallback = self.application.battle_fallback_map;
         let result = command_4c(owner.as_mut(), command, &mut fallback, |plan| {
             if plan.scratch.is_some() {
                 return Err(unsupported(
                     "Command4C flag2 scratch reader is not source-qualified",
-                ));
-            }
-            if plan.battle_fallback_map.is_some() && combat_requested {
-                return Err(unsupported(
-                    "Command4C flag8 battle-map consumer is unavailable after a combat request",
                 ));
             }
             if let Some(offset) = plan.phase_offset {

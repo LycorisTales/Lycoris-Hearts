@@ -223,6 +223,12 @@ pub struct FaceIcons {
 }
 
 impl FaceIcons {
+    pub(crate) fn content_digest(&self) -> [u8; 32] {
+        let mut hash = lycoris_core::sha256::Sha256::new();
+        hash.update(&self.archive);
+        hash.finish()
+    }
+
     /// Load and index native face-icon disc file 205.
     pub fn load(source: &dyn AssetSource) -> io::Result<Self> {
         let disk = DiskIndex(FACE_ICON_DISC_FILE);

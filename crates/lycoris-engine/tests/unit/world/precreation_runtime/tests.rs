@@ -47,6 +47,9 @@ impl EventAssets for OriginalShape {
         };
         Ok(Some(Arc::new(ColourModelLayout {
             nodes: vec![ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name,
                 name_hash: 390,
                 object,
@@ -231,6 +234,9 @@ impl EventAssets for FailedShape {
                     node: index,
                 };
                 ColourModelNode {
+                    source_node_type: 1,
+                    source_group_shadow_volume: false,
+                    render_flags: 0,
                     name,
                     name_hash: hash,
                     object,

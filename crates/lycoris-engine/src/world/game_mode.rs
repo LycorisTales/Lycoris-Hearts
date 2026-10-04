@@ -851,6 +851,7 @@ pub struct CampSettingsCompletion {
     pub request: CampSettingsRequest,
     pub outcome: CampSettingsOutcome,
     pub vibration: Option<NativeVibrationOption>,
+    pub battle_camera_homing: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1322,8 +1323,13 @@ pub struct CampMenu {
     /// Config flag220 hides top tags4 and6 during TopInit.
     pub hide_special_tags: Option<bool>,
     pub active: bool,
+    /// CRadiCampBasic+168 saves the entire Radi+580 byte during state_Init.
+    pub(crate) saved_pause_byte: Option<u8>,
     pub page: CampPage,
     pub exit_stage: u8,
+    /// Native Camp+187: Exit2 refreshes the configured hero exactly once,
+    /// then waits for all hero attachment statuses1..3 to finish.
+    pub(crate) battle_equipment_refreshed: bool,
     pub status_party: Option<StatusPartyCursor>,
     pub status_personal: Option<StatusPersonalChild>,
     pub link: Option<crate::message::window_link::LinkState>,
@@ -1399,8 +1405,10 @@ impl CampMenu {
             status_personal_request: None,
             hide_special_tags: None,
             active: true,
+            saved_pause_byte: None,
             page: CampPage::Top,
             exit_stage: 0,
+            battle_equipment_refreshed: false,
             status_party: None,
             status_personal: None,
             link: None,
@@ -2483,7 +2491,9 @@ impl CampMenu {
         }
         fold(self.hide_special_tags.map_or(u32::MAX, u32::from));
         fold(u32::from(self.active));
+        fold(self.saved_pause_byte.map_or(u32::MAX, u32::from));
         fold(u32::from(self.exit_stage));
+        fold(u32::from(self.battle_equipment_refreshed));
         fold(u32::from(self.status_party.is_some()));
         if let Some(status) = self.status_party {
             fold(u32::from(status.selected));

@@ -105,6 +105,7 @@ fn research_request(source: PathBuf, seed: SessionSeed, json: &Value) -> io::Res
         .ok_or_else(|| invalid("field map absent"))?;
     Ok(PlayRequest {
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: false,
         game_path: source,
         file: map,

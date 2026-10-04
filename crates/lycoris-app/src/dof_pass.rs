@@ -132,6 +132,9 @@ pub(crate) struct FrameFocus {
     pub screen_offset: f32,
 
     pub screen_scale: f32,
+    /// True only when FrameRequest supplies the native GameCamera projection.
+    /// Generic inspection perspective keeps its own inverse-depth law.
+    pub native_gs_depth: bool,
 
     pub focus_distance: f32,
 
@@ -226,6 +229,7 @@ impl FrameFocus {
             gain,
             screen_offset: offset,
             screen_scale: scale,
+            native_gs_depth: false,
             focus_distance,
             console_offset,
             console_scale,
@@ -1011,7 +1015,9 @@ impl DofPass {
             focus.console_frame.1.min(self.height),
         );
         let rect_lane = [x as f32, y as f32, width as f32, height as f32];
-        let flags = f32::from(u8::from(focus.behind)) + 2.0 * f32::from(u8::from(focus.front));
+        let flags = f32::from(u8::from(focus.behind))
+            + 2.0 * f32::from(u8::from(focus.front))
+            + 4.0 * f32::from(u8::from(focus.native_gs_depth));
         let base = Uniform {
             rect: rect_lane,
             optics: [

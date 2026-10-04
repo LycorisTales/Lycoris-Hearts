@@ -12,7 +12,9 @@ use lycoris_render::{
     sprites,
     view::DisplayMode,
 };
-use lycoris_session_assets::item_window::{ItemDescriptions, ItemIcons, ItemNameWords};
+use lycoris_session_assets::item_window::{
+    CharaNameWords, ItemDescriptions, ItemIcons, ItemNameWords,
+};
 
 use crate::{
     camp_dynamic_draw,
@@ -25,6 +27,7 @@ pub struct CampItemsPage {
     members: BTreeMap<u16, paf::Paf>,
     aliases: Vec<i16>,
     names: ItemNameWords,
+    chara_names: CharaNameWords,
     descriptions: ItemDescriptions,
 
     details: ItemDescriptions,
@@ -77,7 +80,7 @@ impl CampItemsPage {
         let mut labels = BTreeMap::new();
         let mut label_tiles = None;
 
-        for packet in (20..=26u16).chain(28..=31).chain(44..=45) {
+        for packet in (19..=26u16).chain(28..=31).chain(44..=45) {
             let asset = lycoris_session_assets::message_asset_from_rmf(&generic, packet, build)?
                 .ok_or_else(|| {
                     io::Error::other(format!("camp Items message 5 packet {packet} absent"))
@@ -120,6 +123,7 @@ impl CampItemsPage {
             members,
             aliases,
             names: ItemNameWords::load(source, build)?,
+            chara_names: CharaNameWords::load(source, build)?,
             descriptions: ItemDescriptions::load(source, build)?,
             details: ItemDescriptions::load_member(source, build, 1, 10)?,
             pictures,
@@ -1159,6 +1163,66 @@ fn draw_item_use(
         let anchor = child
             .card_anchor(slot, wide)
             .ok_or_else(|| io::Error::other("Camp Use source anchor is absent"))?;
+        if let Some(target) = child.battle_targets.get(slot).filter(|target| target.enemy) {
+            // USA40CB30 modifies the generic enemy sprite, rather than a
+            // character face archive: [64,0] for one, [0,0] for all enemies.
+            let mut pose = card.window.pose().evaluate(0.0, [0, 0]);
+            let icon = pose
+                .primitives
+                .get_mut(2)
+                .ok_or_else(|| io::Error::other("battle Camp enemy object3 is absent"))?;
+            icon.source_uv = Some([if child.all { 0 } else { 64 }, 0]);
+            icon.size = Some([64, 64]);
+            let plate = pose.snapshot();
+            camp_menu_draw::emit_source_member(
+                items,
+                images,
+                textures,
+                &plate,
+                490,
+                sequence,
+                900,
+                anchor,
+                mode,
+                &[2],
+                &[3],
+                diagnostics,
+            )?;
+            let name_anchor = [anchor[0].wrapping_add(child.enemy_alias(wide)), anchor[1]];
+            if child.all {
+                draw_packet(
+                    items,
+                    images,
+                    font,
+                    raster,
+                    &plate,
+                    3,
+                    source.label(19),
+                    source.label_tiles(),
+                    name_anchor,
+                    0xC51A_E019,
+                    mode,
+                    None,
+                    sequence,
+                    diagnostics,
+                )?;
+            } else {
+                camp_dynamic_draw::draw_words(
+                    items,
+                    images,
+                    font,
+                    raster,
+                    &plate,
+                    3,
+                    name_anchor,
+                    &source.chara_names.words(target.character as u16),
+                    0xC51A_E000 + u64::from(target.character),
+                    sequence,
+                    diagnostics,
+                )?;
+            }
+            continue;
+        }
         let facts = card
             .presentation
             .as_ref()

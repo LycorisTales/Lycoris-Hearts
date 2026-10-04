@@ -874,7 +874,8 @@ fn field_manager_toggles_duplicates_and_reclaims_while_paused_or_halted() -> io:
         .iter()
         .position(|p| *p == crate::session::RunPhase::EquipmentEffects)
         .unwrap();
-    assert_eq!(order[i - 1], crate::session::RunPhase::Sync);
+    assert_eq!(order[i - 2], crate::session::RunPhase::Sync);
+    assert_eq!(order[i - 1], crate::session::RunPhase::BattleScene);
     assert_eq!(order[i + 1], crate::session::RunPhase::Script);
     Ok(())
 }

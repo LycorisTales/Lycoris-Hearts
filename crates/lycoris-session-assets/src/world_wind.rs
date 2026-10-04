@@ -123,12 +123,33 @@ pub(crate) fn sample(
     euler: &mut [f32; 3],
     winds: &mut [WorldWind],
 ) -> io::Result<()> {
+    sample_with_position(cache, pack, frame, day, locals, euler, winds, None)
+}
+
+pub(crate) fn sample_with_position(
+    cache: &mut Option<super::map_particles::Sampler>,
+    pack: &MapWindPack,
+    frame: Option<f32>,
+    day: f32,
+    locals: &mut Vec<ssf::TransformChannels>,
+    euler: &mut [f32; 3],
+    winds: &mut [WorldWind],
+    position_before_animation: Option<(usize, [f32; 3])>,
+) -> io::Result<()> {
     let Some(animation) = pack.animation.as_ref() else {
         return Ok(());
     };
 
-    let sampled =
-        super::map_particles::sample_pose(cache, animation, frame, day, &[], locals, euler)?;
+    let sampled = super::map_particles::sample_pose_with_position(
+        cache,
+        animation,
+        frame,
+        day,
+        &[],
+        locals,
+        euler,
+        position_before_animation,
+    )?;
     for wind in winds {
         if let Some(Some(matrix)) = sampled.matrices.get(wind.node) {
             wind.direction = direction(&matrix.world);

@@ -88,6 +88,496 @@ fn retained_fountain_visibility_matches_rebuilt_geometry() -> io::Result<()> {
     Ok(())
 }
 
+fn persistence_pose(flags: Option<u8>) -> io::Result<lycoris_render::pose::ScenePose> {
+    use lycoris_engine::{
+        actors::ActorId,
+        animation_colour::ColourObjectId,
+        session::{ActorPosePresentation, PosePage, PublishedObjectColour},
+    };
+    let data = [0; 0x90];
+    let mut name = [0; 16];
+    name[..4].copy_from_slice(b"mesh");
+    let tree = lycoris_formats::ssf::Tree {
+        flags: 0,
+        nodes: (0..3)
+            .map(|offset| lycoris_formats::ssf::Node {
+                offset,
+                data: &data,
+                name: Some(&name),
+            })
+            .collect(),
+        commands: Vec::new(),
+    };
+    let publication = ActorPosePresentation {
+        actor: ActorId {
+            index: 0,
+            generation: 1,
+        },
+        clip: None,
+        frame: 0.0,
+        blend: 0.0,
+        refusals: 0,
+        blended_channels: 0,
+        unbound_channels: 0,
+        cut_channels: 0,
+        tracks: PosePage::shared(Vec::new()),
+        billboards: Vec::new(),
+        object_colours: Some(vec![PublishedObjectColour {
+            object: ColourObjectId {
+                tree_offset: 0x200,
+                node: 1,
+            },
+            name,
+            value: [0.5, 0.25, 0.75, 1.0],
+            value_written: true,
+            persistence_flags_59d: flags,
+        }]),
+        link_parents: Vec::new(),
+        target_rolls: Vec::new(),
+        dynamics: Vec::new(),
+        truncated: 0,
+    };
+    lycoris_render::pose::ScenePose::from_published(
+        &tree,
+        0x200,
+        &lycoris_render::published::PublishedActor::from_pose(&publication),
+    )
+    .map(|(pose, _)| pose)
+}
+
+#[test]
+fn persistence_flags_use_attached_tree_local_node_and_rebuild_fba_flags() -> io::Result<()> {
+    use lycoris_assets::assembly::AttachmentSource;
+    use lycoris_formats::chain::Segment;
+    let pose = persistence_pose(Some(0))?;
+    let disabled_pose = persistence_pose(Some(2))?;
+    let segments = [
+        Segment {
+            magic: *b"FSS\0",
+            offset: 0x100,
+            previous_size: 0,
+            next_delta: 0,
+            data: &[],
+        },
+        Segment {
+            magic: *b"FPS\0",
+            offset: 0x180,
+            previous_size: 0,
+            next_delta: 0,
+            data: &[],
+        },
+        Segment {
+            magic: *b"FSS\0",
+            offset: 0x200,
+            previous_size: 0,
+            next_delta: 0,
+            data: &[],
+        },
+    ];
+    let root = lycoris_assets::transform::translated_root([0.0; 3])?;
+    let live = LivePlacement {
+        root,
+        pose: &pose,
+        page: 4,
+        colour_page: 5,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0; 4],
+    };
+    let selected = attachment_pose_node(
+        Some(&live),
+        Some(AttachmentSource {
+            tree_segment: 2,
+            node: 1,
+        }),
+        &segments,
+    );
+    assert_eq!(selected, Some(1));
+    assert_eq!(object_persistence_flags(Some(&live), selected), Some(0));
+    assert_eq!(
+        attachment_pose_node(
+            Some(&live),
+            Some(AttachmentSource {
+                tree_segment: 0,
+                node: 1
+            }),
+            &segments
+        ),
+        None
+    );
+    assert_eq!(
+        attachment_pose_node(
+            Some(&live),
+            Some(AttachmentSource {
+                tree_segment: 1,
+                node: 1
+            }),
+            &segments
+        ),
+        None
+    );
+    assert_eq!(object_persistence_flags(Some(&live), None), None);
+    assert_eq!(framebuffer_alpha_flag(None), FLAG_FRAMEBUFFER_ALPHA);
+    assert_eq!(framebuffer_alpha_flag(Some(0)), 0);
+    assert_eq!(framebuffer_alpha_flag(Some(1)), 0);
+    assert_eq!(framebuffer_alpha_flag(Some(2)), FLAG_FRAMEBUFFER_ALPHA);
+    assert_eq!(framebuffer_alpha_flag(Some(3)), FLAG_FRAMEBUFFER_ALPHA);
+    assert_eq!(framebuffer_alpha_flag(Some(4)), 0);
+    assert_eq!(framebuffer_alpha_flag(Some(0x09)), 0);
+    assert_eq!(framebuffer_alpha_flag(Some(0x0b)), FLAG_FRAMEBUFFER_ALPHA);
+    let scene = package(0, &[]);
+    let base = content_key_with_alpha(&scene, Some(&live), 0, 0, false);
+    let capped = content_key_with_alpha(&scene, Some(&live), 0, 0, true);
+    let disabled = LivePlacement {
+        pose: &disabled_pose,
+        ..live
+    };
+    let disabled = content_key_with_alpha(&scene, Some(&disabled), 0, 0, true);
+    assert_ne!(base, capped);
+    assert_ne!(capped, disabled);
+    assert!(base.same_geometry(&capped));
+    assert!(!capped.same_geometry(&disabled));
+    assert_ne!(pose.paint_identity(), disabled_pose.paint_identity());
+    Ok(())
+}
+
+#[test]
+fn lighting_composes_renderer_rates_and_extra_alpha_once() -> io::Result<()> {
+    let mut pose = persistence_pose(Some(0))?;
+    pose.multiply_alpha(3, 0.5)?;
+    let root = lycoris_assets::transform::translated_root([0.0; 3])?;
+    let live = LivePlacement {
+        root,
+        pose: &pose,
+        page: 0,
+        colour_page: 0,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0; 4],
+    };
+    assert_eq!(
+        lighting_colour_rate(Some(&live), Some(7), Some(1), [0.5, 2.0, 0.25, 0.5]),
+        [0.25, 0.5, 0.1875, 0.25]
+    );
+    let mut poses = lycoris_render::published::PublishedPoses::default();
+    let index = poses.push_stored()?;
+    poses.apply_node_alphas(index, 3, &[(1, 0.5)])?;
+    let pose = poses
+        .get(index)
+        .ok_or_else(|| other("extra-alpha pose missing"))?;
+    assert!(pose.node(1).extra_alpha_applied);
+    let actor = LivePlacement {
+        root,
+        pose,
+        page: 0,
+        colour_page: 0,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0; 4],
+    };
+    assert_eq!(
+        lighting_colour_rate(Some(&actor), Some(7), Some(1), [1.0, 1.0, 1.0, 0.5]),
+        [1.0, 1.0, 1.0, 0.5]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_global_alpha_cap_change_invalidates_the_picture_content_word() {
+    let mut packet = crate::playback::FramePacket::default();
+    let initial = packet.content_word();
+    packet.global_visual.persistence = Some(
+        lycoris_engine::world::global_visual::persistence::PersistenceState::ordinary_main_loop(),
+    );
+    assert_ne!(packet.content_word(), initial);
+    packet
+        .global_visual
+        .persistence
+        .as_mut()
+        .unwrap()
+        .alpha_cap_enabled = false;
+    assert_eq!(packet.content_word(), initial);
+}
+
+#[test]
+fn static_map_constructor_flags_cover_every_tree_and_invalidate_retained_plans() -> io::Result<()> {
+    use lycoris_formats::chain::Segment;
+    fn tree(nodes: &[(u8, u8, u32)]) -> Vec<u8> {
+        let mut data = vec![0; 16];
+        for word in [2, 0, nodes.len() as u32, 3] {
+            data.extend_from_slice(&word.to_le_bytes());
+        }
+        for &(category, kind, flags) in nodes {
+            let mut node = [0u8; 0x90];
+            node[..2].copy_from_slice(&0x90u16.to_le_bytes());
+            node[14] = category;
+            node[15] = kind;
+            node[0x1c..0x20].copy_from_slice(&flags.to_le_bytes());
+            data.extend_from_slice(&node);
+        }
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data
+    }
+    let first = tree(&[(0, 1, 0), (0, 1, 0x80), (0, 1, 0x4000)]);
+    let second = tree(&[(2, 8, 0x4080), (0, 1, 0x4000), (0, 0x20, 0)]);
+    let segments = [
+        Segment {
+            magic: *b"FSS\0",
+            offset: 0x100,
+            previous_size: 0,
+            next_delta: 0,
+            data: &first,
+        },
+        Segment {
+            magic: *b"FPS\0",
+            offset: 0x500,
+            previous_size: 0,
+            next_delta: 0,
+            data: &[],
+        },
+        Segment {
+            magic: *b"FSS\0",
+            offset: 0x700,
+            previous_size: 0,
+            next_delta: 0,
+            data: &second,
+        },
+    ];
+    // No sampled pose exists for either tree. Ordinary maps still force FBA
+    // on, projected shadows force it off, and volumes keep their birth bit.
+    let off = map_constructor_persistence_flags(Some(0x09), &segments)?;
+    assert_eq!(
+        off,
+        BTreeMap::from([
+            ((0, 0), 0x0b),
+            ((0, 1), 0x09),
+            ((0, 2), 0x09),
+            ((2, 0), 0x0b),
+            ((2, 1), 0x09),
+        ])
+    );
+    let on = map_constructor_persistence_flags(Some(0x0b), &segments)?;
+    assert_eq!(on.get(&(0, 1)), Some(&0x09));
+    assert_eq!(on.get(&(0, 2)), Some(&0x0b));
+    assert_eq!(on.get(&(2, 1)), Some(&0x0b));
+    assert!(map_constructor_persistence_flags(None, &segments)?.is_empty());
+    let mut map = package(0, &[]);
+    map.renderer_constructor_flags_59d = Some(0x09);
+    let born_off = content_key(&map, None, 0, 0);
+    map.renderer_constructor_flags_59d = Some(0x0b);
+    let born_on = content_key(&map, None, 0, 0);
+    assert!(born_off.same_slot(&born_on));
+    assert!(!born_off.same_geometry(&born_on));
+    assert_ne!(born_off, born_on);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires LYCORIS_GAME_PATH; validates native renderer alpha in retained full and colour-only builds"]
+fn native_polygon_alpha_cap_matches_full_and_retained_colour_rewrites() -> io::Result<()> {
+    use lycoris_engine::{
+        actors::ActorId,
+        animation_colour::ColourObjectId,
+        session::{ActorPosePresentation, PosePage, PublishedObjectColour},
+    };
+    use lycoris_formats::{
+        source::{DEFAULT_READ_LIMIT, open_source},
+        ssf, vfs,
+    };
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| other("LYCORIS_GAME_PATH is required for polygon alpha verification"))?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut files = vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    let bytes = files.read(&"1207#0.1/1~0".parse().map_err(other)?)?;
+    let segments = chain::segments(&bytes, 65536)?;
+    let segment = segments
+        .iter()
+        .find(|segment| segment.magic == *b"FSS\0")
+        .ok_or_else(|| other("Jack's source FSS is missing"))?;
+    let tree = ssf::parse(segment, 65536, 65536)?;
+    let pose = |flags: u8| -> io::Result<lycoris_render::pose::ScenePose> {
+        let mut colours = Vec::new();
+        for (node, source) in tree.nodes.iter().enumerate() {
+            if !matches!(source.category(), 0 | 2) || source.node_type() != 1 {
+                continue;
+            }
+            let mut name = [0; 16];
+            if let Some(source) = source.name {
+                let count = source.len().min(name.len());
+                name[..count].copy_from_slice(&source[..count]);
+            }
+            colours.push(PublishedObjectColour {
+                object: ColourObjectId {
+                    tree_offset: segment.offset,
+                    node,
+                },
+                name,
+                value: [1.0; 4],
+                value_written: true,
+                persistence_flags_59d: Some(flags),
+            });
+        }
+        if colours.is_empty() {
+            return Err(other("Jack has no native renderer nodes"));
+        }
+        let publication = ActorPosePresentation {
+            actor: ActorId {
+                index: 0,
+                generation: 1,
+            },
+            clip: None,
+            frame: 0.0,
+            blend: 0.0,
+            refusals: 0,
+            blended_channels: 0,
+            unbound_channels: 0,
+            cut_channels: 0,
+            tracks: PosePage::shared(Vec::new()),
+            billboards: Vec::new(),
+            object_colours: Some(colours),
+            link_parents: Vec::new(),
+            target_rolls: Vec::new(),
+            dynamics: Vec::new(),
+            truncated: 0,
+        };
+        lycoris_render::pose::ScenePose::from_published(
+            &tree,
+            segment.offset,
+            &lycoris_render::published::PublishedActor::from_pose(&publication),
+        )
+        .map(|(pose, _)| pose)
+    };
+    let uncapped_pose = pose(2)?;
+    let capped_pose = pose(0)?;
+    let packages = [package(1, &bytes)];
+    let root = lycoris_assets::transform::translated_root([0.0; 3])?;
+    let live = |pose| {
+        [Some(LivePlacement {
+            root,
+            pose,
+            page: 1,
+            colour_page: 1,
+            node_colour_rates: &[],
+            shadow_colour_rate: [1.0; 4],
+        })]
+    };
+    let mut lights = materials::LightBindings::empty("native polygon alpha".to_owned());
+    lights.ambient = [1.0; 4];
+    let options = SceneOptions {
+        polygon_alpha_cap_enabled: true,
+        ..Default::default()
+    };
+    let mut retained = PreparedSceneContent::default();
+    retained.prepare_picture(
+        &packages,
+        &live(&uncapped_pose),
+        Some(&lights),
+        None,
+        options,
+        None,
+    )?;
+    let initial = retained.builds[0].vertex_bytes.clone();
+    retained.prepare_picture(
+        &packages,
+        &live(&capped_pose),
+        Some(&lights),
+        None,
+        options,
+        None,
+    )?;
+    assert_eq!(
+        retained.stats.shaded_only, 0,
+        "+59D changes both lighting alpha and the stored framebuffer-alpha flag"
+    );
+    assert_eq!(retained.stats.replanned, 1);
+    let mut fresh = PreparedSceneContent::default();
+    fresh.prepare_picture(
+        &packages,
+        &live(&capped_pose),
+        Some(&lights),
+        None,
+        options,
+        None,
+    )?;
+    assert_eq!(
+        retained.builds[0].vertex_bytes,
+        fresh.builds[0].vertex_bytes
+    );
+    let mut changed = 0;
+    for (before, after) in initial.as_chunks::<VERTEX_STRIDE_BYTES>().0.iter().zip(
+        retained.builds[0]
+            .vertex_bytes
+            .as_chunks::<VERTEX_STRIDE_BYTES>()
+            .0,
+    ) {
+        assert_eq!(
+            &before[..23],
+            &after[..23],
+            "position, UV and RGB do not change"
+        );
+        let before_flags = u32::from_le_bytes(before[24..28].try_into().unwrap());
+        let after_flags = u32::from_le_bytes(after[24..28].try_into().unwrap());
+        assert_eq!(
+            before_flags & !FLAG_FRAMEBUFFER_ALPHA,
+            after_flags & !FLAG_FRAMEBUFFER_ALPHA
+        );
+        assert_eq!(&before[28..], &after[28..], "normals do not change");
+        changed += usize::from(before[23] != after[23]);
+        assert!(after[23] <= before[23]);
+    }
+    assert!(changed > 0, "actual native vertex alpha receives the cap");
+    let capped = retained.builds[0].vertex_bytes.clone();
+    let no_global_cap = SceneOptions {
+        polygon_alpha_cap_enabled: false,
+        ..options
+    };
+    retained.prepare_picture(
+        &packages,
+        &live(&capped_pose),
+        Some(&lights),
+        None,
+        no_global_cap,
+        None,
+    )?;
+    assert_eq!(
+        retained.stats.shaded_only, 1,
+        "global37F130 alone changes only LIGHTSTATE colour"
+    );
+    let mut fresh_uncapped = PreparedSceneContent::default();
+    fresh_uncapped.prepare_picture(
+        &packages,
+        &live(&capped_pose),
+        Some(&lights),
+        None,
+        no_global_cap,
+        None,
+    )?;
+    assert_eq!(
+        retained.builds[0].vertex_bytes,
+        fresh_uncapped.builds[0].vertex_bytes
+    );
+    retained.prepare_picture(
+        &packages,
+        &live(&capped_pose),
+        Some(&lights),
+        None,
+        options,
+        None,
+    )?;
+    assert_eq!(retained.stats.shaded_only, 1);
+    assert_eq!(retained.builds[0].vertex_bytes, capped);
+    retained.prepare_picture(
+        &packages,
+        &live(&uncapped_pose),
+        Some(&lights),
+        None,
+        options,
+        None,
+    )?;
+    assert_eq!(
+        retained.builds[0].vertex_bytes, initial,
+        "clearing the flag restores source alpha"
+    );
+    Ok(())
+}
+
 #[path = "particle_relayout_tests.rs"]
 mod particle_relayout_tests;
 
@@ -843,7 +1333,10 @@ fn the_entry_scripts_hide_list_drops_only_the_nodes_it_names() {
 fn build(index: u32, vertices: usize, items: usize, shadows: usize) -> PackageBuild {
     let mut build = PackageBuild::new(Some(materials::PackageId::synthetic(index)));
     build.plan = Some(PackagePlan {
+        model_camera_binding: None,
         paint: u64::from(index),
+        renderer_constructor_flags_59d: None,
+        constructor_persistence: BTreeMap::new(),
         morph: palette_morph::LiveParameters::default(),
         morph_record_digest: 0,
         texture_record_digest: 0,
@@ -855,6 +1348,7 @@ fn build(index: u32, vertices: usize, items: usize, shadows: usize) -> PackageBu
                 segment_index: 0,
                 mesh: None,
                 material: 0,
+                tex1_1: Ok(None),
                 multipass_target: None,
                 animation: None,
                 key: PipelineKey::from_item(&item(), BackfacePolicy::default()),
@@ -876,6 +1370,7 @@ fn build(index: u32, vertices: usize, items: usize, shadows: usize) -> PackageBu
             node: None,
             key: PipelineKey::from_item(&item(), BackfacePolicy::default()),
             material: 0,
+            tex1_1: Ok(None),
             sphere_map: false,
             multipass_target: None,
             shadow: false,
@@ -893,6 +1388,18 @@ fn build(index: u32, vertices: usize, items: usize, shadows: usize) -> PackageBu
     }
     for _ in 0..shadows {
         build.shadows.push(RetainedShadow {
+            framebuffer_alpha_msb: true,
+            native: lycoris_engine::animation_shadow::ShadowObject {
+                tree_offset: 0,
+                node: 0,
+                primary: 0,
+                class: lycoris_engine::animation_shadow::ShadowClass::Volume,
+            },
+            model_index: index as u32,
+            registration: 0,
+            sorted_at_map_attach: false,
+            records: Vec::new(),
+            projected_parameters: None,
             attachment: None,
             mesh_segment: 0,
             flags: 0,
@@ -915,6 +1422,8 @@ fn build(index: u32, vertices: usize, items: usize, shadows: usize) -> PackageBu
 
 fn package<'a>(model_index: u32, bytes: &'a [u8]) -> ScenePackage<'a> {
     ScenePackage {
+        model_camera_binding: None,
+        renderer_constructor_flags_59d: None,
         filter_capture_mode: None,
         prepared_materials: None,
         label: format!("package {model_index}"),
@@ -1954,5 +2463,117 @@ fn the_fitted_view_follows_the_focus_packages() -> io::Result<()> {
         fitted_view(None).is_err(),
         "a scene with no bounds is refused, never fitted to an invented box"
     );
+    Ok(())
+}
+
+#[test]
+fn model_camera_binding_changes_scene_slot_and_preserves_bustup_context() {
+    use lycoris_engine::session::ModelCameraBinding;
+    let bytes = [0; 8];
+    let mut ordinary = package(1, &bytes);
+    let unbound = content_key(&ordinary, None, 0, 0);
+    ordinary.model_camera_binding = Some(ModelCameraBinding::Attached);
+    let attached = content_key(&ordinary, None, 0, 0);
+    assert!(!unbound.same_slot(&attached));
+    ordinary.model_camera_binding = Some(ModelCameraBinding::Inherited);
+    let clone = content_key(&ordinary, None, 0, 0);
+    assert!(!attached.same_slot(&clone));
+    ordinary.bustup = Some(BustupDraw {
+        slot: 1,
+        offset: [0.0, 0.0, 700.0],
+        rotation: [0.0; 3],
+        nudge: [0.0; 3],
+        widescreen: false,
+        scissor: None,
+    });
+    let portrait = content_key(&ordinary, None, 0, 0);
+    assert_eq!(
+        portrait.model_camera_binding,
+        Some(ModelCameraBinding::Inherited)
+    );
+    assert_eq!(portrait.bustup, Some(1));
+    assert!(!clone.same_geometry(&portrait));
+}
+
+#[test]
+#[ignore = "requires GPU and original USA LYCORIS_GAME_PATH"]
+fn original_countdown_marked_model_keeps_ordinary_subcamera_when_main_camera_moves()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::geometry_view::{CaptureTarget, FrameRequest, GeometryView};
+    use lycoris_engine::session::ModelCameraBinding;
+    use lycoris_formats::source::{DEFAULT_READ_LIMIT, open_source};
+    use lycoris_render::view::ordinary_sub_camera;
+    let path = std::env::var_os("LYCORIS_GAME_PATH").ok_or("LYCORIS_GAME_PATH is required")?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut files = lycoris_formats::vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    // Original MODEL1 for native character4174, not synthetic digits/art.
+    let bytes = files.read(&"2300#0.1/1~0".parse()?)?;
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let base = ordinary_sub_camera([576, 416])?;
+    let mut moved_world = *base.world();
+    moved_world[0][3] = 10_000.0;
+    let moved = GameCamera::new(base.projection_state(), Default::default(), &moved_world)?;
+    let render = |binding, main: &GameCamera| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let mut object = package(1, &bytes);
+        object.model_camera_binding = binding;
+        let packages = [object];
+        let mut prepared = PreparedSceneContent::default();
+        prepared.prepare(&packages, &[None], None)?;
+        let items = &prepared.builds[0]
+            .plan
+            .as_ref()
+            .ok_or("countdown plan missing")?
+            .items;
+        assert!(!items.is_empty());
+        assert!(
+            items
+                .iter()
+                .all(|item| item.screen_locked == binding.is_some())
+        );
+        if binding == Some(ModelCameraBinding::Attached) {
+            assert!(
+                items
+                    .iter()
+                    .all(|item| item.bucket == lycoris_render::bucket::SCREEN_LOCKED)
+            );
+        }
+        let view = GeometryView::new_with_scene_content(
+            &device,
+            &queue,
+            &packages,
+            &[None],
+            CaptureTarget::console_draw_target(),
+            SceneOptions {
+                sub_camera_dimensions: Some([576, 416]),
+                ..Default::default()
+            },
+            None,
+            Some(&prepared),
+        )?;
+        view.render_frame(
+            &device,
+            &queue,
+            &FrameRequest {
+                projected: &[],
+                clip: main.wgpu_clip()?,
+                view: *main.view(),
+                viewport: None,
+                background: wgpu::Color::BLACK,
+                shadows: &[],
+                camera: Some(main),
+                focus: None,
+                shadow_clip: None,
+            },
+        )?;
+        Ok(view.read_pixels(&device, &queue)?)
+    };
+    let first = render(Some(ModelCameraBinding::Attached), &base)?;
+    assert!(first.chunks_exact(4).any(|pixel| pixel[..3] != [0, 0, 0]));
+    assert_eq!(render(Some(ModelCameraBinding::Attached), &moved)?, first);
+    assert_eq!(render(Some(ModelCameraBinding::Inherited), &moved)?, first);
+    let unbound = render(None, &moved)?;
+    assert!(unbound.chunks_exact(4).all(|pixel| pixel[..3] == [0, 0, 0]));
     Ok(())
 }

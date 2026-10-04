@@ -434,6 +434,9 @@ fn eye_binding_comes_from_model_attach_without_a_command() -> io::Result<()> {
                         node: index,
                     };
                     ColourModelNode {
+                        source_node_type: 1,
+                        source_group_shadow_volume: false,
+                        render_flags: 0,
                         name_hash: 0,
                         name: raw,
                         object,

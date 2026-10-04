@@ -1,6 +1,6 @@
 use crate::camera_runtime::{
     AuthoredLens, CameraDiagnostic, CameraFrame, CameraLens, CameraRequest, CameraSystem,
-    CapturedObject, DisplayMode, MatrixRows, MoveRecord, PosePair, TickInput,
+    CapturedObject, DisplayMode, MatrixRows, MoveRecord, PosePair, SceneObject, TickInput,
     WIDESCREEN_CONFIG_BIT,
 };
 use crate::placement::Vector3;
@@ -128,6 +128,11 @@ pub const MAX_CAMERA_CUTS: usize = 256;
 
 pub trait CameraSceneSource {
     fn object(&mut self, name: SceneCameraName) -> Option<[f32; 3]>;
+    /// Current local SSF channels, after native selection clears the node's
+    /// original hierarchy parent. Position-only sources leave the basis open.
+    fn local_object(&mut self, _: SceneCameraName) -> Option<SceneObject> {
+        None
+    }
     /// The same node's authored projection payload.
     fn lens(&mut self, name: SceneCameraName) -> Option<AuthoredLens>;
 }
@@ -159,6 +164,8 @@ pub struct SessionCamera {
     pub(super) scene_map: Option<u32>,
     pub(super) selected_camera: Option<SceneCameraName>,
     pub(super) selected_target: Option<SceneCameraName>,
+    pub(super) parent_target: Option<SceneCameraName>,
+    pub(super) fallback_target: SceneObject,
 
     pub capture_character: Option<(u16, u16)>,
     /// The frame the last Run produced.
@@ -210,6 +217,11 @@ impl Default for SessionCamera {
             scene_map: None,
             selected_camera: None,
             selected_target: None,
+            parent_target: None,
+            fallback_target: SceneObject {
+                position: [0.0, 0.0, 1000.0],
+                ..SceneObject::default()
+            },
             capture_character: None,
             frame: None,
             first_frame: None,
@@ -260,6 +272,32 @@ impl SessionCamera {
     }
 
     pub(crate) fn fold_rail_digest(&self, word: &mut dyn FnMut(u32)) {
+        self.system.fold_capture_offset_digest(word);
+        self.system.fold_scene_parent_digest(word);
+        self.system.fold_vibration_digest(word);
+        word(u32::from(self.parent_target.is_some()));
+        if let Some(name) = self.parent_target {
+            word(u32::from(name.selector));
+            word(name.cut);
+            word(u32::from(name.target));
+        }
+        for value in self
+            .fallback_target
+            .position
+            .into_iter()
+            .chain(self.fallback_target.pivot)
+        {
+            word(value.to_bits());
+        }
+        for value in self.fallback_target.scale {
+            word(value.to_bits());
+        }
+        word(u32::from(self.fallback_target.basis.is_some()));
+        if let Some(basis) = self.fallback_target.basis {
+            for value in basis.into_iter().flatten() {
+                word(value.to_bits());
+            }
+        }
         word(0x5241_494c);
         word(1);
         word(u32::from(self.system.mode().as_byte()));
@@ -300,6 +338,9 @@ impl SessionCamera {
     pub fn reset_scene_objects(&mut self) {
         self.selected_camera = None;
         self.selected_target = None;
+        self.parent_target = None;
+        // A new FSS generation cannot retain pointers into the replaced tree.
+        let _ = self.system.bind_camera_target(false);
     }
 
     #[must_use]
@@ -335,7 +376,12 @@ impl SessionCamera {
                 };
 
                 let same_object = self.selected_camera == Some(name);
-                let position = (!same_object).then(|| scene.source.object(name)).flatten();
+                let object = (!same_object)
+                    .then(|| scene.source.local_object(name))
+                    .flatten();
+                let position = object
+                    .map(|object| object.position)
+                    .or_else(|| (!same_object).then(|| scene.source.object(name)).flatten());
 
                 let authored = if cut == 0 {
                     None
@@ -349,6 +395,10 @@ impl SessionCamera {
                 });
 
                 self.system.select_camera(lens, position);
+                self.parent_target = None;
+                if let Some(object) = object {
+                    self.system.set_camera_object(object);
+                }
                 self.selected_camera = (position.is_some() || same_object).then_some(name);
                 self.pending_cut = Some((name, authored.is_some()));
                 match authored {
@@ -374,9 +424,39 @@ impl SessionCamera {
                     target: true,
                 };
                 let same_object = self.selected_target == Some(name);
-                let position = (!same_object).then(|| scene.source.object(name)).flatten();
-                self.system.set_camera_target(position);
-                self.selected_target = (position.is_some() || same_object).then_some(name);
+                let object = (!same_object)
+                    .then(|| scene.source.local_object(name))
+                    .flatten();
+                let position = object
+                    .map(|object| object.position)
+                    .or_else(|| (!same_object).then(|| scene.source.object(name)).flatten());
+                let selected = (position.is_some() || same_object).then_some(name);
+                if self.selected_target.is_none() {
+                    self.fallback_target = self.system.target();
+                    self.fallback_target.pivot = [0.0, 0.0, 0.0, 1.0];
+                }
+                let reuse_parent = self.system.retained_camera_parent().is_some()
+                    && self.parent_target == selected;
+                let object = object.or_else(|| {
+                    if selected.is_none() {
+                        Some(self.fallback_target)
+                    } else {
+                        position.map(|position| SceneObject {
+                            position,
+                            basis: None,
+                            ..SceneObject::default()
+                        })
+                    }
+                });
+                self.system.select_target_object(
+                    object,
+                    position,
+                    self.selected_target == selected,
+                );
+                if reuse_parent {
+                    self.system.restore_parent_as_target();
+                }
+                self.selected_target = selected;
                 if position.is_none() && !same_object {
                     return CameraOutcome::SceneUnresolved(name);
                 }
@@ -448,9 +528,15 @@ impl SessionCamera {
                 self.system.set_character_position_mode();
                 CameraOutcome::Applied
             }
-            CameraRequest::BindCameraTarget(_) => CameraOutcome::Unowned(
-                "opcode 0x51 modes 14/15 write [system+0x10]+0x208, the camera object's scene parent; this session owns no scene graph",
-            ),
+            CameraRequest::BindCameraTarget(bind) => match self.system.bind_camera_target(bind) {
+                Ok(()) => {
+                    self.parent_target = if bind { self.selected_target } else { None };
+                    CameraOutcome::Applied
+                }
+                Err(_) => CameraOutcome::Unowned(
+                    "opcode 0x51 mode 14 needs the selected target's qualified local rotation/scale basis",
+                ),
+            },
             CameraRequest::SetCameraPosition(position) => {
                 self.system.set_camera_position(position);
                 CameraOutcome::Applied
@@ -524,6 +610,13 @@ impl SessionCamera {
                 self.system.set_capture_offset(offset, rotate);
                 CameraOutcome::Applied
             }
+            CameraRequest::CapturePosture {
+                euler,
+                alternate_product,
+            } => {
+                self.system.set_capture_posture(euler, alternate_product);
+                CameraOutcome::Applied
+            }
             CameraRequest::CaptureCoefficient {
                 coefficient,
                 duration,
@@ -549,9 +642,29 @@ impl SessionCamera {
                 target: false,
                 ..
             } => CameraOutcome::Applied,
-            CameraRequest::Vibration { .. } => CameraOutcome::Unowned(
-                "opcode 0x57 pushes a vibration vector whose seven operand floats map onto +0x08..+0x24 in an order camera-runtime.md does not transcribe (open item 3: both lists are empty in every savestate); the shake is recorded and no vector is pushed",
-            ),
+            CameraRequest::Vibration {
+                camera,
+                target,
+                attribute,
+                values,
+            } => {
+                let vector = crate::camera_runtime::VibrationVector::from_script_words(
+                    attribute,
+                    values[0].to_bits(),
+                    [
+                        values[1], values[2], values[3], values[4], values[5], values[6],
+                    ],
+                );
+                // Native Add30FD80 appends independently to the two managers.
+                // Their Run order determines consumption of the shared noise RNG.
+                if camera {
+                    self.system.push_vibration(vector, false);
+                }
+                if target {
+                    self.system.push_vibration(vector, true);
+                }
+                CameraOutcome::Applied
+            }
             CameraRequest::VibrationClear { camera, target } => {
                 self.system.clear_vibration(camera, target);
                 CameraOutcome::Applied
@@ -661,6 +774,67 @@ pub(crate) fn resolve_capture_character(character: u16, current_character: u16) 
     }
 }
 
+impl super::World {
+    /// Command55 USA2D6488 resolves the calling SCR_DATA before storing the
+    /// capture identity. Retail battle8001 uses9953, whose2C7978 arm reads
+    /// local0; State_ProvisionalStart has put the battle subject in that word.
+    /// A zero packed local is a missing target, not a second caller lookup.
+    pub(super) fn resolve_script_capture_target(
+        &self,
+        target: (u16, u16),
+        context: Option<(
+            &crate::defaults::ScriptDefaults,
+            &crate::event_values::ScriptValues,
+        )>,
+    ) -> std::io::Result<(u16, u16)> {
+        let Some((defaults, locals)) = context else {
+            return Ok(resolve_capture_target(
+                target,
+                self.slot_defaults,
+                self.policy.current_character,
+            ));
+        };
+        let (character, variant) = crate::abstraction::character(
+            u32::from(target.0),
+            u32::from(target.1),
+            defaults,
+            locals,
+            |number| {
+                if number == 9900 && self.session_seed.is_none() {
+                    Ok(u32::from(self.policy.current_character))
+                } else {
+                    self.resolve_inventory_character(number)
+                }
+            },
+            |number| {
+                let pair = match number {
+                    9950..=9952 => {
+                        self.equipment_reference(number, (defaults.character, defaults.variant))?
+                    }
+                    9970..=9971 => self
+                        .person_attachment_reference(number, defaults.character)
+                        .ok_or_else(|| {
+                            std::io::Error::other("camera attachment target is unavailable")
+                        })?,
+                    _ => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "invalid camera external character reference",
+                        ));
+                    }
+                };
+                Ok((u32::from(pair.0), u32::from(pair.1)))
+            },
+        )?;
+        // Capture_sub2913C4 ultimately uses GetCharacterClass2, which also
+        // resolves a common9900 obtained from a default or packed local.
+        Ok((
+            resolve_capture_character(character as u16, self.policy.current_character),
+            variant as u16,
+        ))
+    }
+}
+
 #[cfg(test)]
 #[path = "../../tests/unit/world/camera/current_character_tests.rs"]
 mod current_character_tests;
@@ -668,3 +842,11 @@ mod current_character_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/world/camera/sc12_rail_tests.rs"]
 mod sc12_rail_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/camera/scene_parent_tests.rs"]
+mod scene_parent_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/camera/vibration_tests.rs"]
+mod vibration_tests;

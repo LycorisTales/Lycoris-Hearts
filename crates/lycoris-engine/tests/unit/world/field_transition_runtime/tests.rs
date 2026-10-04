@@ -34,13 +34,19 @@ fn model_fast_step3_clears_after_refused_map_start() -> io::Result<()> {
         attach_data_held: false,
     };
 
+    world.application.flags_174 = 1;
+    world.application.flags_176 &= !8;
+    world.clock_environment.camera_halted = true;
     world.advance_field_transition(&mut Exits, player, transition)?;
+    assert_eq!(world.application.flags_174 & 1, 0);
+    assert!(world.clock_environment.camera_halted);
     assert!(world.model_resources.fast());
     let next = world.field_transition.unwrap();
     assert_eq!(next.state, 5);
     world.advance_field_transition(&mut Exits, player, next)?;
     assert!(!world.model_resources.fast());
     assert!(world.field_transition.is_none());
+    assert_eq!(world.application.flags_176 & 8, 8);
     Ok(())
 }
 
@@ -333,7 +339,9 @@ fn actual_contact_uses_step3_without_common_script_or_schedule_substitution() ->
     world.run_field_transition(&mut assets, player, 1, |_, _, _| Ok(true))?;
     assert_eq!(world.map.slots.slots()[1].map, 49);
     assert_eq!(world.field_transition_flags, vec![(99, true)]);
+    world.clock_environment.camera_halted = true;
     world.run_field_transition(&mut assets, player, 1, |_, _, _| Ok(true))?;
+    assert!(!world.clock_environment.camera_halted);
     assert_eq!(
         world.map.transition.map(|transition| transition.flags),
         Some(0x7f)

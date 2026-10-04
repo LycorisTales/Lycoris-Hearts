@@ -320,6 +320,7 @@ fn synthetic_emitter() -> EmitterParameters {
         colour_mode: ColourMode::Constant,
         colour: [255.0, 255.0, 255.0, 128.0],
         colour_range: [0.0; 4],
+        colour_attenuation: Default::default(),
         colour_speed_mode: ColourMode::Constant,
         colour_speed: [0.0; 4],
         colour_speed_range: [0.0; 4],
@@ -709,6 +710,7 @@ fn synthetic_actor_pack(
     let mut authored = math::IDENTITY;
     authored[3][0] = 10.0;
     Arc::new(lycoris_engine::world::MapParticlePack {
+        camera_hierarchy: None,
         // An actor package carries its disk index in this slot.
         map: 1572,
         source_address: "disk 1572".to_owned(),
@@ -1604,6 +1606,7 @@ fn map_particles_publish_once_per_engine_and_replay_from_a_checkpoint() -> io::R
     together.parameters.together = true;
     together.parameters.partner_node = 7;
     let pack = Arc::new(MapParticlePack {
+        camera_hierarchy: None,
         map: 300,
         source_address: "synthetic-map-300".to_owned(),
         content_digest: "synthetic-particle-source".to_owned(),

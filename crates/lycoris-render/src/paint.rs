@@ -134,6 +134,7 @@ struct ObjectKey {
 
     depth_key: f64,
     model_index: u32,
+    registration: u64,
     node_index: u32,
 }
 
@@ -147,11 +148,42 @@ impl PaintList {
     }
 
     pub fn paint_order(&self, eye: [f32; 3], depth_policy: DepthPolicy) -> io::Result<Vec<usize>> {
+        self.paint_order_with_registration(eye, depth_policy, &BTreeMap::new())
+    }
+
+    /// Live handler admission serials preserve CManager append order even
+    /// when a retired character slot is reused. Empty input retains the
+    /// inspection scene's explicitly supplied model-index ordering.
+    pub fn paint_order_with_registration(
+        &self,
+        eye: [f32; 3],
+        depth_policy: DepthPolicy,
+        registrations: &BTreeMap<u32, u64>,
+    ) -> io::Result<Vec<usize>> {
+        self.paint_order_with_camera_eyes(eye, None, depth_policy, registrations)
+    }
+
+    /// Ordinary assigned-camera nodes use that camera's eye for their cached
+    /// sort key. USA ViewFrustumCulling1F4170 selects object+80 -> active+94
+    /// before sphere culling1F4518 and the object+84 write1F4580. The later
+    /// QuickSort1F1640 sorts that cached scalar, regardless of its bucket.
+    /// A portrait/multipass camera override supplies its own single eye.
+    pub fn paint_order_with_camera_eyes(
+        &self,
+        eye: [f32; 3],
+        specified_eye: Option<[f32; 3]>,
+        depth_policy: DepthPolicy,
+        registrations: &BTreeMap<u32, u64>,
+    ) -> io::Result<Vec<usize>> {
         let mut depths: BTreeMap<(u8, u32, u32), f64> = BTreeMap::new();
         for item in &self.items {
             let group = (item.bucket, item.model_index, item.node_index);
+            let item_eye = match (item.screen_locked, specified_eye) {
+                (true, Some(specified)) => specified,
+                _ => eye,
+            };
             let key = if bucket::is_sorted(item.bucket) {
-                -object_depth(item, eye, depth_policy)
+                -object_depth(item, item_eye, depth_policy)
             } else {
                 0.0
             };
@@ -182,6 +214,10 @@ impl PaintList {
                 bucket: item.bucket,
                 depth_key,
                 model_index: item.model_index,
+                registration: registrations
+                    .get(&item.model_index)
+                    .copied()
+                    .unwrap_or(u64::from(item.model_index)),
                 node_index: item.node_index,
             });
         }
@@ -196,6 +232,7 @@ impl PaintList {
             a.bucket
                 .cmp(&b.bucket)
                 .then(a.depth_key.total_cmp(&b.depth_key))
+                .then(a.registration.cmp(&b.registration))
                 .then(a.model_index.cmp(&b.model_index))
                 .then(a.node_index.cmp(&b.node_index))
                 .then(left.cmp(&right))

@@ -250,6 +250,9 @@ impl AnimationDriver {
         let Some(origin) = actors.get(source) else {
             return Ok(());
         };
+        if origin.animation.halt_flags_90 != 0 {
+            return Ok(());
+        }
         let main = origin.anim.running().and(origin.animation.clip);
         let sub = origin
             .animation

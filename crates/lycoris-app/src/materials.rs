@@ -1042,6 +1042,48 @@ impl MaterialLibrary {
         Ok(index)
     }
 
+    /// A native Tail material is an admitted FIS. Decode faults must retain
+    /// that failure instead of replacing the authored strip with a neutral
+    /// texture (the inspection particle path's separate reporting policy).
+    pub fn resolve_tail(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: ParticleImageRequest<'_>,
+    ) -> io::Result<usize> {
+        let key = (
+            request.digest.to_owned(),
+            request.fis_offset,
+            request.csa,
+            self.filtering,
+        );
+        if let Some(&index) = self.particle_cache.get(&key) {
+            if index == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "native tail material previously failed FIS decoding",
+                ));
+            }
+            return Ok(index);
+        }
+        let image = decode::decode_particle_image(
+            request.source,
+            request.fis_offset,
+            request.csa,
+            self.remaining_pixels,
+        )
+        .map_err(io::Error::other)?;
+        let remaining = self
+            .remaining_pixels
+            .checked_sub(image.pixels.len())
+            .ok_or_else(|| io::Error::other("decoded tail texture pixel budget exceeded"))?;
+        let index = self.upload_console(device, queue, &image, request.address)?;
+        self.remaining_pixels = remaining;
+        self.decoded += 1;
+        self.particle_cache.insert(key, index);
+        Ok(index)
+    }
+
     /// Particle images this library could not decode, one line each.
     pub fn particle_unresolved(&self) -> &[String] {
         &self.particle_unresolved
@@ -2487,6 +2529,19 @@ impl LightBindings {
         position: [f32; 3],
         renderer_580: [f32; 4],
     ) -> io::Result<ObjectLightState> {
+        self.object_state_with_persistence(mask, position, renderer_580, false, None)
+    }
+
+    /// PrepareLight20CB38..20CB78 caps the product's alpha before the
+    /// LIGHTSTATE is published. The node flag is independent of mesh colour.
+    pub fn object_state_with_persistence(
+        &self,
+        mask: u32,
+        position: [f32; 3],
+        renderer_580: [f32; 4],
+        alpha_cap_enabled: bool,
+        flags_59d: Option<u8>,
+    ) -> io::Result<ObjectLightState> {
         let rows = lycoris_assets::lights::prepare_object(
             &self.prepared,
             mask,
@@ -2494,7 +2549,13 @@ impl LightBindings {
             self.hemisphere.is_some(),
             self.max_manager_lights,
         )?;
-        let base_colour = lycoris_render::lighting::base_colour(renderer_580, self.manager_340)?;
+        let mut base_colour =
+            lycoris_render::lighting::base_colour(renderer_580, self.manager_340)?;
+        base_colour[3] = lycoris_engine::world::global_visual::persistence::prepare_alpha(
+            alpha_cap_enabled,
+            flags_59d,
+            base_colour[3],
+        );
         let state = lycoris_render::lighting::assemble(&lycoris_render::lighting::ObjectShading {
             lights: &self.shading,
             rows: &rows,

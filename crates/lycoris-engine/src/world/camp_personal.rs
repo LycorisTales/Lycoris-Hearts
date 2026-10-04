@@ -163,6 +163,9 @@ pub fn admitted_attack_slots(
     let mut slots = [15; 5];
     let mut total = 0i64;
     if let Some(ids) = configured {
+        // USA3FCF94 keeps a cumulative requested prefix for admission, while
+        // +10C (3FCFD4) sums only admitted slots for the used-AP display.
+        let mut requested = 0i64;
         for (row, id) in ids.into_iter().enumerate() {
             if id == 15 {
                 continue;
@@ -172,12 +175,10 @@ pub fn admitted_attack_slots(
                     "camp configured technique ID {id} outside source table"
                 ))
             })?;
-            if cost == 0xff {
-                continue;
-            }
-            total += i64::from(cost);
-            if total <= i64::from(capacity) {
+            requested += i64::from(cost);
+            if requested <= i64::from(capacity) {
                 slots[row] = id;
+                total += i64::from(cost);
             }
         }
     } else {

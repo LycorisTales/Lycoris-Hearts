@@ -8,6 +8,8 @@ use super::{
     game_mode::{CampCursorPoint, CampItemsFocus, CampSound},
 };
 use crate::{
+    actors::ActorId,
+    combat::action::ItemUse,
     flags::EventFlags,
     inventory::{ItemInfo, PersonalInventory},
     personal::PersonalStore,
@@ -94,6 +96,16 @@ impl CampUseSelection {
     }
     pub fn admitted(&self) -> bool {
         let usage = (self.parameter[0x15] >> 1) & 3;
+        if self.battle {
+            return self.inventory_owner > 0
+                && self.inventory_owner < 305
+                && self.row.raw.item() != 0
+                && self.row.raw.quantity() != 0
+                && !self.row.raw.equipped()
+                && self.parameter[0x14] >> 4 == 7
+                && matches!(usage, 2 | 3)
+                && (self.restriction == 0 || self.restriction == u32::from(self.row.raw.item()));
+        }
         self.inventory_owner > 0
             && self.inventory_owner < 305
             && !self.battle
@@ -296,11 +308,23 @@ struct CampUseGeometry {
     card_alias: i16,
     ask_alias: i16,
     fx_alias: i16,
+    enemy_alias: i16,
 }
 impl CampUseGeometry {
     fn load(layout: &CampCursorLayout) -> io::Result<Self> {
+        Self::load_context(layout, false)
+    }
+    fn load_context(layout: &CampCursorLayout, battle: bool) -> io::Result<Self> {
         let mut tracks = Vec::new();
-        for id in [250, 252, 254, 256, 258, 260, 262, 136, 92, 94, 458] {
+        for id in [250, 252, 254, 256, 258, 260, 262, 136, 92, 94, 458]
+            .into_iter()
+            .chain(
+                battle
+                    .then_some([490, 492, 494, 496, 498])
+                    .into_iter()
+                    .flatten(),
+            )
+        {
             let source = layout
                 .use_member(id)
                 .ok_or_else(|| unsupported(format!("Camp Use source PAF5/{id} is unavailable")))?;
@@ -318,6 +342,7 @@ impl CampUseGeometry {
             card_alias: layout.use_alias(252, true),
             ask_alias: layout.use_alias(136, true),
             fx_alias: layout.use_alias(458, true),
+            enemy_alias: layout.use_alias(490, true),
         })
     }
     fn member(&self, id: u16) -> Arc<Paf> {
@@ -356,6 +381,7 @@ impl CampUseGeometry {
             self.card_alias,
             self.ask_alias,
             self.fx_alias,
+            self.enemy_alias,
         ] {
             fold(alias as u32);
         }
@@ -379,6 +405,17 @@ pub struct CampUseTargetCard {
     pub window: CampPafWindow,
 }
 
+/// Native battle target rows are retained independently of persistent cards.
+/// Enemy uses numberFFFFFFFF; its actual number supplies the dynamic label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BattleCampTarget {
+    pub actor: Option<ActorId>,
+    pub character: u32,
+    pub instance: u16,
+    pub model_variant: u8,
+    pub enemy: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CampUseLastAsk {
     pub yes: bool,
@@ -393,6 +430,7 @@ pub struct CampItemUse {
     pub token: u64,
     pub provider: CampUseProvider,
     pub cards: Vec<CampUseTargetCard>,
+    pub battle_targets: Vec<BattleCampTarget>,
     pub selected: u8,
     pub all: bool,
     pub phase: CampUsePhase,
@@ -405,6 +443,108 @@ pub struct CampItemUse {
     geometry: CampUseGeometry,
 }
 impl CampItemUse {
+    fn new_battle(
+        selection: CampUseSelection,
+        token: u64,
+        provider: CampUseProvider,
+        mut targets: Vec<(BattleCampTarget, CampUseLife, Option<CampPartyCard>, bool)>,
+        layout: &CampCursorLayout,
+        sync: f32,
+    ) -> io::Result<Self> {
+        if !selection.battle || !selection.admitted() || token == 0 {
+            return Err(unsupported("battle Camp Use source selection is invalid"));
+        }
+        let geometry = CampUseGeometry::load_context(layout, true)?;
+        let all = matches!(selection.mode(), 4 | 5);
+        let direct_ask = selection.effect() & 0xfff == 0x7a;
+        if direct_ask {
+            targets.clear();
+        }
+        if !direct_ask && targets.is_empty() {
+            return Err(unsupported("battle Camp Use has no native target rows"));
+        }
+        let mut cards = Vec::new();
+        let mut battle_targets = Vec::new();
+        for (target, life, presentation, eligible) in targets {
+            let setup = if target.enemy { 490 } else { 252 };
+            let mut window = CampPafWindow::with_setup(setup, geometry.member(setup), sync)
+                .ok_or_else(|| unsupported("battle Camp Use card Setup is absent"))?;
+            let entry = if target.enemy {
+                492
+            } else if eligible {
+                254
+            } else {
+                256
+            };
+            if !window.play(entry, geometry.member(entry), true, sync) {
+                return Err(unsupported("battle Camp Use card entry is absent"));
+            }
+            cards.push(CampUseTargetCard {
+                character: if target.enemy {
+                    u32::MAX
+                } else {
+                    target.character
+                },
+                eligible,
+                admitted_life: life,
+                before_life: None,
+                after_life: None,
+                presentation,
+                feedback: 0,
+                window,
+            });
+            battle_targets.push(target);
+        }
+        let selected = if matches!(selection.mode(), 3 | 5)
+            && battle_targets.last().is_some_and(|target| target.enemy)
+        {
+            (cards.len() - 1) as u8
+        } else {
+            0
+        };
+        for (slot, card) in cards.iter_mut().enumerate() {
+            if all || slot == usize::from(selected) {
+                let id = if battle_targets[slot].enemy { 496 } else { 260 };
+                card.window.play(id, geometry.member(id), true, sync);
+            }
+        }
+        let ask = if direct_ask {
+            let mut window = CampPafWindow::with_setup(136, geometry.member(136), sync)
+                .ok_or_else(|| unsupported("battle Camp Use LastAsk Setup is absent"))?;
+            if !window.play(92, geometry.member(92), true, sync) {
+                return Err(unsupported("battle Camp Use LastAsk entry is absent"));
+            }
+            Some(CampUseLastAsk {
+                yes: true,
+                result: 0,
+                entry_clock_bits: 0,
+                window,
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            selection,
+            token,
+            provider,
+            cards,
+            battle_targets,
+            selected,
+            all,
+            phase: if direct_ask {
+                CampUsePhase::Asking
+            } else {
+                CampUsePhase::Selecting
+            },
+            ask,
+            applied: None,
+            effect_timer_bits: 0,
+            return_timer_bits: 0,
+            result: 0,
+            input_release: true,
+            geometry,
+        })
+    }
     fn new(
         selection: CampUseSelection,
         token: u64,
@@ -478,6 +618,7 @@ impl CampItemUse {
             token,
             provider,
             cards,
+            battle_targets: Vec::new(),
             selected: 0,
             all,
             phase: CampUsePhase::Selecting,
@@ -508,7 +649,32 @@ impl CampItemUse {
             && self.ask.as_ref().is_none_or(|ask| ask.window.idle())
     }
     pub fn card_anchor(&self, slot: usize, wide: bool) -> Option<[i16; 2]> {
+        if self
+            .battle_targets
+            .get(slot)
+            .is_some_and(|target| target.enemy)
+        {
+            // Native enemy class constructor stores its translation as0,0.
+            return Some([0, 0]);
+        }
         self.geometry.anchor(slot, wide)
+    }
+    pub fn enemy_alias(&self, wide: bool) -> i16 {
+        if wide { self.geometry.enemy_alias } else { 0 }
+    }
+    fn exit_cards(&mut self, sync: f32) {
+        for (slot, card) in self.cards.iter_mut().enumerate() {
+            let id = if self
+                .battle_targets
+                .get(slot)
+                .is_some_and(|target| target.enemy)
+            {
+                494
+            } else {
+                258
+            };
+            card.window.play_exit(id, self.geometry.member(id), sync);
+        }
     }
     pub fn card_alias(&self, wide: bool) -> i16 {
         if wide { self.geometry.card_alias } else { 0 }
@@ -550,7 +716,15 @@ impl CampItemUse {
                 let card = self.cards.get(usize::from(slot))?;
                 let pool = card.window.pose().evaluate(0.0, [0, 0]);
                 let mut anchor = self.card_anchor(usize::from(slot), wide)?;
-                anchor[0] = anchor[0].wrapping_add(self.card_alias(wide));
+                let enemy = self
+                    .battle_targets
+                    .get(usize::from(slot))
+                    .is_some_and(|target| target.enemy);
+                anchor[0] = anchor[0].wrapping_add(if enemy {
+                    self.enemy_alias(wide)
+                } else {
+                    self.card_alias(wide)
+                });
                 CursorObject::from_primitive(
                     pool.primitives.get(if card.eligible { 5 } else { 6 })?,
                     anchor,
@@ -624,9 +798,7 @@ impl CampItemUse {
                 if pressed & crate::pad::CIRCLE != 0 {
                     self.result = 1;
                     self.phase = CampUsePhase::Cancelled;
-                    for card in &mut self.cards {
-                        card.window.play_exit(258, self.geometry.member(258), sync);
-                    }
+                    self.exit_cards(sync);
                     return Some(CampSound::Cancel);
                 }
                 if self.cards.iter().any(|card| !card.window.idle()) {
@@ -661,21 +833,58 @@ impl CampItemUse {
                     self.input_release = true;
                     return Some(CampSound::Ok);
                 }
-                if !self.all && directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
+                if !self.all
+                    && directions
+                        & (crate::pad::UP | crate::pad::DOWN | crate::pad::LEFT | crate::pad::RIGHT)
+                        != 0
+                {
                     let old = usize::from(self.selected);
                     let count = self.cards.len();
-                    let next = if directions & crate::pad::DOWN != 0 {
+                    let enemy = self.battle_targets.iter().position(|target| target.enemy);
+                    let next = if directions & crate::pad::RIGHT != 0
+                        && let Some(enemy) = enemy.filter(|&enemy| enemy != old)
+                    {
+                        enemy
+                    } else if directions & crate::pad::LEFT != 0 && enemy == Some(old) {
+                        0
+                    } else if directions & crate::pad::DOWN != 0 {
                         (old + 1) % count
-                    } else {
+                    } else if directions & crate::pad::UP != 0 {
                         (old + count - 1) % count
+                    } else {
+                        old
                     };
                     if next != old {
-                        self.cards[old]
-                            .window
-                            .play(262, self.geometry.member(262), true, sync);
-                        self.cards[next]
-                            .window
-                            .play(260, self.geometry.member(260), true, sync);
+                        let old_id = if self
+                            .battle_targets
+                            .get(old)
+                            .is_some_and(|target| target.enemy)
+                        {
+                            498
+                        } else {
+                            262
+                        };
+                        let next_id = if self
+                            .battle_targets
+                            .get(next)
+                            .is_some_and(|target| target.enemy)
+                        {
+                            496
+                        } else {
+                            260
+                        };
+                        self.cards[old].window.play(
+                            old_id,
+                            self.geometry.member(old_id),
+                            true,
+                            sync,
+                        );
+                        self.cards[next].window.play(
+                            next_id,
+                            self.geometry.member(next_id),
+                            true,
+                            sync,
+                        );
                         self.selected = next as u8;
                         return Some(CampSound::Cursor);
                     }
@@ -745,6 +954,7 @@ impl CampItemUse {
     }
     pub fn retained_bytes(&self) -> usize {
         self.cards.capacity() * std::mem::size_of::<CampUseTargetCard>()
+            + self.battle_targets.capacity() * std::mem::size_of::<BattleCampTarget>()
             + self
                 .cards
                 .iter()
@@ -772,6 +982,18 @@ impl CampItemUse {
         fold(u32::from(self.result));
         fold(u32::from(self.input_release));
         self.geometry.fold_digest(fold);
+        fold(self.battle_targets.len() as u32);
+        for target in &self.battle_targets {
+            fold(u32::from(target.actor.is_some()));
+            if let Some(actor) = target.actor {
+                fold(u32::from(actor.index));
+                fold(actor.generation);
+            }
+            fold(target.character);
+            fold(u32::from(target.instance));
+            fold(u32::from(target.model_variant));
+            fold(u32::from(target.enemy));
+        }
         fold(self.cards.len() as u32);
         for card in &self.cards {
             fold(card.character);
@@ -895,6 +1117,9 @@ impl World {
                 "Camp Use action source/context changed before target admission",
             ));
         }
+        if selection.battle {
+            return self.start_battle_camp_item_use(selection, sync);
+        }
         self.require_field_effect_context()?;
         if !selection.admitted() {
             return Err(unsupported("Camp Use source kind/effect/mode is unowned"));
@@ -936,6 +1161,213 @@ impl World {
         self.game_mode.menu.items_use = Some(child);
         self.game_mode.menu.items_focus = Some(CampItemsFocus::Use);
         Ok(true)
+    }
+
+    fn battle_camp_hero(&self) -> Option<ActorId> {
+        let number = u32::from(self.session_seed.as_ref()?.state.config.current_character());
+        self.battle
+            .characters
+            .iter()
+            .find(|character| {
+                !character.effect
+                    && character.order.character == number
+                    && character.order.instance == 0
+            })
+            .map(|character| character.actor)
+    }
+
+    /// USA40ABD0 selects the first same-team instance. HP ceiling and ailment
+    /// checks belong only to field IsItemUsed; battle asks native IsLive.
+    fn battle_camp_item_eligible(&self, number: u32, effect: u16) -> bool {
+        let character = self.battle.characters.iter().find(|character| {
+            !character.effect && character.team == 0 && character.order.character == number
+        });
+        match character {
+            Some(character) => character.live() && effect & 0xfff != 0x7c,
+            None => effect & 0xfff == 0x7c,
+        }
+    }
+
+    fn start_battle_camp_item_use(
+        &mut self,
+        selection: CampUseSelection,
+        sync: f32,
+    ) -> io::Result<bool> {
+        if !self.battle.active() || self.battle.scene_mode != 3 {
+            return Err(unsupported("battle Camp Use has no live battle camp owner"));
+        }
+        let provider = self
+            .game_mode
+            .menu
+            .items_use_provider
+            .ok_or_else(|| unsupported("battle Camp Use native party provider is absent"))?;
+        let orders = self
+            .battle
+            .runtime
+            .as_ref()
+            .ok_or_else(|| unsupported("battle Camp Use native order owner is absent"))?
+            .setup()
+            .orders();
+        let mut targets = Vec::new();
+        // Native40B6C8 indexes its provider by the number of admitted order
+        // rows, and repeats the source provider count as its outer loop bound.
+        for _ in 0..provider.count {
+            let Some(&number) = provider.entries().get(targets.len()) else {
+                break;
+            };
+            for order in orders
+                .iter()
+                .filter(|order| order.flags.team() == 0 && order.character == number)
+            {
+                let character = self.battle.characters.iter().find(|character| {
+                    character.order.character == number
+                        && character.order.instance == order.instance
+                });
+                let life = CampUseLife::from_prefix(
+                    self.session_seed
+                        .as_ref()
+                        .ok_or_else(|| unsupported("battle Camp party session seed is absent"))?
+                        .state
+                        .people
+                        .get(number)
+                        .ok_or_else(|| unsupported("battle Camp party life is absent"))?
+                        .prefix(),
+                );
+                let mut presentation = self.camp_use_card_presentation(number);
+                if let (Some(facts), Some(character)) = (&mut presentation, character) {
+                    facts.hp = character.hp;
+                    facts.max_hp = character.hp_max;
+                }
+                targets.push((
+                    BattleCampTarget {
+                        actor: character.map(|character| character.actor),
+                        character: number,
+                        instance: order.instance as u16,
+                        model_variant: order.flags.model_variant(),
+                        enemy: false,
+                    },
+                    life,
+                    presentation,
+                    self.battle_camp_item_eligible(number, selection.effect()),
+                ));
+            }
+        }
+        let all = matches!(selection.mode(), 4 | 5);
+        if !all
+            && selection.effect() & 0xfff != 0x7c
+            && let Some(target) = self
+                .battle_camp_hero()
+                .and_then(|hero| self.battle.character(hero)?.target)
+                .and_then(|target| self.battle.character(target))
+        {
+            // Native enemy window has no party card life/face owner.
+            targets.push((
+                BattleCampTarget {
+                    actor: Some(target.actor),
+                    character: target.order.character,
+                    instance: target.order.instance as u16,
+                    model_variant: target.order.flags.model_variant(),
+                    enemy: true,
+                },
+                CampUseLife {
+                    hp: target.hp as i32,
+                    base: target.hp_max as i32,
+                    modifier: 0,
+                    cap: target.hp_max as i32,
+                    state: target.ailment,
+                },
+                None,
+                true,
+            ));
+        }
+        let token = self
+            .game_mode
+            .menu
+            .items_use_sequence
+            .checked_add(1)
+            .ok_or_else(|| unsupported("battle Camp Use sequence exhausted"))?;
+        let layout = self
+            .camp_cursor_layout
+            .as_ref()
+            .ok_or_else(|| unsupported("battle Camp Use source PAF geometry is absent"))?;
+        let child = CampItemUse::new_battle(selection, token, provider, targets, layout, sync)?;
+        self.game_mode.menu.items_use_sequence = token;
+        self.game_mode.menu.items_use = Some(child);
+        self.game_mode.menu.items_focus = Some(CampItemsFocus::Use);
+        Ok(true)
+    }
+
+    fn queue_battle_camp_item_use(
+        &mut self,
+        child: &CampItemUse,
+        flags: &EventFlags,
+    ) -> io::Result<()> {
+        if !self.camp_use_selection_live(child.selection, flags) {
+            return Err(unsupported(
+                "battle Camp Use source changed before accepted Ask Work",
+            ));
+        }
+        let Some(hero) = self.battle_camp_hero() else {
+            return Ok(());
+        };
+        let selected = child
+            .cards
+            .get(usize::from(child.selected))
+            // ItemConsumeEffect409A08 uses number0 when no target window.
+            .map_or(0, |card| card.character);
+        let mut item = ItemUse {
+            number: u32::from(child.selection.row.raw.item()),
+            target_type: 3,
+            motion_variant: 0,
+            target: None,
+            revive_identity: None,
+        };
+        if matches!(child.selection.mode(), 4 | 5) {
+            item.target_type = if selected == u32::MAX { 2 } else { 1 };
+        } else {
+            let identity = if selected == u32::MAX {
+                self.battle
+                    .character(hero)
+                    .and_then(|character| character.target)
+                    .and_then(|target| self.battle.character(target))
+                    .map(|target| (target.order.character, target.order.instance))
+            } else {
+                self.battle
+                    .runtime
+                    .as_ref()
+                    .ok_or_else(|| unsupported("battle Camp Use native order owner is absent"))?
+                    .setup()
+                    .orders()
+                    .iter()
+                    .find(|order| order.character == selected && order.flags.team() == 0)
+                    .map(|order| (order.character, order.instance))
+                    .or(Some((selected, 0)))
+            };
+            let Some((number, instance)) = identity else {
+                return Ok(());
+            };
+            if child.selection.effect() & 0xfff == 0x7c {
+                item.target_type = 4;
+                item.revive_identity = Some((number as u16, instance as u16));
+            } else {
+                item.target = self
+                    .battle
+                    .characters
+                    .iter()
+                    .find(|character| {
+                        character.order.character == number && character.order.instance == instance
+                    })
+                    .map(|character| character.actor);
+                if item.target.is_none() {
+                    return Ok(());
+                }
+            }
+        }
+        self.battle
+            .progression
+            .pending_camp_item_uses
+            .push(super::battle_effects::BattleCampItemUse { actor: hero, item });
+        Ok(())
     }
     fn apply_camp_use_recovery(
         &mut self,
@@ -1195,9 +1627,23 @@ impl World {
             match phase {
                 CampUsePhase::AskResult => {
                     if child.ask.as_ref().unwrap().result == 2 {
-                        self.apply_camp_use_recovery(&mut child, flags)?;
+                        if child.selection.battle {
+                            self.queue_battle_camp_item_use(&child, flags)?;
+                            // Battle Work DeleteThis(false) bypasses recovery
+                            // display timers. Consumption stays with Action.
+                            child.phase = CampUsePhase::TargetDone;
+                            child.result = 2;
+                            child.exit_cards(sync);
+                        } else {
+                            self.apply_camp_use_recovery(&mut child, flags)?;
+                        }
                     } else {
-                        child.phase = CampUsePhase::Selecting;
+                        if child.selection.battle && child.selection.effect() & 0xfff == 0x7a {
+                            child.phase = CampUsePhase::Cancelled;
+                            child.result = 1;
+                        } else {
+                            child.phase = CampUsePhase::Selecting;
+                        }
                     }
                     // Target Work consumes completed LastAsk before DeleteThis
                     // starts94. Recovery does not wait for its retirement.
@@ -1219,13 +1665,23 @@ impl World {
                         action.result = 4;
                         action.count = 1;
                     }
-                    for card in &mut child.cards {
-                        card.window.play_exit(258, child.geometry.member(258), sync);
-                    }
+                    child.exit_cards(sync);
                     child.phase = CampUsePhase::ConsumePending;
                     Ok(true)
                 }
                 CampUsePhase::ConsumePending => {
+                    if child.selection.battle {
+                        // SetItemData405C90 flags220 branch calls DirectEnd;
+                        // it does not remove the possession row.
+                        flags.set(437, false);
+                        if let Some(seed) = self.session_seed.as_mut() {
+                            seed.state.flags.set(437, false);
+                        }
+                        self.game_mode.menu.request = Some(super::game_mode::CampRequest::Exit);
+                        self.game_mode.menu.items_action = None;
+                        child.phase = CampUsePhase::Consumed;
+                        return Ok(true);
+                    }
                     let consumed = self.consume_camp_use(&mut child, flags)?;
                     if consumed {
                         self.game_mode.menu.items_action = None;

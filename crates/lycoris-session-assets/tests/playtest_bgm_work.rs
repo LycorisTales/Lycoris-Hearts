@@ -1485,3 +1485,303 @@ fn playtest3_bgm_push_at_native_return_backpressure_replays_same_source_pop() ->
     assert!(audible, "retained producer Pop must resume actual PCM");
     Ok(())
 }
+
+#[test]
+#[ignore = "requires original USA source; opt in with --ignored and LYCORIS_USA_ISO"]
+fn playtest17_bgm_different_source_push_pop_preserves_continuation_pcm_and_cold_replay()
+-> io::Result<()> {
+    use lycoris_engine::bgm_control::stream_header_gain;
+
+    fn advance(
+        state: &mut BgmWorkState,
+        admissions: &[BgmPreparedAdmission],
+        commands: &[StampedBgmSourceCommand],
+    ) -> io::Result<lycoris_engine::bgm_source::BgmSourceStep> {
+        let step = state.execute(
+            admissions,
+            &credit(state.last_credit_serial + 1, false),
+            commands,
+            BgmWorkBudget::default(),
+        )?;
+        assert!(
+            !step
+                .receipts
+                .iter()
+                .any(|row| matches!(&row.kind, BgmReceiptKind::Unsupported { .. }))
+        );
+        *state = step.next.clone();
+        Ok(step)
+    }
+
+    // Decode directly from the requested compressed cursor, independently of
+    // producer rebind, the staged lower-work driver, and its prepared cells.
+    fn continuation(
+        source: &work::PreparedSource,
+        producer: &work::ProducerCheckpoint,
+        live: &work::Checkpoint,
+        gain: i16,
+    ) -> io::Result<(u16, [u8; 32], State, Portable)> {
+        assert!(!producer.producer.loop_next && !producer.producer.cursor.finished);
+        let mut stream = sac::EncodedStream::parse(source.input())?;
+        stream.restore_cursor(producer.producer.cursor)?;
+        let frame = stream
+            .next_frame()?
+            .ok_or_else(|| io::Error::other("continuation frame absent"))?;
+        let mut decoder = State {
+            entropy: sac::EntropyHistory::from_snapshot(producer.producer.entropy),
+            synthesis: live.synthesis.clone(),
+        };
+        let mut arithmetic = Portable::from_snapshot(live.arithmetic)?;
+        let decoded = decoder.decode_frame(
+            stream.model(),
+            &frame,
+            source.tables(),
+            &parameters(gain),
+            &mut arithmetic,
+        )?;
+        let mut pcm = [[0; 2]; 1024];
+        let count = pcm_window::render(
+            &decoded,
+            pcm_window::OutputMarker::Ordinary,
+            source.identity.final_samples as usize,
+            source.identity.loop_samples as usize,
+            source.identity.joint_stereo,
+            &mut pcm,
+        )?;
+        assert_eq!(count, 1024);
+        Ok((decoded.sequence, work::pcm_hash(&pcm), decoder, arithmetic))
+    }
+
+    let mut assets = source()?;
+    let field = admission(&mut assets, 6)?;
+    let battle = admission(&mut assets, 25)?;
+    let admissions = [field.clone(), battle.clone()];
+    let mut fresh_assets = source()?;
+    let cold_admissions = [
+        admission(&mut fresh_assets, 6)?,
+        admission(&mut fresh_assets, 25)?,
+    ];
+    let field_token = token(1, 1);
+    let battle_token = token(1, 2);
+    let resumed_token = token(1, 3);
+    let mut state = BgmWorkState::new(QualifiedBgmInit::usa_small_ring(false))?;
+    advance(
+        &mut state,
+        &admissions,
+        &[
+            command(1, BgmSourceCommand::SetRegister { register: 12500 }),
+            command(
+                2,
+                BgmSourceCommand::Play {
+                    token: field_token,
+                    music: 6,
+                    start_offset: 0,
+                    resume: false,
+                    ramp: 0,
+                },
+            ),
+        ],
+    )?;
+    for _ in 0..39 {
+        advance(&mut state, &admissions, &[])?;
+    }
+    advance(
+        &mut state,
+        &admissions,
+        &[
+            command(
+                3,
+                BgmSourceCommand::Push {
+                    token: field_token,
+                    handle: 1,
+                },
+            ),
+            command(
+                4,
+                BgmSourceCommand::Stop {
+                    token: field_token,
+                    handle: 1,
+                    fade: 0,
+                },
+            ),
+        ],
+    )?;
+    advance(&mut state, &admissions, &[])?;
+    assert_eq!(state.current.as_ref().unwrap().handle, 0);
+    let saved = state.retained.as_ref().unwrap().producer.clone();
+    assert!(saved.producer.cursor.offset > field.work.identity.first_frame);
+
+    // Fresh battle Play must already use the field owner's latest history;
+    // zeroing it here would make a subsequent Pop's lineage incorrect.
+    let before_battle = state.current.as_ref().unwrap().checkpoint.clone();
+    let initial_battle = battle.work.checkpoint().producer_checkpoint()?;
+    let expected_battle = continuation(
+        &battle.work,
+        &initial_battle,
+        &before_battle,
+        stream_header_gain(12500, 127),
+    )?;
+    let started = advance(
+        &mut state,
+        &admissions,
+        &[command(
+            5,
+            BgmSourceCommand::Play {
+                token: battle_token,
+                music: 25,
+                start_offset: 0,
+                resume: false,
+                ramp: 0,
+            },
+        )],
+    )?;
+    let reconstructed = started
+        .work_receipts
+        .iter()
+        .find(|row| row.kind == WorkReceiptKind::Reconstructed)
+        .unwrap();
+    assert_eq!(reconstructed.pcm_hash, Some(expected_battle.1));
+    assert_eq!(
+        state
+            .current
+            .as_ref()
+            .unwrap()
+            .checkpoint
+            .synthesis
+            .channels,
+        expected_battle.2.synthesis.channels
+    );
+    assert_eq!(state.retained.as_ref().unwrap().producer, saved);
+    for _ in 0..39 {
+        advance(&mut state, &admissions, &[])?;
+    }
+    advance(
+        &mut state,
+        &admissions,
+        &[command(
+            6,
+            BgmSourceCommand::Stop {
+                token: battle_token,
+                handle: 1,
+                fade: 0,
+            },
+        )],
+    )?;
+    advance(&mut state, &admissions, &[])?;
+    assert_eq!(state.current.as_ref().unwrap().handle, 0);
+    let live = state.current.as_ref().unwrap().checkpoint.clone();
+    assert_ne!(live.identity, saved.identity);
+    assert_ne!(live.synthesis.channels, before_battle.synthesis.channels);
+
+    // A foreign requested track must not consume the qualified saved source.
+    let rejected = state.execute(
+        &admissions,
+        &credit(state.last_credit_serial + 1, false),
+        &[command(
+            7,
+            BgmSourceCommand::Play {
+                token: resumed_token,
+                music: 25,
+                start_offset: 0,
+                resume: true,
+                ramp: 60,
+            },
+        )],
+        BgmWorkBudget::default(),
+    )?;
+    assert!(rejected.receipts.iter().any(
+        |row| matches!(&row.kind, BgmReceiptKind::Unsupported { reason }
+        if reason.contains("retained producer does not match"))
+    ));
+    assert_eq!(rejected.next.retained.as_ref().unwrap().producer, saved);
+    assert_eq!(
+        rejected.next.current.as_ref().unwrap().checkpoint.digest(),
+        live.digest()
+    );
+
+    let expected = continuation(&field.work, &saved, &live, stream_header_gain(12500, 2))?;
+    let wrong_restart = continuation(
+        &field.work,
+        &field.work.checkpoint().producer_checkpoint()?,
+        &live,
+        stream_header_gain(12500, 2),
+    )?;
+    assert_ne!(
+        expected.0, wrong_restart.0,
+        "Pop must not restart the field track"
+    );
+    let commands = [command(
+        7,
+        BgmSourceCommand::Play {
+            token: resumed_token,
+            music: 6,
+            start_offset: 0,
+            resume: true,
+            ramp: 60,
+        },
+    )];
+    let mut cold = state.clone();
+    cold.current.as_mut().unwrap().checkpoint.ring = live.ring.as_ref().to_vec().into();
+    let pop = advance(&mut state, &admissions, &commands)?;
+    let replay = advance(&mut cold, &cold_admissions, &commands)?;
+    assert_eq!(pop.next.digest(), replay.next.digest());
+    assert_eq!(pop.work_receipts, replay.work_receipts);
+    assert_eq!(pop.receipts, replay.receipts);
+    assert_eq!(pop.output, replay.output);
+    assert!(
+        pop.receipts
+            .iter()
+            .any(|row| matches!(row.kind, BgmReceiptKind::PlayReply { handle: 1 }))
+    );
+    let reconstructed = pop
+        .work_receipts
+        .iter()
+        .find(|row| row.kind == WorkReceiptKind::Reconstructed)
+        .unwrap();
+    assert_eq!(reconstructed.sequence, Some(expected.0));
+    assert_eq!(reconstructed.pcm_hash, Some(expected.1));
+    let owner = state.current.as_ref().unwrap();
+    assert_eq!(owner.descriptor.as_ref(), field.descriptor.as_ref());
+    assert_eq!(owner.token, resumed_token);
+    assert_eq!(
+        owner.checkpoint.synthesis.channels,
+        expected.2.synthesis.channels
+    );
+    assert_eq!(owner.checkpoint.arithmetic, expected.3.snapshot());
+    assert!(owner.checkpoint.source_frames_read >= live.source_frames_read);
+    assert!(owner.checkpoint.next_receipt > live.next_receipt);
+    assert!(
+        state.retained.is_none(),
+        "native successful Pop consumes one Push"
+    );
+    assert_eq!(state.controls.played_counter, 0);
+    assert_eq!(state.controls.ramp.current(), 2);
+    assert_eq!(state.controls.ramp.snapshot().duration, 60);
+
+    let mut audible = false;
+    for _ in 0..64 {
+        let step = advance(&mut state, &admissions, &[])?;
+        let replay = advance(&mut cold, &cold_admissions, &[])?;
+        assert_eq!(step.next.digest(), replay.next.digest());
+        assert_eq!(step.work_receipts, replay.work_receipts);
+        assert_eq!(step.receipts, replay.receipts);
+        assert_eq!(step.output, replay.output);
+        audible |= step
+            .output
+            .iter()
+            .flat_map(|span| span.pcm.iter())
+            .flatten()
+            .any(|sample| *sample != 0);
+        for span in step.output {
+            assert_eq!(span.source_identity, field.descriptor.identity);
+            assert_eq!(span.token, resumed_token);
+        }
+    }
+    assert!(
+        audible,
+        "different-source Pop must deliver resumed actual source PCM"
+    );
+    assert_eq!(state.controls.ramp.current(), 127);
+    assert!(!state.controls.ramp.running());
+    Ok(())
+}

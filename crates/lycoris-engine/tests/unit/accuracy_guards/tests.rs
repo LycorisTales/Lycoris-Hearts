@@ -68,6 +68,44 @@ fn native_noop_classification_is_form_specific() {
 }
 
 #[test]
+fn persistence_zero_control_uses_the_native_cursor_and_aa_still_requires_its_owner() {
+    let mut world = crate::world::World::new(
+        lycoris_core::GameBuild::Usa,
+        crate::world::PlaybackPolicy::default(),
+    );
+    let noop = command(
+        0x68,
+        0x22,
+        &[0, 0x3e4c_cccd, 0x43c8_0000, 0, 0xc248_0000, 0],
+    );
+    assert!(known_native_noop(&noop));
+    assert_eq!(command_gap(&noop), None);
+    assert_eq!(command_gap_in_world(&noop, &world, (0, 0)), None);
+    let combined = command(0x68, 3, &[0.5f32.to_bits(), u32::MAX, 0]);
+    assert!(!known_native_noop(&combined));
+    assert_eq!(
+        command_gap_in_world(&combined, &world, (0, 0)).map(|gap| gap.0),
+        Some("CB10d")
+    );
+    world
+        .global_visual
+        .install_virtual_gs(crate::world::global_visual::ORDINARY_USA_VIRTUAL_GS)
+        .unwrap();
+    assert_eq!(command_gap_in_world(&combined, &world, (0, 0)), None);
+    for active in [
+        command(0x68, 2, &[0x100]),
+        command(0x68, 3, &[0, 0, 0x100]),
+        command(0x68, 2, &[]),
+    ] {
+        assert!(!known_native_noop(&active));
+        assert_eq!(
+            command_gap_in_world(&active, &world, (0, 0)).map(|gap| gap.0),
+            Some("CB10d")
+        );
+    }
+}
+
+#[test]
 fn implemented_and_native_noop_forms_are_not_blocked() {
     for command in [
         command(0x24, 0x40, &[1, 0x3f80_0000]), // sub-animation speed
@@ -118,7 +156,7 @@ fn actor_guard_requires_a_live_resolved_target() {
 }
 
 #[test]
-fn owned_fall_commands_reach_stateful_consumer_while_connect_remains_guarded() {
+fn owned_fall_and_connect_commands_reach_their_stateful_consumers() {
     let mut world = crate::world::World::new(
         lycoris_core::GameBuild::Usa,
         crate::world::PlaybackPolicy::default(),
@@ -158,7 +196,7 @@ fn owned_fall_commands_reach_stateful_consumer_while_connect_remains_guarded() {
         }
         assert_eq!(
             command_gap_in_world(&command(0x2a, 0x40, &[0]), &world, (7, 0)),
-            Some(("AM02", "unowned connect controller"))
+            None
         );
     }
 }

@@ -12,14 +12,15 @@
 // hide that a game camera's unequal W made default perspective interpolation
 // wrong. Add and Subtract quantize their source contributions before hardware
 // blending. Alpha reads the preceding destination through fs_feedback and
-// performs its signed GS shift before adding D. The historical As/128 target
-// alpha convention is retained for the existing downstream effect consumers.
+// performs its signed GS shift before adding D. All four framebuffer channels
+// store native bytes/255; As/128 remains only the RGB blending multiplier.
 
 struct Camera {
     clip_rows: array<vec4<f32>, 4>,
     view_rows: array<vec4<f32>, 4>,
     fog: vec4<f32>,
     fog_colour: vec4<f32>,
+    // xyz eye; w native camera far plane (0 for inspection).
     eye_world: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -48,6 +49,9 @@ const FLAG_GS_ADD_TRUNCATE: u32 = 32u;
 const FLAG_GS_SUBTRACT_CEIL: u32 = 64u;
 // Program 3 emits GS POINT. Host triangles cover its one native raster pixel.
 const FLAG_PARTICLE_POINT: u32 = 128u;
+// USA20E878..884 extracts node+59D bit1 into renderer FBA_1. This affects
+// the written alpha byte after pixel tests and RGB blending, never their As.
+const FLAG_FRAMEBUFFER_ALPHA: u32 = 256u;
 
 // 128 is the GS 1.0. 255 is the byte ceiling every stage clamps to.
 const GS_ONE: f32 = 128.0;
@@ -70,6 +74,7 @@ struct VertexOutput {
     // before dividing ST by Q. Keeping this separate prevents clip.w's ordinary
     // perspective interpolation from replacing the sphere shader's own Q.
     @location(4) @interpolate(linear) sphere_stq: vec3<f32>,
+    @location(5) view_depth: f32,
 }
 
 @vertex
@@ -96,6 +101,7 @@ fn vs_main(
         output.clip.y = (1.0 - corner.y) * output.clip.w;
     }
 
+    output.view_depth = dot(camera.view_rows[2], v);
     output.colour = vec4<f32>(colour);
     output.uv = uv;
     output.sphere_stq = vec3<f32>(uv, 1.0);
@@ -141,6 +147,11 @@ fn resolved_texture_coordinate(input: VertexOutput) -> vec2<f32> {
 
 // Source colour and alpha after texture, fog, and tests, still in GS bytes.
 fn shade_fragment(input: VertexOutput) -> vec4<f32> {
+    // Cameras share native 24-bit GS Z, while each retains its own far plane.
+    // Perspective-interpolated view Z preserves that clipping boundary.
+    if camera.eye_world.w > 0.0 && input.view_depth > camera.eye_world.w {
+        discard;
+    }
     let cf = input.colour;
     var rgb: vec3<f32>;
     var alpha_byte: f32;
@@ -179,10 +190,16 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
     return vec4(rgb, alpha_byte);
 }
 
+fn framebuffer_alpha(source_alpha: f32, flags: u32) -> f32 {
+    var byte = u32(source_alpha);
+    if (flags & FLAG_FRAMEBUFFER_ALPHA) != 0u { byte |= 128u; }
+    return f32(byte) / GS_MAX;
+}
+
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let source = shade_fragment(input);
-    // Existing target-alpha convention; RGB Alpha uses fs_feedback below.
+    // Source alpha is the RGB coefficient, independent of the stored byte.
     let source_alpha = source.a / GS_ONE;
     var out_rgb = source.rgb / GS_MAX;
     if (input.flags & FLAG_PREMULTIPLY) != 0u {
@@ -199,7 +216,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             out_rgb = out_rgb * source_alpha;
         }
     }
-    return vec4(out_rgb, source_alpha);
+    return vec4(out_rgb, framebuffer_alpha(source.a, input.flags));
 }
 
 @fragment
@@ -213,5 +230,5 @@ fn fs_feedback(input: VertexOutput GS_SAMPLE_PARAM) -> @location(0) vec4<f32> {
     let alpha = i32(source.a);
     let product = (cs - cd) * vec3<i32>(alpha);
     let rgb = clamp((product >> vec3<u32>(7u)) + cd, vec3<i32>(0), vec3<i32>(255));
-    return vec4(vec3<f32>(rgb) / GS_MAX, source.a / GS_ONE);
+    return vec4(vec3<f32>(rgb) / GS_MAX, framebuffer_alpha(source.a, input.flags));
 }

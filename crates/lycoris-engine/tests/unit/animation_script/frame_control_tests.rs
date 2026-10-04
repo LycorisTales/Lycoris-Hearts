@@ -13,6 +13,23 @@ use crate::{
     world::PlaybackPolicy,
 };
 use std::sync::Arc;
+/// Full Run has consumed Character+10. Preserve the numerical motion check
+/// through applied local travel, and independently require pending consumption.
+fn applied_root_step(actor: &crate::actors::Actor, before: [f32; 3]) -> [f32; 3] {
+    assert_eq!(
+        actor.animation.root_delta, [0.0; 3],
+        "Reflect consumed the pending step"
+    );
+    assert!(!actor.animation.root_delta_world_space);
+    assert!(!actor.animation.root_delta_native_frame);
+    assert!(
+        actor.render.differential_motion,
+        "fixture admits applied translation"
+    );
+    let after = actor.local_position().as_array();
+    std::array::from_fn(|lane| after[lane] - before[lane])
+}
+
 struct Samples {
     payload: Option<Arc<[u8]>>,
     frames: Vec<f32>,
@@ -113,6 +130,7 @@ fn fixture() -> io::Result<(World, ActorId, Interpreter)> {
     };
     let actor = world.actors.get_mut(id).unwrap();
     actor.data_attached = true;
+    actor.render.differential_motion = true;
     actor.anim.set_data_attached();
     actor.set_animation_slot(3, 5122);
     actor.animation.direct_motion_count = 1;
@@ -262,9 +280,10 @@ fn fractional_loop_samples_endpoint_reset_and_overshoot_with_world_restore() -> 
         assets.frames.clear();
         let mut trace = Vec::new();
         for run in 0..6 {
+            let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
             world.run_actors(&mut assets, 1.0)?;
             let actor = world.actors.get(id).unwrap();
-            assert_eq!(actor.animation.root_delta, [1.0, 0.0, 0.0]);
+            assert_eq!(applied_root_step(actor, before_root_step), [1.0, 0.0, 0.0]);
             if run == 0 {
                 assert_eq!(
                     assets.frames,
@@ -377,12 +396,13 @@ fn queued_successor_samples_nonzero_start_without_carrying_overshoot_and_restore
             saved.restore(&mut world)?;
         }
         assets.frames.clear();
+        let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
         world.run_actors(&mut assets, 1.0)?;
         let actor = world.actors.get(id).unwrap();
         assert_eq!(assets.frames, [2.5, 3.0, 3.0]);
         assert_eq!(actor.anim.counter(), 3.0);
         assert_eq!(
-            actor.animation.root_delta,
+            applied_root_step(actor, before_root_step),
             [0.5, 0.0, 0.0],
             "queued arm2 retains outgoing half-frame but carries no incoming overshoot"
         );
@@ -678,6 +698,7 @@ fn queued_successor_waits_for_finite_repeats_and_restores_mid_lap() -> io::Resul
         }
         let mut trace = Vec::new();
         for run in 3..=8 {
+            let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
             world.run_actors(&mut assets, 1.0)?;
             let actor = world.actors.get(id).unwrap();
             let index = actor.anim.running().unwrap().index;
@@ -687,7 +708,7 @@ fn queued_successor_waits_for_finite_repeats_and_restores_mid_lap() -> io::Resul
                 "three2.5-frame laps must precede ordinary succession"
             );
             assert_eq!(
-                actor.animation.root_delta,
+                applied_root_step(actor, before_root_step),
                 [if run < 8 { 1.0 } else { 0.5 }, 0.0, 0.0]
             );
             assert_eq!(actor.anim.parked(), usize::from(run < 8));
@@ -736,10 +757,11 @@ fn controller_reentry_preserves_multiple_laps_in_one_run_and_restores() -> io::R
             saved.restore(&mut world)?;
         }
         assets.frames.clear();
+        let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
         world.run_actors(&mut assets, 6.0)?;
         let actor = world.actors.get(id).unwrap();
         assert_eq!(actor.anim.counter(), 1.0);
-        assert_eq!(actor.animation.root_delta, [6.0, 0.0, 0.0]);
+        assert_eq!(applied_root_step(actor, before_root_step), [6.0, 0.0, 0.0]);
         assert_eq!(assets.frames, [2.5, 0.0, 2.5, 0.0, 1.0]);
         traces.push((
             actor.local_position(),
@@ -787,6 +809,7 @@ fn interpreter_reentry_preserves_laps_and_seeks_before_one_publication() -> io::
             interpreter.restore_slots(slots.clone())?;
         }
         assets.frames.clear();
+        let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
         world.run_actors_with_scripts(&mut assets, 6.0, Some(&mut interpreter))?;
         let actor = world.actors.get(id).unwrap();
         assert_eq!(actor.anim.counter(), 1.0);
@@ -795,7 +818,7 @@ fn interpreter_reentry_preserves_laps_and_seeks_before_one_publication() -> io::
             2.0,
             "private seek callback executed"
         );
-        assert_eq!(actor.animation.root_delta, [6.0, 0.0, 0.0]);
+        assert_eq!(applied_root_step(actor, before_root_step), [6.0, 0.0, 0.0]);
         assert_eq!(actor.animation.pose.frame(), 1.0);
         assert_eq!(assets.frames, [2.5, 0.0, 2.5, 0.0, 1.0]);
         assert_eq!(actor.animation.script.reset, actor.animation.script_reset);
@@ -878,6 +901,7 @@ fn outgoing_markers_use_each_lap_endpoint_before_transition_and_restore() -> io:
             interpreter.restore_slots(slots.clone())?;
         }
         assets.frames.clear();
+        let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
         world.run_actors_with_scripts(&mut assets, 6.0, Some(&mut interpreter))?;
         let actor = world.actors.get(id).unwrap();
         assert_eq!(
@@ -892,7 +916,7 @@ fn outgoing_markers_use_each_lap_endpoint_before_transition_and_restore() -> io:
         );
         assert_eq!(actor.animation.script.next_frame, 2);
         assert_eq!(actor.animation.script.previous, 1.0);
-        assert_eq!(actor.animation.root_delta, [6.0, 0.0, 0.0]);
+        assert_eq!(applied_root_step(actor, before_root_step), [6.0, 0.0, 0.0]);
         assert_eq!(assets.frames, [2.5, 0.0, 2.5, 0.0, 1.0]);
         traces.push((
             actor.animation.script.clone(),
@@ -1051,17 +1075,19 @@ fn command24_frame_seek_runs_private_markers_before_pose_and_restores() -> io::R
             interpreter.restore_slots(slots.clone())?;
         }
         assets.frames.clear();
+        let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
         world.run_actors_with_scripts(&mut assets, 1.0, Some(&mut interpreter))?;
         let actor = world.actors.get(id).unwrap();
         assert_eq!(actor.anim.counter(), 10.0);
         assert_eq!(actor.anim.play_speed(), 2.0);
         assert!(!actor.anim.frame_pending());
-        assert_eq!(actor.animation.root_delta, [0.0; 3]);
+        assert_eq!(applied_root_step(actor, before_root_step), [0.0; 3]);
         assert_eq!(assets.frames, vec![10.0, 10.0]);
+        let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
         world.run_actors_with_scripts(&mut assets, 1.0, Some(&mut interpreter))?;
         assert_eq!(world.actors.get(id).unwrap().anim.counter(), 12.0);
         assert_eq!(
-            world.actors.get(id).unwrap().animation.root_delta,
+            applied_root_step(world.actors.get(id).unwrap(), before_root_step),
             [2.0, 0.0, 0.0]
         );
         world.execute(&mut assets, command(5.0))?;
@@ -1110,9 +1136,13 @@ fn controller_only_seek_retains_request_under_gates_and_requires_private_interpr
     assert!(world.actors.get(id).unwrap().anim.frame_pending());
     assert!(assets.frames.is_empty());
     world.actors.get_mut(id).unwrap().render.no_render = false;
+    let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
     world.run_actors(&mut assets, 1.0)?;
     assert_eq!(assets.frames, vec![7.5, 7.5]);
-    assert_eq!(world.actors.get(id).unwrap().animation.root_delta, [0.0; 3]);
+    assert_eq!(
+        applied_root_step(world.actors.get(id).unwrap(), before_root_step),
+        [0.0; 3]
+    );
     world.run_actors(&mut assets, 1.0)?;
     assert_eq!(world.actors.get(id).unwrap().anim.counter(), 8.5);
     world.execute(&mut assets, command(10.0))?;
@@ -1248,7 +1278,8 @@ fn private_stop_defers_controller_teardown_and_clears_queues_with_restore() -> i
 #[test]
 fn private_dispatch_error_clears_active_scope_and_retains_inspectable_cursor() -> io::Result<()> {
     let (mut world, id, mut interpreter) = fixture()?;
-    // An unowned background vibration retains the private dispatch cursor.
+    // The positive native Command4A setter requires all eight words. This
+    // malformed two-word source retains the private dispatch cursor.
     let words = [
         0x01445645u32,
         0,
@@ -1277,7 +1308,12 @@ fn private_dispatch_error_clears_active_scope_and_retains_inspectable_cursor() -
     world.execute(&mut assets, command(0.0))?;
     let slots = interpreter.slots_snapshot();
     let error = seek_current(&mut world, &mut assets, &mut interpreter, id, 1.0).unwrap_err();
-    assert!(error.to_string().contains("CB10b"));
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(
+        error
+            .to_string()
+            .contains("Command4A attribute/parameters are truncated")
+    );
     let actor = world.actors.get(id).unwrap();
     assert_eq!(
         actor.anim.flags() & crate::complement::running_flags::SCRIPT_ACTIVE,
@@ -1783,6 +1819,7 @@ fn recursive_cleanup_stop_uses_the_same_external_record() -> io::Result<()> {
 #[test]
 fn cleanup_failure_preserves_private_cursor_before_main_teardown() -> io::Result<()> {
     let (mut world, id, mut interpreter) = fixture()?;
+    // Cleanup reaches an explicitly truncated positive Command4A setter.
     let words = [
         0x01445645u32,
         0,
@@ -1813,7 +1850,12 @@ fn cleanup_failure_preserves_private_cursor_before_main_teardown() -> io::Result
     seek_current(&mut world, &mut assets, &mut interpreter, id, 1.0)?;
     let slots = interpreter.slots_snapshot();
     let error = stop_current(&mut world, &mut assets, &mut interpreter, id).unwrap_err();
-    assert!(error.to_string().contains("CB10b"));
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(
+        error
+            .to_string()
+            .contains("Command4A attribute/parameters are truncated")
+    );
     let actor = world.actors.get(id).unwrap();
     assert!(
         actor.animation.clip.is_some(),
@@ -2137,6 +2179,7 @@ fn finite_main_retires_after_final_motion_and_cleanup_with_restore() -> io::Resu
                 saved.restore(&mut world)?;
                 interpreter.restore_slots(slots.clone())?;
             }
+            let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
             world.run_actors_with_scripts(
                 &mut assets,
                 1.0,
@@ -2151,7 +2194,7 @@ fn finite_main_retires_after_final_motion_and_cleanup_with_restore() -> io::Resu
             assert!(actor.animation.clip.is_none());
             assert_eq!(actor.anim.counter(), 0.0);
             assert_eq!(
-                actor.animation.root_delta,
+                applied_root_step(actor, before_root_step),
                 [1.0, 0.0, 0.0],
                 "final publication survives retirement"
             );
@@ -2166,6 +2209,7 @@ fn finite_main_retires_after_final_motion_and_cleanup_with_restore() -> io::Resu
                 actor.animation.clone(),
                 world.seeded_digest("finite-tail".into()),
             ));
+            let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
             world.run_actors_with_scripts(
                 &mut assets,
                 1.0,
@@ -2177,7 +2221,7 @@ fn finite_main_retires_after_final_motion_and_cleanup_with_restore() -> io::Resu
             )?;
             let actor = world.actors.get(id).unwrap();
             assert_eq!(actor.anim.counter(), 1.0);
-            assert_eq!(actor.animation.root_delta, [0.0; 3]);
+            assert_eq!(applied_root_step(actor, before_root_step), [0.0; 3]);
             assert_eq!(actor.local_position().as_array(), [3.0, 0.0, 0.0]);
         }
         assert_eq!(traces[0], traces[1]);
@@ -2370,6 +2414,7 @@ fn arm2_frame_callback_keeps_queued_successor_and_initializes_its_script_with_re
                     interpreter.restore_slots(slots.clone())?;
                 }
                 assets.frames.clear();
+                let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
                 world.run_actors_with_scripts(&mut assets, 2.0, Some(&mut interpreter))?;
                 let actor = world.actors.get(id).unwrap();
                 assert_eq!(
@@ -2389,7 +2434,7 @@ fn arm2_frame_callback_keeps_queued_successor_and_initializes_its_script_with_re
                 );
                 assert_eq!(actor.animation.direct_motion_count, 1);
                 assert_eq!(actor.animation.motion_status, 2);
-                assert_eq!(actor.animation.root_delta, [1.5, 0.0, 0.0]);
+                assert_eq!(applied_root_step(actor, before_root_step), [1.5, 0.0, 0.0]);
                 assert_eq!(actor.animation.pose.frame(), 7.0);
                 assert_eq!(assets.frames, [2.5, 7.0, 7.0]);
                 traces.push((
@@ -2469,6 +2514,8 @@ fn arm2_mixed_frame_and_queue_callbacks_follow_live_head_and_restore() -> io::Re
                         interpreter.restore_slots(slots.clone())?;
                     }
                     assets.frames.clear();
+                    let before_root_step =
+                        world.actors.get(id).unwrap().local_position().as_array();
                     world.run_actors_with_scripts(&mut assets, 2.0, Some(&mut interpreter))?;
                     let actor = world.actors.get(id).unwrap();
                     let (index, start, count) = if callback_replace {
@@ -2494,7 +2541,7 @@ fn arm2_mixed_frame_and_queue_callbacks_follow_live_head_and_restore() -> io::Re
                     if !callback_replace {
                         assert_eq!(actor.anim.next_parked().unwrap().index, 4);
                     }
-                    assert_eq!(actor.animation.root_delta, [1.5, 0.0, 0.0]);
+                    assert_eq!(applied_root_step(actor, before_root_step), [1.5, 0.0, 0.0]);
                     assert_eq!(assets.frames, [2.5, start, start]);
                     traces.push((
                         actor.animation.script.clone(),
@@ -2707,6 +2754,7 @@ fn mixed_frame_seek_rereads_queue_written_by_seek_callback() -> io::Result<()> {
                 interpreter.restore_slots(slots.clone())?;
             }
             assets.frames.clear();
+            let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
             world.run_actors_with_scripts(&mut assets, 1.5, Some(&mut interpreter))?;
             let actor = world.actors.get(id).unwrap();
             assert_eq!(actor.anim.running().unwrap().index, 2);
@@ -2724,7 +2772,7 @@ fn mixed_frame_seek_rereads_queue_written_by_seek_callback() -> io::Result<()> {
                 actor.animation.direct_motion_count,
                 if replacing { 1 } else { 3 }
             );
-            assert_eq!(actor.animation.root_delta, [1.5, 0.0, 0.0]);
+            assert_eq!(applied_root_step(actor, before_root_step), [1.5, 0.0, 0.0]);
             if replacing {
                 assert_eq!(assets.frames, [3.5, 4.0, 0.0, 0.0]);
             } else {
@@ -2803,6 +2851,7 @@ fn outgoing_frame_callback_preserves_travel_and_cancels_natural_boundary_with_re
                 interpreter.restore_slots(slots.clone())?;
             }
             assets.frames.clear();
+            let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
             world.run_actors_with_scripts(&mut assets, 1.5, Some(&mut interpreter))?;
             let actor = world.actors.get(id).unwrap();
             let endpoint = 3.5f32.min(end);
@@ -2839,7 +2888,10 @@ fn outgoing_frame_callback_preserves_travel_and_cancels_natural_boundary_with_re
             }
             assert_eq!(actor.animation.script.next_frame, 3);
             assert_eq!(actor.animation.script.previous, 1.0);
-            assert_eq!(actor.animation.root_delta, [endpoint - 2.0, 0.0, 0.0]);
+            assert_eq!(
+                applied_root_step(actor, before_root_step),
+                [endpoint - 2.0, 0.0, 0.0]
+            );
             assert_eq!(assets.frames, [endpoint, 1.0, 1.0]);
             traces.push((
                 actor.animation.script.clone(),
@@ -3085,6 +3137,7 @@ fn marker_ring_callbacks_preserve_phase_and_restore() -> io::Result<()> {
                 interpreter.restore_slots(slots.clone())?;
             }
             assets.frames.clear();
+            let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
             world.run_actors_with_scripts(&mut assets, 1.5, Some(&mut interpreter))?;
             let actor = world.actors.get(id).unwrap();
             assert_eq!(
@@ -3093,7 +3146,10 @@ fn marker_ring_callbacks_preserve_phase_and_restore() -> io::Result<()> {
             );
             assert_eq!(actor.anim.counter(), expected_counter);
             assert_eq!(actor.animation.pose.frame(), expected_counter);
-            assert_eq!(actor.animation.root_delta, [expected_delta, 0.0, 0.0]);
+            assert_eq!(
+                applied_root_step(actor, before_root_step),
+                [expected_delta, 0.0, 0.0]
+            );
             assert_eq!(actor.anim.parked(), usize::from(!switches));
             assert_eq!(
                 actor.animation.direct_motion_count,
@@ -3203,13 +3259,14 @@ fn full_list_retirement_keeps_endpoint_then_counter_float_order_and_restores() -
             interpreter.restore_slots(slots.clone())?;
         }
         assets.0.frames.clear();
+        let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
         world.run_actors_with_scripts(&mut assets, 1.5, Some(&mut interpreter))?;
         let actor = world.actors.get(id).unwrap();
         assert_eq!(assets.0.frames, [3.0, 3.5]);
         assert_eq!(actor.animation.pose.frame(), 3.5);
         // Native (endpoint-previous)+(counter-endpoint) rounds to zero;
         // collapsing it to counter-previous would incorrectly produce1.
-        assert_eq!(actor.animation.root_delta, [0.0, 0.0, 0.0]);
+        assert_eq!(applied_root_step(actor, before_root_step), [0.0, 0.0, 0.0]);
         assert!(actor.anim.running().is_none());
         traces.push(world.seeded_digest("full-list-retirement".into()));
     }
@@ -3278,11 +3335,12 @@ fn beyond_end_marker_seek_publishes_live_frame_without_backwards_root_travel() -
                 interpreter.restore_slots(slots.clone())?;
             }
             assets.frames.clear();
+            let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
             world.run_actors_with_scripts(&mut assets, 1.5, Some(&mut interpreter))?;
             let actor = world.actors.get(id).unwrap();
             assert_eq!(actor.anim.counter(), 5.0);
             assert_eq!(actor.animation.pose.frame(), 5.0);
-            assert_eq!(actor.animation.root_delta, [1.0, 0.0, 0.0]);
+            assert_eq!(applied_root_step(actor, before_root_step), [1.0, 0.0, 0.0]);
             assert_eq!(assets.frames, [3.0, 5.0, 5.0]);
             assert_eq!(actor.anim.remaining_repeats(), Some(repeats));
             assert!(!actor.anim.frame_pending());

@@ -138,13 +138,13 @@ fn selector_5_follows_authored_command_16_and_restored_preparation() -> std::io:
             },
             command: DecodedCommand {
                 offset: 0,
-                header: 0x0216,
+                header: 0x8000_0616,
                 opcode: 0x16,
                 argument: 0,
-                operand_count: 2,
+                operand_count: 6,
                 keep_going: true,
 
-                operands: vec![0x001c_016e, option],
+                operands: vec![0x001c_016e, option, 0, 0, 0, 0],
             },
         })
     }

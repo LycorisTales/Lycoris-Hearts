@@ -832,7 +832,13 @@ fn command_2a_mode_four_builds_the_connect_record() -> io::Result<()> {
     assert!(!record.reset);
     assert_eq!(record.params, ConnectParams::init());
     assert_eq!(record.written, ConnectWrites::default());
-    assert!(mutation.unimplemented().next().is_some());
+    assert!(mutation.unimplemented().next().is_none());
+    assert_eq!(
+        first_call(&mutation)?,
+        Call::MoveConnect {
+            request: record.clone()
+        }
+    );
 
     // Type 2, control: target selector 1 (an inline character word), name
     // selector 0, capture offset (bit 4), angle lanes (bits 5 and 6), rate
@@ -897,7 +903,13 @@ fn command_2a_mode_four_builds_the_connect_record() -> io::Result<()> {
     assert_eq!(record.rotate, ConnectRotate::Target);
     // Tail 2 stores one; tail 1 stores zero and tail 0 stores nothing.
     assert_eq!(record.params.field_152, 1);
-    assert!(mutation.unimplemented().next().is_some());
+    assert!(mutation.unimplemented().next().is_none());
+    assert_eq!(
+        first_call(&mutation)?,
+        Call::MoveConnect {
+            request: record.clone()
+        }
+    );
 
     // `0xFF` skips the target but keeps everything after it.
     let mutation = run(0x2a, 0x40, &[((3u32 << 12) << 16) | 0xFF], &live)?;
@@ -2157,16 +2169,8 @@ fn command_32_play_arms_take_five_channel_groups() -> io::Result<()> {
         }),
     ];
     assert_eq!(actions, expected);
-    let open = first_open(&mutation)?;
-    assert_eq!(
-        open.mode,
-        SubMode::Operand {
-            word: 0,
-            shift: 0,
-            mask: 0x7_FFFF,
-            value: word0 & 0x7_FFFF,
-        }
-    );
+    assert!(mutation.unimplemented().next().is_none());
+    assert!(matches!(first_call(&mutation)?, Call::AutoRate { .. }));
 
     let mutation = run(0x32, 0x08, &[0xF000_0040, 10, bits(0.5)], &live)?;
     assert_eq!(mutation.words_consumed, 3);
@@ -2272,7 +2276,8 @@ fn command_32_stop_arms_cross_the_two_mode_fields() -> io::Result<()> {
             }),
         ]
     );
-    assert!(mutation.unimplemented().next().is_some());
+    assert!(mutation.unimplemented().next().is_none());
+    assert!(matches!(first_call(&mutation)?, Call::AutoRate { .. }));
 
     // No stop bit at all: no record and nothing reported.
     let mutation = run(0x32, 0x00, &[0, 0xFFFF_FFFF], &live)?;
@@ -2681,17 +2686,18 @@ fn command_37_creates_a_tail_object() -> io::Result<()> {
             },
         ]
     );
-    let open = first_open(&mutation)?;
-    assert_eq!(open.opcode, 0x37);
-    assert_eq!(
-        open.mode,
-        SubMode::Operand {
-            word: 0,
-            shift: 16,
-            mask: 0xFF,
-            value: 1,
-        }
-    );
+    let Call::ChrEffect {
+        actor: called_actor,
+        actions: called_actions,
+    } = first_call(&mutation)?
+    else {
+        return Err(io::Error::other(
+            "tail create did not reach its ordered World owner",
+        ));
+    };
+    assert_eq!(called_actor, actor);
+    assert_eq!(called_actions, actions);
+    assert!(mutation.unimplemented().next().is_none());
 
     let mutation = run(0x37, 0x22, &operands, &live)?;
     assert_eq!(mutation.words_consumed, 9);
@@ -2765,7 +2771,18 @@ fn command_37_tail_subs_share_the_settings_word() -> io::Result<()> {
             settings: expected,
         });
         assert_eq!(actions, wanted);
-        assert!(mutation.unimplemented().next().is_some());
+        let Call::ChrEffect {
+            actor,
+            actions: called_actions,
+        } = first_call(&mutation)?
+        else {
+            return Err(io::Error::other(
+                "tail settings did not reach its ordered World owner",
+            ));
+        };
+        assert_eq!(actor, target(3, 7, 0));
+        assert_eq!(called_actions, wanted);
+        assert!(mutation.unimplemented().next().is_none());
     }
 
     // Sub 4 has no arm: no settings word, no record.
@@ -2928,16 +2945,18 @@ fn command_37_family_ff_sets_the_second_record_flag() -> io::Result<()> {
             return Err(io::Error::other("expected a chr-effect request"));
         };
         assert_eq!(actions, vec![ChrEffect::SetSecondRecordFlag { value }]);
-        let open = first_open(&mutation)?;
-        assert_eq!(
-            open.mode,
-            SubMode::Operand {
-                word: 0,
-                shift: 16,
-                mask: 0xFF,
-                value: 0xFF,
-            }
-        );
+        let Call::ChrEffect {
+            actor,
+            actions: called_actions,
+        } = first_call(&mutation)?
+        else {
+            return Err(io::Error::other(
+                "ground flag did not reach its ordered World owner",
+            ));
+        };
+        assert_eq!(actor, target(3, 7, 0));
+        assert_eq!(called_actions, actions);
+        assert!(mutation.unimplemented().next().is_none());
     }
     for sub in [0u32, 3] {
         let mutation = run(0x37, 0x00, &[(sub << 24) | 0x00FF_0042], &live)?;
@@ -3205,9 +3224,9 @@ fn command_3a_index_four_and_up_does_nothing() -> io::Result<()> {
 #[test]
 fn command_a0_mode_one_reads_four_fall_parameters() -> io::Result<()> {
     let live = one();
-    let operands = [0xDEAD_BEEF, bits(1.0), bits(2.0), bits(3.0), bits(4.0)];
+    let operands = [bits(1.0), bits(2.0), bits(3.0), bits(4.0)];
     let mutation = run(0xa0, 0x01, &operands, &live)?;
-    assert_eq!(mutation.words_consumed, 5);
+    assert_eq!(mutation.words_consumed, 4);
     assert_eq!(
         first_request(&mutation)?,
         ActorRequest::FallControl {
@@ -3303,9 +3322,13 @@ fn command_a0_modes_four_and_five_drive_the_fall_control() -> io::Result<()> {
     );
     assert_eq!(mutation.unimplemented().count(), 0);
     let mutation = run(0xa0, 0x05, &[bits(7.5)], &without)?;
-    assert_eq!(mutation.words_consumed, 1);
+    assert_eq!(mutation.words_consumed, 0);
     assert_eq!(mutation.requests().count(), 0);
     assert!(mutation.effects.is_empty());
+    assert!(
+        run(0xa0, 0x05, &[], &without)?.effects.is_empty(),
+        "missing Move returns before reading the JumpDown speed"
+    );
     Ok(())
 }
 
@@ -3366,8 +3389,16 @@ fn command_a0_battle_arms_report_their_table_entry() -> io::Result<()> {
             }
         );
     }
-    // Entry 11's third word arrives only with both control bits set.
-    for (word0, words) in [(0u32, 2usize), (0x0200, 2), (0x0400, 2), (0x0600, 3)] {
+    // Source word bits24/25/26 govern subject/Volty/victim. The parameter
+    // alone consumes one word; only explicit identities add operand words.
+    for (word0, words) in [
+        (0u32, 1usize),
+        (0x0100_0000, 2),
+        (0x0400_0000, 1),
+        (0x0600_0000, 2),
+        (0x0700_0000, 3),
+        (0x0000_0700, 1),
+    ] {
         let mutation = run(0xa0, 11, &[word0, 0, 0], &live)?;
         assert_eq!(mutation.words_consumed, words);
         assert!(mutation.unimplemented().next().is_some());

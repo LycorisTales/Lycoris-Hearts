@@ -481,8 +481,8 @@ fn the_wgpu_clip_transform_follows_the_displacement_metric_conventions() -> io::
         ])
     };
 
-    // Straight down the view axis: the centre of the picture, at depth 0 when
-    // the point sits on the near plane and 1 on the far plane.
+    // Straight down the view axis: the centre of the picture. The ordinary
+    // camera uses GS 0..EFFFFF within the shared 0..FFFFFF depth domain.
     let forward = |distance: f32| [300. + distance, -120., 40.];
     let centre = pixel(forward(500.))?;
     assert!(
@@ -493,7 +493,9 @@ fn the_wgpu_clip_transform_follows_the_displacement_metric_conventions() -> io::
         (centre[1] - height / 2.).abs() < 1e-3,
         "y centre: {centre:?}"
     );
-    assert!(pixel(forward(camera.near()))?[2].abs() < 1e-5);
+    let native_near = (lycoris_render::view::GS_DEPTH_MAX - lycoris_render::view::GS_DEPTH_AT_NEAR)
+        / lycoris_render::view::GS_DEPTH_MAX;
+    assert!((pixel(forward(camera.near()))?[2] - native_near).abs() < 1e-5);
     assert!((pixel(forward(camera.far()))?[2] - 1.).abs() < 1e-5);
 
     // World +Y points down; image row zero is the top, so a point below the axis must appear lower.
@@ -978,5 +980,64 @@ fn the_16x9_savestates_move_the_lens_and_the_plane_and_nothing_else() -> io::Res
         (wide - 110.1388).abs() < 1e-3,
         "16:9 name anchor lands at display column 110.14, got {wide}"
     );
+    Ok(())
+}
+
+#[test]
+fn ordinary_subcamera_uses_qualified_startup_draw_window_and_shared_gs_depth() -> io::Result<()> {
+    use lycoris_render::view::{GS_DEPTH_MAX, ordinary_sub_camera};
+    let sub = ordinary_sub_camera([576, 416])?;
+    assert_eq!(
+        sub.world(),
+        &[
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, -320.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+    );
+    let state = sub.projection_state();
+    assert_eq!(state.angle_260.to_bits(), 0x3fc9_0fdb);
+    assert_eq!(state.ratio_27c.to_bits(), 0x3f84_1040);
+    assert_eq!(state.viewport_290, [1760.0, 1840.0, 100.0, 1.0]);
+    assert_eq!(state.viewport_2a0, [2336.0, 2256.0, 1800.0, 1.0]);
+    assert_eq!(state.field_274, 1.0);
+    assert_eq!(state.flag_3dd, 0);
+    assert_eq!(sub.placement().depth_3cc, 16_777_115.0);
+    assert_eq!(sub.placement().depth_3d0, GS_DEPTH_MAX);
+    assert_eq!(
+        sub.project_to_window([0.0; 3])?,
+        Some([2048.0, 2048.0, 320.0])
+    );
+    // Literal USA1EBE70 MULA / 1EBE7C MSUB, rounded as separate RTZ steps.
+    let screen = sub.screen_matrix()?;
+    assert_eq!(screen[2][2].to_bits(), 0x4b7f_ff94);
+    assert_eq!(screen[2][3].to_bits(), 0x4625_70f0);
+    let wgpu = sub.wgpu_projection()?;
+    assert_eq!(wgpu[2][2].to_bits(), 0x36d6_0001);
+    assert_eq!(wgpu[2][3].to_bits(), 0xba25_70f1);
+    let depth = |z: f32| (wgpu[2][2] * z + wgpu[2][3]) / z;
+    assert!(depth(100.0) >= 0.0);
+    assert!(depth(1800.0) < 0.000_007);
+    let main = GameCamera::new(
+        &recorded_state(0),
+        ScreenPlacement::default(),
+        &hand_built_world(),
+    )?;
+    let main_projection = main.wgpu_projection()?;
+    let main_near = (main_projection[2][2] * main.near() + main_projection[2][3]) / main.near();
+    assert!(depth(1800.0) < main_near);
+    let ordinary = GameCamera::new(
+        sub.projection_state(),
+        ScreenPlacement::default(),
+        sub.world(),
+    )?;
+    let ordinary_screen = ordinary.screen_matrix()?;
+    assert_eq!(ordinary_screen[2][2].to_bits(), 0xc961_e1e0);
+    assert_eq!(ordinary_screen[2][3].to_bits(), 0x4ec6_8786);
+    assert_eq!(ordinary.wgpu_projection()?[2][2].to_bits(), 0x3f87_0f0f);
+    assert_eq!(ordinary.wgpu_projection()?[2][3].to_bits(), 0xc2c6_8787);
+    assert!(ordinary_sub_camera([0, 416]).is_err());
+    assert!(ordinary_sub_camera([u16::MAX, 416]).is_err());
     Ok(())
 }

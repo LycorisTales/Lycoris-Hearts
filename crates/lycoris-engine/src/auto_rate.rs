@@ -680,6 +680,30 @@ impl CharaAutoRate {
             .any(|channel| channel.index == index && channel.ramp.is_some())
     }
 
+    /// USA270590/270620: IsWorking(kind, 0xFF, NULL, false) matches
+    /// the active record's low-byte class, across every index and object.
+    /// Retained renderer values after a record retires do not hold a wait.
+    #[must_use]
+    pub(crate) fn kind_is_working(&self, kind: u8) -> bool {
+        let local = match kind {
+            TRANSPARENT_KIND => self.colour.iter().any(|row| row.alpha_ramp.is_some()),
+            PALETTE_MORPH_KIND => self.channels.iter().any(|row| row.ramp.is_some()),
+            COLOUR_RATE_KIND => self.colour.iter().any(|row| row.ramp.is_some()),
+            SCALE_KIND => self.scale.iter().any(|row| row.ramp.is_some()),
+            VISIBILITY_KIND => self.visibility.iter().any(|row| row.ramp.is_some()),
+            _ => false,
+        };
+        local
+            || self.clone_records.iter().any(|row| match row.curve {
+                ClonedRateCurve::Transparency { .. } => kind == TRANSPARENT_KIND,
+                ClonedRateCurve::Palette { .. } => kind == PALETTE_MORPH_KIND,
+                ClonedRateCurve::Colour { .. } => kind == COLOUR_RATE_KIND,
+                ClonedRateCurve::Scale { .. } => kind == SCALE_KIND,
+                ClonedRateCurve::Visibility { .. } => kind == VISIBILITY_KIND,
+            })
+            || self.named.iter().any(|row| row.rates.kind_is_working(kind))
+    }
+
     pub fn play_colour_rate(
         &mut self,
         flags: u32,
@@ -1632,6 +1656,15 @@ impl CharaAutoRate {
                 .clone_records
                 .iter()
                 .any(|record| matches!(record.curve, ClonedRateCurve::Colour { .. }))
+    }
+    /// CAutoRateManager::IsWorking(kind/index, mask, NULL, false): a battle
+    /// colour controller polls RGB/alpha index one, independently of index
+    /// zero SAF writes and other live colour effects.
+    pub fn colour_index_is_working(&self, index: u32) -> bool {
+        self.colour_is_working(index)||self.transparency_is_working(index)
+            ||self.named.iter().any(|row|row.rates.colour_index_is_working(index))
+            ||self.clone_records.iter().any(|record|matches!(record.curve,
+                ClonedRateCurve::Colour{index:slot,..}|ClonedRateCurve::Transparency{index:slot,..} if slot==index))
     }
     fn colour_slot(&mut self, index: u32) -> Option<&mut ColourRateChannel> {
         let position = match self

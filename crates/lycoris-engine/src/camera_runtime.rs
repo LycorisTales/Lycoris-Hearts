@@ -33,7 +33,8 @@ pub const VIBRATION_NOISE_MULTIPLIER: u32 = 1_664_525;
 
 pub const VIBRATION_NOISE_INCREMENT: u32 = 0x3c6e_f35f;
 
-pub const VIBRATION_NOISE_STATE: u32 = 0x003b_0860;
+/// USA gdwFastRandomSeed, shared with particles and facial animation.
+pub const VIBRATION_NOISE_STATE: u32 = 0x0037_ede0;
 
 /// A row-major 4x4, `row · (x, y, z, 1)` — the same shape as
 /// `lycoris_assets::skin::MatrixRows`, which this crate cannot name.
@@ -658,6 +659,8 @@ pub struct CharacterCapture {
     pub offset_20: [f32; 4],
     /// `+0x30`, the captured posture quaternion.
     pub posture_30: [f32; 4],
+    /// Native +40: authored quaternion applied to the captured posture.
+    pub posture_offset_40: [f32; 4],
 }
 
 impl Default for CharacterCapture {
@@ -670,6 +673,7 @@ impl Default for CharacterCapture {
             position_10: [0.0; 4],
             offset_20: [0.0; 4],
             posture_30: [0.0, 0.0, 0.0, 1.0],
+            posture_offset_40: [0.0, 0.0, 0.0, 1.0],
         }
     }
 }
@@ -751,6 +755,16 @@ impl CharacterCapture {
             };
         }
 
+        if self.flags_04 & 0x80 != 0 {
+            // Calculate291790..2918BC: full source world rotation, followed
+            // by the native offset*source quaternion product and Normalize.
+            let posture = crate::dynamics::quaternion_from_matrix(&source.world);
+            self.posture_30 = crate::dynamics::normalize(crate::dynamics::quaternion_multiply(
+                self.posture_offset_40,
+                posture,
+            ));
+        }
+
         if self.flags_05 & 0x80 == 0 {
             self.life_0c -= sync_count;
         }
@@ -769,8 +783,11 @@ pub struct VibrationVector {
 
     pub mode: u8,
 
+    /// The retained third POSVIB_ATTR byte (`+0x06`).
+    pub reserved_06: u8,
+
     pub control: u8,
-    /// `+0x08`.
+    /// `+0x08`: frame life for mode0; raw signed integer bits otherwise.
     pub life: f32,
     /// `+0x0C`.
     pub phase: f32,
@@ -795,6 +812,7 @@ impl Default for VibrationVector {
         Self {
             attribute: 0,
             mode: 0,
+            reserved_06: 0,
             control: 0,
             life: 0.0,
             phase: 0.0,
@@ -823,18 +841,72 @@ impl VibrationNoise {
 }
 
 impl VibrationVector {
+    /// USA Command57/4A select the matching SetParam overload from attr byte1.
+    /// Mode1 preserves the integer operand; modes2/3 install a positive latch.
+    /// The unused byte and control byte remain part of the native four-byte word.
+    pub fn from_script_words(attribute: u32, life_raw: u32, parameters: [f32; 6]) -> Self {
+        let [attribute, mode, reserved_06, control] = attribute.to_le_bytes();
+        let [
+            frequency,
+            frequency_delta,
+            amplitude,
+            amplitude_delta,
+            noise_amplitude,
+            noise_threshold,
+        ] = parameters;
+        Self {
+            attribute,
+            mode,
+            reserved_06,
+            control,
+            life: f32::from_bits(if mode & 3 >= 2 { 1 } else { life_raw }),
+            phase: 0.0,
+            frequency: frequency.abs(),
+            frequency_delta,
+            amplitude,
+            amplitude_delta,
+            noise_amplitude: noise_amplitude.abs(),
+            noise_threshold: noise_threshold.abs(),
+            output: [0.0; 4],
+        }
+    }
+
+    pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        word(u32::from_le_bytes([
+            self.attribute,
+            self.mode,
+            self.reserved_06,
+            self.control,
+        ]));
+        for value in [
+            self.life,
+            self.phase,
+            self.frequency,
+            self.frequency_delta,
+            self.amplitude,
+            self.amplitude_delta,
+            self.noise_amplitude,
+            self.noise_threshold,
+        ]
+        .into_iter()
+        .chain(self.output)
+        {
+            word(value.to_bits());
+        }
+    }
+
     pub fn run(
         &mut self,
         sync_count: f32,
         noise: &mut VibrationNoise,
-        diagnostics: &mut Vec<CameraDiagnostic>,
+        _diagnostics: &mut Vec<CameraDiagnostic>,
     ) -> bool {
         self.output = [0.0; 4];
         if self.mode & 3 == 0 {
             if self.life <= 0.0 {
                 return false;
             }
-        } else if (self.life as i32) <= 0 {
+        } else if (self.life.to_bits() as i32) <= 0 {
             return false;
         }
 
@@ -850,7 +922,10 @@ impl VibrationVector {
         };
         self.phase += self.frequency * step;
         let previous_amplitude = self.amplitude;
-        if self.phase > period {
+        if matches!(
+            self.phase.partial_cmp(&period),
+            None | Some(std::cmp::Ordering::Greater)
+        ) {
             self.phase %= period;
             if self.attribute & 0x10 != 0 {
                 self.frequency += self.frequency_delta;
@@ -859,7 +934,7 @@ impl VibrationVector {
                 self.amplitude += self.amplitude_delta;
             }
             if self.mode & 3 == 1 {
-                self.life = ((self.life as i32) - 1) as f32;
+                self.life = f32::from_bits(self.life.to_bits().wrapping_sub(1));
             }
         }
         if self.attribute & 0x10 == 0 {
@@ -880,15 +955,18 @@ impl VibrationVector {
         let value = if self.life.to_bits() & 0x7fff_ffff == 0 {
             0.0
         } else {
-            diagnostics.push(CameraDiagnostic::TrigonometrySubstituted);
+            // The existing polynomial transcribes USA fast_sinf1E9220 and
+            // fast_cosf1E9060, which Run calls at2BE84C/2BE860.
+            let [cosine, sine] = crate::particles::math::fast_sincos(self.phase);
             let wave = if self.attribute & 0x80 != 0 {
-                self.phase.cos()
+                cosine
             } else {
-                self.phase.sin()
+                sine
             };
             let mut wave = wave;
             if self.noise_amplitude != 0.0 {
-                diagnostics.push(CameraDiagnostic::VibrationNoiseSeedRequired);
+                // The World lends the same gdwFastRandomSeed as particles,
+                // face animation and background vibration, in task order.
                 if noise.draw() < self.noise_threshold {
                     let kick = self.noise_amplitude * noise.draw();
                     if self.control & 0x80 != 0 {
@@ -940,21 +1018,83 @@ fn run_vibration_list(
 // Objects and lens
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SceneObject {
     pub position: [f32; 3],
     pub pivot: [f32; 4],
+    /// Native +D0 rotation/scale, without this object's pivot. A position-only
+    /// provider does not qualify this basis for use as a hierarchy parent.
+    pub basis: Option<[[f32; 3]; 3]>,
+    /// Native +40 scale retained when SetPosture replaces only +30.
+    pub scale: [f32; 3],
+}
+
+impl Default for SceneObject {
+    fn default() -> Self {
+        Self {
+            position: [0.0; 3],
+            pivot: [0.0, 0.0, 0.0, 1.0],
+            basis: Some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+            scale: [1.0; 3],
+        }
+    }
 }
 
 impl SceneObject {
     #[must_use]
     pub fn world_position(&self) -> [f32; 3] {
-        [
-            self.position[0] + self.pivot[0],
-            self.position[1] + self.pivot[1],
-            self.position[2] + self.pivot[2],
-        ]
+        match self.basis {
+            Some(basis) => std::array::from_fn(|row| {
+                ((self.pivot[0] * basis[row][0] + self.pivot[1] * basis[row][1])
+                    + self.pivot[2] * basis[row][2])
+                    + self.position[row]
+            }),
+            None => std::array::from_fn(|row| self.position[row] + self.pivot[row]),
+        }
     }
+
+    /// USA CHierarchicalObject::MakeMatrix1CEAF0 passes parent+D0, never
+    /// parent+90: the parent's pivot does not move a child's origin.
+    pub fn transform_child(&self, position: [f32; 3]) -> io::Result<[f32; 3]> {
+        let basis = self.basis.ok_or_else(|| {
+            unsupported("camera hierarchy parent has no qualified rotation/scale basis")
+        })?;
+        let world = std::array::from_fn(|row| {
+            ((position[0] * basis[row][0] + position[1] * basis[row][1])
+                + position[2] * basis[row][2])
+                + self.position[row]
+        });
+        if world.iter().all(|value| value.is_finite()) {
+            Ok(world)
+        } else {
+            Err(unsupported(
+                "camera hierarchy parent produced a nonfinite position",
+            ))
+        }
+    }
+
+    fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        for value in self.position.into_iter().chain(self.pivot) {
+            word(value.to_bits());
+        }
+        for value in self.scale {
+            word(value.to_bits());
+        }
+        word(u32::from(self.basis.is_some()));
+        if let Some(basis) = self.basis {
+            for value in basis.into_iter().flatten() {
+                word(value.to_bits());
+            }
+        }
+    }
+}
+
+/// Command51 retains an object pointer. Retargeting +14 changes the look-at
+/// object, while +208 keeps the former object until an explicit parent write.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CameraParent {
+    CurrentTarget,
+    RetainedTarget(SceneObject),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1430,12 +1570,15 @@ pub struct CameraSystem {
     slots: [Option<CameraRate>; 8],
     camera: SceneObject,
     target: SceneObject,
+    camera_parent: Option<CameraParent>,
     lens: CameraLens,
     capture: CharacterCapture,
     /// `+0xF0`. `0` snaps the target onto the captured position, `1` leaves it.
     target_coefficient: f32,
 
     coefficient_rate: Option<CameraRate>,
+    /// CCharacterCapture+0xA0's native vector interpolation owner.
+    capture_offset_rate: Option<CameraRate>,
 
     y_clamp: [f32; 2],
     camera_vibration: Vec<VibrationVector>,
@@ -1466,11 +1609,18 @@ impl Default for CameraSystem {
             field_0c: 10_000.0,
             slots: [const { None }; 8],
             camera: SceneObject::default(),
-            target: SceneObject::default(),
+            // InitBgCamera27AAB0..27AACC constructs its fallback target at
+            // (0, 0, 1000), with constructor identity rotation and scale.
+            target: SceneObject {
+                position: [0.0, 0.0, 1000.0],
+                ..SceneObject::default()
+            },
+            camera_parent: None,
             lens: CameraLens::default(),
             capture: CharacterCapture::default(),
             target_coefficient: 0.0,
             coefficient_rate: None,
+            capture_offset_rate: None,
             y_clamp: [f32::MIN, f32::MAX],
             camera_vibration: Vec::new(),
             target_vibration: Vec::new(),
@@ -1496,6 +1646,7 @@ impl CameraSystem {
         };
         self.slots.iter().flatten().map(rate_bytes).sum::<usize>()
             + self.coefficient_rate.as_ref().map_or(0, rate_bytes)
+            + self.capture_offset_rate.as_ref().map_or(0, rate_bytes)
             + self
                 .fog_colour_anim
                 .as_ref()
@@ -1617,6 +1768,71 @@ impl CameraSystem {
     pub fn target(&self) -> SceneObject {
         self.target
     }
+
+    #[must_use]
+    pub fn camera_has_parent(&self) -> bool {
+        self.camera_parent.is_some()
+    }
+
+    #[must_use]
+    pub fn camera_parent_follows_target(&self) -> bool {
+        self.camera_parent == Some(CameraParent::CurrentTarget)
+    }
+
+    pub fn camera_world_position(&self) -> io::Result<[f32; 3]> {
+        let local = self.camera.world_position();
+        match self.camera_parent {
+            None => Ok(local),
+            Some(CameraParent::CurrentTarget) => self.target.transform_child(local),
+            Some(CameraParent::RetainedTarget(parent)) => parent.transform_child(local),
+        }
+    }
+
+    /// USA Command51 modes14/15 at 2D76C8/2D76E8. This does not rewrite local
+    /// positions, release animation controllers, or alter the camera mode.
+    pub fn bind_camera_target(&mut self, bind: bool) -> io::Result<()> {
+        if bind {
+            self.target.transform_child(self.camera.world_position())?;
+            self.camera_parent = Some(CameraParent::CurrentTarget);
+        } else {
+            self.camera_parent = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn retained_camera_parent(&self) -> Option<SceneObject> {
+        match self.camera_parent {
+            Some(CameraParent::RetainedTarget(parent)) => Some(parent),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn update_retained_camera_parent(&mut self, parent: SceneObject) {
+        if matches!(self.camera_parent, Some(CameraParent::RetainedTarget(_))) {
+            self.camera_parent = Some(CameraParent::RetainedTarget(parent));
+        }
+    }
+
+    pub(crate) fn restore_parent_as_target(&mut self) {
+        if let Some(parent) = self.retained_camera_parent() {
+            self.target = parent;
+            self.camera_parent = Some(CameraParent::CurrentTarget);
+        }
+    }
+
+    pub(crate) fn fold_scene_parent_digest(&self, word: &mut dyn FnMut(u32)) {
+        word(0xca51_0208);
+        self.camera.fold_digest(word);
+        self.target.fold_digest(word);
+        match self.camera_parent {
+            None => word(0),
+            Some(CameraParent::CurrentTarget) => word(1),
+            Some(CameraParent::RetainedTarget(parent)) => {
+                word(2);
+                parent.fold_digest(word);
+            }
+        }
+    }
     #[must_use]
     pub fn capture(&self) -> &CharacterCapture {
         &self.capture
@@ -1658,6 +1874,10 @@ impl CameraSystem {
     // -- script entry points -------------------------------------------------
 
     pub fn select_camera(&mut self, lens: Option<CameraLens>, position: Option<[f32; 3]>) {
+        // USA SelectCamera27A1E8/27A200 clears both outgoing and incoming
+        // camera parents, including selection of the already active camera.
+        self.camera_parent = None;
+        self.camera.pivot = [0.0, 0.0, 0.0, 1.0];
         if let Some(lens) = lens {
             self.lens = lens;
         }
@@ -1674,6 +1894,28 @@ impl CameraSystem {
     }
 
     pub fn set_camera_target(&mut self, position: Option<[f32; 3]>) {
+        self.select_target_object(None, position, false);
+    }
+
+    pub(crate) fn set_camera_object(&mut self, object: SceneObject) {
+        self.camera = object;
+    }
+
+    pub(crate) fn select_target_object(
+        &mut self,
+        object: Option<SceneObject>,
+        position: Option<[f32; 3]>,
+        same_object: bool,
+    ) {
+        // SetCameraTarget27A0B4..27A0C8 clears the outgoing target's pivot.
+        // Its base matrix remains usable through the camera's retained parent.
+        self.target.pivot = [0.0, 0.0, 0.0, 1.0];
+        if !same_object && self.camera_parent_follows_target() {
+            self.camera_parent = Some(CameraParent::RetainedTarget(self.target));
+        }
+        if let Some(object) = object {
+            self.target = object;
+        }
         if let Some(position) = position {
             self.target.position = position;
         }
@@ -1723,6 +1965,7 @@ impl CameraSystem {
         let captured = self.capture_value(kind);
         if kind == MoveKind::TargetPosition {
             self.capture.reset();
+            self.capture_offset_rate = None;
             self.capture.flags_05 |= 0x20;
             self.set_camera_target_coefficient(1.0, 0.0);
         }
@@ -1815,8 +2058,26 @@ impl CameraSystem {
         self.lens.track_3de = bit2;
     }
 
+    /// Battle TaskEnd USA3D3360..3374 clears the two camera-manager
+    /// filtering bytes and their active-lens copies, retaining the track bit.
+    pub fn clear_battle_filter_flags(&mut self) {
+        self.flag_2c4 = false;
+        self.flag_2c5 = false;
+        self.lens.manager_3e0 = false;
+        self.lens.manager_3e1 = false;
+    }
+
+    /// GameModeChangeProc_Field USA2C4440..4444 resets the mode and
+    /// movement word before deleting its owned scene camera/target objects.
+    /// The independent capture/rate controllers are retained here.
+    pub fn clear_scene_process_state(&mut self) {
+        self.mode = CameraMode::None;
+        self.moving = 0;
+    }
+
     pub fn arm_capture(&mut self, coefficient: f32) {
         self.capture.reset();
+        self.capture_offset_rate = None;
         self.capture.flags_05 |= 0x20;
         if coefficient < 0.0 {
             self.capture.life_0c = 1.0;
@@ -1836,6 +2097,98 @@ impl CameraSystem {
         self.capture.flags_04 |= u8::from(rotate) << 6;
     }
 
+    /// Command55 USA2D6718..6768 stores Euler's quaternion at capture+40.
+    pub fn set_capture_posture(&mut self, euler: [f32; 3], alternate_product: bool) {
+        self.capture.enable_posture(true, true, true);
+        self.capture.posture_offset_40 = crate::dynamics::root_quaternion(euler);
+        self.capture.flags_05 = (self.capture.flags_05 & !8) | (u8::from(alternate_product) << 3);
+    }
+
+    /// USA290D90 uses two Hermite keys with zero tangent inputs and a +.1
+    /// end margin. An immediate write retains an already allocated owner.
+    pub fn set_capture_offset_over_time(
+        &mut self,
+        offset: [f32; 3],
+        duration: f32,
+        rotate: bool,
+    ) -> io::Result<()> {
+        if !duration.is_finite() || duration < 0.0 || !offset.into_iter().all(f32::is_finite) {
+            return Err(unsupported("invalid capture position interpolation"));
+        }
+        if duration == 0.0 {
+            self.set_capture_offset(offset, rotate);
+            return Ok(());
+        }
+        let from = std::array::from_fn(|lane| self.capture.offset_20[lane]);
+        let controller = Controller::new(
+            false,
+            3,
+            vec![
+                ControlPoint::new(0.0, from),
+                ControlPoint::new(duration, offset),
+            ],
+        )?;
+        self.capture_offset_rate =
+            Some(CameraRate::new(controller, duration + AUTO_RATE_END_MARGIN));
+        self.capture.enable_position(true, true, true);
+        self.capture.flags_04 = (self.capture.flags_04 & !0x40) | (u8::from(rotate) << 6);
+        Ok(())
+    }
+
+    pub(crate) fn fold_capture_offset_digest(&self, fold: &mut dyn FnMut(u32)) {
+        if self.capture.flags_04 & 0x80 != 0
+            || self.capture.posture_30 != [0.0, 0.0, 0.0, 1.0]
+            || self.capture.posture_offset_40 != [0.0, 0.0, 0.0, 1.0]
+        {
+            fold(0xca90_0040);
+            fold(u32::from(self.capture.flags_04));
+            fold(u32::from(self.capture.flags_05));
+            fold(self.capture.life_0c.to_bits());
+            for value in self
+                .capture
+                .posture_30
+                .into_iter()
+                .chain(self.capture.posture_offset_40)
+            {
+                fold(value.to_bits());
+            }
+        }
+        if self.capture_offset_rate.is_none() && self.capture.offset_20 == [0.0; 4] {
+            return;
+        }
+        fold(0xca90_00a0);
+        for value in self.capture.offset_20 {
+            fold(value.to_bits());
+        }
+        fold(u32::from(self.capture.flags_04));
+        fold(self.capture.life_0c.to_bits());
+        for rate in [
+            &self.capture_offset_rate,
+            &self.slots[MoveKind::Scale254 as usize],
+        ] {
+            fold(u32::from(rate.is_some()));
+            if let Some(rate) = rate {
+                for value in [rate.time, rate.speed, rate.end] {
+                    fold(value.to_bits());
+                }
+                fold(u32::from(rate.controller.linear));
+                fold(rate.controller.lanes as u32);
+                fold(rate.controller.points.len() as u32);
+                for point in &rate.controller.points {
+                    fold(point.frame.to_bits());
+                    for value in point
+                        .value
+                        .into_iter()
+                        .chain(point.tangent_in)
+                        .chain(point.tangent_out)
+                    {
+                        fold(value.to_bits());
+                    }
+                }
+            }
+        }
+    }
+
     pub fn set_target_y_clamp(&mut self, low: f32, high: f32) {
         self.y_clamp = [low, high];
     }
@@ -1845,6 +2198,20 @@ impl CameraSystem {
             self.target_vibration.push(vector);
         } else {
             self.camera_vibration.push(vector);
+        }
+    }
+
+    pub(crate) fn fold_vibration_digest(&self, word: &mut dyn FnMut(u32)) {
+        if self.camera_vibration.is_empty() && self.target_vibration.is_empty() {
+            return;
+        }
+        word(0xca57_0001);
+        word(self.noise.0);
+        for manager in [&self.camera_vibration, &self.target_vibration] {
+            word(manager.len() as u32);
+            for vector in manager {
+                vector.fold_digest(word);
+            }
         }
     }
 
@@ -1973,6 +2340,18 @@ impl CameraSystem {
     }
 
     fn camera_target_capture(&mut self, input: &TickInput) {
+        // Native Capture291918 advances the offset only while capture life
+        // is positive, before resolving its source object.
+        if self.capture.life_0c > 0.0
+            && let Some(rate) = self.capture_offset_rate.as_mut()
+        {
+            let live = rate.run(input.sync_count);
+            let value = rate.value();
+            self.capture.offset_20 = [value[0], value[1], value[2], 0.0];
+            if !live {
+                self.capture_offset_rate = None;
+            }
+        }
         if let Some(rate) = self.coefficient_rate.as_mut() {
             let live = rate.run(input.sync_count);
             self.target_coefficient = rate.value()[0];
@@ -1985,6 +2364,14 @@ impl CameraSystem {
             input.sync_count,
             &mut self.diagnostics,
         );
+        if captured && self.capture.flags_04 & 0x80 != 0 {
+            // CameraTargetCapture278D68..278D98 -> SetPosture1AD8F0 writes
+            // the target quaternion, retaining its independent scale/pivot.
+            let matrix = crate::dynamics::quaternion_rows(self.capture.posture_30, [0.0; 3]);
+            self.target.basis = Some(std::array::from_fn(|row| {
+                std::array::from_fn(|column| matrix[row][column] * self.target.scale[column])
+            }));
+        }
         let mut position = self.target.position;
         if captured && self.capture.flags_04 & 0x04 != 0 {
             let coefficient = self.target_coefficient;
@@ -2031,8 +2418,6 @@ impl CameraSystem {
                 &mut self.noise,
                 &mut self.diagnostics,
             );
-            self.diagnostics
-                .push(CameraDiagnostic::PivotCompositionUnverified);
         }
         if !self.target_vibration.is_empty() {
             self.target.pivot = run_vibration_list(
@@ -2041,8 +2426,6 @@ impl CameraSystem {
                 &mut self.noise,
                 &mut self.diagnostics,
             );
-            self.diagnostics
-                .push(CameraDiagnostic::PivotCompositionUnverified);
         }
     }
 
@@ -2088,7 +2471,7 @@ impl CameraSystem {
     }
 
     pub fn frame(&mut self, input: &TickInput) -> io::Result<CameraFrame> {
-        let eye = self.camera.world_position();
+        let eye = self.camera_world_position()?;
         let target = self.target.world_position();
         if self.lens.track_3de {
             self.lens.distance_244 = length3(subtract(target, eye));
@@ -2229,6 +2612,11 @@ pub enum CameraRequest {
     CaptureOffset {
         offset: [f32; 3],
         rotate: bool,
+    },
+
+    CapturePosture {
+        euler: [f32; 3],
+        alternate_product: bool,
     },
 
     CaptureCoefficient {
@@ -2534,7 +2922,16 @@ pub fn decode_camera_command(
                 });
             }
             if flags & 8 != 0 {
+                let euler = [
+                    float(command, cursor)?,
+                    float(command, cursor + 1)?,
+                    float(command, cursor + 2)?,
+                ];
                 cursor += 3;
+                requests.push(CameraRequest::CapturePosture {
+                    euler,
+                    alternate_product: argument & 0x20 != 0,
+                });
             }
             if flags & 0x10 != 0 {
                 let word = command.word(cursor)?;
@@ -2643,3 +3040,11 @@ pub fn decode_camera_command(
 #[cfg(test)]
 #[path = "../tests/unit/camera_runtime/sc12_rail_tests.rs"]
 mod sc12_rail_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/camera_runtime/scene_parent_tests.rs"]
+mod scene_parent_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/camera_runtime/vibration_tests.rs"]
+mod vibration_tests;

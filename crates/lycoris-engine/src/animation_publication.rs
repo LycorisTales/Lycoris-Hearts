@@ -22,6 +22,10 @@ impl PublicationFlags91 {
         self.0 &= !0x03;
     }
 
+    pub(crate) fn set_move_reflect(&mut self, enabled: bool) {
+        self.0 = (self.0 & !3) | u8::from(enabled) | 2;
+    }
+
     pub(crate) fn action(self, live_counter: f32, saved_f23: f32) -> PublicationAction {
         if self.0 & 0x04 == 0 {
             PublicationAction::FullList {

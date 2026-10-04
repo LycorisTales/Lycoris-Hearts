@@ -1345,6 +1345,7 @@ struct PreparedPlacement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct PlacementKey {
     disk: u32,
+    model_camera_binding: Option<lycoris_engine::session::ModelCameraBinding>,
 
     selector: Option<u8>,
     tree_segment: usize,
@@ -1382,6 +1383,22 @@ fn pose_words(pose: &lycoris_render::pose::ScenePose) -> (u64, u64) {
         }
     };
     fold(&mut full, pose.node_count() as u32);
+    if let Some(shadows) = pose.shadow_publication() {
+        fold(&mut full, 0x5348_4457);
+        fold(&mut full, shadows.registration as u32);
+        fold(&mut full, (shadows.registration >> 32) as u32);
+        fold(&mut full, u32::from(shadows.sorted_at_map_attach));
+        for object in &shadows.objects {
+            for value in [
+                object.tree_offset as u32,
+                object.node as u32,
+                object.class as u32,
+                object.primary as u32,
+            ] {
+                fold(&mut full, value);
+            }
+        }
+    }
     fold(&mut full, pose.frame().to_bits());
     for index in 0..pose.node_count() {
         let node = pose.node(index);
@@ -2558,7 +2575,12 @@ impl Picture {
                 .and_then(crate::playback::MapPlacement::lights);
             let fog_camera = crate::presentation::published_game_camera(packet);
             let options = crate::scene_pass::SceneOptions {
+                sub_camera_dimensions: packet.global_visual.native_dimensions().map(|d| d.draw),
                 fog: packet.map.as_ref().and_then(|map| map.fog),
+                polygon_alpha_cap_enabled: packet
+                    .global_visual
+                    .persistence
+                    .is_some_and(|state| state.alpha_cap_enabled),
                 accuracy_tick: (!self.accuracy_preview).then_some(packet.tick.0),
                 ..Default::default()
             };
@@ -2789,11 +2811,17 @@ impl Picture {
                     bindings
                 });
 
-                let (pose, pose_notes) = match scene.prepared.map_pose_with_objects_at_frame(
-                    phases.background,
-                    animation_frame,
-                    &snapshot.map.object_animation.frames,
-                ) {
+                let (pose, pose_notes) = match scene
+                    .prepared
+                    .map_pose_with_objects_and_root_at_frame(
+                        phases.background,
+                        animation_frame,
+                        &snapshot.map.object_animation.frames,
+                        snapshot
+                            .map
+                            .root_position_before_animation
+                            .map(|root| (root.node, root.position)),
+                    ) {
                     Ok(Some(pose)) => {
                         let note = pose.summary();
                         (
@@ -2881,6 +2909,8 @@ impl Picture {
                 self.map_facts.scene = Some(scene.summary());
                 self.map_facts.animation_frame = animation_frame;
                 packet.map = Some(MapPlacement {
+                    object_registration: snapshot.map.object_registration,
+                    renderer_constructor_flags_59d: snapshot.map.renderer_constructor_flags_59d,
                     object_alphas: snapshot.map.object_display.clone(),
                     lights,
                     animation_frame,
@@ -2993,7 +3023,7 @@ impl Picture {
                 node_visibility: &actor.node_visibility,
             });
         }
-        if candidates.is_empty() {
+        if candidates.is_empty() && snapshot.tails.is_empty() {
             if !snapshot.sprites.is_empty() {
                 packet.diagnostics.push(format!(
                     "particles.unbound-engines: {} live element(s) are published with no particle presentation, so no material owner names their image (make tag debug); they are counted and not drawn",
@@ -3155,7 +3185,7 @@ impl Picture {
                 sources.len()
             ));
         }
-        if sources.is_empty() {
+        if sources.is_empty() && snapshot.tails.is_empty() {
             return;
         }
         // Every particle fact is a **picture** fact, so it reaches the run
@@ -3170,6 +3200,7 @@ impl Picture {
             // `SceneParticles::digest`.
             page: Some(std::sync::Arc::new(snapshot.sprites.clone())),
             sources,
+            tails: snapshot.tails.clone(),
             notes,
         };
         // What the presenter compares. A picture's particles are part of what
@@ -3226,6 +3257,8 @@ impl Picture {
         };
         packet.overlay.fade = snapshot.fade;
         packet.dissolve = snapshot.dissolve;
+        packet.battle_in = snapshot.battle_in;
+        packet.myopia = snapshot.myopia;
         packet
             .overlay
             .script_sprites
@@ -3238,6 +3271,7 @@ impl Picture {
         packet.overlay.message = Some(snapshot.message.clone());
         packet.overlay.camp_menu = snapshot.camp_menu.clone();
         packet.overlay.camp_presentation = snapshot.camp_presentation.clone();
+        packet.overlay.battle_windows = snapshot.battle_windows.clone();
         packet.overlay.debug_text = snapshot.debug_text.clone();
         packet.overlay.in_game_pause = snapshot.in_game_pause;
         #[cfg(feature = "step2-debug")]
@@ -3250,10 +3284,8 @@ impl Picture {
         // is before them in the paint order.
         self.fill_map(snapshot, packet);
 
-        // The placements, in the snapshot's own order, which is
-        // character-slot index order and therefore the console's
-        // object-registration order — the paint-order tie-break key
-        // (`render-evidence-decisions.md` section 4, row 1).
+        // Package identity stays in character-slot order; native model
+        // admission serials carry the independent paint-order tie-break.
         let mut poses = PoseCursor::new(&snapshot.poses);
         let mut tree_lights: Vec<TreeLightRequest> = Vec::new();
         for actor in &snapshot.actors {
@@ -3283,6 +3315,7 @@ impl Picture {
                 }
             };
             let mut placement = ScenePlacement {
+                model_camera_binding: actor.model_camera_binding(),
                 actor: actor.id,
                 character: actor.character,
                 variant: actor.variant,
@@ -3302,6 +3335,7 @@ impl Picture {
                 pose_unbound: 0,
                 yaw_only,
                 model_index,
+                object_registration: actor.object_registration,
                 position: [
                     actor.placement.position.x,
                     actor.placement.position.y,
@@ -3422,6 +3456,7 @@ impl Picture {
                     let posed = match apply_pose(
                         &bytes,
                         published,
+                        &actor.shadows,
                         Some(&actor.head_look),
                         actor.eye_uv.as_ref(),
                         face,
@@ -3494,6 +3529,7 @@ impl Picture {
                     }
                     let key = PlacementKey {
                         disk: disk.0,
+                        model_camera_binding: placement.model_camera_binding,
                         selector,
                         tree_segment: posed.tree_segment,
                         animation_serial: actor.animation_serial,
@@ -3506,8 +3542,13 @@ impl Picture {
                         }
                         None => {
                             let pose = packet.poses.get(posed.pose);
-                            let prepared =
-                                prepare_placement(&bytes, posed.tree_segment, model_index, pose);
+                            let prepared = prepare_placement(
+                                &bytes,
+                                posed.tree_segment,
+                                model_index,
+                                placement.model_camera_binding,
+                                pose,
+                            );
                             self.facts.paint_built = self.facts.paint_built.saturating_add(1);
                             match prepared {
                                 Ok(prepared) => {
@@ -3755,6 +3796,7 @@ fn apply_actor_node_alpha(
 fn apply_pose(
     bytes: &[u8],
     published: Option<&lycoris_engine::session::ActorPosePresentation>,
+    shadows: &lycoris_engine::animation_shadow::ShadowPublication,
     head_look: Option<&lycoris_engine::session::HeadLookPresentation>,
     eye_uv: Option<&lycoris_engine::head_look::eye::EyeUvOutput>,
     face: Option<&lycoris_engine::face::FacePresentation>,
@@ -3794,6 +3836,7 @@ fn apply_pose(
     }
     let Some(published) = published else {
         let pose = poses.push_stored()?;
+        poses.apply_shadow_publication(pose, shadows)?;
         poses.apply_visibility(
             pose,
             tree.nodes.len(),
@@ -3833,6 +3876,7 @@ fn apply_pose(
         face,
     };
     let (pose, stats) = poses.push_published(&tree, tree_offset, &actor)?;
+    poses.apply_shadow_publication(pose, shadows)?;
     poses.apply_visibility(
         pose,
         tree.nodes.len(),
@@ -3870,11 +3914,15 @@ fn prepare_placement(
     bytes: &[u8],
     tree: usize,
     model_index: u32,
+    model_camera_binding: Option<lycoris_engine::session::ModelCameraBinding>,
     pose: Option<&lycoris_render::pose::ScenePose>,
 ) -> io::Result<PreparedPlacement> {
     let segments = lycoris_formats::chain::segments(bytes, 65536)?;
     let options = lycoris_render::scene::BuildOptions {
         model_index,
+        specified_camera: model_camera_binding.map(|_| false),
+        specified_camera_sets_bucket: model_camera_binding
+            .is_none_or(lycoris_engine::session::ModelCameraBinding::sets_screen_bucket),
         ..Default::default()
     };
     let stored = lycoris_render::pose::ScenePose::stored();

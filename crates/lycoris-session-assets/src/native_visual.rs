@@ -3,6 +3,17 @@
 use lycoris_core::{DiskIndex, GameBuild, sha256::Sha256};
 use std::{io, path::Path};
 
+/// The same source code proof admits CPU MainLoop initialization independently
+/// from the caller's optional virtual GS/video consumer installation.
+pub fn qualify_persistence(
+    path: &Path,
+    assets: &super::SourceAssets,
+    build: GameBuild,
+) -> io::Result<Option<[u8; 32]>> {
+    Ok(qualify(path, assets, build)?
+        .map(|_| lycoris_engine::world::global_visual::ORDINARY_USA_PERSISTENCE))
+}
+
 pub fn qualify(
     path: &Path,
     assets: &super::SourceAssets,
@@ -47,3 +58,7 @@ pub fn qualify(
         lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS,
     ))
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/native_visual/tests.rs"]
+mod tests;

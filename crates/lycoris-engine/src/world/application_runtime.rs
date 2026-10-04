@@ -1153,11 +1153,14 @@ impl World {
                 } else if self.game_mode.menu.exit_stage == 1
                     && !fade_running
                     && !self.game_mode.equipment_return_pending
+                    && self.battle_camp_equipment_return_ready()
                 {
-                    // Exit2 first clears CampAttachment::working; the watcher
-                    // then maps status7 to status8/readiness6.
+                    // Exit2 clears CampAttachment::working. Camp Run removes
+                    // its task; the ordinary watcher must finish TaskEnd9
+                    // before Scene observes retained status8/readiness6.
                     self.game_mode.menu.exit_stage = 2;
                     self.application.publish_releasing(3);
+                    self.game_mode.menu.active = false;
                 }
             }
             if !self.game_mode.menu.active
@@ -1165,7 +1168,7 @@ impl World {
                     .application
                     .records
                     .iter()
-                    .any(|row| row.number == 3 && row.status != 0)
+                    .any(|row| row.number == 3 && matches!(row.status, 5..=7))
                 && self
                     .application
                     .artifacts
@@ -1182,6 +1185,17 @@ impl World {
                     self.game_mode.menu.start(self.game_mode.pending)
                 };
                 if started {
+                    // CRadiCampField::TaskStart412150 hides the three script
+                    // helpers without changing individual sprite attributes.
+                    for group in 0..crate::script_sprites::GROUP_COUNT {
+                        self.script_sprites.set_helper_display(group, false);
+                    }
+                    if self.game_mode.menu.kind == 3 {
+                        // Basic.state_Init411178 saves Radi580 and writes1.
+                        self.game_mode.menu.saved_pause_byte =
+                            Some(self.application.battle_tactics_pause_byte);
+                        self.application.battle_tactics_pause_byte = 1;
+                    }
                     self.game_mode.menu.refresh_tag_states(
                         self.session_seed.as_ref().map(|seed| &seed.state.flags),
                     );
@@ -1194,7 +1208,10 @@ impl World {
             }
         }
         let mut effects = self.game_mode.advance(ModeInputs {
-            task_2_ready: self.application.task_readiness(2),
+            // GMCP_Battle owns process4 while field owns process2.
+            task_2_ready: self
+                .application
+                .task_readiness(if self.battle.active() { 4 } else { 2 }),
             task_3_ready: self.application.task_readiness(3),
             fade_running,
         });
@@ -1203,7 +1220,7 @@ impl World {
         for effect in &effects {
             match effect {
                 ModeEffect::BeginCamp => {
-                    if self.application.task_readiness(3) == 0 {
+                    if matches!(self.application.task_readiness(3), 0 | 6) {
                         self.application.set_process_task(3, 2);
                     }
                 }
@@ -1211,20 +1228,32 @@ impl World {
                     self.messages
                         .windows
                         .set_overlay_running(Overlay::Camp, false);
-                    if let Some(index) = self
-                        .application
-                        .records
-                        .iter()
-                        .position(|row| row.number == 3)
-                    {
-                        self.application.records[index] = Default::default();
-                        self.application.artifacts[index] = None;
-                    }
+                    // USA2C3470..36D8 restores the environment but does not
+                    // destroy the retained Camp image. A later same-group
+                    // admission or ResetParameter owns that file release.
                 }
                 _ => {}
             }
         }
         effects
+    }
+
+    /// USA411FA0 TaskEnd runs even when no battle owner exists. Its child
+    /// destructor411870 calls Clear(false), restoring the saved pause byte
+    /// and releasing the Camp windows/providers before watcher9 becomes8.
+    pub(crate) fn retire_camp_application_task(&mut self) -> io::Result<()> {
+        self.cancel_camp_item_use_for_owner_change("native Camp TaskEnd")?;
+        if let Some(saved) = self.game_mode.menu.saved_pause_byte.take() {
+            self.application.battle_tactics_pause_byte = saved;
+        }
+        self.game_mode.menu = Default::default();
+        for group in 0..crate::script_sprites::GROUP_COUNT {
+            self.script_sprites.set_helper_display(group, true);
+        }
+        self.messages
+            .windows
+            .set_overlay_running(Overlay::Camp, false);
+        Ok(())
     }
 
     pub fn run_application_mode(
@@ -1473,17 +1502,13 @@ impl World {
         self.game_mode.menu.tick_animation(sync);
         self.game_mode.menu.run_idle(pad.held, sync);
 
-        if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
+        if let Some(mut personal) = self.game_mode.menu.status_personal {
             personal.run_equipment_work();
             if personal.run_tec_work() && interpreter.flags.get(220) {
-                return Err(crate::accuracy::UnsupportedBehavior::new(
-                    "FL02",
-                    "battle-camp technique refresh (flag 220) needs the P27 battle owner",
-                    self.tick,
-                )
-                .into_error());
+                self.battle_camp_reflect_hero_combo(personal.character, &interpreter.flags)?;
             }
             personal.run_rebuild();
+            self.game_mode.menu.status_personal = Some(personal);
         }
         if self.game_mode.menu.kind == 4 {
             self.run_map_camp(pad, sync)?;
@@ -1633,7 +1658,7 @@ impl World {
                         .status_personal
                         .is_some_and(|p| matches!(p.focus, 3..=6) && p.focus_move() <= 0.0)
                 {
-                    self.open_camp_equipment()?;
+                    self.open_camp_equipment_with_scripts(interpreter)?;
                 } else if pad.pressed & crate::pad::CROSS != 0
                     && self
                         .game_mode
@@ -1874,7 +1899,7 @@ impl World {
                     {
                         environment.camera = Some(super::camp_camera::CampCameraSnapshot::push(
                             &mut self.camera_system,
-                        ));
+                        )?);
                     }
                     if self
                         .game_mode
@@ -1882,7 +1907,7 @@ impl World {
                         .as_ref()
                         .is_some_and(|environment| environment.windows.is_none())
                     {
-                        let windows = super::camp_window_status::CampWindowStatus::push(self);
+                        let windows = super::camp_window_status::CampWindowStatus::push(self)?;
                         self.game_mode.environment.as_mut().unwrap().windows = Some(windows);
                     }
                     if let Some(environment) = self.game_mode.environment.as_mut()
@@ -1909,10 +1934,16 @@ impl World {
                         .replace(0, ColorFade::new(0, 0x8000_0000, frames, 17, 0)?)?;
                 }
                 ModeEffect::RestoreField => {
-                    self.application.flags_176 |= 0x20;
+                    if self.battle.active() {
+                        self.battle.scene_mode = 0;
+                    } else {
+                        self.application.flags_176 |= 0x20;
+                    }
                     #[cfg(feature = "step2-debug")]
                     {
-                        self.application.flags_176 |= 0x10;
+                        if !self.battle.active() {
+                            self.application.flags_176 |= 0x10;
+                        }
                     }
                     self.fade
                         .replace(0, ColorFade::new(0x8000_0000, 0, 15.0, 16, 0)?)?;
@@ -1954,7 +1985,7 @@ impl World {
                         self.clock_environment.camera_halted = environment.camera_halted;
                         self.clock_environment.scripts_halted = environment.scripts_halted;
                         if let Some(windows) = environment.windows.take() {
-                            windows.restore(self);
+                            windows.restore(self)?;
                         }
                     }
                 }

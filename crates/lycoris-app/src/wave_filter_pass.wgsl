@@ -16,9 +16,9 @@ struct Capture { viewport:vec4<f32>, dimensions:vec4<f32>, mode:vec4<f32> }
     // A PSMCT16 framebuffer drops the low RGB bits.
     if capture.mode.x == 2. { return colour; }
     let rgb=floor(floor(colour.rgb*255.+0.5)/8.)*8./255.;
-    // Texture alpha uses TA0=TA1=128,AEM1. Scene target alpha is GS/128,
-    // so the stored16-bit alpha bit is set only at source alpha1.
-    let alpha=select(1.,0.,all(rgb==vec3(0.)) && colour.a<1.);
+    // PSMCT16 stores the framebuffer alpha MSB. TEXA TA0=TA1=128,AEM1
+    // expands it into native texture bytes; a zero RGB/clear alpha texel is0.
+    let alpha=select(128./255.,0.,all(rgb==vec3(0.)) && colour.a<128./255.);
     return vec4(rgb,alpha);
 }
 
@@ -33,7 +33,7 @@ struct Out {
 }
 @fragment fn filter_fragment(input:Out)->@location(0) vec4<f32> {
     // Q=1 gives affine UV coordinates, independent of destination depth.
-    let texel=textureSample(source,snapshot_sampler,input.uv)*vec4(255.,255.,255.,128.);
+    let texel=textureSample(source,snapshot_sampler,input.uv)*255.;
     let modulated=min(vec3(255.),floor(texel.rgb*input.colour.rgb/128.));
     // TCC=0 preserves vertex alpha,
     // independently of captured framebuffer alpha/TEXA expansion.
@@ -42,5 +42,14 @@ struct Out {
     let alpha_byte=min(255.,floor(input.colour.a));
     if alpha_byte<1. { discard; }
     let alpha=alpha_byte/128.;
+    // This pipeline writes RGB only, preserving As/128 as its RGB factor.
     return vec4(modulated/255.*alpha,alpha);
+}
+
+@fragment fn filter_alpha_fragment(input:Out)->@location(0) vec4<f32> {
+    // The immediately following alpha-only write does not blend RGB again.
+    // TCC0 means alpha comes from the interpolated native vertex byte.
+    let alpha=min(255.,floor(input.colour.a));
+    if alpha<1. { discard; }
+    return vec4(0.,0.,0.,alpha/255.);
 }

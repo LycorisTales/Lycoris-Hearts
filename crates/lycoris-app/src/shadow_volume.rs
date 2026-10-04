@@ -13,6 +13,7 @@ use std::io;
 
 pub struct ShadowVolume {
     pipeline: wgpu::RenderPipeline,
+    touched: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     samples: u32,
     reuse_batch_bindings: bool,
@@ -101,6 +102,18 @@ pub fn scissor_rect(bounds: [f32; 4], width: u32, height: u32) -> Option<[u32; 4
     let right = right.clamp(left, width);
     let bottom = bottom.clamp(top, height);
     Some([left, top, right - left, bottom - top])
+}
+
+pub(crate) fn intersect_scissor(rect: [u32; 4], limit: [u32; 4]) -> [u32; 4] {
+    let x = rect[0].max(limit[0]);
+    let y = rect[1].max(limit[1]);
+    let right = rect[0]
+        .saturating_add(rect[2])
+        .min(limit[0].saturating_add(limit[2]));
+    let bottom = rect[1]
+        .saturating_add(rect[3])
+        .min(limit[1].saturating_add(limit[3]));
+    [x, y, right.saturating_sub(x), bottom.saturating_sub(y)]
 }
 
 /// The volume's projected NDC extent, or `None` when a vertex is not in front
@@ -380,44 +393,56 @@ impl ShadowVolume {
             label: Some("world-space shadow volume"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shadow_volume.wgsl").into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shadow volume counter"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 12,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::empty(),
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(crate::shadow_stencil::counter_state()),
-            multisample: wgpu::MultisampleState {
-                count: samples,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
+        let make_pipeline = |label, state| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vertex"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 12,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fragment"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::empty(),
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    ..Default::default()
+                },
+                depth_stencil: Some(state),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = make_pipeline(
+            "shadow volume counter",
+            crate::shadow_stencil::counter_state(),
+        );
+        let mut touched_state = crate::shadow_stencil::counter_state();
+        touched_state.stencil.front.pass_op = wgpu::StencilOperation::Replace;
+        touched_state.stencil.back.pass_op = wgpu::StencilOperation::Replace;
+        touched_state.stencil.write_mask = 16;
+        let touched = make_pipeline("shadow counter alpha write coverage", touched_state);
         Self {
             pipeline,
+            touched,
             layout,
             samples,
             reuse_batch_bindings: true,
@@ -436,6 +461,7 @@ impl ShadowVolume {
     pub(crate) fn sliced_reference(&self) -> Self {
         Self {
             pipeline: self.pipeline.clone(),
+            touched: self.touched.clone(),
             layout: self.layout.clone(),
             samples: self.samples,
             reuse_batch_bindings: false,
@@ -554,14 +580,25 @@ impl ShadowVolume {
         submission: &VolumeSubmission,
         viewport: Option<[u32; 2]>,
     ) {
+        self.draw_scissored(pass, submission, viewport, None);
+    }
+
+    fn draw_scissored(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        submission: &VolumeSubmission,
+        viewport: Option<[u32; 2]>,
+        limit: Option<[u32; 4]>,
+    ) {
         let mut stats = VolumeDrawStats::default();
         // A volume with no projected rectangle keeps the **whole** target, so
         // the scissor is set either way: leaving the previous draw's rectangle
         // in place would clip it to a neighbour's extent.
         if let Some([width, height]) = viewport {
-            let [x, y, w, h] = submission
+            let rect = submission
                 .scissor(width, height)
                 .unwrap_or([0, 0, width, height]);
+            let [x, y, w, h] = limit.map_or(rect, |limit| intersect_scissor(rect, limit));
             if w == 0 || h == 0 {
                 stats.empty_scissors = 1;
                 self.record_draw_stats(stats);
@@ -594,9 +631,19 @@ impl ShadowVolume {
         submissions: &[&VolumeSubmission],
         viewport: Option<[u32; 2]>,
     ) {
+        self.draw_batch_scissored(pass, submissions, viewport, None);
+    }
+
+    pub fn draw_batch_scissored(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        submissions: &[&VolumeSubmission],
+        viewport: Option<[u32; 2]>,
+        limit: Option<[u32; 4]>,
+    ) {
         if !self.reuse_batch_bindings {
             for submission in submissions {
-                self.draw(pass, submission, viewport);
+                self.draw_scissored(pass, submission, viewport, limit);
             }
             return;
         }
@@ -610,6 +657,7 @@ impl ShadowVolume {
                 let rect = submission
                     .scissor(width, height)
                     .unwrap_or([0, 0, width, height]);
+                let rect = limit.map_or(rect, |limit| intersect_scissor(rect, limit));
                 if rect[2] == 0 || rect[3] == 0 {
                     stats.empty_scissors += 1;
                     continue;
@@ -644,6 +692,39 @@ impl ShadowVolume {
             stats.draw_calls += 1;
         }
         self.record_draw_stats(stats);
+    }
+
+    /// Internal coverage for native alpha writes. The same triangles and strict
+    /// receiver depth test mark bit4, without changing the low counter nibble.
+    /// This preserves untouched low alpha bits when a grouped primary omits
+    /// its prime, including triangles whose increment/decrement cancel.
+    pub fn mark_alpha_writes(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        submissions: &[&VolumeSubmission],
+        viewport: Option<[u32; 2]>,
+        limit: Option<[u32; 4]>,
+    ) {
+        pass.set_pipeline(&self.touched);
+        pass.set_stencil_reference(16);
+        for submission in submissions {
+            if let Some([width, height]) = viewport {
+                let rect = submission
+                    .scissor(width, height)
+                    .unwrap_or([0, 0, width, height]);
+                let [x, y, w, h] = limit.map_or(rect, |limit| intersect_scissor(rect, limit));
+                if w == 0 || h == 0 {
+                    continue;
+                }
+                pass.set_scissor_rect(x, y, w, h);
+            }
+            pass.set_bind_group(0, &submission.transform, &[]);
+            pass.set_vertex_buffer(
+                0,
+                submission.vertices.slice(submission.vertex_bytes.clone()),
+            );
+            pass.draw(0..submission.count, 0..1);
+        }
     }
 
     /// A retained volume set for this counter pipeline.

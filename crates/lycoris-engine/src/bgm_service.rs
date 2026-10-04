@@ -9,8 +9,8 @@ use crate::{
         StampedBgmSourceCommand,
     },
     bgm_source::{
-        BgmBoundary, BgmBoundaryKind, BgmOutputSpan, BgmPreparedAdmission, BgmSourceStep,
-        BgmWorkBudget, BgmWorkState,
+        BgmBoundary, BgmBoundaryKind, BgmCheckedPredecessor, BgmOutputSpan, BgmPreparedAdmission,
+        BgmSourceStep, BgmWorkBudget, BgmWorkState,
     },
 };
 use std::{
@@ -19,6 +19,81 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Condvar, Mutex, MutexGuard},
 };
+
+/// Optional bounded wall-time attribution. Never contributes to a source
+/// checkpoint, credit, readiness predicate, digest, or PCM sample.
+pub(super) struct BgmCostProbe {
+    scope: &'static str,
+    tick: u64,
+    credit: Option<BgmClockCredit>,
+    cursor: std::time::Instant,
+    phases: [u128; 6],
+    recorded: usize,
+}
+impl BgmCostProbe {
+    pub(super) fn start(
+        scope: &'static str,
+        tick: u64,
+        credit: Option<BgmClockCredit>,
+    ) -> Option<Self> {
+        use std::sync::{
+            OnceLock,
+            atomic::{AtomicU64, Ordering},
+        };
+        static ENABLED_FROM: OnceLock<Option<u64>> = OnceLock::new();
+        static ROWS: AtomicU64 = AtomicU64::new(0);
+        let from = *ENABLED_FROM.get_or_init(|| {
+            std::env::var_os("LYCORIS_BGM_COST_PROBE")
+                .filter(|value| value != "0")
+                .map(|_| {
+                    std::env::var("LYCORIS_BGM_COST_PROBE_START_TICK")
+                        .ok()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0)
+                })
+        });
+        let from = from?;
+        if tick < from
+            || ROWS
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |rows| {
+                    (rows < 4_096).then_some(rows + 1)
+                })
+                .is_err()
+        {
+            return None;
+        }
+        Some(Self {
+            scope,
+            tick,
+            credit,
+            cursor: std::time::Instant::now(),
+            phases: [0; 6],
+            recorded: 0,
+        })
+    }
+    pub(super) fn mark(&mut self) {
+        if let Some(phase) = self.phases.get_mut(self.recorded) {
+            *phase = self.cursor.elapsed().as_micros();
+            self.recorded += 1;
+            self.cursor = std::time::Instant::now();
+        }
+    }
+}
+impl Drop for BgmCostProbe {
+    fn drop(&mut self) {
+        let [p0, p1, p2, p3, p4, p5] = self.phases;
+        eprintln!(
+            "BGM_COST_PROBE scope={} tick={} serial={} kind={:?} recorded={} \
+             p0_us={p0} p1_us={p1} p2_us={p2} p3_us={p3} p4_us={p4} p5_us={p5} tail_us={}",
+            self.scope,
+            self.tick,
+            self.credit.map_or(0, |credit| credit.serial),
+            self.credit.map(|credit| credit.kind),
+            self.recorded,
+            self.cursor.elapsed().as_micros(),
+        );
+    }
+}
 
 pub const BGM_DMA_FRAMES_PER_CREDIT: u32 = 800;
 pub const MAX_BGM_CREDITS: u64 = 262_144;
@@ -307,6 +382,7 @@ pub struct BgmCommittedBatch {
     pub control: BgmControlSnapshot,
     pub effects: Arc<[StampedBgmEffect]>,
     pub output: Arc<[BgmOutputSpan]>,
+    pub sound_output: Option<crate::native_sound::NativeSoundPcm>,
 }
 
 impl BgmCommittedBatch {
@@ -314,7 +390,10 @@ impl BgmCommittedBatch {
         self.output
             .iter()
             .map(|span| span.pcm.len() * std::mem::size_of::<[i16; 2]>())
-            .sum()
+            .sum::<usize>()
+            + self.sound_output.as_ref().map_or(0, |output| {
+                output.pcm.len() * 4 + output.alternate_pcm.as_ref().map_or(0, |pcm| pcm.len() * 4)
+            })
     }
     pub fn last_span_serial(&self) -> Option<u64> {
         self.output.last().map(|span| span.span_serial)
@@ -479,6 +558,7 @@ impl BgmFrozenCut {
                 .iter()
                 .map(|receipt| match &receipt.kind {
                     BgmReceiptKind::Unsupported { reason } => reason.capacity(),
+                    BgmReceiptKind::Sound(receipt) => receipt.retained_bytes(),
                     _ => 0,
                 })
                 .sum::<usize>()
@@ -526,6 +606,13 @@ impl BgmFrozenCut {
         {
             return Err(invalid(
                 "BGM cut clock, controller, source or retained cursor mismatch",
+            ));
+        }
+        if self.work.sound.as_ref().map(|sound| sound.profile())
+            != self.control.sound.as_ref().map(|sound| &sound.profile)
+        {
+            return Err(invalid(
+                "native sound source and EE control have different qualification",
             ));
         }
         let mut command_serial = 0;
@@ -628,6 +715,21 @@ pub trait BgmServicePort: Send + Sync {
     fn profile(&self) -> QualifiedBgmInit;
     fn bind_prepared(&self, admission: BgmPreparedAdmission) -> io::Result<()>;
     fn prepared_demands(&self) -> io::Result<Vec<u32>>;
+    fn bind_sound_bank(
+        &self,
+        _admission: crate::native_sound::NativeSoundBankAdmission,
+    ) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "native sound bank has no source service",
+        ))
+    }
+    fn sound_demands(&self) -> io::Result<Vec<crate::native_sound::NativeSePlay>> {
+        Ok(Vec::new())
+    }
+    fn sound_bank_load_demands(&self) -> io::Result<Vec<crate::native_sound::NativeBankLoad>> {
+        Ok(Vec::new())
+    }
     fn admit_credit(&self, credit: BgmClockCredit) -> io::Result<()>;
     fn held_credit(&self, ee_tick: u64) -> io::Result<Option<BgmServiceCut>>;
     fn freeze(&self, kind: BgmBarrierKind) -> io::Result<BgmFrozenCut>;
@@ -673,6 +775,7 @@ struct BgmStagedCandidate {
     work: BgmWorkState,
     callbacks: Vec<BgmReceipt>,
     output: Arc<[BgmOutputSpan]>,
+    sound_output: Option<crate::native_sound::NativeSoundPcm>,
     pending_commands: Vec<StampedBgmSourceCommand>,
     prepared: Vec<BgmPreparedAdmission>,
 }
@@ -680,9 +783,10 @@ struct BgmStagedCandidate {
 struct BgmJob {
     lease: BgmLease,
     credit: BgmClockCredit,
-    head: BgmWorkState,
+    head: BgmCheckedPredecessor,
     commands: Vec<StampedBgmSourceCommand>,
     prepared: Vec<BgmPreparedAdmission>,
+    sound_banks: Vec<crate::native_sound::NativeSoundBankAdmission>,
 }
 
 #[derive(Debug)]
@@ -699,6 +803,7 @@ struct BgmLedger {
     last_operation_serial: u64,
     prepared: BTreeMap<u32, BgmPreparedAdmission>,
     pending_prepared: Option<BTreeMap<u32, BgmPreparedAdmission>>,
+    pending_sound_banks: Vec<crate::native_sound::NativeSoundBankAdmission>,
     frozen: bool,
     barrier: Option<BgmBarrierKind>,
     in_flight: Option<BgmLease>,
@@ -782,10 +887,34 @@ pub struct BgmService {
 
 impl BgmService {
     pub fn new(profile: QualifiedBgmInit) -> io::Result<Self> {
-        let control = BgmController::new(profile)
-            .map_err(|error| invalid(&error.to_string()))?
-            .snapshot();
-        let head = BgmWorkState::new(profile)?;
+        Self::new_optional_sound(profile, None)
+    }
+    pub fn new_with_sound(
+        profile: QualifiedBgmInit,
+        sound: Arc<dyn crate::native_sound::NativeSoundWork>,
+    ) -> io::Result<Self> {
+        Self::new_optional_sound(profile, Some(sound))
+    }
+    fn new_optional_sound(
+        profile: QualifiedBgmInit,
+        sound: Option<Arc<dyn crate::native_sound::NativeSoundWork>>,
+    ) -> io::Result<Self> {
+        let mut controller =
+            BgmController::new(profile).map_err(|error| invalid(&error.to_string()))?;
+        if let Some(sound) = &sound {
+            sound.validate()?;
+            if sound.iop_frame() != 0 {
+                return Err(invalid(
+                    "native sound service must start at its cold IOP cut",
+                ));
+            }
+            controller
+                .install_sound(sound.profile().clone())
+                .map_err(|error| invalid(&error.to_string()))?;
+        }
+        let control = controller.snapshot();
+        let mut head = BgmWorkState::new(profile)?;
+        head.sound = sound;
         Ok(Self {
             profile,
             ledger: Mutex::new(BgmLedger {
@@ -800,6 +929,7 @@ impl BgmService {
                 last_operation_serial: 0,
                 prepared: BTreeMap::new(),
                 pending_prepared: None,
+                pending_sound_banks: Vec::new(),
                 frozen: true,
                 barrier: Some(BgmBarrierKind::Checkpoint),
                 in_flight: None,
@@ -841,11 +971,12 @@ impl BgmService {
             ));
         }
         check_journal_push(&ledger.journal, credit)?;
+        let head = BgmCheckedPredecessor::capture(&ledger.head);
         let lease = BgmLease {
             id: ledger.next_lease,
             attachment: ledger.attachment,
             from: ledger.cut(),
-            before_digest: ledger.head.digest(),
+            before_digest: head.digest(),
         };
         ledger.next_lease = ledger
             .next_lease
@@ -859,22 +990,38 @@ impl BgmService {
         let job = BgmJob {
             lease,
             credit,
-            head: ledger.head.clone(),
+            head,
             commands: ledger.pending_commands.clone(),
             prepared: prepared.values().cloned().collect(),
+            sound_banks: if staged {
+                ledger.pending_sound_banks.clone()
+            } else {
+                Vec::new()
+            },
         };
         ledger.in_flight = Some(lease);
         Ok(job)
     }
 
     fn execute_job(&self, job: &BgmJob) -> io::Result<BgmSourceStep> {
+        let mut cost = BgmCostProbe::start("service_execute", job.credit.ee_tick, Some(job.credit));
         let budget = BgmWorkBudget::default();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let step = job
-                .head
-                .execute(&job.prepared, &job.credit, &job.commands, budget)?;
+            let step = job.head.execute_with_sound(
+                &job.prepared,
+                &job.sound_banks,
+                &job.credit,
+                &job.commands,
+                budget,
+            )?;
+            if let Some(cost) = &mut cost {
+                cost.mark();
+            }
             job.head
                 .validate_step(&step, &job.credit, &job.commands, budget)?;
+            if let Some(cost) = &mut cost {
+                cost.mark();
+            }
             if step.before_digest != job.lease.before_digest
                 || step.credit_serial != job.credit.serial
                 || step.next.profile != self.profile
@@ -893,11 +1040,15 @@ impl BgmService {
             }
             Ok(step)
         }));
-        result.unwrap_or_else(|_| {
+        let result = result.unwrap_or_else(|_| {
             Err(io::Error::other(
                 "BGM finite source job panicked; last complete head retained",
             ))
-        })
+        });
+        if let Some(cost) = &mut cost {
+            cost.mark();
+        }
+        result
     }
 
     fn finish_job(
@@ -907,6 +1058,9 @@ impl BgmService {
         staged: bool,
     ) -> io::Result<Option<BgmStagedRun>> {
         let mut ledger = self.lock()?;
+        // Keep a fresh canonical traversal at the acceptance boundary. Shared
+        // sound checkpoints cannot mutate this predecessor, even when their
+        // trait object permits interior mutability mechanically.
         if ledger.in_flight != Some(job.lease)
             || ledger.attachment != job.lease.attachment
             || ledger.cut() != job.lease.from
@@ -978,6 +1132,7 @@ impl BgmService {
                     work: step.next,
                     callbacks,
                     output: step.output.into(),
+                    sound_output: step.sound_output,
                     pending_commands: remaining,
                     prepared: job.prepared,
                 });
@@ -999,6 +1154,7 @@ impl BgmService {
                     control: ledger.control.clone(),
                     effects: Arc::from([]),
                     output: step.output.into(),
+                    sound_output: step.sound_output,
                 };
                 ledger.enqueue_held(batch);
                 if ledger.logical_failure().is_some() {
@@ -1020,11 +1176,21 @@ impl BgmService {
         let start = PROBE
             .get_or_init(|| std::env::var_os("LYCORIS_BGM_WORK_PROBE").is_some())
             .then(std::time::Instant::now);
+        let mut cost = BgmCostProbe::start("service_job", credit.ee_tick, Some(credit));
         let job = self.begin_job(credit, staged)?;
         let admitted = start.map(|_| std::time::Instant::now());
+        if let Some(cost) = &mut cost {
+            cost.mark();
+        }
         let result = self.execute_job(&job);
         let executed = start.map(|_| std::time::Instant::now());
-        let result = self.finish_job(job, result, staged);
+        if let Some(cost) = &mut cost {
+            cost.mark();
+        }
+        let completed = self.finish_job(job, result, staged);
+        if let Some(cost) = &mut cost {
+            cost.mark();
+        }
         if let (Some(start), Some(admitted), Some(executed)) = (start, admitted, executed) {
             eprintln!(
                 "BGM_WORK tick={} staged={staged} admit_us={} execute_us={} finish_us={}",
@@ -1034,7 +1200,7 @@ impl BgmService {
                 executed.elapsed().as_micros()
             );
         }
-        result
+        completed
     }
 
     fn restore_owned(
@@ -1103,6 +1269,7 @@ impl BgmService {
         };
         ledger.staged = None;
         ledger.pending_prepared = None;
+        ledger.pending_sound_banks.clear();
         ledger.barrier = Some(BgmBarrierKind::Seek);
         match delivery {
             BgmRestoreDelivery::Discard => {
@@ -1220,6 +1387,108 @@ impl BgmServicePort for BgmService {
         Ok(demands)
     }
 
+    fn bind_sound_bank(
+        &self,
+        admission: crate::native_sound::NativeSoundBankAdmission,
+    ) -> io::Result<()> {
+        admission.validate()?;
+        let mut ledger = self.lock()?;
+        if !ledger.frozen
+            || ledger.in_flight.is_some()
+            || ledger.staged.is_some()
+            || ledger.barrier != Some(BgmBarrierKind::Run)
+            || ledger.head.sound.is_none()
+        {
+            return Err(invalid(
+                "native sound bank binds only to a joined qualified Run candidate",
+            ));
+        }
+        if ledger.pending_sound_banks.len() >= 64 {
+            return Err(invalid(
+                "native sound bank preparation exceeds its bounded list",
+            ));
+        }
+        if let Some(old) = ledger.pending_sound_banks.iter().find(|old| {
+            old.slot == admission.slot && old.alias == admission.alias && old.kind == admission.kind
+        }) {
+            let same_vocal =
+                |a: &Option<crate::native_sound::NativeVocalBank>,
+                 b: &Option<crate::native_sound::NativeVocalBank>| match (a, b) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => {
+                        a.content_sha256 == b.content_sha256 && a.programs == b.programs
+                    }
+                    _ => false,
+                };
+            if old.content_sha256 != admission.content_sha256
+                || !same_vocal(&old.vocal, &admission.vocal)
+                || !same_vocal(&old.alternate, &admission.alternate)
+            {
+                return Err(invalid(
+                    "native sound preparation conflicts with an admitted source",
+                ));
+            }
+            return Ok(());
+        }
+        ledger.pending_sound_banks.push(admission);
+        Ok(())
+    }
+
+    fn sound_demands(&self) -> io::Result<Vec<crate::native_sound::NativeSePlay>> {
+        let ledger = self.lock()?;
+        let Some(sound) = &ledger.head.sound else {
+            return Ok(Vec::new());
+        };
+        let mut demands = sound.pending_bank_demands();
+        for row in &ledger.pending_commands {
+            if let BgmSourceCommand::Sound(crate::native_sound::NativeSoundCommand::Play {
+                request,
+                ..
+            }) = &row.command
+            {
+                // Joined admissions precede this credit's command prefix.
+                // Re-reserve hot file banks as well: another admission may
+                // collect an otherwise completed alias before its queued Play.
+                if (request.bank < 0 || !sound.bank_prepared(*request))
+                    && !demands.contains(request)
+                {
+                    demands.push(*request);
+                }
+            }
+        }
+        Ok(demands)
+    }
+    fn sound_bank_load_demands(&self) -> io::Result<Vec<crate::native_sound::NativeBankLoad>> {
+        let ledger = self.lock()?;
+        let mut demands = ledger
+            .head
+            .sound
+            .as_ref()
+            .map_or_else(Vec::new, |sound| sound.pending_bank_load_demands());
+        for row in &ledger.pending_commands {
+            if let BgmSourceCommand::Sound(crate::native_sound::NativeSoundCommand::LoadBank {
+                request,
+                slot,
+                kind,
+                alias,
+                content_sha256,
+            }) = &row.command
+            {
+                let source = crate::native_sound::NativeBankLoad {
+                    request: *request,
+                    slot: *slot,
+                    kind: *kind,
+                    alias: *alias,
+                    content_sha256: *content_sha256,
+                };
+                if !demands.contains(&source) {
+                    demands.push(source);
+                }
+            }
+        }
+        Ok(demands)
+    }
+
     fn admit_credit(&self, credit: BgmClockCredit) -> io::Result<()> {
         if credit.kind != BgmCreditKind::Held {
             return Err(invalid("BeforeRun BGM admission requires stage_before_run"));
@@ -1330,6 +1599,7 @@ impl BgmServicePort for BgmService {
             control: commit.controller.clone(),
             effects: commit.effects,
             output: candidate.output,
+            sound_output: candidate.sound_output,
         };
         accept_journal_credit(&mut ledger, candidate.credit)?;
         ledger.head = candidate.work;
@@ -1352,6 +1622,7 @@ impl BgmServicePort for BgmService {
             .collect();
         ledger.staged = None;
         ledger.pending_prepared = None;
+        ledger.pending_sound_banks.clear();
         Ok(BgmRunCommitted {
             frozen: ledger.frozen_cut(),
             batch,
@@ -1374,6 +1645,7 @@ impl BgmServicePort for BgmService {
         }
         ledger.staged = None;
         ledger.pending_prepared = None;
+        ledger.pending_sound_banks.clear();
         Ok(())
     }
 
@@ -1383,6 +1655,7 @@ impl BgmServicePort for BgmService {
             || ledger.in_flight.is_some()
             || ledger.staged.is_some()
             || ledger.pending_prepared.is_some()
+            || !ledger.pending_sound_banks.is_empty()
         {
             return Err(invalid(
                 "BGM resume cursor is stale or a Run candidate still owns admission",
@@ -1697,6 +1970,17 @@ fn validate_delivery(batches: &VecDeque<BgmCommittedBatch>, accepted: u64) -> io
                 ));
             }
         }
+        if let Some(output) = &batch.sound_output {
+            output.validate()?;
+            if output.ee_tick != batch.ee_tick
+                || output.service_serial != batch.service_serial
+                || batch.control.sound.is_none()
+            {
+                return Err(invalid(
+                    "native sound physical batch belongs to another credit or owner",
+                ));
+            }
+        }
         serial = batch.service_serial;
     }
     Ok(())
@@ -1707,6 +1991,10 @@ fn batch_retained_bytes(batch: &BgmCommittedBatch) -> usize {
         + batch.effects.len() * std::mem::size_of::<StampedBgmEffect>()
         + batch.output.len() * std::mem::size_of::<BgmOutputSpan>()
         + batch.pcm_bytes()
+        + batch.sound_output.as_ref().map_or(0, |output| {
+            output.writes.len()
+                * std::mem::size_of::<crate::native_sound::StampedNativeReverbWrite>()
+        })
         + batch
             .output
             .iter()
@@ -1798,6 +2086,10 @@ fn fold_command(row: &StampedBgmSourceCommand, word: &mut dyn FnMut(u32)) {
             token.fold_digest(word);
             word(*handle as u32);
         }
+        BgmSourceCommand::Sound(command) => {
+            word(7);
+            command.fold_digest(word);
+        }
     }
 }
 fn fold_receipt(row: &BgmReceipt, word: &mut dyn FnMut(u32)) {
@@ -1834,6 +2126,10 @@ fn fold_receipt(row: &BgmReceipt, word: &mut dyn FnMut(u32)) {
         BgmReceiptKind::Unsupported { reason } => {
             word(7);
             fold_text(reason, word);
+        }
+        BgmReceiptKind::Sound(receipt) => {
+            word(8);
+            receipt.fold_digest(word);
         }
     }
 }
@@ -2353,5 +2649,265 @@ mod tests {
         assert_eq!(after.pending_commands.len(), 3);
         assert_eq!(after.work.controls.iop_frame, 3);
         assert!(service.failure().is_none());
+    }
+
+    mod checked_predecessor_tests {
+        use super::*;
+        use crate::native_sound::{
+            NativeSePlay, NativeSoundBankAdmission, NativeSoundCommand, NativeSoundPcm,
+            NativeSoundProfile, NativeSoundStep, NativeSoundWork, RoomParameters,
+        };
+        use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+        /// Isolated service protocol fixture, not an authored sound driver.
+        /// The fold counter is diagnostic only. The shared digest word is zero
+        /// and immutable except in the explicit contract-violation regression.
+        #[derive(Clone, Debug)]
+        struct DigestSoundWork {
+            profile: NativeSoundProfile,
+            frame: u64,
+            folds: Arc<AtomicUsize>,
+            shared_digest_word: Arc<AtomicU32>,
+            mutate_during_advance: bool,
+        }
+
+        impl DigestSoundWork {
+            fn new(mutate_during_advance: bool) -> Self {
+                Self {
+                    profile: NativeSoundProfile {
+                        libsd_sha256: [0; 32],
+                        driver_sha256: [[0; 32]; 3],
+                        rooms: [RoomParameters {
+                            mode: 0,
+                            depth: 0,
+                            delay: 0,
+                            feedback: 0,
+                            distance_curve: [1, 126, 100, 2500],
+                        }; 8],
+                        room_table_sha256: [0; 32],
+                    },
+                    frame: 0,
+                    folds: Arc::new(AtomicUsize::new(0)),
+                    shared_digest_word: Arc::new(AtomicU32::new(0)),
+                    mutate_during_advance,
+                }
+            }
+        }
+
+        impl NativeSoundWork for DigestSoundWork {
+            fn profile(&self) -> &NativeSoundProfile {
+                &self.profile
+            }
+
+            fn iop_frame(&self) -> u64 {
+                self.frame
+            }
+
+            fn bank_prepared(&self, _: NativeSePlay) -> bool {
+                false
+            }
+
+            fn bind_bank(
+                &self,
+                _: &NativeSoundBankAdmission,
+            ) -> io::Result<Arc<dyn NativeSoundWork>> {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "digest protocol fixture has no sound banks",
+                ))
+            }
+
+            fn advance(
+                &self,
+                credit: &BgmClockCredit,
+                commands: &[(u64, NativeSoundCommand)],
+            ) -> io::Result<NativeSoundStep> {
+                if Some(credit.iop_frame) != self.frame.checked_add(1) || !commands.is_empty() {
+                    return Err(invalid(
+                        "digest fixture requires its next empty sound credit",
+                    ));
+                }
+                if self.mutate_during_advance {
+                    // Deliberately break the immutable checkpoint contract.
+                    // Final service acceptance must still reject this owner.
+                    self.shared_digest_word.fetch_add(1, Ordering::SeqCst);
+                }
+                let mut next = self.clone();
+                next.frame = credit.iop_frame;
+                let pcm: Arc<[[i16; 2]]> = vec![[19, -19]; 800].into();
+                let output = NativeSoundPcm {
+                    ee_tick: credit.ee_tick,
+                    iop_frame: credit.iop_frame,
+                    service_serial: credit.serial,
+                    sha256: lycoris_formats::sac::work::pcm_hash(&pcm),
+                    pcm,
+                    alternate_pcm: None,
+                    alternate_sha256: None,
+                    sounding_se: 0,
+                    sounding_voice: 0,
+                    writes: Arc::from([]),
+                };
+                Ok(NativeSoundStep {
+                    next: Arc::new(next),
+                    receipts: Vec::new(),
+                    output,
+                })
+            }
+
+            fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+                self.folds.fetch_add(1, Ordering::SeqCst);
+                self.profile.fold_digest(word);
+                word(self.frame as u32);
+                word((self.frame >> 32) as u32);
+                word(self.shared_digest_word.load(Ordering::SeqCst));
+            }
+
+            fn retained_bytes(&self) -> usize {
+                std::mem::size_of::<Self>()
+            }
+
+            fn validate(&self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        fn counted_service(mutate_during_advance: bool) -> (BgmService, Arc<AtomicUsize>) {
+            let sound = DigestSoundWork::new(mutate_during_advance);
+            let folds = sound.folds.clone();
+            let service = BgmService::new_with_sound(
+                QualifiedBgmInit::usa_small_ring(false),
+                Arc::new(sound),
+            )
+            .unwrap();
+            service.resume(BgmServiceCut::default()).unwrap();
+            (service, folds)
+        }
+
+        fn first_credit() -> BgmClockCredit {
+            BgmClockState::default()
+                .next(BgmCreditKind::Held, 0)
+                .unwrap()
+        }
+
+        #[test]
+        fn checked_predecessor_matches_public_execution_and_exact_output() {
+            let mut work = BgmWorkState::new(QualifiedBgmInit::usa_small_ring(false)).unwrap();
+            work.sound = Some(Arc::new(DigestSoundWork::new(false)));
+            let commands = [StampedBgmSourceCommand {
+                serial: 1,
+                origin: BgmOrigin::default(),
+                boundary: BgmBoundary::default(),
+                command: BgmSourceCommand::SetRegister { register: 0x1234 },
+            }];
+            let credit = first_credit();
+            let budget = BgmWorkBudget::default();
+            let uncached = work
+                .execute_with_sound(&[], &[], &credit, &commands, budget)
+                .unwrap();
+            let checked = BgmCheckedPredecessor::capture(&work);
+            let cached = checked
+                .execute_with_sound(&[], &[], &credit, &commands, budget)
+                .unwrap();
+            assert_eq!(cached.before_digest, uncached.before_digest);
+            assert_eq!(cached.next.digest(), uncached.next.digest());
+            assert_eq!(cached.receipts, uncached.receipts);
+            assert_eq!(cached.work_receipts, uncached.work_receipts);
+            assert_eq!(cached.output, uncached.output);
+            assert_eq!(cached.sound_output, uncached.sound_output);
+            assert_eq!(cached.next.controls.register, 0x1234);
+            assert_eq!(cached.next.last_command_serial, 1);
+            work.validate_step(&cached, &credit, &commands, budget)
+                .unwrap();
+        }
+
+        #[test]
+        fn checked_job_reuses_digest_but_freshly_hashes_live_head_at_acceptance() {
+            let (service, folds) = counted_service(false);
+            let job = service.begin_job(first_credit(), false).unwrap();
+            assert_eq!(folds.load(Ordering::SeqCst), 1);
+            let step = service.execute_job(&job).unwrap();
+            assert_eq!(folds.load(Ordering::SeqCst), 1);
+            service.finish_job(job, Ok(step), false).unwrap();
+            assert_eq!(folds.load(Ordering::SeqCst), 2);
+            assert_eq!(service.cut().unwrap().accepted_credit, 1);
+        }
+
+        #[test]
+        fn checked_worker_preserves_step_predicates_without_rehashing() {
+            let (service, folds) = counted_service(false);
+            let job = service.begin_job(first_credit(), false).unwrap();
+            let step = service.execute_job(&job).unwrap();
+            let mut malformed = vec![step.clone(); 5];
+            malformed[0].before_digest[0] ^= 1;
+            malformed[1].credit_serial += 1;
+            malformed[2].next.last_credit_serial += 1;
+            malformed[3].next.profile.version += 1;
+            malformed[4].next.next_receipt_serial += 1;
+            for candidate in malformed {
+                assert_eq!(
+                    job.head
+                        .validate_step(
+                            &candidate,
+                            &job.credit,
+                            &job.commands,
+                            BgmWorkBudget::default()
+                        )
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::InvalidData,
+                );
+            }
+            assert_eq!(folds.load(Ordering::SeqCst), 1);
+            service.finish_job(job, Ok(step), false).unwrap();
+        }
+
+        #[test]
+        fn public_step_validation_still_recomputes_a_mutable_predecessor() {
+            let mut work = BgmWorkState::new(QualifiedBgmInit::usa_small_ring(false)).unwrap();
+            let credit = first_credit();
+            let budget = BgmWorkBudget::default();
+            let step = work.execute(&[], &credit, &[], budget).unwrap();
+            work.controls.register = 1;
+            assert_eq!(
+                work.validate_step(&step, &credit, &[], budget)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+
+        #[test]
+        fn checked_lease_rejects_changed_live_head_without_accepting_credit() {
+            let (service, _) = counted_service(false);
+            let job = service.begin_job(first_credit(), false).unwrap();
+            let step = service.execute_job(&job).unwrap();
+            service.lock().unwrap().head.controls.register = 1;
+            let error = service.finish_job(job, Ok(step), false).unwrap_err();
+            assert!(error.to_string().contains("predecessor lease"));
+            assert_eq!(service.cut().unwrap(), BgmServiceCut::default());
+            assert!(!service.status().unwrap().in_flight);
+            assert!(service.peek_batch().unwrap().is_none());
+            assert!(service.lock().unwrap().callbacks.is_empty());
+        }
+
+        #[test]
+        fn checked_lease_rejects_interior_mutation_and_public_validation_also_rehashes() {
+            let (service, _) = counted_service(true);
+            let public_predecessor = service.lock().unwrap().head.clone();
+            let job = service.begin_job(first_credit(), false).unwrap();
+            let step = service.execute_job(&job).unwrap();
+            assert_eq!(
+                public_predecessor
+                    .validate_step(&step, &job.credit, &job.commands, BgmWorkBudget::default())
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData,
+            );
+            let error = service.finish_job(job, Ok(step), false).unwrap_err();
+            assert!(error.to_string().contains("predecessor lease"));
+            assert_eq!(service.cut().unwrap(), BgmServiceCut::default());
+            assert!(!service.status().unwrap().in_flight);
+            assert!(service.peek_batch().unwrap().is_none());
+        }
     }
 }

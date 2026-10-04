@@ -140,8 +140,8 @@ fn preview_explicitly_continues_past_missing_commands() -> io::Result<()> {
 fn strict_keeps_live_listener_forms_and_native_no_store_form() -> io::Result<()> {
     let mut session = session(
         [
-            command(0x79, 4, &[]),
             command(0x79, 5, &[1f32.to_bits(), 2f32.to_bits(), 3f32.to_bits()]),
+            command(0x79, 4, &[]),
             command(0x4c, 0, &[1]),
             flag(503),
         ],
@@ -149,21 +149,23 @@ fn strict_keeps_live_listener_forms_and_native_no_store_form() -> io::Result<()>
     )?;
     let initial = spatial_words(&session);
     session.run()?;
-    let camera = spatial_words(&session);
-    assert_ne!(
-        camera, initial,
-        "camera listener reaches live spatial state"
-    );
-    session.run()?;
     let direct = spatial_words(&session);
     assert_ne!(
-        direct, camera,
-        "direct listener coordinates reach live spatial state"
+        direct, initial,
+        "direct listener coordinates replace the native default camera listener"
     );
+    assert_eq!(direct.first(), Some(&5));
+    session.run()?;
+    let camera = spatial_words(&session);
+    assert_ne!(
+        camera, direct,
+        "camera listener replaces the direct listener"
+    );
+    assert_eq!(camera.first(), Some(&4));
     session.run()?;
     assert_eq!(
         spatial_words(&session),
-        direct,
+        camera,
         "0x4c flag 1 is native no-store"
     );
     session.run()?;

@@ -152,9 +152,12 @@ fn usa_party_skill_messages_are_native_rmf_packets() -> io::Result<()> {
         return Ok(());
     };
     let messages = SkillMessages::load(source.as_ref(), lycoris_core::GameBuild::Usa)?;
-    assert_eq!(messages.records(), SKILL_MESSAGE_COUNT);
+    // The authored RMF has fifty packets; the skill selector admits 1..=39.
+    assert_eq!(messages.records(), 50);
+    assert_eq!(SKILL_MESSAGE_COUNT, 39);
     assert!(messages.packet(0).is_none());
-    assert!(messages.packet(40).is_none());
+    assert!(messages.packet(40).is_some());
+    assert!(messages.packet(51).is_none());
     let first = messages
         .packet(1)
         .ok_or_else(|| invalid("USA party skill-name RMF has no skill 1 packet"))?;

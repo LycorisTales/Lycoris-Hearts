@@ -240,7 +240,7 @@ impl World {
         self.replace_field_party_weapon_preloads(assets, wanted)
     }
 
-    fn clear_field_party_weapon_slot(&mut self, slot: usize) {
+    pub(super) fn clear_field_party_weapon_slot(&mut self, slot: usize) {
         use crate::model_resources::Key;
         for character in self.field_party_weapon_preloads[slot].weapons {
             if character != 0 {
@@ -317,7 +317,7 @@ impl World {
         Ok(())
     }
 
-    fn field_origin(&self) -> RequestOrigin {
+    pub(super) fn field_origin(&self) -> RequestOrigin {
         RequestOrigin {
             tick: self.tick(),
             slot: 0,
@@ -337,6 +337,9 @@ impl World {
             1 => {
                 // USA384648: every state1 Run enables DataCenter fast.
                 self.model_resources.set_fast(true);
+                // USA384658 consumes Step2's pending map-request bit before
+                // either waiting on the fade or trying ChangeMap.
+                self.application.flags_174 &= !1;
                 // USA 384664..3846C0 records a held existing fade once, then
                 // permits it; an active fade must first reach its endpoint.
                 let working = self.fade.get(0).map_or(0, |fade| fade.working()) & 3;
@@ -346,6 +349,9 @@ impl World {
                     transition.fade_seen_held = false;
                     transition.state = match map_change::change_map(self, 1, 0x7f) {
                         map_change::ChangeMapResult::Started => {
+                            // USA384728: a successful ChangeMap releases the
+                            // scene camera hold; a refused request does not.
+                            self.clock_environment.camera_halted = false;
                             transition.attach_data_held = true;
                             2
                         }
@@ -395,6 +401,8 @@ impl World {
             }
             5 => {
                 self.model_resources.set_fast(false);
+                // USA384910 re-enables ordinary field control at Step3's tail.
+                self.application.flags_176 |= 8;
                 self.field_transition = None;
                 return Ok(());
             }

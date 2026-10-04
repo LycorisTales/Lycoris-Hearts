@@ -389,10 +389,16 @@ impl World {
         {
             return Ok(());
         }
+        let connect_sample = if original.movement.connection().kind != 0 {
+            self.movement_connect_capture(assets, original.movement.connection())?
+        } else {
+            None
+        };
         let input = self.move_tick_input(id);
         let root_local = original.local_position().as_array();
         let mut candidate = original.clone();
         let mut movement = candidate.movement.clone();
+        let mut connection = movement.connection().clone();
         let mut seed = self.faces.fast_random_state().seed();
         let (result, shadow) = {
             let lease = RefCell::new(QueryLease::new(self, assets, id));
@@ -412,6 +418,18 @@ impl World {
                     return Err(error);
                 }
                 apply_move_outcome(&mut candidate, outcome);
+                // USA29A520 ConnectProc is after ordinary Move and BEFORE FallProc.
+                let connected = connection.process(crate::movement::connect::ConnectFrame {
+                    sample: connect_sample,
+                    self_position: if candidate.data_attached {
+                        candidate.local_position().as_array()
+                    } else {
+                        [0.0; 3]
+                    },
+                    incoming_differ: super::movement_connect::connect_incoming_differ(&candidate),
+                    sync,
+                })?;
+                super::movement_connect::apply_connect_outcome(&mut candidate, connected);
                 let mut context = actor_context(&candidate);
                 let mut fall = candidate
                     .fall
@@ -443,6 +461,7 @@ impl World {
             Ok(outcome) => outcome,
             Err(error) => return self.fall_refusal(error),
         };
+        *movement.connection_mut() = connection;
         candidate.movement = movement;
         // Camera catch is native AFTER FallProc and may replace its differ.
         apply_move_outcome(&mut candidate, &outcome);

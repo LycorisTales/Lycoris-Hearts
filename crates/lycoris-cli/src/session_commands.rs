@@ -615,6 +615,7 @@ fn audio_request_json(record: &lycoris_engine::world::AudioRequestRecord) -> ser
         Kind::SeStack { pushed, fade } => {
             serde_json::json!({"kind":"se_stack","pushed":pushed,"fade":fade})
         }
+        Kind::Room { room } => serde_json::json!({"kind": "room", "room": room}),
         Kind::SeStop { key, mask, fade } => serde_json::json!({
             "kind": "se_stop",
             "key": format!("{key:#010x}"),

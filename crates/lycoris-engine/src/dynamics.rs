@@ -219,7 +219,7 @@ pub fn root_matrix(euler: [f32; 3], position: [f32; 3]) -> Matrix {
     quaternion_rows(root_quaternion(euler), position)
 }
 
-fn normalize(q: [f32; 4]) -> [f32; 4] {
+pub(crate) fn normalize(q: [f32; 4]) -> [f32; 4] {
     let length = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
     if length == 0. || !length.is_finite() {
         return [0., 0., 0., 1.];
@@ -342,6 +342,37 @@ pub fn fast_slerp(a: [f32; 4], b: [f32; 4], s: f32) -> [f32; 4] {
         ]
     };
     normalise(out)
+}
+
+/// USA1E8720. In particular the source does not strip scale or route through
+/// Euler angles before producing the quaternion used by PRS.
+pub fn quaternion_from_matrix(matrix: &Matrix) -> [f32; 4] {
+    let trace = ((matrix[0][0] + matrix[1][1]) + matrix[2][2]) + matrix[3][3];
+    if trace >= 1.0 {
+        let twice = 2.0 * trace.sqrt();
+        let reciprocal = 1.0 / twice;
+        [
+            reciprocal * (matrix[1][2] - matrix[2][1]),
+            reciprocal * (matrix[2][0] - matrix[0][2]),
+            reciprocal * (matrix[0][1] - matrix[1][0]),
+            0.25 * twice,
+        ]
+    } else {
+        let mut i = if matrix[0][0] <= matrix[1][1] { 1 } else { 0 };
+        if matrix[2][2] > matrix[i][i] {
+            i = 2;
+        }
+        let j = (i + 1) % 3;
+        let k = (j + 1) % 3;
+        let twice = 2.0 * (1.0 + ((matrix[i][i] - matrix[j][j]) - matrix[k][k])).sqrt();
+        let reciprocal = 1.0 / twice;
+        let mut result = [0.0; 4];
+        result[i] = 0.25 * twice;
+        result[j] = reciprocal * (matrix[i][j] + matrix[j][i]);
+        result[k] = reciprocal * (matrix[i][k] + matrix[k][i]);
+        result[3] = reciprocal * (matrix[j][k] - matrix[k][j]);
+        result
+    }
 }
 
 pub fn quaternion_multiply(turn: [f32; 4], q: [f32; 4]) -> [f32; 4] {
@@ -1089,6 +1120,8 @@ impl JointStore {
 
 #[derive(Debug, Clone, Copy)]
 struct ManagerState {
+    halt_flags_54: u8,
+    halt_flags_55: u8,
     spec: usize,
     node: u32,
     joints: Range,
@@ -1399,6 +1432,8 @@ impl Rig {
         };
         let groups = self.assign_groups(index, joints)?;
         self.managers.push(ManagerState {
+            halt_flags_54: 0,
+            halt_flags_55: 0,
             spec: index,
             node: self.specs[index].node,
             joints,
@@ -1632,6 +1667,29 @@ impl Rig {
         self.friction_written
     }
 
+    /// CSsfHandler2's named DynamicsHalt writes the next Run's +55 byte.
+    /// CConnectDynamicsManager2::Run copies it to +54 after processing.
+    pub fn set_native_halt(&mut self, value: u8, mask: u8) {
+        for manager in &mut self.managers {
+            manager.halt_flags_55 = (manager.halt_flags_55 & !mask) | (value & mask);
+        }
+    }
+
+    pub fn fold_native_halt_digest(&self, fold: &mut dyn FnMut(u32)) {
+        if !self
+            .managers
+            .iter()
+            .any(|state| state.halt_flags_54 != 0 || state.halt_flags_55 != 0)
+        {
+            return;
+        }
+        fold(0xd1a0_0054);
+        for state in &self.managers {
+            fold(u32::from(state.halt_flags_54));
+            fold(u32::from(state.halt_flags_55));
+        }
+    }
+
     pub fn fold_friction_digest(&self, mut fold: impl FnMut(u32)) {
         fold(self.specs.len() as u32);
         for manager in &self.specs {
@@ -1707,10 +1765,13 @@ impl Rig {
             } else {
                 state.blend
             };
-            self.run(index, dt, blend, tick.halted, force);
-            if state.timer != 0.0 {
-                self.managers[index].timer = (state.timer - tick.sync).max(0.0);
+            if state.halt_flags_54 == 0 {
+                self.run(index, dt, blend, tick.halted, force);
+                if state.timer != 0.0 {
+                    self.managers[index].timer = (state.timer - tick.sync).max(0.0);
+                }
             }
+            self.managers[index].halt_flags_54 = state.halt_flags_55;
         }
         self.outputs.clear();
 

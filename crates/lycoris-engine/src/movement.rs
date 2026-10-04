@@ -1,6 +1,9 @@
 use std::cmp::Ordering;
 use std::io;
 
+pub mod battle_floor;
+pub mod connect;
+
 // ---------------------------------------------------------------------------
 // Constants, each with the instruction that carries it
 // ---------------------------------------------------------------------------
@@ -49,6 +52,10 @@ pub enum RotateCapture {
         copy_posture: bool,
     },
     Posture(crate::placement::Posture),
+    ConnectedNode {
+        target: connect::CaptureTarget,
+        name: [u8; 16],
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -169,6 +176,21 @@ impl CharacterRotate {
                 sink(3);
                 posture(*value, sink);
             }
+            Some(RotateCapture::ConnectedNode { target, name }) => {
+                sink(4);
+                match target {
+                    connect::CaptureTarget::Character { number, variant } => {
+                        sink(0);
+                        sink(u32::from(*number));
+                        sink(u32::from(*variant));
+                    }
+                    connect::CaptureTarget::Map => sink(1),
+                    connect::CaptureTarget::Camera => sink(2),
+                }
+                for bytes in name.as_chunks::<4>().0 {
+                    sink(u32::from_le_bytes(*bytes));
+                }
+            }
         }
         sink(u32::from(self.timed.is_some()));
         if let Some(timed) = self.timed {
@@ -218,6 +240,10 @@ impl CharacterRotate {
 
     pub fn rotation_pending(&self) -> bool {
         !self.movement_allowed(f32::from_bits(0x3c8e_fa35))
+    }
+
+    pub(crate) fn remaining_angle(&self) -> f32 {
+        quaternion_facing_angle(self.current_quaternion, self.target_quaternion)
     }
 
     pub(crate) fn movement_allowed(&self, max_remaining_angle: f32) -> bool {
@@ -273,6 +299,20 @@ impl CharacterRotate {
         let quaternion = posture_quaternion(posture);
         self.target_quaternion = quaternion;
         self.current_quaternion = quaternion;
+    }
+
+    /// USA290C04..290C10 copies the supplied quaternion to both retained
+    /// rotation fields without replacing the existing capture or mode.
+    pub(crate) fn set_chara_quaternion(&mut self, quaternion: [f32; 4]) {
+        self.target_quaternion = quaternion;
+        self.current_quaternion = quaternion;
+        let posture = quaternion_posture(quaternion);
+        self.target = posture;
+        self.current = posture;
+    }
+
+    pub(crate) fn current_quaternion(&self) -> [f32; 4] {
+        self.current_quaternion
     }
 
     pub(crate) fn freeze_current(&mut self) {
@@ -997,6 +1037,8 @@ pub struct CharacterMove {
     catch_current: [f32; 4],
     catch_saved: [f32; 4],
     catch_last: [f32; 4],
+    /// Native embedded Capture+60 and connection parameters+110..152.
+    connection: connect::MovementConnect,
     /// Whether [`MovementDiagnostic::TrigonometrySubstituted`] has been
     /// reported for this object yet.
     reported_trig: bool,
@@ -1031,6 +1073,14 @@ impl CharacterMove {
 
     pub fn state(&self) -> u16 {
         self.state
+    }
+
+    pub fn connection(&self) -> &connect::MovementConnect {
+        &self.connection
+    }
+
+    pub(crate) fn connection_mut(&mut self) -> &mut connect::MovementConnect {
+        &mut self.connection
     }
 
     pub fn running(&self) -> bool {
@@ -1450,6 +1500,12 @@ impl CharacterMove {
                 self.index = -1;
                 self.state = 0;
                 self.flags &= !move_flags::PAUSED;
+                // MovePause29B0F8..29B158 deletes only these three special
+                // controllers. Position rate, catch camera, pending output,
+                // and the embedded connection survive a native Stop.
+                self.vibration = None;
+                self.throw = None;
+                self.straight = None;
                 MovePauseOutcome {
                     result: -1,
                     motion_data_arrival: motion.is_some(),
@@ -2947,6 +3003,8 @@ pub struct FloorFollow {
     /// Collision+40/+50, published only by a completed native collision Run.
     pub previous_velocity: [f32; 4],
     pub previous_posture: [f32; 4],
+    /// Native Battle2 full terrain snapshots and contact/correction flags.
+    pub battle: battle_floor::BattleFloorState,
 }
 
 impl Default for FloorFollow {
@@ -2964,6 +3022,7 @@ impl Default for FloorFollow {
             land_camera: 0,
             previous_velocity: [0.0, 0.0, 0.0, 1.0],
             previous_posture: [0.0, 0.0, 0.0, 1.0],
+            battle: battle_floor::BattleFloorState::default(),
         }
     }
 }
@@ -3724,6 +3783,10 @@ impl CharacterMove {
         } else {
             word(0);
         }
+        if self.connection.has_retained_state() {
+            word(0xc011_ec70);
+            self.connection.fold_digest(word);
+        }
     }
 
     pub fn has_special_state(&self) -> bool {
@@ -3732,6 +3795,7 @@ impl CharacterMove {
             || self.straight.is_some()
             || self.catch_camera.is_some()
             || self.special_pending != [0.0; 4]
+            || self.connection.has_retained_state()
     }
 }
 

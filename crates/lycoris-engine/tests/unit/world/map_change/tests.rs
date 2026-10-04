@@ -756,3 +756,339 @@ fn pending_startup_event_suppresses_map_script_until_consumed() -> io::Result<()
     assert_eq!(world.pending_script_starts.len(), 1);
     Ok(())
 }
+
+fn map_initializer_world() -> io::Result<World> {
+    let mut seed = crate::game_state::SessionSeed::blank(
+        GameBuild::Usa,
+        "native map initializer flags".into(),
+        vec![0; crate::game_state::ITEM_PARAMETER_BYTES].into(),
+    )?;
+    for flag in [
+        266, 267, 268, 269, 270, 275, 921, 4696, 99, 220, 271, 276, 922, 4697,
+    ] {
+        seed.ready_mut()
+            .unwrap()
+            .state
+            .set_config_event_flag(flag, true);
+    }
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.install_session_seed(seed.ready().unwrap().clone());
+    world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|index| BackgroundSlot {
+        map: if index == 0 { 241 } else { 0 },
+        status: if index == 0 { 0x40 } else { 0 },
+        flags: 0,
+        resource: (index == 0).then_some(crate::world::MapResource {
+            serial: 1,
+            map: 241,
+            disk: None,
+        }),
+    }));
+    Ok(world)
+}
+
+fn completed_map_initializer() -> MapTransition {
+    MapTransition {
+        from_slot: 0,
+        to_slot: 0,
+        map: 241,
+        started_tick: 0,
+        fade_frames: 0,
+        state: 8,
+        flags: 0x7f,
+        script_file_wait_remaining: 0,
+        saved_model_fast: false,
+    }
+}
+
+#[test]
+fn native_map_initializer_flag_owner_writes_ordered_low_bit_and_persistent_mirror() -> io::Result<()>
+{
+    for argument in [0, 1, 2, 0x8000_0001] {
+        let mut world = map_initializer_world()?;
+        clear_map_init_script_flags(&mut world, None, argument);
+        let expected = argument & 1 != 0;
+        let flags = [266, 267, 268, 269, 270, 275, 921, 4696];
+        assert_eq!(
+            world.field_transition_flags,
+            flags.map(|flag| (flag, expected))
+        );
+        let seed = world.session_seed.as_ref().unwrap();
+        for flag in flags {
+            assert_eq!(seed.state.flags.get(flag), expected, "flag {flag}");
+            assert_eq!(seed.state.config.flags().get(flag), expected);
+        }
+        for flag in [99, 220, 271, 276, 922, 4697] {
+            assert!(seed.state.flags.get(flag), "unrelated flag {flag}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn state_eight_clears_map_init_flags_after_script_completion_and_replays_checkpoint()
+-> io::Result<()> {
+    use crate::{checkpoint::SessionCheckpoint, interpreter::Interpreter, rng::EngineRandom};
+    let mut world = map_initializer_world()?;
+    world.map.transition = Some(completed_map_initializer());
+    world.model_resources.set_fast(true);
+    let mut interpreter = Interpreter::new(
+        world.session_seed.as_ref().unwrap().state.flags.clone(),
+        EngineRandom::from_seed(19),
+    );
+    // A live mode3/script0 survives the checkpoint. Its End is consumed by
+    // the next real script Run before Background derives the running latch.
+    let started = interpreter.set_prepared_script_number(
+        &mut crate::world::WorldHost {
+            world: &mut world,
+            assets: &mut NoAssets,
+        },
+        [0x0144_5645u32, 0, 0, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>()
+            .into(),
+        MAP_SCRIPT_MODE,
+        MAP_SCRIPT_NUMBER,
+        0,
+        0,
+        0.0,
+    )?;
+    assert!(!started.failed);
+    assert!(started.slot.is_some());
+    world.map_script_running = interpreter.script_running(MAP_SCRIPT_MODE, MAP_SCRIPT_NUMBER);
+    assert!(world.map_script_running);
+    let random = interpreter.random.state();
+    process_with_scripts(&mut world, &mut NoAssets, Some(&mut interpreter))?;
+    assert_eq!(world.map.transition.unwrap().state, 8);
+    assert!(world.model_resources.fast());
+    assert!(world.field_transition_flags.is_empty());
+    for flag in MAP_INIT_SCRIPT_FLAGS {
+        assert!(interpreter.flags.get(flag));
+        assert!(world.session_seed.as_ref().unwrap().state.flags.get(flag));
+    }
+    let checkpoint = SessionCheckpoint::capture(
+        lycoris_core::SessionGeneration(1),
+        &interpreter,
+        &world,
+        "map initializer completion",
+    );
+    let complete = |world: &mut World, interpreter: &mut Interpreter| -> io::Result<_> {
+        let report = interpreter.run(&mut crate::world::WorldHost {
+            world,
+            assets: &mut NoAssets,
+        })?;
+        assert_eq!(report.commands, 1);
+        world.set_tick(interpreter.tick());
+        world.map_script_running = interpreter.script_running(MAP_SCRIPT_MODE, MAP_SCRIPT_NUMBER);
+        assert!(!world.map_script_running);
+        process_with_scripts(world, &mut NoAssets, Some(&mut *interpreter))?;
+        assert_eq!(world.map.transition.unwrap().state, 9);
+        assert!(!world.model_resources.fast());
+        assert!(world.field_transition_flags.is_empty());
+        for flag in MAP_INIT_SCRIPT_FLAGS {
+            assert!(!interpreter.flags.get(flag), "live flag {flag}");
+            let seed = world.session_seed.as_ref().unwrap();
+            assert!(!seed.state.flags.get(flag), "persistent flag {flag}");
+            assert!(!seed.state.config.flags().get(flag));
+        }
+        for flag in [99, 220, 271, 276, 922, 4697] {
+            assert!(interpreter.flags.get(flag), "unrelated flag {flag}");
+        }
+        Ok((
+            world.seeded_digest("map initializer completion".into()),
+            interpreter.flags.clone(),
+            interpreter.random.state(),
+        ))
+    };
+    let future = complete(&mut world, &mut interpreter)?;
+    assert_eq!(
+        future.2, random,
+        "native flag writes consume no random draws"
+    );
+    checkpoint.restore(&mut interpreter, &mut world)?;
+    assert!(
+        !world.map_script_running,
+        "restore clears the per-Run latch"
+    );
+    world.map_script_running = interpreter.script_running(MAP_SCRIPT_MODE, MAP_SCRIPT_NUMBER);
+    assert!(world.map_script_running);
+    process_with_scripts(&mut world, &mut NoAssets, Some(&mut interpreter))?;
+    assert_eq!(world.map.transition.unwrap().state, 8);
+    assert!(world.model_resources.fast());
+    for flag in MAP_INIT_SCRIPT_FLAGS {
+        assert!(interpreter.flags.get(flag));
+    }
+    assert_eq!(complete(&mut world, &mut interpreter)?, future);
+    Ok(())
+}
+
+#[test]
+fn completed_battle_map_allows_authored_field_fade_in_and_checkpoint_replay() -> io::Result<()> {
+    use crate::{checkpoint::SessionCheckpoint, interpreter::Interpreter, rng::EngineRandom};
+    use std::sync::Arc;
+    struct FieldInitializer;
+    impl crate::world::EventAssets for FieldInitializer {
+        fn map_script(&mut self, map: u32, script: u32) -> io::Result<Option<Arc<[u8]>>> {
+            assert_eq!((map, script), (163, 0));
+            // Original USA RLF369, nested map script0 offsets294..2AC:
+            // if flag270==1 skip Command67(F010000A), otherwise FadeIn
+            // from the current fade's RGB to transparent over ten Runs.
+            // The excerpt retains the native condition/displacement words.
+            Ok(Some(
+                [
+                    0x0144_5645u32,
+                    0,
+                    0,
+                    0x8000_0302,
+                    0x0100_0002,
+                    270,
+                    1,
+                    0x8000_0167,
+                    0xf010_000a,
+                    0,
+                ]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>()
+                .into(),
+            ))
+        }
+    }
+    for complete_battle_map in [false, true] {
+        let mut world = map_initializer_world()?;
+        world.map.transition = Some(completed_map_initializer());
+        world.model_resources.set_fast(true);
+        world
+            .session_seed
+            .as_mut()
+            .unwrap()
+            .state
+            .set_config_event_flag(220, false);
+        world
+            .fade
+            .replace(0, ColorFade::new(0, 0x8000_0000, 1.0, 1, 0)?)?;
+        world.run_fade(1.0)?;
+        world.run_fade(1.0)?;
+        assert_eq!(world.fade.get(0).unwrap().working(), 3);
+        let mut interpreter = Interpreter::new(
+            world.session_seed.as_ref().unwrap().state.flags.clone(),
+            EngineRandom::from_seed(23),
+        );
+        interpreter.context.build = GameBuild::Usa;
+        let checkpoint = SessionCheckpoint::capture(
+            lycoris_core::SessionGeneration(1),
+            &interpreter,
+            &world,
+            "battle to visible field",
+        );
+        let advance = |world: &mut World, interpreter: &mut Interpreter| -> io::Result<_> {
+            if complete_battle_map {
+                process_with_scripts(world, &mut NoAssets, Some(&mut *interpreter))?;
+            }
+            // Admit the returning field's attached source for the actual
+            // mode3 address lookup. This fixture isolates the prior map's
+            // completion edge and the original field initializer's fade law.
+            world.map.slots =
+                BackgroundSlots::from_slots(std::array::from_fn(|index| BackgroundSlot {
+                    map: if index == 0 { 163 } else { 0 },
+                    status: if index == 0 { 0x40 } else { 0 },
+                    flags: 0,
+                    resource: (index == 0).then_some(crate::world::MapResource {
+                        serial: 2,
+                        map: 163,
+                        disk: None,
+                    }),
+                }));
+            world.map.displayed = Some(163);
+            let previous_fades = interpreter.opcode_counts()[0x67];
+            let mut assets = FieldInitializer;
+            let mut host = crate::world::WorldHost {
+                world,
+                assets: &mut assets,
+            };
+            let started = interpreter.set_script_number(&mut host, 3, 0, 0, 0, 0.0)?;
+            assert!(!started.failed);
+            let report = interpreter.run(&mut host)?;
+            let world = host.world;
+            world.set_tick(interpreter.tick());
+            assert!(world.accuracy_fault.is_none());
+            assert_eq!(
+                interpreter.opcode_counts()[0x67] - previous_fades,
+                u64::from(complete_battle_map)
+            );
+            for _ in 0..11 {
+                world.run_fade(1.0)?;
+            }
+            assert_eq!(
+                world.fade.get(0).unwrap().working(),
+                if complete_battle_map { 0 } else { 3 }
+            );
+            assert_eq!(world.fade_colors[0].is_none(), complete_battle_map);
+            Ok((
+                report.commands,
+                world.fade_colors,
+                world.seeded_digest("battle to visible field".into()),
+                interpreter.flags.clone(),
+                interpreter.random.state(),
+            ))
+        };
+        let future = advance(&mut world, &mut interpreter)?;
+        checkpoint.restore(&mut interpreter, &mut world)?;
+        assert_eq!(advance(&mut world, &mut interpreter)?, future);
+    }
+    Ok(())
+}
+
+#[test]
+fn map_refusal_and_native_skipped_initializer_clear_flags_but_startup_event_preserves_them()
+-> io::Result<()> {
+    for (slot, in_flight, expected) in [
+        (0, true, ChangeMapResult::AlreadyInFlight),
+        (4, false, ChangeMapResult::SlotOutOfRange),
+        (1, false, ChangeMapResult::NoStagedMap),
+    ] {
+        let mut world = map_initializer_world()?;
+        if in_flight {
+            world.map.transition = Some(completed_map_initializer());
+        }
+        assert_eq!(change_map(&mut world, slot, 0x7f), expected);
+        assert_eq!(
+            world.field_transition_flags,
+            MAP_INIT_SCRIPT_FLAGS.map(|flag| (flag, false))
+        );
+        assert_eq!(world.map.transition.is_some(), in_flight);
+    }
+    let mut world = map_initializer_world()?;
+    world
+        .session_seed
+        .as_mut()
+        .unwrap()
+        .state
+        .set_config_event_flag(220, false);
+    world
+        .session_seed
+        .as_mut()
+        .unwrap()
+        .state
+        .config
+        .set_startup_script(500, 1);
+    assert_eq!(setting_map(&mut world, &mut NoAssets, 0)?, -2);
+    assert!(world.field_transition_flags.is_empty());
+    for flag in MAP_INIT_SCRIPT_FLAGS {
+        assert!(world.session_seed.as_ref().unwrap().state.flags.get(flag));
+    }
+    world
+        .session_seed
+        .as_mut()
+        .unwrap()
+        .state
+        .config
+        .take_startup_script();
+    assert_eq!(setting_map(&mut world, &mut NoAssets, 0)?, -2);
+    assert_eq!(
+        world.field_transition_flags,
+        MAP_INIT_SCRIPT_FLAGS.map(|flag| (flag, false))
+    );
+    assert!(world.pending_script_starts.is_empty());
+    Ok(())
+}

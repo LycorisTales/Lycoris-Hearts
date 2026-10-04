@@ -81,6 +81,11 @@ fn real_lycostate_picture_preparation_continues_after_restore() -> Result<(), St
         .map_err(|e| e.to_string())?;
     let transcript = state.transcript().map_err(|e| e.to_string())?;
     let first = transcript.target_tick;
+    let native_media: Option<crate::native_visual::NativeMediaState> =
+        serde_json::from_value(state.media()["media"]["native_visual"].clone())
+            .map_err(|error| error.to_string())?;
+    let visual_mode =
+        crate::playback::VisualRestoreMode::from_native_media(native_media.as_ref(), first)?;
     let last = first + 90;
     let media = crate::media_output::MediaOutput::default();
     let mut runtime = PlaybackRuntime::start_with_lycostate(
@@ -91,6 +96,7 @@ fn real_lycostate_picture_preparation_continues_after_restore() -> Result<(), St
         media.client(),
         transcript,
         Vec::new(),
+        visual_mode,
     );
     let deadline = Instant::now() + std::time::Duration::from_secs(120);
     let mut resumed = false;

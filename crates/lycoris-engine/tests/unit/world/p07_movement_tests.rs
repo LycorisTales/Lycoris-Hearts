@@ -20,6 +20,66 @@ fn setup() -> io::Result<(World, ActorId)> {
 }
 
 #[test]
+fn reflect_consumes_translation_once_without_erasing_animation_blend_history() -> io::Result<()> {
+    let (mut world, id) = setup()?;
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.animation.root_delta = [3.0, 4.0, 0.0];
+    actor.animation.root_delta_world_space = true;
+    actor.animation.root_delta_native_frame = true;
+    actor.anim.set_root_delta([3.0, 4.0, 0.0]);
+    let saved = WorldState::capture(&world);
+    let mut traces = Vec::new();
+    for replay in 0..2 {
+        if replay != 0 {
+            saved.restore(&mut world)?;
+        }
+        world.animation.reflect_actor_differ(&mut world.actors, id);
+        let actor = world.actors.get(id).unwrap();
+        assert_eq!(actor.local_position().as_array(), [3.0, 4.0, 0.0]);
+        assert_eq!(actor.animation.root_delta, [0.0; 3]);
+        assert!(!actor.animation.root_delta_world_space);
+        assert!(!actor.animation.root_delta_native_frame);
+        assert_eq!(actor.anim.root_delta(), [3.0, 4.0, 0.0]);
+        assert_eq!(actor.walking_distance, 5.0);
+        // No producer intervenes. A repeated reflection cannot reinterpret
+        // the consumed world-space difference as another local-space step.
+        world.animation.reflect_actor_differ(&mut world.actors, id);
+        let actor = world.actors.get(id).unwrap();
+        assert_eq!(actor.local_position().as_array(), [3.0, 4.0, 0.0]);
+        assert_eq!(actor.walking_distance, 5.0);
+        traces.push(world.seeded_digest("consumed character differ".into()));
+    }
+    assert_eq!(traces[0], traces[1]);
+    Ok(())
+}
+
+#[test]
+fn reflect_discards_translation_when_handler_or_differ_application_is_disabled() -> io::Result<()> {
+    for (attached, enabled) in [(false, true), (true, false)] {
+        let (mut world, id) = setup()?;
+        let actor = world.actors.get_mut(id).unwrap();
+        actor.data_attached = attached;
+        actor.render.differential_motion = enabled;
+        actor.animation.root_delta = [7.0, 8.0, 9.0];
+        actor.animation.root_delta_world_space = true;
+        world.animation.reflect_actor_differ(&mut world.actors, id);
+        let actor = world.actors.get(id).unwrap();
+        assert_eq!(actor.local_position().as_array(), [0.0; 3]);
+        assert_eq!(actor.animation.root_delta, [0.0; 3]);
+        assert!(!actor.animation.root_delta_world_space);
+        let actor = world.actors.get_mut(id).unwrap();
+        actor.data_attached = true;
+        actor.render.differential_motion = true;
+        world.animation.reflect_actor_differ(&mut world.actors, id);
+        assert_eq!(
+            world.actors.get(id).unwrap().local_position().as_array(),
+            [0.0; 3]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn walking_distance_uses_three_dimensional_delta_resets_and_restores() -> io::Result<()> {
     let (mut world, id) = setup()?;
     let before = world.seeded_digest("walking".into());
@@ -36,6 +96,8 @@ fn walking_distance_uses_three_dimensional_delta_resets_and_restores() -> io::Re
         "counter alone belongs to digest"
     );
     world.actors.get_mut(id).unwrap().walking_distance = 99990.0;
+    // Reflect consumed the earlier differ; the next producer publishes anew.
+    world.actors.get_mut(id).unwrap().animation.root_delta = [3.0, 4.0, 12.0];
     world.animation.reflect_differ(&mut world.actors);
     assert_eq!(world.actors.get(id).unwrap().walking_distance, 0.0);
     saved.restore(&mut world)?;
@@ -158,6 +220,14 @@ fn straight_command_reaches_local_differ_transform_and_restores_mid_motion() -> 
     );
     world.move_stage(&mut NoAssets, 1.0)?;
     assert!(!world.actors.get(id).unwrap().movement.running());
+    // Arrival takes the no-new-differ branch. The previously consumed step
+    // must not be applied again when this tick has no movement producer.
+    world.animation.reflect_differ(&mut world.actors);
+    assert_eq!(
+        world.actors.get(id).unwrap().local_position().as_array(),
+        [2.0, 0.0, 0.0]
+    );
+    assert_eq!(world.actors.get(id).unwrap().animation.root_delta, [0.0; 3]);
     saved.restore(&mut world)?;
     assert_eq!(world.seeded_digest("fixture".into()), digest);
     world.move_stage(&mut NoAssets, 1.0)?;

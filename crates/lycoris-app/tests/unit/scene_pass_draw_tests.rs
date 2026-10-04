@@ -387,6 +387,7 @@ pub(crate) fn install(
                     node: None,
                     key,
                     material: if ordinal < 3 { material_a } else { material_b },
+                    tex1_1: Ok(None),
                     sphere_map: false,
                     multipass_target: None,
                     shadow: false,
@@ -682,6 +683,7 @@ fn engine_draw(node_index: u32, centres: &[[f32; 3]]) -> EngineDraw {
 
 fn source_pack(digest: &str) -> std::sync::Arc<lycoris_engine::world::MapParticlePack> {
     std::sync::Arc::new(lycoris_engine::world::MapParticlePack {
+        camera_hierarchy: None,
         map: 0,
         source_address: format!("test/{digest}"),
         content_digest: digest.to_owned(),
@@ -703,6 +705,7 @@ fn particles(draws: Vec<EngineDraw>) -> SceneParticles {
             pack: source_pack("one"),
             draws,
         }],
+        tails: Vec::new(),
         notes: Vec::new(),
     }
 }
@@ -718,6 +721,7 @@ fn particles_from(sources: Vec<(&str, Vec<EngineDraw>)>) -> SceneParticles {
                 draws,
             })
             .collect(),
+        tails: Vec::new(),
         notes: Vec::new(),
     }
 }

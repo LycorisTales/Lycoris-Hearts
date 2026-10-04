@@ -12,7 +12,11 @@ fn kods(words: &[u32]) -> Vec<u8> {
 }
 
 fn members(live: &[usize]) -> Vec<u8> {
-    let mut words = [u32::MAX; 374];
+    members_count(live, 374)
+}
+
+fn members_count(live: &[usize], count: usize) -> Vec<u8> {
+    let mut words = vec![u32::MAX; count];
     for index in live {
         words[*index * 2] = 0;
     }
@@ -34,13 +38,16 @@ struct Source {
 
 impl Source {
     fn new(entity: Vec<u8>, entries: usize) -> Self {
+        Self::new_kind(entity, entries, FIELD_MOTION_KIND as usize)
+    }
+
+    fn new_kind(entity: Vec<u8>, entries: usize, kind: usize) -> Self {
         let mut pointers = [u32::MAX; 20];
         pointers[10] = 0;
-        pointers[12] = 48;
+        pointers[10 + kind + 1] = 48;
         let mut group = kods(&pointers);
         let mut regions = [entity.len() as u32; 10];
-        regions[0] = 0;
-        regions[1] = 0;
+        regions[..=kind].fill(0);
         group.extend(kods(&regions));
         let mut offsets = vec![0u32; entries + 1];
         offsets[entries] = entity.len() as u32;
@@ -121,6 +128,33 @@ fn sparse_aliases_use_pointer_presence_and_init_precedence() -> io::Result<()> {
     assert_eq!(decode(&bytes)?, [0x1d, 2, 4, 0, 0, 0, 8]);
     assert_eq!(decode(&members(&[]))?, [0; 7]);
     assert_eq!(decode(&kods(&[]))?, [0; 7]);
+    Ok(())
+}
+
+#[test]
+fn battle_groups_use_five_stride_fifty_rows_and_the_same_bounded_cache() -> io::Result<()> {
+    let bytes = members_count(&[2, 3, 4, 5, 6, 53, 105, 206], 500);
+    let source = Source::new_kind(bytes.clone(), 1, BATTLE_MOTION_KIND as usize);
+    assert_eq!(decode_groups(&bytes, 5, 50)?, [0x1d, 2, 4, 0, 8, 0, 0]);
+    let mut cache = Cache::default();
+    let packed = BATTLE_MOTION_KIND << ANIM_KIND_SHIFT;
+    for (group, expected) in [0x1d, 2, 4, 0, 8].into_iter().enumerate() {
+        assert_eq!(
+            cache.presence(&source, DiskIndex(1207), packed, group as u8)?,
+            Some(expected)
+        );
+    }
+    assert_eq!(cache.presence(&source, DiskIndex(1207), packed, 5)?, None);
+    assert_eq!(
+        cache.action(&source, DiskIndex(1207), packed, 206)?,
+        Some(true)
+    );
+    assert_eq!(
+        cache.action(&source, DiskIndex(1207), packed, 205)?,
+        Some(false)
+    );
+    assert_eq!(source.reads.get(), 1);
+    assert_eq!(cache.len(), 1);
     Ok(())
 }
 

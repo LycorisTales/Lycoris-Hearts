@@ -2717,3 +2717,226 @@ fn command32_scale_changes_evaluated_render_matrix() -> io::Result<()> {
     );
     Ok(())
 }
+
+fn background_root_package() -> io::Result<Vec<u8>> {
+    let mut root = NodeSpec::new("Root", 1.0);
+    root.position = [900.0, 800.0, 700.0];
+    let mut child = NodeSpec::new("child", 1.0);
+    child.position = [2.0, 3.0, 4.0];
+    let mut package = build_package(&[root, child])?;
+    let root = 32;
+    package[root + 14] = 3;
+    package[root + 15] = 0;
+    put_u32(&mut package, root + 4, 0)?;
+    put_u32(&mut package, root + NODE_SIZE + 4, 0)?;
+    for node in [root, root + NODE_SIZE] {
+        put_u32(&mut package, node + 0x60, 1.0_f32.to_bits())?;
+        for axis in 0..3 {
+            put_u32(&mut package, node + 0x74 + axis * 4, 1.0_f32.to_bits())?;
+        }
+    }
+    Ok(package)
+}
+
+#[test]
+fn background_root_position_reaches_static_geometry_without_changing_actor_root_semantics()
+-> io::Result<()> {
+    use lycoris_assets::transform::{ScaleFlagMode, translated_root};
+    use lycoris_render::map_pose::sample_map_pose_with_objects_and_root_at_frame;
+    let package = background_root_package()?;
+    let segments = chain::segments(&package, 64)?;
+    let tree = ssf::parse(&segments[0], 64, 64)?;
+    let supplied = translated_root([-90.0, -80.0, -70.0])?;
+    let published = sample_map_pose_with_objects_and_root_at_frame(
+        &package,
+        None,
+        64,
+        Default::default(),
+        0.0,
+        None,
+        &[],
+        Some((0, [11.0, 22.0, 33.0])),
+    )?
+    .unwrap();
+    let geometry = pose::evaluate_tree_posed(
+        &tree,
+        segments[0].offset,
+        supplied,
+        ScaleFlagMode::ForceInherit,
+        64,
+        &published.pose,
+    )?;
+    let child = geometry[1].unwrap().world;
+    assert_eq!([child[0][3], child[1][3], child[2][3]], [13.0, 25.0, 37.0]);
+    let light_child = published.matrices[1].unwrap().world;
+    assert_eq!(
+        light_child, child,
+        "geometry and prepared lighting use the same Root store"
+    );
+    let prepared = pose::prepare_posed(
+        &segments,
+        supplied,
+        ScaleFlagMode::ForceInherit,
+        fixture_limits(),
+        &published.pose,
+    )?;
+    assert_eq!(prepared.len(), 1);
+    assert_eq!(
+        prepared[0].prepared.meshes[0].geometry.positions[0],
+        [13.0, 25.0, 37.0]
+    );
+    let ordinary_actor = pose::evaluate_tree_posed(
+        &tree,
+        segments[0].offset,
+        supplied,
+        ScaleFlagMode::ForceInherit,
+        64,
+        &ScenePose::stored(),
+    )?;
+    let child = ordinary_actor[1].unwrap().world;
+    assert_eq!(
+        [child[0][3], child[1][3], child[2][3]],
+        [-88.0, -77.0, -66.0]
+    );
+    Ok(())
+}
+
+#[test]
+fn background_root_saf_overrides_position_after_the_native_store_and_changes_geometry_identity()
+-> io::Result<()> {
+    use lycoris_assets::transform::{ScaleFlagMode, translated_root};
+    use lycoris_render::map_pose::{pose_digest, sample_map_pose_with_objects_and_root_at_frame};
+    let package = background_root_package()?;
+    let segments = chain::segments(&package, 64)?;
+    let tree = ssf::parse(&segments[0], 64, 64)?;
+    for (channels, expected) in [
+        (
+            vec![ChannelSpec::float(10, &[(0.0, 91.0)]).with_slot(0, 1)],
+            [11.0, 91.0, 33.0],
+        ),
+        (
+            vec![ChannelSpec::vector(POSITION, &[(0.0, [7.0, 8.0, 9.0])])],
+            [7.0, 8.0, 9.0],
+        ),
+    ] {
+        let animation = build_animation(&[TrackSpec {
+            name: "Root",
+            channels,
+        }])?;
+        let published = sample_map_pose_with_objects_and_root_at_frame(
+            &package,
+            Some(&animation),
+            64,
+            Default::default(),
+            0.0,
+            Some(0.0),
+            &[],
+            Some((0, [11.0, 22.0, 33.0])),
+        )?
+        .unwrap();
+        let worlds = pose::evaluate_tree_posed(
+            &tree,
+            segments[0].offset,
+            translated_root([0.0; 3])?,
+            ScaleFlagMode::ForceInherit,
+            64,
+            &published.pose,
+        )?;
+        let root = worlds[0].unwrap().world;
+        assert_eq!([root[0][3], root[1][3], root[2][3]], expected);
+        let child = worlds[1].unwrap().world;
+        assert_eq!(
+            [child[0][3], child[1][3], child[2][3]],
+            [expected[0] + 2.0, expected[1] + 3.0, expected[2] + 4.0]
+        );
+        let unmarked = ScenePose::from_set_positions(segments[0].offset, &[(0, expected)])?;
+        assert_ne!(pose_digest(&published.pose), pose_digest(&unmarked));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires LYCORIS_GAME_PATH USA source"]
+fn usa_arena241_background_root_store_reaches_original_geometry() -> io::Result<()> {
+    use lycoris_assets::transform::{ScaleFlagMode, translated_root};
+    use lycoris_formats::source::{DEFAULT_READ_LIMIT, open_source};
+    use lycoris_render::map_pose::sample_map_pose_with_objects_and_root_at_frame;
+    let path = std::env::var_os("LYCORIS_GAME_PATH").ok_or_else(|| other("USA source required"))?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let archive = lycoris_assets::map_archive::PreparedMapArchive::load(
+        source.as_ref(),
+        241,
+        128 * 1024 * 1024,
+    )?
+    .ok_or_else(|| other("USA arena241 archive missing"))?;
+    let package = archive
+        .decode_attachment(3, 32 * 1024 * 1024)?
+        .ok_or_else(|| other("USA arena241 scene missing"))?;
+    let segments = chain::segments(&package, 65536)?;
+    let tree_segment = segments
+        .iter()
+        .find(|segment| segment.magic == *b"FSS\0")
+        .unwrap();
+    let tree = ssf::parse(tree_segment, 65536, 65536)?;
+    assert_eq!(tree.nodes[0].category(), 3);
+    assert_eq!(tree.nodes[0].node_type(), 0);
+    assert_eq!(
+        tree.nodes[0].name.unwrap().split(|byte| *byte == 0).next(),
+        Some(b"Root".as_slice())
+    );
+    let published = sample_map_pose_with_objects_and_root_at_frame(
+        &package,
+        None,
+        65536,
+        Default::default(),
+        0.0,
+        None,
+        &[],
+        Some((0, [0.0, 5.0, 0.0])),
+    )?
+    .unwrap();
+    let baseline = pose::evaluate_tree_posed(
+        &tree,
+        tree_segment.offset,
+        translated_root([0.0; 3])?,
+        ScaleFlagMode::ForceInherit,
+        65536,
+        &ScenePose::stored(),
+    )?;
+    let shifted = pose::evaluate_tree_posed(
+        &tree,
+        tree_segment.offset,
+        translated_root([0.0; 3])?,
+        ScaleFlagMode::ForceInherit,
+        65536,
+        &published.pose,
+    )?;
+    let mut changed = 0;
+    for (before, after) in baseline
+        .iter()
+        .zip(&shifted)
+        .filter_map(|(a, b)| Some((a.as_ref()?, b.as_ref()?)))
+    {
+        assert!((after.world[1][3] - before.world[1][3] - 5.0).abs() < 0.001);
+        changed += 1;
+    }
+    assert!(
+        changed > 1,
+        "the original map contains drawable Root descendants"
+    );
+    assert!(
+        !pose::prepare_posed(
+            &segments,
+            translated_root([0.0; 3])?,
+            ScaleFlagMode::ForceInherit,
+            lycoris_formats::model::Limits {
+                records: 65536,
+                vertices: 4 * 1024 * 1024,
+                triangles: 4 * 1024 * 1024
+            },
+            &published.pose
+        )?
+        .is_empty()
+    );
+    Ok(())
+}

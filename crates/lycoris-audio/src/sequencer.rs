@@ -1,7 +1,10 @@
 use crate::bank::SeBankSet;
 use crate::voice::{PITCH_MAX, VoiceKeyOn};
 use lycoris_formats::seqw::{AdsrOverride, Command, CommandKind, Sequencer, Zone};
-use std::io;
+use std::{io, mem::size_of};
+
+mod lfo;
+use lfo::{CsmRandom, LfoState};
 
 /// `Csm_ .rodata 0x59CC`: 108 halfwords, one per folded note index. The SPU2
 /// plays the sample at `48000 * TABLE[n] / 0x1000` Hz.
@@ -52,7 +55,7 @@ fn invalid(message: &str) -> io::Error {
 }
 
 /// MIPS `sra` after the module's `bgez`/`addiu` bias: division that truncates
-/// toward zero, which is what every `Csm_` shift in this module does.
+/// toward zero. The LFO's un-biased arithmetic shifts remain in its owner.
 fn shift_toward_zero(value: i32, bits: u32) -> i32 {
     if value < 0 {
         (value + ((1 << bits) - 1)) >> bits
@@ -207,6 +210,14 @@ pub struct TrackRecord {
     pub detune: i8,
     /// `+0x1F`, summed into the fine accumulator beside the detune.
     pub fine_offset: i8,
+    /// Controllers01..04: native track +20/+22/+23/+24.
+    pub lfo_delay: u16,
+    pub lfo_depth: u8,
+    pub lfo_speed: u8,
+    pub lfo_fade: u8,
+    /// Controllers0D/17: native track +31/+32.
+    pub random_fine: u8,
+    pub random_velocity: u8,
     pub volume: u8,
     pub expression: u8,
     pub p6: u8,
@@ -251,6 +262,12 @@ impl Default for TrackRecord {
             p8_range: 12,
             detune: 0,
             fine_offset: 0,
+            lfo_delay: 0,
+            lfo_depth: 0,
+            lfo_speed: 0x20,
+            lfo_fade: 0,
+            random_fine: 0,
+            random_velocity: 0,
             volume: 0x7f,
             expression: 0x7f,
             p6: 0x7f,
@@ -298,7 +315,7 @@ struct VoiceRecord {
     start_note: u8,
     /// Articulation `+0x08`, used when the zone has flag 0x40.
     zone_portamento_time: u8,
-    /// `+0x09`, the zone's fine tune.
+    /// `+0x23`, the zone's fine tune.
     zone_fine: i8,
     /// `+0x22`, the zone's coarse tune.
     zone_coarse: i8,
@@ -315,8 +332,9 @@ struct VoiceRecord {
     wet: u8,
     /// `+0x17`, the reverb split's level factor.
     level_factor: u8,
-    /// `+0x23`, the random fine offset; zero here, see [`Synth::diagnostics`].
+    /// `+0x09`, the signed random fine byte stored at31F8/321C.
     random_fine: i8,
+    lfo: LfoState,
     /// `+0x26`, the modulation output. No articulation in either corpus carries
     /// a modulation list, so it stays zero.
     modulation: i16,
@@ -356,6 +374,9 @@ struct TrackCursor {
     stack: [LoopFrame; LOOP_DEPTH],
     depth: usize,
     counter: u16,
+    /// Csd track +21/+22: probability and signed cumulative gate drift.
+    gate_probability: u8,
+    gate_drift: i8,
     ended: bool,
 }
 
@@ -446,6 +467,10 @@ pub struct Synth {
     events: Vec<VoiceEvent>,
     diagnostics: Vec<Diagnostic>,
     accuracy_gap: Option<(&'static str, String)>,
+    /// The caller owns admitted physical wet cores and consumes Mixer buses.
+    qualified_reverb: bool,
+    /// USA Csm BSS6A4C/6A4E; Csd ordinal35 imports this same generator.
+    csm_random: CsmRandom,
 }
 
 impl Default for Synth {
@@ -471,6 +496,8 @@ impl Synth {
             events: Vec::new(),
             diagnostics: Vec::new(),
             accuracy_gap: None,
+            qualified_reverb: false,
+            csm_random: CsmRandom::default(),
         }
     }
 
@@ -479,6 +506,24 @@ impl Synth {
     }
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
+    }
+    /// Enable only after the caller admits the actual native reverb profile
+    /// and consumes the physical wet buses. This does not admit unrelated
+    /// system, random or modulation commands.
+    pub fn set_qualified_reverb(&mut self, enabled: bool) {
+        self.qualified_reverb = enabled;
+    }
+    /// USA Csm2AF8..2B10 stores speaker6A8C and sets global volume-dirty8.
+    /// Frame594..5B4 applies that write to every keyed voice. Retain it as
+    /// each used track's equivalent volume-dirty2 until the next driver wake.
+    /// SB preserves the entire low byte; the source does not mask it to two bits.
+    pub fn set_native_speaker_mode(&mut self, mode: u8) {
+        self.speaker_mode = mode;
+        for track in &mut self.tracks {
+            if track.used {
+                track.dirty |= 2;
+            }
+        }
     }
     /// First reached effect this frame that strict synthesis cannot apply.
     pub fn accuracy_gap(&self) -> Option<(&'static str, &str)> {
@@ -511,6 +556,15 @@ impl Synth {
             stopping: sequence.stop_pending || sequence.volume.running(),
         })
     }
+    /// Csd FindHandle compares the unmarked incarnation, so a volume fade
+    /// remains query-live until its actual frame sets stop_pending/bit31.
+    pub fn native_handle_active(&self, slot: usize) -> bool {
+        self.sequences
+            .get(slot)
+            .and_then(Option::as_ref)
+            .is_some_and(|sequence| !sequence.stop_pending)
+    }
+
     /// Sequences of one type currently playing, the count `Csd_ 0x000604` takes
     /// when a newcomer starts.
     pub fn playing_of_kind(&self, kind: u16) -> usize {
@@ -539,6 +593,68 @@ impl Synth {
                 .any(|track| track.used && track.bank == bank)
     }
 
+    /// Inline driver plus every owned capacity, including decoded commands,
+    /// pending notes and diagnostic text. Immutable bank bytes live elsewhere.
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let mut bytes = size_of::<Self>()
+            .saturating_add(
+                self.tracks
+                    .capacity()
+                    .saturating_mul(size_of::<TrackRecord>()),
+            )
+            .saturating_add(
+                self.voices
+                    .capacity()
+                    .saturating_mul(size_of::<VoiceRecord>()),
+            )
+            .saturating_add(self.free.capacity().saturating_mul(size_of::<usize>()))
+            .saturating_add(
+                self.sequences
+                    .capacity()
+                    .saturating_mul(size_of::<Option<SequenceSlot>>()),
+            )
+            .saturating_add(
+                self.events
+                    .capacity()
+                    .saturating_mul(size_of::<VoiceEvent>()),
+            )
+            .saturating_add(
+                self.diagnostics
+                    .capacity()
+                    .saturating_mul(size_of::<Diagnostic>()),
+            );
+        for sequence in self.sequences.iter().flatten() {
+            bytes = bytes
+                .saturating_add(
+                    sequence
+                        .tracks
+                        .capacity()
+                        .saturating_mul(size_of::<TrackCursor>()),
+                )
+                .saturating_add(
+                    sequence
+                        .note_offs
+                        .capacity()
+                        .saturating_mul(size_of::<PendingNoteOff>()),
+                );
+            for cursor in &sequence.tracks {
+                bytes = bytes.saturating_add(
+                    cursor
+                        .commands
+                        .capacity()
+                        .saturating_mul(size_of::<Command>()),
+                );
+            }
+        }
+        for diagnostic in &self.diagnostics {
+            bytes = bytes.saturating_add(diagnostic.detail.capacity());
+        }
+        if let Some((_, detail)) = &self.accuracy_gap {
+            bytes = bytes.saturating_add(detail.capacity());
+        }
+        bytes
+    }
+
     /// Device-free state determining sequence admission, allocation, control
     /// walks and future notes. Source hashes qualify immutable command lists.
     pub(crate) fn fold_future(&self, word: &mut dyn FnMut(u32)) {
@@ -551,6 +667,12 @@ impl Synth {
         ] {
             word(value);
         }
+        // The legacy false capability retains its previous checkpoint words.
+        if self.qualified_reverb {
+            word(0x5256_4231);
+        }
+        word(u32::from(self.csm_random.previous));
+        word(u32::from(self.csm_random.current));
         fold_usize(word, self.free.len());
         for index in &self.free {
             fold_usize(word, *index);
@@ -571,6 +693,12 @@ impl Synth {
                 track.p8_range as u32,
                 track.detune as u32,
                 track.fine_offset as u32,
+                u32::from(track.lfo_delay),
+                u32::from(track.lfo_depth),
+                u32::from(track.lfo_speed),
+                u32::from(track.lfo_fade),
+                u32::from(track.random_fine),
+                u32::from(track.random_velocity),
                 track.volume as u32,
                 track.expression as u32,
                 track.p6 as u32,
@@ -596,6 +724,10 @@ impl Synth {
                 crate::voice::fold_u64(word, spatial.token);
                 word(spatial.left as u32);
                 word(spatial.right as u32);
+                if spatial.reverb != 0 {
+                    word(0x5256_4552);
+                    word(u32::from(spatial.reverb));
+                }
             }
         }
         fold_usize(word, self.voices.len());
@@ -623,6 +755,7 @@ impl Synth {
             ] {
                 word(value);
             }
+            voice.lfo.fold_future(word);
         }
         fold_usize(word, self.sequences.len());
         for sequence in &self.sequences {
@@ -655,6 +788,8 @@ impl Synth {
                 word(cursor.wait);
                 fold_usize(word, cursor.depth);
                 word(cursor.counter as u32);
+                word(u32::from(cursor.gate_probability));
+                word(cursor.gate_drift as u32);
                 word(u32::from(cursor.ended));
                 for frame in &cursor.stack {
                     fold_usize(word, frame.pc);
@@ -741,6 +876,8 @@ impl Synth {
                 stack: [LoopFrame::default(); LOOP_DEPTH],
                 depth: 0,
                 counter: 0,
+                gate_probability: 0,
+                gate_drift: 0,
                 ended: false,
             });
         }
@@ -808,6 +945,35 @@ impl Synth {
             note_offs: Vec::new(),
         });
         Ok(Some(slot))
+    }
+
+    /// Actual Csi/Csd PlaySe argument7 seeds Csm track's initial reverb lock
+    /// and send. The EE bound path sets bit7; the unbound path supplies zero.
+    /// No note executes until frame(), so this runs before its first key-on.
+    pub fn play_native_se(
+        &mut self,
+        banks: &SeBankSet,
+        request: &PlaySe,
+        reverb: u8,
+    ) -> io::Result<Option<usize>> {
+        let slot = self.play_se(banks, request)?;
+        if let Some(slot) = slot {
+            let sequence = self
+                .sequences
+                .get(slot)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| invalid("admitted native sequence was not published"))?;
+            if reverb & 0x80 != 0 {
+                // Csm TrackInit0x4558..0x4578 only overrides the cold
+                // track when argument7 carries the bit7 trigger.
+                for cursor in &sequence.tracks {
+                    let track = &mut self.tracks[cursor.record];
+                    track.reverb_lock = 1;
+                    track.reverb_send = reverb & 0x7f;
+                }
+            }
+        }
+        Ok(slot)
     }
 
     /// Csd_ 0x000604..0x000708: bound same-type polyphony. Type zero
@@ -907,6 +1073,46 @@ impl Synth {
             matched += 1;
         }
         matched
+    }
+
+    /// Csi/Csd operate on one resolved incarnation. EE already performs its
+    /// class gate; repeating the manager-wide class5 exclusion here is wrong.
+    pub fn stack_native_se(&mut self, slot: usize, pushed: bool, fade: u16) -> io::Result<()> {
+        let sequence = self
+            .sequences
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "native stack references no live sequence slot",
+                )
+            })?;
+        if sequence.pushed != pushed {
+            sequence.pushed = pushed;
+            sequence.field_volume.to(
+                if pushed {
+                    0
+                } else {
+                    i16::from(sequence.restore_volume)
+                },
+                fade,
+            );
+        }
+        Ok(())
+    }
+
+    /// Native StopSe targets a resolved handle, even when multiple sequences
+    /// have the same SE key. Ramp/zero-stop processing remains frame-driven.
+    pub fn stop_native_se(&mut self, slot: usize, fade: u16) -> io::Result<()> {
+        if self.sequences.get(slot).and_then(Option::as_ref).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "native stop references no live sequence slot",
+            ));
+        }
+        self.begin_stop(slot, u32::from(fade));
+        Ok(())
     }
 
     pub fn stop_bank_type_se(&mut self, bank: i32, fade: u32) -> usize {
@@ -1186,12 +1392,13 @@ impl Synth {
                     // `Csd_` turns a zero gate into status `0x91`, which selects
                     // only zones whose flag bit 7 is set.
                     self.note_on(banks, slot, track, note, velocity, true);
-                } else if self.refresh_gate(slot, track, note, gate) {
-                    // An entry already in the note-off table only has its gate
-                    // refreshed (`Csd_ sub_001268`, `0x000B1C`).
                 } else {
-                    self.note_on(banks, slot, track, note, velocity, false);
-                    self.schedule_note_off(slot, track, note, gate);
+                    // Csd0B04 calls0ED0 before refreshing even a repeated note.
+                    let gate = self.humanise_gate(slot, track, gate);
+                    if !self.refresh_gate(slot, track, note, gate) {
+                        self.note_on(banks, slot, track, note, velocity, false);
+                        self.schedule_note_off(slot, track, note, gate);
+                    }
                 }
             }
             CommandKind::NoteOff { note, .. } => self.note_off(slot, track, note),
@@ -1295,11 +1502,8 @@ impl Synth {
                 }
             }
             Sequencer::GateHumanise => {
-                if value != 0 {
-                    self.report(
-                        "se.gate_humanise.unsupported",
-                        format!("controller 0x7B value {value} is reported, not applied"),
-                    );
+                if let Some(cursor) = self.cursor_mut(slot, track) {
+                    cursor.gate_probability = value;
                 }
             }
             Sequencer::LoopStart => {
@@ -1368,6 +1572,10 @@ impl Synth {
                 return;
             }
             match controller {
+                0x01 => record.lfo_depth = value,
+                0x02 => record.lfo_delay = u16::from(value),
+                0x03 => record.lfo_speed = value,
+                0x04 => record.lfo_fade = value,
                 0x05 => record.portamento_time = value,
                 0x07 => {
                     record.volume = value;
@@ -1388,6 +1596,8 @@ impl Synth {
                     record.detune = (i16::from(value) - 0x40) as i8;
                     record.dirty |= 0x01;
                 }
+                0x0d => record.random_fine = value,
+                0x17 => record.random_velocity = value,
                 // The five registers `Csd_`'s own ramps drive. No SEQW record
                 // in either corpus sends them, but the sequence-level fade and
                 // the `PlaySe` operands arrive as exactly these messages
@@ -1449,18 +1659,7 @@ impl Synth {
             }
         }
         match controller {
-            0x0d | 0x17 if value != 0 => self.report(
-                "se.random.unsupported",
-                format!(
-                    "controller {controller:#04x} value {value} needs the Csm_ \
-                     0x0050F0 generator; this port uses zero and reports"
-                ),
-            ),
-            0x01..=0x04 if value != 0 => self.report(
-                "se.lfo.unsupported",
-                format!("LFO controller {controller:#04x} value {value} is not applied"),
-            ),
-            0x5b | 0x5c if value != 0 && value != 0x7f => self.report(
+            0x5b | 0x5c if value != 0 && value != 0x7f && !self.qualified_reverb => self.report(
                 "se.reverb.partial",
                 format!(
                     "reverb send {value} splits the note into two dry voices; the \
@@ -1472,6 +1671,38 @@ impl Synth {
     }
 
     // --- notes --------------------------------------------------------------
+
+    /// USA Csd0ED0: signed word guards, then chance and (only at zero
+    /// drift) direction draws through imported Csm50F0. Wrap native word/byte stores.
+    fn humanise_gate(&mut self, slot: usize, track: usize, gate: u32) -> u32 {
+        let Some(cursor) = self
+            .sequences
+            .get(slot)
+            .and_then(Option::as_ref)
+            .and_then(|sequence| sequence.tracks.get(track))
+        else {
+            return gate;
+        };
+        let (probability, wait, drift) = (cursor.gate_probability, cursor.wait, cursor.gate_drift);
+        if probability == 0 || (wait as i32) < 6 || (gate as i32) < 6 {
+            return gate;
+        }
+        if self.csm_random.draw(100) >= i32::from(probability) {
+            return gate;
+        }
+        let step = if drift == 0 {
+            if self.csm_random.draw(2) != 0 { 1 } else { -1 }
+        } else if drift > 0 {
+            -1
+        } else {
+            1
+        };
+        if let Some(cursor) = self.cursor_mut(slot, track) {
+            cursor.wait = wait.wrapping_add_signed(step);
+            cursor.gate_drift = drift.wrapping_add(step as i8);
+        }
+        gate.wrapping_add_signed(step)
+    }
 
     fn refresh_gate(&mut self, slot: usize, track: usize, note: u8, gate: u32) -> bool {
         let Some(record) = self.track_index(slot, track) else {
@@ -1672,6 +1903,22 @@ impl Synth {
             });
             return;
         };
+        // Csm30E8..321C executes only after allocation succeeds. Zone
+        // admission already used the original velocity; wet/dry calls each draw.
+        let track_state = self.tracks[record];
+        let mut velocity = velocity;
+        if track_state.random_velocity != 0 && velocity != 0 {
+            let range = i32::from(track_state.random_velocity);
+            let variation = self.csm_random.draw(range) - (range >> 1);
+            velocity = (i32::from(velocity) + shift_toward_zero(variation * i32::from(velocity), 7))
+                .clamp(1, 127) as u8;
+        }
+        let random_fine = if track_state.random_fine != 0 {
+            let range = i32::from(track_state.random_fine);
+            (self.csm_random.draw(range) - (range >> 1)) as i8
+        } else {
+            0
+        };
         self.voices[index] = VoiceRecord {
             active: true,
             sequence: slot,
@@ -1691,15 +1938,17 @@ impl Synth {
             art_pan: zone.articulation.pan,
             wet,
             level_factor,
-            random_fine: 0,
+            random_fine,
+            lfo: LfoState::new(track_state.lfo_delay),
             modulation: 0,
         };
         let (adsr1, adsr2) = self.tracks[record]
             .adsr
             .apply(zone.articulation.adsr1, zone.articulation.adsr2);
-        let pitch = self.pitch(index);
+        let (pitch, pitch_note) = self.pitch_and_note(index);
+        self.voices[index].lfo.set_pitch(pitch, pitch_note);
         let (voll, volr) = self.volumes(index);
-        if wet != 0 {
+        if wet != 0 && !self.qualified_reverb {
             self.report(
                 "se.reverb.wet_not_synthesised",
                 format!("voice {index} routed wet at {wet}; no SPU2 reverb is rendered"),
@@ -1721,6 +1970,7 @@ impl Synth {
                 adsr2,
                 voll,
                 volr,
+                wet: wet != 0,
             },
         });
     }
@@ -1758,7 +2008,8 @@ impl Synth {
             self.step_portamento(index);
             let dirty = self.tracks[self.voices[index].track].dirty;
             if dirty & 0x01 != 0 {
-                let pitch = self.pitch(index);
+                let (pitch, pitch_note) = self.pitch_and_note(index);
+                self.voices[index].lfo.set_pitch(pitch, pitch_note);
                 self.events.push(VoiceEvent::Retune {
                     voice: index,
                     pitch,
@@ -1770,6 +2021,20 @@ impl Synth {
                     voice: index,
                     voll,
                     volr,
+                });
+            }
+            // Native Csm frame6AC follows the ordinary pitch/level/ADSR
+            // writes. This walk is per audio frame, independent of Csd ticks.
+            let track = self.tracks[self.voices[index].track];
+            if let Some(pitch) = self.voices[index].lfo.step(
+                track.lfo_depth,
+                track.lfo_speed,
+                track.lfo_fade,
+                &mut self.csm_random,
+            ) {
+                self.events.push(VoiceEvent::Retune {
+                    voice: index,
+                    pitch,
                 });
             }
         }
@@ -1801,7 +2066,7 @@ impl Synth {
 
     /// `Csm_ sub_000E64`. Every shift truncates toward zero, as the module's
     /// `bgez`/`addiu` bias pairs spell out.
-    fn pitch(&self, index: usize) -> u16 {
+    fn pitch_and_note(&self, index: usize) -> (u16, u8) {
         let voice = self.voices[index];
         let track = self.tracks[voice.track];
         let bend = i32::from(track.bend) * i32::from(track.bend_range)
@@ -1821,6 +2086,7 @@ impl Synth {
             + i32::from(track.transpose2)
             + i32::from(self.master_coarse)
             + steps;
+        let pitch_note = fold_note(note) as u8;
         let target = i32::from(pitch_from_table(note, fine));
         // Csm 0x001084..0x001200: the start pitch excludes bend, fine tune
         // and track transpose. MIPS signed DIV truncates toward zero.
@@ -1837,9 +2103,12 @@ impl Synth {
                 + i32::from(self.master_coarse);
             let previous = i32::from(PITCH_TABLE[fold_note(previous_note) as usize]);
             let remaining = i32::from(limit) + 1 - i32::from(voice.portamento_counter);
-            return (target - (target - previous) * remaining / (i32::from(limit) + 1)) as u16;
+            return (
+                (target - (target - previous) * remaining / (i32::from(limit) + 1)) as u16,
+                pitch_note,
+            );
         }
-        target as u16
+        (target as u16, pitch_note)
     }
 
     pub fn update_spatial(&mut self, volume: lycoris_engine::world::audio::SpatialVolume) {
@@ -1847,6 +2116,30 @@ impl Synth {
             if track.used && track.spatial.is_some_and(|v| v.token == volume.token) {
                 track.spatial = Some(volume);
                 track.dirty |= 2;
+            }
+        }
+    }
+
+    /// Csd0x51E8 writes the matching live slot's spatial word and reverb byte.
+    /// Its frame0x0330..0x0394 broadcasts controller5C only for bit7 set;
+    /// an untriggered byte leaves the track send and lock intact. Already
+    /// keyed VoiceRecord wet routes and split level factors remain retained.
+    pub fn update_native_spatial(&mut self, volume: lycoris_engine::world::audio::SpatialVolume) {
+        for sequence in self.sequences.iter().flatten() {
+            // Csd FindHandle0x05BC excludes the bit31-marked incarnation.
+            if sequence.stop_pending {
+                continue;
+            }
+            for cursor in &sequence.tracks {
+                let track = &mut self.tracks[cursor.record];
+                if track.used && track.spatial.is_some_and(|old| old.token == volume.token) {
+                    track.spatial = Some(volume);
+                    track.dirty |= 2;
+                    if volume.reverb & 0x80 != 0 {
+                        track.reverb_lock = 1;
+                        track.reverb_send = volume.reverb & 0x7f;
+                    }
+                }
             }
         }
     }
@@ -1955,6 +2248,14 @@ impl Synth {
 #[cfg(test)]
 #[path = "../tests/unit/sequencer/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/sequencer/native_wet.rs"]
+mod native_wet_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/sequencer/native_lfo.rs"]
+mod native_lfo_tests;
 
 /// Retail Csm_ .rodata0x5C38, identical in English/Japanese releases.
 /// Extraction/IOP command audit: docs/native_settings_iop_output_audit.json.

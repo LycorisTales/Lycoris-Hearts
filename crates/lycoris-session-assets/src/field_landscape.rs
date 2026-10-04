@@ -192,6 +192,53 @@ impl Binding {
         self.height_grids.height(point, max_distance)
     }
 
+    /// USA294284..2942AC follows two +208 parent links from the selected
+    /// RLF attachment, then reads the first parent's world translation.
+    pub(crate) fn water_surface_height(
+        &mut self,
+        group: u8,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[Frame],
+    ) -> io::Result<Option<f32>> {
+        let Some(node) = self.attachments.get(usize::from(group)).copied().flatten() else {
+            return Ok(None);
+        };
+        let Some(parent) = self.nodes.get(node).and_then(|node| node.parent) else {
+            return Ok(None);
+        };
+        if self
+            .nodes
+            .get(parent)
+            .and_then(|node| node.parent)
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let point = if let Some(animation) = &self.animation {
+            let sampled = map_particles::sample_pose(
+                &mut self.sampler,
+                animation,
+                frame,
+                day,
+                objects,
+                &mut self.locals,
+                &mut self.euler,
+            )?;
+            sampled
+                .matrices
+                .get(parent)
+                .and_then(Option::as_ref)
+                .map(|matrix| [matrix.world[0][3], matrix.world[1][3], matrix.world[2][3]])
+        } else {
+            self.static_positions.get(parent).copied().flatten()
+        };
+        point
+            .map(|point| point[1])
+            .ok_or_else(|| io::Error::other("water surface parent matrix is unavailable"))
+            .map(Some)
+    }
+
     /// Query-time refresh retains a hidden attached group's previous origin.
     /// Evaluate into targets, then the ground transaction publishes each target
     /// immediately before querying that group instead of mutating all groups.

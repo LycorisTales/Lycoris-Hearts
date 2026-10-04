@@ -440,6 +440,18 @@ fn parameters(projection_mode: u8) -> lycoris_formats::ssf::VolumeShadowParamete
 
 fn caster(probe_y_offset: f32, root_local_y: f32) -> crate::scene_pass::RetainedShadow {
     crate::scene_pass::RetainedShadow {
+        framebuffer_alpha_msb: true,
+        native: lycoris_engine::animation_shadow::ShadowObject {
+            tree_offset: 0,
+            node: 0,
+            primary: 0,
+            class: lycoris_engine::animation_shadow::ShadowClass::Volume,
+        },
+        model_index: 1,
+        registration: 1,
+        sorted_at_map_attach: false,
+        records: Vec::new(),
+        projected_parameters: None,
         attachment: None,
         mesh_segment: 0,
         flags: 0x80,

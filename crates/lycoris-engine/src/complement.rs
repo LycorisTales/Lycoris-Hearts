@@ -550,6 +550,22 @@ impl CharacterAnim {
     pub(crate) fn clear_clone_differ_defaults(&mut self) {
         self.differ_defaults = 0;
     }
+    /// CBtlMotionCtrl::SetMoveReflect (USA3931F0) updates native91 and all
+    /// eight queued FAS blocks as well as the currently running block.
+    pub(crate) fn set_move_reflect(&mut self, enabled: bool) {
+        self.differ_defaults = (self.differ_defaults & !3) | u8::from(enabled) | 2;
+        let bits = if enabled {
+            behaviour::POSITION_DIFFER
+        } else {
+            0
+        } | behaviour::ROTATION_DIFFER;
+        for request in self.ring.iter_mut().flatten() {
+            request.behaviour = (request.behaviour & !6) | bits;
+        }
+        if let Some(block) = self.running.as_mut() {
+            block.request.behaviour = (block.request.behaviour & !6) | bits;
+        }
+    }
     /// Command24 at2F23A0..2420: selector0 uses91, otherwise (selector-1)&1.
     /// No clip number means no write; unrelated behaviour bits are preserved.
     pub(crate) fn set_differ_modes(&mut self, position: u8, rotation: u8) -> bool {

@@ -1,8 +1,11 @@
 //! Prepared asset operations shared by rendering and tools, without devices.
 pub mod animation;
 pub mod assembly;
+pub mod attack_parameters;
 pub mod camera;
 pub mod camera_store;
+pub mod combat_ai;
+pub mod combat_data;
 pub mod complement;
 pub mod item_parameters;
 pub mod landscape;

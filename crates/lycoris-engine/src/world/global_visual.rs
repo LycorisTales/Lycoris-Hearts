@@ -4,11 +4,14 @@
 //! next rebuild. The stores are distinct from the built packet. MainLoop
 //! queues the OLD packet at 2B5358 before rebuilding at 2B5374.
 //!
-//! This owner does not generate video events from Runs. The app qualifies the
-//! ordinary USA virtual GS provider and supplies accepted Draw/VSync ordering.
-//! Historical hardware phase/cadence and CPersistence remain unqualified.
+//! The ordinary host renderer consumes the compiled AA coefficient at its own
+//! full-resolution progressive picture boundary. It does not generate native
+//! video events from Runs. The explicit virtual GS reference path separately
+//! supplies accepted Draw/VSync ordering and retains its console S/H targets.
 use crate::commands::DecodedCommand;
 use std::io;
+
+pub mod persistence;
 
 pub const DRAW_WIDTH: u16 = 576;
 pub const DRAW_HEIGHT: u16 = 416;
@@ -17,6 +20,21 @@ pub const COPY_STRIPS: usize = 18;
 /// Provider identity: exact USA Main/step0 qualification plus ordinary virtual
 /// GS v1 event semantics. This is deliberately separate from hardware FIELD.
 pub const ORDINARY_USA_VIRTUAL_GS: [u8; 32] = *b"USA ordinary virtual GS v1      ";
+/// Host display derivative of the same source-qualified AA packet compiler.
+/// This identity grants CPU MainLoop/SC68 consumption, never virtual GS events,
+/// console-sized targets, interlace, or native FIFO ownership.
+pub const ORDINARY_USA_HOST_AA: [u8; 32] = *b"USA host AA MainLoop v1         ";
+/// Exact USA Main/step0 proof for CPU CPersistence initialization. It grants
+/// no AA configuration, video event, Copy, or display-history ownership.
+pub const ORDINARY_USA_PERSISTENCE: [u8; 32] = *b"USA CPersistence MainLoop v1    ";
+
+/// CPU CSystem/CDB dimensions, independent from the optional AA copy owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeDimensions {
+    pub draw: [u16; 2],
+    pub display: [u16; 2],
+    pub progressive: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CopyConfig {
@@ -260,9 +278,20 @@ pub struct GlobalVisualState {
     pub main_loop_serial: u64,
     pub main_loop: Option<MainLoopPlan>,
     pub video_provider: Option<[u8; 32]>,
+    pub persistence: Option<persistence::PersistenceState>,
 }
 
 impl GlobalVisualState {
+    /// USA ordinary MainLoop2B5AF0 writes global37F130=1 before gameplay.
+    /// It is independent from installing an optional GPU/video provider.
+    pub fn renderer_constructor_flags(&self) -> u8 {
+        crate::animation_colour::renderer_constructor_flags(
+            self.persistence
+                .as_ref()
+                .is_none_or(|state| state.alpha_cap_enabled),
+        )
+    }
+
     pub fn is_pristine(&self) -> bool {
         self == &Self::default()
     }
@@ -274,37 +303,154 @@ impl GlobalVisualState {
                 .is_some_and(|config| config.validate_ordinary().is_ok())
     }
 
+    pub fn source_qualified_host_aa(&self) -> bool {
+        self.video_provider == Some(ORDINARY_USA_HOST_AA)
+            && self
+                .config
+                .is_some_and(|config| config.validate_ordinary().is_ok())
+    }
+
+    pub fn source_qualified_aa(&self) -> bool {
+        self.source_qualified_host_aa() || self.source_qualified_video()
+    }
+
+    pub fn source_qualified_persistence(&self) -> bool {
+        self.persistence.is_some()
+    }
+
+    /// The exact MainLoop receipt also qualifies InitializeDB2B5B00. The
+    /// CSystem ctor1244F8 starts progressive=false; InitializeDB2B5BA4 uses
+    /// .9/1.85 AA scales, then2B5CA8/CC8 supplies640x224 draw/display.
+    /// MakeAntialiasRect126A1C/4C rounds the draw buffer to576x416. Explicit
+    /// SetProgressive124150 doubles only the display height129AB0..CC.
+    /// Reading these defaults does not install AA packets or video events.
+    pub fn native_dimensions(&self) -> Option<NativeDimensions> {
+        if !self.source_qualified_persistence() {
+            return None;
+        }
+        let config = self.config.unwrap_or_else(|| CopyConfig::ordinary(false));
+        config.validate_ordinary().ok()?;
+        Some(NativeDimensions {
+            draw: [config.draw_width as u16, config.draw_height as u16],
+            display: [config.display_width as u16, config.display_height as u16],
+            progressive: config.progressive,
+        })
+    }
+
+    /// MainLoop2B5A40 initializes CPersistence once before native gameplay.
+    /// A later field/title task or virtual-video admission preserves its stores.
+    pub fn install_persistence_main_loop(&mut self, identity: [u8; 32]) -> io::Result<bool> {
+        if identity != ORDINARY_USA_PERSISTENCE {
+            return Err(unsupported(
+                "CPersistence MainLoop has no matching USA source proof",
+            ));
+        }
+        if self.persistence.is_some() {
+            return Ok(false);
+        }
+        self.persistence = Some(persistence::PersistenceState::ordinary_main_loop());
+        Ok(true)
+    }
+
+    pub(crate) fn persistence_command_is_qualified(&self, command: &DecodedCommand) -> bool {
+        if command.opcode != 0x68 || command.argument & 2 == 0 {
+            return false;
+        }
+        let Some(mut state) = self.persistence else {
+            return false;
+        };
+        let cursor = if command.argument & 1 != 0 { 2 } else { 0 };
+        command
+            .operands
+            .get(cursor..)
+            .is_some_and(|words| state.command(words).is_ok() && state.compile(false, 0x61).is_ok())
+    }
+
+    /// Ordinary source startup proves the native packet compiler while keeping
+    /// the host resolution/presentation scheduler. The source receipt is the
+    /// same Main/step0 proof; the distinct consumer identity prevents it from
+    /// accidentally opting every field/title picture into console video.
+    pub fn install_host_aa(&mut self, identity: [u8; 32]) -> io::Result<bool> {
+        if identity != ORDINARY_USA_VIRTUAL_GS {
+            return Err(unsupported(
+                "host AA MainLoop has no matching USA source proof",
+            ));
+        }
+        if self.source_qualified_aa() {
+            return Ok(false);
+        }
+        let mut candidate = self.clone();
+        candidate.install_config(CopyConfig::ordinary(false))?;
+        candidate.video_provider = Some(ORDINARY_USA_HOST_AA);
+        candidate.install_persistence_main_loop(ORDINARY_USA_PERSISTENCE)?;
+        *self = candidate;
+        Ok(true)
+    }
+
     pub fn install_virtual_gs(&mut self, identity: [u8; 32]) -> io::Result<()> {
         if identity != ORDINARY_USA_VIRTUAL_GS {
             return Err(unsupported(
                 "ordinary video provider has no matching USA source proof",
             ));
         }
-        self.install_config(CopyConfig::ordinary(false))?;
-        self.video_provider = Some(identity);
+        if self.source_qualified_video() {
+            return Ok(());
+        }
+        let mut candidate = self.clone();
+        if candidate.source_qualified_host_aa() {
+            // configure_native_visual is an explicit pre-Run reference mode.
+            // Promoting it after host history has advanced would discard a
+            // different display owner, so it cannot happen implicitly.
+            if candidate.main_loop_serial != 0
+                || candidate.event_serial != 0
+                || candidate.copy_serial != 0
+            {
+                return Err(invalid("native video opt-in requires the pre-Run AA owner"));
+            }
+        } else {
+            candidate.install_config(CopyConfig::ordinary(false))?;
+        }
+        candidate.video_provider = Some(identity);
+        candidate.install_persistence_main_loop(ORDINARY_USA_PERSISTENCE)?;
+        *self = candidate;
         Ok(())
     }
 
-    /// Command68's first word is read; its second word is skipped unread.
-    /// CPersistence (arg bit1) is a separate unqualified owner and refused
-    /// before an AA mutation, including combined bit0|bit1 requests.
+    /// Command68's AA word is read; its second word is skipped unread.
+    /// A zero CPersistence control word selects no reads or writes (USA
+    /// 2D7A64..2D7D74). Other CPersistence forms are refused before an AA
+    /// mutation, unless the ordinary persistence state owner is installed.
     pub fn command(&mut self, command: &DecodedCommand, flags_174: &mut u8) -> io::Result<bool> {
         if command.opcode != 0x68 {
             return Err(invalid("global visual owner received another opcode"));
         }
-        if command.argument & 2 != 0 {
-            return Err(unsupported(
-                "Command68 CPersistence render owner is unqualified",
-            ));
+        let mut persistence = self.persistence;
+        let mut persistence_changed = false;
+        if command.argument & 2 != 0 && !command_persistence_is_noop(command) {
+            let candidate = persistence
+                .as_mut()
+                .ok_or_else(|| unsupported("Command68 CPersistence render owner is unqualified"))?;
+            let cursor = if command.argument & 1 != 0 { 2 } else { 0 };
+            persistence_changed = candidate.command(
+                command
+                    .operands
+                    .get(cursor..)
+                    .ok_or_else(|| invalid("CPersistence control cursor is missing"))?,
+            )?;
+            // Validate arithmetic before either combined store. Actual Draw
+            // compilation separately receives the real inherited TEX1.
+            candidate.compile(false, 0x61)?;
         }
         if command.argument & 1 == 0 {
-            return Ok(false);
+            self.persistence = persistence;
+            return Ok(persistence_changed);
         }
         let bits = command.word(0)?;
         // Validate the handler's unconditional +8 cursor advance, but do not
         // turn the second word into a parameter or visual identity.
         let _ = command.word(1)?;
         self.store(bits, flags_174)?;
+        self.persistence = persistence;
         Ok(true)
     }
 
@@ -523,7 +669,48 @@ impl GlobalVisualState {
                 word(u32::from_le_bytes(*bytes));
             }
         }
+        if let Some(persistence) = self.persistence {
+            word(0x5052_5354);
+            persistence.fold_digest(&mut word);
+        }
     }
+}
+
+impl super::World {
+    /// Bootstrap admission, after the source-backed application task starts.
+    /// InitializeDB2B5D38 qualifies the AA packet compiler before Command68.
+    /// Ordinary play consumes those packets at host resolution; native S/H
+    /// video events remain an explicit reference-mode opt-in. Separate receipts
+    /// keep a persistence-only provider from granting either AA consumer.
+    pub(crate) fn install_native_persistence_main_loop(
+        &mut self,
+        assets: &dyn super::EventAssets,
+    ) -> io::Result<bool> {
+        if self.build != lycoris_core::GameBuild::Usa || !self.application.installed {
+            return Ok(false);
+        }
+        let mut candidate = self.global_visual.clone();
+        let mut installed = false;
+        if let Some(identity) = assets.persistence_main_loop_identity() {
+            installed |= candidate.install_persistence_main_loop(identity)?;
+        }
+        if let Some(identity) = assets.native_video_main_loop_identity() {
+            installed |= candidate.install_host_aa(identity)?;
+        }
+        self.global_visual = candidate;
+        Ok(installed)
+    }
+}
+
+/// The CPersistence control follows the AA handler's eight-byte cursor
+/// advance. Trailing operands are unread when every control selector is zero.
+pub(crate) fn command_persistence_is_noop(command: &DecodedCommand) -> bool {
+    command.opcode == 0x68
+        && command.argument & 2 != 0
+        && command
+            .operands
+            .get(if command.argument & 1 != 0 { 2 } else { 0 })
+            == Some(&0)
 }
 
 fn fold_u64(value: u64, word: &mut dyn FnMut(u32)) {

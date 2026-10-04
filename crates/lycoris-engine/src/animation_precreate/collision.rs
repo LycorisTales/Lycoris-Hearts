@@ -5,6 +5,28 @@ use std::io;
 pub struct CollisionNode {
     pub name: [u8; 16],
     pub volume_index: i16,
+    /// RTA +9 gates the node's entire subtree in CCollision::Intersect.
+    pub volume_channel: u8,
+    /// RTA +8 selects this node's volume list (and shortest-point traversal).
+    pub broad_channel: u8,
+    pub child_index: Option<usize>,
+    pub last_sibling: bool,
+    /// RTA +10 local bounding sphere. Words preserve exact source/digest bits.
+    pub sphere_words: [u32; 4],
+}
+
+impl Default for CollisionNode {
+    fn default() -> Self {
+        Self {
+            name: [0; 16],
+            volume_index: -1,
+            volume_channel: 0,
+            broad_channel: 0,
+            child_index: None,
+            last_sibling: false,
+            sphere_words: [0; 4],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,6 +71,17 @@ impl CollisionControllerLayout {
             nodes.push(CollisionNode {
                 name,
                 volume_index: tree.nodes[index].volume_index,
+                volume_channel: tree.nodes[index].volume_channel,
+                broad_channel: tree.nodes[index].broad_channel,
+                child_index: if tree.nodes[index].child_offset == 0 {
+                    None
+                } else {
+                    Some(*tree.children(index)?.first().ok_or_else(|| {
+                        io::Error::other("RTA nonzero child pointer has no child")
+                    })?)
+                },
+                last_sibling: tree.nodes[index].last_sibling(),
+                sphere_words: tree.nodes[index].sphere.map(f32::to_bits),
             });
         }
         let volume_words = tree
@@ -156,6 +189,9 @@ pub struct CollisionEntryBinding {
 pub struct CollisionRuntimeState {
     installed: bool,
     layout: CollisionControllerLayout,
+    /// CCharacterCollision+104, initialized by SetupCollisionData once at
+    /// handler admission. SAF volume stores do not rewrite this cache.
+    move_collision_radius_bits: u32,
     volumes: Vec<[u32; 8]>,
     main_bindings: Vec<CollisionEntryBinding>,
     sub_bindings: Vec<CollisionEntryBinding>,
@@ -172,10 +208,13 @@ impl CollisionRuntimeState {
         if layout.volume_words.len() != layout.volume_count {
             return Err(io::Error::other("RTA authored volume words/count mismatch"));
         }
+        let move_collision_radius_bits =
+            setup_move_collision_radius(&layout, &layout.volume_words)?;
         let volumes = layout.volume_words.clone();
         Ok(Self {
             installed: true,
             layout,
+            move_collision_radius_bits,
             volumes,
             main_bindings: Vec::new(),
             sub_bindings: Vec::new(),
@@ -187,6 +226,21 @@ impl CollisionRuntimeState {
     pub fn layout(&self) -> &CollisionControllerLayout {
         &self.layout
     }
+    /// USA GetMoveCollisionRadius 0x3899A0 reads this field independently of
+    /// the optional MoveAtr / CharacterWalk record.
+    pub fn move_collision_radius(&self) -> f32 {
+        f32::from_bits(self.move_collision_radius_bits)
+    }
+    pub fn set_move_collision_radius(&mut self, value: f32) {
+        self.move_collision_radius_bits = value.to_bits();
+    }
+    /// CharacterAttachData 0x29F934 reruns SetupCollisionData when mask1
+    /// allocates a fresh field Collision class with an existing RTA handler.
+    /// That admission observes the handler's current volume fields.
+    pub fn setup_move_collision_radius(&mut self) -> io::Result<()> {
+        self.move_collision_radius_bits = setup_move_collision_radius(&self.layout, &self.volumes)?;
+        Ok(())
+    }
     pub fn bindings(&self, sub: bool) -> &[CollisionEntryBinding] {
         if sub {
             &self.sub_bindings
@@ -196,6 +250,14 @@ impl CollisionRuntimeState {
     }
     pub fn volumes(&self) -> &[[u32; 8]] {
         &self.volumes
+    }
+    /// Gameplay writes share the same actor-local storage as SAF controllers;
+    /// later controller stores can replace the fields they actually address.
+    pub(crate) fn volume_mut(&mut self, index: usize) -> Option<&mut [u32; 8]> {
+        self.volumes.get_mut(index)
+    }
+    pub(crate) fn node_mut(&mut self, index: usize) -> Option<&mut CollisionNode> {
+        self.layout.nodes.get_mut(index)
     }
     pub fn bind_current(
         &mut self,
@@ -329,6 +391,7 @@ impl CollisionRuntimeState {
     }
     pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
         fold(u32::from(self.installed));
+        fold(self.move_collision_radius_bits);
         fold(u32::from(self.layout.handler_present));
         fold(self.layout.nodes.len() as u32);
         for node in &self.layout.nodes {
@@ -336,6 +399,13 @@ impl CollisionRuntimeState {
                 fold(u32::from(byte));
             }
             fold(node.volume_index as i32 as u32);
+            fold(u32::from(node.volume_channel));
+            fold(u32::from(node.broad_channel));
+            fold(node.child_index.map_or(u32::MAX, |index| index as u32));
+            fold(u32::from(node.last_sibling));
+            for word in node.sphere_words {
+                fold(word);
+            }
         }
         fold(self.layout.volume_count as u32);
         for volume in &self.layout.volume_words {
@@ -356,6 +426,82 @@ impl CollisionRuntimeState {
                 fold(binding.target.node as u32);
                 fold(binding.target.volume as u32);
                 fold(u32::from(binding.target.field_offset));
+            }
+        }
+    }
+}
+
+/// USA SetupCollisionData 0x2A20B4..0x2A2160 caches the first admitted
+/// iterator volume's GetScale().x. The first volume of a node with +8 bit0x20
+/// skips that entire list, but not its children. Shape-disable bit0x10 and
+/// the node's volume channel do not gate this query. Iterator 0x30F3E0 uses
+/// DFS child/sibling order and stops the entire iteration at 32 ancestors.
+fn setup_move_collision_radius(
+    layout: &CollisionControllerLayout,
+    volumes: &[[u32; 8]],
+) -> io::Result<u32> {
+    if !layout.handler_present || layout.nodes.is_empty() {
+        return Ok(0);
+    }
+    let mut index = 0usize;
+    let mut ancestors = Vec::new();
+    let mut visits = 0usize;
+    loop {
+        visits += 1;
+        if visits > 65_536 {
+            return Err(io::Error::other(
+                "RTA move-radius hierarchy budget exceeded",
+            ));
+        }
+        let node = layout
+            .nodes
+            .get(index)
+            .ok_or_else(|| io::Error::other("RTA move-radius node outside prepared tree"))?;
+        if node.volume_index < -1 {
+            return Err(io::Error::other(
+                "RTA move-radius has a negative volume index",
+            ));
+        }
+        if node.volume_index >= 0 && node.broad_channel & 0x20 == 0 {
+            let volume = volumes
+                .get(node.volume_index as usize)
+                .ok_or_else(|| io::Error::other("RTA move-radius volume outside prepared array"))?;
+            // GetScale 0x30F140: a box reads extentX; all other kinds read W.
+            return Ok(if volume[3] & 0x0f == 0 {
+                volume[0]
+            } else {
+                volume[7]
+            });
+        }
+        if let Some(child) = node.child_index {
+            if ancestors.len() == 32 {
+                return Ok(0);
+            }
+            if child == index || ancestors.contains(&child) {
+                return Err(io::Error::other("cyclic RTA move-radius hierarchy"));
+            }
+            ancestors.push(index);
+            index = child;
+            continue;
+        }
+        loop {
+            if ancestors.is_empty() {
+                return Ok(0);
+            }
+            let node = layout
+                .nodes
+                .get(index)
+                .ok_or_else(|| io::Error::other("RTA move-radius sibling outside prepared tree"))?;
+            if node.last_sibling {
+                index = ancestors.pop().ok_or_else(|| {
+                    io::Error::other("RTA move-radius ancestor stack became empty")
+                })?;
+            } else {
+                index += 1;
+                if ancestors.contains(&index) {
+                    return Err(io::Error::other("cyclic RTA move-radius sibling hierarchy"));
+                }
+                break;
             }
         }
     }

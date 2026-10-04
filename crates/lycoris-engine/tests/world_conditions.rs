@@ -30,6 +30,70 @@ struct NoAssets;
 impl EventAssets for NoAssets {}
 
 #[test]
+fn parameter_59_reads_fake_death_only_from_ready_active_battle_action() -> io::Result<()> {
+    use lycoris_engine::{
+        combat::{
+            action::ActionState,
+            character::{BattleCharacter, CharacterParameters},
+            setup::{BattleOrder, OrderFlags},
+        },
+        world::{application::ProcessTask, battle_actors::BattlePlugins},
+    };
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let CreateOutcome::Created(id) = world.actors.create(7, 0, None, 0)? else {
+        unreachable!()
+    };
+    world.battle.characters.push(BattleCharacter::new(
+        id,
+        BattleOrder {
+            character: 7,
+            instance: 0,
+            stand: 0,
+            placement_a: 0,
+            placement_b: 0,
+            placement_c: 0,
+            flags: OrderFlags(0),
+        },
+        CharacterParameters::default(),
+        ActionState::new(false, [0; 5], 0),
+    )?);
+    let mut plugins = BattlePlugins::default();
+    plugins.ids[2] = 0x301;
+    world.battle.plugins.insert(id, plugins);
+    world.battle.character_mut(id).unwrap().action.fake_death = true;
+    world.slot_defaults = (7, 0);
+    let mut assets = NoAssets;
+    let mut host = WorldHost {
+        world: &mut world,
+        assets: &mut assets,
+    };
+    assert_eq!(host.character_parameter(7, 0, 59, None), Some(0));
+    host.world.application.records[0] = ProcessTask {
+        number: 4,
+        status: 7,
+        task_present: true,
+        task_ready_byte: 1,
+        ..Default::default()
+    };
+    assert_eq!(host.character_parameter(7, 0, 59, None), Some(1));
+    assert_eq!(
+        host.condition_base(7, 0x003b0000, 1, &ConditionSlots::new(&[], 0)),
+        Some(BaseResult::compared(128, 1, 1))
+    );
+    assert_eq!(host.character_parameter(7, 0, 59, Some(0)), Some(0));
+    assert!(host.world.battle.character(id).unwrap().action.fake_death);
+    assert_eq!(host.character_parameter(8, 0, 59, None), Some(0));
+    host.world.battle.plugins.get_mut(&id).unwrap().ids[2] = 0x300;
+    assert_eq!(host.character_parameter(7, 0, 59, None), Some(0));
+    host.world.battle.plugins.get_mut(&id).unwrap().ids[2] = 0x301;
+    let action = &mut host.world.battle.character_mut(id).unwrap().action;
+    action.fake_death = false;
+    action.dying_stage = 5;
+    assert_eq!(host.character_parameter(7, 0, 59, None), Some(0));
+    Ok(())
+}
+
+#[test]
 fn parameter_60_reads_player_contact_and_ignores_stores_in_both_builds() -> io::Result<()> {
     for build in [GameBuild::Usa, GameBuild::Japan] {
         let mut world = World::new(build, PlaybackPolicy::default());
@@ -797,12 +861,13 @@ fn base_0x04_answers_the_world_clock_in_ticks() -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// The bases this session still reports
+// Condition forms whose required state is absent
 // ---------------------------------------------------------------------------
 
-/// Every base whose inputs this session does not hold answers `None`, which
-/// leaves `script.condition.base_unimplemented` in place with the transcribed
-/// reason. Pinned so a future owner has to delete a row here to claim one.
+/// These particular operands need state that this empty session does not own.
+/// Base07/code0 needs personal life outside ready battle task4; its battle-null
+/// search is separately owned and tested below. Strict must still refuse the
+/// unreached personal-data read, rather than fabricate a zero HP result.
 #[test]
 fn the_unowned_bases_still_report() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
@@ -815,6 +880,86 @@ fn the_unowned_bases_still_report() -> io::Result<()> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn field_status_conditions_require_personal_state_before_native_life_reads() {
+    use lycoris_engine::accuracy::AccuracyPolicy;
+
+    // CheckCondition07 USA2C97AC/B0 passes getter mode1 with t0=0.
+    // Outside ready task4, the HP/max/ailment functions read the retained
+    // personal life pointer. An absent manager reaches NULL dereferences at
+    // USA28A110,289EA0,2893C4; it does not define a portable zero result.
+    for code in [0u32, 1, 12] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        assert_eq!(world.policy.accuracy, AccuracyPolicy::Strict);
+        assert!(world.session_seed.is_none());
+        let mut assets = NoAssets;
+        let mut host = WorldHost {
+            world: &mut world,
+            assets: &mut assets,
+        };
+        assert!(
+            host.condition_base(7, (code << 16) | 7, 5, &ConditionSlots::new(&[], 0))
+                .is_none(),
+            "field code {code} requires personal data"
+        );
+        assert!(host.accuracy_fault().is_some());
+        assert_eq!(host.world.stats().condition_bases_answered, 0);
+    }
+
+    // The native unsigned number>=305 gate precedes the personal pointer.
+    // Code12 stores are also inert before any life read and retain t0.
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let mut assets = NoAssets;
+    let mut host = WorldHost {
+        world: &mut world,
+        assets: &mut assets,
+    };
+    for code in [0u32, 1, 12] {
+        assert_eq!(
+            host.condition_base(7, (code << 16) | 305, 5, &ConditionSlots::new(&[], 0)),
+            Some(BaseResult::compared(0x80, 0, 5)),
+            "field code {code} skips excluded personal numbers"
+        );
+    }
+    assert_eq!(host.character_parameter(7, 0, 12, Some(99)), Some(99));
+    assert!(host.accuracy_fault().is_none());
+    assert!(host.world.session_seed.is_none());
+}
+
+#[test]
+fn ready_battle_status_conditions_own_the_native_missing_character_result() {
+    use lycoris_engine::{accuracy::AccuracyPolicy, world::application::ProcessTask};
+
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    assert_eq!(world.policy.accuracy, AccuracyPolicy::Strict);
+    world.application.records[0] = ProcessTask {
+        number: 4,
+        status: 7,
+        task_present: true,
+        task_ready_byte: 1,
+        ..Default::default()
+    };
+    assert_eq!(world.application.task_readiness(4), 4);
+    assert!(world.battle.characters.is_empty());
+    assert!(world.session_seed.is_none());
+    let mut assets = NoAssets;
+    let mut host = WorldHost {
+        world: &mut world,
+        assets: &mut assets,
+    };
+    // SieveByNumberID NULL exits before personal-data access: USA289FA8,
+    // 289CEC and289310. Condition07 still packs the signed comparison.
+    for code in [0u32, 1, 12] {
+        assert_eq!(
+            host.condition_base(7, (code << 16) | 7, 5, &ConditionSlots::new(&[], 0)),
+            Some(BaseResult::compared(0x80, 0, 5)),
+            "ready battle code {code} owns the missing-character result"
+        );
+    }
+    assert!(host.accuracy_fault().is_none());
+    assert_eq!(host.world.stats().condition_bases_answered, 3);
 }
 
 #[test]

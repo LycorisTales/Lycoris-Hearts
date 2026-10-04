@@ -69,6 +69,7 @@ pub struct WorldState {
     pub session_seed: Option<crate::game_state::ReadySessionSeed>,
     /// The four background slots as `(map, status, flags, resource)`.
     pub map_slots: [(u16, u16, u8, Option<MapResource>); 4],
+    pub secondary_map_animation_halts: [u8; 3],
     pub ready_maps: Vec<MapResource>,
     pub next_map_load_serial: u64,
     pub displayed_map: Option<u32>,
@@ -94,6 +95,8 @@ pub struct WorldState {
     pub packing_files: crate::world::packing_files::PackingFiles,
     pub character_files: crate::character_files::CharacterFiles,
     pub model_resources: crate::model_resources::ModelResources,
+    pub tails: crate::world::tail_effects::TailRuntime,
+    pub object_registration: crate::world::object_registration::ObjectRegistration,
     pub equipment_lists: crate::equipment_list::EquipmentSlots<crate::actors::ActorId>,
     pub(crate) equipment_fades: crate::world::equipment_fade::EquipmentFadeState,
     pub(crate) action_bindings: std::collections::BTreeMap<
@@ -120,6 +123,7 @@ pub struct WorldState {
 
     pub map_animation: crate::world::map_animation::MapAnimationClock,
     pub background_pose: crate::world::BackgroundPoseState,
+    pub background_vibration: crate::world::background_vibration::BackgroundVibration,
     pub map_object_display: crate::world::map_display::State,
     pub map_object_animation: crate::world::map_object_animation::State,
 
@@ -158,9 +162,8 @@ pub struct WorldState {
     pub audio_camp_settings_opening_order: Option<usize>,
 
     pub movie: crate::movie::MovieManager,
-    /// The three fade slots. Only slot 0 can hold a `ColorFade`; the dissolve
-    /// and battle-in effects are not implemented, so they restore as absent
-    /// rather than as a substituted colour fade.
+    /// Concrete ColorFade slots. Dissolve is retained below and BattleIn
+    /// (including capture generation and exclusive flags) in `battle`.
     pub fade: [Option<ColorFade>; 3],
     pub dissolve: Option<crate::fade::DissolveFade>,
     pub dissolve_frame: Option<crate::fade::DissolveFrame>,
@@ -174,6 +177,7 @@ pub struct WorldState {
     pub event_file_ready_tick: u64,
     pub script_files: crate::world::script_files::ScriptFiles,
     pub chara_put: Vec<CharaPutRecord>,
+    pub chara_put_manager: crate::world::chara_put_groups::FieldManager,
     pub slot_defaults: (u16, u16),
 
     pub pending_script_starts: Vec<PendingScriptStart>,
@@ -181,6 +185,7 @@ pub struct WorldState {
     pub talk_action_running: bool,
     pub clock_environment: crate::world::clock::TimeTransitionEnvironment,
     pub battle_transition: crate::world::battle_transition::BattleTransition,
+    pub battle: crate::world::battle_runtime::BattleWorld,
     pub experience: crate::experience::State,
 
     pub pending_rail_arm: bool,
@@ -222,6 +227,7 @@ impl WorldState {
                 })
             }),
             ready_maps: world.map.ready_maps.clone(),
+            secondary_map_animation_halts: world.map.secondary_animation_halts,
             next_map_load_serial: world.map.next_load_serial,
             displayed_map: world.map.displayed,
             transition: world.map.transition,
@@ -238,6 +244,8 @@ impl WorldState {
             packing_files: world.packing_files.clone(),
             character_files: world.character_files.clone(),
             model_resources: world.model_resources.clone(),
+            tails: world.tails.clone(),
+            object_registration: world.object_registration.clone(),
             equipment_lists: world.equipment_lists.clone(),
             equipment_fades: world.equipment_fades.clone(),
             action_bindings: world.action_bindings.clone(),
@@ -258,6 +266,7 @@ impl WorldState {
             system_parameters: world.system_parameters,
             map_animation: world.map.animation,
             background_pose: world.map.background_pose.clone(),
+            background_vibration: world.map.background_vibration,
             map_object_display: world.map.object_display.clone(),
             map_object_animation: world.map.object_animation.clone(),
             map_animation_halt_saved: world.map.animation_halt_saved,
@@ -293,12 +302,14 @@ impl WorldState {
             event_file_ready_tick: world.event_file_ready_tick,
             script_files: world.script_files,
             chara_put: world.chara_put.clone(),
+            chara_put_manager: world.chara_put_manager.clone(),
             slot_defaults: world.slot_defaults,
             pending_script_starts: world.pending_script_starts.clone(),
             persons: world.persons.clone(),
             talk_action_running: world.talk_action_running,
             clock_environment: world.clock_environment.clone(),
             battle_transition: world.battle_transition.clone(),
+            battle: world.battle.clone(),
             experience: world.experience.clone(),
             pending_rail_arm: world.pending_rail_arm,
             particles: world.particles.clone(),
@@ -319,6 +330,7 @@ impl WorldState {
         world.storage_queue_idle = self.storage_queue_idle;
         world.model_reads_idle = self.model_reads_idle;
         world.actors = self.actors.clone();
+        world.object_registration = self.object_registration.clone();
         world.event_leave = self.event_leave.clone();
         world.session_seed = self.session_seed.clone();
         if let Some(seed) = &world.session_seed {
@@ -338,6 +350,7 @@ impl WorldState {
             }
         }));
         world.map.ready_maps = self.ready_maps.clone();
+        world.map.secondary_animation_halts = self.secondary_map_animation_halts;
         world.map.next_load_serial = self.next_map_load_serial;
         world.map.displayed = self.displayed_map;
         world.map.transition = self.transition;
@@ -354,6 +367,7 @@ impl WorldState {
         world.packing_files = self.packing_files.clone();
         world.character_files = self.character_files.clone();
         world.model_resources = self.model_resources.clone();
+        world.tails = self.tails.clone();
         world.equipment_lists = self.equipment_lists.clone();
         world.equipment_fades = self.equipment_fades.clone();
         world.action_bindings = self.action_bindings.clone();
@@ -374,6 +388,7 @@ impl WorldState {
         world.system_parameters = self.system_parameters;
         world.map.animation = self.map_animation;
         world.map.background_pose = self.background_pose.clone();
+        world.map.background_vibration = self.background_vibration;
         world.map.object_display = self.map_object_display.clone();
         world.map.object_animation = self.map_object_animation.clone();
         world.map.animation_halt_saved = self.map_animation_halt_saved;
@@ -414,12 +429,14 @@ impl WorldState {
         world.event_file_ready_tick = self.event_file_ready_tick;
         world.script_files = self.script_files;
         world.chara_put = self.chara_put.clone();
+        world.chara_put_manager.clone_from(&self.chara_put_manager);
         world.slot_defaults = self.slot_defaults;
         world.pending_script_starts = self.pending_script_starts.clone();
         world.persons = self.persons.clone();
         world.talk_action_running = self.talk_action_running;
         world.clock_environment = self.clock_environment.clone();
         world.battle_transition = self.battle_transition.clone();
+        world.battle = self.battle.clone();
         world.experience = self.experience.clone();
         world.pending_rail_arm = self.pending_rail_arm;
         world.particles = self.particles.clone();
@@ -463,6 +480,8 @@ impl WorldState {
             + self.packing_files.retained_bytes()
             + self.character_files.retained_bytes()
             + self.model_resources.retained_bytes()
+            + self.tails.retained_bytes()
+            + self.object_registration.retained_bytes()
             + self.equipment_lists.retained_bytes()
             + self.equipment_fades.retained_bytes()
             + (self.action_bindings.len()
@@ -498,11 +517,13 @@ impl WorldState {
                 .sum::<usize>()
             + self.persons.retained_bytes()
             + self.battle_transition.retained_bytes()
+            + self.battle.retained_bytes()
             + self.clock_environment.retained_bytes()
             + self.background_auto_rate.retained_bytes()
             + self.map_object_display.retained_bytes()
             + self.chara_put.capacity() * std::mem::size_of::<CharaPutRecord>()
-            + self.experience.requests.capacity() * std::mem::size_of::<(u32, u32)>()
+            + self.chara_put_manager.retained_bytes()
+            + self.experience.retained_bytes()
             + self.pending_script_starts.capacity() * std::mem::size_of::<PendingScriptStart>()
             + self.messages.retained_bytes()
             + self.special_effects.as_ref().map_or(

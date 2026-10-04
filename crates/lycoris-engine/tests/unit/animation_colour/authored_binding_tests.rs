@@ -8,6 +8,9 @@ fn authored_hash_gate_and_native_string_termination_preserve_targets() -> io::Re
     let model = Arc::new(ColourModelLayout {
         nodes: vec![
             ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name,
                 name_hash: 429,
                 object: ColourObjectId {
@@ -20,6 +23,9 @@ fn authored_hash_gate_and_native_string_termination_preserve_targets() -> io::Re
                 }),
             },
             ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name: particle,
                 name_hash: 439,
                 object: ColourObjectId {
@@ -32,6 +38,9 @@ fn authored_hash_gate_and_native_string_termination_preserve_targets() -> io::Re
                 }),
             },
             ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name,
                 name_hash: 429,
                 object: ColourObjectId {

@@ -530,6 +530,20 @@ pub enum Call {
         id: u32,
     },
 
+    AutoRate {
+        actor: ActorRef,
+        actions: Vec<AutoRateAction>,
+    },
+
+    AttributeSetup {
+        request: AttributeSetup,
+    },
+
+    ChrEffect {
+        actor: ActorRef,
+        actions: Vec<ChrEffect>,
+    },
+
     LoadModelingData {
         actor: ActorRef,
         modelling: ModellingSelector,
@@ -698,6 +712,11 @@ pub enum Call {
     FallControl {
         actor: ActorRef,
         request: FallControl,
+    },
+
+    /// Ordered Command2A/mode4 capture and connection mutation.
+    MoveConnect {
+        request: MoveConnect,
     },
 
     MoveThrow {
@@ -941,8 +960,8 @@ pub struct WorldMutation {
     /// The character the handler resolved, when it resolved one.
     pub target: Option<ActorRef>,
     pub effects: Vec<Effect>,
-    /// Typed request provenance in handler order. Owned Fall requests have a
-    /// corresponding ordered [`Call::FallControl`]; unowned callees instead
+    /// Typed request provenance in handler order. Owned Fall and Connect requests
+    /// have corresponding ordered calls; unowned callees instead
     /// retain their [`Effect::Unimplemented`] at the native call point.
     pub requests: Vec<ActorRequest>,
     /// Operand words the handler consumed, the character selector included.
@@ -975,6 +994,12 @@ impl WorldMutation {
         self.requests
             .push(ActorRequest::FallControl { actor, request });
         self.call(Call::FallControl { actor, request });
+    }
+
+    fn connect_call(&mut self, request: MoveConnect) {
+        self.requests
+            .push(ActorRequest::MoveConnect(request.clone()));
+        self.call(Call::MoveConnect { request });
     }
 
     fn fail(mut self, line: u32, code: u32) -> Self {
@@ -2035,35 +2060,26 @@ fn command_2a_connect(
     actor: ActorRef,
     mut mutation: WorldMutation,
     cursor: usize,
-    mode: u8,
+    _mode: u8,
 ) -> io::Result<WorldMutation> {
     let word0 = args.word(cursor)?;
     let connect_type = (word0 & 0xFF) as u8;
     let control = (word0 >> 16) as u16;
     let mut at = cursor + 1;
-    let sub_mode = SubMode::Argument {
-        shift: 4,
-        mask: 0xF,
-        value: mode,
-    };
     if connect_type == 0 {
         mutation.words_consumed = at;
-        mutation.request(
-            ActorRequest::MoveConnect(MoveConnect {
-                actor,
-                connect_type: 0,
-                control,
-                target: None,
-                name: None,
-                capture_offset: None,
-                reset: false,
-                params: ConnectParams::init(),
-                written: ConnectWrites::default(),
-                rotate: ConnectRotate::None,
-            }),
-            0x2a,
-            sub_mode,
-        );
+        mutation.connect_call(MoveConnect {
+            actor,
+            connect_type: 0,
+            control,
+            target: None,
+            name: None,
+            capture_offset: None,
+            reset: false,
+            params: ConnectParams::init(),
+            written: ConnectWrites::default(),
+            rotate: ConnectRotate::None,
+        });
         return Ok(mutation);
     }
     let target = if connect_type == 0xFF {
@@ -2164,22 +2180,18 @@ fn command_2a_connect(
         written.field_152 = true;
     }
     mutation.words_consumed = at;
-    mutation.request(
-        ActorRequest::MoveConnect(MoveConnect {
-            actor,
-            connect_type,
-            control,
-            target,
-            name,
-            capture_offset,
-            reset: target.is_some(),
-            params,
-            written,
-            rotate,
-        }),
-        0x2a,
-        sub_mode,
-    );
+    mutation.connect_call(MoveConnect {
+        actor,
+        connect_type,
+        control,
+        target,
+        name,
+        capture_offset,
+        reset: target.is_some(),
+        params,
+        written,
+        rotate,
+    });
     Ok(mutation)
 }
 
@@ -2825,17 +2837,21 @@ pub fn command_31(
         None
     };
     mutation.words_consumed = at;
-    mutation.request(
-        ActorRequest::AttributeSetup(AttributeSetup {
-            actor,
-            flags,
-            through_clone_when_present: true,
-            writes,
-            walk,
-        }),
-        0x31,
-        SubMode::Whole,
-    );
+    let setup = AttributeSetup {
+        actor,
+        flags,
+        through_clone_when_present: true,
+        writes,
+        walk,
+    };
+    if flags == 0x200 {
+        mutation
+            .requests
+            .push(ActorRequest::AttributeSetup(setup.clone()));
+        mutation.call(Call::AttributeSetup { request: setup });
+    } else {
+        mutation.request(ActorRequest::AttributeSetup(setup), 0x31, SubMode::Whole);
+    }
     Ok(mutation)
 }
 
@@ -2846,6 +2862,16 @@ fn hundredths(value: u32) -> f32 {
 pub fn command_32(
     args: &DecodedArgs<'_>,
     view: &WorldView<'_>,
+) -> Result<WorldMutation, Unimplemented> {
+    command_32_with_duration(args, view, None)
+}
+
+/// The World supplies an indirect duration read from the originating SCR_DATA.
+/// Keeping that read outside the pure decoder preserves its shared RNG owner.
+pub(crate) fn command_32_with_duration(
+    args: &DecodedArgs<'_>,
+    view: &WorldView<'_>,
+    indirect_duration: Option<i32>,
 ) -> Result<WorldMutation, Unimplemented> {
     let unimplemented = Unimplemented {
         opcode: 0x32,
@@ -2859,6 +2885,25 @@ pub fn command_32(
     };
     let word0 = args.word(cursor).map_err(|_| unimplemented)?;
     let word1 = args.word(cursor + 1).map_err(|_| unimplemented)?;
+    mutation.words_consumed = cursor + 2;
+    // USA2D07FC..2D0814 reads the duration before the name and manager record.
+    let duration = if args.argument & 0x10 != 0 {
+        let Some(duration) = indirect_duration else {
+            mutation.call(Call::GetEventValue { id: word1 & 0xFFFF });
+            mutation.effects.push(Effect::Unimplemented(Unimplemented {
+                opcode: 0x32,
+                mode: SubMode::Argument {
+                    shift: 4,
+                    mask: 1,
+                    value: 1,
+                },
+            }));
+            return Ok(mutation);
+        };
+        duration
+    } else {
+        word1 as i32
+    } as f32;
     let (name, mut at) =
         node_name(args, (args.argument >> 1) & 3, cursor + 2).map_err(|_| unimplemented)?;
     mutation.words_consumed = at;
@@ -2868,19 +2913,6 @@ pub fn command_32(
     {
         return Ok(mutation);
     }
-    if args.argument & 0x10 != 0 {
-        mutation.call(Call::GetEventValue { id: word1 & 0xFFFF });
-        mutation.effects.push(Effect::Unimplemented(Unimplemented {
-            opcode: 0x32,
-            mode: SubMode::Argument {
-                shift: 4,
-                mask: 1,
-                value: 1,
-            },
-        }));
-        return Ok(mutation);
-    }
-    let duration = word1 as i32 as f32;
     let with_child = word0 & 0x2000_0000 != 0;
     let shared = (u32::from((args.argument >> 3) & 1) << 26)
         | (((word0 >> 30) & 1) << 25)
@@ -3033,16 +3065,11 @@ pub fn command_32(
     }
     mutation.words_consumed = at;
     if !actions.is_empty() {
-        mutation.request(
-            ActorRequest::AutoRate { actor, actions },
-            0x32,
-            SubMode::Operand {
-                word: cursor,
-                shift: 0,
-                mask: 0x7_FFFF,
-                value: word0 & 0x7_FFFF,
-            },
-        );
+        mutation.requests.push(ActorRequest::AutoRate {
+            actor,
+            actions: actions.clone(),
+        });
+        mutation.call(Call::AutoRate { actor, actions });
     }
     Ok(mutation)
 }
@@ -3485,7 +3512,15 @@ pub fn command_37(
     }
     mutation.words_consumed = at;
     if !actions.is_empty() {
-        mutation.request(ActorRequest::ChrEffect { actor, actions }, 0x37, mode);
+        if family == 1 || family == 0xff {
+            mutation.requests.push(ActorRequest::ChrEffect {
+                actor,
+                actions: actions.clone(),
+            });
+            mutation.call(Call::ChrEffect { actor, actions });
+        } else {
+            mutation.request(ActorRequest::ChrEffect { actor, actions }, 0x37, mode);
+        }
     }
     Ok(mutation)
 }
@@ -3725,9 +3760,9 @@ pub fn command_a0(
             if move_class {
                 let mut params = [0.0f32; 4];
                 for (lane, slot) in params.iter_mut().enumerate() {
-                    *slot = f32::from_bits(args.word(lane + 1).map_err(|_| unimplemented)?);
+                    *slot = f32::from_bits(args.word(lane).map_err(|_| unimplemented)?);
                 }
-                mutation.words_consumed = 5;
+                mutation.words_consumed = 4;
                 mutation.fall_call(actor, FallControl::FallStart { params });
             }
         }
@@ -3737,9 +3772,9 @@ pub fn command_a0(
             mutation.fall_call(actor, FallControl::Land);
         }
         5 => {
-            let speed = f32::from_bits(args.word(0).map_err(|_| unimplemented)?);
-            mutation.words_consumed = 1;
             if move_class {
+                let speed = f32::from_bits(args.word(0).map_err(|_| unimplemented)?);
+                mutation.words_consumed = 1;
                 mutation.fall_call(actor, FallControl::JumpDown { speed });
             }
         }
@@ -3761,11 +3796,9 @@ pub fn command_a0(
         11 => {
             let word0 = args.word(0).map_err(|_| unimplemented)?;
 
-            mutation.words_consumed = if word0 & 0x0400 != 0 && word0 & 0x0200 != 0 {
-                3
-            } else {
-                2
-            };
+            mutation.words_consumed = 1
+                + usize::from(word0 & 0x0100_0000 != 0)
+                + usize::from(word0 & 0x0600_0000 == 0x0600_0000);
             mutation.effects.push(Effect::Unimplemented(Unimplemented {
                 opcode: 0xa0,
                 mode: sub_mode,

@@ -235,6 +235,114 @@ fn synthetic_ready() -> PreparedVibMember {
     PreparedVibMember::prepare(Arc::from("synthetic-background-vib/7"), Some(bytes.into()))
 }
 
+#[test]
+fn battle_action_vibration_uses_loaded_member_and_retires_with_character() -> io::Result<()> {
+    use crate::{
+        character_files::{CharacterFileKey, SourceSpan},
+        vibration::VibSourceOwner,
+        world::action_files::ActionBinding,
+    };
+
+    for accuracy in [AccuracyPolicy::Strict, AccuracyPolicy::Preview] {
+        let mut world = World::new(
+            GameBuild::Usa,
+            PlaybackPolicy {
+                accuracy,
+                ..Default::default()
+            },
+        );
+        assert!(!world.field_active);
+        let actor = create(&mut world, 1, 0, 0)?;
+        let key = CharacterFileKey::action(1, 3);
+        let PreparedVibMember::Ready { bytes, .. } = synthetic_ready() else {
+            unreachable!();
+        };
+        // Constructed action KODS: only member3 exists. The loader still owns
+        // source preparation, incarnation and ordinary selected-action binding.
+        let mut archive = Vec::from(&b"Kods"[..]);
+        for word in [4u32, u32::MAX, u32::MAX, u32::MAX, 0] {
+            archive.extend_from_slice(&word.to_le_bytes());
+        }
+        archive.extend_from_slice(&bytes);
+        let span = SourceSpan {
+            disk: 1207,
+            offset: 0,
+            length: archive.len() as u64,
+        };
+        let incarnation = world
+            .character_files
+            .load(key, Some(span), None)
+            .incarnation()
+            .unwrap();
+        world
+            .character_files
+            .complete(key, incarnation, archive.into())?;
+        world.action_bindings.insert(
+            actor,
+            ActionBinding {
+                key,
+                pending: false,
+            },
+        );
+        world.prepare_vibration_sources()?;
+        world.slot_defaults = (1, 0);
+        world.vibration.set_option(true);
+        WorldHost {
+            world: &mut world,
+            assets: &mut NoAssets,
+        }
+        .request(EngineRequest::Vibration(VibrationCommand {
+            origin: RequestOrigin {
+                tick: 0,
+                slot: 0,
+                mode: 2,
+                script: 3,
+            },
+            command: DecodedCommand {
+                offset: 12,
+                header: 0x0000_0181,
+                opcode: 0x81,
+                argument: 0,
+                operand_count: 1,
+                keep_going: false,
+                operands: vec![1],
+            },
+        }))?;
+        assert_eq!(world.vibration.player.state, VibState::Playing);
+        let attachment = world.vibration.player.attachment.as_ref().unwrap();
+        assert_eq!(attachment.key.member, 3);
+        assert_eq!(
+            attachment.key.owner,
+            VibSourceOwner::Character {
+                character: 1,
+                kind: key.kind,
+                list: 3,
+                incarnation,
+            }
+        );
+        let saved = WorldState::capture(&world);
+        world.run_vibration(1.0, 1)?;
+        let played = world.vibration.clone();
+        saved.restore(&mut world)?;
+        world.run_vibration(1.0, 1)?;
+        assert_eq!(world.vibration, played);
+        world.stop_character_for_detach_with_scripts(
+            &mut NoAssets,
+            Some(&mut empty_scripts()),
+            actor,
+        )?;
+        assert_eq!(world.vibration.player.state, VibState::Stopped);
+        assert_eq!(world.vibration.requested_pair(), MotorPair::default());
+        assert!(
+            !world
+                .diagnostics()
+                .iter()
+                .any(|row| row.code == "accuracy.preview.fallback")
+        );
+    }
+    Ok(())
+}
+
 fn background_world(
     accuracy: AccuracyPolicy,
     displayed: u32,

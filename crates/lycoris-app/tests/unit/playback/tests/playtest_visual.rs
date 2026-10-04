@@ -1,9 +1,11 @@
 //! Complete authored field entries, CPU picture consumers and production cold replay.
 //! Map394 entry is independent camera evidence. The positive-duration SC12 arm/
 //! capture/wait members and historical ticks425/675 are not injected or relabeled.
-//! Each route retains its unowned Command78 room-manager request in Preview;
-//! this fixture does not qualify native room/BGM startup ordering or the full mix.
-//! Map754's cold proof ends at6 before the unowned character261/0 getter43 at7.
+//! Authored room requests use the source-qualified sound owner and a Strict
+//! companion prefix; these visual routes retain their existing Preview scope.
+//! Map754's cold proof ends before its first actual character261/0 getter43
+//! assignment. Its native personal-inventory owner is independently qualified;
+//! this visual proof excludes that Run and its downstream story consumers.
 use super::*;
 use crate::{
     lycostate::LycoState,
@@ -132,8 +134,11 @@ fn request(route: Route) -> io::Result<(PlayRequest, RbadSource, Value)> {
             json!({"offset": command.offset, "header": format!("0x{:08x}", command.header),
             "argument": command.argument(),
             "operands": [0x210u32, 0x3e9, 0x2b00_0105], "character": 261, "variant": 0,
-            "parameter": 43, "destination_local": 1001, "first_unqualified_tick": 7,
-            "last_qualified_tick": 6, "native_result_and_downstream_consumers_qualified": false}),
+            "parameter": 43, "destination_local": 1001,
+            "historical_first_excluded_tick": 7, "historical_last_qualified_tick": 6,
+            "horizon_uses_actual_source_trace": true,
+            "native_getter_owner": "USA287A20 personal occupied inventory prefix count",
+            "downstream_story_consumers_in_this_visual_proof": false}),
         )
     } else {
         None
@@ -172,14 +177,14 @@ fn request(route: Route) -> io::Result<(PlayRequest, RbadSource, Value)> {
         "accuracy_preview": true, "historical_story_continuation": false,
         "historical_sc12_callers_425_675_qualified": false,
         "positive_duration_sc12_segments_injected": false,
-        "native_room_bgm_startup_order_qualified": false,
+        "native_room_request_owner": true,
         "full_native_map_or_mix_qualified": false,
         "getter43_horizon": getter_horizon,
         "room_forms": route.room_forms.iter().map(|&(offset, argument)| json!({"offset": offset,
             "header": format!("0x{:08x}", 0x8000_0078 | (u32::from(argument) << 16)),
             "argument": argument, "operands": [], "raw_hex": hex(&(0x8000_0078 | (u32::from(argument) << 16)).to_le_bytes()),
             "reachability": "authored form; only actual execution trace proves it was reached"})).collect::<Vec<_>>(),
-        "room_bgm_timing_limitation": "Command78 room request, SetRoom/Main task9 and shared task+110 are omitted; argument0 is not proven already-current"});
+        "room_owner_scope": "source-qualified room and music share the retained native manager; only the observed prefix is asserted"});
     let request = PlayRequest {
         game_path,
         file: route.map,
@@ -211,54 +216,14 @@ fn request(route: Route) -> io::Result<(PlayRequest, RbadSource, Value)> {
         preload_trigger_map: false,
         starting_map: Some(route.map),
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: true,
     };
     Ok((request, rbad, provenance))
 }
 
-fn strict_room_refusal(request: &PlayRequest, route: Route) -> io::Result<Value> {
-    let mut strict_request = request.clone();
-    strict_request.accuracy_preview = false;
-    let (mut strict, _) = start_session(&strict_request, || false)?;
-    for _ in 0..3 {
-        match strict.run() {
-            Ok(outcome) => assert!(
-                outcome.tick.0 < 3,
-                "Strict unexpectedly admitted the unowned source room request"
-            ),
-            Err(error) => {
-                let fault = error
-                    .get_ref()
-                    .and_then(|inner| {
-                        inner.downcast_ref::<lycoris_engine::accuracy::UnsupportedBehavior>()
-                    })
-                    .ok_or_else(|| {
-                        io::Error::other(format!(
-                            "entry refused before its expected room IN01: {error}"
-                        ))
-                    })?;
-                assert_eq!(fault.finding, "IN01");
-                assert_eq!(fault.tick, 3);
-                assert_eq!(fault.opcode, Some(0x78));
-                assert_eq!(fault.offset, Some(route.room_forms[0].0));
-                assert_eq!(fault.slot, Some(0));
-                assert_eq!(fault.script, Some(0));
-                assert_eq!(
-                    fault.form,
-                    "opcode 0x78 positional/stack admission has no native owner"
-                );
-                return Ok(
-                    json!({"finding": fault.finding, "tick": fault.tick, "opcode": fault.opcode,
-                    "offset": fault.offset, "slot": fault.slot, "script": fault.script,
-                    "production_reason": fault.form, "actual_source_form": "room/reverb request; not a stack operation",
-                    "argument": route.room_forms[0].1, "possible_shared_bgm_task_dependency": true}),
-                );
-            }
-        }
-    }
-    Err(io::Error::other(
-        "Strict did not retain the exact source room request refusal",
-    ))
+fn strict_room_prefix(request: &PlayRequest, route: Route) -> io::Result<Value> {
+    super::native_room::strict_prefix(request, route.map, route.room_forms)
 }
 
 fn channel(value: &ChannelValue) -> Value {
@@ -356,6 +321,7 @@ struct Boundary {
     consumers: Option<Value>,
     limitations: Value,
     unresolved_audio: u64,
+    source_room: Value,
 }
 
 fn boundary(session: &mut PlaybackSession, prepared: &PreparedMap) -> io::Result<Boundary> {
@@ -434,6 +400,16 @@ fn boundary(session: &mut PlaybackSession, prepared: &PreparedMap) -> io::Result
             .transpose()?,
         limitations: serde_json::to_value(limitations)?,
         unresolved_audio: world.audio.unresolved_commands,
+        source_room: super::native_room::receipt(
+            session,
+            prepared.map,
+            match prepared.map {
+                754 => MAP754.room_forms,
+                163 => MAP163.room_forms,
+                394 => MAP394.room_forms,
+                _ => unreachable!("declared route"),
+            },
+        ),
     })
 }
 
@@ -459,7 +435,7 @@ fn report(row: &Boundary) -> Value {
             "published_frame": row.camera_owner.frame.map(|frame| format!("{frame:?}"))},
         "hero_position_bits": row.hero.as_ref().map(|hero| hero.placement.position.bits()),
         "input": format!("{:?}", row.input), "consumers": row.consumers, "limitations": row.limitations,
-        "unresolved_audio_commands": row.unresolved_audio,
+        "unresolved_audio_commands": row.unresolved_audio, "source_room": row.source_room,
         "commands": row.commands.iter().map(|command| json!({"tick": command.tick, "mode": command.mode,
             "slot": command.slot, "script": command.script, "offset": command.offset, "opcode": command.opcode,
             "argument": command.argument, "operands": command.operands, "result": command.result})).collect::<Vec<_>>()})
@@ -486,46 +462,23 @@ fn assess_preview_omissions(row: &Boundary, route: Route) -> io::Result<()> {
         .limitations
         .as_array()
         .ok_or_else(|| io::Error::other("missing limitation list"))?;
-    let unassessed_diagnostics: Vec<_> = diagnostics
-        .iter()
-        .filter(|diagnostic| {
-            if diagnostic["opcode"].as_u64() != Some(0x78) {
-                return true;
-            }
-            match diagnostic["code"].as_str() {
-                Some("session.audio.positional") => false,
-                Some("script.command.unimplemented") => {
-                    !route.room_forms.iter().any(|&(offset, _)| {
-                        diagnostic["message"].as_str().is_some_and(|message| {
-                            message.contains(&format!("at byte {offset:#x}:"))
-                        })
-                    })
-                }
-                _ => true,
-            }
-        })
-        .collect();
-    if !unassessed_room.is_empty() || !unassessed_diagnostics.is_empty() {
+    if !unassessed_room.is_empty() || !diagnostics.is_empty() {
         return Err(io::Error::other(format!(
-            "map{} tick{} has additional Preview omissions requiring separate assessment: source78={unassessed_room:?}, diagnostics={unassessed_diagnostics:?}",
+            "map{} tick{} has Preview omissions requiring separate assessment: source78={unassessed_room:?}, diagnostics={diagnostics:?}",
             route.map, row.tick
         )));
     }
-    if row.tick >= 3 {
-        assert!(row.commands.iter().any(|command| expected_room(command)
-            && command.tick == 3
-            && command.offset == route.room_forms[0].0));
-        assert!(
-            row.unresolved_audio > 0,
-            "the omitted room request must remain in retained audio state"
-        );
-        assert!(diagnostics.iter().any(|diagnostic| diagnostic["code"]
-            == "session.audio.positional"
-            && diagnostic["opcode"].as_u64() == Some(0x78)));
-        assert!(diagnostics.iter().any(|diagnostic| diagnostic["code"]
-            == "script.command.unimplemented"
-            && diagnostic["opcode"].as_u64() == Some(0x78)));
+    for command in row.commands.iter().filter(|command| expected_room(command)) {
+        assert_eq!(command.result, 0);
     }
+    assert_eq!(row.source_room["native_sound_owner"], true);
+    assert_eq!(row.source_room["room_request_owned"], true);
+    assert!(
+        row.source_room["room_omission_diagnostics"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     Ok(())
 }
 
@@ -590,18 +543,10 @@ fn complete_capture(session: &mut PlaybackSession) {
 }
 
 fn getter43_horizon(
-    session: &mut PlaybackSession,
-    prepared: &PreparedMap,
+    row: &Boundary,
     provenance: &Value,
-) -> io::Result<Value> {
-    assert_eq!(session.tick().0, 6);
-    let mut pad = Ps2PadState::default();
-    pad.sample(true, 0, [128; 4], [0; 12]);
-    session.set_pad_state(pad);
-    complete_capture(session);
-    let outcome = session.run()?;
-    assert_eq!(outcome.tick.0, 7);
-    let row = boundary(session, prepared)?;
+    last_qualified_tick: u64,
+) -> io::Result<Option<Value>> {
     let offset = provenance["getter43_horizon"]["offset"]
         .as_u64()
         .ok_or_else(|| io::Error::other("missing qualified getter43 source location"))?
@@ -610,53 +555,41 @@ fn getter43_horizon(
         .as_u64()
         .ok_or_else(|| io::Error::other("missing qualified getter43 source argument"))?
         as u8;
-    assert!(row.commands.iter().any(|command| command.tick == 7
-        && command.mode == 3
-        && command.slot == 0
-        && command.script == 0
-        && command.offset == offset
-        && command.opcode == 0x14
-        && command.argument == argument
-        && command.operand_count == 3
-        && command.operands == [0x210, 0x3e9, 0x2b00_0105]
-        && command.result == 0));
-    let message = "value operation source operand kind 2 (no owner in this port): chara para code043 (pfnParamTbl entry 43, 12-byte ptmf) get for character 261 variant 0. control 0x00000210, destination word 0x000003e9, source word 0x2b000105; the read yielded zero and the store was skipped";
-    let is_getter = |diagnostic: &&Value| {
-        diagnostic["code"] == "script.command.submode_unimplemented"
-            && diagnostic["event"] == 754
-            && diagnostic["script"] == 0
-            && diagnostic["tick"] == 7
-            && diagnostic["opcode"] == 0x14
-            && diagnostic["message"] == message
+    let exact = |command: &&TraceEntry| {
+        command.mode == 3
+            && command.slot == 0
+            && command.script == 0
+            && command.offset == offset
+            && command.opcode == 0x14
+            && command.argument == argument
+            && command.operand_count == 3
+            && command.operands == [0x210, 0x3e9, 0x2b00_0105]
     };
-    let diagnostics = row
-        .limitations
-        .as_array()
-        .ok_or_else(|| io::Error::other("missing horizon diagnostics"))?;
+    let mut matches = row.commands.iter().filter(exact);
+    let Some(command) = matches.next() else {
+        return Ok(None);
+    };
+    assert!(
+        matches.next().is_none(),
+        "the getter assignment is reached once"
+    );
     assert_eq!(
-        diagnostics.iter().filter(is_getter).count(),
-        1,
-        "retain the exact unowned read/store-skipped diagnostic at the first excluded Run"
+        command.tick, row.tick,
+        "exclude the actual first source read Run"
     );
-    let rejection = assess_preview_omissions(&row, MAP754)
-        .expect_err("getter43 must remain outside the qualified proof");
-    // Verify that this fence has no additional unassessed omission. This row
-    // remains excluded from every numeric/digest cold acceptance comparison.
-    let mut room_only = row.clone();
-    room_only.limitations = Value::Array(
-        diagnostics
-            .iter()
-            .filter(|diagnostic| !is_getter(diagnostic))
-            .cloned()
-            .collect(),
-    );
-    assess_preview_omissions(&room_only, MAP754)?;
-    Ok(
-        json!({"source": provenance, "last_qualified_tick": 6, "first_unqualified_tick": 7,
-        "fixture_audit_rejection": rejection.to_string(), "unqualified_boundary": report(&row),
-        "all_diagnostics": session.diagnostics(), "getter_read_zero_store_skipped": true,
-        "native_getter_result_qualified": false, "after_tick6_visual_future_qualified": false}),
-    )
+    assert_eq!(command.result, 0);
+    assert_eq!(last_qualified_tick.checked_add(1), Some(row.tick));
+    // USA287A20 now owns code43 directly through CPersonalData. Its exact
+    // bank-prefix/count/store contract has separate native script tests.
+    // An old missing-owner diagnostic is no longer a valid acceptance oracle.
+    assess_preview_omissions(row, MAP754)?;
+    Ok(Some(json!({
+        "source": provenance, "last_qualified_tick": last_qualified_tick,
+        "first_excluded_tick": row.tick, "boundary": report(row),
+        "native_getter_owner_qualified": true,
+        "getter_result_and_downstream_story_in_cold_comparison": false,
+        "visual_future_after_first_getter_run_qualified": false,
+    })))
 }
 
 fn run_route(route: Route) -> io::Result<()> {
@@ -667,10 +600,10 @@ fn run_route(route: Route) -> io::Result<()> {
         .join(format!("map{}", route.map));
     std::fs::create_dir_all(&output)?;
     let (request, rbad, provenance) = request(route)?;
-    let strict_refusal = strict_room_refusal(&request, route)?;
+    let strict_receipt = strict_room_prefix(&request, route)?;
     std::fs::write(
-        output.join("strict-command78-refusal.json"),
-        serde_json::to_vec_pretty(&strict_refusal)?,
+        output.join("strict-command78-prefix.json"),
+        serde_json::to_vec_pretty(&strict_receipt)?,
     )?;
     let asset_source = source::open_source(&request.game_path, source::DEFAULT_READ_LIMIT)?;
     let prepared = crate::map_view::prepare_map(
@@ -691,6 +624,7 @@ fn run_route(route: Route) -> io::Result<()> {
     let mut pads = Vec::new();
     let mut states = Vec::new();
     let mut first = None;
+    let mut horizon = None;
     let mut motion_start: Option<u64> = None;
     let mut pad = Ps2PadState::default();
     for tick in 1..=256u64 {
@@ -741,11 +675,24 @@ fn run_route(route: Route) -> io::Result<()> {
             std::fs::write(
                 output.join("unassessed-preview-omissions.json"),
                 serde_json::to_vec_pretty(&json!({
-                "source": provenance, "strict_refusal": strict_refusal, "error": error.to_string(),
+                "source": provenance, "strict_room_supported_prefix": strict_receipt, "error": error.to_string(),
                 "unassessed_boundary": report(&row), "diagnostics": live.diagnostics(),
                 "previous_boundaries": boundaries.iter().map(report).collect::<Vec<_>>()}))?,
             )?;
             return Err(error);
+        }
+        if route.map == 754 {
+            let last_qualified_tick = boundaries.last().map_or(0, |row: &Boundary| row.tick);
+            if let Some(observed) = getter43_horizon(&row, &provenance, last_qualified_tick)? {
+                // Native sound/data waits can change this scheduler tick.
+                // Keep the entire first getter Run outside the visual proof.
+                std::fs::write(
+                    output.join("acceptance-horizon.json"),
+                    serde_json::to_vec_pretty(&observed)?,
+                )?;
+                horizon = Some(observed);
+                break;
+            }
         }
         pads.push(pad);
         if first.is_none() && qualifies(&row, route, &rbad) {
@@ -768,7 +715,7 @@ fn run_route(route: Route) -> io::Result<()> {
                 &request,
                 transcript,
                 json!({"source": provenance,
-                "strict_command78_refusal": strict_refusal,
+                "strict_room_supported_prefix": strict_receipt,
                 "all_diagnostics": live.diagnostics(),
                 "ordinary_motion_start_tick": motion_start,
                 "boundary": report(&row), "consumer_scope": "actual CPU picture inputs; no GPU/pixel history",
@@ -782,7 +729,7 @@ fn run_route(route: Route) -> io::Result<()> {
         let finish = if route.map == 394 {
             motion_start.map(|start| start + 64)
         } else if route.map == 754 {
-            Some(6)
+            None // stop only when the exact authored getter assignment is observed
         } else {
             first.map(|first| first + 64)
         };
@@ -790,26 +737,39 @@ fn run_route(route: Route) -> io::Result<()> {
             break;
         }
     }
-    let horizon = if route.map == 754 {
+    if route.map == 754 {
         assert_eq!(
             first,
             Some(3),
             "actual4C source owner must be qualified before the getter horizon"
         );
-        assert_eq!(boundaries.last().map(|row| row.tick), Some(6));
-        let horizon = getter43_horizon(&mut live, &prepared, &provenance)?;
-        std::fs::write(
-            output.join("acceptance-horizon.json"),
-            serde_json::to_vec_pretty(&horizon)?,
-        )?;
-        Some(horizon)
-    } else {
-        None
-    };
+        if horizon.is_none() {
+            std::fs::write(
+                output.join("source-horizon-not-reached.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "source": provenance, "all_diagnostics": live.diagnostics(),
+                    "boundaries": boundaries.iter().map(report).collect::<Vec<_>>(),
+                    "script_slots": live.interpreter().slots().iter().map(|slot| json!({
+                        "index": slot.index, "mode": slot.mode(), "script": slot.script_number,
+                        "cursor": slot.cursor.0, "pause_mask": slot.pause_mask,
+                    })).collect::<Vec<_>>(),
+                }))?,
+            )?;
+            return Err(io::Error::other(
+                "map754 did not reach its exact original getter43 assignment within 256 Runs",
+            ));
+        }
+        assert_eq!(
+            boundaries.last().map(|row| row.tick),
+            horizon
+                .as_ref()
+                .and_then(|row| row["last_qualified_tick"].as_u64())
+        );
+    }
     std::fs::write(
         output.join("source-boundaries.json"),
         serde_json::to_vec_pretty(&json!({
-        "source": provenance, "strict_command78_refusal": strict_refusal,
+        "source": provenance, "strict_room_supported_prefix": strict_receipt,
         "all_diagnostics": live.diagnostics(),
         "boundaries": boundaries.iter().map(report).collect::<Vec<_>>(),
         "portable_states": states, "ordinary_motion_start_tick": motion_start,
@@ -882,17 +842,41 @@ fn run_route(route: Route) -> io::Result<()> {
             "the production camera must publish a changed following frame"
         );
     }
+    let &(room_offset, room_argument) = route
+        .room_forms
+        .first()
+        .ok_or_else(|| io::Error::other("original route has no room request"))?;
+    let room_boundary = boundaries
+        .iter()
+        .find(|row| {
+            row.commands.iter().any(|command| {
+                command.tick == row.tick
+                    && command.mode == 3
+                    && command.slot == 0
+                    && command.script == 0
+                    && command.opcode == 0x78
+                    && command.offset == room_offset
+                    && command.argument == room_argument
+            })
+        })
+        .ok_or_else(|| io::Error::other("original route never executed its native room request"))?;
+    assert_eq!(room_boundary.source_room["native_sound_owner"], true);
+    let requested = i64::from(room_argument & 15);
+    let pending = room_boundary.source_room["pending_room"]
+        .as_i64()
+        .ok_or_else(|| io::Error::other("native room request snapshot absent"))?;
+    let room = room_boundary.source_room["room"]
+        .as_i64()
+        .ok_or_else(|| io::Error::other("native room snapshot absent"))?;
     assert!(
-        boundaries
-            .iter()
-            .any(|row| row
-                .limitations
-                .as_array()
-                .is_some_and(|rows| rows
-                    .iter()
-                    .any(|value| value["code"] == "session.audio.positional"
-                        && value["opcode"] == 120)))
+        pending == requested || room == requested && matches!(pending, -1 | 0x100),
+        "same-Run Command78 must reach the source-qualified room owner"
     );
+    assert!(boundaries.iter().all(|row| {
+        row.source_room["room_omission_diagnostics"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    }));
     // Release original mutable source/camera/scene owners before the cold launch.
     drop(live);
     drop(prepared);
@@ -963,9 +947,9 @@ fn run_route(route: Route) -> io::Result<()> {
         serde_json::to_vec_pretty(&json!({
         "source": provenance, "first_qualified_tick": first, "receipts": receipts,
         "ordinary_motion_start_tick": motion_start,
-        "strict_command78_refusal": strict_refusal,
+        "strict_room_supported_prefix": strict_receipt,
         "acceptance_horizon": horizon,
-        "assessed_preview_omissions": "only the exact authored room78 forms; every other command/accuracy omission must fail for separate assessment",
+        "assessed_preview_omissions": "none; the exact room78 forms have a source owner and every command/accuracy omission requires separate assessment",
         "observed_preview_omissions": boundaries.last().map(|row| &row.limitations),
         "cpu_consumers_only": true, "historical_sc12_callers_qualified": false,
         "positive_duration_arm_wait_cold_qualified": false, "authored_nonzero_phase_qualified": false}))?,

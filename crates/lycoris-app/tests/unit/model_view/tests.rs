@@ -682,6 +682,7 @@ fn the_sessions_hair_matches_the_same_clip_in_a_cutscene() -> io::Result<()> {
     };
     let request = crate::playback::PlayRequest {
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: false,
         // The dual-voice lane is off in these fixtures (disabled by default).
         voice_source_2: None,

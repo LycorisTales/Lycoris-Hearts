@@ -1017,10 +1017,9 @@ fn retry_test_bank_with_track(track: [u8; 7]) -> io::Result<SeBank> {
 }
 
 #[test]
-fn strict_active_modulation_stops_before_pcm_submit() -> io::Result<()> {
-    // Controller 0x01 with nonzero value reaches the omitted LFO consumer.
-    // The seven-byte track fits the existing finite bank fixture exactly.
-    let bank = retry_test_bank_with_track([0xb0, 0, 0x01, 1, 0xb0, 0, 0x7f])?;
+fn strict_native_lfo_reaches_nonzero_pcm_without_an_accuracy_gap() -> io::Result<()> {
+    // Depth127 is applied by the real Csm LFO before strict PCM submission.
+    let bank = retry_test_bank_with_track([0xb0, 0, 0x01, 127, 60, 4, 127])?;
     let mut assets = AudioAssets::default();
     assets.banks.insert(bank);
     let source = RecordedRequestSource::new(
@@ -1046,18 +1045,15 @@ fn strict_active_modulation_stops_before_pcm_submit() -> io::Result<()> {
     config.accuracy_strict = true;
     let service = AudioPlaybackService::start(config, assets, source, sink)?;
     let control = service.control();
-    let error = service
-        .join()
-        .expect_err("strict active LFO must stop the service");
-    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-    let fault = control
-        .unsupported()
-        .expect("typed audio fault was not published");
-    assert_eq!(fault.finding, "MA06");
-    assert_eq!(fault.tick, 0);
+    service.join()?;
+    assert_eq!(control.unsupported(), None);
+    let submitted = locked(&accepted)?;
     assert!(
-        locked(&accepted)?.is_empty(),
-        "unfaithful PCM reached the sink"
+        submitted
+            .iter()
+            .flat_map(|(_, frames)| frames)
+            .any(|frame| frame[0] != 0 || frame[1] != 0),
+        "native LFO voice did not reach audible strict PCM"
     );
     Ok(())
 }
@@ -2761,6 +2757,7 @@ fn native_transport_batch(
         }]),
         control,
         output: output.into(),
+        sound_output: None,
     })
 }
 
@@ -3811,5 +3808,438 @@ fn native_bgm_worker_delivery_overrun_preserves_both_voice_lanes_and_ordinary_se
         future.overrun.unwrap().reason,
         BgmDeliveryOverrunReason::Capacity
     );
+    Ok(())
+}
+
+// These are source-delivery transport fixtures. They do not qualify a retail
+// driver or generate an extra source credit inside the playback worker.
+fn startup_sound_transport_batch(
+    serial: u64,
+    tick: u64,
+) -> io::Result<lycoris_engine::bgm_service::BgmCommittedBatch> {
+    use lycoris_engine::native_sound::{
+        NativeSoundControl, NativeSoundPcm, NativeSoundProfile, RoomParameters,
+    };
+    use lycoris_formats::sac::work;
+    let mut batch = constant_native_transport_batch(serial, tick)?;
+    batch.control.sound = Some(NativeSoundControl::new(NativeSoundProfile {
+        libsd_sha256: [0; 32],
+        driver_sha256: [[0; 32]; 3],
+        room_table_sha256: [0; 32],
+        rooms: [RoomParameters {
+            mode: 5,
+            depth: 0x1fff,
+            delay: 0,
+            feedback: 0,
+            distance_curve: [1, 126, 5000, -31072],
+        }; 8],
+    }));
+    let pcm: Arc<[[i16; 2]]> = (0..800)
+        .map(|frame| {
+            let serial = serial as i16;
+            [100 + serial + frame % 7, -200 - serial - frame % 11]
+        })
+        .collect::<Vec<_>>()
+        .into();
+    batch.sound_output = Some(NativeSoundPcm {
+        service_serial: serial,
+        ee_tick: tick,
+        iop_frame: serial,
+        sha256: work::pcm_hash(&pcm),
+        pcm,
+        alternate_sha256: None,
+        alternate_pcm: None,
+        sounding_se: 1,
+        sounding_voice: 1,
+        writes: Arc::from([]),
+    });
+    Ok(batch)
+}
+
+fn startup_sound_expected(
+    batch: &lycoris_engine::bgm_service::BgmCommittedBatch,
+) -> io::Result<Vec<StereoFrame>> {
+    let sound = batch
+        .sound_output
+        .as_ref()
+        .ok_or_else(|| other("sound fixture absent"))?;
+    let music = batch
+        .output
+        .first()
+        .ok_or_else(|| other("music fixture absent"))?;
+    let mixed: Vec<_> = sound
+        .pcm
+        .iter()
+        .zip(music.pcm.iter())
+        .map(|(sound, music)| [sound[0] + music[0], sound[1] + music[1]])
+        .collect();
+    Ok(native_master_pcm(&mixed))
+}
+
+#[test]
+fn native_sound_startup_hold_primes_and_drains_before_the_first_ordinary_watermark()
+-> io::Result<()> {
+    use lycoris_audio::bgm_output::BgmDeliveryDisposition;
+    let (sender, source, link) = session_publication_channel(77);
+    let (sink, pcm, consumed) = controlled_bgm_sink();
+    let service = AudioPlaybackService::start(
+        ServiceConfig {
+            generation: 77,
+            prime_blocks: 3,
+            lead_blocks: 5,
+            ..fast_config(800)
+        },
+        AudioAssets::default(),
+        source,
+        sink,
+    )?;
+    let control = service.control();
+    let mut expected = Vec::new();
+    // No host_work flag or EE watermark exists during initial visual warming.
+    // More than both bounded delivery queues' capacities must still drain.
+    for serial in 1..=24 {
+        if serial > 3 {
+            consumed.store((serial - 3) * 800, Ordering::Release);
+        }
+        if serial == 4 {
+            pause_voice_worker(&service)?;
+        }
+        let batch = startup_sound_transport_batch(serial, 0)?;
+        expected.push(startup_sound_expected(&batch)?);
+        let receipt = sender
+            .publish_bgm_service(&batch)?
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|e| other(e.to_string()))??;
+        assert_eq!(receipt.disposition, BgmDeliveryDisposition::Accepted);
+        if serial == 4 {
+            assert!(control.is_paused());
+            assert_eq!(locked(&pcm)?.len(), 3, "Pause cannot render startup PCM");
+            assert_eq!(
+                control.host_holds()?.iter().map(|h| h.frames).sum::<u64>(),
+                2400
+            );
+            control.resume()?;
+        }
+        wait_for("credited source startup PCM", || {
+            locked(&pcm).is_ok_and(|rows| rows.len() == serial as usize)
+        })?;
+        assert_eq!(locked(&pcm)?.last().map(|row| &row.1), expected.last());
+        assert_eq!(
+            link.last_submitted_tick(),
+            None,
+            "held delivery is not an EE Run"
+        );
+        assert_eq!(service.clock().reading().tick, 0);
+        assert!(receipt.retained_spans <= 8);
+        assert!(receipt.retained_pcm_bytes <= 64 * 1024);
+        assert!((locked(&pcm)?.len() as u64 * 800) - consumed.load(Ordering::Acquire) <= 2400);
+        if serial < 3 {
+            assert_eq!(service.state(), ServiceState::Priming);
+        } else {
+            wait_for("configured native startup prime", || {
+                service.state() == ServiceState::Running
+            })?;
+        }
+    }
+    assert!(control.bgm_delivery_overrun().is_none());
+    assert_eq!(
+        control.host_holds()?.iter().map(|h| h.frames).sum::<u64>(),
+        24 * 800
+    );
+    consumed.store(24 * 800, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(35));
+    assert_eq!(
+        locked(&pcm)?.len(),
+        24,
+        "an empty source credit interval generates no PCM"
+    );
+
+    // The first finite ordinary watermark closes the automatic startup hold.
+    let ordinary = startup_sound_transport_batch(25, 0)?;
+    expected.push(startup_sound_expected(&ordinary)?);
+    sender.publish(&native_transport_publication(77, ordinary))?;
+    wait_for("first finite ordinary source watermark", || {
+        locked(&pcm).is_ok_and(|rows| rows.len() == 25)
+    })?;
+    assert_eq!(link.last_submitted_tick(), Some(0));
+    consumed.store(25 * 800, Ordering::Release);
+    let later = startup_sound_transport_batch(26, 0)?;
+    sender
+        .publish_bgm_service(&later)?
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|e| other(e.to_string()))??;
+    std::thread::sleep(Duration::from_millis(35));
+    assert_eq!(
+        locked(&pcm)?.len(),
+        25,
+        "later fixed output needs explicit host work"
+    );
+    assert_eq!(
+        control.host_holds()?.iter().map(|h| h.frames).sum::<u64>(),
+        24 * 800
+    );
+    control.set_host_hold(true);
+    expected.push(startup_sound_expected(&later)?);
+    wait_for("explicit post-startup source hold", || {
+        locked(&pcm).is_ok_and(|rows| rows.len() == 26)
+    })?;
+    control.set_host_hold(false);
+    control.stop()?;
+    let report = service.join()?;
+    assert_eq!(
+        report.final_positions.tick, 1,
+        "only the ordinary watermark advanced EE time"
+    );
+    assert_eq!(report.final_positions.sample, 800);
+    assert_eq!(report.diagnostics.blocks_rendered, 26);
+    assert_eq!(report.totals.missing_frames, 0);
+    assert_eq!(
+        locked(&pcm)?
+            .iter()
+            .map(|row| row.1.clone())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let future = report
+        .final_bgm_consumer
+        .ok_or_else(|| other("native owner absent"))?;
+    assert_eq!(
+        (future.cut.service_serial, future.consumed_source_frames),
+        (26, 26 * 800)
+    );
+    assert!(future.pending.is_empty() && future.staged.is_empty() && future.overrun.is_none());
+    Ok(())
+}
+
+#[test]
+fn unqualified_legacy_hold_still_requires_its_first_ordinary_watermark() -> io::Result<()> {
+    let (sender, source, link) = session_publication_channel(77);
+    let (sink, pcm, _) = controlled_bgm_sink();
+    let service = AudioPlaybackService::start(
+        ServiceConfig {
+            generation: 77,
+            prime_blocks: 1,
+            lead_blocks: 1,
+            ..fast_config(800)
+        },
+        AudioAssets::default(),
+        source,
+        sink,
+    )?;
+    let control = service.control();
+    control.set_host_hold(true);
+    let first = constant_native_transport_batch(1, 0)?;
+    sender
+        .publish_bgm_service(&first)?
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|e| other(e.to_string()))??;
+    std::thread::sleep(Duration::from_millis(35));
+    assert!(locked(&pcm)?.is_empty());
+    assert_eq!(service.state(), ServiceState::Priming);
+    assert_eq!(link.last_submitted_tick(), None);
+    sender.publish(&native_transport_publication(77, first.clone()))?;
+    wait_for("legacy ordinary priming watermark", || {
+        locked(&pcm).is_ok_and(|rows| rows.len() == 1)
+    })?;
+    control.set_host_hold(false);
+    control.stop()?;
+    let report = service.join()?;
+    assert_eq!(locked(&pcm)?[0].1, native_master_pcm(&first.output[0].pcm));
+    assert_eq!(report.final_positions.tick, 1);
+    Ok(())
+}
+
+#[test]
+fn source_sound_delivery_detachment_closes_the_clock_and_retains_the_exact_failure()
+-> io::Result<()> {
+    use lycoris_audio::bgm_output::BgmConsumerCut;
+    let (sender, source, _) = session_publication_channel(77);
+    let (sink, pcm, consumed) = controlled_bgm_sink();
+    let service = AudioPlaybackService::start(
+        ServiceConfig {
+            generation: 77,
+            prime_blocks: 1,
+            lead_blocks: 1,
+            ..fast_config(800)
+        },
+        AudioAssets::default(),
+        source,
+        sink,
+    )?;
+    let control = service.control();
+    let first = startup_sound_transport_batch(1, 0)?;
+    sender.publish(&native_transport_publication(77, first))?;
+    wait_for("source sound clock playing", || {
+        service.clock().reading().playing
+    })?;
+    consumed.store(800, Ordering::Release);
+    wait_for("accepted physical position", || {
+        service.clock().reading().playback_sample == 800
+    })?;
+    let before = service.clock().reading();
+    assert_eq!(before.generation, 77);
+    assert!(before.playing);
+    assert_eq!(locked(&pcm)?.len(), 1);
+    control
+        .detach_bgm_delivery(
+            9,
+            BgmConsumerCut {
+                ee_tick: 0,
+                service_serial: 1,
+                span_serial: 1,
+            },
+        )?
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|e| other(e.to_string()))??;
+    wait_for("failed physical source delivery", || {
+        service.state() == ServiceState::Failed
+    })?;
+    let after = service.clock().reading();
+    assert!(!after.playing);
+    assert_eq!(service.clock().position_frames(), None);
+    assert_eq!(after.generation, before.generation);
+    assert_eq!(after.playback_sample, before.playback_sample);
+    assert_eq!(after.uncertainty_frames, before.uncertainty_frames);
+    assert_eq!(
+        locked(&pcm)?.len(),
+        1,
+        "failure produces no zero or duplicate block"
+    );
+    let failure = service
+        .failure()
+        .ok_or_else(|| other("physical failure not published"))?;
+    assert_eq!(failure.kind, io::ErrorKind::ConnectionAborted);
+    assert!(failure.message.contains("ProducerDetached"));
+    assert!(
+        control.unsupported().is_none(),
+        "physical failure is not an accuracy refusal"
+    );
+    let error = service
+        .join()
+        .expect_err("retained physical failure must remain explicit");
+    assert_eq!(error.kind(), failure.kind);
+    assert_eq!(error.to_string(), failure.message);
+    Ok(())
+}
+
+#[test]
+fn closed_held_only_sound_prefix_drains_every_credit_even_below_the_prime_threshold()
+-> io::Result<()> {
+    for prefix in [1u64, 4] {
+        let (sender, source, link) = session_publication_channel(77);
+        let (sink, pcm, consumed) = controlled_bgm_sink();
+        let service = AudioPlaybackService::start(
+            ServiceConfig {
+                generation: 77,
+                prime_blocks: 6,
+                lead_blocks: 6,
+                ..fast_config(800)
+            },
+            AudioAssets::default(),
+            source,
+            sink,
+        )?;
+        let mut completions = Vec::new();
+        let mut expected = Vec::new();
+        for serial in 1..=prefix {
+            let batch = startup_sound_transport_batch(serial, 0)?;
+            expected.push(startup_sound_expected(&batch)?);
+            completions.push(sender.publish_bgm_service(&batch)?);
+        }
+        sender.close();
+        for completion in completions {
+            let receipt = completion
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|e| other(e.to_string()))??;
+            assert_eq!(
+                receipt.disposition,
+                lycoris_audio::bgm_output::BgmDeliveryDisposition::Accepted
+            );
+        }
+        wait_for("closed held-only source prefix", || {
+            locked(&pcm).is_ok_and(|rows| rows.len() == prefix as usize)
+        })?;
+        consumed.store(prefix * 800, Ordering::Release);
+        wait_for("held-only source drain", || {
+            service.state() == ServiceState::Stopped
+        })?;
+        assert!(service.failure().is_none());
+        assert!(!service.clock().reading().playing);
+        assert_eq!(link.last_submitted_tick(), None);
+        let report = service.join()?;
+        assert_eq!(report.final_positions.tick, 0);
+        assert_eq!(report.final_positions.sample, 0);
+        assert_eq!(report.diagnostics.blocks_rendered, prefix);
+        assert_eq!(report.diagnostics.timeline_frames_submitted, prefix * 800);
+        assert_eq!(report.totals.rendered_frames, prefix * 800);
+        assert_eq!(report.totals.discarded_frames, 0);
+        assert_eq!(report.totals.missing_frames, 0);
+        assert_eq!(
+            locked(&pcm)?
+                .iter()
+                .map(|row| row.1.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let future = report
+            .final_bgm_consumer
+            .ok_or_else(|| other("native owner absent"))?;
+        assert_eq!(
+            (future.cut.service_serial, future.consumed_source_frames),
+            (prefix, prefix * 800)
+        );
+        assert!(future.pending.is_empty() && future.staged.is_empty() && future.overrun.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn closed_sound_prefix_rejects_a_promised_ordinary_tick_without_its_source_credit() -> io::Result<()>
+{
+    let (sender, source, _) = session_publication_channel(77);
+    let (sink, pcm, consumed) = controlled_bgm_sink();
+    let service = AudioPlaybackService::start(
+        ServiceConfig {
+            generation: 77,
+            prime_blocks: 1,
+            lead_blocks: 1,
+            ..fast_config(800)
+        },
+        AudioAssets::default(),
+        source,
+        sink,
+    )?;
+    let first = startup_sound_transport_batch(1, 1)?;
+    let expected = startup_sound_expected(&first)?;
+    // This publication promises tick1, but its only credit fills tick0.
+    sender.publish(&native_transport_publication(77, first))?;
+    sender.close();
+    wait_for(
+        "first complete sound credit before the missing terminal credit",
+        || locked(&pcm).is_ok_and(|rows| rows.len() == 1),
+    )?;
+    consumed.store(800, Ordering::Release);
+    wait_for("incomplete promised native sound prefix", || {
+        service.state() == ServiceState::Failed
+    })?;
+    assert!(!service.clock().reading().playing);
+    assert_eq!(
+        locked(&pcm)?
+            .iter()
+            .map(|row| row.1.clone())
+            .collect::<Vec<_>>(),
+        vec![expected]
+    );
+    assert_eq!(service.diagnostics().blocks_rendered, 1);
+    let failure = service
+        .failure()
+        .ok_or_else(|| other("missing-credit failure absent"))?;
+    assert_eq!(failure.kind, io::ErrorKind::UnexpectedEof);
+    assert!(failure.message.contains("EE tick 1"));
+    let error = service
+        .join()
+        .expect_err("a promised source credit cannot be synthesized");
+    assert_eq!(error.kind(), failure.kind);
+    assert_eq!(error.to_string(), failure.message);
     Ok(())
 }

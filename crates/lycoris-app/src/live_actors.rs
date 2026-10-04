@@ -475,6 +475,8 @@ impl PreparedActors {
         let mut live = Vec::new();
         for actor in &self.actors {
             packages.push(crate::scene_pass::ScenePackage {
+                model_camera_binding: None,
+                renderer_constructor_flags_59d: None,
                 filter_capture_mode: None,
                 prepared_materials: None,
                 label: actor.label.clone(),

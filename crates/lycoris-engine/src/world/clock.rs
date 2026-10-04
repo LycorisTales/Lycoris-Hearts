@@ -813,6 +813,11 @@ impl super::World {
             None => self.map.time_transition = Some(armed),
         }
 
+        // Command_c5 USA 2DAA10..38 publishes the mode request before
+        // installing its type-9/flags-1 script wait.
+        self.application.flags_174 =
+            (self.application.flags_174 & !0x0c) | ((command.transition_mode & 3) << 2);
+
         self.pending_map_wait = Some(crate::wait::TriggerRecord {
             loading: Default::default(),
             kind: 9,
@@ -854,6 +859,9 @@ impl super::World {
                     .world_clock
                     .set_counter(0, (clock - within_day + BOUNDARY) as i32);
                 if !interpreter.flags.get(0) && !interpreter.flags.get(99) {
+                    // CGame::Step2 USA 384A20..50 writes mode 3 into the
+                    // same request bits when arming the midnight change.
+                    self.application.flags_174 = (self.application.flags_174 & !0x0c) | 0x0c;
                     self.map.time_transition = Some(TimeTransition {
                         mode: 3,
                         target_hour: 0,

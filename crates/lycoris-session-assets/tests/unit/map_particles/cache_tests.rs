@@ -529,6 +529,7 @@ fn textureless_renderers_keep_their_nodes_without_requesting_a_texture() -> io::
 
 fn pack(map: u32) -> Arc<MapParticlePack> {
     Arc::new(MapParticlePack {
+        camera_hierarchy: None,
         map,
         source_address: String::new(),
         content_digest: String::new(),
@@ -605,4 +606,92 @@ fn full_cache_admits_new_maps_while_snapshots_keep_evicted_packs_alive() {
         entries.contains_key(&0),
         "returning to an evicted map can prepare it again"
     );
+}
+
+#[test]
+fn static_particle_root_store_moves_birth_and_follow_frames_without_accumulating() -> io::Result<()>
+{
+    let decoded = decode(241, "fixture/3~0".into(), renderer_package(0))?.unwrap();
+    let mut pack =
+        Arc::try_unwrap(decoded).map_err(|_| unsupported("fixture pack unexpectedly shared"))?;
+    let mut root_name = [0; 16];
+    root_name[..4].copy_from_slice(b"Root");
+    pack.visibility_nodes = vec![
+        ParticleVisibilityNode {
+            name: root_name,
+            parent: None,
+            accepts_named_visibility: true,
+        },
+        ParticleVisibilityNode {
+            name: [0; 16],
+            parent: Some(0),
+            accepts_named_visibility: true,
+        },
+        ParticleVisibilityNode {
+            name: [0; 16],
+            parent: None,
+            accepts_named_visibility: true,
+        },
+    ];
+    pack.tree[0].node_index = 1;
+    let outside = {
+        let mut entry = pack.tree[0].clone();
+        entry.node_index = 2;
+        entry
+    };
+    pack.tree.push(outside);
+    let original_emitter = pack.tree[0].emitter_matrix;
+    let original_engine = pack.tree[0].engine_matrix;
+    let mut cache = None;
+    let mut locals = Vec::new();
+    for follow in [false, true] {
+        pack.tree[0].parameters.follow_node = follow;
+        for _ in 0..2 {
+            let frames = sample_with_position(
+                &mut cache,
+                &pack,
+                None,
+                0.0,
+                &[],
+                &mut locals,
+                &mut [0.0; 3],
+                Some((0, [11.0, 22.0, 33.0])),
+            )?;
+            assert_eq!(frames.len(), 2);
+            for axis in 0..3 {
+                assert_eq!(
+                    frames[0].emitter[3][axis],
+                    original_emitter[3][axis] + [11.0, 22.0, 33.0][axis]
+                );
+                assert_eq!(
+                    frames[0].engine.unwrap()[3][axis],
+                    original_engine[3][axis]
+                        + if follow {
+                            [11.0, 22.0, 33.0][axis]
+                        } else {
+                            0.0
+                        }
+                );
+            }
+            assert_eq!(frames[1].emitter, original_emitter);
+            assert!(frames[0].writes.is_empty());
+            assert!(cache.is_none() && locals.is_empty());
+        }
+    }
+    pack.tree[0].parameters.together = true;
+    let frames = sample_with_position(
+        &mut cache,
+        &pack,
+        None,
+        0.0,
+        &[],
+        &mut locals,
+        &mut [0.0; 3],
+        Some((0, [11.0, 22.0, 33.0])),
+    )?;
+    assert_eq!(
+        frames[0].engine, None,
+        "shared engines retain their real native owner"
+    );
+    Ok(())
 }

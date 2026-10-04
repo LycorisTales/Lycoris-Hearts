@@ -262,6 +262,7 @@ impl World {
         if mode & 1 != 0 {
             self.equipment_fade_detach(id)?;
         }
+        self.battle_visual_character_detached(id, mode);
         Ok(())
     }
     pub(super) fn equipment_character_released(&mut self, id: ActorId) -> io::Result<()> {

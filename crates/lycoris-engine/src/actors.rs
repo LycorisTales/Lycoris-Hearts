@@ -26,6 +26,41 @@ pub struct ActorId {
     pub generation: u32,
 }
 
+/// The separately allocated CChrGroundEffect's constructor D0 scale and EC
+/// instance. EC is a native instance byte, so lookup deliberately follows a
+/// current4014 incarnation rather than retaining a generational actor pointer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundWaterEffectState {
+    pub scale: [f32; 4],
+    pub instance: Option<u8>,
+}
+
+impl GroundWaterEffectState {
+    pub(crate) fn new(walk: Option<crate::character_display::CharacterWalk>) -> Self {
+        let scale = match walk {
+            None => [1.0; 4],
+            Some(walk) if walk.kind != 0 => [walk.radius * f32::from_bits(0x3D23_D70A); 4],
+            Some(walk) => {
+                let x = walk.half_x * f32::from_bits(0x3D23_D70A);
+                let z = walk.half_z * f32::from_bits(0x3D23_D70A);
+                let middle = (x + z) * 0.5;
+                [x, middle, z, middle]
+            }
+        };
+        Self {
+            scale,
+            instance: None,
+        }
+    }
+
+    pub(crate) fn fold_digest(self, fold: &mut impl FnMut(u32)) {
+        for value in self.scale {
+            fold(value.to_bits());
+        }
+        fold(self.instance.map_or(u32::MAX, u32::from));
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RenderState {
     /// Bit 0. The actor exists but draws nothing.
@@ -140,6 +175,9 @@ pub struct Actor {
 
     pub camera_walk: Option<crate::character_display::CharacterWalk>,
     pub attachment: Option<Attachment>,
+    /// Parent+38 is a prepend list. A retained serial preserves sibling order
+    /// across detach/reattach, slot reuse, cloning and checkpoint restore.
+    pub attachment_serial: u64,
     pub anim: CharacterAnim,
 
     pub animation_sets: [Option<u32>; ANIMATION_SLOTS],
@@ -176,6 +214,10 @@ pub struct Actor {
     pub action: Option<u16>,
 
     pub script_parameters: [u32; 5],
+
+    /// CommandD2's native character-parameter array (+14 pointer, +18 count).
+    /// Indexed reads and failed stand/empty child selections retain this array.
+    pub script_character_array: Vec<u32>,
 
     pub head_look: HeadLook,
     /// The `RCAD` head-look record: the joint count, the weights, the axis flag
@@ -216,6 +258,12 @@ pub struct Actor {
     pub ground_airborne_mask: u8,
     /// CChrEffect's three initial Run calls (USA2945E8..294614).
     pub ground_effect_warmup: u8,
+    /// GroundEffect+F0 bit0. Command37/FF toggles an existing record only.
+    pub ground_effect_enabled: bool,
+    /// CChrGroundEffect+F0 bit2: one navigator smoke emission at next Run.
+    pub ground_navigator_pulse: bool,
+    /// Native +330 Ground allocation; clones have no separate ground class.
+    pub ground_water: Option<GroundWaterEffectState>,
 
     pub collision_override: bool,
 
@@ -274,6 +322,12 @@ impl Actor {
         self.floor = FloorFollow::default();
         self.collision_present = true;
         self.collision_generation = next;
+        // CharacterAttachData USA 0x29F870 constructs +104 as zero, then
+        // 0x29F934 caches the first admitted current RTA volume. A previous
+        // class's Guard-adjusted radius cannot survive this reallocation.
+        self.animation
+            .collision_fields
+            .setup_move_collision_radius()?;
         Ok(())
     }
 
@@ -317,6 +371,7 @@ impl Actor {
             | (u32::from(self.kick_contact) << 2)
             | (u32::from(self.event_leave_hold) << 3)
             | (u32::from(self.reaction_disabled) << 4)
+            | (u32::from(self.floor.battle.contact) << 8)
     }
 
     pub fn set_fall_flags_0c(&mut self, bits: u32) {
@@ -326,6 +381,10 @@ impl Actor {
     /// Portable class admission and exact controller future for World's
     /// digest. These fields are inline and ActorStore already charges them.
     pub fn fold_fall_digest(&self, fold: &mut dyn FnMut(u32)) {
+        if self.animation.halt_flags_90 != 0 {
+            fold(0xfa11_0090);
+            fold(u32::from(self.animation.halt_flags_90));
+        }
         fold(0xfa11_0002);
         fold(self.fall_character_bits);
         fold(u32::from(self.collision_present));
@@ -336,6 +395,8 @@ impl Actor {
             Some(attributes) => {
                 fold(1);
                 fold(u32::from(attributes.option_class));
+                fold(u32::from(attributes.weight_index));
+                fold(u32::from(attributes.effect_root_sync));
             }
             None => fold(0),
         }
@@ -343,7 +404,11 @@ impl Actor {
         if let Some(fall) = &self.fall {
             fall.fold_digest(fold);
         }
+        if let Some(dynamics) = &self.dynamics {
+            dynamics.rig.fold_native_halt_digest(fold);
+        }
         fold(u32::from(self.animation.root_delta_native_frame));
+        self.floor.battle.fold_digest(fold);
         for lane in self
             .floor
             .previous_velocity
@@ -514,12 +579,16 @@ impl Actor {
 
         self.ground_airborne_mask = 0;
         self.ground_effect_warmup = 0;
+        self.ground_effect_enabled = false;
+        self.ground_navigator_pulse = false;
+        self.ground_water = None;
         self.dynamics = None;
         self.dynamics_asked = false;
         self.dynamics_overrides = 0;
         self.dynamics_applied = 0;
         self.billboards.clear();
         self.animation.colours = None;
+        self.animation.renderer_constructors = None;
         self.animation.modifiers = Default::default();
         self.animation.texture_modifiers = Default::default();
         self.animation.collision_fields = Default::default();
@@ -548,6 +617,7 @@ impl Actor {
     pub fn retained_bytes(&self) -> usize {
         self.animation.retained_bytes()
             + self.auto_rate.retained_bytes()
+            + self.script_character_array.capacity() * std::mem::size_of::<u32>()
             + self.equipped.capacity() * std::mem::size_of::<u16>()
             + self.overrides.rotation.capacity() * std::mem::size_of::<(u32, [f32; 4])>()
             + self.overrides.position_axis.capacity()
@@ -584,6 +654,10 @@ pub struct AttributeFacts {
     pub ground_sound_flags: u8,
     /// RCAD+09 bit4 admits native Option construction (USA2819D8..281B10).
     pub option_class: bool,
+    /// RCAD+0A halfword bits6..9, used by Loader301 without reclassification.
+    pub weight_index: u8,
+    /// CharaAttrData+0A bit4 selects root-based fire-effect synchronization.
+    pub effect_root_sync: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -640,6 +714,7 @@ pub struct ActorStore {
     /// when, and it is never used to decide execution order.
     creation_order: Vec<u16>,
     live: usize,
+    next_attachment_serial: u64,
 }
 
 /// Native manager+1C pointer array, +20 count, +24 active flag. Pointers
@@ -665,11 +740,96 @@ impl ActorStore {
             active_run: None,
             creation_order: Vec::new(),
             live: 0,
+            next_attachment_serial: 1,
         }
     }
 
     pub fn live(&self) -> usize {
         self.live
+    }
+
+    /// CharacterManager.Initialize after DeleteAllCharacter has completed.
+    /// Host generations and attachment serials outlive native pool resets,
+    /// otherwise an old published ActorId could alias a newly created actor.
+    pub(crate) fn reset_empty_manager(&mut self) -> io::Result<()> {
+        if self.live != 0 || self.slots.iter().any(|slot| slot.actor.is_some()) {
+            return Err(io::Error::other(
+                "character manager reset requires an empty pool",
+            ));
+        }
+        self.active_run = None;
+        self.creation_order.clear();
+        Ok(())
+    }
+
+    pub fn set_attachment_native(
+        &mut self,
+        id: ActorId,
+        attachment: Option<Attachment>,
+    ) -> io::Result<bool> {
+        if self.get(id).is_none() {
+            return Ok(false);
+        }
+        let serial = if matches!(attachment, Some(Attachment::CharacterBone { .. })) {
+            let serial = self.next_attachment_serial;
+            self.next_attachment_serial = serial
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("attachment serial exhausted"))?;
+            serial
+        } else {
+            0
+        };
+        let actor = self
+            .get_mut(id)
+            .ok_or_else(|| io::Error::other("checked attachment actor is no longer live"))?;
+        actor.attachment = attachment;
+        actor.attachment_serial = serial;
+        Ok(true)
+    }
+
+    /// USA28AB48 prepends to parent+38; GetChildrenClass28A680 walks+3C.
+    /// Zero serials occur only in field-only fixtures that directly assign an
+    /// attachment; their stable descending slot order remains deterministic.
+    pub fn children_native(&self, parent: ActorId) -> Vec<ActorId> {
+        let mut children: Vec<_> = self.iter().filter(|actor| matches!(actor.attachment, Some(Attachment::CharacterBone {parent: owner,..}) if owner==parent)).collect();
+        children.sort_by(|a, b| {
+            b.attachment_serial
+                .cmp(&a.attachment_serial)
+                .then_with(|| b.id.index.cmp(&a.id.index))
+        });
+        children.into_iter().map(|actor| actor.id).collect()
+    }
+
+    pub fn descendants_native(&self, root: ActorId) -> Vec<ActorId> {
+        if self.get(root).is_none() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut stack = vec![root];
+        let mut seen = [false; ACTOR_SLOTS];
+        while let Some(id) = stack.pop() {
+            let index = usize::from(id.index);
+            if index >= ACTOR_SLOTS || seen[index] || self.get(id).is_none() {
+                continue;
+            }
+            seen[index] = true;
+            out.push(id);
+            stack.extend(self.children_native(id).into_iter().rev());
+        }
+        out
+    }
+
+    pub(crate) fn fold_attachment_order_digest(&self, fold: &mut dyn FnMut(&[u8])) {
+        if self.next_attachment_serial == 1 {
+            return;
+        }
+        fold(b"native-attachment-order-v1\0");
+        fold(&self.next_attachment_serial.to_le_bytes());
+        for actor in self.iter() {
+            fold(&actor.id.index.to_le_bytes());
+            fold(&actor.id.generation.to_le_bytes());
+            fold(&actor.attachment_serial.to_le_bytes());
+        }
     }
 
     fn manager_run_slots(&self) -> Vec<Option<u16>> {
@@ -961,6 +1121,7 @@ impl ActorStore {
                     walking_distance: 0.0,
                     camera_walk: None,
                     attachment: None,
+                    attachment_serial: 0,
                     anim: CharacterAnim::new(),
                     animation_sets: [None; ANIMATION_SLOTS],
                     animation: ActorAnimation::default(),
@@ -976,6 +1137,7 @@ impl ActorStore {
                     event_leave_paused: false,
                     action: None,
                     script_parameters: [0; 5],
+                    script_character_array: Vec::new(),
 
                     head_look: HeadLook::init_param(),
                     look_attributes: None,
@@ -995,7 +1157,10 @@ impl ActorStore {
                     movement_motion_unresolved: false,
                     floor: FloorFollow::default(),
                     ground_airborne_mask: 0,
+                    ground_navigator_pulse: false,
                     ground_effect_warmup: 0,
+                    ground_effect_enabled: false,
+                    ground_water: None,
                     collision_override: false,
                     collision_stash: 0,
                     face: FaceState::default(),
@@ -1176,11 +1341,18 @@ impl ActorStore {
         }
         actor.option_present = false;
         actor.option_qualified = true;
+        // CharacterClone293D60 copies ordinary effects, leaving +330 null.
+        actor.ground_water = None;
+        actor.ground_effect_enabled = false;
+        actor.ground_effect_warmup = 0;
+        actor.ground_airborne_mask = 0;
+        actor.ground_navigator_pulse = false;
         actor.run_priority = actor.run_priority.wrapping_add(1);
         actor.clone_next = None;
         // Owned, not shared: the clone starts unparented and unequipped, and
         // its own children are cloned below.
         actor.attachment = None;
+        actor.attachment_serial = 0;
         actor.equipped = Vec::new();
         actor.equipment_item = None;
         actor.event_entered = false;
@@ -1242,7 +1414,9 @@ impl ActorStore {
 
         if flags & CLONE_WITH_CHILDREN != 0 {
             let attached: Vec<(ActorId, [u8; 16], Placement)> = self
-                .iter()
+                .children_native(source)
+                .into_iter()
+                .filter_map(|id| self.get(id))
                 .filter_map(|actor| match actor.attachment {
                     Some(Attachment::CharacterBone { parent, bone, .. }) if parent == source => {
                         Some((actor.id, bone, actor.placement))
@@ -1252,15 +1426,18 @@ impl ActorStore {
                 .collect();
             for (child, bone, placement) in attached {
                 let outcome = self.create_clone_inner(child, flags, id, tick)?;
-                if let CloneOutcome::Created(child_clone) = outcome
-                    && let Some(actor) = self.get_mut(child_clone)
-                {
-                    actor.placement = placement;
-                    actor.attachment = Some(Attachment::CharacterBone {
-                        parent: clone_id,
-                        bone,
-                        transform: crate::placement::AttachedTransform::default(),
-                    });
+                if let CloneOutcome::Created(child_clone) = outcome {
+                    self.get_mut(child_clone)
+                        .ok_or_else(|| io::Error::other("new child clone is no longer live"))?
+                        .placement = placement;
+                    self.set_attachment_native(
+                        child_clone,
+                        Some(Attachment::CharacterBone {
+                            parent: clone_id,
+                            bone,
+                            transform: crate::placement::AttachedTransform::default(),
+                        }),
+                    )?;
                     children.push(child_clone);
                 }
             }
@@ -1371,6 +1548,7 @@ impl ActorStore {
                 )
             {
                 actor.attachment = None;
+                actor.attachment_serial = 0;
             }
         }
         true

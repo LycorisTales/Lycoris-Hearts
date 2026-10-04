@@ -440,7 +440,7 @@ fn sc12_setting_map_refusal_and_busy_swap_do_not_invent_init() -> io::Result<()>
 fn sc12_camp_restores_busy_owner_and_digests_exact_transition_bits() -> io::Result<()> {
     let mut world = world(true)?;
     let before = world.camera_system.clone();
-    let parked = CampCameraSnapshot::push(&mut world.camera_system);
+    let parked = CampCameraSnapshot::push(&mut world.camera_system)?;
     assert!(!world.camera_system.system.rail_busy());
     assert!(parked.saved().system.rail_busy());
     parked.pop(&mut world.camera_system);

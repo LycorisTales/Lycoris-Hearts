@@ -1,0 +1,565 @@
+//! USA CPersistence207420. This pass belongs to one accepted native Draw,
+//! between object-manager buckets3 and4. GUI redraws must not advance it.
+use egui_wgpu::wgpu;
+use lycoris_engine::world::global_visual::persistence::{
+    HISTORY_HEIGHT, HISTORY_WIDTH, PersistencePlan, PersistenceState,
+};
+use std::{sync::mpsc, time::Duration};
+
+const HISTORY_BYTES: usize = HISTORY_WIDTH as usize * HISTORY_HEIGHT as usize * 4;
+
+pub(crate) struct PersistencePass {
+    target: [u32; 2],
+    samples: u32,
+    scene: wgpu::Texture,
+    history: [wgpu::Texture; 2],
+    copy_pipeline: wgpu::RenderPipeline,
+    copy_layout: wgpu::BindGroupLayout,
+    compute_pipeline: wgpu::ComputePipeline,
+    compute_layout: wgpu::BindGroupLayout,
+    composite_pipeline: wgpu::RenderPipeline,
+    composite_layout: wgpu::BindGroupLayout,
+    active: usize,
+    initialized: bool,
+}
+
+impl PersistencePass {
+    pub fn new(device: &wgpu::Device, target: [u32; 2]) -> Result<Self, String> {
+        Self::with_samples(device, target, 1)
+    }
+
+    pub fn with_samples(
+        device: &wgpu::Device,
+        target: [u32; 2],
+        samples: u32,
+    ) -> Result<Self, String> {
+        if target.contains(&0) || !matches!(samples, 1 | 2 | 4 | 8 | 16) {
+            return Err("CPersistence requires a nonempty supported presentation target".into());
+        }
+        let make = |label, size: [u32; 2], usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let scene = make(
+            "CPersistence preceding buckets0..3",
+            target,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let history_usage = wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::STORAGE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST;
+        let history = [
+            make("CPersistence historyA", [128, 256], history_usage),
+            make("CPersistence historyB", [128, 256], history_usage),
+        ];
+        let texture = |binding, visibility| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let parameters = |visibility| wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let copy_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("CPersistence immutable scene snapshot"),
+            entries: &[texture(0, wgpu::ShaderStages::FRAGMENT)],
+        });
+        let compute_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("CPersistence retained history update"),
+            entries: &[
+                texture(0, wgpu::ShaderStages::COMPUTE),
+                texture(1, wgpu::ShaderStages::COMPUTE),
+                parameters(wgpu::ShaderStages::COMPUTE),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("CPersistence sequential DATE layers"),
+            entries: &[
+                texture(0, wgpu::ShaderStages::FRAGMENT),
+                texture(1, wgpu::ShaderStages::FRAGMENT),
+                parameters(wgpu::ShaderStages::FRAGMENT),
+            ],
+        });
+        let snapshot_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("CPersistence scene snapshot shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@group(0) @binding(0) var source:texture_2d<f32>;
+                 @vertex fn vs(@builtin(vertex_index)i:u32)->@builtin(position)vec4<f32>{
+                 let p=array<vec2<f32>,3>(vec2(-1.,-1.),vec2(3.,-1.),vec2(-1.,3.));
+                 return vec4(p[i],0.,1.);}
+                 @fragment fn fs(@builtin(position)p:vec4<f32>)->@location(0)vec4<f32>{
+                 return textureLoad(source,vec2<i32>(p.xy),0);}"
+                    .into(),
+            ),
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("CPersistence GS integer sprites"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("persistence_pass.wgsl").into()),
+        });
+        let layout = |label, bindings: &wgpu::BindGroupLayout| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(bindings)],
+                immediate_size: 0,
+            })
+        };
+        let render_pipeline =
+            |label, bindings, shader: &wgpu::ShaderModule, fragment, sample_count| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&layout(label, bindings)),
+                    vertex: wgpu::VertexState {
+                        module: shader,
+                        entry_point: Some("vs"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: shader,
+                        entry_point: Some(fragment),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState {
+                        count: sample_count,
+                        ..Default::default()
+                    },
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+        let copy_pipeline = render_pipeline(
+            "CPersistence snapshot",
+            &copy_layout,
+            &snapshot_shader,
+            "fs",
+            1,
+        );
+        let compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("CPersistence history sprites"),
+            layout: Some(&layout("CPersistence history", &compute_layout)),
+            module: &shader,
+            entry_point: Some("history"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let composite_pipeline = render_pipeline(
+            "CPersistence main target sprites",
+            &composite_layout,
+            &shader,
+            "composite",
+            samples,
+        );
+        Ok(Self {
+            target,
+            samples,
+            scene,
+            history,
+            copy_pipeline,
+            copy_layout,
+            compute_pipeline,
+            compute_layout,
+            composite_pipeline,
+            composite_layout,
+            active: 0,
+            initialized: false,
+        })
+    }
+
+    pub fn initialized(&self) -> bool {
+        self.initialized
+    }
+
+    /// Host target changes replace only presentation resources. The native
+    /// 128x256 image and its initialization bit belong to the running game.
+    pub fn configure_target(
+        &mut self,
+        device: &wgpu::Device,
+        target: [u32; 2],
+        samples: u32,
+    ) -> Result<(), String> {
+        if self.target != target || self.samples != samples {
+            let mut replacement = Self::with_samples(device, target, samples)?;
+            std::mem::swap(&mut replacement.history, &mut self.history);
+            replacement.active = self.active;
+            replacement.initialized = self.initialized;
+            *self = replacement;
+        }
+        Ok(())
+    }
+
+    pub fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        state: PersistenceState,
+        tex1: u64,
+    ) -> Result<(), String> {
+        self.encode_target(
+            device,
+            encoder,
+            target_view,
+            target_view,
+            None,
+            [0, 0, self.target[0], self.target[1]],
+            state,
+            tex1,
+        )
+    }
+
+    /// Native coordinates stay 576x416 even when the host presents a larger,
+    /// letterboxed or multisampled scene. Read the resolved picture, then
+    /// write every sample of the continuing colour attachment and resolve it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_target(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source_view: &wgpu::TextureView,
+        colour_view: &wgpu::TextureView,
+        resolve_view: Option<&wgpu::TextureView>,
+        viewport: [u32; 4],
+        state: PersistenceState,
+        tex1: u64,
+    ) -> Result<(), String> {
+        self.encode_target_with_advance(
+            device,
+            encoder,
+            source_view,
+            colour_view,
+            resolve_view,
+            viewport,
+            state,
+            tex1,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_target_with_advance(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source_view: &wgpu::TextureView,
+        colour_view: &wgpu::TextureView,
+        resolve_view: Option<&wgpu::TextureView>,
+        viewport: [u32; 4],
+        state: PersistenceState,
+        tex1: u64,
+        advance: bool,
+    ) -> Result<(), String> {
+        if viewport[2] == 0
+            || viewport[3] == 0
+            || viewport[0]
+                .checked_add(viewport[2])
+                .is_none_or(|end| end > self.target[0])
+            || viewport[1]
+                .checked_add(viewport[3])
+                .is_none_or(|end| end > self.target[1])
+        {
+            return Err("CPersistence viewport lies outside its presentation target".into());
+        }
+        if (self.samples > 1) != resolve_view.is_some() {
+            return Err(
+                "CPersistence resolve attachment disagrees with the target sample count".into(),
+            );
+        }
+        let plan = state
+            .compile(self.initialized, tex1)
+            .map_err(|error| error.to_string())?;
+        if !plan.enabled {
+            return Ok(());
+        }
+        if !advance && !self.initialized {
+            return Err("persistence redraw requires its completed history owner".into());
+        }
+        let descriptor = parameter_bytes(plan, viewport);
+        // A distinct mapped buffer per accepted Draw prevents a later host
+        // upload from changing an earlier queued native packet's operands.
+        let parameters = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("CPersistence accepted Draw parameters"),
+            size: descriptor.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: true,
+        });
+        parameters
+            .slice(..)
+            .get_mapped_range_mut()
+            .map_err(|error| error.to_string())?
+            .copy_from_slice(&descriptor);
+        parameters.unmap();
+        let snapshot = self.scene.create_view(&Default::default());
+        let preceding = self.history[self.active].create_view(&Default::default());
+        let next_index = self.active ^ usize::from(advance);
+        let next = self.history[next_index].create_view(&Default::default());
+        let copy_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("CPersistence snapshot source"),
+            layout: &self.copy_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(source_view),
+            }],
+        });
+        render(
+            encoder,
+            &snapshot,
+            None,
+            &self.copy_pipeline,
+            &copy_bindings,
+            "CPersistence capture preceding buckets",
+        );
+        if advance {
+            let compute_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("CPersistence old and next history"),
+                layout: &self.compute_layout,
+                entries: &[
+                    texture_binding(0, &snapshot),
+                    texture_binding(1, &preceding),
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: parameters.as_entire_binding(),
+                    },
+                    texture_binding(3, &next),
+                ],
+            });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("CPersistence warp and alpha-tested image capture"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.compute_pipeline);
+                pass.set_bind_group(0, &compute_bindings, &[]);
+                pass.dispatch_workgroups(16, 32, 1);
+            }
+        }
+        let composite_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("CPersistence main destination and sampled history"),
+            layout: &self.composite_layout,
+            entries: &[
+                texture_binding(0, &snapshot),
+                texture_binding(1, &next),
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: parameters.as_entire_binding(),
+                },
+            ],
+        });
+        render(
+            encoder,
+            colour_view,
+            resolve_view,
+            &self.composite_pipeline,
+            &composite_bindings,
+            "CPersistence sequential DATE sprites",
+        );
+        self.active = next_index;
+        self.initialized |= advance;
+        Ok(())
+    }
+
+    pub fn import_history(
+        &mut self,
+        queue: &wgpu::Queue,
+        pixels: Option<&[u8]>,
+    ) -> Result<(), String> {
+        let Some(pixels) = pixels else {
+            self.initialized = false;
+            return Ok(());
+        };
+        if pixels.len() != HISTORY_BYTES {
+            return Err("CPersistence history must contain128x256 RGBA pixels".into());
+        }
+        queue.write_texture(
+            self.history[self.active].as_image_copy(),
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(u32::from(HISTORY_WIDTH) * 4),
+                rows_per_image: None,
+            },
+            self.history[self.active].size(),
+        );
+        self.initialized = true;
+        Ok(())
+    }
+
+    pub fn read_history(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<Option<Vec<u8>>, String> {
+        if !self.initialized {
+            return Ok(None);
+        }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("CPersistence checkpoint history readback"),
+            size: HISTORY_BYTES as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            self.history[self.active].as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(u32::from(HISTORY_WIDTH) * 4),
+                    rows_per_image: None,
+                },
+            },
+            self.history[self.active].size(),
+        );
+        queue.submit([encoder.finish()]);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.try_send(result);
+            });
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            device
+                .poll(wgpu::PollType::Poll)
+                .map_err(|error| error.to_string())?;
+            match receiver.try_recv() {
+                Ok(result) => {
+                    result.map_err(|error| error.to_string())?;
+                    break;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err("CPersistence readback receipt disconnected".into());
+                }
+                Err(mpsc::TryRecvError::Empty) if std::time::Instant::now() < deadline => {
+                    std::thread::yield_now();
+                }
+                Err(_) => return Err("CPersistence readback exceeded ten seconds".into()),
+            }
+        }
+        let view = buffer
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|error| error.to_string())?;
+        let output = view.to_vec();
+        drop(view);
+        buffer.unmap();
+        Ok(Some(output))
+    }
+}
+
+fn texture_binding(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(view),
+    }
+}
+
+fn render(
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    resolve_target: Option<&wgpu::TextureView>,
+    pipeline: &wgpu::RenderPipeline,
+    bindings: &wgpu::BindGroup,
+    label: &str,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, bindings, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+fn parameter_bytes(plan: PersistencePlan, viewport: [u32; 4]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(208);
+    for word in [
+        u32::from(plan.initialize),
+        u32::from(plan.image),
+        u32::from(plan.capture),
+        u32::from(plan.warp),
+        plan.warp_rgba,
+        plan.image_rgba,
+        u32::from(plan.capture_alpha),
+        u32::from(plan.layer_count),
+        plan.warp_xy[0] as u32,
+        plan.warp_xy[1] as u32,
+        plan.warp_xy[2] as u32,
+        plan.warp_xy[3] as u32,
+        u32::from(plan.sampling.magnify_linear),
+        u32::from(plan.sampling.minify_linear),
+        0,
+        0,
+    ] {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    for word in viewport {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    for layer in plan.layers {
+        for word in [
+            layer.rgba,
+            layer.offset_xy[0] as u32,
+            layer.offset_xy[1] as u32,
+            0,
+        ] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/persistence_pass/tests.rs"]
+mod tests;

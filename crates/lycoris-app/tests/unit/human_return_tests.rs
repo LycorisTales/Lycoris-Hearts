@@ -99,6 +99,7 @@ fn restart_at_map140_restriction(retained: &PlaybackSession) -> io::Result<Playb
         .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH USA source is required"))?;
     let request = PlayRequest {
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: false,
         game_path,
         file: 140,

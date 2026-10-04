@@ -53,6 +53,7 @@ pub(crate) struct NativeSettingsContext<'a> {
     pub audio_language_status: Option<&'a str>,
     pub message_font_supported: bool,
     pub vibration_available: bool,
+    pub battle_camera_available: bool,
     pub error: Option<&'a str>,
 }
 impl Default for NativeSettingsContext<'_> {
@@ -71,6 +72,7 @@ impl Default for NativeSettingsContext<'_> {
             audio_language_status: None,
             message_font_supported: true,
             vibration_available: false,
+            battle_camera_available: false,
             error: None,
         }
     }
@@ -593,11 +595,25 @@ impl NativeSettings {
                         "Dialogue",
                         SettingId::DialogueMode,
                     ),
-                    Row::unavailable(
-                        "Battle Camera",
-                        "Manual / Homing requires a supported battle-camera runtime. The current battle camera does not implement this choice.",
-                        "Camera",
-                    ),
+                    if context.battle_camera_available {
+                        Row::setting(
+                            "Battle Camera",
+                            if game.battle_camera_homing {
+                                "Homing"
+                            } else {
+                                "Manual"
+                            },
+                            "Homing follows the current target. Manual keeps automatic follow off; camera buttons remain available.",
+                            "Camera",
+                            SettingId::BattleCamera,
+                        )
+                    } else {
+                        Row::unavailable(
+                            "Battle Camera",
+                            "Battle Camera is available while a game with native configuration is active.",
+                            "Camera",
+                        )
+                    },
                 ],
                 SettingsTab::Application => vec![
                     Row::page(
@@ -1882,6 +1898,9 @@ impl NativeSettings {
                     SettingId::Vibration if context.vibration_available => {
                         game.vibration = !game.vibration
                     }
+                    SettingId::BattleCamera if context.battle_camera_available => {
+                        game.battle_camera_homing = !game.battle_camera_homing;
+                    }
                     SettingId::TextureFilter => {
                         cycle(
                             &mut app.texture_filter,
@@ -2461,6 +2480,59 @@ mod tests {
             crate::settings_service::SettingsOverrides::default(),
         )
         .begin_session(crate::settings_service::SettingsCaller::Startup)
+    }
+    #[test]
+    fn battle_camera_row_changes_the_native_draft_only_with_a_native_config_owner() {
+        let mut menu = NativeSettings::new();
+        menu.tab = 3;
+        let mut session = session();
+        session.bind_native_battle_camera(0);
+        let mut controls = ControlsEditor::new();
+        let mut context = NativeSettingsContext::default();
+        let rows = menu.rows(&session, &controls, &[], &context);
+        let row = rows
+            .iter()
+            .find(|row| row.label == "Battle Camera")
+            .unwrap();
+        assert!(!row.enabled);
+        let mut actions = Vec::new();
+        menu.activate_row(
+            row,
+            1,
+            &mut session,
+            &mut controls,
+            &[],
+            &context,
+            true,
+            &mut actions,
+        );
+        assert!(!session.native_battle_camera_changed());
+        context.battle_camera_available = true;
+        let rows = menu.rows(&session, &controls, &[], &context);
+        let row = rows
+            .iter()
+            .find(|row| row.label == "Battle Camera")
+            .unwrap();
+        assert!(row.enabled);
+        assert!(matches!(
+            row.action,
+            RowAction::Setting(SettingId::BattleCamera)
+        ));
+        menu.activate_row(
+            row,
+            1,
+            &mut session,
+            &mut controls,
+            &[],
+            &context,
+            true,
+            &mut actions,
+        );
+        assert!(session.draft.game.battle_camera_homing);
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            NativeSettingsAction::Edited(SettingId::BattleCamera)
+        )));
     }
     #[test]
     fn controls_rows_hide_calibration_in_simple_and_keep_advanced_base_editable() {

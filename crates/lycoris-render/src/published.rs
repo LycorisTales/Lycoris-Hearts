@@ -300,8 +300,11 @@ pub fn write_published(
             let node = pose
                 .node_mut(index)
                 .ok_or_else(|| invalid("published colour pose node outside tree"))?;
-            node.colour_rate = colour.value;
-            node.colour_rate_written = true;
+            if colour.value_written {
+                node.colour_rate = colour.value;
+                node.colour_rate_written = true;
+            }
+            node.persistence_flags_59d = colour.persistence_flags_59d;
         }
     }
     pose.set_cursor(cursor);
@@ -715,6 +718,20 @@ impl PublishedPoses {
         self.poses.get(index)
     }
 
+    pub fn apply_shadow_publication(
+        &mut self,
+        index: usize,
+        publication: &lycoris_engine::animation_shadow::ShadowPublication,
+    ) -> io::Result<()> {
+        if index >= self.live {
+            return Err(invalid("shadow publication index outside live poses"));
+        }
+        self.poses
+            .get_mut(index)
+            .ok_or_else(|| invalid("shadow publication pose vanished"))?
+            .set_shadow_publication(publication)
+    }
+
     pub fn apply_alpha(&mut self, index: usize, nodes: usize, alpha: f32) -> io::Result<()> {
         if index >= self.live {
             return Err(invalid("pose alpha index outside live poses"));
@@ -723,7 +740,15 @@ impl PublishedPoses {
             .poses
             .get_mut(index)
             .ok_or_else(|| invalid("pose alpha slot vanished"))?;
-        pose.multiply_alpha(nodes, alpha)
+        pose.multiply_alpha(nodes, alpha)?;
+        if alpha != 1.0 {
+            for node in 0..nodes {
+                if let Some(node) = pose.node_mut(node) {
+                    node.extra_alpha_applied = true;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Apply each object's complete programmable alpha once. Named rows
@@ -742,7 +767,15 @@ impl PublishedPoses {
             .poses
             .get_mut(index)
             .ok_or_else(|| invalid("pose alpha slot vanished"))?;
-        pose.multiply_node_alphas(nodes, alphas)
+        pose.multiply_node_alphas(nodes, alphas)?;
+        for &(node, alpha) in alphas {
+            if alpha != 1.0 {
+                pose.node_mut(node)
+                    .ok_or_else(|| invalid("pose extra-alpha slot vanished"))?
+                    .extra_alpha_applied = true;
+            }
+        }
+        Ok(())
     }
 
     /// Apply retained Command32 Scale values to the live selected hierarchy.

@@ -8,18 +8,31 @@ fn headless_preparation_and_seek_preserve_known_strict_boundaries() -> io::Resul
         println!("skipped CLI original-source preparation regression: LYCORIS_GAME_PATH unset");
         return Ok(());
     };
-    for (event, stop_tick, finding) in [
-        ("500/13", 7, "SC17"),
-        ("757/2", 2, "SC04"),
-        // The source0x4C writer now completes; the next native room-manager
-        // request remains an explicit independent Strict boundary.
-        ("501/1", 11, "IN01"),
+    for (event, boundary) in [
+        ("500/13", Some((7, "SC17"))),
+        ("757/2", Some((2, "SC04"))),
+        // Source 0x4C and the original room/bank loading owners now complete
+        // this entire bounded prefix under Strict, including seek/replay.
+        ("501/1", None),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_lycoris"))
             .args(["session-run", "--game-path"])
             .arg(&game)
             .args(["--event", event, "--ticks", "30", "--seek", "15"])
             .output()?;
+        let Some((stop_tick, finding)) = boundary else {
+            assert!(
+                output.status.success(),
+                "{event}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report: serde_json::Value =
+                serde_json::from_slice(&output.stdout).map_err(io::Error::other)?;
+            assert_eq!(report["ticks_run"], 30);
+            assert_eq!(report["seek"]["target"], 15);
+            assert_eq!(report["seek"]["matches"], true);
+            continue;
+        };
         assert!(
             !output.status.success(),
             "{event}: update this boundary when its owner is implemented"

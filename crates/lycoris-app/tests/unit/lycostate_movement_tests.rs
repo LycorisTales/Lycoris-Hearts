@@ -100,6 +100,7 @@ fn source_request(source: PathBuf) -> io::Result<PlayRequest> {
     let world_clock_start_ticks = ready.state.config.world_clock().counters[0];
     Ok(PlayRequest {
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: false,
         game_path: source,
         file: 524,

@@ -414,6 +414,8 @@ pub(crate) struct SettingsSession {
     baseline: SettingsBundle,
     configured_baseline: SettingsBundle,
     opened_effective: SettingsBundle,
+    native_battle_camera_opened: Option<bool>,
+    native_battle_camera_epoch: Option<u64>,
     touched: BTreeSet<SettingId>,
     caller: SettingsCaller,
     pending_outcome: Option<SettingsOutcome>,
@@ -431,6 +433,30 @@ impl SettingsSession {
         self.configured_baseline.game.vibration = enabled;
         self.opened_effective.game.vibration = enabled;
         self.touched.remove(&SettingId::Vibration);
+    }
+    pub fn bind_native_battle_camera(&mut self, mode: u8) {
+        let homing = mode != 0;
+        self.native_battle_camera_opened = Some(homing);
+        self.draft.game.battle_camera_homing = homing;
+        self.baseline.game.battle_camera_homing = homing;
+        self.configured_baseline.game.battle_camera_homing = homing;
+        self.opened_effective.game.battle_camera_homing = homing;
+        self.touched.remove(&SettingId::BattleCamera);
+    }
+    pub fn bind_native_battle_camera_epoch(&mut self, epoch: u64) {
+        self.native_battle_camera_epoch = Some(epoch);
+    }
+    pub fn native_battle_camera_epoch(&self) -> Option<u64> {
+        self.native_battle_camera_epoch
+    }
+    pub fn acknowledge_native_battle_camera(&mut self) {
+        if self.native_battle_camera_opened.is_some() {
+            self.native_battle_camera_opened = Some(self.draft.game.battle_camera_homing);
+        }
+    }
+    pub fn native_battle_camera_changed(&self) -> bool {
+        self.native_battle_camera_opened
+            .is_some_and(|opened| self.draft.game.battle_camera_homing != opened)
     }
     pub fn native_vibration_changed(&self) -> bool {
         self.draft.game.vibration != self.baseline.game.vibration
@@ -962,6 +988,8 @@ impl SettingsService {
             draft,
             configured_baseline: self.persisted.clone(),
             opened_effective: self.effective.clone(),
+            native_battle_camera_opened: None,
+            native_battle_camera_epoch: None,
             touched: BTreeSet::new(),
             caller,
             pending_outcome: None,
@@ -1516,7 +1544,9 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
         }
         SettingId::AccuracyPreview => target.app.accuracy_preview = source.app.accuracy_preview,
         SettingId::Vibration => target.game.vibration = source.game.vibration,
-        SettingId::BattleCamera => {}
+        SettingId::BattleCamera => {
+            target.game.battle_camera_homing = source.game.battle_camera_homing
+        }
     }
 }
 
@@ -1554,7 +1584,7 @@ fn default_capability(id: SettingId) -> SettingCapability {
             "Vibration requires a native Camp caller and a selected controller with two-motor output.",
         ),
         SettingId::BattleCamera => SettingCapability::unsupported(
-            "Native battle-camera mode switching is not implemented.",
+            "Battle Camera is available while a game with native configuration is active.",
         ),
         _ => SettingCapability::live(),
     }
@@ -1668,9 +1698,9 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
             "Unavailable; native setting left unchanged",
         ),
         SettingId::BattleCamera => (
-            "No host preference or verified native camera adapter",
-            "Unavailable (intended Manual / Homing)",
-            "Unavailable; native setting left unchanged",
+            "Native ConfigState byte0 bits6..7",
+            "Manual / Homing",
+            "Current saved game option",
         ),
     };
     let persistence_mapping = match id {
@@ -1708,7 +1738,8 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::SacTables => "settings.txt: audio_table_0, audio_table_1, audio_table_2",
         SettingId::PreloadTriggerMap => "settings.txt: preload_trigger_map",
         SettingId::AccuracyPreview => "settings.txt: accuracy_preview",
-        SettingId::Vibration | SettingId::BattleCamera => "None; unavailable row cannot edit/save",
+        SettingId::Vibration => "None; unavailable row cannot edit/save",
+        SettingId::BattleCamera => "Native game configuration and normal save",
     };
     let supported_contexts = match id {
         SettingId::AspectRatio | SettingId::Fullscreen => {
@@ -1727,7 +1758,10 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
             "Startup chooser/future boot; edits allowed from any native menu caller"
         }
         SettingId::PreloadTriggerMap => "Viewer event launch only; no game-map effect",
-        SettingId::Vibration | SettingId::BattleCamera => "Unavailable in all contexts",
+        SettingId::Vibration => "Unavailable in all contexts",
+        SettingId::BattleCamera => {
+            "Available from Camp and F1 in an active game with native configuration"
+        }
         _ => "Game and viewer presentation/playback; all native menu callers",
     };
     let apply_operation = match id {
@@ -1791,7 +1825,10 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::AccuracyPreview => {
             "Prepare PlayRequest.accuracy_preview and inverse accuracy_strict policy at next session"
         }
-        SettingId::Vibration | SettingId::BattleCamera => "None; unsupported operation is disabled",
+        SettingId::Vibration => "None; unsupported operation is disabled",
+        SettingId::BattleCamera => {
+            "Camp completion or F1 input -> recorded Sync -> ConfigState -> BattleCameraControl"
+        }
     };
     let rollback_operation = match id {
         SettingId::AspectRatio | SettingId::Fullscreen => {
@@ -1819,7 +1856,8 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::RememberGameSource | SettingId::BootSource => {
             "Restore opening startup metadata; never detach active source"
         }
-        SettingId::Vibration | SettingId::BattleCamera => "None; native state was never changed",
+        SettingId::Vibration => "None; native state was never changed",
+        SettingId::BattleCamera => "Draft discard leaves native configuration unchanged",
         _ => {
             "Discard configured draft; active session stays attached; failed save restores both files and opening effective snapshot"
         }

@@ -713,14 +713,39 @@ fn field_initializer_gate_preserves_authored_clear_and_native_completion() -> io
 }
 
 #[test]
-fn native_change_map_flag_edges_do_not_publish_on_refusal() -> io::Result<()> {
+fn native_change_map_refusal_clears_initializer_flags_but_preserves_transition_flag()
+-> io::Result<()> {
     use crate::background::{BackgroundSlot, BackgroundSlots};
     let (mut world, mut interpreter) = setup();
+    for flag in map_change::MAP_INIT_SCRIPT_FLAGS {
+        interpreter.flags.set(flag, true);
+        world
+            .session_seed
+            .as_mut()
+            .unwrap()
+            .state
+            .set_config_event_flag(flag, true);
+    }
     assert_eq!(
         map_change::change_map(&mut world, 1, 0x7f),
         map_change::ChangeMapResult::NoStagedMap
     );
-    assert!(world.field_transition_flags.is_empty());
+    assert_eq!(
+        world.field_transition_flags,
+        map_change::MAP_INIT_SCRIPT_FLAGS.map(|flag| (flag, false))
+    );
+    assert!(world.map.transition.is_none());
+    assert!(!interpreter.flags.get(99));
+    assert!(!world.session_seed.as_ref().unwrap().state.flags.get(99));
+    WorldHost {
+        world: &mut world,
+        assets: &mut NoAssets,
+    }
+    .flush_script_side_effects(&mut interpreter)?;
+    for flag in map_change::MAP_INIT_SCRIPT_FLAGS {
+        assert!(!interpreter.flags.get(flag));
+        assert!(!world.session_seed.as_ref().unwrap().state.flags.get(flag));
+    }
     world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|index| BackgroundSlot {
         map: if index == 1 { 222 } else { 0 },
         status: 0,
@@ -763,11 +788,36 @@ fn native_change_map_flag_edges_do_not_publish_on_refusal() -> io::Result<()> {
     assert!(world.field_transition_flags.is_empty());
     assert!(interpreter.flags.get(99));
     assert!(world.session_seed.as_ref().unwrap().state.flags.get(99));
+    for flag in map_change::MAP_INIT_SCRIPT_FLAGS {
+        interpreter.flags.set(flag, true);
+        world
+            .session_seed
+            .as_mut()
+            .unwrap()
+            .state
+            .set_config_event_flag(flag, true);
+    }
+    let in_flight = world.map.transition;
     assert_eq!(
         map_change::change_map(&mut world, 1, 0x7f),
         map_change::ChangeMapResult::AlreadyInFlight
     );
-    assert!(world.field_transition_flags.is_empty());
+    assert_eq!(world.map.transition, in_flight);
+    assert_eq!(
+        world.field_transition_flags,
+        map_change::MAP_INIT_SCRIPT_FLAGS.map(|flag| (flag, false))
+    );
+    assert!(interpreter.flags.get(99));
+    assert!(world.session_seed.as_ref().unwrap().state.flags.get(99));
+    WorldHost {
+        world: &mut world,
+        assets: &mut NoAssets,
+    }
+    .flush_script_side_effects(&mut interpreter)?;
+    for flag in map_change::MAP_INIT_SCRIPT_FLAGS {
+        assert!(!interpreter.flags.get(flag));
+        assert!(!world.session_seed.as_ref().unwrap().state.flags.get(flag));
+    }
     world.map.transition.as_mut().unwrap().state = 10;
     map_change::process_with_scripts(&mut world, &mut NoAssets, Some(&mut interpreter))?;
     assert!(!interpreter.flags.get(99));

@@ -77,14 +77,16 @@ fn update_walking_hp(
     person: Option<&mut PersonalData>,
     distance: f32,
 ) {
-    let mut delta = distance - f32::from_bits(effect.runtime[0]);
-    effect.runtime[0] = distance.to_bits();
-    if delta < 0.0 {
-        delta = distance;
-    }
-    let accumulated = f32::from_bits(effect.runtime[1]) + delta;
-    effect.runtime[1] = accumulated.to_bits();
-    if accumulated < f32::from_bits(effect.value) {
+    let mut previous = f32::from_bits(effect.runtime[0]);
+    let mut accumulated = f32::from_bits(effect.runtime[1]);
+    let due = crate::combat::effects::walking_hp_progress(
+        &mut previous,
+        &mut accumulated,
+        f32::from_bits(effect.value),
+        distance,
+    );
+    effect.runtime = [previous.to_bits(), accumulated.to_bits()];
+    if !due {
         return;
     }
     if let Some(person) = person {
@@ -111,8 +113,10 @@ pub(super) fn supported(id: u32) -> bool {
     let low = id & 0xfff;
     match id >> 12 {
         5 => matches!(low, 1..=9 | 0x14),
-        2 => matches!(low, 0x19..=0x1d | 0x1f..=0x20 | 0x23..=0x24 | 0x26..=0x29 | 0x37 | 0x39 |
-            0x3b..=0x3c | 0x3e..=0x45 | 0x49..=0x4e | 0x58 | 0x6c | 0x71..=0x78 | 0x82),
+        2 => {
+            matches!(low, 0x19..=0x1d | 0x1f..=0x20 | 0x23..=0x24 | 0x26..=0x29 | 0x36..=0x37 | 0x39 |
+            0x3b..=0x3c | 0x3e..=0x45 | 0x49..=0x4e | 0x58 | 0x6c | 0x71..=0x78 | 0x82)
+        }
         12 => matches!(low, 0x18..=0x1d | 0x1f..=0x20 | 0x23..=0x24 | 0x26..=0x29 |
             0x36..=0x37 | 0x3e..=0x3f | 0x49..=0x4e | 0x58 | 0x62..=0x70 | 0x81),
         _ => false,
@@ -551,12 +555,444 @@ impl super::World {
                 }
             }
         }
-        let effects = self.special_effects.as_mut().unwrap();
-        // USA2E4B48 cleanup is unconditional, even while paused or halted.
-        for owner in &mut effects.owners {
-            owner.elements.retain(|effect| effect.id != 0);
+        self.cleanup_field_equipment_effects()
+    }
+
+    /// One remaining field owner of the same native global manager. Classes
+    /// have their own readiness/220 gates; there is no blanket battle exclusion.
+    pub(super) fn run_remaining_field_effect_owner(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        interpreter: &mut crate::interpreter::Interpreter,
+        character: u32,
+        variant: u32,
+    ) -> io::Result<()> {
+        use crate::combat::effects::{BonusStat, EffectCommand, EffectDisposition, EffectOutput};
+        let Some(manager) = self
+            .special_effects
+            .as_ref()
+            .filter(|manager| manager.equipment_owned)
+        else {
+            return Ok(());
+        };
+        let Some(owner) = manager.owners.iter().position(|owner| {
+            owner.character == character && (character < 305 || owner.variant == variant)
+        }) else {
+            return Ok(());
+        };
+        let retained_variant = manager.owners[owner].variant;
+        let mut element = (!manager.owners[owner].elements.is_empty()).then_some(0);
+        while let Some(index) = element {
+            let current = self
+                .special_effects
+                .as_ref()
+                .and_then(|manager| manager.owners.get(owner))
+                .ok_or_else(|| io::Error::other("field SE owner disappeared during Run"))?;
+            element = (index + 1 < current.elements.len()).then_some(index + 1);
+            let record = *current
+                .elements
+                .get(index)
+                .ok_or_else(|| io::Error::other("field SE element disappeared during Run"))?;
+            match record.id {
+                0x2023 | 0x2024 | 0xc023 | 0xc024 => {
+                    let mut next = record;
+                    update_time_window(&mut next, None, self.map.world_clock.current());
+                    self.field_effect_runtime_mut(owner, index)?.runtime = next.runtime;
+                    if next.runtime[1] != record.runtime[1] {
+                        let amount = next.runtime[0] as i32;
+                        let amount = if next.runtime[1] != 0 {
+                            amount
+                        } else {
+                            amount.wrapping_neg()
+                        };
+                        let actor = self.battle_effect_callback_actor(character, retained_variant);
+                        // This portable handle represents NULL only inside the
+                        // immediate NULL dispatcher, which never dereferences it.
+                        let target = actor.unwrap_or(crate::actors::ActorId {
+                            index: u16::MAX,
+                            generation: 0,
+                        });
+                        let mut commands = [
+                            BonusStat::Attack,
+                            BonusStat::Defence,
+                            BonusStat::Avoidance,
+                            BonusStat::Luck,
+                        ]
+                        .into_iter()
+                        .map(|stat| EffectCommand::BonusDelta {
+                            actor: target,
+                            stat,
+                            amount,
+                        })
+                        .collect::<Vec<_>>();
+                        commands.push(EffectCommand::Recalculate { actor: target });
+                        self.battle_apply_timer_output(
+                            assets,
+                            interpreter,
+                            character,
+                            actor,
+                            EffectOutput {
+                                disposition: EffectDisposition::Applied,
+                                result_flags: [0; 2],
+                                commands,
+                            },
+                        )?;
+                    }
+                }
+                0x2036 | 0xc036 => {
+                    if interpreter.flags.get(220) {
+                        self.run_remaining_field_auto_cure(
+                            assets,
+                            interpreter,
+                            owner,
+                            index,
+                            character,
+                            retained_variant,
+                        )?;
+                    }
+                }
+                0x2037 | 0xc037 => {
+                    let clock = self.battle.elapsed;
+                    let mut next = f32::from_bits(record.runtime[0]);
+                    if interpreter.flags.get(220) && next < clock {
+                        if next < 0.0 {
+                            next = clock;
+                        } else if let Some(actor) =
+                            self.battle_effect_callback_actor(character, retained_variant)
+                        {
+                            let amount = record.runtime[1] as i32;
+                            let command = if amount >= 0 {
+                                EffectCommand::CureHp { actor, amount }
+                            } else {
+                                EffectCommand::SpoilHp {
+                                    actor,
+                                    amount: amount.wrapping_neg(),
+                                }
+                            };
+                            self.battle_apply_timer_output(
+                                assets,
+                                interpreter,
+                                character,
+                                Some(actor),
+                                EffectOutput {
+                                    disposition: EffectDisposition::Applied,
+                                    result_flags: [0; 2],
+                                    commands: vec![command],
+                                },
+                            )?;
+                        }
+                        self.field_effect_runtime_mut(owner, index)?.runtime[0] =
+                            crate::camera_runtime::r5900::add(next, 60.0).to_bits();
+                    }
+                }
+                0x2078 => {
+                    if let Some(distance) =
+                        self.effect_walking_distance(&interpreter.flags, character)?
+                    {
+                        let mut previous = f32::from_bits(record.runtime[0]);
+                        let mut accumulated = f32::from_bits(record.runtime[1]);
+                        let due = crate::combat::effects::walking_hp_progress(
+                            &mut previous,
+                            &mut accumulated,
+                            f32::from_bits(record.value),
+                            distance,
+                        );
+                        self.field_effect_runtime_mut(owner, index)?.runtime =
+                            [previous.to_bits(), accumulated.to_bits()];
+                        if due {
+                            self.effect_walking_hp_write(character)?;
+                            self.field_effect_runtime_mut(owner, index)?.runtime[1] = 0;
+                        }
+                    }
+                }
+                0x2082 => self.run_global_person_form_equipment(assets, interpreter)?,
+                // The other admitted field classes inherit no-op Run, or are
+                // field-created LifeSpan/QueerState classes whose battle hooks
+                // have not run. Finite battle-only classes are never exported.
+                _ => {}
+            }
         }
-        effects.owners.retain(|owner| !owner.elements.is_empty());
+        Ok(())
+    }
+
+    fn field_effect_runtime_mut(
+        &mut self,
+        owner: usize,
+        element: usize,
+    ) -> io::Result<&mut SpecialEffectElement> {
+        self.special_effects
+            .as_mut()
+            .and_then(|manager| manager.owners.get_mut(owner))
+            .and_then(|owner| owner.elements.get_mut(element))
+            .ok_or_else(|| io::Error::other("field SE callback lost its retained element"))
+    }
+
+    /// Field runtime[1] is the native selected-element pointer represented by
+    /// list index+1, not an ailment number. Abort tombstones retain that index
+    /// until unconditional cleanup translates every surviving pointer.
+    fn run_remaining_field_auto_cure(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        interpreter: &mut crate::interpreter::Interpreter,
+        owner: usize,
+        index: usize,
+        character: u32,
+        variant: u32,
+    ) -> io::Result<()> {
+        use crate::combat::effects::{BonusStat, EffectCommand, EffectDisposition, EffectOutput};
+        let current = self
+            .special_effects
+            .as_ref()
+            .and_then(|manager| manager.owners.get(owner))
+            .ok_or_else(|| io::Error::other("field AutoCure owner absent"))?;
+        let record = *current
+            .elements
+            .get(index)
+            .ok_or_else(|| io::Error::other("field AutoCure element absent"))?;
+        let selected = (1..=9)
+            .find_map(|kind| {
+                current
+                    .elements
+                    .iter()
+                    .position(|element| element.id & 0xfff == kind)
+            })
+            .map(|selected| {
+                u32::try_from(selected + 1)
+                    .map_err(|_| io::Error::other("field AutoCure pointer is unrepresentable"))
+            })
+            .transpose()?
+            .unwrap_or(0);
+        let end = f32::from_bits(record.runtime[0]);
+        let clock = self.battle.elapsed;
+        if end > 0.0 {
+            if selected == 0 {
+                self.field_effect_runtime_mut(owner, index)?.runtime = [(-1f32).to_bits(), 0];
+            } else if selected != record.runtime[1] {
+                self.field_effect_runtime_mut(owner, index)?.runtime = [
+                    crate::camera_runtime::r5900::add(clock, f32::from_bits(record.value))
+                        .to_bits(),
+                    selected,
+                ];
+            } else if end <= clock {
+                for kind in 1..=9 {
+                    for group in [0, 0x9000, 0xb000, 0xe000] {
+                        let matching = self
+                            .special_effects
+                            .as_ref()
+                            .and_then(|manager| manager.owners.get(owner))
+                            .and_then(|owner| {
+                                owner
+                                    .elements
+                                    .iter()
+                                    .position(|element| element.id & 0xffff == (group | kind))
+                            });
+                        let Some(matching) = matching else {
+                            continue;
+                        };
+                        let effect = *self.field_effect_runtime_mut(owner, matching)?;
+                        let actor = self.battle_effect_callback_actor(character, variant);
+                        let target = actor.unwrap_or(crate::actors::ActorId {
+                            index: u16::MAX,
+                            generation: 0,
+                        });
+                        let mut commands = vec![EffectCommand::SetAilment {
+                            actor: target,
+                            ailment: 0,
+                            during_setup: false,
+                        }];
+                        if effect.id & 0xfff == 8 && effect.runtime[0] != 0 {
+                            for stat in [BonusStat::Avoidance, BonusStat::Luck] {
+                                commands.push(EffectCommand::BonusDelta {
+                                    actor: target,
+                                    stat,
+                                    amount: 9990,
+                                });
+                            }
+                            commands.push(EffectCommand::Recalculate { actor: target });
+                        }
+                        self.battle_apply_timer_output(
+                            assets,
+                            interpreter,
+                            character,
+                            actor,
+                            EffectOutput {
+                                disposition: EffectDisposition::Applied,
+                                result_flags: [0; 2],
+                                commands,
+                            },
+                        )?;
+                        // All native Finish hooks ran before this tombstone.
+                        self.field_effect_runtime_mut(owner, matching)?.id = 0;
+                    }
+                }
+                self.field_effect_runtime_mut(owner, index)?.runtime[0] = (-1f32).to_bits();
+            }
+        } else if selected != 0 {
+            self.field_effect_runtime_mut(owner, index)?.runtime = [
+                crate::camera_runtime::r5900::add(clock, f32::from_bits(record.value)).to_bits(),
+                selected,
+            ];
+        }
+        Ok(())
+    }
+
+    /// CureHpWalk queries task2 and direct field hero/party state, never task4
+    /// or flag220 (USA2E6200/2E6274/2E62A0).
+    pub(super) fn effect_walking_distance(
+        &self,
+        flags: &crate::flags::EventFlags,
+        character: u32,
+    ) -> io::Result<Option<f32>> {
+        if self.application.task_readiness(2) != 4 || flags.get(0) || flags.get(99) {
+            return Ok(None);
+        }
+        let Some(seed) = self.session_seed.as_ref() else {
+            return Ok(None);
+        };
+        if !seed
+            .state
+            .config
+            .party()
+            .iter()
+            .any(|party| u32::from(*party) == character)
+        {
+            return Ok(None);
+        }
+        let hero = self.resolve_inventory_character(9900)?;
+        Ok(self
+            .actors
+            .find(hero, 0)
+            .and_then(|actor| self.actors.get(actor))
+            .map(|actor| actor.walking_distance))
+    }
+
+    pub(super) fn effect_walking_hp_write(&mut self, character: u32) -> io::Result<()> {
+        if !self
+            .session_seed
+            .as_ref()
+            .is_some_and(|seed| seed.state.people.get(character).is_some())
+        {
+            return Ok(());
+        }
+        if !self
+            .special_effects
+            .as_ref()
+            .is_some_and(|manager| manager.equipment_owned)
+        {
+            return Err(io::Error::other(
+                "walking HP writer requires the owned field manager",
+            ));
+        }
+        self.require_camp_use_write_access(Some(character), "walking equipment HP writer")?;
+        let person = self
+            .session_seed
+            .as_mut()
+            .and_then(|seed| seed.state.people.get_mut(character))
+            .ok_or_else(|| io::Error::other("walking HP personal data disappeared"))?;
+        let sum = i32_at(person, 4).wrapping_add(i32_at(person, 8));
+        let limit = if sum < 0 {
+            0
+        } else {
+            sum.min(i32_at(person, 12))
+        };
+        let next = i32_at(person, 0).wrapping_add(1);
+        let hp = if next > limit { limit } else { next.max(0) };
+        person.prefix_mut()[..4].copy_from_slice(&hp.to_le_bytes());
+        self.battle_mirror_personal_life_lane(character, 0, 4)
+    }
+
+    /// Native instance-zero StatusParameter borrows this exact personal lane.
+    /// Refresh raw cached/retired objects and HP getter views; no action, q10,
+    /// damage credit, cure display or RNG is part of this direct-life writer.
+    pub(super) fn battle_mirror_personal_life_lane(
+        &mut self,
+        character: u32,
+        at: usize,
+        length: usize,
+    ) -> io::Result<()> {
+        let Some(person) = self
+            .session_seed
+            .as_ref()
+            .and_then(|seed| seed.state.people.get(character))
+        else {
+            return Ok(());
+        };
+        let lane = person
+            .prefix()
+            .get(at..at + length)
+            .ok_or_else(|| io::Error::other("direct personal writer lane absent"))?
+            .to_vec();
+        let owners = self
+            .battle
+            .plugins
+            .keys()
+            .chain(self.battle.progression.retired_status.keys())
+            .copied()
+            .filter(|owner| {
+                self.battle_status_parameters(*owner)
+                    .is_some_and(|parameter| {
+                        parameter.persistent_person.map(u32::from) == Some(character)
+                    })
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        for owner in &owners {
+            self.battle_status_parameters_mut(*owner)
+                .and_then(|parameter| parameter.life.get_mut(at..at + length))
+                .ok_or_else(|| io::Error::other("direct personal writer status lane absent"))?
+                .copy_from_slice(&lane);
+        }
+        if at == 0 && length == 4 {
+            let hp = i32::from_le_bytes(
+                lane.as_slice()
+                    .try_into()
+                    .map_err(|_| io::Error::other("direct HP lane is not a word"))?,
+            ) as u32;
+            for actor in &mut self.battle.characters {
+                if actor.hp_writable && owners.contains(&actor.actor) {
+                    actor.hp = hp;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn cleanup_field_equipment_effects(&mut self) -> io::Result<()> {
+        let Some(manager) = self
+            .special_effects
+            .as_mut()
+            .filter(|manager| manager.equipment_owned)
+        else {
+            return Ok(());
+        };
+        for owner in &mut manager.owners {
+            let mut next = 0u32;
+            let pointers = owner
+                .elements
+                .iter()
+                .map(|element| {
+                    if element.id == 0 {
+                        None
+                    } else {
+                        next += 1;
+                        Some(next)
+                    }
+                })
+                .collect::<Vec<_>>();
+            for element in &mut owner.elements {
+                if matches!(element.id, 0x2036 | 0xc036) && element.runtime[1] != 0 {
+                    element.runtime[1] = pointers
+                        .get((element.runtime[1] - 1) as usize)
+                        .ok_or_else(|| {
+                            io::Error::other("field AutoCure pointer is outside its owner")
+                        })?
+                        .unwrap_or(0);
+                }
+            }
+            // Field Abort/status Finish producers execute inverse callbacks
+            // synchronously before id0. Only list reclamation is deferred.
+            owner.elements.retain(|element| element.id != 0);
+        }
+        manager.owners.retain(|owner| !owner.elements.is_empty());
         Ok(())
     }
 

@@ -61,6 +61,7 @@ pub(crate) fn capture_mode(modes: impl IntoIterator<Item = Option<u8>>) -> io::R
 pub(crate) enum Command {
     Scene(Range<usize>),
     Filter(usize),
+    Myopia(usize),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -82,10 +83,38 @@ pub(crate) fn order(objects: &[(u8, u32, u32)], filters: &[FrameFilter<'_>]) -> 
             ))
         })
         .collect::<io::Result<_>>()?;
-    Ok(order_keys(objects, &keys))
+    let objects = objects
+        .iter()
+        .map(|&(bucket, model, node)| (bucket, u64::from(model), node))
+        .collect::<Vec<_>>();
+    let keys = keys
+        .into_iter()
+        .map(|(model, node)| (u64::from(model), node))
+        .collect::<Vec<_>>();
+    Ok(order_keys(&objects, &keys))
 }
 
-fn order_keys(objects: &[(u8, u32, u32)], filters: &[(u32, u32)]) -> Order {
+pub(crate) fn registered_order(
+    objects: &[(u8, u64, u32)],
+    filters: &[(u64, u32)],
+    myopia: Option<&lycoris_engine::combat::myopia::MyopiaFrame>,
+) -> Order {
+    let mut keys = filters.to_vec();
+    if let Some(frame) = myopia {
+        keys.extend(frame.registrations().map(|serial| (serial, u32::MAX)));
+    }
+    let mut order = order_keys(objects, &keys);
+    for command in &mut order.after {
+        if let Command::Filter(index) = *command {
+            if index >= filters.len() {
+                *command = Command::Myopia(index - filters.len());
+            }
+        }
+    }
+    order
+}
+
+fn order_keys(objects: &[(u8, u64, u32)], filters: &[(u64, u32)]) -> Order {
     let capture_at = objects
         .iter()
         .position(|object| object.0 >= 8)
@@ -124,7 +153,7 @@ pub(crate) struct WaveFilterPass {
     capture_bind: wgpu::BindGroup,
     capture_uniform: wgpu::Buffer,
     filter_bind: wgpu::BindGroup,
-    pipelines: [wgpu::RenderPipeline; 2],
+    pipelines: [[wgpu::RenderPipeline; 2]; 2],
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     vertex_capacity: usize,
@@ -151,6 +180,9 @@ fn profile(mode: u8) -> io::Result<[u32; 2]> {
 }
 
 impl WaveFilterPass {
+    pub(crate) fn snapshot(&self) -> &wgpu::TextureView {
+        &self.snapshot
+    }
     pub(crate) fn new(
         device: &wgpu::Device,
         source: &wgpu::TextureView,
@@ -330,60 +362,70 @@ impl WaveFilterPass {
             });
         let attributes = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x2, 2 => Float32x4];
         let pipelines = std::array::from_fn(|always| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("radial screen filter world disk"),
-                layout: Some(&filter_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("filter_vertex"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: 40,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &attributes,
-                    })],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("filter_fragment"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: crate::scene_pass::COLOUR_FORMAT,
-                        // FrameFilter ALPHA table0x00356A20 entry2=0x44. RGB is
-                        // premultiplied in shader; GS writes source alpha directly.
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::One,
-                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                            alpha: wgpu::BlendComponent::REPLACE,
+            std::array::from_fn(|alpha_only| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("radial screen filter world disk"),
+                    layout: Some(&filter_pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("filter_vertex"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: 40,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &attributes,
+                        })],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(if alpha_only == 0 {
+                            "filter_fragment"
+                        } else {
+                            "filter_alpha_fragment"
                         }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: None,
-                    ..Default::default()
-                },
-
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: crate::scene_pass::DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(if always == 1 {
-                        wgpu::CompareFunction::Always
-                    } else {
-                        wgpu::CompareFunction::LessEqual
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: crate::scene_pass::COLOUR_FORMAT,
+                            // FrameFilter ALPHA table0x00356A20 entry2=0x44. RGB is
+                            // premultiplied in shader; GS writes source alpha directly.
+                            blend: (alpha_only == 0).then_some(wgpu::BlendState {
+                                color: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::One,
+                                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                                alpha: wgpu::BlendComponent::REPLACE,
+                            }),
+                            write_mask: if alpha_only == 0 {
+                                wgpu::ColorWrites::COLOR
+                            } else {
+                                wgpu::ColorWrites::ALPHA
+                            },
+                        })],
                     }),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: samples,
-                    ..Default::default()
-                },
-                multiview_mask: None,
-                cache: None,
+                    primitive: wgpu::PrimitiveState {
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: crate::scene_pass::DEPTH_FORMAT,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(if always == 1 {
+                            wgpu::CompareFunction::Always
+                        } else {
+                            wgpu::CompareFunction::LessEqual
+                        }),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    multiview_mask: None,
+                    cache: None,
+                })
             })
         });
         let buffer = |usage| {
@@ -608,11 +650,13 @@ impl WaveFilterPass {
             .draws
             .get(index)
             .ok_or_else(|| io::Error::other("wave draw index absent"))?;
-        pass.set_pipeline(&self.pipelines[usize::from(draw.always)]);
         pass.set_bind_group(0, &self.filter_bind, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+        for pipeline in &self.pipelines[usize::from(draw.always)] {
+            pass.set_pipeline(pipeline);
+            pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+        }
         Ok(())
     }
 }

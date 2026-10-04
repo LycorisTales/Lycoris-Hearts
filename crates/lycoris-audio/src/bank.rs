@@ -68,6 +68,9 @@ pub struct SeBank {
     slot: i32,
     label: String,
     bytes: Arc<Vec<u8>>,
+    // The raw body is immutable between admission and vocal replacement.
+    // Retain its existing digest rather than rehash it at every source cut.
+    bytes_sha256: [u8; 32],
     programs: Vec<BankProgram>,
     adpcm_offset: usize,
     adpcm_end: usize,
@@ -88,6 +91,13 @@ pub struct BankProgram {
 impl SeBank {
     /// Take ownership of one container's bytes as bank slot `slot`.
     pub fn load(slot: i32, label: impl Into<String>, bytes: Vec<u8>) -> io::Result<Self> {
+        Self::load_shared(slot, label, Arc::new(bytes))
+    }
+    pub fn load_shared(
+        slot: i32,
+        label: impl Into<String>,
+        bytes: Arc<Vec<u8>>,
+    ) -> io::Result<Self> {
         let (programs, adpcm_offset, adpcm_end) = {
             let container = Seqw::parse(&bytes)?;
             let mut programs = Vec::new();
@@ -105,7 +115,8 @@ impl SeBank {
         Ok(Self {
             slot,
             label: label.into(),
-            bytes: Arc::new(bytes),
+            bytes_sha256: lycoris_formats::sac::work::hash(&bytes),
+            bytes,
             programs,
             adpcm_offset,
             adpcm_end,
@@ -187,6 +198,7 @@ impl SeBank {
         for (index, zones) in replacements {
             self.programs[index].zones = zones;
         }
+        self.bytes_sha256 = lycoris_formats::sac::work::hash(&self.bytes);
         Ok(count)
     }
     /// A zone's stored block chain: from its sample offset to the end of the
@@ -210,6 +222,7 @@ pub struct SeBankSet {
     file_banks: std::collections::HashMap<(i32, u32), usize>,
     retired: std::collections::HashSet<i32>,
     file_programs_home_only: bool,
+    resident_selection: std::collections::BTreeMap<i32, usize>,
 }
 
 impl SeBankSet {
@@ -245,6 +258,100 @@ impl SeBankSet {
         bank.slot = i32::MIN + i32::try_from(index).expect("bank index fits i32");
         self.banks.push(Some(bank));
         self.file_banks.insert(key, index);
+    }
+    /// Keep the old body alive for voices while selecting the new resident
+    /// pointer for new sequences and native cross-bank program lookup.
+    pub(crate) fn insert_resident_incarnation(
+        &mut self,
+        bank: SeBank,
+        slots: usize,
+        byte_limit: usize,
+    ) -> io::Result<usize> {
+        if self.retained_bytes().saturating_add(bank.bytes.len()) > byte_limit {
+            return Err(io::Error::other(
+                "native resident sound banks exceed byte budget",
+            ));
+        }
+        let index = self
+            .banks
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(self.banks.len());
+        if index >= slots {
+            return Err(io::Error::other(
+                "native resident sound bank slots are full",
+            ));
+        }
+        self.retired.remove(&bank.slot);
+        self.resident_selection.insert(bank.slot, index);
+        if index == self.banks.len() {
+            self.banks.push(Some(bank));
+        } else {
+            self.banks[index] = Some(bank);
+        }
+        Ok(index)
+    }
+    pub(crate) fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.banks.capacity() * std::mem::size_of::<Option<SeBank>>()
+            + self
+                .banks
+                .iter()
+                .flatten()
+                .map(|bank| {
+                    bank.bytes.len()
+                        + bank.label.capacity()
+                        + bank.programs.capacity() * std::mem::size_of::<BankProgram>()
+                        + bank
+                            .programs
+                            .iter()
+                            .map(|program| {
+                                program.zones.capacity()
+                                    * std::mem::size_of::<lycoris_formats::seqw::Zone>()
+                            })
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
+            + (self.file_banks.capacity() + self.retired.capacity() + self.resident_selection.len())
+                * 48
+    }
+    pub(crate) fn fold_future(&self, word: &mut dyn FnMut(u32)) {
+        crate::voice::fold_usize(word, self.banks.len());
+        for bank in &self.banks {
+            word(u32::from(bank.is_some()));
+            if let Some(bank) = bank {
+                word(bank.slot as u32);
+                for part in bank.bytes_sha256.as_chunks::<4>().0 {
+                    word(u32::from_le_bytes(*part));
+                }
+                for program in &bank.programs {
+                    word(u32::from(program.program));
+                    for zone in &program.zones {
+                        word(zone.sample_offset.map_or(u32::MAX, |offset| offset as u32));
+                    }
+                }
+            }
+        }
+        let mut files: Vec<_> = self.file_banks.iter().collect();
+        files.sort_by_key(|(key, _)| **key);
+        word(files.len() as u32);
+        for ((slot, alias), index) in files {
+            word(*slot as u32);
+            word(*alias);
+            crate::voice::fold_usize(word, *index);
+        }
+        word(self.resident_selection.len() as u32);
+        for (slot, index) in &self.resident_selection {
+            word(*slot as u32);
+            crate::voice::fold_usize(word, *index);
+        }
+        let mut retired: Vec<_> = self.retired.iter().copied().collect();
+        retired.sort_unstable();
+        word(retired.len() as u32);
+        for slot in retired {
+            word(slot as u32);
+        }
+        word(u32::from(self.file_programs_home_only));
     }
     pub fn file_index(&self, source_bank: i32, alias: u32) -> Option<usize> {
         self.file_banks.get(&(source_bank, alias)).copied()
@@ -293,6 +400,7 @@ impl SeBankSet {
             self.retired.remove(&bank.slot);
         }
         self.file_banks.retain(|_, held| *held != index);
+        self.resident_selection.retain(|_, held| *held != index);
     }
     pub(crate) fn select_file_index(&mut self, bank: i32, alias: u32, index: usize) {
         debug_assert!(self.bank(index).is_some());
@@ -304,8 +412,16 @@ impl SeBankSet {
     pub fn banks(&self) -> impl Iterator<Item = &SeBank> {
         self.banks
             .iter()
-            .flatten()
-            .filter(|bank| !self.retired.contains(&bank.slot))
+            .enumerate()
+            .filter_map(|(index, bank)| bank.as_ref().map(|bank| (index, bank)))
+            .filter(|(index, bank)| {
+                !self.retired.contains(&bank.slot)
+                    && self
+                        .resident_selection
+                        .get(&bank.slot)
+                        .is_none_or(|selected| selected == index)
+            })
+            .map(|(_, bank)| bank)
     }
     /// Remove residency without shifting the indexes held by other live voices.
     pub fn retire(&mut self, slot: i32) {
@@ -319,6 +435,9 @@ impl SeBankSet {
         self.banks().find(|bank| bank.slot == slot)
     }
     pub fn index_of_slot(&self, slot: i32) -> Option<usize> {
+        if let Some(index) = self.resident_selection.get(&slot) {
+            return (!self.retired.contains(&slot)).then_some(*index);
+        }
         self.banks.iter().position(|bank| {
             bank.as_ref()
                 .is_some_and(|bank| bank.slot == slot && !self.retired.contains(&slot))
@@ -342,6 +461,11 @@ impl SeBankSet {
             .enumerate()
             .filter_map(|(index, bank)| bank.as_ref().map(|bank| (index, bank)))
             .filter(|(index, bank)| *index != home && !self.retired.contains(&bank.slot))
+            .filter(|(index, bank)| {
+                self.resident_selection
+                    .get(&bank.slot)
+                    .is_none_or(|selected| selected == index)
+            })
             .filter(|(_, bank)| !self.file_programs_home_only || bank.slot >= -3)
             .find_map(|(index, bank)| bank.program(program).map(|entry| (index, entry)))
     }

@@ -68,8 +68,14 @@ pub struct ApplicationTasks {
     pub flags_174: u8,
     /// Radi+0x180, Command4C flag8. Retained across ordinary map/Camp changes.
     pub battle_fallback_map: u16,
+    /// Radi+0x182, the native live game-mode tag.
+    pub game_mode_tag: u16,
+    /// Radi+0x580, saved independently by the tactics pause environment.
+    pub battle_tactics_pause_byte: u8,
     /// Radi+0x1AC.
     pub pending_1ac: bool,
+    /// CRadiApp::ResetParameter's retained MainLoop tail state.
+    pub reset: Option<super::application_reset::ApplicationReset>,
 }
 
 impl Default for ApplicationTasks {
@@ -83,7 +89,10 @@ impl Default for ApplicationTasks {
             flags_176: 0,
             flags_174: 0,
             battle_fallback_map: 0,
+            game_mode_tag: 0,
+            battle_tactics_pause_byte: 0,
             pending_1ac: false,
+            reset: None,
         }
     }
 }
@@ -114,7 +123,10 @@ impl ApplicationTasks {
             && self.flags_176 == 0
             && self.flags_174 == 0
             && self.battle_fallback_map == 0
+            && self.game_mode_tag == 0
+            && self.battle_tactics_pause_byte == 0
             && !self.pending_1ac
+            && self.reset.is_none()
     }
 
     pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
@@ -122,7 +134,15 @@ impl ApplicationTasks {
         fold(u32::from(self.flags_176));
         fold(u32::from(self.flags_174));
         fold(u32::from(self.battle_fallback_map));
+        fold(u32::from(self.game_mode_tag));
+        fold(u32::from(self.battle_tactics_pause_byte));
         fold(u32::from(self.pending_1ac));
+        if let Some(reset) = self.reset {
+            fold(1);
+            reset.fold_digest(fold);
+        } else {
+            fold(0);
+        }
         fold(u32::from(self.paf_slot3_requested));
         if let Some(primitive) = &self.paf_slot3 {
             fold(1);
@@ -286,39 +306,67 @@ impl ApplicationTasks {
         true
     }
 
-    /// Native release enters status8, which answers readiness6 until cleanup.
+    /// ReleaseProcessTaskNum USA2B4440 operates on a physical row. Loaded
+    /// overlays remain at status8 until a new member of their overlay group
+    /// or ResetParameter actually destroys their retained source image.
+    pub fn release_process_task_slot(&mut self, index: usize) -> i32 {
+        let Some(record) = self.records.get_mut(index) else {
+            return -1;
+        };
+        match record.status {
+            0 | 8 => -1,
+            9 => -2,
+            5 | 6 => {
+                record.status = 8;
+                0
+            }
+            7 => {
+                record.status = 9;
+                0
+            }
+            _ => {
+                // In particular, a flag1-held status3 source is released
+                // synchronously, so a same-call SetProcessTask can replace it.
+                *record = ProcessTask::default();
+                self.artifacts[index] = None;
+                0
+            }
+        }
+    }
+
+    /// ReleaseProcessTask USA2B45A0 finds the first row by task number and
+    /// delegates to the physical-slot release, without inventing readiness.
     pub fn publish_releasing(&mut self, number: u8) -> bool {
-        let Some(record) = self
+        let Some(index) = self
             .records
-            .iter_mut()
-            .find(|record| record.status != 0 && record.number == u32::from(number))
+            .iter()
+            .position(|record| record.number == u32::from(number))
         else {
             return false;
         };
-        record.status = 8;
-        record.task_ready_byte = 0;
-        true
+        self.release_process_task_slot(index) == 0
     }
 
     pub fn set_process_task(&mut self, number: u32, flags: u32) -> Option<usize> {
-        if !(1..=16).contains(&number) {
+        // USA2B4624 accepts exactly the six source table entries.
+        if !(1..=6).contains(&number) {
             return None;
         }
-        if let Some(index) = self
+        let existing = self
             .records
             .iter()
-            .position(|r| r.number == number && r.status == 6)
-        {
-            self.records[index].status = 5;
-            self.records[index].flags = flags;
-            return Some(index);
-        }
-        if self
-            .records
-            .iter()
-            .any(|r| r.number == number && r.status != 0)
-        {
-            return None;
+            .position(|record| record.number == number);
+        if let Some(index) = existing {
+            // USA2B4640 tests ProcessTaskReady()==6, not raw status6.
+            // This cancels a loaded overlay's release and retains its image.
+            if self.records[index].readiness() == 6 {
+                self.records[index].status = 5;
+                self.records[index].flags = flags;
+                return Some(index);
+            }
+            if self.records[index].readiness() != 0 {
+                return None;
+            }
         }
         let index = self.records.iter().position(|r| r.status == 0)?;
         self.records[index] = ProcessTask {
@@ -328,6 +376,18 @@ impl ApplicationTasks {
             ..ProcessTask::default()
         };
         Some(index)
+    }
+
+    /// USA34FAB0's packed task source table stores the overlay group in its
+    /// high byte. A held file alone never evicts another member of this group.
+    #[must_use]
+    pub const fn process_task_group(number: u32) -> Option<u8> {
+        match number {
+            1 | 2 | 4 => Some(2),
+            3 | 5 => Some(3),
+            6 => Some(4),
+            _ => None,
+        }
     }
 
     /// Selector 12 scans slots, not task numbers, and returns the first

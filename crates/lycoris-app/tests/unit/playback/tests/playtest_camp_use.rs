@@ -1,10 +1,9 @@
 //! Executed FreshR1 initializer placed at actual USA map504 stand1. Every
 //! mutation below is ordinary pad through Select/debug/Camp; cold replay uses
 //! the production LycoState codec and the same prepared original sources.
-//! Actual map504 Command78/room request has no retained native owner: Strict
-//! refusal is proved separately and this original-playtest route explicitly
-//! uses Preview, preserving the omission through cold replay. This qualifies
-//! Camp transaction behavior under that policy, not native room/BGM startup.
+//! Actual map504 room requests run through the retained source sound owner.
+//! A Strict companion checks the exact room prefix; the Camp transaction
+//! retains its existing policy, pad path and production cold replay.
 use super::*;
 use crate::lycostate::LycoState;
 use lycoris_core::sha256::Sha256;
@@ -107,105 +106,27 @@ fn request() -> io::Result<PlayRequest> {
         preload_trigger_map: false,
         starting_map: Some(MAP),
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: true,
     })
 }
 // Original map504 room/reverb request: offset220/argument3 (unlike163/328/2).
 // Source declarations at672/argument0 are kept separate from actually reached rows.
-fn strict_room_refusal(request: &PlayRequest) -> io::Result<Value> {
-    let mut strict_request = request.clone();
-    strict_request.accuracy_preview = false;
-    let (mut strict, _) = start_session(&strict_request, || false)?;
-    for _ in 0..16 {
-        match strict.run() {
-            Ok(_) => {}
-            Err(error) => {
-                let fault = error
-                    .get_ref()
-                    .and_then(|inner| {
-                        inner.downcast_ref::<lycoris_engine::accuracy::UnsupportedBehavior>()
-                    })
-                    .ok_or_else(|| {
-                        io::Error::other(format!(
-                            "map504 refused before its expected source room IN01: {error}"
-                        ))
-                    })?;
-                assert_eq!(fault.finding, "IN01");
-                assert_eq!(fault.opcode, Some(0x78));
-                assert_eq!(fault.offset, Some(220));
-                assert_eq!(fault.slot, Some(0));
-                assert_eq!(fault.script, Some(0));
-                assert_eq!(
-                    fault.form,
-                    "opcode 0x78 positional/stack admission has no native owner"
-                );
-                return Ok(
-                    json!({"finding":fault.finding,"observed_tick":fault.tick,"opcode":fault.opcode,
-                    "offset":fault.offset,"slot":fault.slot,"script":fault.script,"production_reason":fault.form,
-                    "source_script_sha256":SCRIPT_HASH,"source_header":"0x80030078","source_argument":3,"source_operands":[],
-                    "actual_source_owner":"room/reverb SetRoom through gpRadiSound+E0",
-                    "limitation":"native room/default-disabled admission and BGM Main share task+110; Preview does not qualify native startup timing"}),
-                );
-            }
-        }
-    }
-    Err(io::Error::other(
-        "Strict did not preserve actual map504 Command78@220 refusal in16bounded Runs",
-    ))
+fn strict_room_prefix(request: &PlayRequest) -> io::Result<Value> {
+    super::native_room::strict_prefix(request, MAP, &[(220, 3), (672, 0)])
 }
-fn preview_room_receipt(session: &PlaybackSession) -> Value {
-    let reached: Vec<_> = session
-        .interpreter()
-        .trace()
-        .iter()
-        .filter(|row| row.slot == 0 && row.script == 0 && row.opcode == 0x78)
-        .collect();
-    let first = reached
-        .iter()
-        .find(|row| row.offset == 220)
-        .expect("actual map504 initializer must reach its authored room request220");
-    assert_eq!(first.argument, 3);
-    assert!(first.operands.is_empty());
-    assert_eq!(first.operand_count, 0);
-    for row in &reached {
-        assert!(
-            matches!((row.offset, row.argument), (220, 3) | (672, 0)),
-            "new source room request requires its own qualification: {row:?}"
-        );
-        assert!(row.operands.is_empty());
-        assert_eq!(row.operand_count, 0);
-    }
-    assert!(session.world().audio.unresolved_commands > 0);
-    let diagnostics = session.diagnostics();
+
+fn source_room_receipt(session: &PlaybackSession) -> Value {
+    super::native_room::reject_preview_omissions(session);
     assert!(
-        diagnostics
+        session
+            .interpreter()
+            .trace()
             .iter()
-            .any(|row| row.code == "script.command.unimplemented"
-                && row.opcode == Some(0x78)
-                && row.message.contains("byte 0xdc"))
+            .any(|row| row.mode == 3 && row.slot == 0 && row.script == 0 && row.opcode == 0x78),
+        "ordinary map initializer must execute its actual source room request"
     );
-    assert!(
-        diagnostics
-            .iter()
-            .any(|row| row.code == "session.audio.positional" && row.opcode == Some(0x78))
-    );
-    let other_omissions: Vec<_> = diagnostics
-        .iter()
-        .filter(|row| {
-            (row.code == "accuracy.preview.fallback" || row.code.starts_with("script.command."))
-                && row.opcode != Some(0x78)
-        })
-        .collect();
-    assert!(
-        other_omissions.is_empty(),
-        "additional source limitations need separate qualification: {other_omissions:?}"
-    );
-    json!({"accuracy_preview":true,"source_script_sha256":SCRIPT_HASH,
-        "declared_room_commands":[{"offset":220,"header":"0x80030078","argument":3,"operands":[]},
-            {"offset":672,"header":"0x80000078","argument":0,"operands":[]}],
-        "actually_reached_room_commands":reached.iter().map(|row|json!({"tick":row.tick,"offset":row.offset,"argument":row.argument,"operands":row.operands})).collect::<Vec<_>>(),
-        "unresolved_audio_commands":session.world().audio.unresolved_commands,
-        "scope":"ordinary Camp and production cold transaction under explicit original-playtest Preview; native room/BGM startup remains unqualified"})
+    super::native_room::receipt(session, MAP, &[(220, 3), (672, 0)])
 }
 
 fn life(session: &PlaybackSession) -> CampUseLife {
@@ -322,7 +243,7 @@ fn save(
         transcript,
         json!({"fixture":"actual USA504/stand1, executed FreshR1, ordinary Select HP Max and Camp Use pad",
         "item_table_sha256":TABLE_HASH,"item":823,"effect":0x9016,"amount":90,"phase":format!("{:?}",child.phase),
-        "hp":179,"quantity_before_native_list_work":2,"target_provider":child.provider.entries(),"source_room_preview":preview_room_receipt(session)}),
+        "hp":179,"quantity_before_native_list_work":2,"target_provider":child.provider.entries(),"source_room":source_room_receipt(session)}),
     )?;
     LycoState::write(&path, &state)?;
     session.resume_bgm_after_export()?;
@@ -333,7 +254,7 @@ fn save(
 }
 
 #[test]
-#[ignore = "requires actual USA source + LYCORIS_APP_TEST_OUTPUT; source-qualified Preview ordinary pad + companion Strict room guard and cold codec"]
+#[ignore = "requires actual USA source + LYCORIS_APP_TEST_OUTPUT; source-qualified Preview ordinary pad + companion Strict room prefix and cold codec"]
 fn actual_camp_use_pad_route_cold_applied_lease_and_before_count1_commit() -> io::Result<()> {
     let request = request()?;
     let output = std::env::var_os("LYCORIS_APP_TEST_OUTPUT")
@@ -341,9 +262,9 @@ fn actual_camp_use_pad_route_cold_applied_lease_and_before_count1_commit() -> io
         .ok_or_else(|| io::Error::other("LYCORIS_APP_TEST_OUTPUT required"))?
         .join(format!("camp-use-source-{}", std::process::id()));
     std::fs::create_dir_all(&output)?;
-    let strict_receipt = strict_room_refusal(&request)?;
+    let strict_receipt = strict_room_prefix(&request)?;
     std::fs::write(
-        output.join("strict-source-room-refusal.json"),
+        output.join("strict-source-room-prefix.json"),
         serde_json::to_vec_pretty(&strict_receipt).map_err(io::Error::other)?,
     )?;
     let (mut live, build) = start_session(&request, || false)?;
@@ -355,7 +276,7 @@ fn actual_camp_use_pad_route_cold_applied_lease_and_before_count1_commit() -> io
     assert_eq!(live.world().application.task_readiness(2), 4);
     assert!(live.world().map.transition.is_none());
     assert!(!live.interpreter().flags.get(220));
-    let source_room = preview_room_receipt(&live);
+    let source_room = source_room_receipt(&live);
     let music = live
         .world()
         .audio
@@ -380,11 +301,12 @@ fn actual_camp_use_pad_route_cold_applied_lease_and_before_count1_commit() -> io
             "admitted_count": music.manager.admitted_count,
             "published_played": music.manager.published_played,
             "phase": "Idle",
-            "scope": "Implemented music progress under the recorded source78 Preview omission; not native room/startup qualification"
-        })).map_err(io::Error::other)?,
+            "scope": "Observed native music progress with the source-owned room request"
+        }))
+        .map_err(io::Error::other)?,
     )?;
     std::fs::write(
-        output.join("preview-source-room-scope.json"),
+        output.join("source-room-scope.json"),
         serde_json::to_vec_pretty(&source_room).map_err(io::Error::other)?,
     )?;
     // Select page0,row0 -> page1,row3 Character Parameters -> HP Max row1.
@@ -566,7 +488,7 @@ fn actual_camp_use_pad_route_cold_applied_lease_and_before_count1_commit() -> io
             "cold replay must reconstruct retained geometry, HP lease and current inventory intent"
         );
         assert!(cold_request.accuracy_preview);
-        preview_room_receipt(&cold);
+        source_room_receipt(&cold);
         cold.resume_bgm_after_export()?;
         let mut cold_pad = Ps2PadState::default();
         for expected in future.iter().filter(|b| b.tick > saved.boundary.tick) {

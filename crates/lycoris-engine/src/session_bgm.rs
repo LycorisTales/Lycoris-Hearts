@@ -96,8 +96,10 @@ impl PlaybackSession {
             || self.pending_movie_feedback.is_some()
             || self.pending_pad_state.is_some()
             || self.pending_dissolve_capture.is_some()
+            || self.pending_battle_capture.is_some()
             || self.pending_wide_display.is_some()
             || self.pending_dialogue_mode.is_some()
+            || self.pending_sound_output.is_some()
             || self.pending_settings_completion.is_some()
             || !self.pending_window_inputs.is_empty()
             || !self.pending_save_load_events.is_empty()
@@ -121,6 +123,11 @@ impl PlaybackSession {
             && !self.silent
             && self.replaying_recorded_inputs
             && self.has_pending_host_inputs();
+        let mut cost = crate::bgm_service::BgmCostProbe::start(
+            "session_stage",
+            self.tick().0.saturating_add(1),
+            None,
+        );
         // Immutable preparation is allowed to block. The independent held
         // service still owns its last accepted head during this entire scope.
         let mut prepared = Vec::new();
@@ -130,13 +137,89 @@ impl PlaybackSession {
             })?;
             prepared.push(admission);
         }
+        let mut sound_keys = std::collections::BTreeSet::new();
+        if self
+            .world
+            .audio
+            .native_bgm
+            .as_ref()
+            .is_some_and(|owner| owner.has_native_sound())
+        {
+            for (index, source) in self.world.audio.prepared_battle_banks.iter().enumerate() {
+                if let Some(source) = source {
+                    sound_keys.insert((
+                        index as i32 + 1,
+                        source.request.kind(),
+                        source.request.alias,
+                    ));
+                }
+            }
+            for source in port.sound_bank_load_demands()? {
+                sound_keys.insert((source.slot, source.kind, source.alias));
+            }
+            for request in port.sound_demands()? {
+                let key = match request.bank {
+                    0 => continue, // KEEP0 was admitted with the source driver.
+                    -1 => (-1, 3, request.id),
+                    -2 => (-2, 1, request.id),
+                    -3 => (-3, 2, request.id),
+                    1..=7 => {
+                        let source = self.world.audio.prepared_battle_banks
+                            [(request.bank - 1) as usize]
+                            .ok_or_else(|| {
+                                self.bgm_dependency(format!(
+                                    "physical sound bank {} has no completed source admission",
+                                    request.bank
+                                ))
+                            })?;
+                        (request.bank, source.request.kind(), source.request.alias)
+                    }
+                    8 => {
+                        let source = self.world.audio.prepared_map_bank.ok_or_else(|| {
+                            self.bgm_dependency(
+                                "map sound bank has no completed native source".into(),
+                            )
+                        })?;
+                        (8, source.request.kind(), source.request.alias)
+                    }
+                    _ => {
+                        return Err(self.bgm_dependency(format!(
+                            "native sound bank {} has no source-domain owner",
+                            request.bank
+                        )));
+                    }
+                };
+                sound_keys.insert(key);
+            }
+        }
+        let mut sound_prepared = Vec::with_capacity(sound_keys.len());
+        for (slot, kind, alias) in sound_keys {
+            sound_prepared.push(
+                self.assets
+                    .prepare_native_sound_bank(slot, kind, alias)?
+                    .ok_or_else(|| {
+                        self.bgm_dependency(format!(
+                            "native sound source {slot}/{kind}/{alias} has no qualified preparation"
+                        ))
+                    })?,
+            );
+        }
         self.replay_bgm_held_credits()?;
+        if let Some(cost) = &mut cost {
+            cost.mark();
+        }
         let base = port.freeze(BgmBarrierKind::Run)?;
+        if let Some(cost) = &mut cost {
+            cost.mark();
+        }
         self.bgm_run_base = Some(base.clone());
         // The immutable cache is not readiness. Only this joined boundary
         // makes a newly prepared admission eligible for the ordinary credit.
         for admission in prepared {
             port.bind_prepared(admission)?;
+        }
+        for admission in sound_prepared {
+            port.bind_sound_bank(admission)?;
         }
         let tick = self
             .tick()
@@ -158,6 +241,9 @@ impl PlaybackSession {
             // new held time. That forks the clock; a cold transcript cannot.
             self.bgm_branch_pending = true;
         }
+        if let Some(cost) = &mut cost {
+            cost.mark();
+        }
         let staged = port
             .stage_before_run(credit)
             .map_err(|error| match port.failure() {
@@ -166,25 +252,56 @@ impl PlaybackSession {
                 }
                 None => error,
             })?;
+        if let Some(cost) = &mut cost {
+            cost.mark();
+        }
+        let callbacks = staged.candidate.callbacks.clone();
+        let observation_boundary = staged.candidate.source_boundary(tick);
         self.world.bgm_work = Some(staged.candidate.clone());
         self.bgm_staged_run = Some(staged);
         self.bgm_control_step = None;
-        let callbacks = &self.bgm_staged_run.as_ref().unwrap().candidate.callbacks;
         if let Some(reason) = callbacks.iter().find_map(|row| match &row.kind {
             crate::bgm_control::BgmReceiptKind::Unsupported { reason } => Some(reason.clone()),
             _ => None,
         }) {
             return Err(self.bgm_dependency(format!("native music source: {reason}")));
         }
+        for row in callbacks.iter() {
+            if let crate::bgm_control::BgmReceiptKind::Sound(
+                crate::native_sound::NativeSoundReceipt::Unsupported { finding, detail },
+            ) = &row.kind
+            {
+                if self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+                    return Err(crate::accuracy::UnsupportedBehavior::new(
+                        finding,
+                        detail.clone(),
+                        self.tick().0 + 1,
+                    )
+                    .into_error());
+                }
+                self.world.refuse_accuracy(finding, detail);
+            }
+        }
         if let Some(controller) = self.world.audio.native_bgm.as_mut() {
             controller
-                .observe(callbacks)
+                .observe_in_run(&callbacks, observation_boundary)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         }
         Ok(())
     }
 
     pub(super) fn run_native_bgm_sound(&mut self, sync: f32) -> io::Result<()> {
+        if let Some(error) = self.world.audio.native_sound_error.take() {
+            return Err(self.bgm_dependency(error));
+        }
+        if let Some(mode) = self
+            .world
+            .session_seed
+            .as_ref()
+            .map(|seed| seed.state.config.sound_output())
+        {
+            self.world.set_sound_output(mode)?;
+        }
         let Some(cut) = &self.world.bgm_work else {
             return Ok(());
         };
@@ -193,6 +310,7 @@ impl PlaybackSession {
         // after this Run's clock/script writers. It is an input to this call;
         // WorldClock retains and hashes the source rather than a cached sample.
         let selected_clock_word = self.world.map.world_clock.current() as u32;
+        self.world.stage_map_sound_bank_load()?;
         if let Some(controller) = self.world.audio.native_bgm.as_mut() {
             self.bgm_control_step = Some(
                 controller
@@ -202,6 +320,15 @@ impl PlaybackSession {
                     })?,
             );
             self.world.mirror_native_bgm_control();
+        }
+        self.world.complete_map_sound_bank_load()?;
+        if let (Some(step), Some(owner)) = (
+            self.bgm_control_step.as_mut(),
+            self.world.audio.native_bgm.as_ref(),
+        ) {
+            // DC/D8 retirement is part of this same Sound boundary. Keep the
+            // joined control checkpoint identical to the retained World owner.
+            step.snapshot = owner.snapshot();
         }
         Ok(())
     }
@@ -217,15 +344,25 @@ impl PlaybackSession {
             .bgm_staged_run
             .as_ref()
             .ok_or_else(|| io::Error::other("native BGM Run has no staged credit"))?;
+        // FieldControl and character tails can emit after Sound. Drain that
+        // same-Run suffix before Publication instead of carrying its original
+        // producer boundary into the next Run. Source work still executes only
+        // at the next admitted credit; this collects no additional audio time.
+        let suffix = self
+            .world
+            .audio
+            .native_bgm
+            .as_mut()
+            .ok_or_else(|| io::Error::other("native BGM control owner is absent"))?
+            .take_step();
         let step = match self.bgm_control_step.take() {
-            Some(step) => step,
-            None => self
-                .world
-                .audio
-                .native_bgm
-                .as_mut()
-                .ok_or_else(|| io::Error::other("native BGM control owner is absent"))?
-                .take_step(),
+            Some(mut step) => {
+                step.commands.extend(suffix.commands);
+                step.effects.extend(suffix.effects);
+                step.snapshot = suffix.snapshot;
+                step
+            }
+            None => suffix,
         };
         let committed = port.commit_run(BgmRunCommit {
             from: staged.from,
@@ -548,3 +685,7 @@ impl PlaybackSession {
         result
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/session/bgm_late_producer_tests.rs"]
+mod late_producer_tests;

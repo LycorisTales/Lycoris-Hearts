@@ -22,9 +22,23 @@ struct PrimeVertex {
 }
 @fragment fn prime_stencil(input: PrimeVertex SHADOW_SAMPLE_PARAM) -> @location(0) vec4<f32> {
     let alpha = u32(round(textureLoad(destination, vec2<i32>(input.position.xy), SHADOW_SAMPLE_INDEX).a * 255.));
-    let primed = prime_counter(alpha, (input.mode & 16u) != 0u, (input.mode & 32u) != 0u);
-    if (primed >> 4u) != (input.mode & 15u) { discard; }
+    let date = (input.mode & 512u) != 0u;
+    let seven = (input.mode & 1024u) != 0u;
+    let primed = prime_counter(alpha, date, seven);
+    // Bit4 is an internal touched-sample marker. Only a native alpha write
+    // discards the original low nibble; an unprimed, uncovered sample keeps it.
+    let written = (date && (alpha & 128u) == 0u) || (seven && (!date || (alpha & 128u) != 0u));
+    let value = (primed >> 4u) | select(0u, 16u, written);
+    if value != (input.mode & 31u) { discard; }
     return vec4(0.);
+}
+
+@fragment fn counter_alpha(input: PrimeVertex SHADOW_SAMPLE_PARAM) -> @location(0) vec4<f32> {
+    return vec4(0., 0., 0., f32((input.mode & 15u) << 4u) / 255.);
+}
+
+@fragment fn clear_alpha128() -> @location(0) vec4<f32> {
+    return vec4(0., 0., 0., 128. / 255.);
 }
 
 @vertex fn fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -39,5 +53,7 @@ struct PrimeVertex {
 @fragment fn shadow_colour(@builtin(position) position: vec4<f32> SHADOW_SAMPLE_PARAM) -> @location(0) vec4<f32> {
     let previous = textureLoad(destination, vec2<i32>(position.xy), SHADOW_SAMPLE_INDEX);
     let bytes = vec3<u32>(round(previous.rgb * 255.));
-    return vec4(vec3<f32>(resolve_shadow_rgb(colour.rgb, bytes, colour.a)) / 255., previous.a);
+    let alpha = colour.a & 255u;
+    let written_alpha = alpha | select(0u, 128u, (colour.a & 256u) != 0u);
+    return vec4(vec3<f32>(resolve_shadow_rgb(colour.rgb, bytes, alpha)) / 255., f32(written_alpha) / 255.);
 }

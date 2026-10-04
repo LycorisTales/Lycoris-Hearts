@@ -311,9 +311,21 @@ fn an_init_events_command_42_starts_one_map_script_after_its_guards() -> io::Res
         Some(0),
         "the already-ended init launcher is absent at tick zero"
     );
+    assert!(
+        session.world().field_transition_flags.is_empty(),
+        "SettingMap's skipped-initializer cleanup precedes the event boundary"
+    );
+    assert!(!session.interpreter().flags.get(MAP_FADE_GUARD));
+    assert!(!session.interpreter().flags.get(MAP_NAME_GUARD));
     // The synthetic helper deliberately clears the EVD keep-going bit, so the
     // two flag writes and Command42 occupy one Run each.
-    session.advance(3)?;
+    session.advance(1)?;
+    assert!(session.interpreter().flags.get(MAP_FADE_GUARD));
+    assert!(!session.interpreter().flags.get(MAP_NAME_GUARD));
+    session.advance(1)?;
+    assert!(session.interpreter().flags.get(MAP_FADE_GUARD));
+    assert!(session.interpreter().flags.get(MAP_NAME_GUARD));
+    session.advance(1)?;
     assert!(session.interpreter().flags.get(MAP_FADE_GUARD));
     assert!(session.interpreter().flags.get(MAP_NAME_GUARD));
     assert_eq!(
@@ -329,6 +341,30 @@ fn an_init_events_command_42_starts_one_map_script_after_its_guards() -> io::Res
             .count(),
         1,
         "only the event's authored opcode 0x42 starts map script 0"
+    );
+    let digest = session.last_digest().to_owned();
+    let random = session.interpreter().random.clone();
+    session.seek(lycoris_core::Tick(0), |_| false)?;
+    assert!(session.world().field_transition_flags.is_empty());
+    assert!(!session.interpreter().flags.get(MAP_FADE_GUARD));
+    assert!(!session.interpreter().flags.get(MAP_NAME_GUARD));
+    let replay = session.seek(lycoris_core::Tick(3), |_| false)?;
+    assert_eq!(replay.digest, digest);
+    assert_eq!(session.interpreter().random, random);
+    assert!(session.interpreter().flags.get(MAP_FADE_GUARD));
+    assert!(session.interpreter().flags.get(MAP_NAME_GUARD));
+    assert_eq!(
+        session
+            .interpreter()
+            .slots()
+            .iter()
+            .filter(|slot| {
+                slot.live()
+                    && slot.mode() == map_change::MAP_SCRIPT_MODE
+                    && slot.script_number == map_change::MAP_SCRIPT_NUMBER
+            })
+            .count(),
+        1
     );
     Ok(())
 }

@@ -44,6 +44,7 @@ struct CpuWire {
     swap_plan: Option<PlanWire>,
     rebuild: (u8, u64, u8),
     provider: [u8; 32],
+    persistence: Option<Vec<u32>>,
 }
 impl CpuWire {
     fn from_owner(owner: &GlobalVisualState) -> Result<Self, String> {
@@ -81,6 +82,7 @@ impl CpuWire {
                 .map(Into::into),
             rebuild,
             provider,
+            persistence: owner.persistence.map(|state| state.words().to_vec()),
         })
     }
     fn decode(&self) -> Result<GlobalVisualState, String> {
@@ -139,6 +141,14 @@ impl CpuWire {
                 rebuilt,
             }),
             video_provider: Some(self.provider),
+            persistence: self
+                .persistence
+                .as_deref()
+                .map(
+                    lycoris_engine::world::global_visual::persistence::PersistenceState::from_words,
+                )
+                .transpose()
+                .map_err(|error| error.to_string())?,
         })
     }
 }
@@ -543,7 +553,12 @@ impl NativeVideo {
             .ok_or("native AutoDisp has no active packet")?;
         self.copy_with(plan, EventKind::AutoCopy).map(Some)
     }
-    pub fn export(&self, source: Vec<u8>, history: Vec<u8>) -> Result<NativeMediaState, String> {
+    pub fn export(
+        &self,
+        source: Vec<u8>,
+        history: Vec<u8>,
+        persistence: PersistenceMediaState,
+    ) -> Result<NativeMediaState, String> {
         if self.submitted.is_some() {
             return Err("native media cut has an outstanding Draw receipt".into());
         }
@@ -568,7 +583,7 @@ impl NativeVideo {
         )
         .map_err(|error| error.to_string())?;
         let media = NativeMediaState {
-            schema: 1,
+            schema: 2,
             cpu: CpuWire::from_owner(&self.cpu)?,
             prepared: self.prepared,
             completed: completed.into(),
@@ -584,6 +599,7 @@ impl NativeVideo {
             history_hash: image_hash(&history),
             source,
             history,
+            persistence,
         };
         media.validate()?;
         Ok(media)
@@ -591,6 +607,58 @@ impl NativeVideo {
 }
 
 /// No GPU addresses, epochs, host window sizes or adapter objects cross a save.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub(crate) struct PersistenceMediaState {
+    /// None retains CPersistence+97's uninitialized state. An initialized
+    /// history is always the native128x256 PSMCT32 image, even when disabled.
+    pub history: Option<Vec<u8>>,
+    hash: Option<[u8; 32]>,
+}
+impl PersistenceMediaState {
+    pub fn new(history: Option<Vec<u8>>) -> Result<Self, String> {
+        let state = Self {
+            hash: history.as_deref().map(image_hash),
+            history,
+        };
+        state.validate()?;
+        Ok(state)
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        match (&self.history, self.hash) {
+            (None, None) => Ok(()),
+            (Some(bytes), Some(hash))
+                if bytes.len() == 128 * 256 * 4 && image_hash(bytes) == hash =>
+            {
+                Ok(())
+            }
+            _ => Err("native persistence history has an invalid extent or content hash".into()),
+        }
+    }
+}
+
+/// CPersistence also belongs to the ordinary presentation path, independently
+/// of the optional full virtual GS S/H owner. The stamp identifies the already
+/// completed Draw: restoring that picture composites without another capture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PersistenceDrawMediaState {
+    /// Movies may own the display after the last scene Draw. The CPU save cut
+    /// advances independently while these pixels and their origin stay held.
+    pub cut_tick: u64,
+    pub prepared: PreparedStamp,
+    pub pixels: PersistenceMediaState,
+}
+impl PersistenceDrawMediaState {
+    pub fn validate(&self, target: u64) -> Result<(), String> {
+        if self.cut_tick != target
+            || self.prepared.tick > target
+            || self.prepared.identity == [0; 32]
+        {
+            return Err("persistence media does not name the saved prepared picture".into());
+        }
+        self.pixels.validate()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct NativeMediaState {
     schema: u32,
@@ -609,6 +677,7 @@ pub(crate) struct NativeMediaState {
     history_hash: [u8; 32],
     pub source: Vec<u8>,
     pub history: Vec<u8>,
+    pub persistence: PersistenceMediaState,
 }
 impl NativeMediaState {
     pub fn validate(&self) -> Result<(), String> {
@@ -618,7 +687,8 @@ impl NativeMediaState {
             .ok_or("native retained media has no video mode")?;
         let source = self.completed.decode()?;
         let operation = self.last_copy.decode(config)?;
-        if self.schema != 1
+        self.persistence.validate()?;
+        if self.schema != 2
             || self.field > 1
             || self.prepared.identity == [0; 32]
             || self.prepared.tick != cpu.main_loop_serial

@@ -627,6 +627,101 @@ fn native_collision_actor(
 }
 
 #[test]
+fn live_battle_floor_mode_probes_above_terrain_and_publishes_complete_native_state()
+-> io::Result<()> {
+    use crate::world::fall_ground::{BackgroundPayload, BackgroundWrite, NativeHeight};
+    #[derive(Default)]
+    struct Ground {
+        casts: Vec<[f32; 3]>,
+    }
+    impl EventAssets for Ground {
+        fn prepared_ground_admission(
+            &mut self,
+            binding: crate::world::fall_ground::GroundBinding,
+        ) -> io::Result<crate::world::fall_ground::GroundAdmission> {
+            Ok(crate::world::fall_ground::GroundAdmission::Enabled {
+                resource: binding.resource.unwrap(),
+                geometry_digest: [7; 32],
+            })
+        }
+        fn native_ground_height(
+            &mut self,
+            _: Option<u32>,
+            point: [f32; 3],
+        ) -> io::Result<Option<NativeHeight>> {
+            self.casts.push(point);
+            // A native normal surface may lie up to250 above queryY=Y-28.
+            let mut payload = BackgroundPayload::reset(point[1] - 28.0 > 250.0);
+            if payload.accepted() {
+                payload.words_1430_145f[0] = 0x0300_0001;
+                payload.words_1430_145f[7] = 0x1234_5678;
+            }
+            Ok(Some(NativeHeight {
+                // Native normal-query miss preserves the supplied Y.
+                height: if payload.accepted() { 0.0 } else { point[1] },
+                cache_write: BackgroundWrite::Replace(payload),
+                source: None,
+            }))
+        }
+    }
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let resource = crate::world::MapResource {
+        map: 241,
+        serial: 1,
+        disk: None,
+    };
+    world.map.displayed = Some(241);
+    world.map.slots = crate::background::BackgroundSlots::from_slots(std::array::from_fn(|slot| {
+        crate::background::BackgroundSlot {
+            map: if slot == 0 { 241 } else { 0 },
+            status: if slot == 0 { 0x40 } else { 0 },
+            flags: 0,
+            resource: (slot == 0).then_some(resource),
+        }
+    }));
+    let actor = native_collision_actor(&mut world, 1008, 12.0, 0)?;
+    {
+        let actor = world.actors.get_mut(actor).unwrap();
+        actor.placement.position.y = 300.0;
+        actor.floor.attribute = 2;
+        actor.floor.landscape_follow = true;
+        actor.animation.root_delta = [0.0; 3];
+    }
+    let mut field = Ground::default();
+    world.floor_stage_selected_mode(
+        &mut field,
+        1.0,
+        Some(actor),
+        &mut CollisionFrame::default(),
+        false,
+    )?;
+    assert_eq!(
+        world.actors.get(actor).unwrap().animation.root_delta[1],
+        0.0
+    );
+    assert!(field.casts.iter().all(|point| point[1] == 300.0));
+    let mut battle = Ground::default();
+    world.floor_stage_selected_mode(
+        &mut battle,
+        1.0,
+        Some(actor),
+        &mut CollisionFrame::default(),
+        true,
+    )?;
+    let actor = world.actors.get(actor).unwrap();
+    assert_eq!(battle.casts, [[12.0, 100.0, 0.0]]);
+    assert_eq!(actor.animation.root_delta[1], -300.0);
+    assert_eq!(actor.floor.previous_velocity[1], -300.0);
+    assert_eq!(actor.floor.battle.accepted.payload[7], 0x1234_5678);
+    assert_eq!(actor.floor.group, 3);
+    assert_eq!(
+        world.background_query.payload.unwrap().words_1430_145f[7],
+        0x1234_5678
+    );
+    Ok(())
+}
+
+#[test]
 fn collision_first_setting_precedes_null_class_but_clears_only_present_touched_rows()
 -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());

@@ -19,6 +19,18 @@ pub struct AnimationScript {
 }
 
 impl AnimationScript {
+    /// The retained private EVD block currently owned by this animation.
+    #[must_use]
+    pub fn current_slot(&self) -> Option<&ScriptSlot> {
+        self.slot.as_ref()
+    }
+
+    /// Native private-script frame gate, independent of the model counter.
+    #[must_use]
+    pub fn next_frame(&self) -> i32 {
+        self.next_frame
+    }
+
     pub(crate) fn requires_stop_interpreter(&self) -> bool {
         self.cleanup_slot.is_some()
             || self.slot.as_ref().is_some_and(|slot| {
@@ -32,6 +44,46 @@ impl AnimationScript {
             .and_then(|slot| slot.payload.as_ref())
             .map_or(0, |bytes| bytes.len())
     }
+}
+
+/// USA28C1F0 stops the outgoing private SCR_DATA before ChangeAnimation_sub
+/// publishes the incoming controller. Unlike StopAnimation, this preserves
+/// the motion owner and queued requests; cleanup commands own any changes.
+pub(crate) fn stop_private(
+    world: &mut World,
+    assets: &mut dyn EventAssets,
+    interpreter: &mut Interpreter,
+    id: ActorId,
+) -> io::Result<()> {
+    let Some(actor) = world.actors.get_mut(id) else {
+        return Ok(());
+    };
+    let recursive = actor.animation.script.cleanup_slot;
+    if let Some(index) = recursive {
+        interpreter.stop_script_slot(&mut WorldHost { world, assets }, index)?;
+    } else {
+        let mut state = std::mem::take(&mut world.actors.get_mut(id).unwrap().animation.script);
+        let result = if let Some(slot) = state.slot.as_mut() {
+            world
+                .actors
+                .get_mut(id)
+                .unwrap()
+                .animation
+                .script
+                .cleanup_slot = Some(interpreter.slots().len());
+            interpreter.stop_external(&mut WorldHost { world, assets }, slot)
+        } else {
+            Ok(())
+        };
+        if result.is_ok() {
+            state.next_frame = i32::MAX;
+        }
+        if let Some(actor) = world.actors.get_mut(id) {
+            actor.animation.script = state;
+        }
+        result?;
+    }
+    Ok(())
 }
 
 pub(crate) fn stop_current(
@@ -50,29 +102,8 @@ pub(crate) fn stop_current(
         return Ok(world.animation.stop_animation(&mut world.actors, id));
     }
     actor.anim.clear_stop_ring();
-    let recursive = actor.animation.script.cleanup_slot;
     crate::animation_driver::AnimationDriver::stop_clone_controllers(&mut world.actors, id, false);
-    if let Some(index) = recursive {
-        interpreter.stop_script_slot(&mut WorldHost { world, assets }, index)?;
-    } else {
-        let mut state = std::mem::take(&mut world.actors.get_mut(id).unwrap().animation.script);
-        let result = if let Some(slot) = state.slot.as_mut() {
-            world
-                .actors
-                .get_mut(id)
-                .unwrap()
-                .animation
-                .script
-                .cleanup_slot = Some(interpreter.slots().len());
-            interpreter.stop_external(&mut WorldHost { world, assets }, slot)
-        } else {
-            Ok(())
-        };
-        if let Some(actor) = world.actors.get_mut(id) {
-            actor.animation.script = state;
-        }
-        result?;
-    }
+    stop_private(world, assets, interpreter, id)?;
     // Cleanup may destroy the actor; never address a replacement generation.
     if let Some(actor) = world.actors.get_mut(id) {
         if let Some(block) = actor.anim.running()
@@ -369,3 +400,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../tests/unit/animation_script/frame_control_tests.rs"]
 mod frame_control_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/animation_script/switch_cleanup_tests.rs"]
+mod switch_cleanup_tests;

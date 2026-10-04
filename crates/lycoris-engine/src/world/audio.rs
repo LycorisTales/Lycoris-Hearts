@@ -9,6 +9,13 @@ pub const VOICE_KIND: u32 = 3;
 
 pub const EVENT_SE_KIND: u32 = 5;
 
+fn fold_sound_bank_request(word: &mut dyn FnMut(u32), request: SoundBankRequest) {
+    word(request.slot as u32);
+    word(request.alias);
+    word(request.serial as u32);
+    word((request.serial >> 32) as u32);
+}
+
 // ---------------------------------------------------------------------------
 // Requests
 // ---------------------------------------------------------------------------
@@ -33,6 +40,8 @@ pub struct SpatialVolume {
     pub token: u64,
     pub left: i16,
     pub right: i16,
+    /// Native bound-source send, including Csd's bit7 lock.
+    pub reverb: u8,
 }
 
 /// The three schedules a published request belongs to, for the per-family
@@ -87,6 +96,9 @@ pub enum AudioRequestKind {
     SeStack {
         pushed: bool,
         fade: u32,
+    },
+    Room {
+        room: u8,
     },
 
     LoadBank {
@@ -150,7 +162,8 @@ impl AudioRequestKind {
             Self::SePlay { .. }
             | Self::SeStop { .. }
             | Self::SeSpatial(_)
-            | Self::SeStack { .. } => AudioFamily::Se,
+            | Self::SeStack { .. }
+            | Self::Room { .. } => AudioFamily::Se,
             Self::LoadBank { .. } | Self::VoiceBase { .. } => AudioFamily::Residency,
             Self::BgmSet { .. }
             | Self::BgmPlay { .. }
@@ -167,6 +180,7 @@ impl AudioRequestKind {
             Self::SePlay { .. } => 0x75,
             Self::SeSpatial(_) | Self::SeStack { .. } => return None,
             Self::SeStop { .. } => 0x76,
+            Self::Room { .. } => 0x78,
             Self::LoadBank { .. } | Self::VoiceBase { .. } => 0x74,
             Self::BgmSet { .. } => 0x70,
             Self::BgmPlay { .. } => 0x71,
@@ -273,6 +287,10 @@ impl AudioPublication {
                         word((v.token >> 32) as u32);
                         word(v.left as u32);
                         word(v.right as u32);
+                        if v.reverb != 0 {
+                            word(0x5256_4552);
+                            word(u32::from(v.reverb));
+                        }
                     }
                     fold_params(word, params);
                 }
@@ -281,11 +299,19 @@ impl AudioPublication {
                     word((v.token >> 32) as u32);
                     word(v.left as u32);
                     word(v.right as u32);
+                    if v.reverb != 0 {
+                        word(0x5256_4552);
+                        word(u32::from(v.reverb));
+                    }
                 }
                 AudioRequestKind::SeStack { pushed, fade } => {
                     word(11);
                     word(u32::from(pushed));
                     word(fade);
+                }
+                AudioRequestKind::Room { room } => {
+                    word(12);
+                    word(u32::from(room));
                 }
                 AudioRequestKind::SeStop { key, mask, fade } => {
                     word(1);
@@ -586,7 +612,14 @@ pub fn decode(command: &DecodedCommand, identity: ScriptIdentity) -> Decoded {
                 fade: word0 & 0xffff,
             }])
         }
-        opcode @ 0x78..=0x7a => Decoded::Positional { opcode },
+        0x78 => Decoded::Requests(vec![AudioRequestKind::Room {
+            room: argument & 15,
+        }]),
+        0x7a => Decoded::Requests(vec![AudioRequestKind::SeStack {
+            pushed: argument & 1 == 0,
+            fade: 12,
+        }]),
+        0x79 => Decoded::Positional { opcode: 0x79 },
         opcode => Decoded::Unowned { opcode },
     }
 }
@@ -731,6 +764,69 @@ impl VoiceLength {
 /// checkpoint and excludes device queues; every field here is a request-side
 /// or channel-side position, and none of them is a sample the device holds.
 /// Checkpoints clone positional emitter bindings along with channel state.
+/// One native SE source request. The serial identifies its exact retained
+/// incarnation; completion of an older load cannot release a later wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoundBankRequest {
+    /// Resident banks1..7, map bank8, event SE selector9 (physical bank1).
+    pub slot: i32,
+    pub alias: u32,
+    pub serial: u64,
+}
+
+impl SoundBankRequest {
+    /// CRadiSound::LoadBattleVoiceFile selects sound kind4 for its seventh
+    /// bank and kind0 for the others; LoadEventSeFile selects kind5.
+    pub const fn kind(self) -> u8 {
+        match self.slot {
+            7 => 4,
+            8 | 9 => EVENT_SE_KIND as u8,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoundBankSource {
+    pub request: SoundBankRequest,
+    pub content_digest: [u8; 32],
+    pub bytes: u64,
+    pub sequence_count: Option<u32>,
+}
+
+/// Native AttachData_Main member9. None at the provider boundary means no
+/// qualified answer; Absent is a proved missing Kods member, never a decode
+/// failure. Only immutable metadata crosses into World.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapSoundBank {
+    Absent,
+    Bank {
+        content_digest: [u8; 32],
+        bytes: u64,
+        sequence_count: u32,
+    },
+}
+
+impl MapSoundBank {
+    pub fn validate(self) -> io::Result<()> {
+        if let Self::Bank {
+            bytes,
+            sequence_count,
+            ..
+        } = self
+            && (bytes == 0
+                || bytes > crate::native_sound::SOUND_BANK_LIMIT as u64
+                || sequence_count > lycoris_formats::seqw::MAX_SEQUENCE_IDS as u32)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "map sound member9 exceeds its bounds",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AudioState {
     pub requests_seen: u64,
@@ -752,6 +848,18 @@ pub struct AudioState {
 
     pub event_bank_alias: Option<u32>,
     pub battle_bank_aliases: [Option<u32>; 7],
+    /// CRadiSound+A0[7], including event SE in its first row. These are source
+    /// preparation waits, released only by an exact provider completion.
+    pub pending_battle_banks: [Option<SoundBankRequest>; 7],
+    pub pending_event_bank: Option<SoundBankRequest>,
+    pub prepared_battle_banks: [Option<SoundBankSource>; 7],
+    pub prepared_event_bank: Option<SoundBankSource>,
+    /// AttachData_Main writes D8=1/DC=body only when no map bank is pending.
+    /// The exact source receipt clears it; an absent later member preserves
+    /// the currently loaded bank8. The counter survives native Reset.
+    pub map_bank_serial: u64,
+    pub pending_map_bank: Option<SoundBankSource>,
+    pub prepared_map_bank: Option<SoundBankSource>,
 
     pub voice_key: u32,
     pub voice: VoiceChannelState,
@@ -778,12 +886,184 @@ pub struct AudioState {
     /// None is the explicit compatibility path for providers without native
     /// source qualification. Only this retained owner may answer wait13.
     pub native_bgm: Option<crate::bgm_control::BgmController>,
+    pub native_sound_error: Option<String>,
     pub spatial: super::spatial_audio::State,
 }
 
 impl AudioState {
+    pub fn pending_sound_banks(&self) -> impl Iterator<Item = SoundBankRequest> + '_ {
+        self.pending_battle_banks
+            .iter()
+            .copied()
+            .flatten()
+            .chain(self.pending_event_bank)
+    }
+
+    /// Supply the qualified immutable SE bank after the provider has checked
+    /// its disk-index source and sequence data outside the engine Run.
+    pub fn admit_sound_bank(
+        &mut self,
+        request: SoundBankRequest,
+        content_digest: [u8; 32],
+        bytes: u64,
+    ) -> bool {
+        self.admit_sound_bank_with_count(request, content_digest, bytes, None)
+    }
+
+    pub fn admit_sound_bank_with_count(
+        &mut self,
+        request: SoundBankRequest,
+        content_digest: [u8; 32],
+        bytes: u64,
+        sequence_count: Option<u32>,
+    ) -> bool {
+        let (pending, prepared) = match request.slot {
+            1..=7 => (
+                &mut self.pending_battle_banks[(request.slot - 1) as usize],
+                &mut self.prepared_battle_banks[(request.slot - 1) as usize],
+            ),
+            9 => (&mut self.pending_event_bank, &mut self.prepared_event_bank),
+            _ => return false,
+        };
+        if *pending != Some(request) {
+            return false;
+        }
+        let source = Some(SoundBankSource {
+            request,
+            content_digest,
+            bytes,
+            sequence_count,
+        });
+        *prepared = source;
+        *pending = None;
+        if request.slot == 9
+            && self
+                .native_bgm
+                .as_ref()
+                .is_some_and(|owner| owner.has_native_sound())
+        {
+            // USA2DE6F4: event data owns the first of the same seven file rows.
+            self.prepared_battle_banks[0] = source;
+            self.battle_bank_aliases[0] = Some(request.alias);
+        }
+        true
+    }
+
+    /// Release of a source also invalidates its outstanding completion.
+    pub fn unload_sound_bank(&mut self, slot: i32) -> bool {
+        if matches!(slot, 1 | 9)
+            && self
+                .native_bgm
+                .as_ref()
+                .is_some_and(|owner| owner.has_native_sound())
+        {
+            self.event_bank_alias = None;
+            self.pending_event_bank = None;
+            self.prepared_event_bank = None;
+            self.battle_bank_aliases[0] = None;
+            self.pending_battle_banks[0] = None;
+            self.prepared_battle_banks[0] = None;
+            return true;
+        }
+        match slot {
+            1..=7 => {
+                let index = (slot - 1) as usize;
+                self.battle_bank_aliases[index] = None;
+                self.pending_battle_banks[index] = None;
+                self.prepared_battle_banks[index] = None;
+            }
+            9 => {
+                self.event_bank_alias = None;
+                self.pending_event_bank = None;
+                self.prepared_event_bank = None;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn sound_bank_loading(&self) -> bool {
+        self.pending_map_bank.is_some()
+            || self.pending_event_bank.is_some()
+            || self.pending_battle_banks.iter().any(Option::is_some)
+    }
+
+    pub fn queue_map_sound_bank(&mut self, map: u32, member: MapSoundBank) -> io::Result<bool> {
+        member.validate()?;
+        let MapSoundBank::Bank {
+            content_digest,
+            bytes,
+            sequence_count,
+        } = member
+        else {
+            return Ok(false);
+        };
+        if self.pending_map_bank.is_some() {
+            return Ok(false); // USA275E30/27603C preserves the prior DC owner.
+        }
+        let serial = self
+            .map_bank_serial
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("map sound bank incarnation overflow"))?;
+        self.map_bank_serial = serial;
+        self.pending_map_bank = Some(SoundBankSource {
+            request: SoundBankRequest {
+                slot: 8,
+                alias: map,
+                serial,
+            },
+            content_digest,
+            bytes,
+            sequence_count: Some(sequence_count),
+        });
+        Ok(true)
+    }
+
+    pub fn complete_map_sound_bank(&mut self, load: crate::native_sound::NativeBankLoad) -> bool {
+        let Some(source) = self.pending_map_bank else {
+            return false;
+        };
+        if load.slot != 8
+            || load.kind != source.request.kind()
+            || load.alias != source.request.alias
+            || load.request != source.request.serial
+            || load.content_sha256 != source.content_digest
+        {
+            return false;
+        }
+        self.pending_map_bank = None;
+        self.prepared_map_bank = Some(source);
+        true
+    }
+
     /// Fold the whole logical state into a snapshot digest.
     pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
+        if self.map_bank_serial != 0 {
+            word(0x4D41_5042);
+            word(self.map_bank_serial as u32);
+            word((self.map_bank_serial >> 32) as u32);
+            for source in [self.pending_map_bank, self.prepared_map_bank] {
+                word(u32::from(source.is_some()));
+                if let Some(source) = source {
+                    fold_sound_bank_request(word, source.request);
+                    word(source.bytes as u32);
+                    word((source.bytes >> 32) as u32);
+                    word(source.sequence_count.unwrap_or(u32::MAX));
+                    for bytes in source.content_digest.as_chunks::<4>().0 {
+                        word(u32::from_le_bytes(*bytes));
+                    }
+                }
+            }
+        }
+        if let Some(error) = &self.native_sound_error {
+            word(0x534e_4445);
+            for part in lycoris_formats::sac::work::hash(error.as_bytes())
+                .as_chunks::<4>()
+                .0
+            {
+                word(u32::from_le_bytes(*part));
+            }
+        }
         for value in [
             self.requests_seen,
             self.unresolved_commands,
@@ -818,6 +1098,38 @@ impl AudioState {
             word(0x4241_4e4b);
             for alias in self.battle_bank_aliases {
                 word(alias.unwrap_or(u32::MAX));
+            }
+        }
+        // Leave the pre-existing idle audio digest unchanged. Once a bank
+        // participates, its complete readiness/source evidence is retained.
+        if self.sound_bank_loading()
+            || self.prepared_event_bank.is_some()
+            || self.prepared_battle_banks.iter().any(Option::is_some)
+        {
+            word(0x5345_424B);
+            for (pending, prepared) in self
+                .pending_battle_banks
+                .iter()
+                .zip(&self.prepared_battle_banks)
+                .chain(std::iter::once((
+                    &self.pending_event_bank,
+                    &self.prepared_event_bank,
+                )))
+            {
+                word(u32::from(pending.is_some()));
+                if let Some(request) = pending {
+                    fold_sound_bank_request(word, *request);
+                }
+                word(u32::from(prepared.is_some()));
+                if let Some(source) = prepared {
+                    fold_sound_bank_request(word, source.request);
+                    word(source.bytes as u32);
+                    word((source.bytes >> 32) as u32);
+                    word(source.sequence_count.unwrap_or(u32::MAX));
+                    for bytes in source.content_digest.as_chunks::<4>().0 {
+                        word(u32::from_le_bytes(*bytes));
+                    }
+                }
             }
         }
         word(self.voice_key);
@@ -881,7 +1193,9 @@ impl AudioState {
                 self.se_plays = self.se_plays.saturating_add(1);
                 true
             }
-            AudioRequestKind::SeSpatial(_) | AudioRequestKind::SeStack { .. } => true,
+            AudioRequestKind::SeSpatial(_)
+            | AudioRequestKind::SeStack { .. }
+            | AudioRequestKind::Room { .. } => true,
             AudioRequestKind::SeStop { .. } => {
                 self.se_stops = self.se_stops.saturating_add(1);
                 true
@@ -890,11 +1204,35 @@ impl AudioState {
                 self.bank_loads = self.bank_loads.saturating_add(1);
                 match slot {
                     1..=7 => {
-                        self.battle_bank_aliases[(slot - 1) as usize] = Some(alias);
+                        let index = (slot - 1) as usize;
+                        if self.battle_bank_aliases[index] == Some(alias) {
+                            return true;
+                        }
+                        // USA2DE7A0 refuses replacement of a pending native
+                        // load; an equal alias returns before this predicate.
+                        if self.pending_battle_banks[index].is_some() {
+                            return false;
+                        }
+                        self.battle_bank_aliases[index] = Some(alias);
+                        self.prepared_battle_banks[index] = None;
+                        self.pending_battle_banks[index] = Some(SoundBankRequest {
+                            slot,
+                            alias,
+                            serial: self.bank_loads,
+                        });
                         true
                     }
                     9 => {
+                        if self.event_bank_alias == Some(alias) {
+                            return true;
+                        }
                         self.event_bank_alias = Some(alias);
+                        self.prepared_event_bank = None;
+                        self.pending_event_bank = Some(SoundBankRequest {
+                            slot,
+                            alias,
+                            serial: self.bank_loads,
+                        });
                         true
                     }
                     _ => false,
@@ -1049,6 +1387,51 @@ pub struct VoiceChannel<'a> {
 impl VoiceChannel<'_> {
     fn publish(&mut self, kind: AudioRequestKind) {
         let order = self.requests.len();
+        if let AudioRequestKind::Voice {
+            alias, key, params, ..
+        } = kind
+            && let Some(owner) = self
+                .state
+                .native_bgm
+                .as_mut()
+                .filter(|owner| owner.has_native_sound())
+        {
+            let result = u32::try_from(order)
+                .ok()
+                .filter(|order| *order < u32::MAX)
+                .and_then(|order| {
+                    self.tick
+                        .checked_mul(1u64 << 32)
+                        .and_then(|tick| tick.checked_add(u64::from(order) + 1))
+                        .map(|serial| (order, serial))
+                })
+                .ok_or_else(|| "native voice producer identity overflow".to_owned())
+                .and_then(|(order, serial)| {
+                    owner
+                        .request_se(
+                            crate::native_sound::NativeSePlay {
+                                bank: -1,
+                                id: alias,
+                                packed: key,
+                                positional: false,
+                                spatial: None,
+                                params,
+                                reverb: 0,
+                            },
+                            crate::bgm_control::BgmOrigin {
+                                session: 1,
+                                tick: self.tick,
+                                order,
+                                serial,
+                            },
+                        )
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                });
+            if let Err(error) = result {
+                self.state.native_sound_error = Some(error);
+            }
+        }
         self.state.apply(&kind);
         self.state.requests_seen = self.state.requests_seen.saturating_add(1);
         self.state.last_request_tick = Some(self.tick);
@@ -1235,3 +1618,7 @@ pub type VoiceLengthResult = io::Result<Option<VoiceLength>>;
 #[cfg(test)]
 #[path = "../../tests/unit/world/audio/lip_tests.rs"]
 mod lip_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/audio/bank_readiness_tests.rs"]
+mod bank_readiness_tests;

@@ -75,6 +75,7 @@ fn the_run_order_is_explicit_and_publication_is_last() -> io::Result<()> {
         RUN_ORDER,
         [
             RunPhase::Sync,
+            RunPhase::BattleScene,
             RunPhase::EquipmentEffects,
             RunPhase::Script,
             RunPhase::Background,
@@ -85,12 +86,17 @@ fn the_run_order_is_explicit_and_publication_is_last() -> io::Result<()> {
             RunPhase::Fade,
             RunPhase::Sound,
             RunPhase::ModelResources,
+            RunPhase::BattleMain,
             RunPhase::FieldControl,
             RunPhase::Vibration,
+            RunPhase::FormationPause,
+            RunPhase::BattleVisuals,
+            RunPhase::CharacterTails,
+            RunPhase::BattleVisualTail,
             RunPhase::Publication,
         ]
     );
-    assert_eq!(RUN_ORDER.len(), 14);
+    assert_eq!(RUN_ORDER.len(), 20);
     Ok(())
 }
 
@@ -198,6 +204,8 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
         sync: 1.0,
         actors: (0..actors)
             .map(|index| ActorPresentation {
+                object_registration: 0,
+                shadows: Default::default(),
                 id: lycoris_engine::actors::ActorId {
                     index: index as u16,
                     generation: 1,
@@ -284,7 +292,10 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             unresolved_commands: 0,
         },
         map: MapPresentation {
+            renderer_constructor_flags_59d: None,
+            object_registration: 0,
             background_owner: None,
+            root_position_before_animation: None,
             environment_phases: None,
             object_display: Vec::new(),
             focus: lycoris_engine::depth_of_field::FocusDepthState::off(),
@@ -304,9 +315,13 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
         },
         fade: [None; 3],
         dissolve: None,
+        battle_in: None,
+        myopia: None,
+        battle_windows: None,
         script_sprites: Vec::new(),
         particles: lycoris_engine::session::ParticlePresentation::default(),
         sprites: Vec::new(),
+        tails: Vec::new(),
         particle_map: None,
         particle_actors: Vec::new(),
         active_slots: vec![0],
@@ -1102,24 +1117,17 @@ fn the_stand_position_source_needs_the_displayed_maps_table() -> io::Result<()> 
 }
 
 #[test]
-fn command_e0_attaches_a_life_flag_and_honours_its_guard() -> io::Result<()> {
+fn command_e0_without_field_class_two_is_a_completed_no_op() -> io::Result<()> {
     let mut words = vec![0, 0];
     words.extend(command(0xe0, 0x01, &[selector(1061, 0), 42]));
-    // Flag zero is refused by the guard.
+    // NULL class2 skips Attach entirely, including its flag-zero guard.
     words.extend(command(0xe0, 0x01, &[selector(1062, 0), 0]));
     words.extend(command(0x00, 0, &[]));
     let mut session = session(evd(&words))?;
     session.advance(2)?;
-    assert_eq!(session.world().chara_put.len(), 1);
-    let record = session
-        .world()
-        .chara_put
-        .first()
-        .ok_or_else(|| io::Error::other("no record"))?;
-    assert_eq!(record.character, 1061);
-    assert_eq!(record.flag, 42);
+    assert!(session.world().chara_put.is_empty());
     assert!(
-        session
+        !session
             .diagnostics()
             .iter()
             .any(|event| event.code == "session.charaput.refused")
@@ -2103,6 +2111,8 @@ fn persistent_object_colour_changes_snapshot_digest_and_heap_accounting() {
         },
         name: [0; 16],
         value: [1.0; 4],
+        value_written: true,
+        persistence_flags_59d: None,
     }]);
     assert!(snapshot.bytes() >= bytes + std::mem::size_of::<PublishedObjectColour>());
     assert_ne!(snapshot.digest(), empty);

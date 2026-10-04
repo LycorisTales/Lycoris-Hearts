@@ -16,6 +16,7 @@ fn source_request() -> io::Result<PlayRequest> {
         .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH original USA source required"))?;
     Ok(PlayRequest {
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: false,
         voice_source_2: None,
         primary_voice_source: None,

@@ -99,7 +99,12 @@ fn session(motion: Motion, runs: usize) -> io::Result<PlaybackSession> {
     }
     words.extend(command(0x00, 0, &[]));
     let mut options = common::session_options();
-    options.policy = PlaybackPolicy::default();
+    // The declared actor owns this fixture's sampled page; an entry hero would
+    // add an independent renderer-state publication before that page.
+    options.policy = PlaybackPolicy {
+        hero_loaded_at_entry: false,
+        ..PlaybackPolicy::default()
+    };
     PlaybackSession::start(
         prepared(evd(&words)),
         Box::new(TestAssets {

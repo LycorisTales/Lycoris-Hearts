@@ -410,8 +410,9 @@ fn every_integrated_family_executes_its_representative_command() -> io::Result<(
     // Movement: one allocated point and a running walk.
     assert_eq!(actor.movement.points().len(), 1);
     assert_eq!(actor.movement.state(), 1, "MoveStart armed PointMove");
-    // Chara-put: the life-flag record.
-    assert_eq!(world.chara_put.len(), 1);
+    // This script-only fixture has no native field class2. E0 completes its
+    // source NULL-manager branch without retaining a placement life binding.
+    assert!(world.chara_put.is_empty());
     // Camera: the pose the frame was built from.
     let frame = world
         .camera_system

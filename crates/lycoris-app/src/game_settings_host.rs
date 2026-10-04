@@ -134,6 +134,15 @@ impl<'a> HostEffects<'a> {
         Ok(())
     }
 
+    fn set_sound_output(&mut self, target: &SettingsBundle) -> io::Result<()> {
+        if let Some(runtime) = &self.game.runtime {
+            runtime
+                .set_sound_output(target.app.audio.output_mode.native_mode())
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
     fn set_font(&mut self, target: &SettingsBundle) -> io::Result<()> {
         #[cfg(test)]
         if let Some(result) = self.test_step(HostEffectStep::Font, target) {
@@ -221,6 +230,14 @@ impl<'a> HostEffects<'a> {
             best_effort,
             &mut errors,
         )?;
+        if force || self.game.playback_settings.audio.output_mode != target.app.audio.output_mode {
+            Self::complete_step(
+                self.set_sound_output(target),
+                "native sound output",
+                best_effort,
+                &mut errors,
+            )?;
+        }
         if force || self.game.playback_settings.dialogue_mode != target.app.dialogue_mode {
             Self::complete_step(
                 self.set_dialogue(target),
@@ -379,6 +396,12 @@ impl Game {
             .map_or(0, |runtime| runtime.game_status().tick.0)
     }
 
+    pub(super) fn native_battle_camera_available(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.game_status().native_battle_camera_mode.is_some())
+    }
+
     pub(super) fn open_settings(&mut self, caller: SettingsCaller) {
         if self.settings_session.is_some() || self.state_io.busy_for_settings() {
             return;
@@ -390,7 +413,17 @@ impl Game {
             .as_ref()
             .and_then(|runtime| runtime.game_status().native_vibration);
         let vibration_available = self.native_vibration_available();
+        let native_battle_camera_mode = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.game_status().native_battle_camera_mode);
+        let battle_camera_available = self.native_battle_camera_available();
         if let Some(service) = &mut self.settings_service {
+            service.set_capability(SettingId::BattleCamera, if battle_camera_available {
+                crate::settings_service::SettingCapability::live()
+            } else {
+                crate::settings_service::SettingCapability::unsupported("Battle Camera is available while a game with native configuration is active.")
+            });
             service.set_capability(SettingId::Vibration, if vibration_available {
                 crate::settings_service::SettingCapability::live()
             } else {
@@ -402,6 +435,12 @@ impl Game {
             return;
         };
         let mut session = service.begin_session(caller);
+        if let Some(mode) = native_battle_camera_mode {
+            session.bind_native_battle_camera(mode);
+            if let Some(runtime) = &self.runtime {
+                session.bind_native_battle_camera_epoch(runtime.epoch());
+            }
+        }
         if let Some(enabled) = native_vibration {
             session.bind_native_vibration(enabled);
         }
@@ -782,7 +821,7 @@ impl Game {
                 .filter(|runtime| runtime.epoch() == epoch)
                 .ok_or_else(|| "The camp settings caller is no longer available.".to_owned())
                 .and_then(|runtime| {
-                    runtime.complete_settings_with_vibration(
+                    runtime.complete_settings_with_native_options(
                         request,
                         match self.settings_close_intent {
                             CloseIntent::End => {
@@ -805,7 +844,50 @@ impl Game {
                         } else {
                             None
                         },
+                        // Save has already refreshed the host draft baseline. Compare
+                        // with the opening native value, including Back -> Save.
+                        self.settings_session
+                            .as_ref()
+                            .filter(|session| session.native_battle_camera_changed())
+                            .map(|session| session.draft.game.battle_camera_homing),
                     )
+                });
+            match result {
+                Ok(reply) => self.settings_completion = Some((outcome, reply)),
+                Err(error) => {
+                    self.native_settings.cancel_close();
+                    if let Some(session) = &mut self.settings_session {
+                        session.error = error;
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(homing) = self
+            .settings_session
+            .as_ref()
+            .filter(|session| session.native_battle_camera_changed())
+            .map(|session| session.draft.game.battle_camera_homing)
+        {
+            // F1 has no Camp request. Queue the same native config write as
+            // a replayable Sync input and wait for its epoch-qualified acceptance.
+            if self.settings_completion.is_some() {
+                return;
+            }
+            let epoch = self
+                .settings_session
+                .as_ref()
+                .and_then(|session| session.native_battle_camera_epoch());
+            let result = self
+                .runtime
+                .as_ref()
+                .zip(epoch)
+                .filter(|(runtime, epoch)| runtime.epoch() == *epoch)
+                .ok_or_else(|| "The settings game is no longer available.".to_owned())
+                .and_then(|(runtime, epoch)| {
+                    runtime
+                        .set_battle_camera_homing(epoch, homing)
+                        .map_err(|error| error.to_string())
                 });
             match result {
                 Ok(reply) => self.settings_completion = Some((outcome, reply)),
@@ -966,13 +1048,16 @@ impl Game {
                     Ok(result) => Some(result),
                     Err(TryRecvError::Empty) => None,
                     Err(TryRecvError::Disconnected) => {
-                        Some(Err("The camp settings completion channel closed.".into()))
+                        Some(Err("The settings completion channel closed.".into()))
                     }
                 });
         if let Some(result) = completion {
             let (outcome, _) = self.settings_completion.take().unwrap();
             match result {
                 Ok(()) => {
+                    if let Some(session) = &mut self.settings_session {
+                        session.acknowledge_native_battle_camera();
+                    }
                     self.completed_camp_settings = self
                         .camp_settings_request
                         .take()

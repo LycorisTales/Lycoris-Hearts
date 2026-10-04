@@ -97,7 +97,7 @@ fn simultaneous_records_keep_independent_duration_even_with_equal_masks() {
     let mut world = preview(2);
     let mut first = record(0x0008);
     let mut equal = record(0x0008);
-    let mut different = record(0x0010);
+    let mut different = record(0x0040);
     world.set_tick(10);
     for pending in [&mut first, &mut equal, &mut different] {
         assert_eq!(check(&mut world, pending), Some(true));
@@ -132,7 +132,7 @@ fn simultaneous_records_keep_independent_duration_even_with_equal_masks() {
             .iter()
             .map(|row| row.flags)
             .collect::<Vec<_>>(),
-        vec![0x0008, 0x0008, 0x0010]
+        vec![0x0008, 0x0008, 0x0040]
     );
 
     // A later record with the same mask starts its own clock and account row.

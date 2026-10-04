@@ -2,15 +2,62 @@
 #[path = "../tests/unit/world/accuracy_reaudit_tests.rs"]
 mod accuracy_reaudit_tests;
 pub(crate) mod action_files;
+mod actor_attribute_setup;
 mod actor_interaction;
 mod animation_detach;
 pub mod application;
+pub mod application_reset;
 mod application_runtime;
 pub mod audio;
 mod auto_rate_colour;
 mod auto_rate_scale;
 pub mod background_global;
+pub mod background_vibration;
+pub mod battle_actors;
+mod battle_ai;
+mod battle_ailment_visuals;
+mod battle_ailments;
+#[cfg(test)]
+#[path = "../tests/unit/world/battle_chara_getters.rs"]
+mod battle_chara_getters;
+mod battle_control;
+mod battle_conversation;
+mod battle_countdown;
+pub(crate) mod battle_creation;
+pub mod battle_effects;
+#[cfg(test)]
+#[path = "../tests/unit/world/battle_encounter_parameter_getters.rs"]
+mod battle_encounter_parameter_getters;
+pub mod battle_field_return;
+mod battle_formation;
+mod battle_formation_navigation;
+pub mod battle_geometry;
+mod battle_ground_effects;
+mod battle_lifecycle;
+#[cfg(test)]
+#[path = "../tests/unit/world/battle_magic_parameter_getters.rs"]
+mod battle_magic_parameter_getters;
+#[cfg(test)]
+#[path = "../tests/unit/world/battle_motion_condition_getters.rs"]
+mod battle_motion_condition_getters;
+mod battle_myopia;
+mod battle_owner_state;
+mod battle_presentation;
+mod battle_results;
+#[cfg(test)]
+#[path = "../tests/unit/world/battle_retained_digest_tests.rs"]
+mod battle_retained_digest_tests;
+mod battle_reward_results;
+pub mod battle_runtime;
+mod battle_script;
+#[cfg(test)]
+#[path = "../tests/unit/world/battle_status_parameter_getters.rs"]
+mod battle_status_parameter_getters;
+pub mod battle_tactics;
+mod battle_tactics_execution;
 pub mod battle_transition;
+pub(crate) mod battle_visual_effects;
+mod battle_window_frame;
 mod bustup_anchor;
 pub mod camera;
 pub mod camp_camera;
@@ -55,6 +102,7 @@ pub mod game_mode;
 pub mod global_visual;
 pub mod ground;
 mod ground_effect_audio;
+mod ground_water_effects;
 pub mod item_parameters;
 mod kick_runtime;
 pub mod line_of_sight;
@@ -67,16 +115,20 @@ pub mod map_change;
 pub mod map_display;
 pub mod map_object_animation;
 pub mod map_particles;
+mod map_sound;
 mod model_files;
+mod movement_connect;
 mod native_bgm;
 mod native_save;
 mod normal_save;
+pub mod object_registration;
 mod p10_digest;
 #[cfg(test)]
 #[path = "../tests/unit/world/p10_eye_rng_tests.rs"]
 mod p10_eye_rng_tests;
 pub mod packing_files;
 pub mod pad;
+mod particle_frames;
 pub mod party;
 pub mod pause;
 mod person_actors;
@@ -98,6 +150,7 @@ pub mod stages;
 mod stand_routes;
 mod status_effects;
 pub mod system_parameters;
+pub mod tail_effects;
 pub mod talk;
 pub mod talk_resources;
 pub mod triggers;
@@ -497,6 +550,17 @@ pub struct PackageFacts {
     pub present: bool,
 }
 
+/// Source-qualified SE bank completion at the preparation boundary. The
+/// immutable bytes have been read and validated; this is not a frame timer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoundBankAdmission {
+    pub content_digest: [u8; 32],
+    pub bytes: u64,
+    /// USA2DDE30/2DE860: (SEQW+0x24 - 4)/4, retained by the EE
+    /// selector before PlaySe can allocate an administration record.
+    pub sequence_count: u32,
+}
+
 /// Additional owned parsed-clip storage, separate from raw source bytes and
 /// all other provider caches. This does not claim total provider memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -519,6 +583,10 @@ pub struct ParticleCacheStats {
     pub evictable_bytes: u64,
 }
 
+/// Prepared native algorithm files, keyed by character and authored selector.
+pub type PreparedBattleAlgorithms =
+    std::collections::BTreeMap<(u16, u16), Arc<lycoris_formats::bcb::BcbFile>>;
+
 /// Everything the session must read from outside a Run.
 ///
 /// Every method returns `Ok(None)` by default: "this provider does not own
@@ -528,11 +596,68 @@ pub struct ParticleCacheStats {
 /// simulation calls these only for the small, bounded lookups a nested start
 /// and a character creation need.
 pub trait EventAssets {
+    /// Validate the native disc205 face archive outside the simulation Run.
+    fn prepare_battle_face_icons(&mut self) -> io::Result<Option<[u8; 32]>> {
+        Ok(None)
+    }
+    fn prepare_sound_bank(
+        &mut self,
+        _kind: u8,
+        _alias: u32,
+    ) -> io::Result<Option<SoundBankAdmission>> {
+        Ok(None)
+    }
+    /// Immutable bank preparation outside Run for the admitted Csd/Csm work.
+    fn prepare_native_sound_bank(
+        &mut self,
+        _slot: i32,
+        _kind: u8,
+        _alias: u32,
+    ) -> io::Result<Option<crate::native_sound::NativeSoundBankAdmission>> {
+        Ok(None)
+    }
+
+    /// Host-side admission of selected combat model chains and their RCAD
+    /// facts, before native model development/attachment executes in Run.
+    fn prepare_battle_character_models(&mut self, _models: &[(u16, u8)]) -> io::Result<()> {
+        Ok(())
+    }
+    /// Pure Kods second-table metadata lookup after character preparation.
+    fn prepared_character_file_alias(
+        &mut self,
+        _character: u16,
+        _kind: u8,
+        _list: u16,
+    ) -> io::Result<Option<u16>> {
+        Ok(None)
+    }
+    /// Complete immutable battle tables, prepared before the next Run. Runtime
+    /// stat and attack lookups never perform disc reads or decompression.
+    fn prepare_battle_tables(
+        &mut self,
+    ) -> io::Result<Option<Arc<crate::combat::assets::BattleSourceTables>>> {
+        Ok(None)
+    }
+
+    /// Prepare every authored algorithm list for the requested character
+    /// archives, including selector zero and its possible BctChoice targets.
+    fn prepare_battle_algorithms(
+        &mut self,
+        _characters: &[u16],
+    ) -> io::Result<Option<PreparedBattleAlgorithms>> {
+        Ok(None)
+    }
+
     /// Pure prepared root-member7 answer; None means provider has no owner.
     fn prepared_map_vibration(
         &mut self,
         _map: u32,
     ) -> io::Result<Option<vibration::PreparedVibMember>> {
+        Ok(None)
+    }
+    /// Pure member9 metadata, prepared with the actual map archive. Absent
+    /// and failed/unprepared are distinct; this callback performs no I/O.
+    fn prepared_map_sound_bank(&mut self, _map: u32) -> io::Result<Option<audio::MapSoundBank>> {
         Ok(None)
     }
     /// Actual decoded per-script Kods allocation already supplied with member0.
@@ -625,6 +750,17 @@ pub trait EventAssets {
         Ok(None)
     }
 
+    /// Names from an already admitted in-memory camp technique archive.
+    /// This accessor must not read or size the source while Results is running.
+    fn prepared_camp_technique_names(
+        &mut self,
+        _character: u16,
+        _style: u8,
+        _weapon_class: u8,
+    ) -> io::Result<Option<std::sync::Arc<[u8]>>> {
+        Ok(None)
+    }
+
     fn equipment_skill_effects(&mut self) -> io::Result<Option<Vec<[u32; 6]>>> {
         Ok(None)
     }
@@ -692,6 +828,16 @@ pub trait EventAssets {
         _number: u8,
     ) -> io::Result<Option<application::TaskArtifact>> {
         Ok(None)
+    }
+    /// Immutable exact USA Main/step0 source receipt, prepared before Run.
+    /// It grants CPU CPersistence bootstrap only; no AA/video configuration.
+    fn persistence_main_loop_identity(&self) -> Option<[u8; 32]> {
+        None
+    }
+    /// Exact InitializeDB/MainLoop proof plus the ordinary virtual GS contract.
+    /// Native application startup installs its existing retained video owner.
+    fn native_video_main_loop_identity(&self) -> Option<[u8; 32]> {
+        None
     }
     /// Script primitive assets. Immutable decoded data is retained by checkpoints.
     fn script_texture(
@@ -1314,6 +1460,21 @@ pub trait EventAssets {
         Ok(None)
     }
 
+    /// Native SelectCamera/SetCameraTarget detach the selected node. This
+    /// supplies its current local basis and pivot, rather than a world-space
+    /// translation with the former parent already baked into it.
+    fn camera_scene_local_object(
+        &mut self,
+        map: Option<u32>,
+        selector: u8,
+        cut: u32,
+        target: bool,
+        frame: f32,
+    ) -> io::Result<Option<crate::camera_runtime::SceneObject>> {
+        let _ = (map, selector, cut, target, frame);
+        Ok(None)
+    }
+
     fn message_packet(
         &mut self,
         mode: crate::message::AttachMode,
@@ -1381,6 +1542,15 @@ pub trait EventAssets {
 
     /// Exact prepared scene-node lookup, separate from matrix sampling.
     fn background_node_exists(&mut self, _map: u32, _name: &[u8; 16]) -> io::Result<Option<bool>> {
+        Ok(None)
+    }
+
+    /// Prepared native SearchName("Root") result, including the allocation's
+    /// actual hierarchy node identity. None is unavailable source qualification.
+    fn background_root_position_target(
+        &mut self,
+        _map: u32,
+    ) -> io::Result<Option<background_vibration::RootPositionTarget>> {
         Ok(None)
     }
 
@@ -1510,6 +1680,60 @@ pub trait EventAssets {
         Ok(Vec::new())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The native SetValues boundary keeps time, mutable local fields, Euler scratch and Root publication separate."
+    )]
+    fn sample_map_particles_with_root(
+        &mut self,
+        pack: &MapParticlePack,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[map_object_animation::Frame],
+        locals: &mut Vec<lycoris_formats::ssf::TransformChannels>,
+        euler: &mut [f32; 3],
+        root: Option<background_vibration::RootPosition>,
+    ) -> io::Result<Vec<map_particles::ParticleFrame>> {
+        if root.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "background Root position has no map-particle hierarchy consumer",
+            ));
+        }
+        self.sample_map_particles(pack, frame, day, objects, locals, euler)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Camera Run adds factual camera and live-emitter inputs to the existing native SetValues boundary."
+    )]
+    fn sample_map_particles_with_camera(
+        &mut self,
+        pack: &MapParticlePack,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[map_object_animation::Frame],
+        locals: &mut Vec<lycoris_formats::ssf::TransformChannels>,
+        euler: &mut [f32; 3],
+        root: Option<background_vibration::RootPosition>,
+        camera: Option<crate::particles::frame::CameraFrame>,
+        active: &[bool],
+    ) -> io::Result<Vec<map_particles::ParticleFrame>> {
+        if camera.is_some()
+            && pack
+                .tree
+                .iter()
+                .zip(active)
+                .any(|(node, active)| *active && node.camera_frame_flags & 0x380 != 0)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "map particle camera fields have no prepared local hierarchy consumer",
+            ));
+        }
+        self.sample_map_particles_with_root(pack, frame, day, objects, locals, euler, root)
+    }
+
     fn map_wind_pack(&mut self, _map: u32) -> io::Result<Option<Arc<world_wind::MapWindPack>>> {
         Ok(None)
     }
@@ -1555,6 +1779,29 @@ pub trait EventAssets {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The native SetValues boundary keeps time, mutable local fields, Euler scratch, winds and Root publication separate."
+    )]
+    fn sample_map_wind_with_root(
+        &mut self,
+        pack: &world_wind::MapWindPack,
+        frame: Option<f32>,
+        day: f32,
+        locals: &mut Vec<lycoris_formats::ssf::TransformChannels>,
+        euler: &mut [f32; 3],
+        winds: &mut [world_wind::WorldWind],
+        root: Option<background_vibration::RootPosition>,
+    ) -> io::Result<()> {
+        if root.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "background Root position has no world-wind hierarchy consumer",
+            ));
+        }
+        self.sample_map_wind(pack, frame, day, locals, euler, winds)
+    }
+
     fn actor_particle_pack(
         &mut self,
         disk: DiskIndex,
@@ -1581,6 +1828,16 @@ pub trait EventAssets {
         selector: Option<u8>,
     ) -> io::Result<Option<Arc<crate::animation_colour::ColourModelLayout>>> {
         let _ = (disk, selector);
+        Ok(None)
+    }
+
+    /// Immutable selected-model texture handlers. Preparing this layout does
+    /// not register it: native AttachOnly supplies the live creation order.
+    fn actor_texture_database_layout(
+        &mut self,
+        _disk: DiskIndex,
+        _selector: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::tail_effects::TextureDatabaseLayout>>> {
         Ok(None)
     }
 
@@ -1840,6 +2097,7 @@ pub struct MapParticlePack {
     pub package: Arc<Vec<u8>>,
     /// Map slot-4 SAF, absent for actor packages and maps without animation.
     pub animation: Option<Arc<map_particles::PreparedAnimation>>,
+    pub camera_hierarchy: Option<Arc<map_particles::PreparedCameraHierarchy>>,
     /// FSS object order; material indices use this same order. Together nodes
     /// have no material: their owner's engine supplies every render pass.
     pub tree: Vec<crate::particles::ParticleTreeEmitter>,
@@ -1863,6 +2121,9 @@ impl MapParticlePack {
             + self.package.capacity()
             + self.animation.as_ref().map_or(0, |animation| {
                 animation.retained_bytes() + ESTIMATED_ARC_HEADER
+            })
+            + self.camera_hierarchy.as_ref().map_or(0, |hierarchy| {
+                hierarchy.retained_bytes() + ESTIMATED_ARC_HEADER
             })
             + self.source_address.capacity()
             + self.content_digest.capacity()
@@ -1921,6 +2182,29 @@ pub struct MapParticleOwner {
 }
 
 impl MapParticleOwner {
+    fn fold_camera_digest(&self, word: &mut dyn FnMut(u32)) {
+        if self.pack.camera_hierarchy.is_none() {
+            return;
+        }
+        // A partial-axis camera writer retains its unselected local axes even
+        // when an empty or stationary engine publishes no changed sprite.
+        word(0x5041_3034);
+        word(self.locals.len() as u32);
+        for local in &self.locals {
+            for value in local
+                .position
+                .into_iter()
+                .chain(local.rotation)
+                .chain(local.scale)
+            {
+                word(value.to_bits());
+            }
+        }
+        for value in self.euler {
+            word(value.to_bits());
+        }
+    }
+
     pub fn retained_bytes(&self) -> usize {
         self.pack.retained_bytes()
             + self.emitters.capacity() * std::mem::size_of::<usize>()
@@ -2089,6 +2373,15 @@ impl camera::CameraSceneSource for AssetCameraScene<'_> {
             .ok()
             .flatten()
     }
+    fn local_object(
+        &mut self,
+        name: SceneCameraName,
+    ) -> Option<crate::camera_runtime::SceneObject> {
+        self.assets
+            .camera_scene_local_object(self.map, name.selector, name.cut, name.target, self.frame)
+            .ok()
+            .flatten()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2115,6 +2408,7 @@ pub enum MapPreparation {
 #[derive(Clone)]
 pub struct MapState {
     pub background_pose: BackgroundPoseState,
+    pub background_vibration: background_vibration::BackgroundVibration,
     pub slots: BackgroundSlots<MapResource>,
     /// Map numbers the application's loading service has reported complete, in
     /// the order it reported them. Kept beside the ported slot machine rather
@@ -2151,6 +2445,8 @@ pub struct MapState {
     pub environment_colour: Option<u32>,
 
     pub animation: map_animation::MapAnimationClock,
+    /// Native SSlot+09 for slots1..3. Slot0 is `animation.halt`.
+    pub secondary_animation_halts: [u8; 3],
     pub object_animation: map_object_animation::State,
     pub object_display: map_display::State,
 
@@ -2206,6 +2502,8 @@ pub struct PendingScriptStart {
 #[derive(Debug, Clone, Default)]
 pub struct BackgroundPoseState {
     pub map: Option<u32>,
+    pub resource: Option<MapResource>,
+    pub position_before_animation: Option<background_vibration::RootPosition>,
     pub locals: Vec<lycoris_formats::ssf::TransformChannels>,
     pub euler: [f32; 3],
 }
@@ -2220,6 +2518,7 @@ impl Default for MapState {
                 resource: None,
             })),
             background_pose: BackgroundPoseState::default(),
+            background_vibration: background_vibration::BackgroundVibration::default(),
             ready_maps: Vec::new(),
             next_load_serial: 1,
             displayed: None,
@@ -2231,6 +2530,7 @@ impl Default for MapState {
             background_globals: std::collections::BTreeMap::new(),
             auto_rate: crate::auto_rate::CharaAutoRate::default(),
             animation: map_animation::MapAnimationClock::default(),
+            secondary_animation_halts: [0; 3],
             object_animation: map_object_animation::State::default(),
             object_display: map_display::State::default(),
             animation_halt_saved: None,
@@ -2565,6 +2865,8 @@ pub struct World {
     pub packing_files: packing_files::PackingFiles,
     pub character_files: crate::character_files::CharacterFiles,
     pub model_resources: crate::model_resources::ModelResources,
+    pub tails: tail_effects::TailRuntime,
+    pub object_registration: object_registration::ObjectRegistration,
     pub equipment_lists: crate::equipment_list::EquipmentSlots<ActorId>,
     pub(crate) equipment_fades: equipment_fade::EquipmentFadeState,
     pub(crate) action_bindings: std::collections::BTreeMap<ActorId, action_files::ActionBinding>,
@@ -2716,6 +3018,8 @@ pub struct World {
     pub field_party_weapon_preloads: [field_transition_runtime::PartyWeaponPreload; 5],
 
     pub chara_put: Vec<CharaPutRecord>,
+    /// Field class2 registration and prepared file182 group metadata.
+    pub chara_put_manager: chara_put_groups::FieldManager,
 
     pub slot_defaults: (u16, u16),
 
@@ -2727,6 +3031,7 @@ pub struct World {
     pub persons: crate::person::PersonManager,
     pub clock_environment: clock::TimeTransitionEnvironment,
     pub battle_transition: battle_transition::BattleTransition,
+    pub battle: battle_runtime::BattleWorld,
     pub experience: crate::experience::State,
 
     pub(crate) talk_action_running: bool,
@@ -2966,6 +3271,8 @@ impl World {
             packing_files: packing_files::PackingFiles::default(),
             character_files: crate::character_files::CharacterFiles::default(),
             model_resources: crate::model_resources::ModelResources::default(),
+            tails: tail_effects::TailRuntime::default(),
+            object_registration: object_registration::ObjectRegistration::default(),
             equipment_lists: crate::equipment_list::EquipmentSlots::default(),
             equipment_fades: equipment_fade::EquipmentFadeState::default(),
             action_bindings: std::collections::BTreeMap::new(),
@@ -3067,6 +3374,7 @@ impl World {
             field_transition_flags: Vec::new(),
             field_party_weapon_preloads: Default::default(),
             chara_put: Vec::new(),
+            chara_put_manager: Default::default(),
             slot_defaults: (0, 0),
             pending_event_value_17: None,
             pending_event_values: Vec::new(),
@@ -3074,6 +3382,7 @@ impl World {
             persons: crate::person::PersonManager::default(),
             clock_environment: Default::default(),
             battle_transition: Default::default(),
+            battle: Default::default(),
             experience: crate::experience::State::default(),
             talk_action_running: false,
             pending_rail_arm: false,
@@ -3152,8 +3461,29 @@ impl World {
 
     pub fn seeded_digest(&self, snapshot_digest: String) -> String {
         let mut ownership = lycoris_core::sha256::Sha256::new();
-        ownership.update(b"lycoris-map-ownership-v56\0");
+        ownership.update(b"lycoris-map-ownership-v57\0");
         ownership.update(snapshot_digest.as_bytes());
+        // TickSnapshot owns published draw state. Native combat decisions
+        // remain in the battle owner even before they change a draw packet:
+        // private Action/motion state, targets, AI, FinishCheck and teardown.
+        ownership.update(b"native-battle-retained-state-v1\0");
+        self.battle
+            .fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+        ownership.update(b"native-object-registration-v1\0");
+        self.object_registration
+            .fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+        ownership.update(b"native-experience-results-v1\0");
+        self.experience
+            .fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+        ownership.update(b"native-field-chara-put-manager-v1\0");
+        self.chara_put_manager
+            .fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+        ownership.update(b"native-field-life-flag-bindings-v1\0");
+        ownership.update(&self.chara_put_binding_image());
+        ownership.update(b"native-window-pad-v1\0");
+        self.messages
+            .windows
+            .fold_pad_digest(|word| ownership.update(&word.to_le_bytes()));
         if let Some(work) = &self.bgm_work {
             ownership.update(b"native-bgm-work-v1\0");
             work.fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
@@ -3168,13 +3498,37 @@ impl World {
             ownership.update(&actor.id.index.to_le_bytes());
             ownership.update(&actor.id.generation.to_le_bytes());
             actor.fold_fall_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+            actor
+                .billboards
+                .fold_particle_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+            ownership.update(b"native-script-character-array-v1\0");
+            ownership.update(&(actor.script_character_array.len() as u32).to_le_bytes());
+            for value in &actor.script_character_array {
+                ownership.update(&value.to_le_bytes());
+            }
         }
+        self.particles
+            .fold_emitter_halt_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+        self.particles
+            .fold_attenuation_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+        if let Some(owner) = &self.map_particle_owner {
+            owner.fold_camera_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+        }
+        self.faces
+            .fold_suspend_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+        self.actors
+            .fold_attachment_order_digest(&mut |bytes| ownership.update(bytes));
         ownership.update(b"background-global-owners-v1\0");
+        ownership.update(b"background-position-vibration-v1\0");
+        self.map
+            .background_vibration
+            .fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
         ownership.update(&(self.map.background_globals.len() as u32).to_le_bytes());
         for owner in self.map.background_globals.values() {
             owner.fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
         }
         ownership.update(&self.map.next_load_serial.to_le_bytes());
+        ownership.update(&self.map.secondary_animation_halts);
         for slot in self.map.slots.slots() {
             ownership.update(&slot.resource.map_or(0, |r| r.serial).to_le_bytes());
         }
@@ -3443,6 +3797,16 @@ impl World {
             base
         };
         let base = p10_digest::digest(&self.actors, base);
+        let base = if !self.tails.is_pristine() {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-native-tail-v1\0");
+            hasher.update(base.as_bytes());
+            self.tails
+                .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        } else {
+            base
+        };
         let base = {
             let mut hasher = lycoris_core::sha256::Sha256::new();
             hasher.update(b"lycoris-character-ground-history-v1\0");
@@ -3453,8 +3817,14 @@ impl World {
                 hasher.update(&[
                     actor.ground_airborne_mask,
                     actor.ground_effect_warmup,
+                    u8::from(actor.ground_navigator_pulse),
+                    u8::from(actor.ground_effect_enabled),
                     u8::from(actor.floor.touched),
                 ]);
+                hasher.update(&[u8::from(actor.ground_water.is_some())]);
+                if let Some(water) = actor.ground_water {
+                    water.fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+                }
             }
             hasher.finish_hex()
         };
@@ -3644,6 +4014,57 @@ impl World {
                 hasher.update(&actor.id.index.to_le_bytes());
                 hasher.update(&actor.id.generation.to_le_bytes());
                 hasher.update(&actor.walking_distance.to_bits().to_le_bytes());
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.actors.iter().any(|actor| {
+            actor
+                .attributes
+                .is_some_and(|facts| facts.weight_index != 0 || facts.ground_sound_flags != 0)
+        }) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-combat-rcad-weight-sound-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                if let Some(facts) = actor.attributes {
+                    hasher.update(&[1, facts.weight_index, facts.ground_sound_flags]);
+                } else {
+                    hasher.update(&[0]);
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.interaction_bounds.is_some())
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-combat-rcad-interaction-bounds-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                if let Some(bounds) = actor.interaction_bounds {
+                    hasher.update(&[1]);
+                    for lane in [
+                        bounds.radius,
+                        bounds.min_y,
+                        bounds.max_y,
+                        bounds.offset_x,
+                        bounds.offset_z,
+                    ] {
+                        hasher.update(&lane.to_bits().to_le_bytes());
+                    }
+                } else {
+                    hasher.update(&[0]);
+                }
             }
             hasher.finish_hex()
         } else {
@@ -3952,6 +4373,30 @@ impl World {
                         .animation
                         .complement
                         .fold_capture_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self
+            .actors
+            .iter()
+            .any(|actor| actor.animation.renderer_constructors.is_some())
+        {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-renderer-constructor-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                if let Some(birth) = actor.animation.renderer_constructors {
+                    for word in [
+                        u32::from(actor.id.index),
+                        actor.id.generation,
+                        u32::from(birth.flags_59d),
+                        u32::from(birth.force_shadow_volume),
+                    ] {
+                        hasher.update(&word.to_le_bytes());
+                    }
                 }
             }
             hasher.finish_hex()
@@ -4294,6 +4739,26 @@ impl World {
             ]);
             hasher.finish_hex()
         };
+        let base = if self.battle_transition.has_preparation_state() {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-battle-preparation-v1\0");
+            hasher.update(base.as_bytes());
+            self.battle_transition
+                .fold_digest(|word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.battle.runtime.is_some() {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-native-combat-v1\0");
+            hasher.update(base.as_bytes());
+            self.battle
+                .fold_digest(&mut |word| hasher.update(&word.to_le_bytes()));
+            hasher.finish_hex()
+        } else {
+            base
+        };
         let seed_fold_us = cursor.map_or(0, |started| started.elapsed().as_micros());
         cursor = probe.then(std::time::Instant::now);
         let sprites_pristine = self.script_sprites.is_pristine();
@@ -4350,6 +4815,35 @@ impl World {
                         pending.plan.group,
                         pending.request_flags,
                     ]);
+                }
+            }
+            hasher.finish_hex()
+        } else {
+            base
+        };
+        let base = if self.actors.iter().any(|actor| {
+            actor.animation.battle_pending_transition.is_some()
+                || actor.animation.battle_switch_countdown != 0
+        }) {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-native-battle-transition-v1\0");
+            hasher.update(base.as_bytes());
+            for actor in self.actors.iter() {
+                hasher.update(&actor.id.index.to_le_bytes());
+                hasher.update(&actor.id.generation.to_le_bytes());
+                hasher.update(&[
+                    actor.animation.battle_switch_countdown,
+                    u8::from(actor.animation.battle_pending_transition.is_some()),
+                ]);
+                if let Some(pending) = actor.animation.battle_pending_transition {
+                    hasher.update(&[
+                        pending.plan.row.start_motion,
+                        pending.plan.row.blend_flags,
+                        pending.plan.row.blend_frames,
+                        pending.plan.group,
+                        pending.request_flags,
+                    ]);
+                    hasher.update(&pending.plan.repeats.to_le_bytes());
                 }
             }
             hasher.finish_hex()
@@ -4487,7 +4981,7 @@ impl World {
             // the world-clock family: 0x11 push/pop, 0x12 set/get, 0x13
             // enable/select and 0xC5's day write (`world::clock`)
             || clock::owns(opcode)
-            || matches!(opcode,0x0a|0x16|0x17|0xd5|0xc0..=0xc7)
+            || matches!(opcode,0x0a|0x16|0x17|0xd0..=0xd6|0xc0..=0xc7)
             || matches!(
                 opcode,
 
@@ -4499,7 +4993,7 @@ impl World {
                 // bank/voice-base load and the two SE commands. `0x77`-`0x7B`
                 // stay reported: `0x78`/`0x79`/`0x7A` are D005 and the rest
                 // have no transcribed layout.
-                | 0x70..=0x76 | 0x79
+                | 0x70..=0x76 | 0x78..=0x7a
 
                 | 0x7c | 0x7d | 0x80..=0x83
                 // message family: talk_rmf, set_window_mode, talk_bustup_display
@@ -4640,6 +5134,7 @@ impl World {
         self.apply_entry_stand();
         let immediate = self.policy.map_load_completes_immediately;
         let ready = std::mem::take(&mut self.map.ready_maps);
+        self.reconcile_object_registration_maps();
         self.map.slots.poll_loads(
             |_, slot| {
                 slot.status = 2;
@@ -4655,6 +5150,7 @@ impl World {
         map_change::process_with_scripts(self, assets, interpreter)?;
 
         self.run_map_object_display(assets, sync)?;
+        self.run_background_vibration(assets, sync)?;
         self.map.animation.run(sync);
         let actors = &self.actors;
         self.map.object_animation.run_with_character_rate(
@@ -4714,13 +5210,70 @@ impl World {
 
     /// The fade phase. `delta` is the engine's `gfSyncCount` for this Run.
     pub fn run_fade(&mut self, delta: f32) -> io::Result<()> {
-        if self.fade.get(0).is_some_and(|effect| {
-            crate::fade::FadeEffect::exclusive(effect) && effect.working() & 5 == 1
-        }) && let Some(effect) = self.dissolve.as_mut()
+        self.run_fade_with_random(delta, None)
+    }
+
+    /// CRadiFade::Run2B12F0 visits Color0, BattleIn1, Dissolve2 in that
+    /// order. Both SetBattleInFade and the scheduled fade stage use this
+    /// single pass; RandomFloat belongs to the calling interpreter.
+    fn run_fade_with_random(
+        &mut self,
+        delta: f32,
+        random: Option<&mut crate::rng::EngineRandom>,
+    ) -> io::Result<()> {
+        if random.is_none()
+            && self
+                .battle
+                .presentation
+                .battle_in
+                .as_ref()
+                .is_some_and(|effect| effect.working() & 5 == 1)
         {
-            effect.stop();
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "BattleInFade Run requires the shared engine random owner",
+            ));
         }
+        let color_exclusive = self
+            .fade
+            .get(0)
+            .is_some_and(crate::fade::FadeEffect::exclusive);
         self.fade_colors = self.fade.run(delta, false)?;
+        if color_exclusive
+            && self
+                .fade
+                .get(0)
+                .is_some_and(|effect| effect.working() & 5 == 1)
+        {
+            self.battle.presentation.stop_battle_in();
+            if let Some(effect) = self.dissolve.as_mut() {
+                effect.stop();
+            }
+            self.dissolve_frame = None;
+        }
+        if let Some(random) = random {
+            self.battle.presentation.run_fade(delta, random)?;
+        } else {
+            // Native BattleIn.Run returns before blur/time/RNG while its
+            // capture is pending, and an absent/stopped slot is inert.
+            self.battle.presentation.set_sync(delta)?;
+        }
+        if self
+            .battle
+            .presentation
+            .battle_in
+            .as_mut()
+            .is_some_and(crate::combat::presentation::BattleInFade::take_exclusive)
+        {
+            for slot in 0..3 {
+                self.fade.stop(slot);
+            }
+            self.fade_colors = [None; 3];
+            if let Some(effect) = self.dissolve.as_mut() {
+                effect.stop();
+            }
+            self.dissolve_frame = None;
+        }
         self.dissolve_frame = match self.dissolve.as_mut() {
             Some(effect) => effect.run(delta)?,
             None => None,
@@ -4734,6 +5287,7 @@ impl World {
                 self.fade.stop(slot);
             }
             self.fade_colors = [None; 3];
+            self.battle.presentation.stop_battle_in();
         }
         Ok(())
     }
@@ -5052,15 +5606,42 @@ impl World {
                                         )?;
                                         phase.cancel_for_marker_frame_seek();
                                     }
-                                    let transition_seek =
-                                        self.animation.resolve_actor_transition_prepared(
+                                    let transition = self.animation.prepare_actor_transition(
+                                        &mut self.actors,
+                                        assets,
+                                        id,
+                                        prepared,
+                                    )?;
+                                    if transition.is_some_and(|phase| phase.switches_controller())
+                                        && self
+                                            .actors
+                                            .get(id)
+                                            .is_some_and(|actor| actor.animation.clip.is_some())
+                                    {
+                                        // USA28C1F0..1FC: old SCR_DATA cleanup
+                                        // runs before the new controller and its
+                                        // private script are published. The
+                                        // cleanup can mutate the live ring or
+                                        // retire this ActorId generation.
+                                        crate::animation_script::stop_private(
+                                            self,
+                                            assets,
+                                            interpreter,
+                                            id,
+                                        )?;
+                                    }
+                                    let transition_seek = if let Some(phase) = transition {
+                                        self.animation.commit_actor_transition(
                                             &mut self.actors,
                                             assets,
                                             id,
                                             sync,
                                             was_finished,
-                                            prepared,
-                                        )?;
+                                            phase,
+                                        )?
+                                    } else {
+                                        None
+                                    };
                                     let seek_before_pose =
                                         crate::animation_script::needs_seek(self, id)
                                             && !self
@@ -5159,6 +5740,7 @@ impl World {
 
                 AnimationStage::Rotate => {
                     if !native_character_walk {
+                        self.movement_connect_rotation_stage(assets, None)?;
                         self.rotate_stage(sync);
                     }
                 }
@@ -5210,15 +5792,17 @@ impl World {
                 }
 
                 AnimationStage::Differ => {
-                    let Self {
-                        actors, animation, ..
-                    } = self;
                     if !native_character_walk {
-                        animation.reflect_differ(actors);
+                        self.ground_effects_stage_selected(
+                            assets,
+                            interpreter.as_deref_mut(),
+                            sync,
+                            None,
+                        )?;
+                        self.animation.reflect_differ(&mut self.actors);
                     }
 
                     self.attached_placement_stage(assets)?;
-                    self.ground_effect_audio_stage(assets)?;
                 }
 
                 AnimationStage::Dynamics => {
@@ -5230,6 +5814,7 @@ impl World {
                     self.map_particles_stage(assets)?;
 
                     self.actor_particle_trees_stage(assets)?;
+                    self.run_actor_particle_camera_frames()?;
                     self.map_particle_frames(assets)?;
                     self.particles_stage(
                         sync,
@@ -5295,6 +5880,18 @@ impl World {
                     ));
                 }
                 if !admitted {
+                    // CBtlCharacterManager's GetPriority returns 0x10000800
+                    // (USA390B80). CharacterRun admission uses only its high
+                    // byte, so this callback requires Character+9 == 0 but
+                    // does not require model or animation attachment. Its
+                    // loader must keep processing until attachment is ready.
+                    if self
+                        .actors
+                        .get(id)
+                        .is_some_and(|actor| actor.halt_mask == 0)
+                    {
+                        self.battle_actor_run(assets, interpreter.as_deref_mut(), id, sync)?;
+                    }
                     continue;
                 }
                 if self.character_life_run_timed(
@@ -5326,8 +5923,23 @@ impl World {
                         actor.placement.posture.yaw,
                         actor.placement.posture.roll,
                     ]));
+                self.battle_actor_run(assets, interpreter.as_deref_mut(), id, sync)?;
+                if self.actors.get(id).is_none() {
+                    continue;
+                }
                 self.move_stage_selected(assets, sync, Some(id))?;
+                self.movement_connect_rotation_stage(assets, Some(id))?;
                 self.rotate_stage_selected(sync, Some(id));
+                // Native priorities: Rotate6000, GroundEffect6800,
+                // Option7000, Collision8000, SpeedFromDiffer8800, Reflect9000.
+                // Ground effects consume this actor's pending differ before
+                // Collision replaces it and Reflect clears it.
+                self.ground_effects_stage_selected(
+                    assets,
+                    interpreter.as_deref_mut(),
+                    sync,
+                    Some(id),
+                )?;
                 self.head_look_stage_selected(assets, sync, Some(id))?;
                 // USA29CE50 applies IK before Face/Eye/Fall in this Option.
                 self.head_look_apply_stage_selected(Some(id));
@@ -5342,7 +5954,21 @@ impl World {
                     Some(id),
                 )?;
                 self.fall_option_stage_selected(assets, Some(id))?;
-                self.floor_stage_selected(assets, sync, Some(id), &mut collision)?;
+                let battle_floor = interpreter.as_deref().map_or_else(
+                    || {
+                        self.session_seed
+                            .as_ref()
+                            .is_some_and(|seed| seed.state.flags.get(220))
+                    },
+                    |scripts| scripts.flags.get(220),
+                );
+                self.floor_stage_selected_mode(
+                    assets,
+                    sync,
+                    Some(id),
+                    &mut collision,
+                    battle_floor,
+                )?;
                 if let Some(scripts) = interpreter.as_deref_mut() {
                     self.dispatch_pending_script_starts(assets, scripts)?;
                 }
@@ -5822,7 +6448,12 @@ impl World {
                 self.executed();
             }
             EngineRequest::Fade { request, .. } => {
-                self.apply_fade(request)?;
+                self.apply_fade(
+                    request,
+                    script_values
+                        .as_deref_mut()
+                        .map(crate::interpreter::ScriptValueAccess::shared_random),
+                )?;
                 self.executed();
             }
             EngineRequest::DebugText {
@@ -5907,11 +6538,21 @@ impl World {
                 if command.command.opcode == 0x4e {
                     self.background_animation_query(assets, &command.command, script_values)?;
                 } else {
-                    self.background_command(assets, command.origin, &command.command)?;
+                    self.background_command(
+                        assets,
+                        command.origin,
+                        &command.command,
+                        script_values,
+                    )?;
                 }
             }
             EngineRequest::Camera(command) => {
-                self.camera_command(assets, command.origin, &command.command)?;
+                self.camera_command_with_values(
+                    assets,
+                    command.origin,
+                    &command.command,
+                    script_values.as_deref(),
+                )?;
             }
             EngineRequest::Message(command) => {
                 self.message_command(
@@ -5932,12 +6573,22 @@ impl World {
             }
             EngineRequest::Effect(command) => {
                 let opcode = command.command.opcode;
-                if opcode == 0x68 && command.command.argument & 2 == 0 {
+                if opcode == 0x68
+                    && (command.command.argument & 2 == 0
+                        || global_visual::command_persistence_is_noop(&command.command)
+                        || self
+                            .global_visual
+                            .persistence_command_is_qualified(&command.command))
+                {
                     let changed = self
                         .global_visual
                         .command(&command.command, &mut self.application.flags_174)?;
                     if changed {
-                        let message = if self.global_visual.source_qualified_video() {
+                        let message = if command.command.argument & 1 == 0 {
+                            "Command68 retained its selected CPersistence stores for the source-qualified ordinary USA MainLoop owner"
+                        } else if self.global_visual.source_qualified_host_aa() {
+                            "Command68 retained its raw AA store and pending compiled MainLoop packet for the progressive host AA owner"
+                        } else if self.global_visual.source_qualified_video() {
                             "Command68 retained its raw AA store and pending rebuild for the source-qualified ordinary USA virtual GS owner"
                         } else {
                             "Command68 retained its raw AA store and rebuild request; native video admission and interlaced display history remain unqualified"
@@ -5999,7 +6650,12 @@ impl World {
                 if command.command.opcode == 0x18 {
                     self.party_command(&command.command, script_values.as_deref_mut())?;
                 } else if matches!(command.command.opcode, 0x16 | 0x17) {
-                    self.prepare_battle_transition(&command.command);
+                    self.prepare_battle_transition(&command.command, script_values.as_deref_mut())?;
+                } else if self.battle_script_command(
+                    assets,
+                    &command.command,
+                    script_values.as_deref_mut(),
+                )? {
                 } else if !self.special_effect_command(
                     assets,
                     &command.command,
@@ -6039,6 +6695,7 @@ impl World {
                     }
                     0x0a if self.apply_battle_transition(command.origin, &command.command) => {}
                     0x0a if self.apply_camp_mode_request(&command.command) => {}
+                    0x0a if self.apply_title_mode_request(&command.command) => {}
 
                     0x1c => {
                         self.apply_entry_context(&command.command);
@@ -6288,6 +6945,13 @@ impl World {
         });
         self.reconcile_background_globals()?;
         result?;
+        if existed {
+            if index == 0 {
+                self.map.animation.set_halt(0, 0xff);
+            } else if let Some(halt) = self.map.secondary_animation_halts.get_mut(index - 1) {
+                *halt = 0;
+            }
+        }
         Ok(existed)
     }
 
@@ -6305,6 +6969,15 @@ impl World {
             self.vibration.stop_source_kind(2)?;
         }
         let changed = self.map.slots.swap_bg_data(selected, delete_current);
+        if changed {
+            let incoming = self.map.secondary_animation_halts[selected - 1];
+            self.map.secondary_animation_halts[selected - 1] = if delete_current {
+                0
+            } else {
+                self.map.animation.halt_byte()
+            };
+            self.map.animation.set_halt(incoming, 0xff);
+        }
         if changed && attached {
             self.camera_system.native_rail_init();
         }
@@ -6337,6 +7010,7 @@ impl World {
         let slot = usize::from(request.slot);
         let map = request.map;
         let mut released = false;
+        let mut replaced = false;
         let next_serial = &mut self.map.next_load_serial;
         let camera = &mut self.camera_system;
         let vibration = &mut self.vibration;
@@ -6350,6 +7024,7 @@ impl World {
                 }))
             },
             |index, slot| {
+                replaced = true;
                 if index == 0 && slot.status & 0x40 != 0 {
                     vibration.stop_source_kind(2)?;
                 }
@@ -6374,6 +7049,13 @@ impl World {
         // The replacement may have retired the old owner before a later
         // allocation/serial error. Reconcile the actual slots on either path.
         self.reconcile_background_globals()?;
+        if replaced {
+            if slot == 0 {
+                self.map.animation.set_halt(0, 0xff);
+            } else if let Some(halt) = self.map.secondary_animation_halts.get_mut(slot - 1) {
+                *halt = 0;
+            }
+        }
         let result = result?;
         let _ = build;
         let tick = origin.tick;
@@ -6429,7 +7111,7 @@ impl World {
         self.background_load_with_entry(
             assets,
             RequestOrigin {
-                tick: 0,
+                tick: self.tick,
                 slot: 0,
                 mode: 3,
                 script: 256,
@@ -6831,6 +7513,7 @@ impl World {
         assets: &mut dyn EventAssets,
         origin: RequestOrigin,
         command: &DecodedCommand,
+        script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<()> {
         let slot = usize::from(command.argument & 3);
         match command.opcode {
@@ -6891,16 +7574,17 @@ impl World {
                         return Ok(());
                     }
                 }
-                self.note_once(
-                    "session.battle.drop_sort_unowned",
-                    "opcode 0x44 ends with get character sub manager(2) and sort dropped item; the battle family is unowned by this session, so the dropped-item sort is reported"
-                        .to_owned(),
-                    Some(0x44),
-                );
+                // Accepted ChangeMap installs its type9 wait before the
+                // resident tail calls the registered field class2 manager.
+                self.chara_put_manager.revive(0x80, script_values)?;
                 self.executed();
             }
             0x47 => {
                 self.background_visibility(command)?;
+            }
+            0x4a => {
+                self.map.background_vibration.command(command)?;
+                self.executed();
             }
             0x4d => {
                 self.background_auto_rate(command)?;
@@ -7424,7 +8108,11 @@ impl World {
         Ok(())
     }
 
-    fn apply_fade(&mut self, request: FadeRequest) -> io::Result<()> {
+    fn apply_fade(
+        &mut self,
+        request: FadeRequest,
+        random: Option<&mut crate::rng::EngineRandom>,
+    ) -> io::Result<()> {
         match request {
             FadeRequest::Color {
                 start,
@@ -7455,22 +8143,14 @@ impl World {
                 )?);
                 Ok(())
             }
-            FadeRequest::BattleIn { .. } => {
-                if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
-                    return Err(crate::accuracy::UnsupportedBehavior::new(
-                        "CB06",
-                        "battle-in fade",
-                        self.tick,
+            FadeRequest::BattleIn { duration, flags } => {
+                let random = random.ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "script BattleInFade requires the shared engine random owner",
                     )
-                    .into_error());
-                }
-                self.note_once(
-                    "session.fade.effect_unowned",
-                    "opcode 0x67 dissolve and battle-in are separate effect implementations; ColorFade is the only one this session owns, so the request is recorded and the screen is left alone"
-                        .to_owned(),
-                    Some(0x67),
-                );
-                Ok(())
+                })?;
+                self.battle_set_battle_in_fade(flags, duration, random)
             }
         }
     }
@@ -7820,11 +8500,22 @@ impl World {
         );
     }
 
+    #[cfg(test)]
     fn camera_command(
         &mut self,
         assets: &mut dyn EventAssets,
         origin: RequestOrigin,
         command: &DecodedCommand,
+    ) -> io::Result<()> {
+        self.camera_command_with_values(assets, origin, command, None)
+    }
+
+    fn camera_command_with_values(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        origin: RequestOrigin,
+        command: &DecodedCommand,
+        script_values: Option<&crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<()> {
         let _ = origin;
         let opcode = command.opcode;
@@ -7849,27 +8540,6 @@ impl World {
         };
         if opcode == 0x57 && command.argument & 3 == 0 {
             return Ok(()); // no camera or target manager selected
-        }
-        if opcode == 0x57
-            && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
-            && requests.iter().any(|request| {
-                matches!(
-                    request,
-                    crate::camera_runtime::CameraRequest::Vibration { camera: true, .. }
-                        | crate::camera_runtime::CameraRequest::Vibration { target: true, .. }
-                )
-            })
-        {
-            // Both managers are owned inline by SessionCamera::system; a
-            // decoded selected request reaches one of those live managers.
-            let mut fault = crate::accuracy::UnsupportedBehavior::new(
-                "CB02",
-                "selected camera/target vibration manager",
-                self.tick,
-            );
-            fault.opcode = Some(opcode);
-            fault.offset = Some(command.offset);
-            return Err(fault.into_error());
         }
         if opcode == 0x53 && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
             if let Some(map) = self.map.displayed {
@@ -7910,6 +8580,18 @@ impl World {
         let mut requests = requests;
         for request in &mut requests {
             self.resolve_camera_node(assets, request)?;
+            if let crate::camera_runtime::CameraRequest::CaptureTarget {
+                coefficient,
+                character,
+                variant,
+            } = request
+                && *coefficient != 0.0
+            {
+                (*character, *variant) = self.resolve_script_capture_target(
+                    (*character, *variant),
+                    script_values.map(|values| values.character_context()),
+                )?;
+            }
             if let crate::camera_runtime::CameraRequest::OrbitTransform {
                 relative: true,
                 yaw: Some(yaw),
@@ -7948,20 +8630,7 @@ impl World {
                 source: &mut source,
                 screen: camera::DEFAULT_SCREEN,
             };
-            for mut request in requests {
-                if let crate::camera_runtime::CameraRequest::CaptureTarget {
-                    coefficient,
-                    character,
-                    variant,
-                } = &mut request
-                    && *coefficient != 0.0
-                {
-                    (*character, *variant) = camera::resolve_capture_target(
-                        (*character, *variant),
-                        self.slot_defaults,
-                        self.policy.current_character,
-                    );
-                }
+            for request in requests {
                 outcomes.push(
                     self.camera_system
                         .apply(request, &mut scene, rail_available),
@@ -8209,6 +8878,31 @@ impl World {
     }
 
     pub fn run_camera(&mut self, assets: &mut dyn EventAssets, sync: f32) -> io::Result<()> {
+        // A subsequent SetCameraTarget changes +14/+210, not the object
+        // retained at camera+208. Its original background task may still
+        // animate it; resolve that named object's prepared local channels.
+        if !self.camera_system.system.camera_parent_follows_target()
+            && self.camera_system.system.camera_has_parent()
+            && let Some(name) = self.camera_system.parent_target
+        {
+            let parent = assets
+                .camera_scene_local_object(
+                    self.camera_system.scene_map,
+                    name.selector,
+                    name.cut,
+                    true,
+                    self.map.animation.frame,
+                )?
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "retained camera hierarchy parent has no prepared SSF local channels",
+                    )
+                })?;
+            self.camera_system
+                .system
+                .update_retained_camera_parent(parent);
+        }
         let fast = self.particles.random().parts().0;
         self.camera_system.system.set_noise_seed(fast.seed());
         use crate::camera_runtime::CameraMode;
@@ -8264,13 +8958,30 @@ impl World {
         }
 
         let capture = if self.camera_system.wants_capture_source() {
-            self.camera_system
-                .capture_character
-                .and_then(|(character, variant)| {
-                    self.actors.find(u32::from(character), u32::from(variant))
+            let character =
+                self.camera_system
+                    .capture_character
+                    .and_then(|(character, variant)| {
+                        self.actors.find(u32::from(character), u32::from(variant))
+                    });
+            if let Some(character) = character {
+                // Capture_sub291578..2915B0 rejects a missing model, then
+                // MakeMatrixEx copies +90 including the current parent hierarchy.
+                // Reuse the position-query owner rather than a display snapshot
+                // or a decomposed, possibly stale attachment placement.
+                self.position_character_matrix(
+                    assets,
+                    character,
+                    crate::commands::actor_semantics::NodeName::None,
+                    &mut Vec::new(),
+                )?
+                .map(|world| crate::camera_runtime::CapturedObject {
+                    world,
+                    ground_height: None,
                 })
-                .and_then(|id| self.actors.get(id))
-                .map(|actor| SessionCamera::captured_object(actor.placement.position, None))
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -8831,7 +9542,7 @@ impl World {
     ) -> io::Result<()> {
         use crate::message::window::{PlainAttach, WindowParam, message as window_message};
         let defaults = talk::slot_speaker(self.slot_defaults);
-        let dispatch = match crate::message::WindowDispatch::decode(
+        let mut dispatch = match crate::message::WindowDispatch::decode(
             command,
             (defaults.character, defaults.variant),
         ) {
@@ -8848,6 +9559,62 @@ impl World {
                 return Ok(());
             }
         };
+        let native_countdown = dispatch.window == 0x0f;
+        if native_countdown
+            || self.battle.active()
+                && matches!(dispatch.window, 3 | 4 | 8 | 0xe | 0x10 | 0x15 | 0x1b)
+        {
+            if let WindowParam::VoltyDamage {
+                amount,
+                amount_from_event_value,
+                ..
+            } = &mut dispatch.param
+                && *amount_from_event_value
+            {
+                let values = script_values.as_mut().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Volty damage parameter needs the calling script's event-value context",
+                    )
+                })?;
+                *amount = values.get(i32::from(*amount))? as u16;
+                *amount_from_event_value = false;
+            }
+            let mut countdown_value_write = false;
+            for send in dispatch.sends() {
+                let countdown_existed = self.battle.presentation.countdown.is_some();
+                if send.with_param && !native_countdown {
+                    self.battle_window_parameter(assets, dispatch.window as u16, &dispatch.param)?;
+                }
+                self.battle_window_message(dispatch.window as u16, send.message as u32)?;
+                if native_countdown {
+                    // Constructor clears R18; duplicate Start preserves it.
+                    // Unsupported messages on a present facade also preserve it.
+                    countdown_value_write |= match send.message {
+                        1 => !countdown_existed && self.battle.presentation.countdown.is_some(),
+                        5 | 13 => true,
+                        _ => !countdown_existed,
+                    };
+                }
+            }
+            if countdown_value_write
+                || !native_countdown
+                    && dispatch
+                        .sends()
+                        .iter()
+                        .any(|send| matches!(send.message, 5 | 6 | 13))
+            {
+                let value = self.messages.obi_window_result as u32;
+                if let Some(values) = script_values {
+                    values.set(18, value);
+                } else {
+                    self.pending_event_values.push((18, value));
+                }
+            }
+            self.talk.stats.requests_applied = self.talk.stats.requests_applied.saturating_add(1);
+            self.executed();
+            return Ok(());
+        }
         // Message 7 only reaches a class if its process exists. Keep the
         // manager's native absent-window no-op, and qualify window 20's
         // already-member/absent-member abort before refusing its missing work.
@@ -9350,6 +10117,25 @@ impl World {
     /// included.
     fn window_list_changed(&mut self) {
         let mut live = self.messages.windows.open_ids();
+        live.extend(
+            self.battle
+                .presentation
+                .windows
+                .keys()
+                .map(|id| u32::from(*id)),
+        );
+        if self.battle.presentation.results.is_some() {
+            live.push(3);
+        }
+        if self.battle.presentation.analysis.is_some() {
+            live.push(4);
+        }
+        if self.battle.presentation.countdown.is_some() {
+            live.push(0x0f);
+        }
+        if self.battle.presentation.tactics.is_some() {
+            live.push(0x15);
+        }
         if self.messages.obi.running {
             live.push(crate::message::OBI_WINDOW);
         }
@@ -9408,6 +10194,9 @@ impl World {
     pub fn window_accepting_input(&self) -> bool {
         self.game_mode.menu.active
             || self.messages.windows.accepting_input()
+            || self.battle.presentation.results.as_ref().is_some_and(
+                crate::combat::results_presentation::ResultsWindowManager::accepting_input,
+            )
             || self.talk.runtime.balloon_accepting_input()
     }
 
@@ -9514,13 +10303,23 @@ impl World {
             );
             return None;
         };
-        let created: Vec<_> = self
+        let mut created: Vec<_> = self
             .actors
             .iter()
             .filter(|a| !before.contains(&a.id))
             .map(|a| a.id)
             .collect();
+        created.sort_by_key(|id| {
+            self.actors
+                .creation_order()
+                .iter()
+                .position(|slot| *slot == id.index)
+        });
         for id in created {
+            if let Err(error) = self.object_registration.register_actor(id) {
+                self.refuse_accuracy("native-object-registration", error.to_string());
+                return None;
+            }
             if self.equipment_lists.get(usize::from(id.index)).is_none() {
                 if let Err(error) = self.equipment_character_created(id) {
                     self.refuse_accuracy(
@@ -10532,6 +11331,33 @@ impl World {
             return Ok(());
         }
         let opcode = command.opcode;
+        if matches!(opcode, 0x78 | 0x7a)
+            && !self
+                .audio
+                .native_bgm
+                .as_ref()
+                .is_some_and(|owner| owner.has_native_sound())
+        {
+            if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+                let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                    "IN01",
+                    format!("opcode {opcode:#04x} requires the qualified native sound owner"),
+                    self.tick,
+                );
+                fault.opcode = Some(opcode);
+                fault.offset = Some(command.offset);
+                return Err(fault.into_error());
+            }
+            self.audio.unresolved_commands = self.audio.unresolved_commands.saturating_add(1);
+            self.note_once_dynamic(
+                format!("session.audio.positional:{opcode:#04x}"),
+                "session.audio.positional",
+                format!("opcode {opcode:#04x}: the qualified native sound owner is unavailable"),
+                Some(opcode),
+            );
+            self.diagnosed();
+            return Ok(());
+        }
         let identity = audio::ScriptIdentity {
             mode: origin.mode,
             script: origin.script,
@@ -10539,6 +11365,9 @@ impl World {
         match audio::decode(command, identity) {
             audio::Decoded::Requests(requests) => {
                 for mut kind in requests {
+                    if !self.native_sound_bank_request(&kind)? {
+                        continue;
+                    }
                     if let AudioRequestKind::LoadBank {
                         slot: slot @ 1..=7,
                         alias,
@@ -10550,6 +11379,11 @@ impl World {
                         continue;
                     }
                     if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
+                        && !self
+                            .audio
+                            .native_bgm
+                            .as_ref()
+                            .is_some_and(|owner| owner.has_native_sound())
                         && command.opcode == 0x75
                         && command.argument >> 6 == 2
                         && (command.argument >> 1) & 3 == 2
@@ -10586,10 +11420,18 @@ impl World {
                         fault.offset = Some(command.offset);
                         return Err(fault.into_error());
                     }
-                    if !self.bind_character_file_sound(command, &mut kind, values.as_deref_mut())? {
+                    if !self.bind_character_sound(
+                        assets,
+                        command,
+                        &mut kind,
+                        values.as_deref_mut(),
+                    )? {
                         continue;
                     }
-                    if !self.bind_background_sound(assets, command, &mut kind)? {
+                    if !self.bind_background_sound(assets, command, &mut kind, values.as_deref())? {
+                        continue;
+                    }
+                    if !self.native_sound_play_request(&mut kind) {
                         continue;
                     }
                     let applied = self.audio.apply(&kind);
@@ -10663,7 +11505,12 @@ impl World {
         if self.audio_requests.len() >= self.limits.audio_requests {
             self.audio_requests_dropped = self.audio_requests_dropped.saturating_add(1);
             if self.audio.native_bgm.is_some()
-                && (kind.family() == audio::AudioFamily::Bgm
+                && (self
+                    .audio
+                    .native_bgm
+                    .as_ref()
+                    .is_some_and(|owner| owner.has_native_sound())
+                    || kind.family() == audio::AudioFamily::Bgm
                     || matches!(kind, AudioRequestKind::SeStack { .. }))
             {
                 self.refuse_accuracy("SC17", "native BGM publication capacity is exhausted");
@@ -11612,42 +12459,6 @@ impl World {
         Ok(())
     }
 
-    pub(crate) fn attach_life_flag_record(
-        &mut self,
-        character: u32,
-        variant: u32,
-        flag: u16,
-    ) -> bool {
-        let character = (character & 0xffff) as u16;
-        let variant = (variant & 0xff) as u8;
-        if character == 0 || u32::from(character) >= 0x10cd || flag == 0 {
-            self.note_once_dynamic(
-                format!("session.charaput.refused:{character}:{flag}"),
-                "session.charaput.refused",
-                format!(
-                    "attach life flag refuses character {character} flag {flag}; the guard is id != 0 && id < 0x10CD && flag != 0 (step1_01)"
-                ),
-                Some(0xe0),
-            );
-            return false;
-        }
-        let record = CharaPutRecord {
-            character,
-            variant,
-            flag,
-        };
-        if let Some(existing) = self
-            .chara_put
-            .iter_mut()
-            .find(|entry| entry.character == character && entry.variant == variant)
-        {
-            *existing = record;
-        } else if self.chara_put.len() < crate::actors::ACTOR_SLOTS {
-            self.chara_put.push(record);
-        }
-        true
-    }
-
     fn ez_animation(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -11957,6 +12768,7 @@ impl World {
             return Ok(());
         }
         let (names, channels, parents, _) = crate::particles::tree::hierarchy(&pack.package)?;
+        let camera_sources = particle_frames::camera_sources(&pack, &names, &channels, &parents)?;
         let emitters = self.particles.add_tree(&pack.tree)?;
         self.subsystems.particle_emitters = self
             .subsystems
@@ -11972,6 +12784,11 @@ impl World {
         }
         let skeleton =
             crate::dynamics::Skeleton::new(&channels, &parents, crate::dynamics::IDENTITY)?;
+        if let Some(entry) = self.actors.get_mut(actor) {
+            entry
+                .billboards
+                .register_particle_sources(camera_sources, entry.animation.pose.sample_serial());
+        }
         self.actor_particle_owners.push(ActorParticleOwner {
             actor,
             disk,
@@ -11989,11 +12806,11 @@ impl World {
         Ok(())
     }
 
-    fn retire_particle_emitters(
-        &mut self,
+    fn validate_particle_retirement(
+        &self,
         emitters: &[usize],
         retiring_actor: usize,
-    ) -> io::Result<()> {
+    ) -> io::Result<Vec<Option<usize>>> {
         // Validate every external owner before remove_tree mutates the pools.
         // A failed teardown must retain the old owner so retry cannot leak it
         // or qualify a second tree beside its orphaned emitters.
@@ -12050,6 +12867,23 @@ impl World {
                 }
             }
         }
+        self.particles.validate_remove_tree(emitters)?;
+        Ok(mapping)
+    }
+
+    fn retire_particle_emitters(
+        &mut self,
+        emitters: &[usize],
+        retiring_actor: usize,
+    ) -> io::Result<()> {
+        let mapping = self.validate_particle_retirement(emitters, retiring_actor)?;
+        let remap = |index: usize| -> io::Result<usize> {
+            mapping
+                .get(index)
+                .copied()
+                .flatten()
+                .ok_or_else(|| io::Error::other("particle teardown lost an emitter owner"))
+        };
         self.particles.remove_tree(emitters)?;
         // Command38 tags belong to the destroyed emitter. Only surviving
         // tags participate in the compaction of actor and map tree indices.
@@ -12240,7 +13074,7 @@ impl World {
         else {
             return Ok(());
         };
-        let node = match self.attach_node_matrix(assets, parent, &bone)? {
+        let node = match self.attachment_parent_matrix(assets, parent, &bone)? {
             AttachNode::Resolved(node) => node,
 
             AttachNode::NameAbsent => return Ok(()),
@@ -12250,7 +13084,13 @@ impl World {
         let mut local = transform.local;
         let mut keep_world = transform.keep_world;
         if keep_world && !transform.resolved {
-            let inverse = crate::dynamics::inverse_rotate(&node);
+            // AttachParent28A9A4 rebases the initial local pose through
+            // target+90. Later inheritance still uses target+D0 above.
+            let render_node = match self.attach_node_matrix(assets, parent, &bone)? {
+                AttachNode::Resolved(node) => node,
+                AttachNode::NameAbsent | AttachNode::NotSearchable => return Ok(()),
+            };
+            let inverse = crate::dynamics::inverse_rotate(&render_node);
             local = crate::placement::Placement::from_matrix(&crate::dynamics::multiply(
                 &inverse,
                 &published.matrix(),
@@ -12286,21 +13126,42 @@ impl World {
         parent: ActorId,
         bone: &[u8; 16],
     ) -> io::Result<AttachNode> {
-        let Some((root, folded, display_runs)) = self.actors.get(parent).map(|actor| {
-            (
-                actor.placement.matrix(),
-                actor.hierarchy_root(),
-                actor.display_manager_runs(),
-            )
-        }) else {
+        self.attach_node_matrix_with_pivot(assets, parent, bone, true)
+    }
+
+    fn attachment_parent_matrix(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        parent: ActorId,
+        bone: &[u8; 16],
+    ) -> io::Result<AttachNode> {
+        // CHierarchicalObject::MakeMatrix1CEB4C reads parent+D0, while
+        // camera/node world readers retain the named object's own pivot+90.
+        self.attach_node_matrix_with_pivot(assets, parent, bone, false)
+    }
+
+    fn attach_node_matrix_with_pivot(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        parent: ActorId,
+        bone: &[u8; 16],
+        include_pivot: bool,
+    ) -> io::Result<AttachNode> {
+        // MakeMatrixEx2A8BD0 refreshes dirty ancestors before reading the
+        // node, even before this Run's later attached-placement fold.
+        // SetCharaPosition28AE34 writes model PRS while hidden, too;
+        // MakeMatrixEx2A8BD0 follows those dirty ancestors, not display_world.
+        let Some(root) = self.position_character_matrix(
+            assets,
+            parent,
+            crate::commands::actor_semantics::NodeName::None,
+            &mut Vec::new(),
+        )?
+        else {
             return Ok(AttachNode::NotSearchable);
         };
         if bone.iter().all(|byte| *byte == 0) {
-            return Ok(AttachNode::Resolved(if display_runs {
-                root
-            } else {
-                folded
-            }));
+            return Ok(AttachNode::Resolved(root));
         }
         let Some(index) = self.attach_graph(assets, parent)? else {
             return Ok(AttachNode::NotSearchable);
@@ -12324,23 +13185,20 @@ impl World {
             );
             return Ok(AttachNode::NameAbsent);
         };
+        self.attach_graphs[index].posed_this_run = false;
         self.pose_attach_graph(index, root)?;
         let answer = self
             .attach_graphs
             .get_mut(index)
             .and_then(|graph| graph.skeleton.as_mut())
-            .map(|skeleton| skeleton.render_world(node));
+            .map(|skeleton| {
+                if include_pivot {
+                    skeleton.render_world(node)
+                } else {
+                    skeleton.world(node)
+                }
+            });
 
-        let answer = if display_runs {
-            answer
-        } else {
-            answer.map(|matrix| {
-                crate::dynamics::multiply(
-                    &folded,
-                    &crate::dynamics::multiply(&crate::dynamics::inverse_rotate(&root), &matrix),
-                )
-            })
-        };
         // Host diagnostics only, like `LYCORIS_ANIMATION_PROBE`: read once and
         // never part of a Run's state, a report or a digest.
         static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -12817,7 +13675,17 @@ impl World {
         let particle_pose_wrote =
             owner.particle_pose_sample != actor_entry.animation.pose.sample_serial();
         skeleton.begin_input(root);
-        for (track, node) in owner.track_nodes.iter().enumerate() {
+        let retained_layout =
+            actor_entry.animation.applied.len() == owner.names.len()
+                && owner.names.iter().enumerate().all(|(node, name)| {
+                    actor_entry.animation.applied.raw_name(node) == Some(*name)
+                });
+        for (track, node) in owner
+            .track_nodes
+            .iter()
+            .enumerate()
+            .filter(|_| !retained_layout)
+        {
             let Some(node) = *node else { continue };
             let Some(row) = actor_entry.animation.pose.row(track) else {
                 continue;
@@ -12839,6 +13707,23 @@ impl World {
             }
             if let Some(scale) = row.scale {
                 skeleton.input_scale(node, scale);
+            }
+        }
+        // Actual object setters and SAF writes share retained node fields,
+        // exactly as the attachment graph. Track indices are not node indices.
+        for node in 0..skeleton.nodes() {
+            if actor_entry.animation.applied.raw_name(node) != owner.names.get(node).copied() {
+                continue;
+            }
+            if let Some(local) = actor_entry
+                .animation
+                .applied
+                .point(node)
+                .filter(|local| local.stamped)
+            {
+                skeleton.input_position(node, local.position, None);
+                skeleton.input_rotation(node, local.rotation);
+                skeleton.input_scale(node, local.scale);
             }
         }
         skeleton.commit_input();
@@ -12931,6 +13816,7 @@ impl World {
         }
         self.subsystems.particle_rate_writes =
             self.subsystems.particle_rate_writes.saturating_add(written);
+        self.battle_myopia_particle_frame(index);
     }
 
     pub(crate) fn particle_emit_request(
@@ -13083,7 +13969,7 @@ impl World {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CharaPutRecord {
     /// The low twenty-four bits of `+0x00`.
     pub character: u16,
@@ -13642,7 +14528,77 @@ impl ScriptHost for WorldHost<'_> {
         request: &EngineRequest,
         interpreter: &mut crate::interpreter::Interpreter,
     ) -> io::Result<bool> {
+        if let EngineRequest::Message(command) = request
+            && command.command.opcode == 0x1b
+            && command
+                .command
+                .operands
+                .first()
+                .is_some_and(|word| word & 0xffff == 0x0f)
+        {
+            self.world.check_script_request_accuracy(request)?;
+            self.world.record_request_seen(request);
+            let defaults = self.world.slot_defaults;
+            let result = self.world.battle_countdown_script_command(
+                self.assets,
+                &command.command,
+                interpreter,
+            );
+            self.world.slot_defaults = defaults;
+            self.world.current_family = request.family();
+            result?;
+            return Ok(true);
+        }
+        if let EngineRequest::Battle(command) = request
+            && command.command.opcode == 0xd5
+            && self.world.battle.active()
+        {
+            self.world.check_script_request_accuracy(request)?;
+            self.world.record_request_seen(request);
+            let defaults = self.world.slot_defaults;
+            let result = self.world.battle_special_effect_command_with_interpreter(
+                self.assets,
+                &command.command,
+                command.origin,
+                interpreter,
+            );
+            self.world.slot_defaults = defaults;
+            self.world.current_family = request.family();
+            result?;
+            return Ok(true);
+        }
+        if let EngineRequest::Battle(command) = request
+            && matches!(command.command.opcode, 0xd0..=0xd4 | 0xd6)
+        {
+            self.world.check_script_request_accuracy(request)?;
+            self.world.record_request_seen(request);
+            let defaults = self.world.slot_defaults;
+            let result = self.world.battle_script_command_with_interpreter(
+                self.assets,
+                &command.command,
+                command.origin,
+                interpreter,
+            );
+            self.world.slot_defaults = defaults;
+            self.world.current_family = request.family();
+            result?;
+            return Ok(true);
+        }
         if let EngineRequest::Actor(command) = request {
+            if command.command.opcode == 0xa0 {
+                self.world.check_script_request_accuracy(request)?;
+                self.world.record_request_seen(request);
+                let defaults = self.world.slot_defaults;
+                let result = self.world.battle_motion_script_command_with_interpreter(
+                    self.assets,
+                    &command.command,
+                    command.origin,
+                    interpreter,
+                );
+                self.world.slot_defaults = defaults;
+                self.world.current_family = request.family();
+                return result;
+            }
             let context = interpreter
                 .slot(command.origin.slot)
                 .map(|slot| (&slot.defaults, &slot.values));
@@ -13772,6 +14728,209 @@ impl ScriptHost for WorldHost<'_> {
         code: u32,
         store: Option<u32>,
     ) -> Option<u32> {
+        if self.world.build == GameBuild::Usa && matches!(code, 0 | 1 | 12) {
+            // USA289F10/289C50/289280 dispatch selected battle Param virtuals
+            // at readiness4; other task states use direct personal life.
+            // Code12 reads raw ailment; the field level getter is code67.
+            let character = if self.world.application.task_readiness(4) == 4
+                && !(store.is_some() && code != 0)
+            {
+                self.native_character_number(character)?
+            } else {
+                character
+            };
+            return self
+                .world
+                .battle_script_status_parameter(character, variant, code, store)
+                .ok();
+        }
+        if code == 43 && self.world.build == GameBuild::Usa {
+            // USA287A20 tests the supplied number <305 before abstraction;
+            // every accepted number is therefore already a literal personal
+            // record. Variant, physical actors and task4 are not consulted.
+            // GetSpecialItemNum292B80 + GetNormalItemNum292B40 count each
+            // bank's occupied prefix, independently of quantity or flags.
+            return Some(if store.is_none() && character < 305 {
+                self.world
+                    .session_seed
+                    .as_ref()
+                    .and_then(|seed| seed.state.people.get(character))
+                    .map_or(0, |person| {
+                        (person.inventory.special_count() + person.inventory.normal_count()) as u32
+                    })
+            } else {
+                0
+            });
+        }
+        if code == 26 && self.world.build == GameBuild::Usa {
+            // USA2885C0 packs the supplied identity without a character lookup
+            // or task gate. Script abstraction has already resolved its caller.
+            return Some(if store.is_none() {
+                character | (variant << 16)
+            } else {
+                0
+            });
+        }
+        if code == 62 && self.world.build == GameBuild::Usa {
+            // USA286D50: ready task4, getter mode, SieveByNumberID, then
+            // battle-character byte12 &1F. This is the enemy status variant;
+            // neither the declared instance nor the model selector is read.
+            if store.is_some() || self.world.application.task_readiness(4) != 4 {
+                return Some(0);
+            }
+            let character = self.native_character_number(character)?;
+            return Some(
+                self.world
+                    .battle_action_parameter_character(character, variant)
+                    .and_then(|actor| self.world.battle.character(actor))
+                    .map_or(0, |character| {
+                        u32::from(character.order.flags.enemy_variant())
+                    }),
+            );
+        }
+        if code == 66 && self.world.build == GameBuild::Usa {
+            // USA startup374BEC copies PMF32DF20 into37F778 (code66*12).
+            // Its286A00 getter calls active Param.vt1A0: Standard3AE4C0
+            // reads the first theft record+BC; Base/Shot3AC9B0 return0.
+            if store.is_some() || self.world.application.task_readiness(4) != 4 {
+                return Some(0);
+            }
+            let character = self.native_character_number(character)?;
+            let Some(actor) = self
+                .world
+                .battle_action_parameter_character(character, variant)
+            else {
+                return Some(0);
+            };
+            return Some(
+                if self
+                    .world
+                    .battle
+                    .plugins
+                    .get(&actor)
+                    .is_some_and(|plugin| plugin.ids[3] == 0x401)
+                {
+                    self.world
+                        .battle
+                        .progression
+                        .last_stolen_items
+                        .get(&actor)
+                        .and_then(|items| items.first())
+                        .map_or(0, |&item| u32::from(item))
+                } else {
+                    0
+                },
+            );
+        }
+        if self.world.build == GameBuild::Usa && matches!(code, 51..=53) {
+            // USA287560 checks task4 before the battle search. The two
+            // parked-animation getters use GetCharacterClass2 instead.
+            if store.is_some() || (code == 51 && self.world.application.task_readiness(4) != 4) {
+                return Some(0);
+            }
+            let character = self.native_character_number(character)?;
+            return self
+                .world
+                .battle_effect_script_parameter(character, variant, code, None)
+                .ok();
+        }
+        if self.world.build == GameBuild::Usa && matches!(code, 8 | 50 | 55 | 58) {
+            // The field fallback for50 ignores the requested identity. Other
+            // arms use native GetCharacterClass2/common-number resolution.
+            let character = if code == 50 && self.world.application.task_readiness(4) != 4 {
+                character
+            } else {
+                self.native_character_number(character)?
+            };
+            return self
+                .world
+                .battle_effect_script_parameter(character, variant, code, store)
+                .ok();
+        }
+        if code == 54 && self.world.build == GameBuild::Usa {
+            // USA287350 returns1 for a getter while task4 is not ready.
+            // Otherwise SieveByNumberID calls the active Action.vt108, not
+            // Param: Base39F410 returns0; Standard39ED70 reads magic level
+            // only while charge+2D2 is nonzero and prayer+2D3 is zero.
+            if store.is_some() {
+                return Some(0);
+            }
+            if self.world.application.task_readiness(4) != 4 {
+                return Some(1);
+            }
+            let character = self.native_character_number(character)?;
+            return Some(
+                self.world
+                    .battle_action_parameter_character(character, variant)
+                    .filter(|actor| {
+                        self.world
+                            .battle
+                            .plugins
+                            .get(actor)
+                            .is_some_and(|plugin| plugin.ids[2] == 0x301)
+                    })
+                    .and_then(|actor| self.world.battle.character(actor))
+                    .filter(|character| {
+                        character.action.charge_state != 0 && !character.action.prayer
+                    })
+                    .map_or(0, |character| u32::from(character.action.magic_level)),
+            );
+        }
+        if code == 64 && self.world.build == GameBuild::Usa {
+            // USA286B40 uses GetCharacterClass2(maskFF) then reads byte8.
+            // Its constructor/actual-clear value is0; model selection owns
+            // this retained byte without a task, attachment or render gate.
+            return Some(if store.is_none() {
+                let character = self.native_character_number(character)?;
+                self.world
+                    .actors
+                    .find(character, variant)
+                    .and_then(|actor| self.world.actors.get(actor))
+                    .map_or(0, |actor| u32::from(actor.modelling_selector.unwrap_or(0)))
+            } else {
+                0
+            });
+        }
+        if code == 57 && self.world.build == GameBuild::Usa {
+            // USA287070: only a ready battle task and the getter arm enter
+            // the native battle search; stores and other task states return0.
+            if store.is_some() || self.world.application.task_readiness(4) != 4 {
+                return Some(0);
+            }
+            let character = self.native_character_number(character)?;
+            return Some(self.world.battle_using_item_number(character, variant));
+        }
+        if code == 59 && self.world.build == GameBuild::Usa {
+            // CharaParaCode059286EF0 first requires task4 readiness4.
+            // Getter mode1 then calls active Action.vt80 IsFakeDeath39EB30,
+            // a separate byte from HP==0 and the dying-process status.
+            // Store mode and an absent battle character return zero.
+            return Some(
+                if store.is_none() && self.world.application.task_readiness(4) == 4 {
+                    let character = self.native_character_number(character)?;
+                    self.world
+                        .battle_action_parameter_character(character, variant)
+                        .map_or(0, |id| {
+                            if self
+                                .world
+                                .battle
+                                .plugins
+                                .get(&id)
+                                .is_some_and(|p| p.ids[2] == 0x301)
+                            {
+                                self.world
+                                    .battle
+                                    .character(id)
+                                    .map_or(0, |c| u32::from(c.action.fake_death))
+                            } else {
+                                0
+                            }
+                        })
+                } else {
+                    0
+                },
+            );
+        }
         if code == 38 {
             // USA 287CB0..287D14: a getter reads collision+0x12, the third
             // byte of the 0x1430 terrain word copied into collision+0x10.
@@ -13798,6 +14957,26 @@ impl ScriptHost for WorldHost<'_> {
                     .and_then(|id| self.world.actors.get(id))
                     .and_then(|actor| actor.anim.running())
                     .map_or(0, |motion| motion.index & 0x00ff_ffff)
+            } else {
+                0
+            });
+        }
+        if code == 61 && self.world.build == GameBuild::Usa {
+            // Startup32DED0 ->37F73C binds USA286E10. Getter mode calls
+            // GetCharacterClass2(maskFF), GetCharacterMoveClass282FD0,
+            // then29A860 and cvt.w.s; neither task4 nor data attachment
+            // gates this field Move-class query. Compatibility movement
+            // storage alone does not establish native class presence.
+            return Some(if store.is_none() {
+                let character = self.native_character_number(character)?;
+                self.world
+                    .actors
+                    .find(character, variant)
+                    .and_then(|id| self.world.actors.get(id))
+                    .filter(|actor| actor.fall.is_some())
+                    .map_or(0, |actor| {
+                        actor.movement.progress_percentage() as i32 as u32
+                    })
             } else {
                 0
             });
@@ -14048,7 +15227,15 @@ impl ScriptHost for WorldHost<'_> {
             0 => return Some(u32::from(self.world.display_option().widescreen())),
             2 => return Some(305),
             4 => return self.world.playtime.map(|clock| clock.seconds()),
-            5 => return self.world.battle_transition.script_system_parameter_5(),
+            5 => {
+                return self
+                    .world
+                    .battle
+                    .runtime
+                    .as_ref()
+                    .map(|runtime| u32::from(runtime.settings().flags & 1))
+                    .or_else(|| self.world.battle_transition.script_system_parameter_5());
+            }
             11 => return Some(self.world.system_parameters.read_11()),
             12 if self.world.application.installed => {
                 return Some(self.world.application.first_ready_task_number());

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "combat_gpu.rs"]
+mod combat_gpu;
+
 #[test]
 fn visual_map_batch_validates_once_and_never_returns_changed_source_results() -> io::Result<()> {
     use std::cell::Cell;
@@ -236,7 +239,10 @@ fn snapshot(tick: u64) -> TickSnapshot {
             unresolved_commands: 0,
         },
         map: MapPresentation {
+            renderer_constructor_flags_59d: None,
+            object_registration: 0,
             background_owner: None,
+            root_position_before_animation: None,
             environment_phases: None,
             object_display: Vec::new(),
 
@@ -257,11 +263,15 @@ fn snapshot(tick: u64) -> TickSnapshot {
         },
         fade: [None; 3],
         dissolve: None,
+        battle_in: None,
+        myopia: None,
+        battle_windows: None,
         script_sprites: Vec::new(),
         // Additive publication fields: this fixture states them at their
         // empty value rather than pinning what another stage publishes.
         particles: Default::default(),
         sprites: Vec::new(),
+        tails: Vec::new(),
         particle_map: None,
         particle_actors: Vec::new(),
         active_slots: vec![0],
@@ -469,7 +479,10 @@ fn snapshot_on_map(tick: u64, map: u32) -> TickSnapshot {
     let (owner, phases) = empty_map_phase_owner(map, clock);
     TickSnapshot {
         map: MapPresentation {
+            renderer_constructor_flags_59d: None,
+            object_registration: 0,
             background_owner: Some(owner),
+            root_position_before_animation: None,
             environment_phases: Some(phases),
             object_display: Vec::new(),
 
@@ -971,6 +984,7 @@ fn a_default_request_resolves_to_its_entry_and_aliases_to_it() -> Result<(), Str
 #[test]
 fn the_prepared_geometry_cache_key_separates_two_models_of_one_character() {
     let base = PlacementKey {
+        model_camera_binding: None,
         disk: 1206,
         selector: Some(1),
         tree_segment: 0,
@@ -1840,4 +1854,31 @@ fn real_source_live_map394_ladders_remain_until_executed_visibility_and_animatio
         hidden.len()
     );
     Ok(())
+}
+
+#[test]
+fn placement_cache_identity_distinguishes_model_camera_binding_without_changing_sc2d() {
+    use lycoris_engine::session::ModelCameraBinding;
+    let base = PlacementKey {
+        disk: 2300,
+        model_camera_binding: None,
+        selector: Some(1),
+        tree_segment: 0,
+        animation_serial: 0,
+        paint: 0,
+    };
+    let attached = PlacementKey {
+        model_camera_binding: Some(ModelCameraBinding::Attached),
+        ..base
+    };
+    let inherited = PlacementKey {
+        model_camera_binding: Some(ModelCameraBinding::Inherited),
+        ..base
+    };
+    assert_ne!(base, attached);
+    assert_ne!(attached, inherited);
+    assert_eq!(
+        std::collections::BTreeSet::from([base, attached, inherited]).len(),
+        3
+    );
 }

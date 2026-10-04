@@ -143,7 +143,7 @@ const BASES: [ConditionBase; BASE_COUNT as usize] = [
     },
     ConditionBase {
         base: 0x13,
-        summary: "a battle character's parameter, gated on config event flag 220",
+        summary: "a battle character's attack hit count (plus guarded contacts unless byte3 bit4), gated on config event flag 220",
         implemented: false,
         compares: true,
     },

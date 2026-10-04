@@ -236,6 +236,8 @@ fn overlapping_portrait_pixels_match_isolated_slots() -> Result<(), Box<dyn std:
             let packages: Vec<_> = slots
                 .iter()
                 .map(|&slot| ScenePackage {
+                    model_camera_binding: None,
+                    renderer_constructor_flags_59d: None,
                     filter_capture_mode: None,
                     prepared_materials: None,
                     label: "portrait camera fixture".into(),
@@ -276,6 +278,7 @@ fn overlapping_portrait_pixels_match_isolated_slots() -> Result<(), Box<dyn std:
                 &device,
                 &queue,
                 &FrameRequest {
+                    projected: &[],
                     clip: identity,
                     view: identity,
                     viewport: None,

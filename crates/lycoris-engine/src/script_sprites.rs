@@ -8,6 +8,9 @@ pub const GROUP_COUNT: usize = 3;
 pub const SLOTS_PER_GROUP: usize = 50;
 pub const DEFAULT_PRIORITY: u32 = 100;
 pub const MAX_MOVES: usize = 512;
+/// CRadiApp::Startup (USA2B63EC..2B63F4) constructs the global primitive
+/// group with 42 texture files. EVD resource operands still select only 0..31.
+pub const TEXTURE_SLOTS: usize = 0x2a;
 
 const ATTRIBUTE_HIDDEN: u32 = 0x8000_0000;
 const ATTRIBUTE_TEXTURED: u32 = 0x1000_0000;
@@ -205,12 +208,14 @@ pub struct State {
     /// preserve historical digests for scripts that never enter this family.
     dirty: bool,
     priorities: [u32; GROUP_COUNT],
+    /// PrimitiveHelper+0F bit7, independent of each sprite's attributes.
+    helper_display: [bool; GROUP_COUNT],
     sprites: [[Sprite; SLOTS_PER_GROUP]; GROUP_COUNT],
     moves: Vec<Move>,
     next_order: u64,
     system_texture_initialized: bool,
     helper_pages: [u8; GROUP_COUNT],
-    textures: [Option<LoadedTexture>; 32],
+    textures: [Option<LoadedTexture>; TEXTURE_SLOTS],
     pafs: [Option<Arc<paf::PafArchive>>; 32],
     sequences: Vec<Playback>,
 }
@@ -220,6 +225,7 @@ impl Default for State {
         Self {
             dirty: false,
             priorities: [DEFAULT_PRIORITY; GROUP_COUNT],
+            helper_display: [true; GROUP_COUNT],
             sprites: [[Sprite::default(); SLOTS_PER_GROUP]; GROUP_COUNT],
             moves: Vec::new(),
             next_order: 0,
@@ -282,6 +288,22 @@ impl State {
         self.priorities.get(group).copied()
     }
 
+    /// USA2C72D0 changes only the existing helper's display gate. The native
+    /// script initializer2C6C60 owns all three helpers and their 50 slots.
+    pub fn set_helper_display(&mut self, group: usize, shown: bool) {
+        if let Some(display) = self.helper_display.get_mut(group)
+            && *display != shown
+        {
+            *display = shown;
+            self.dirty = true;
+        }
+    }
+
+    #[must_use]
+    pub fn helper_display(&self, group: usize) -> Option<bool> {
+        self.helper_display.get(group).copied()
+    }
+
     #[must_use]
     pub fn active_moves(&self) -> usize {
         self.moves.len()
@@ -307,6 +329,9 @@ impl State {
     pub fn published(&self) -> Vec<PublishedSprite> {
         let mut out = Vec::new();
         for group in 0..GROUP_COUNT {
+            if !self.helper_display[group] {
+                continue;
+            }
             for slot in 0..SLOTS_PER_GROUP {
                 let sprite = self.sprites[group][slot];
                 if !sprite.visible() {
@@ -354,6 +379,9 @@ impl State {
         word(u32::from(self.dirty));
         for priority in self.priorities {
             word(priority);
+        }
+        for display in self.helper_display {
+            word(u32::from(display));
         }
         for sprites in &self.sprites {
             for sprite in sprites {

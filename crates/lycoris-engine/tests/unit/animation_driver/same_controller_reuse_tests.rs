@@ -117,6 +117,9 @@ fn main_binding_lifecycle(precreated: bool) -> io::Result<()> {
                 node,
             };
             ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name,
                 name_hash: 390,
                 object,

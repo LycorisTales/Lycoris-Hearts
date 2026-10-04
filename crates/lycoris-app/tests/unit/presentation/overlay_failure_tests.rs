@@ -364,3 +364,316 @@ fn required_overlay_failure_preserves_display_and_refuses_native_source_receipt(
     }
     Ok(())
 }
+
+/// Bounded original-overlay exercise of the actual Presenter path: no game
+/// session or battle simulation. The raw current image keeps source alpha,
+/// the GUI is full host resolution/opaque, and only accepted stamps blend.
+#[test]
+#[ignore = "bounded full-resolution host AA Presenter/save/restore GPU gate; reads USA overlay assets"]
+fn host_aa_presenter_accepts_once_restores_history_and_preserves_output_on_refusal()
+-> Result<(), Box<dyn std::error::Error>> {
+    use lycoris_engine::{
+        commands::DecodedCommand,
+        world::global_visual::{GlobalVisualState, ORDINARY_USA_VIRTUAL_GS},
+    };
+    use lycoris_formats::evd::Instruction;
+    use std::sync::Arc;
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../game_iso/game.iso")
+        });
+    let render = render_state()?;
+    let artwork = Arc::new(crate::live_message::OverlayAssets::load_with_font(
+        &path,
+        &Default::default(),
+    )?);
+    let mut scene = crate::scene_pass::PreparedSceneContent::default();
+    scene.prepare_picture(&[], &[], None, None, Default::default(), None)?;
+    let scene = Arc::new(scene);
+    let sets = Arc::new(crate::playback::FrameBufferSets::new(3));
+    let slot = PacketSlot::new(Arc::clone(&sets));
+    let mut cpu = GlobalVisualState::default();
+    cpu.install_host_aa(ORDINARY_USA_VIRTUAL_GS)?;
+    let publish = |destination: &PacketSlot,
+                   cpu: &GlobalVisualState,
+                   epoch: u64,
+                   tick: u64,
+                   identity: u8,
+                   white: bool,
+                   bad: bool|
+     -> Result<(), String> {
+        let mut packet = sets
+            .acquire()
+            .ok_or("host AA test exhausted prepared sets")?;
+        packet.epoch = epoch;
+        packet.tick = lycoris_core::Tick(tick);
+        packet.global_visual = cpu.clone();
+        packet.prepared_scene = Arc::clone(&scene);
+        packet.prepared_identity = [identity; 32];
+        packet.overlay.message =
+            Some(lycoris_engine::message::TalkRuntime::default().snapshot(tick));
+        if white {
+            packet.overlay.fade[0] = Some([0x80ff_ffff; 4]);
+        }
+        if bad {
+            let mut menu = lycoris_engine::world::game_mode::CampMenu::default();
+            if !menu.start(3) {
+                return Err("host AA refusal test could not start native Camp".into());
+            }
+            menu.tick_animation(19.0);
+            packet.overlay.camp_menu = Some(menu);
+        }
+        if let Some(packet) = destination.publish(packet, Instant::now()) {
+            sets.release(packet);
+            return Err(format!(
+                "host AA test publication was refused for epoch{epoch}/tick{tick}"
+            ));
+        }
+        Ok(())
+    };
+    let raw = |presenter: &Presenter| -> Result<crate::host_aa_pass::HostAaMediaState, String> {
+        presenter
+            .host_aa
+            .as_ref()
+            .ok_or("host AA output disappeared")?
+            .export(&render)
+    };
+    let centre = |media: &crate::host_aa_pass::HostAaMediaState| -> Result<[u8; 4], String> {
+        if media.dimensions != [1280, 720] {
+            return Err("host Presenter changed target dimensions".into());
+        }
+        let offset = (360 * 1280 + 640) * 4;
+        let pixel = media
+            .pixels
+            .get(offset..offset + 4)
+            .ok_or("missing host centre pixel")?;
+        Ok([pixel[0], pixel[1], pixel[2], pixel[3]])
+    };
+    let mut presenter = Presenter::with_script_camera();
+    presenter.set_overlay(Some(Arc::clone(&artwork)), None);
+    publish(&slot, &cpu, 7, 0, 1, true, false)?;
+    assert!(
+        presenter.present(&render, &slot, 7),
+        "initial host scene: {:?}",
+        presenter.state()
+    );
+    presenter.mark_painted(true);
+    assert!(presenter.host_aa_active());
+    assert!(!presenter.native_video_active() && !slot.native_fifo());
+    let target = presenter.view.as_ref().ok_or("host target absent")?.target;
+    assert_eq!(
+        target,
+        CaptureTarget {
+            width: 1280,
+            height: 720,
+            sample_count: 4
+        }
+    );
+    assert_eq!(centre(&raw(&presenter)?)?[..3], [255; 3]);
+    assert_eq!(
+        raw(&presenter)?.pixels.get(..4),
+        Some([0, 0, 0, 129].as_slice()),
+        "raw letterbox alpha was GUI-sealed before AA"
+    );
+    let output = std::env::var_os("LYCORIS_AA_CAPTURE_DIRECTORY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../artifacts/regression-field-16/host-aa-presenter")
+        });
+    std::fs::create_dir_all(&output)?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let screenshot = output.join(format!("host-startup-{}-{nonce}.png", std::process::id()));
+    presenter
+        .host_aa
+        .as_ref()
+        .ok_or("host display absent")?
+        .export_png(&render, &screenshot)?;
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&screenshot)?));
+    let mut reader = decoder.read_info()?;
+    let mut pixels = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .ok_or("PNG output size is unavailable")?
+    ];
+    let frame = reader.next_frame(&mut pixels)?;
+    assert_eq!([frame.width, frame.height], [1280, 720]);
+    assert!(
+        pixels[..frame.buffer_size()]
+            .chunks_exact(4)
+            .all(|pixel| pixel[3] == 255)
+    );
+
+    // CPP TEST30805 rejects the no-map source alpha129 (LESS128), so
+    // initialized history stays zero. TEST3C00D/DATM1 then accepts destination
+    // alpha129 and writes sampled alpha0 inside its viewport. RGB-only fade
+    // quads preserve that byte; the letterbox is outside the CPP viewport.
+    let clear_scene = [0, 0, 0, 129].repeat(576 * 416);
+    let cpp_state = cpu.persistence.ok_or("host test lost qualified CPP")?;
+    let first_cpp = lycoris_render::persistence::draw_pixels(&clear_scene, None, cpp_state, 0x61)?;
+    assert!(
+        first_cpp
+            .history
+            .as_ref()
+            .is_some_and(|pixels| pixels.iter().all(|byte| *byte == 0))
+    );
+    let second_cpp = lycoris_render::persistence::draw_pixels(
+        &clear_scene,
+        first_cpp.history.as_deref(),
+        cpp_state,
+        0x61,
+    )?;
+    let native_centre = (208 * 576 + 288) * 4;
+    let expected_black = second_cpp
+        .scene
+        .get(native_centre..native_centre + 4)
+        .ok_or("CPP reference omitted the native centre")?;
+    assert_eq!(expected_black, [0, 0, 0, 0]);
+    assert_eq!(centre(&raw(&presenter)?)?[3], 0);
+
+    let words = [0.5f32.to_bits().to_le_bytes(), 0u32.to_le_bytes()].concat();
+    let command = DecodedCommand::from_instruction(&Instruction {
+        offset: 0xf5c,
+        header: 0x0001_0268,
+        operands: &words,
+    })?;
+    let mut flags = 0;
+    cpu.command(&command, &mut flags)?;
+    cpu.begin_main_loop(&mut flags)?; // Old disabled packet, then builds64.
+    publish(&slot, &cpu, 7, 1, 2, false, false)?;
+    assert!(
+        presenter.present(&render, &slot, 7),
+        "disabled old packet: {:?}",
+        presenter.state()
+    );
+    presenter.mark_painted(true);
+    assert_eq!(centre(&raw(&presenter)?)?.as_slice(), expected_black);
+    assert_eq!(
+        raw(&presenter)?.pixels.get(..4),
+        Some([0, 0, 0, 129].as_slice()),
+        "CPP changed the letterbox outside its viewport"
+    );
+    cpu.begin_main_loop(&mut flags)?;
+    publish(&slot, &cpu, 7, 2, 3, true, false)?;
+    assert!(
+        presenter.present(&render, &slot, 7),
+        "enabled old packet: {:?}",
+        presenter.state()
+    );
+    presenter.mark_painted(true);
+    assert_eq!(centre(&raw(&presenter)?)?, [127, 127, 127, 64]);
+    let saved = presenter
+        .export_host_aa_media(&render, 2)?
+        .ok_or("accepted host history was not portable")?;
+    let persistence = presenter.export_persistence_media(&render, 2)?;
+    let gui_id = presenter.texture();
+    publish(&slot, &cpu, 7, 2, 3, true, false)?;
+    assert!(
+        presenter.present(&render, &slot, 7),
+        "duplicate prepared scene: {:?}",
+        presenter.state()
+    );
+    presenter.mark_painted(true);
+    assert_eq!(
+        raw(&presenter)?,
+        saved.pixels,
+        "duplicate paint blended again"
+    );
+    assert_eq!(presenter.texture(), gui_id);
+
+    let bytes = serde_json::to_vec(&saved)?;
+    let decoded: HostAaDrawMediaState = serde_json::from_slice(&bytes)?;
+    let mut restored = Presenter::with_script_camera();
+    // The original and restored sessions continue independently. A real
+    // PacketSlot monotonically retires older epochs, so sharing it would
+    // correctly reject the original session after the restored epoch arrived.
+    let restored_slot = PacketSlot::new(Arc::clone(&sets));
+    restored.stage_host_aa_media(Some(decoded.clone()), 2)?;
+    restored.stage_persistence_media(persistence, 2)?;
+    restored.set_overlay(Some(Arc::clone(&artwork)), None);
+    publish(&restored_slot, &cpu, 9, 2, 3, true, false)?;
+    assert!(
+        restored.present(&render, &restored_slot, 9),
+        "restored cut: {:?}",
+        restored.state()
+    );
+    restored.mark_painted(true);
+    assert_eq!(
+        raw(&restored)?,
+        saved.pixels,
+        "restore paint accumulated a second time"
+    );
+    assert_eq!(
+        restored.texture(),
+        restored.host_aa.as_ref().map(|pass| pass.texture_id)
+    );
+    publish(&restored_slot, &cpu, 9, 2, 3, true, false)?;
+    assert!(restored.present(&render, &restored_slot, 9));
+    restored.mark_painted(true);
+    assert_eq!(raw(&restored)?, saved.pixels);
+
+    cpu.begin_main_loop(&mut flags)?;
+    publish(&slot, &cpu, 7, 3, 4, false, false)?;
+    assert!(presenter.present(&render, &slot, 7));
+    presenter.mark_painted(true);
+    publish(&restored_slot, &cpu, 9, 3, 4, false, false)?;
+    assert!(restored.present(&render, &restored_slot, 9));
+    restored.mark_painted(true);
+    assert_eq!(
+        raw(&restored)?,
+        raw(&presenter)?,
+        "warm/cold continuation diverged"
+    );
+    assert_eq!(centre(&raw(&restored)?)?, [63, 63, 63, 64]);
+    let before_sampler = raw(&restored)?;
+    restored.set_texture_filter(crate::materials::TextureFilter::Nearest);
+    publish(&restored_slot, &cpu, 9, 3, 4, false, false)?;
+    assert!(restored.present(&render, &restored_slot, 9));
+    restored.mark_painted(true);
+    assert_eq!(
+        raw(&restored)?,
+        before_sampler,
+        "sampler rebuild changed temporal history"
+    );
+
+    restored.retire_for_native_reset(Some(&render))?;
+    cpu.begin_main_loop(&mut flags)?;
+    publish(&restored_slot, &cpu, 10, 1, 21, true, false)?;
+    assert!(
+        restored.present(&render, &restored_slot, 10),
+        "title continuation lost host history: {:?}",
+        restored.state()
+    );
+    restored.mark_painted(true);
+    assert_eq!(centre(&raw(&restored)?)?, [159, 159, 159, 64]);
+    let before_refusal = raw(&restored)?;
+    let stamp = restored.host_aa_draw;
+    let texture = restored.texture();
+    restored.set_overlay(None, None);
+    cpu.begin_main_loop(&mut flags)?;
+    publish(&restored_slot, &cpu, 10, 2, 22, false, true)?;
+    assert!(
+        !restored.present(&render, &restored_slot, 10),
+        "missing required Camp artwork was published"
+    );
+    assert!(
+        matches!(restored.state(),PresentationState::Failed {message} if message.contains("overlay.camp-assets-unreadable"))
+    );
+    assert_eq!(restored.host_aa_draw, stamp);
+    assert_eq!(restored.uploaded_tick(), Some(1));
+    assert_eq!(restored.texture(), texture);
+    assert_eq!(
+        raw(&restored)?,
+        before_refusal,
+        "failed publication replaced accepted history"
+    );
+    assert!(restored.export_host_aa_media(&render, 2).is_err());
+    assert_eq!(sets.free_sets(), 3);
+    presenter.retire(Some(&render));
+    restored.retire(Some(&render));
+    Ok(())
+}

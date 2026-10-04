@@ -58,7 +58,8 @@ fn routes_keep_partial_forms_and_native_noops_distinct() {
         };
         counts[index] += 1;
     }
-    assert_eq!(counts, [25, 92, 16, 5, 0]);
+    assert_eq!(counts, [25, 93, 15, 5, 0]);
+    assert_eq!(table::info(0x4a).route, GenericWorldOwner);
     assert_eq!(table::info(0x79).route, GenericWorldOwner);
     assert_eq!(table::info(0x24).route, GenericWorldOwner);
     assert_eq!(table::info(0x4c).route, GenericUnowned);

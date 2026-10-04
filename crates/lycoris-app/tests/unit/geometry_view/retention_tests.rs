@@ -210,6 +210,7 @@ fn prepared_empty_picture_clears_target_and_composites_fade()
         view.scene.extent(),
     )?;
     let request = FrameRequest {
+        projected: &[],
         clip,
         view: rows,
         viewport: None,
@@ -271,6 +272,8 @@ fn retained_layout_matches_fresh_capture_and_refuses_stale_preparation()
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let package = |index: u32| ScenePackage {
+        model_camera_binding: None,
+        renderer_constructor_flags_59d: None,
         filter_capture_mode: None,
         prepared_materials: Some(&materials),
         label: "1207#0.1/1~0".to_owned(),

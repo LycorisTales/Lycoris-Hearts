@@ -20,6 +20,7 @@ const ANIM_ENTRY_MASK: u32 = 0x3FF;
 /// (`region.kind == 1`) and the kind `AnimationDriver`'s own substitution arm
 /// tests before it asks for a presence byte.
 const FIELD_MOTION_KIND: u32 = 1;
+const BATTLE_MOTION_KIND: u32 = 3;
 
 const GROUP_COUNT: usize = 7;
 
@@ -29,7 +30,7 @@ const GROUP_STRIDE: usize = 30;
 struct Entry {
     disk: DiskIndex,
     set: u32,
-    attributes: Option<([u8; GROUP_COUNT], u32)>,
+    attributes: Option<([u8; GROUP_COUNT], [u32; 8])>,
 }
 
 pub(super) struct Cache {
@@ -70,9 +71,9 @@ impl Cache {
             .flatten()
             .find(|entry| entry.disk == disk && entry.set == set)
             .and_then(|entry| {
-                entry
-                    .attributes
-                    .map(|attributes| motion < 30 && attributes.1 & (1 << motion) != 0)
+                entry.attributes.map(|attributes| {
+                    attributes.1[usize::from(motion) / 32] & (1 << (motion % 32)) != 0
+                })
             }))
     }
 
@@ -83,10 +84,15 @@ impl Cache {
         set: u32,
         group: u8,
     ) -> io::Result<Option<u8>> {
-        // Only a kind-1 (field-motion) set has an attribute table, and `Init`
-        // fills exactly [`GROUP_COUNT`] groups. Both are the general rule for
-        // every character and every event; neither is a per-set carve-out.
-        if set >> ANIM_KIND_SHIFT != FIELD_MOTION_KIND || usize::from(group) >= GROUP_COUNT {
+        // CFldMotionAtrb fills seven stride-30 groups; CBtlMotionAtrb fills
+        // five stride-50 groups. Both use the same CheckNoMotion bit layout.
+        let kind = set >> ANIM_KIND_SHIFT;
+        let groups = match kind {
+            FIELD_MOTION_KIND => GROUP_COUNT,
+            BATTLE_MOTION_KIND => 5,
+            _ => return Ok(None),
+        };
+        if usize::from(group) >= groups {
             return Ok(None);
         }
         if let Some(entry) = self
@@ -98,7 +104,7 @@ impl Cache {
             return Ok(entry.attributes.map(|flags| flags.0[usize::from(group)]));
         }
 
-        let attributes = load(source, disk, set & ANIM_ENTRY_MASK)?;
+        let attributes = load(source, disk, kind, set & ANIM_ENTRY_MASK)?;
         self.entries[self.next] = Some(Entry {
             disk,
             set,
@@ -112,14 +118,15 @@ impl Cache {
 fn load(
     source: &dyn AssetSource,
     disk: DiskIndex,
+    kind: u32,
     set: u32,
-) -> io::Result<Option<([u8; GROUP_COUNT], u32)>> {
+) -> io::Result<Option<([u8; GROUP_COUNT], [u32; 8])>> {
     let size = source.size(disk)?;
     let mut center = DataCenter::load(source, READ_LIMIT)?;
     let regions = center.regions_of_disk(disk, size)?;
     let Some(entry) = regions
         .iter()
-        .find(|region| region.kind == FIELD_MOTION_KIND as usize)
+        .find(|region| region.kind == kind as usize)
         .and_then(|region| {
             region
                 .entries
@@ -132,27 +139,42 @@ fn load(
     if entry.bytes > READ_LIMIT as u64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "field motion Kods exceeds 16 MiB preparation limit",
+            "motion Kods exceeds 16 MiB preparation limit",
         ));
     }
     let bytes = source.read_range(disk, entry.offset, entry.bytes)?;
     if bytes.len() as u64 != entry.bytes {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
-            "field motion Kods source returned a short read",
+            "motion Kods source returned a short read",
         ));
     }
     let kods = Kods::parse(&bytes, 0)?;
-    let mut action = 0;
-    for motion in 0..30 {
+    let (groups, stride) = match kind {
+        FIELD_MOTION_KIND => (GROUP_COUNT, GROUP_STRIDE),
+        BATTLE_MOTION_KIND => (5, 50),
+        _ => unreachable!("presence qualified the motion kind"),
+    };
+    let mut action = [0u32; 8];
+    let action_count = if kind == FIELD_MOTION_KIND {
+        30
+    } else {
+        groups * stride
+    };
+    for motion in 0..action_count {
         if kods.count > motion * 2 && kods.internal_address(motion * 2)?.is_some() {
-            action |= 1 << motion;
+            action[motion / 32] |= 1 << (motion % 32);
         }
     }
-    Ok(Some((decode(&bytes)?, action)))
+    Ok(Some((decode_groups(&bytes, groups, stride)?, action)))
 }
 
+#[cfg(test)]
 fn decode(bytes: &[u8]) -> io::Result<[u8; GROUP_COUNT]> {
+    decode_groups(bytes, GROUP_COUNT, GROUP_STRIDE)
+}
+
+fn decode_groups(bytes: &[u8], count: usize, stride: usize) -> io::Result<[u8; GROUP_COUNT]> {
     const HAS_MEMBER_2: u8 = 0x10;
     const HAS_MEMBER_4: u8 = 0x01;
     const HAS_MEMBER_3: u8 = 0x02;
@@ -168,8 +190,8 @@ fn decode(bytes: &[u8]) -> io::Result<[u8; GROUP_COUNT]> {
         Ok(kods.internal_address(member)?.is_some())
     };
     let mut groups = [0u8; GROUP_COUNT];
-    for (group, flags) in groups.iter_mut().enumerate() {
-        let base = group * GROUP_STRIDE;
+    for (group, flags) in groups[..count].iter_mut().enumerate() {
+        let base = group * stride;
         if present(base + 2)? {
             *flags |= HAS_MEMBER_2;
         }

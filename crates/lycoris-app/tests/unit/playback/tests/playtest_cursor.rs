@@ -2,12 +2,9 @@
 //! production codec acceptance. Commands uses the source-native Select editor
 //! as an explicit development setup. Neither route identifies the unrecorded
 //! historical CB10c cursor caller at tick5880.
-//! Original map504's room requests remain explicitly unowned: this fixture
-//! uses the original playtest Preview policy and pairs it with a Strict78
-//! source refusal. It qualifies cursor restoration, not full native startup
-//! or BGM admission timing across the omitted shared room-manager task.
-#![cfg(feature = "step2-debug")]
-
+//! Original map504 room requests run through the retained source sound owner.
+//! A Strict companion checks the exact room prefix; the cursor/pad fixture
+//! keeps its existing policy, cold replay and visual scope.
 use super::*;
 use crate::{camp_personal_draw::CampPersonalPage, lycostate::LycoState};
 use lycoris_core::sha256::Sha256;
@@ -128,115 +125,30 @@ fn request(wide: bool) -> io::Result<PlayRequest> {
         preload_trigger_map: false,
         starting_map: Some(MAP),
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: true,
     })
 }
 
-fn strict_room_refusal(request: &PlayRequest) -> io::Result<Value> {
-    let mut strict_request = request.clone();
-    strict_request.accuracy_preview = false;
-    let (mut strict, _) = start_session(&strict_request, || false)?;
-    for _ in 0..16 {
-        match strict.run() {
-            Ok(_) => {}
-            Err(error) => {
-                let fault = error
-                    .get_ref()
-                    .and_then(|inner| {
-                        inner.downcast_ref::<lycoris_engine::accuracy::UnsupportedBehavior>()
-                    })
-                    .ok_or_else(|| {
-                        io::Error::other(format!(
-                            "map504 refused before its expected source78 IN01: {error}"
-                        ))
-                    })?;
-                assert_eq!(fault.finding, "IN01");
-                assert_eq!(fault.opcode, Some(0x78));
-                assert_eq!(fault.offset, Some(220));
-                assert_eq!(fault.slot, Some(0));
-                assert_eq!(fault.script, Some(0));
-                assert_eq!(
-                    fault.form,
-                    "opcode 0x78 positional/stack admission has no native owner"
-                );
-                return Ok(json!({"finding": fault.finding, "tick": fault.tick,
-                    "opcode": fault.opcode, "offset": fault.offset, "slot": fault.slot, "script": fault.script,
-                    "production_reason": fault.form, "map_script0_sha256": SCRIPT_HASH,
-                    "actual_source_header": "0x80030078", "argument": 3, "operands": [],
-                    "exact_bytes": "78000380", "native_effect": "gpRadiSound+E0 = argument&15; returns0",
-                    "possible_bgm_admission_dependency": "unowned SetRoom/Main shares task+110 with PlayMusic"}));
-            }
-        }
-    }
-    Err(io::Error::other(
-        "Strict did not retain the authored map504 source78 refusal within16 Runs",
-    ))
+fn strict_room_prefix(request: &PlayRequest) -> io::Result<Value> {
+    super::native_room::strict_prefix(request, MAP, &[(220, 3), (672, 0)])
+}
+
+fn source_room_receipt(session: &PlaybackSession) -> Value {
+    reject_extra_preview_omissions(session);
+    assert!(
+        session
+            .interpreter()
+            .trace()
+            .iter()
+            .any(|row| row.mode == 3 && row.slot == 0 && row.script == 0 && row.opcode == 0x78),
+        "ordinary map initializer must execute its actual source room request"
+    );
+    super::native_room::receipt(session, MAP, &[(220, 3), (672, 0)])
 }
 
 fn reject_extra_preview_omissions(session: &PlaybackSession) {
-    let other_omissions: Vec<_> = session
-        .diagnostics()
-        .iter()
-        .filter(|row| {
-            (row.code == "accuracy.preview.fallback" || row.code.starts_with("script.command."))
-                && row.opcode != Some(0x78)
-        })
-        .collect();
-    assert!(
-        other_omissions.is_empty(),
-        "additional source limitations need separate qualification: {other_omissions:?}"
-    );
-}
-
-fn preview_room_omission(session: &PlaybackSession) -> Value {
-    reject_extra_preview_omissions(session);
-    let reached: Vec<_> = session
-        .interpreter()
-        .trace()
-        .iter()
-        .filter(|row| row.slot == 0 && row.script == 0 && row.opcode == 0x78)
-        .collect();
-    let first = reached
-        .iter()
-        .find(|row| row.offset == 220)
-        .expect("ordinary map504 initializer must execute its actual room3 command");
-    assert_eq!(first.argument, 3);
-    assert_eq!(first.operand_count, 0);
-    assert!(first.operands.is_empty());
-    for row in &reached {
-        assert!(
-            matches!((row.offset, row.argument), (220, 3) | (672, 0)),
-            "a different source78 form needs separate qualification: {row:?}"
-        );
-        assert_eq!(row.operand_count, 0);
-        assert!(row.operands.is_empty());
-    }
-    assert!(session.world().audio.unresolved_commands > 0);
-    let diagnostics = session.diagnostics();
-    assert!(
-        diagnostics
-            .iter()
-            .any(|row| row.code == "script.command.unimplemented"
-                && row.opcode == Some(0x78)
-                && row.message.contains("byte 0xdc"))
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .any(|row| row.code == "session.audio.positional" && row.opcode == Some(0x78))
-    );
-    json!({"accuracy_preview": true, "policy": "explicit original playtest Preview",
-        "map_script0_sha256": SCRIPT_HASH,
-        "authored_source78": [{"offset": 220, "header": "0x80030078", "argument": 3, "operands": []},
-            {"offset": 672, "header": "0x80000078", "argument": 0, "operands": []}],
-        "actually_reached_source78": reached.iter().map(|row| json!({
-            "tick": row.tick, "slot": row.slot, "script": row.script, "offset": row.offset,
-            "opcode": row.opcode, "argument": row.argument, "operand_count": row.operand_count,
-            "operands": row.operands})).collect::<Vec<_>>(),
-        "unresolved_audio_commands": session.world().audio.unresolved_commands,
-        "native_map_startup_order_qualified": false, "full_native_bgm_qualified": false,
-        "shared_room_task_limitation": "unowned SetRoom/Main task+110 can affect PlayMusic admission and ordering",
-        "all_diagnostics": diagnostics})
+    super::native_room::reject_preview_omissions(session);
 }
 
 struct Geometry {
@@ -333,6 +245,7 @@ fn pulse(
     neutral(session, pad, release)
 }
 
+#[cfg(feature = "step2-debug")]
 fn prepare_commands(session: &mut PlaybackSession, pad: &mut Ps2PadState) -> io::Result<()> {
     assert!(!session.interpreter().flags.get(319));
     assert!(!session.interpreter().flags.get(951));
@@ -465,7 +378,7 @@ fn save(
     pad: Ps2PadState,
     geometry: &Geometry,
     route: Route,
-    strict_refusal: &Value,
+    strict_receipt: &Value,
 ) -> io::Result<Saved> {
     let transcript = session.export_replay_transcript_checked()?;
     let cut = boundary(session, geometry, request.widescreen)?;
@@ -479,7 +392,7 @@ fn save(
             "historical_5880_caller": "unknown; this source branch does not reconstruct it",
             "aspect": if request.widescreen { "16:9" } else { "4:3" },
             "paf5_sha256": PAF_HASH, "paf5_wide_aliases_512_210_290": geometry.aliases,
-            "strict_command78_refusal": strict_refusal, "preview_omission": preview_room_omission(session),
+            "strict_room_supported_prefix": strict_receipt, "source_room": source_room_receipt(session),
             "cursor_point": format!("{:?}", cut.menu.cursor_point()),
             "position_bits": cut.position_bits, "draw_position": cut.draw_position,
             "target_bits": cut.target_bits, "cursor_words": cut.cursor_words,
@@ -551,10 +464,10 @@ fn source_case(route: Route, wide: bool) -> io::Result<()> {
     ));
     // An existing evidence directory is refused, never silently replaced.
     std::fs::create_dir(&directory)?;
-    let strict_refusal = strict_room_refusal(&request)?;
+    let strict_receipt = strict_room_prefix(&request)?;
     std::fs::write(
-        directory.join("strict-command78-refusal.json"),
-        serde_json::to_vec_pretty(&strict_refusal)?,
+        directory.join("strict-command78-prefix.json"),
+        serde_json::to_vec_pretty(&strict_receipt)?,
     )?;
     let (mut live, build) = start_session(&request, || false)?;
     assert_eq!(build.build, GameBuild::Usa);
@@ -567,13 +480,18 @@ fn source_case(route: Route, wide: bool) -> io::Result<()> {
     assert!(!live.interpreter().flags.get(220));
     assert!(!live.interpreter().flags.get(319));
     assert!(!live.interpreter().flags.get(951));
-    let preview_scope = preview_room_omission(&live);
+    let preview_scope = source_room_receipt(&live);
     std::fs::write(
-        directory.join("initial-preview-command78-scope.json"),
+        directory.join("initial-source-room-scope.json"),
         serde_json::to_vec_pretty(&preview_scope)?,
     )?;
     if route == Route::Commands {
+        #[cfg(feature = "step2-debug")]
         prepare_commands(&mut live, &mut pad)?;
+        #[cfg(not(feature = "step2-debug"))]
+        return Err(io::Error::other(
+            "Commands fixture requires the native Select editor",
+        ));
     }
     pulse(&mut live, &mut pad, pad::TRIANGLE, 92)?;
     assert_eq!(live.world().game_mode.menu.page, CampPage::Top);
@@ -632,7 +550,7 @@ fn source_case(route: Route, wide: bool) -> io::Result<()> {
         pad,
         &geometry,
         route,
-        &strict_refusal,
+        &strict_receipt,
     )?];
     let mut future = Vec::new();
     record_runs(&mut live, &mut pad, 0, 28, &geometry, wide, &mut future)?;
@@ -698,7 +616,7 @@ fn source_case(route: Route, wide: bool) -> io::Result<()> {
         pad,
         &geometry,
         route,
-        &strict_refusal,
+        &strict_receipt,
     )?);
     record_runs(
         &mut live,
@@ -766,7 +684,7 @@ fn source_case(route: Route, wide: bool) -> io::Result<()> {
         pad,
         &geometry,
         route,
-        &strict_refusal,
+        &strict_receipt,
     )?);
     record_runs(
         &mut live,
@@ -807,7 +725,7 @@ fn source_case(route: Route, wide: bool) -> io::Result<()> {
             saved.boundary,
             "production cold codec must reconstruct unquantized cursor, all orbit slots/clocks and source child"
         );
-        let cold_preview_scope = preview_room_omission(&cold);
+        let cold_preview_scope = source_room_receipt(&cold);
         std::fs::write(
             directory.join(format!(
                 "cold-preview-command78-scope-{}.json",
@@ -844,7 +762,7 @@ fn source_case(route: Route, wide: bool) -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "requires actual USA source + LYCORIS_APP_TEST_OUTPUT; ordinary Preview Volty pad, companion Strict78 and cold codec"]
+#[ignore = "requires actual USA source + LYCORIS_APP_TEST_OUTPUT; ordinary Preview Volty pad, companion Strict room prefix and cold codec"]
 fn actual_map504_fresh_r1_volty_fractional_open0_drop0_cold_both_aspects() -> io::Result<()> {
     for wide in [false, true] {
         source_case(Route::Volty, wide)?;
@@ -852,8 +770,9 @@ fn actual_map504_fresh_r1_volty_fractional_open0_drop0_cold_both_aspects() -> io
     Ok(())
 }
 
+#[cfg(feature = "step2-debug")]
 #[test]
-#[ignore = "requires actual USA source + LYCORIS_APP_TEST_OUTPUT; explicit Select flags, Preview Commands pad, Strict78 and cold codec"]
+#[ignore = "requires actual USA source + LYCORIS_APP_TEST_OUTPUT; explicit Select flags, Preview Commands pad, Strict room prefix and cold codec"]
 fn actual_map504_fresh_r1_commands_fractional_open0_close0_cold_both_aspects() -> io::Result<()> {
     for wide in [false, true] {
         source_case(Route::Commands, wide)?;

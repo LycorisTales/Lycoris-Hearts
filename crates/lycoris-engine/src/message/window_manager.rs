@@ -71,6 +71,9 @@ pub struct WindowRuntime {
     processes: Vec<WindowProcess>,
     card_cursors: Vec<super::window::WindowCursor>,
     save_load_pad: (u16, u16),
+    /// Radi's single pad/repeat sample remains readable by native overlay
+    /// bodies after generic windows consume the queued delivery.
+    delivered_save_load_pad: (u16, u16),
     /// Native overlay numbers 0..=5. Resident (0) is always available.
     /// The application task owner changes the other bits at load/release.
     running_overlays: u8,
@@ -996,6 +999,22 @@ impl WindowRuntime {
     pub fn set_save_load_pad(&mut self, pressed: u16, repeated: u16) {
         self.save_load_pad = (pressed, repeated);
     }
+
+    pub fn fold_pad_digest(&self, mut word: impl FnMut(u32)) {
+        for value in [
+            self.save_load_pad.0,
+            self.save_load_pad.1,
+            self.delivered_save_load_pad.0,
+            self.delivered_save_load_pad.1,
+        ] {
+            word(u32::from(value));
+        }
+    }
+
+    /// The single repeat sample shared by native window consumers this Run.
+    pub fn current_save_load_pad(&self) -> (u16, u16) {
+        self.delivered_save_load_pad
+    }
     /// Actual physical shoulders, not semantic viewer input. Mission/Training
     /// OnPush use a3's new-press word and masks100/200 (USA38EAB8/38EAF8,
     /// 3A30C0/3A3100). Party sort instead uses400/800 (3A21CC/3A2218).
@@ -1525,6 +1544,7 @@ impl WindowRuntime {
         mut random: Option<&mut crate::rng::EngineRandom>,
     ) {
         let save_load_pad = std::mem::take(&mut self.save_load_pad);
+        self.delivered_save_load_pad = save_load_pad;
         let mut input = input;
         // Which of the two supplied it, so the report can say whether the run
         // completed on a player or on the knob.

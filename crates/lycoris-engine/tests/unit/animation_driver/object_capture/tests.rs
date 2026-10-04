@@ -65,6 +65,9 @@ fn authored_visibility_and_named_write_share_the_complement_field() -> io::Resul
     };
     let model = ModelColourState::new(Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name,
             name_hash: 1,
             object,
@@ -117,6 +120,9 @@ fn object_fields_follow_exact_node_at_write_and_independent_capture() -> io::Res
                 node: index,
             };
             ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name: *name,
                 name_hash: u32::from(name[0]),
                 object,

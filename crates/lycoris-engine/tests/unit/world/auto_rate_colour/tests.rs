@@ -21,6 +21,9 @@ fn visibility_writes_share_saf_field_without_early_or_idle_republication() -> io
     let actor = world.actors.get_mut(id).unwrap();
     actor.animation.colours = Some(ModelColourState::new(Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name: [0; 16],
             name_hash: 0,
             object,
@@ -89,6 +92,9 @@ fn clone_alias_records_publish_in_append_order_to_shared_renderer() -> io::Resul
     let actor = world.actors.get_mut(id).unwrap();
     actor.animation.colours = Some(ModelColourState::new(Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name: [0; 16],
             name_hash: 0,
             object,
@@ -169,6 +175,9 @@ fn active_lanes_publish_over_saf_and_restore_without_reapplying_idle_lanes() -> 
     };
     let layout = Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name: [0; 16],
             name_hash: 0,
             object,
@@ -305,6 +314,9 @@ fn palette_commands_share_modifier_values_preserve_duplicate_records_and_restore
     let mut assets = PaletteAssets {
         colours: Arc::new(ColourModelLayout {
             nodes: vec![ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name,
                 name_hash: 0,
                 object: mesh,

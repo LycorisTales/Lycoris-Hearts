@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn delivered_pad_survives_generic_windows_until_the_next_run_and_restores() {
+    let mut manager = WindowRuntime::default();
+    manager.set_save_load_pad(crate::pad::CROSS, crate::pad::DOWN);
+    manager.run(1, 1.0, None, None);
+    assert_eq!(
+        manager.current_save_load_pad(),
+        (crate::pad::CROSS, crate::pad::DOWN)
+    );
+    assert_eq!(
+        manager.save_load_pad,
+        (0, 0),
+        "generic input remains single-use"
+    );
+    let saved = manager.clone();
+    let mut delivered = Vec::new();
+    manager.fold_pad_digest(|word| delivered.push(word));
+    manager.run(2, 1.0, None, None);
+    assert_eq!(manager.current_save_load_pad(), (0, 0));
+    let mut next = Vec::new();
+    manager.fold_pad_digest(|word| next.push(word));
+    assert_ne!(delivered, next);
+    manager = saved;
+    assert_eq!(
+        manager.current_save_load_pad(),
+        (crate::pad::CROSS, crate::pad::DOWN)
+    );
+    let mut restored = Vec::new();
+    manager.fold_pad_digest(|word| restored.push(word));
+    assert_eq!(restored, delivered);
+}
+
+#[test]
 fn shop_raw_square_is_consumed_once_and_restores_the_same_list_row() {
     let mut manager = field_manager();
     assert!(manager.send(0, 7, message::START, None));

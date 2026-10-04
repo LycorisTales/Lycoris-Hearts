@@ -30,6 +30,33 @@ fn assert_no_lookups_or_cached_answers(mut counts: lycoris_session_assets::Asset
     assert_eq!(counts, Default::default());
 }
 
+#[test]
+#[ignore = "requires original USA game source through LYCORIS_GAME_PATH"]
+fn battle_shared_pages_decode_with_native_cursor_and_fence_bindings() -> io::Result<()> {
+    use lycoris_formats::paf;
+    let path = std::env::var("LYCORIS_GAME_PATH").map_err(io::Error::other)?;
+    let (mut assets, build, _) = SourceAssets::open(std::path::Path::new(&path))?;
+    assert_eq!(build, GameBuild::Usa);
+    // USA battle cursor member2 selects page1 explicitly. Talk fence5/6
+    // retain FenceIn's system page0. Exercise the production provider and
+    // palette decoding, which a synthetic uploaded-page cache cannot check.
+    for (slot, word) in [(1, 0x0051_2401), (0, 0x0021_2cff)] {
+        let image = assets
+            .script_texture(slot, 0)?
+            .ok_or_else(|| io::Error::other(format!("shared battle page{slot} absent")))?;
+        let binding = paf::TexturePage::from_word(word).binding(paf::PSMT8H);
+        let rgba = image.rgba(&binding, 32 * 1024 * 1024, 1024 * 1024, 32 * 1024 * 1024)?;
+        assert!(rgba.dimensions.iter().all(|&dimension| dimension > 0));
+        assert_eq!(
+            rgba.pixels.len(),
+            (rgba.dimensions[0] * rgba.dimensions[1]) as usize
+        );
+        assert!(rgba.pixels.iter().any(|pixel| pixel[3] != 0));
+        assert_eq!(rgba.alpha, lycoris_formats::fis::AlphaScale::GsStored);
+    }
+    Ok(())
+}
+
 /// A literal two-key vector controller, wrapped in the real FAS/HFAS chain.
 fn cached_clip_fixture(version: u32) -> Vec<u8> {
     let mut track = vec![0u8; 0x20];
@@ -1577,6 +1604,7 @@ fn runtime_map_preparation_reuses_session_identity_and_installs_all_absent_answe
         }),
         GameBuild::Unknown,
     )?;
+    assert_eq!(assets.prepared_map_sound_bank(6)?, None);
     assert!(assets.prepare_map_load(6)?);
     assert_eq!(reads.get(), 1);
     assert_eq!(
@@ -1589,6 +1617,10 @@ fn runtime_map_preparation_reuses_session_identity_and_installs_all_absent_answe
     assert!(assets.map_wind_pack(6)?.is_none());
     assert!(assets.map_object_animation_pack(6)?.is_none());
     assert!(assets.sample_map_fog_colour(6, 0)?.is_none());
+    assert_eq!(
+        assets.prepared_map_sound_bank(6)?,
+        Some(lycoris_engine::world::audio::MapSoundBank::Absent)
+    );
     assert!(assets.prepare_map_load(6)?);
     assert_eq!(
         reads.get(),
@@ -1596,6 +1628,44 @@ fn runtime_map_preparation_reuses_session_identity_and_installs_all_absent_answe
         "a repeated resident request reuses every prepared cache"
     );
     assert_eq!(validations.get(), 0);
+    Ok(())
+}
+
+#[test]
+fn invalid_present_map_sound_member_never_installs_an_absent_loading_answer() -> io::Result<()> {
+    use std::{cell::Cell, rc::Rc};
+    let mut map = b"Kods".to_vec();
+    map.extend_from_slice(&10u32.to_le_bytes());
+    for slot in 0..10 {
+        map.extend_from_slice(&if slot == 9 { 0u32 } else { u32::MAX }.to_le_bytes());
+    }
+    map.extend_from_slice(b"invalid sound member9");
+    let reads = Rc::new(Cell::new(0));
+    let mut assets = SourceAssets::new(
+        Box::new(MapSource {
+            index: EmptySource::new(),
+            map,
+            reads: reads.clone(),
+            validations: Rc::new(Cell::new(0)),
+            changed: Rc::new(Cell::new(false)),
+            change_on_read: Cell::new(false),
+        }),
+        GameBuild::Unknown,
+    )?;
+    let error = assets.prepare_map_load(6).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(
+        error.to_string().contains("background sound root member9"),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("present map member9 has no valid compressed sound body"),
+        "{error}"
+    );
+    assert_eq!(assets.prepared_map_sound_bank(6)?, None);
+    assert_eq!(reads.get(), 1);
     Ok(())
 }
 

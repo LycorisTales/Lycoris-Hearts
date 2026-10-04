@@ -62,8 +62,8 @@ pub fn volume_draws(volume: Volume, extent: Vector) -> (u32, u32) {
 /// Static draw cost of one launch mode.
 pub fn launch_draws(launch: Launch) -> u32 {
     match launch {
-        Launch::Constant | Launch::Normal => 0,
-        Launch::ConstantWithRange | Launch::Spot | Launch::AllDirection => 3,
+        Launch::Constant => 0,
+        Launch::ConstantWithRange | Launch::Spot | Launch::AllDirection | Launch::Normal => 3,
         Launch::PositionBased | Launch::Tangent => 1,
         Launch::PositionBasedXz => 2,
     }
@@ -139,6 +139,7 @@ fn axis(vector: Vector, index: usize) -> f32 {
 fn volume_point(
     parameters: &EmitterParameters,
     mesh: Option<&MeshVolume>,
+    normal: &mut Option<Vector>,
     random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Vector> {
@@ -229,13 +230,14 @@ fn volume_point(
             let [cos_theta, sin_theta] = math::fast_sincos(theta);
             [cos_theta * f * extent[0], y, sin_theta * f * extent[2], 0.0]
         }
-        Volume::Mesh => return mesh_volume_point(parameters, mesh, random, diagnostics),
+        Volume::Mesh => return mesh_volume_point(parameters, mesh, normal, random, diagnostics),
     })
 }
 
 fn mesh_volume_point(
     parameters: &EmitterParameters,
     mesh: Option<&MeshVolume>,
+    sampled_normal: &mut Option<Vector>,
     random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Vector> {
@@ -258,6 +260,10 @@ fn mesh_volume_point(
     let vertex = usize::try_from(random.knuth_modulo(vertices)).ok()?;
     let position = *positions.get(vertex)?;
     let normal = *normals.get(vertex)?;
+    // USA Emit1FA814..1FA818 retains the very same selected vertex's raw
+    // normal at sp+3A0. LaunchNormal uses it after the slot claim; resampling
+    // here would change both the selected normal and the shared RNG sequence.
+    *sampled_normal = Some([normal[0], normal[1], normal[2], 0.0]);
 
     let radius = math::shaped(random.unit(), parameters.falloff);
     let azimuth = 2.0 * math::PI * random.unit();
@@ -292,6 +298,7 @@ fn mesh_volume_point(
 fn launch_velocity(
     parameters: &EmitterParameters,
     local: Vector,
+    normal: Option<Vector>,
     random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vector {
@@ -312,7 +319,9 @@ fn launch_velocity(
         Launch::Spot => {
             let yaw = random.ranged(0.0, base[0]);
             let pitch = random.ranged(0.0, base[2]);
-            let speed = random.ranged(base[1], base[3]);
+            // CreateParticles234E60 reads EC/F0/F4/FC for this four-scalar
+            // setter. Raw F8 is the first Cartesian range component, not FC.
+            let speed = random.ranged(base[1], range[1]);
             let [cos_yaw, sin_yaw] = math::fast_sincos(yaw);
             let [cos_pitch, sin_pitch] = math::fast_sincos(pitch);
             [
@@ -354,8 +363,38 @@ fn launch_velocity(
         }
 
         Launch::Normal => {
-            diagnostics.push(Diagnostic::LaunchNormalUnported);
-            [0.0; 4]
+            // USA1FBC30..1FBEA0 samples yaw, pitch, then speed. Its local X
+            // uses sin(yaw), Y uses sin(pitch), and Z uses -cos(yaw)*cos(pitch).
+            // The transposed MakeLookAtMatrix basis faces the mesh
+            // vertex's sampled normal, before the common emitter/engine frame.
+            let yaw = random.ranged(0.0, base[0]);
+            let pitch = random.ranged(0.0, base[2]);
+            let speed = random.ranged(base[1], range[1]);
+            let [cos_yaw, sin_yaw] = math::fast_sincos(yaw);
+            let [cos_pitch, sin_pitch] = math::fast_sincos(pitch);
+            let Some(normal) = normal else {
+                // No shipping combat Normal emitter uses a nonmesh volume.
+                // Native would read an unwritten sp+3A0 in that combination.
+                diagnostics.push(Diagnostic::LaunchNormalUnported);
+                return [0.0; 4];
+            };
+            let Ok(basis) = crate::camera_runtime::look_at_world(
+                [0.0; 3],
+                [normal[0], normal[1], normal[2]],
+                0.0,
+            ) else {
+                diagnostics.push(Diagnostic::LaunchNormalUnported);
+                return [0.0; 4];
+            };
+            math::rotate(
+                [
+                    sin_yaw * speed,
+                    sin_pitch * speed,
+                    (-cos_yaw * cos_pitch) * speed,
+                    0.0,
+                ],
+                &math::transpose(&basis),
+            )
         }
 
         Launch::PositionBasedXz => {
@@ -375,8 +414,8 @@ fn colour_block(
     mode: ColourMode,
     base: Vector,
     range: Vector,
+    local: Vector,
     random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
-    diagnostics: &mut Vec<Diagnostic>,
 ) -> Vector {
     match mode {
         ColourMode::Constant => base,
@@ -390,8 +429,16 @@ fn colour_block(
         }
 
         ColourMode::PositionBased => {
-            diagnostics.push(Diagnostic::PositionBasedColourUnported);
-            base
+            // USA1FB130..1FB1D0 and1FD310..1FD39C use raw emission-local XYZ
+            // (sp+390), before emitter/world/override transforms. Preserve the
+            // scalar operand order and 3C23D70A multiplier in both RGBA blocks.
+            // The initial branch clamps the old particle+20, then1FB440
+            // overwrites it from sp+3B0; the calculated colour is not clamped.
+            use crate::camera_runtime::r5900::{add, mul};
+            let xy = add(mul(local[0], local[0]), mul(local[1], local[1]));
+            let squared = add(mul(local[2], local[2]), xy);
+            let distance = mul(squared.sqrt(), math::HUNDREDTH);
+            std::array::from_fn(|lane| add(base[lane], mul(range[lane], distance)))
         }
     }
 }
@@ -404,6 +451,58 @@ fn scalar_pair(
     match mode {
         RangeMode::Constant => values[0],
         RangeMode::WithRange | RangeMode::XyConnected => random.ranged(values[0], values[1]),
+    }
+}
+
+fn attenuate_colour(parameters: &EmitterParameters, local: Vector, colour: &mut Vector) {
+    let attenuation = parameters.colour_attenuation;
+    if !attenuation.enabled() {
+        return;
+    }
+    use crate::camera_runtime::r5900::{add, div, mul, sub};
+    // USA Emit1FB270..1FB2F8: VU squares/sum use only raw local XYZ,
+    // followed by scalar distance/(length+distance), or its squared form.
+    let squared = (local[0] * local[0] + local[1] * local[1]) + local[2] * local[2];
+    let mut rate = if attenuation.source_flags[2] == 0 {
+        div(
+            attenuation.distance,
+            add(squared.sqrt(), attenuation.distance),
+        )
+    } else {
+        let distance_squared = mul(attenuation.distance, attenuation.distance);
+        div(distance_squared, add(squared, distance_squared))
+    };
+    if attenuation.spot_enabled() {
+        // Emit1FB310..1FB370 normalizes the same local point, selects +Y
+        // only and clamps the squared cosine ramp. The zero-vector path
+        // has zero direction and lies outside the cone; W is not read.
+        let direction_y = if squared == 0.0 {
+            0.0
+        } else {
+            // Normalize3 uses reciprocal square root, then mul.s. Preserve
+            // that multiplication rather than divide the Y component.
+            let scalar_squared = add(
+                add(mul(local[0], local[0]), mul(local[1], local[1])),
+                mul(local[2], local[2]),
+            );
+            mul(local[1], div(1.0, scalar_squared.sqrt())).max(0.0)
+        };
+        let cone = mul(
+            sub(mul(direction_y, direction_y), attenuation.outer_cos_squared),
+            attenuation.inverse_cos_squared_span,
+        )
+        .clamp(0.0, 1.0);
+        rate = mul(rate, cone);
+    }
+    // Emit1FB374..1FB3B8 applies only the enabled initial colour lanes.
+    // It does not attenuate colour speed/acceleration or consume RNG.
+    if attenuation.source_flags[0] != 0 {
+        for lane in &mut colour[..3] {
+            *lane = mul(*lane, rate);
+        }
+    }
+    if attenuation.source_flags[1] != 0 {
+        colour[3] = mul(colour[3], rate);
     }
 }
 
@@ -433,7 +532,12 @@ pub enum SpawnOutcome {
     /// The volume produced no point; nothing was claimed.
     Abandoned(DropReason),
     /// The volume was drawn and the slot claim must now be attempted.
-    Ready { local: Vector, world: Vector },
+    Ready {
+        local: Vector,
+        world: Vector,
+        /// Raw normal of the selected mesh vertex (USA Emit sp+3A0).
+        normal: Option<Vector>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -485,7 +589,8 @@ pub fn begin_with_mesh(
     random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> SpawnOutcome {
-    let Some(local) = volume_point(parameters, mesh, random, diagnostics) else {
+    let mut normal = None;
+    let Some(local) = volume_point(parameters, mesh, &mut normal, random, diagnostics) else {
         return SpawnOutcome::Abandoned(DropReason::VolumeUnavailable);
     };
     let point = [local[0], local[1], local[2], 1.0];
@@ -503,7 +608,11 @@ pub fn begin_with_mesh(
         None => math::transform(point, &frame.emitter),
     };
     let world = math::transform(placed, &frame.engine_inverse);
-    SpawnOutcome::Ready { local, world }
+    SpawnOutcome::Ready {
+        local,
+        world,
+        normal,
+    }
 }
 
 /// Steps 3 onward, run only when the slot was claimed.
@@ -537,13 +646,42 @@ pub fn finish_with(
     random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Spawned {
+    finish_with_normal(
+        parameters,
+        frame,
+        local,
+        world,
+        None,
+        overrides,
+        random,
+        diagnostics,
+    )
+}
+
+/// Finish a claimed birth with the normal selected by [`begin_with_mesh`].
+/// The normal is transient birth data; it neither allocates state nor takes an
+/// additional random draw. Calls without a sampled normal cannot qualify
+/// native LaunchNormal's mesh-dependent frame.
+#[allow(clippy::too_many_arguments)]
+pub fn finish_with_normal(
+    parameters: &EmitterParameters,
+    frame: &BirthFrame,
+    local: Vector,
+    world: Vector,
+    normal: Option<Vector>,
+    overrides: &Overrides,
+    random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Spawned {
     let mut colour = colour_block(
         parameters.colour_mode,
         parameters.colour,
         parameters.colour_range,
+        local,
         random,
-        diagnostics,
     );
+
+    attenuate_colour(parameters, local, &mut colour);
 
     if let Some(tint) = overrides.colour {
         for lane in 0..4 {
@@ -552,11 +690,15 @@ pub fn finish_with(
             } else {
                 COLOUR_INHERIT_SCALE
             };
-            colour[lane] = colour[lane] * tint[lane] * scale;
+            // USA1FB3F0/400 (RGB) and1FB430/434 (alpha) are two
+            // ordered scalar mul.s instructions. R5900 truncation matters:
+            // 255*127.5*3B808081 is127.5, one ULP below host nearest rounding.
+            use crate::camera_runtime::r5900::mul;
+            colour[lane] = mul(scale, mul(colour[lane], tint[lane]));
         }
     }
 
-    let mut local_velocity = launch_velocity(parameters, local, random, diagnostics);
+    let mut local_velocity = launch_velocity(parameters, local, normal, random, diagnostics);
 
     if let Some(offset) = overrides.velocity {
         for lane in 0..3 {
@@ -628,8 +770,8 @@ pub fn finish_with(
         parameters.colour_speed_mode,
         parameters.colour_speed,
         parameters.colour_speed_range,
+        local,
         random,
-        diagnostics,
     );
     // USA Emit1FD3A0..1FD40C: mode1 multiplies the already sampled initial
     // colour speed by the authored coefficient in each lane, without RNG.

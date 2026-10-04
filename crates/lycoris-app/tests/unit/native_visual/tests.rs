@@ -24,6 +24,58 @@ fn picture(tick: u64) -> PreparedStamp {
         identity: [tick.saturating_add(1) as u8; 32],
     }
 }
+
+#[test]
+fn persistence_media_retains_disabled_history_and_rejects_corruption() {
+    let mut cpu = cpu();
+    let state = cpu.persistence.as_mut().unwrap();
+    state.enabled = false;
+    state.capture_coefficient_bits = 0.25f32.to_bits();
+    let decoded = CpuWire::from_owner(&cpu).unwrap().decode().unwrap();
+    assert_eq!(decoded.persistence, cpu.persistence);
+
+    let pixels: Vec<_> = (0..128 * 256 * 4).map(|index| (index * 17) as u8).collect();
+    let saved = PersistenceMediaState::new(Some(pixels.clone())).unwrap();
+    let wire = serde_json::to_vec(&saved).unwrap();
+    let mut restored: PersistenceMediaState = serde_json::from_slice(&wire).unwrap();
+    restored.validate().unwrap();
+    assert_eq!(restored.history.as_deref(), Some(pixels.as_slice()));
+    restored.history.as_mut().unwrap()[19] ^= 0x80;
+    assert!(restored.validate().unwrap_err().contains("hash"));
+    assert!(PersistenceMediaState::new(Some(vec![0; 128 * 256 * 4 - 1])).is_err());
+    assert_eq!(
+        PersistenceMediaState::new(None).unwrap(),
+        PersistenceMediaState::default()
+    );
+}
+
+#[test]
+fn ordinary_persistence_save_names_the_completed_picture_without_virtual_gs() {
+    let cpu = GlobalVisualState::default();
+    assert!(!cpu.source_qualified_video());
+    let original = PersistenceDrawMediaState {
+        cut_tick: 72,
+        prepared: picture(72),
+        pixels: PersistenceMediaState::new(Some(
+            (0..128 * 256 * 4)
+                .map(|offset| (offset / 4 + offset % 4 * 37) as u8)
+                .collect(),
+        ))
+        .unwrap(),
+    };
+    let encoded = serde_json::to_vec(&original).unwrap();
+    let mut restored: PersistenceDrawMediaState = serde_json::from_slice(&encoded).unwrap();
+    restored.validate(72).unwrap();
+    assert_eq!(restored, original);
+    assert!(restored.validate(73).is_err());
+    restored.cut_tick = 90;
+    restored.validate(90).unwrap();
+    restored.cut_tick = 71;
+    assert!(restored.validate(71).is_err());
+    restored.cut_tick = 72;
+    restored.pixels.history.as_mut().unwrap()[16385] ^= 1;
+    assert!(restored.validate(72).is_err());
+}
 fn finish(video: &mut NativeVideo, tick: u64) -> CompletedSource {
     let source = video.draw_submitted(picture(tick)).unwrap();
     video.finish(source).unwrap();
@@ -133,10 +185,16 @@ fn pending_setter_drained_media_restores_first_h_then_same_future_pixels() {
         .export(
             pixels.source_rgba().to_vec(),
             pixels.display_rgba().to_vec(),
+            PersistenceMediaState::new(Some(vec![37; 128 * 256 * 4])).unwrap(),
         )
         .unwrap();
     let wire = serde_json::to_vec(&media).unwrap();
     let decoded: NativeMediaState = serde_json::from_slice(&wire).unwrap();
+    assert_eq!(decoded.persistence, media.persistence);
+    assert_eq!(
+        decoded.cpu.persistence,
+        cpu.persistence.map(|state| state.words().to_vec())
+    );
     let mut cold = decoded.restore(&cpu, picture(1)).unwrap();
     assert!(
         decoded.history == pixels.display_rgba(),
@@ -216,7 +274,11 @@ fn accumulating_startup_and_undrained_cut_fail_closed() {
     let source = video.draw_submitted(picture(1)).unwrap();
     assert!(
         video
-            .export(vec![0; SOURCE_BYTES], vec![0; 640 * 224 * 4])
+            .export(
+                vec![0; SOURCE_BYTES],
+                vec![0; 640 * 224 * 4],
+                PersistenceMediaState::default()
+            )
             .is_err()
     );
     video.finish(source).unwrap();
@@ -319,6 +381,7 @@ fn normal_save_field_session() -> std::io::Result<(
         current_character: 1,
         widescreen: false,
         dialogue_mode: Default::default(),
+        sound_output: 0,
         world_clock_start_ticks: 0,
         ticks: None,
         witness: None,
@@ -347,12 +410,19 @@ fn normal_save_field_session() -> std::io::Result<(
 
 #[test]
 #[ignore = "reads real USA source and the preserved native normal-save fixture"]
-fn real_ordinary_source_keeps_unqualified_video_and_previous_render_defaults() -> std::io::Result<()>
-{
+fn real_ordinary_source_qualifies_host_aa_before_the_first_run_without_native_video()
+-> std::io::Result<()> {
     let (mut session, _, _) = normal_save_field_session()?;
+    assert!(session.world().global_visual.source_qualified_host_aa());
     assert!(!session.world().global_visual.source_qualified_video());
-    assert_eq!(session.world().global_visual.video_provider, None);
-    assert_eq!(session.world().global_visual.config, None);
+    assert_eq!(
+        session.world().global_visual.video_provider,
+        Some(lycoris_engine::world::global_visual::ORDINARY_USA_HOST_AA)
+    );
+    assert_eq!(
+        session.world().global_visual.config,
+        Some(CopyConfig::ordinary(false))
+    );
     assert_eq!(session.world().global_visual.main_loop_serial, 0);
     let presenter = crate::presentation::Presenter::default();
     assert!(!presenter.native_video_active());
@@ -363,21 +433,26 @@ fn real_ordinary_source_keeps_unqualified_video_and_previous_render_defaults() -
         let lease = session
             .lease(outcome.tick)
             .ok_or_else(|| std::io::Error::other("ordinary source lost its published snapshot"))?;
+        assert!(lease.snapshot().global_visual.source_qualified_host_aa());
         assert!(!lease.snapshot().global_visual.source_qualified_video());
-        assert_eq!(lease.snapshot().global_visual.main_loop_serial, 0);
-        assert_eq!(lease.snapshot().global_visual.config, None);
+        assert_eq!(lease.snapshot().global_visual.event_serial, 0);
+        assert_eq!(lease.snapshot().global_visual.copy_serial, 0);
+        assert_eq!(lease.snapshot().global_visual.main_loop_serial, tick);
+        assert_eq!(
+            lease.snapshot().global_visual.config,
+            Some(CopyConfig::ordinary(false))
+        );
     }
     Ok(())
 }
 
 #[test]
-#[ignore = "reads real USA source and explicitly configures unreleased native video"]
+#[ignore = "reads real USA source and the preserved native normal-save fixture"]
 fn real_normal_save_field_startup_retains_every_native_cpu_boundary() -> std::io::Result<()> {
-    let (mut session, expected_map, source) = normal_save_field_session()?;
-    let (assets, build, _) = lycoris_session_assets::SourceAssets::open(&source)?;
-    let identity = lycoris_session_assets::native_visual::qualify(&source, &assets, build)?
-        .ok_or_else(|| std::io::Error::other("native fixture has no matching USA proof"))?;
-    session.configure_native_visual(identity)?;
+    let (mut session, expected_map, _) = normal_save_field_session()?;
+    // The exact interlaced S/H owner is a reference opt-in; ordinary play uses
+    // the host-resolution progressive derivative of the same CPU AA packets.
+    session.configure_native_visual(ORDINARY_USA_VIRTUAL_GS)?;
     let initial = session.world().global_visual.clone();
     assert!(initial.source_qualified_video());
     assert_eq!(initial.main_loop_serial, 0);

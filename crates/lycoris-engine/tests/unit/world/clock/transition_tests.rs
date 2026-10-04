@@ -285,13 +285,16 @@ fn field_observes_2359_only_on_clock_zero_and_clamps_while_event_busy() -> io::R
     world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
     assert!(world.map.time_transition.is_none());
     interpreter.flags.set(0, true);
+    world.application.flags_174 = 0x92;
     world.map.world_clock.counters[0] = DAY_TICKS - 60;
     world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
     assert_eq!(world.map.world_clock.counters[0], DAY_TICKS - MINUTE_TICKS);
     assert!(world.map.time_transition.is_none());
+    assert_eq!(world.application.flags_174, 0x92);
     interpreter.flags.set(0, false);
     world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
     let armed = world.map.time_transition.unwrap();
+    assert_eq!(world.application.flags_174, 0x9e);
     assert_eq!(
         (
             armed.mode,

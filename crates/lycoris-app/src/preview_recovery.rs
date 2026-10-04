@@ -18,7 +18,7 @@ impl PreviewFieldRecovery {
     pub fn battle_boundary(world: &World, previous_sequence: u64) -> Option<Self> {
         if world.policy.accuracy != AccuracyPolicy::Preview
             || world.battle_transition.sequence == previous_sequence
-            || world.battle_transition.last_request.is_none()
+            || !world.battle_transition.unavailable()
         {
             return None;
         }

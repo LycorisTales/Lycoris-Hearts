@@ -56,7 +56,7 @@ impl ScenePass {
     /// Admit only repeated exact command plans; no draws are merged or moved.
     /// This work belongs to main-thread preparation, including cache misses.
     pub(crate) fn prepare_bundles(&self, device: &wgpu::Device, split: bool) {
-        if self.bundle_reference.get() {
+        if self.bundle_reference.get() || self.list.items.iter().any(|item| item.screen_locked) {
             self.bundles.borrow_mut().clear();
             return;
         }

@@ -165,7 +165,8 @@ fn source_dictionary_detail_gpu_capture() -> io::Result<()> {
         build,
         &lycoris_formats::font::Limits::default(),
     )?;
-    // Jack first of 177 known friends, as the original's "1/177".
+    // Jack first of 177 known friends, as the original's "1/177". The native
+    // completion entry has sort key 0 and precedes those character rows.
     let rows: Vec<_> = (1..=177u16)
         .map(|character| DictionaryRow {
             character,
@@ -179,11 +180,15 @@ fn source_dictionary_detail_gpu_capture() -> io::Result<()> {
     window.send(message::OPEN);
     window.run(1.0, None);
     window.run(9.0, None);
+    assert_eq!(window.publish().rows[0].state, 0xfe);
+    window.run(1.0, Some(WindowInput::Down));
+    window.run(6.0, None);
     window.run(1.0, Some(WindowInput::Confirm));
     window.run(9.0, None);
     window.run(9.0, None);
     let state = window.publish();
     assert_eq!(state.phase, DictionaryPhase::Detail);
+    assert_eq!(state.selected_character, Some(1));
     let mut items = Vec::new();
     let mut images = Vec::new();
     for _ in 0..200 {

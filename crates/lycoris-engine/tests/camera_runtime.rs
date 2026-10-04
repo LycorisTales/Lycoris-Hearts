@@ -606,10 +606,12 @@ fn one_vibration_vector_drives_the_pivot() -> io::Result<()> {
     close(vector.phase, 1.0, 0.0, "phase")?;
     close(vector.life, 2.0, 0.0, "life")?;
     close(vector.output[0], 0.0, 0.0, "x untouched")?;
-    close(vector.output[1], 1.0f32.sin() * 10.0, 1e-6, "y")?;
+    close(vector.output[1], 8.414_71, 1e-6, "native polynomial y")?;
     close(vector.output[2], 0.0, 0.0, "z untouched")?;
-    if !diagnostics.contains(&CameraDiagnostic::TrigonometrySubstituted) {
-        return Err(io::Error::other("the trig substitution was not reported"));
+    if !diagnostics.is_empty() {
+        return Err(io::Error::other(
+            "native vibration emitted an approximation diagnostic",
+        ));
     }
     // The life reaches zero and the manager drops it.
     vector.run(1.0, &mut noise, &mut diagnostics);
@@ -637,11 +639,13 @@ fn the_shake_reaches_the_camera_pose_and_clears() -> io::Result<()> {
     let expected = 1.0f32.sin() * 4.0;
     close(system.camera().pivot[0], expected, 1e-6, "pivot")?;
     close(frame.eye[0], expected, 1e-6, "eye")?;
-    if !system
+    if system
         .diagnostics()
         .contains(&CameraDiagnostic::PivotCompositionUnverified)
     {
-        return Err(io::Error::other("the pivot rule did not declare itself"));
+        return Err(io::Error::other(
+            "qualified pivot composition was reported unverified",
+        ));
     }
     system.clear_vibration(true, false);
     let cleared = system.run(&TickInput::default())?;
@@ -1367,4 +1371,38 @@ fn orbit_target_rotation_brakes_across_angle_wrap() {
     assert!(moved);
     assert!((camera::orbit::wrap(orbit.yaw) - 0.2).abs() < 0.000001);
     assert_eq!(orbit.velocity, 0.0);
+}
+
+#[test]
+fn command55_retains_authored_battle_posture_operand_and_coefficients() -> io::Result<()> {
+    let decoded = camera::decode_camera_command(
+        &command(
+            0x55,
+            1,
+            &[
+                0x3e,
+                1.0f32.to_bits(),
+                9953,
+                0,
+                (-100.0f32).to_bits(),
+                0,
+                0,
+                0.5f32.to_bits(),
+                0,
+                100,
+                (-f32::MAX).to_bits(),
+                f32::MAX.to_bits(),
+            ],
+        ),
+        &mut Vec::new(),
+    )?;
+    assert!(decoded.iter().any(|request| matches!(request, camera::CameraRequest::CapturePosture { euler, alternate_product: false } if *euler == [0.0, 0.5, 0.0])));
+    assert!(decoded.iter().any(|request| matches!(
+        request,
+        camera::CameraRequest::CaptureCoefficient {
+            coefficient: 1.0,
+            duration: 0.0
+        }
+    )));
+    Ok(())
 }

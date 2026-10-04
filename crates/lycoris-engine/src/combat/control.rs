@@ -1,0 +1,987 @@
+//! Retail pad control decisions (USA 0x3A3300) and target selection (0x3A2560).
+//! The action owner applies `process` before calling `finish_input`: native
+//! auto-targeting observes the action status resulting from that dispatch.
+use crate::{
+    actors::{ACTOR_SLOTS, ActorId},
+    pad::{self, Ps2PadState},
+    particles::{
+        math::{HALF_PI, PI, fast_sincos},
+        random::FastRandom,
+    },
+    rng::EngineRandom,
+};
+use std::io;
+
+const TAU: f32 = f32::from_bits(0x40c9_0fdb);
+const ANALOG_SCALE: f32 = f32::from_bits(0x3c36_0b61);
+
+pub mod disable {
+    pub const COMBO: u32 = 1;
+    pub const VOLTY_ATTACK: u32 = 2;
+    pub const VOLTY_BREAK: u32 = 4;
+    pub const MOVEMENT: u32 = 8;
+    pub const GUARD: u32 = 0x10;
+    pub const BACKSTEP: u32 = 0x20;
+    pub const SEARCH_TARGET: u32 = 0x40;
+    pub const LOCK_ON: u32 = 0x80;
+    pub const CAMERA: u32 = 0x100;
+    pub const QUICK_TACTICS: u32 = 0x200;
+    pub const CAMP: u32 = 0x400;
+    pub const PAUSED_TACTICS: u32 = 0x800;
+    pub const STRUGGLE: u32 = 0x1000;
+    pub const REFUSAL_SOUND: u32 = 0x8000_0000;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PadAction {
+    BackStep,
+    Forward,
+    Guard {
+        initial: bool,
+    },
+    /// USA DoAttack(-3), the fixed id10 attack.
+    VoltyAttack,
+    /// USA DoAttack(-1), the next combo step.
+    ComboAttack,
+    VoltyBreak,
+    ItemTacticsMenu,
+    FormationMenu,
+    Camp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PadFacts {
+    pub public_status: u8,
+    pub effective_ailment: u8,
+    pub can_rotate: bool,
+    pub can_first_attack: bool,
+    pub chain_number: u8,
+    pub scripted_movement: bool,
+    pub volty_percent: f32,
+    pub character_number: u32,
+    pub weapon_type: Option<u8>,
+    /// Config flag 0x20A + the equipped weapon type.
+    pub volty_skill: bool,
+    pub can_use_item: bool,
+    pub active_formation: u16,
+    /// CCamera::GetCameraLookAt. With no field camera native keeps [LY,0,LX].
+    pub camera_look: Option<[f32; 3]>,
+}
+impl Default for PadFacts {
+    fn default() -> Self {
+        Self {
+            public_status: 1,
+            effective_ailment: 0,
+            can_rotate: false,
+            can_first_attack: false,
+            chain_number: 0,
+            scripted_movement: false,
+            volty_percent: 0.0,
+            character_number: 1,
+            weapon_type: None,
+            volty_skill: false,
+            can_use_item: false,
+            active_formation: 0,
+            camera_look: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PadFrame {
+    /// Native CharacterMove/Action.DoMove input; animation owns root motion.
+    pub movement: Option<[f32; 3]>,
+    pub action: Option<PadAction>,
+    pub guard_facing: Option<[f32; 3]>,
+    pub unrequest_chain: bool,
+    pub get_up: bool,
+    /// Only meaningful for effective ailment2. Resolve against the native
+    /// SieveByCanTarget snapshot before starting the selected attack.
+    pub change_random_target: bool,
+    pub camera_enabled: bool,
+    pub refusal_sounds: u8,
+    /// Per-frame amount consumed by grab/ailment owners, not an accumulator.
+    pub struggle: f32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PadControl {
+    pub disable_mask: u32,
+    /// Native FunctionHalt's two independently replaced masks (+64/+68).
+    function_halt_masks: [u32; 2],
+    pub locked: bool,
+    previous_lock: bool,
+    square_window: f32,
+    cross_window: f32,
+    double_cross_window: f32,
+    cross_press_timer: f32,
+    confusion_angle: f32,
+    confusion_elapsed: f32,
+    struggle: f32,
+    previous_stick: [f32; 2],
+    retarget_cooldown: f32,
+    body_remaining: f32,
+    body_offset: f32,
+    body_frequency: f32,
+    hit_feedback: bool,
+    hit_camera_hold: f32,
+    hit_camera_level: u8,
+}
+
+impl PadControl {
+    /// USA3A2480 replaces the selected signal mask, then ORs both masks.
+    pub fn function_halt(&mut self, mask: u32, signal: u8) -> io::Result<()> {
+        let selected = self
+            .function_halt_masks
+            .get_mut(usize::from(signal))
+            .ok_or_else(|| invalid("pad FunctionHalt signal exceeds its two native slots"))?;
+        *selected = mask;
+        self.disable_mask = self.function_halt_masks[0] | self.function_halt_masks[1];
+        Ok(())
+    }
+
+    /// Control vt+40 (USA3A24D0). A pulse already in progress is retained.
+    pub fn struggle_feedback(&mut self) {
+        if self.body_remaining == 0.0 {
+            self.body_remaining = 6.0;
+            self.body_frequency = f32::from_bits(0x3c8e_fa35) * 360.0 / 6.0;
+        }
+    }
+
+    /// Native BodyProc adds each sine increment to Bip01, then removes the
+    /// entire accumulated offset on expiry (USA3A31C0).
+    pub fn body_feedback_tick(&mut self, sync: f32) -> io::Result<f32> {
+        valid_sync(sync)?;
+        if self.body_remaining == 0.0 {
+            return Ok(0.0);
+        }
+        if self.body_remaining > 0.0 {
+            self.body_remaining -= sync;
+        }
+        if self.body_remaining <= 0.0 {
+            self.body_remaining = 0.0;
+            let delta = -self.body_offset;
+            self.body_offset = 0.0;
+            Ok(delta)
+        } else {
+            let delta = 4.0 * fast_sincos(self.body_frequency * self.body_remaining)[1];
+            self.body_offset += delta;
+            Ok(delta)
+        }
+    }
+
+    /// Control vt+48 only latches a hit. Disabled camera processing retains it.
+    pub fn hit_feedback(&mut self) {
+        self.hit_feedback = true;
+    }
+
+    /// USA3A2B70's source camera scale/capture-offset request.
+    pub fn hit_camera_tick(&mut self, chain: u8, sync: f32) -> io::Result<Option<HitCameraEffect>> {
+        valid_sync(sync)?;
+        let mut changed = false;
+        if self.hit_feedback && chain > 0 && chain < 6 {
+            if chain < self.hit_camera_level {
+                self.hit_camera_level = chain - 1;
+            }
+            self.hit_camera_hold = 18.0;
+            changed = true;
+        } else if !self.hit_feedback && chain == 0 && self.hit_camera_hold > 0.0 {
+            self.hit_camera_hold -= sync;
+            changed = self.hit_camera_hold <= 0.0;
+        }
+        self.hit_feedback = false;
+        if !changed {
+            return Ok(None);
+        }
+        let frames = if chain != 0 {
+            if self.hit_camera_level != 5 {
+                self.hit_camera_level += 1;
+            }
+            12.0
+        } else {
+            self.hit_camera_level = 0;
+            24.0
+        };
+        let level = usize::from(self.hit_camera_level);
+        Ok(Some(HitCameraEffect {
+            scale: [1.0, 1.0, 1.08, 1.24, 1.56, 2.1][level],
+            offset_z: [0.0, 0.0, 15.0, 40.0, 70.0, 120.0][level],
+            frames,
+        }))
+    }
+
+    pub fn struggle(&self) -> f32 {
+        self.struggle
+    }
+
+    pub fn process(
+        &mut self,
+        pad: Ps2PadState,
+        facts: PadFacts,
+        sync: f32,
+        random: &mut FastRandom,
+    ) -> io::Result<PadFrame> {
+        valid_sync(sync)?;
+        if !facts.volty_percent.is_finite() || facts.camera_look.is_some_and(|v| !finite3(v)) {
+            return Err(invalid("non-finite pad control facts"));
+        }
+        // This shared FastRandom draw happens every90 ticks even when neither
+        // confused nor accepting input (0x3A334C..0x3A33F4).
+        self.confusion_elapsed += sync;
+        if self.confusion_elapsed >= 90.0 {
+            self.confusion_angle = random.next_unit() * TAU;
+            self.confusion_elapsed = 0.0;
+        }
+        let held = if pad.connected { pad.held } else { 0 };
+        let pressed = if pad.connected { pad.pressed } else { 0 };
+        let stick = pad.native_stick_position();
+        let analog_difference = ((stick[0] - self.previous_stick[0]).powi(2)
+            + (stick[1] - self.previous_stick[1]).powi(2))
+        .sqrt();
+        let magnitude = (stick[0] * stick[0] + stick[1] * stick[1]).sqrt();
+        let previous_magnitude = (self.previous_stick[0] * self.previous_stick[0]
+            + self.previous_stick[1] * self.previous_stick[1])
+            .sqrt();
+        self.previous_stick = stick;
+
+        let mut square = false;
+        let mut chord = false;
+        let mut double_cross = false;
+        if pressed & pad::SQUARE != 0 {
+            self.square_window = 6.0;
+        }
+        if pressed & pad::CROSS != 0 {
+            self.cross_window = 6.0;
+            if self.double_cross_window == 0.0 {
+                self.double_cross_window = 18.0;
+            } else {
+                double_cross = true;
+                self.double_cross_window = 0.0;
+            }
+            self.cross_press_timer = 4.0; // USA rodata0x3F1EE0 = 0x40800000.
+        }
+        if held & pad::SQUARE != 0 {
+            if self.square_window > 0.0 {
+                if self.cross_window > 0.0 {
+                    chord = true;
+                    self.square_window = 0.0;
+                    self.cross_window = 0.0;
+                } else {
+                    self.square_window -= sync;
+                    if self.square_window <= 0.0 {
+                        square = true;
+                        self.square_window = 0.0;
+                        self.cross_window = 0.0;
+                    }
+                }
+            }
+        } else if self.square_window > 0.0 {
+            square = true;
+            self.square_window = 0.0;
+            self.cross_window = 0.0;
+        }
+        native_countdown(&mut self.cross_window, sync);
+        let guard = held & pad::CROSS != 0 && !chord && !double_cross;
+        let initial_guard = self.cross_press_timer != 0.0;
+        native_countdown(&mut self.double_cross_window, sync);
+        native_countdown(&mut self.cross_press_timer, sync);
+
+        self.struggle = if self.disable_mask & disable::STRUGGLE != 0 {
+            0.0
+        } else {
+            analog_difference * ANALOG_SCALE
+                + if pressed & pad::CROSS != 0 { 1.0 } else { 0.0 }
+                + if pressed & pad::CIRCLE != 0 { 1.0 } else { 0.0 }
+        };
+        let mut out = PadFrame {
+            get_up: facts.public_status == 10,
+            camera_enabled: self.disable_mask & disable::CAMERA == 0,
+            struggle: self.struggle,
+            ..PadFrame::default()
+        };
+
+        // The guard refusal is edge-triggered before movement/dispatch. All
+        // other disabled actions remain eligible to consume dispatch priority.
+        if guard && pressed & pad::CROSS != 0 && self.refuses(disable::GUARD) {
+            out.refusal_sounds += 1;
+        }
+        let direction = camera_relative(stick, facts.camera_look);
+        if self.disable_mask & disable::MOVEMENT != 0 {
+            if self.refuses(disable::MOVEMENT) {
+                out.refusal_sounds += 1;
+            }
+        } else if !facts.scripted_movement {
+            let mut move_direction = direction;
+            let square = move_direction.iter().map(|v| v * v).sum::<f32>();
+            if square > 1.0 {
+                let inverse = 1.0 / square.sqrt();
+                for lane in &mut move_direction {
+                    *lane *= inverse;
+                }
+            }
+            if facts.effective_ailment == 2 {
+                move_direction = rotate_y(move_direction, self.confusion_angle);
+            }
+            out.movement = Some(move_direction);
+        }
+        let flick = magnitude - previous_magnitude > 40.0 && matches!(facts.public_status, 3 | 4);
+        let attempt = if double_cross {
+            Some((disable::BACKSTEP, PadAction::BackStep))
+        } else if flick {
+            Some((disable::MOVEMENT, PadAction::Forward))
+        } else if guard {
+            Some((
+                disable::GUARD,
+                PadAction::Guard {
+                    initial: initial_guard,
+                },
+            ))
+        } else if chord {
+            Some((disable::VOLTY_BREAK, PadAction::VoltyBreak))
+        } else if square {
+            Some((disable::VOLTY_ATTACK, PadAction::VoltyAttack))
+        } else if pressed & pad::CIRCLE != 0 {
+            Some((disable::COMBO, PadAction::ComboAttack))
+        } else if pressed & pad::L1 != 0 {
+            Some((disable::QUICK_TACTICS, PadAction::ItemTacticsMenu))
+        } else if pressed & (pad::UP | pad::RIGHT | pad::DOWN | pad::LEFT) != 0 {
+            Some((disable::PAUSED_TACTICS, PadAction::FormationMenu))
+        } else if pressed & pad::TRIANGLE != 0 {
+            Some((disable::CAMP, PadAction::Camp))
+        } else {
+            None
+        };
+        if let Some((mask, action)) = attempt {
+            if self.disable_mask & mask != 0 {
+                if mask != disable::GUARD && self.refuses(mask) {
+                    out.refusal_sounds += 1;
+                }
+            } else {
+                let allowed = match action {
+                    PadAction::VoltyBreak => {
+                        facts.volty_percent >= 1.0
+                            && facts.can_first_attack
+                            && (facts.character_number != 1
+                                || (facts.weapon_type.is_some_and(|t| (1..=4).contains(&t))
+                                    && facts.volty_skill))
+                    }
+                    PadAction::Camp => {
+                        facts.can_use_item
+                            && facts.active_formation == 0
+                            && matches!(facts.public_status, 1 | 2)
+                    }
+                    _ => true,
+                };
+                if allowed {
+                    out.action = Some(action);
+                    if matches!(
+                        action,
+                        PadAction::ComboAttack | PadAction::VoltyAttack | PadAction::VoltyBreak
+                    ) {
+                        out.change_random_target =
+                            facts.can_first_attack && facts.effective_ailment == 2;
+                    }
+                    if matches!(action, PadAction::Guard { .. }) {
+                        out.unrequest_chain = pressed & pad::CROSS != 0 && facts.chain_number > 0;
+                        if facts.effective_ailment != 2
+                            && facts.can_rotate
+                            && (direction[0] != 0.0 || direction[2] != 0.0)
+                        {
+                            out.guard_facing = Some(direction);
+                        }
+                    }
+                } else if action == PadAction::Camp {
+                    out.refusal_sounds += 1;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn refuses(&self, mask: u32) -> bool {
+        self.disable_mask & (mask | disable::REFUSAL_SOUND) == mask | disable::REFUSAL_SOUND
+    }
+
+    /// Called after the frame's action dispatch/GetUp. A changed/missing target
+    /// drops lock and skips R1 entirely, even if R1 was pressed this frame.
+    pub fn finish_input(
+        &mut self,
+        pressed: u16,
+        facts: TargetFacts,
+        candidates: &[TargetCandidate],
+        sync: f32,
+    ) -> io::Result<TargetFrame> {
+        valid_sync(sync)?;
+        let (search, target) = if self.disable_mask & disable::SEARCH_TARGET == 0 {
+            self.search_target(facts, candidates, sync)?
+        } else {
+            (TargetSearch::Kept, facts.current_target)
+        };
+        let mut refusal_sounds = 0;
+        if search != TargetSearch::Kept {
+            self.locked = false;
+        } else if pressed & pad::R1 != 0 {
+            if self.disable_mask & disable::LOCK_ON == 0 {
+                self.locked = !self.locked;
+            } else if self.refuses(disable::LOCK_ON) {
+                refusal_sounds = 1;
+            }
+        }
+        let lock_changed = (self.locked != self.previous_lock).then_some(self.locked);
+        self.previous_lock = self.locked;
+        Ok(TargetFrame {
+            search,
+            target,
+            lock_changed,
+            target_sound: search == TargetSearch::Changed,
+            refusal_sounds,
+        })
+    }
+
+    pub fn search_target(
+        &mut self,
+        facts: TargetFacts,
+        candidates: &[TargetCandidate],
+        sync: f32,
+    ) -> io::Result<(TargetSearch, Option<ActorId>)> {
+        valid_sync(sync)?;
+        let force = facts.current_target.is_none() || !facts.current_live;
+        if !force {
+            if self.locked {
+                return Ok((TargetSearch::Kept, facts.current_target));
+            }
+            if self.retarget_cooldown > 0.0 {
+                self.retarget_cooldown -= sync;
+                return Ok((TargetSearch::Kept, facts.current_target));
+            }
+            if !matches!(facts.public_status, 1 | 2 | 5) {
+                return Ok((TargetSearch::Kept, facts.current_target));
+            }
+        }
+        if candidates.len() > ACTOR_SLOTS
+            || !finite3(facts.position)
+            || !facts.facing_yaw.is_finite()
+        {
+            return Err(invalid("invalid automatic target snapshot"));
+        }
+        let mut sorted = Vec::with_capacity(candidates.len());
+        for candidate in candidates {
+            if usize::from(candidate.actor.index) >= ACTOR_SLOTS || !finite3(candidate.position) {
+                return Err(invalid("invalid automatic target candidate"));
+            }
+            if candidate.can_target && candidate.actor != facts.owner {
+                let delta =
+                    std::array::from_fn::<_, 3, _>(|i| facts.position[i] - candidate.position[i]);
+                let distance =
+                    (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+                if !distance.is_finite() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "automatic target distance overflow: owner={:?} position={:?}; candidate={:?} position={:?}",
+                            facts.owner, facts.position, candidate.actor, candidate.position,
+                        ),
+                    ));
+                }
+                sorted.push((*candidate, distance));
+            }
+        }
+        if sorted.is_empty() {
+            return Ok((TargetSearch::Nothing, None));
+        }
+        // Retain the native sort's candidate order, including pivot swaps.
+        native_distance_sort(&mut sorted);
+        let nearest = sorted[0].0.actor;
+        let pick = sorted
+            .iter()
+            .find_map(|(candidate, distance)| {
+                if *distance >= 1500.0 {
+                    return None;
+                }
+                let dx = facts.position[0] - candidate.position[0];
+                let dz = facts.position[2] - candidate.position[2];
+                let bearing = dx.atan2(dz) + PI;
+                let cone = f32::from_bits(0x3c0e_fa35)
+                    + (f32::from_bits(0x3f84_ec9e)
+                        - (f32::from_bits(0x3a2e_c33e) * (f32::from_bits(0x3f8a_09bb) * distance))
+                            .sqrt());
+                (shortest(bearing - facts.facing_yaw).abs() < cone).then_some(candidate.actor)
+            })
+            .or_else(|| force.then_some(nearest));
+        let Some(pick) = pick else {
+            return Ok((TargetSearch::Kept, facts.current_target));
+        };
+        if Some(pick) == facts.current_target {
+            return Ok((TargetSearch::Kept, facts.current_target));
+        }
+        self.retarget_cooldown = 10.0;
+        Ok((TargetSearch::Changed, Some(pick)))
+    }
+
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(self.disable_mask);
+        for mask in self.function_halt_masks {
+            fold(mask);
+        }
+        fold(u32::from(self.hit_feedback));
+        fold(u32::from(self.hit_camera_level));
+        fold(u32::from(self.locked));
+        fold(u32::from(self.previous_lock));
+        for v in [
+            self.square_window,
+            self.cross_window,
+            self.double_cross_window,
+            self.cross_press_timer,
+            self.confusion_angle,
+            self.confusion_elapsed,
+            self.struggle,
+            self.previous_stick[0],
+            self.previous_stick[1],
+            self.retarget_cooldown,
+            self.body_remaining,
+            self.body_offset,
+            self.body_frequency,
+            self.hit_camera_hold,
+        ] {
+            fold(v.to_bits());
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitCameraEffect {
+    pub scale: f32,
+    pub offset_z: f32,
+    pub frames: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TargetFacts {
+    pub owner: ActorId,
+    pub current_target: Option<ActorId>,
+    pub current_live: bool,
+    pub position: [f32; 3],
+    pub facing_yaw: f32,
+    pub public_status: u8,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TargetCandidate {
+    pub actor: ActorId,
+    pub position: [f32; 3],
+    /// Prepared CBtlCharacterSearcher::SieveByCanTarget membership.
+    pub can_target: bool,
+}
+
+// USA searcher QuickSort0x3B9750. The pivot partition can change the order of
+// equal distances in a pool larger than three; Rust's stable sort cannot stand
+// in for the native candidate order.
+fn native_distance_sort(values: &mut [(TargetCandidate, f32)]) {
+    let pair = |values: &mut [(TargetCandidate, f32)], a: usize, b: usize| {
+        if values[b].1 < values[a].1 {
+            values.swap(a, b);
+        }
+    };
+    match values.len() {
+        0 | 1 => (),
+        2 => pair(values, 0, 1),
+        3 => {
+            pair(values, 0, 1);
+            pair(values, 0, 2);
+            pair(values, 1, 2);
+        }
+        _ => {
+            let mut partition = 0;
+            for candidate in 1..values.len() {
+                if values[candidate].1 < values[0].1 {
+                    partition += 1;
+                    values.swap(partition, candidate);
+                }
+            }
+            values.swap(0, partition);
+            let (before, after) = values.split_at_mut(partition);
+            native_distance_sort(before);
+            native_distance_sort(&mut after[1..]);
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i8)]
+pub enum TargetSearch {
+    Kept = 0,
+    Changed = -1,
+    Nothing = -2,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetFrame {
+    pub search: TargetSearch,
+    pub target: Option<ActorId>,
+    pub lock_changed: Option<bool>,
+    pub target_sound: bool,
+    pub refusal_sounds: u8,
+}
+
+/// `ChangeRandomTarget` is an ailment2-only operation. The caller supplies the
+/// current SieveByCanTarget result in native pool order. Empty lists clear the
+/// target without consuming Random(n); ordinary attacks consume no draw.
+pub fn confusion_target(
+    ailment: u8,
+    candidates: &[ActorId],
+    random: &mut EngineRandom,
+) -> io::Result<Option<Option<ActorId>>> {
+    if ailment != 2 {
+        return Ok(None);
+    }
+    if candidates.len() > ACTOR_SLOTS
+        || candidates
+            .iter()
+            .any(|id| usize::from(id.index) >= ACTOR_SLOTS)
+    {
+        return Err(invalid("invalid confusion target snapshot"));
+    }
+    Ok(Some(if candidates.is_empty() {
+        None
+    } else {
+        Some(candidates[random.draw_modulo(candidates.len() as u32) as usize])
+    }))
+}
+
+fn native_countdown(value: &mut f32, sync: f32) {
+    // Retail retains a negative overshoot until the following Process. The
+    // double-tap detector deliberately tests equality with0, not <=0.
+    if *value > 0.0 {
+        *value -= sync;
+    } else {
+        *value = 0.0;
+    }
+}
+fn camera_relative([x, y]: [f32; 2], look: Option<[f32; 3]>) -> [f32; 3] {
+    let [mut x_out, z_in] = [y * ANALOG_SCALE, x * ANALOG_SCALE];
+    let mut z_out = z_in;
+    if let Some(look) = look {
+        let yaw = normalize(f32::from_bits(0x4096_cbe4) - look[2].atan2(look[0])) - HALF_PI;
+        let [cos, sin] = fast_sincos(yaw);
+        let x_in = x_out;
+        x_out = x_in * cos + z_in * sin;
+        z_out = x_in * (-sin) + z_in * cos;
+    }
+    [x_out, 0.0, z_out]
+}
+pub(crate) fn rotate_y([x, y, z]: [f32; 3], angle: f32) -> [f32; 3] {
+    let (sin, cos) = angle.sin_cos();
+    [x * cos + z * sin, y, x * (-sin) + z * cos]
+}
+pub(crate) fn normalize(angle: f32) -> f32 {
+    let value = angle % TAU;
+    if value < 0.0 { value + TAU } else { value }
+}
+pub(crate) fn shortest(angle: f32) -> f32 {
+    let value = normalize(angle);
+    if value > PI { value - TAU } else { value }
+}
+pub(crate) fn finite3(v: [f32; 3]) -> bool {
+    v.into_iter().all(f32::is_finite)
+}
+pub(crate) fn valid_sync(sync: f32) -> io::Result<()> {
+    if sync.is_finite() && sync >= 0.0 {
+        Ok(())
+    } else {
+        Err(invalid("invalid combat sync count"))
+    }
+}
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// Escape controller's60-tick departure is independent of animation timing.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EscapeControl {
+    phase: u8,
+    remaining: f32,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EscapeFrame {
+    pub direction: Option<f32>,
+    pub get_up: bool,
+    pub escaped: bool,
+}
+impl EscapeControl {
+    pub fn phase(&self) -> u8 {
+        self.phase
+    }
+    pub fn escaped(&self) -> bool {
+        self.phase == 2
+    }
+    pub fn process(
+        &mut self,
+        position: [f32; 3],
+        facing: f32,
+        nearest_landscape: Option<[f32; 3]>,
+        public_status: u8,
+        sync: f32,
+    ) -> io::Result<EscapeFrame> {
+        valid_sync(sync)?;
+        if !finite3(position)
+            || !facing.is_finite()
+            || nearest_landscape.is_some_and(|v| !finite3(v))
+        {
+            return Err(invalid("invalid escape geometry"));
+        }
+        let mut direction = None;
+        if self.phase == 0 {
+            direction = Some(nearest_landscape.map_or(facing, |point| {
+                (point[0] - position[0]).atan2(point[2] - position[2])
+            }));
+            self.remaining = 60.0;
+            self.phase = 1;
+        } else if self.phase == 1 {
+            self.remaining -= sync;
+            if self.remaining <= 0.0 {
+                self.phase = 2;
+            }
+        }
+        Ok(EscapeFrame {
+            direction,
+            get_up: public_status == 10,
+            escaped: self.escaped(),
+        })
+    }
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(u32::from(self.phase));
+        fold(self.remaining.to_bits());
+    }
+}
+
+/// Formation and inactive/paused ComThink controllers make this same request.
+pub fn automatic_get_up(public_status: u8) -> bool {
+    public_status == 10
+}
+
+/// Action +294/+298/+29C keeps a requested character turn through motions
+/// that temporarily prohibit rotation. The action's finite facing timer is
+/// a separate request and takes precedence when it is nonzero.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BattleRotationControl {
+    pub target: Option<ActorId>,
+    pub angle: f32,
+    /// 0 absent, 1 captured, 2 waiting for IsCanRotate.
+    pub state: u8,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RotationEffect {
+    Capture { target: ActorId, angle: f32 },
+    Freeze,
+}
+impl BattleRotationControl {
+    pub fn stop(&mut self) {
+        self.target = None;
+        self.state = 0;
+    }
+    pub fn request(
+        &mut self,
+        target: ActorId,
+        angle: f32,
+        can_rotate: bool,
+    ) -> io::Result<Option<RotationEffect>> {
+        if usize::from(target.index) >= ACTOR_SLOTS || !angle.is_finite() {
+            return Err(invalid("invalid retained battle rotation request"));
+        }
+        self.target = Some(target);
+        self.angle = angle;
+        self.state = if can_rotate { 1 } else { 2 };
+        Ok(can_rotate.then_some(RotationEffect::Capture { target, angle }))
+    }
+    pub fn process(&mut self, can_rotate: bool, target_holding: bool) -> Option<RotationEffect> {
+        let target = self.target?;
+        if target_holding {
+            self.stop();
+            return Some(RotationEffect::Freeze);
+        }
+        if self.state == 1 && !can_rotate {
+            self.state = 2;
+            Some(RotationEffect::Freeze)
+        } else if self.state == 2 && can_rotate {
+            self.state = 1;
+            Some(RotationEffect::Capture {
+                target,
+                angle: self.angle,
+            })
+        } else {
+            None
+        }
+    }
+    pub fn character_deleted(&mut self, deleted: ActorId) {
+        if self.target == Some(deleted) {
+            self.stop();
+        }
+    }
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        super::character::fold_actor(self.target, fold);
+        fold(self.angle.to_bits());
+        fold(u32::from(self.state));
+    }
+}
+
+/// Battle camera controller (USA 0x388B10). Field camera ownership remains in
+/// the world; these commands retain its separate stored/request accelerations.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BattleCameraControl {
+    timer: f32,
+    previous_analog: f32,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraFacts {
+    pub yaw: f32,
+    pub pending_yaw: Option<f32>,
+    pub rotating: bool,
+    pub locked: bool,
+    pub mode: u8,
+    pub player_yaw: Option<f32>,
+    pub target_yaw: Option<f32>,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CameraEffect {
+    Snap {
+        yaw: f32,
+    },
+    Rotate {
+        yaw: f32,
+        max_speed: f32,
+        stored_acceleration: f32,
+        request_acceleration: f32,
+    },
+    /// Clears pending yaw and camera byte0x61; AddAcceleration(delta,true).
+    Orbit {
+        delta: f32,
+        max_speed: f32,
+        stored_acceleration: f32,
+    },
+}
+impl BattleCameraControl {
+    pub fn process(
+        &mut self,
+        pad: Ps2PadState,
+        mut facts: CameraFacts,
+        sync: f32,
+    ) -> io::Result<Vec<CameraEffect>> {
+        valid_sync(sync)?;
+        if !facts.yaw.is_finite()
+            || [facts.pending_yaw, facts.player_yaw, facts.target_yaw]
+                .into_iter()
+                .flatten()
+                .any(|v| !v.is_finite())
+        {
+            return Err(invalid("non-finite battle camera facts"));
+        }
+        let stick = pad.native_stick_position();
+        let analog = (stick[0] * stick[0] + stick[1] * stick[1]).sqrt();
+        let pressed = if pad.connected { pad.pressed } else { 0 };
+        let held = if pad.connected { pad.held } else { 0 };
+        let mut effects = Vec::with_capacity(3);
+        if facts.locked {
+            if let Some(target) = facts.target_yaw {
+                if shortest(target - facts.yaw).abs() < f32::from_bits(0x3c56_7750) {
+                    effects.push(CameraEffect::Snap {
+                        yaw: normalize(target),
+                    });
+                } else {
+                    effects.push(CameraEffect::Rotate {
+                        yaw: target,
+                        max_speed: f32::from_bits(0x3e0e_fa35),
+                        stored_acceleration: f32::from_bits(0x3b2b_92a6),
+                        // f13 retains the0.75-degree comparison constant at
+                        // USA388CC0..388D54; +1C stores0.15 separately.
+                        request_acceleration: f32::from_bits(0x3c56_7750),
+                    });
+                }
+            }
+            self.previous_analog = analog;
+            return Ok(effects);
+        }
+        let snap = match pressed & (pad::L3 | pad::R3) {
+            pad::L3 => facts.target_yaw,
+            pad::R3 => facts.player_yaw,
+            _ => None,
+        };
+        if let Some(yaw) = snap {
+            effects.push(CameraEffect::Rotate {
+                yaw,
+                max_speed: f32::from_bits(0x3d56_7750),
+                stored_acceleration: f32::from_bits(0x3a37_02d3),
+                request_acceleration: f32::from_bits(0x3ae4_c388),
+            });
+            facts.pending_yaw = Some(yaw);
+            facts.rotating = true;
+            self.timer = -120.0;
+        }
+        let auto = match facts.mode {
+            0 => None,
+            1 => facts.player_yaw,
+            _ => facts.target_yaw,
+        };
+        if let Some(yaw) = auto {
+            let difference = shortest(yaw - facts.pending_yaw.unwrap_or(facts.yaw)).abs();
+            let mut rotate = false;
+            if self.timer < 0.0 {
+                if (self.previous_analog - analog).abs() <= 20.0 {
+                    self.timer += sync;
+                } else {
+                    self.timer = 0.0;
+                }
+            } else if facts.rotating
+                || (difference > f32::from_bits(0x3edf_66f3)
+                    && difference < f32::from_bits(0x4032_b8c2))
+            {
+                rotate = true;
+            } else if difference < f32::from_bits(0x3edf_66f3) {
+                self.timer = 0.0;
+            } else {
+                self.timer += sync;
+                rotate = self.timer >= 120.0;
+            }
+            if rotate {
+                let (max_speed, request_acceleration) = if difference > f32::from_bits(0x4006_0a92)
+                {
+                    (f32::from_bits(0x3cd6_7750), f32::from_bits(0x3a37_02d3))
+                } else if difference > f32::from_bits(0x3f5f_66f3) {
+                    (
+                        f32::from_bits(0x3c8e_fa35)
+                            + f32::from_bits(0x3902_b8e0)
+                                * (difference - f32::from_bits(0x3f5f_66f3)),
+                        f32::from_bits(0x3a37_02d3),
+                    )
+                } else {
+                    (f32::from_bits(0x3c8e_fa35), f32::from_bits(0x39b7_02d3))
+                };
+                effects.push(CameraEffect::Rotate {
+                    yaw,
+                    max_speed,
+                    stored_acceleration: f32::from_bits(0x3a37_02d3),
+                    request_acceleration,
+                });
+            }
+        }
+        let orbit = match held & (pad::L2 | pad::R2) {
+            pad::R2 => Some(1.0),
+            pad::L2 => Some(-1.0),
+            _ => None,
+        };
+        if let Some(sign) = orbit {
+            self.timer = -120.0;
+            effects.push(CameraEffect::Orbit {
+                delta: sign * f32::from_bits(0x3c0e_fa35),
+                max_speed: f32::from_bits(0x3d0e_fa35),
+                stored_acceleration: f32::from_bits(0x3ae4_c388),
+            });
+        }
+        self.previous_analog = analog;
+        Ok(effects)
+    }
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(self.timer.to_bits());
+        fold(self.previous_analog.to_bits());
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/combat/control.rs"]
+mod tests;

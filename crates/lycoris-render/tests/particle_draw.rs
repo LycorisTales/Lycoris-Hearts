@@ -155,6 +155,7 @@ fn pack_with(
 ) -> io::Result<Arc<MapParticlePack>> {
     let (bytes, _) = package(layer, renderers, blends);
     Ok(Arc::new(MapParticlePack {
+        camera_hierarchy: None,
         map: 6,
         source_address: "fixture/3~0".into(),
         content_digest: "fixture".into(),
@@ -836,6 +837,7 @@ fn line_pack(
     let mut tree = tree_entry(37, false, 1, renderer)?;
     tree.parameters = parameters;
     Ok(Arc::new(MapParticlePack {
+        camera_hierarchy: None,
         map: 6,
         source_address: "fixture/3~0".into(),
         content_digest: "fixture".into(),
@@ -1040,5 +1042,125 @@ fn renderer_6_selects_the_camera_independent_3d_sprite_program() -> io::Result<(
         a.corners, b.corners,
         "program 9 reads no camera billboard axes"
     );
+    Ok(())
+}
+
+#[test]
+fn camera_posture_follow_engine_publication_moves_existing_particle_draw_and_replays()
+-> io::Result<()> {
+    use lycoris_assets::transform::{CONSTRUCTED_OBJECT_FLAGS, ScaleFlagMode, compose_node};
+    use lycoris_engine::particles::{ParticleWorld, frame, math};
+    use lycoris_formats::ssf::TransformChannels;
+    let pack = line_pack(3, 1, 1.0, 1.0, 0.0)?;
+    let prepared = particle_draw::prepare_pack(&pack)?;
+    let mut p = pack.tree[0].parameters.clone();
+    p.follow_node = true;
+    p.pool_size = 2;
+    p.scale[0] = 1.0;
+    p.colour = [255.0, 136.0, 9.0, 128.0];
+    let mut particles = ParticleWorld::new(1, 2);
+    let emitter = particles.add_emitter(p, vec![record(); 4], LoopMode::Restart)?;
+    let engine = particles.emitters[emitter].engine;
+    let mut local = TransformChannels {
+        position: [3.0, 4.0, 5.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+    };
+    let pivot = TransformChannels {
+        position: [0.0; 3],
+        ..local
+    };
+    let matrix = |local| -> io::Result<_> {
+        Ok(math::transpose(
+            &compose_node(
+                local,
+                pivot,
+                None,
+                CONSTRUCTED_OBJECT_FLAGS,
+                ScaleFlagMode::ForceInherit,
+            )?
+            .world,
+        ))
+    };
+    frame::apply(
+        &mut local,
+        0x380,
+        Some(frame::CameraFrame {
+            position: [0.0; 3],
+            euler: [0.2, -0.4, 0.3],
+        }),
+    )?;
+    let first_matrix = matrix(local)?;
+    particles.set_live_frame(emitter, first_matrix, Some(first_matrix));
+    assert_eq!(particles.emit_now(emitter, 1, Some([10.0, 20.0, 30.0])), 1);
+    let mut local_sprites = Vec::new();
+    particles.sprite_elements(4, &mut local_sprites);
+    assert_eq!(local_sprites.len(), 1);
+    let stored_position = local_sprites[0].position;
+    let draw = |particles: &ParticleWorld| -> io::Result<_> {
+        let mut sprites = Vec::new();
+        particles.world_sprite_elements(4, &mut sprites);
+        let mut notes = Vec::new();
+        let draws =
+            particle_draw::map_draws(&pack, &prepared, &[(engine, 0)], &sprites, 0, &mut notes)?;
+        assert!(notes.is_empty(), "{notes:?}");
+        Ok(draws)
+    };
+    let first = draw(&particles)?;
+    for (actual, expected) in first[0].elements[0]
+        .centre
+        .into_iter()
+        .zip([10.0, 20.0, 30.0])
+    {
+        close(actual, expected, "birth world centre");
+    }
+    let saved = particles.clone();
+    let saved_local = local;
+    frame::apply(
+        &mut local,
+        0x380,
+        Some(frame::CameraFrame {
+            position: [0.0; 3],
+            euler: [-0.1, 0.6, -0.2],
+        }),
+    )?;
+    let second_matrix = matrix(local)?;
+    particles.set_live_frame(emitter, second_matrix, Some(second_matrix));
+    let second = draw(&particles)?;
+    let expected = math::transform(stored_position, &second_matrix);
+    assert_eq!(
+        second[0].elements[0].centre,
+        [expected[0], expected[1], expected[2]]
+    );
+    assert_ne!(first[0].elements[0].centre, second[0].elements[0].centre);
+    let a = first[0].elements[0].quad([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let b = second[0].elements[0].quad([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    for corner in 0..4 {
+        for lane in 0..3 {
+            close(
+                b.corners[corner][lane] - a.corners[corner][lane],
+                second[0].elements[0].centre[lane] - first[0].elements[0].centre[lane],
+                "retained draw vertex displacement",
+            );
+        }
+    }
+    let digest = |draws: &[particle_draw::EngineDraw]| {
+        particle_draw::draw_digest([("camera-frame-pack", draws)])
+    };
+    assert_ne!(digest(&first), digest(&second));
+    particles = saved;
+    local = saved_local;
+    assert_eq!(digest(&draw(&particles)?), digest(&first));
+    frame::apply(
+        &mut local,
+        0x380,
+        Some(frame::CameraFrame {
+            position: [0.0; 3],
+            euler: [-0.1, 0.6, -0.2],
+        }),
+    )?;
+    let replay_matrix = matrix(local)?;
+    particles.set_live_frame(emitter, replay_matrix, Some(replay_matrix));
+    assert_eq!(digest(&draw(&particles)?), digest(&second));
     Ok(())
 }

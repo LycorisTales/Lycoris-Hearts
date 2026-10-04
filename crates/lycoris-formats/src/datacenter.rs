@@ -177,6 +177,31 @@ impl DataCenter {
         self.regions(entity, file_bytes)
     }
 
+    /// Native GetKodsDataAlias (USA0x304CF0): an absent table, slot or second
+    /// table has no alias. Lookup uses the retained index only; no file size or
+    /// source reads are needed. The caller's loader stores the low 16 bits.
+    pub fn file_alias(&mut self, entity: u32, kind: u8, list: u16) -> io::Result<Option<u16>> {
+        let location =
+            entity_lookup(entity).ok_or_else(|| invalid("entity outside engine ranges"))?;
+        if kind >= 9 {
+            return Ok(None);
+        }
+        let blob = self.group(location.group)?;
+        let outer = Kods::parse(blob, 0)?;
+        let slot = location.slot * 10 + usize::from(kind) + 1;
+        if slot >= outer.count {
+            return Ok(None);
+        }
+        let Some(base) = outer.internal_address(slot)? else {
+            return Ok(None);
+        };
+        let entries = Kods::parse(blob, base)?;
+        if usize::from(list) >= entries.count || !entries.has_second_table {
+            return Ok(None);
+        }
+        Ok(Some(entries.raw(usize::from(list), true)? as u16))
+    }
+
     pub fn regions(&mut self, entity: u32, file_bytes: u64) -> io::Result<Vec<Region>> {
         let location =
             entity_lookup(entity).ok_or_else(|| invalid("entity outside engine ranges"))?;

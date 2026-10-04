@@ -825,12 +825,22 @@ impl PreparedMap {
         map_frame: Option<f32>,
         objects: &[lycoris_engine::world::map_object_animation::Frame],
     ) -> io::Result<Option<lycoris_render::map_pose::MapPose>> {
+        self.map_pose_with_objects_and_root_at_frame(frame, map_frame, objects, None)
+    }
+
+    pub fn map_pose_with_objects_and_root_at_frame(
+        &self,
+        frame: f32,
+        map_frame: Option<f32>,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+        root_position: Option<(usize, [f32; 3])>,
+    ) -> io::Result<Option<lycoris_render::map_pose::MapPose>> {
         if std::env::var_os("LYCORIS_MAP_POSE")
             .is_some_and(|value| value.to_string_lossy().eq_ignore_ascii_case("off"))
         {
             return Ok(None);
         }
-        lycoris_render::map_pose::sample_map_pose_with_objects_at_frame(
+        lycoris_render::map_pose::sample_map_pose_with_objects_and_root_at_frame(
             &self.scene,
             self.animation.as_deref(),
             NODE_LIMIT,
@@ -838,6 +848,7 @@ impl PreparedMap {
             frame,
             map_frame,
             objects,
+            root_position,
         )
     }
 
@@ -2314,6 +2325,8 @@ pub fn map_package<'a>(
     focus: bool,
 ) -> ScenePackage<'a> {
     ScenePackage {
+        model_camera_binding: None,
+        renderer_constructor_flags_59d: None,
         prepared_materials: None,
         label: prepared.address.clone(),
         bytes: &prepared.scene,
@@ -2633,7 +2646,9 @@ fn prepare_bound_shadows(
     camera: Option<&GameCamera>,
     terrain: &mut crate::shadow_pass::MapTerrain<'_, '_>,
 ) -> io::Result<MapShadows> {
-    use crate::shadow_pass::{ScenePlaneSource, SceneShadowPlan, prepare_scene_shadows};
+    use crate::shadow_pass::{
+        ScenePlaneSource, SceneShadowPlan, prepare_scene_shadows_with_shared,
+    };
     let casters = scene.shadows.len();
     let mut shadows = MapShadows {
         plan: SceneShadowPlan::default(),
@@ -2659,6 +2674,24 @@ fn prepare_bound_shadows(
         return Ok(shadows);
     };
     for (index, caster) in scene.shadows.iter().enumerate() {
+        let shared_rate = if caster.native.class
+            == lycoris_engine::animation_shadow::ShadowClass::Volume
+            && caster.native.node != caster.native.primary
+        {
+            let Some(rate) = crate::shadow_native::child_shared_rate(
+                caster,
+                &scene.shadows,
+                bindings,
+                GLOBAL_SHADOW_LIMIT,
+                SHADOW_BASE_RATE,
+            )?
+            else {
+                continue;
+            };
+            Some(rate)
+        } else {
+            None
+        };
         let sideways = match (camera, caster.parameters) {
             (Some(camera), Some(parameters)) => {
                 let state = lycoris_assets::shadow::VolumeShadowState::from_loaded(parameters);
@@ -2688,7 +2721,7 @@ fn prepare_bound_shadows(
             provider: terrain,
             sideways,
         };
-        let mut one = prepare_scene_shadows(
+        let mut one = prepare_scene_shadows_with_shared(
             std::slice::from_ref(caster),
             bindings,
             GLOBAL_SHADOW_LIMIT,
@@ -2696,6 +2729,7 @@ fn prepare_bound_shadows(
             SHADOW_TRIANGLE_BUDGET,
             PROGRAMMABLE_COLOUR_RATE,
             &mut source,
+            shared_rate,
         )?;
         // `prepare_scene_shadows` states the caster's index inside the slice
         // it was handed, which is 0 for a one-caster slice. The plan is the
@@ -2705,6 +2739,14 @@ fn prepare_bound_shadows(
         for draw in &mut one.draws {
             draw.caster = index;
         }
+        for draw in &mut one.projected {
+            draw.caster = index;
+        }
+        for (caster, _) in &mut one.selected_slots {
+            *caster = index;
+        }
+        shadows.plan.selected_slots.append(&mut one.selected_slots);
+        shadows.plan.projected.append(&mut one.projected);
         for draw in &one.draws {
             let branch = if mode == 0 {
                 ShadowBranchKind::Authored
@@ -2748,6 +2790,7 @@ fn prepare_bound_shadows(
         ));
     }
     shadows.unselected = casters.saturating_sub(shadows.plan.selected);
+    crate::shadow_native::arrange(&scene.shadows, &mut shadows.plan)?;
     Ok(shadows)
 }
 
@@ -2844,6 +2887,7 @@ pub fn sync(
                 &render.device,
                 &render.queue,
                 &crate::geometry_view::FrameRequest {
+                    projected: &[],
                     clip: camera.clip,
                     view: camera.view,
                     viewport: camera.viewport,
@@ -2949,6 +2993,7 @@ pub fn sync(
                 &render.device,
                 &render.queue,
                 &crate::geometry_view::FrameRequest {
+                    projected: &[],
                     clip: camera.clip,
                     view: camera.view,
                     viewport: camera.viewport,
@@ -3364,6 +3409,7 @@ pub fn capture(request: &CaptureRequest) -> Result<(), Box<dyn std::error::Error
         &device,
         &queue,
         &crate::geometry_view::FrameRequest {
+            projected: &[],
             clip: camera.clip,
             view: camera.view,
             viewport: camera.viewport,

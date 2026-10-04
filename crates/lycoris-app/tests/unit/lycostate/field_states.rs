@@ -136,6 +136,7 @@ fn source_field_enemy_home_positions() -> io::Result<()> {
     let clock = ready.state.config.world_clock().counters[0];
     let request = PlayRequest {
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: true,
         game_path: source,
         file: map,

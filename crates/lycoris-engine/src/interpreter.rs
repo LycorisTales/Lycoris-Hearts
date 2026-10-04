@@ -567,6 +567,7 @@ pub struct ConditionSlots<'a> {
     slots: &'a [ScriptSlot],
 
     caller: usize,
+    config_flags: Option<&'a EventFlags>,
     /// Full-width SC03 operand resolved by the interpreter, never repacked into EVD.
     resolved_script_number: Option<u32>,
     inverted: bool,
@@ -583,9 +584,21 @@ impl<'a> ConditionSlots<'a> {
         Self {
             slots,
             caller,
+            config_flags: None,
             resolved_script_number: None,
             inverted: false,
         }
+    }
+
+    /// Configuration flags read by native world conditions in this invocation.
+    /// These can differ from the session snapshot after an earlier command.
+    pub fn with_config_flags(mut self, flags: &'a EventFlags) -> Self {
+        self.config_flags = Some(flags);
+        self
+    }
+
+    pub fn config_flag(&self, id: u32) -> Option<bool> {
+        self.config_flags.map(|flags| flags.get(id))
     }
 
     /// Native preseed used by condition0B's internal comparator loop.
@@ -1996,7 +2009,11 @@ impl Interpreter {
                 // an absent owner is reported, never defaulted to black.
                 let request = crate::fade::command_67(instruction, || Ok(0))?;
                 if let Some(request) = request {
-                    host.request(EngineRequest::Fade { origin, request })?;
+                    self.request_with_script_values(
+                        host,
+                        index,
+                        EngineRequest::Fade { origin, request },
+                    )?;
                 }
                 Ok(0)
             }
@@ -2129,7 +2146,9 @@ impl Interpreter {
         // The array is lent immutably for the call: base 0x0A's walk reads it,
         // nothing else in the hook may touch it, and `values`/`flags`/`random`
         // are disjoint fields so the condition's own state stays mutable.
-        let mut view = ConditionSlots::new(slots.as_slice(), index).with_inversion(id & 0x80 != 0);
+        let mut view = ConditionSlots::new(slots.as_slice(), index)
+            .with_config_flags(flags)
+            .with_inversion(id & 0x80 != 0);
         if id & 0x7f == 0x0a && (operand >> 32) as u32 & 0x2000_0000 != 0 {
             view.resolved_script_number = Some(
                 values

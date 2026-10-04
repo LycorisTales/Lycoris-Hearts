@@ -97,6 +97,8 @@ pub struct PlayRequest {
 
     pub widescreen: bool,
     pub dialogue_mode: lycoris_engine::game_state::DialogueMode,
+    /// Native config byte0 bits2..3; part of the portable launch baseline.
+    pub sound_output: u8,
 
     pub world_clock_start_ticks: i32,
     /// Stop after this many Runs. `None` plays until no script slot is live.
@@ -268,6 +270,41 @@ fn startup_random(seed: u32, explicit_fast: Option<u32>) -> (EngineRandom, u32) 
     let mut random = EngineRandom::from_seed(seed);
     let startup_fast = random.draw();
     (random, explicit_fast.unwrap_or(startup_fast))
+}
+
+/// Only validated native S/H media opts a cold saved session into the console
+/// reference renderer. Ordinary startup and host AA saves use progressive host
+/// presentation; this launch choice changes no native portable media schema.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum VisualRestoreMode {
+    #[default]
+    Host,
+    NativeReference,
+}
+impl VisualRestoreMode {
+    pub(crate) fn from_native_media(
+        media: Option<&crate::native_visual::NativeMediaState>,
+        target: u64,
+    ) -> Result<Self, String> {
+        if let Some(media) = media {
+            media.validate()?;
+            if media.target_tick() != target {
+                return Err("native media cut does not name the saved prepared tick".into());
+            }
+            Ok(Self::NativeReference)
+        } else {
+            Ok(Self::Host)
+        }
+    }
+
+    pub(crate) fn configure(self, session: &mut PlaybackSession) -> io::Result<()> {
+        match self {
+            Self::Host => Ok(()),
+            Self::NativeReference => session.configure_native_visual(
+                lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS,
+            ),
+        }
+    }
 }
 
 /// Build a prepared event and start a session, on the thread that will own it.
@@ -615,6 +652,7 @@ pub fn start_session_with_preparation(
     };
     mark_phase("session-install");
     session.configure_entry_dialogue_mode(request.dialogue_mode)?;
+    session.configure_entry_sound_output(request.sound_output)?;
     if let Some(flags) = request.title_resume_flags {
         session.set_title_resume_flags(flags)?;
     } else if let Some(available) = request.title_save_available {
@@ -684,6 +722,12 @@ pub enum TransportCommand {
     FinishAudioOnCompletion,
 
     TitleReturn,
+    /// Warm native Reset1 title sources without running or replacing the session.
+    PrepareTitleAfterReset,
+    /// Admit OpeningTitleInit at the next recorded real Run.
+    StartTitleAfterReset {
+        save_available: bool,
+    },
     Play,
     Pause,
     /// Stop and release the session's resources. The worker stays alive so the
@@ -705,6 +749,10 @@ pub enum TransportCommand {
     Pad(lycoris_engine::pad::Ps2PadState),
     /// GPU captured-image submission completed for this runtime epoch.
     DissolveCaptureReady {
+        epoch: u64,
+        id: u64,
+    },
+    BattleCaptureReady {
         epoch: u64,
         id: u64,
     },
@@ -1445,6 +1493,8 @@ pub struct ScenePlacement {
     pub disk: Option<DiskIndex>,
 
     pub selector: Option<u8>,
+    /// Native ordinary SSF camera binding, separate from SC2D portraits.
+    pub model_camera_binding: Option<lycoris_engine::session::ModelCameraBinding>,
     /// The VFS address the package was read from, when one resolved.
     pub address: Option<String>,
     pub package: Option<Arc<Vec<u8>>>,
@@ -1483,11 +1533,10 @@ pub struct ScenePlacement {
     /// the Map312 savestate verifies
     /// (`lycoris_render::published::posture_is_yaw_only`).
     pub yaw_only: bool,
-    /// The console's object-registration order, which is the paint-order
-    /// tie-break key (`render-evidence-decisions.md` section 4, row 1). It is
-    /// the actor's character-slot index, which is the order the session
-    /// publishes actors in.
+    /// Stable package identity derived from the character slot. Native
+    /// registration order is published separately because slots are reused.
     pub model_index: u32,
+    pub object_registration: u64,
     pub position: [f32; 3],
     pub yaw: f32,
     pub visible: bool,
@@ -1525,6 +1574,10 @@ pub struct ScenePlacement {
 /// slot-2 entry script hid.
 #[derive(Debug, Clone)]
 pub struct MapPlacement {
+    pub object_registration: u64,
+    /// Renderer +59D captured when this retained map tree was constructed.
+    /// Each renderer class applies its own post-construction persistence write.
+    pub renderer_constructor_flags_59d: Option<u8>,
     pub object_alphas: Vec<(usize, f32)>,
     pub map: u32,
     /// `GetMapFileNumber`'s disk for this map.
@@ -1621,6 +1674,7 @@ pub struct OverlayPlan {
     pub debug_free_camera: Option<lycoris_engine::debug_actions::DebugFreeCameraFrame>,
     pub camp_menu: Option<lycoris_engine::world::game_mode::CampMenu>,
     pub camp_presentation: Option<lycoris_engine::world::camp_presentation::CampPresentation>,
+    pub battle_windows: Option<lycoris_engine::combat::window_frame::BattleWindowFrame>,
     /// The three fade slots' published colours, as the engine's own words.
     pub fade: [Option<[u32; 4]>; 3],
     pub script_sprites: Vec<lycoris_engine::script_sprites::PublishedSprite>,
@@ -1692,6 +1746,8 @@ pub struct FramePacket {
     pub poses: lycoris_render::published::PublishedPoses,
     pub overlay: OverlayPlan,
     pub dissolve: Option<lycoris_engine::fade::DissolveFrame>,
+    pub battle_in: Option<lycoris_engine::combat::presentation::BattleInFrame>,
+    pub myopia: Option<lycoris_engine::combat::myopia::MyopiaFrame>,
     /// Exclusive milliseconds the preparation stage spent on this packet.
     pub preparation_ms: f64,
     /// Placements still waiting for the loading service.
@@ -1754,6 +1810,8 @@ impl Default for FramePacket {
             poses: lycoris_render::published::PublishedPoses::default(),
             overlay: OverlayPlan::default(),
             dissolve: None,
+            battle_in: None,
+            myopia: None,
             preparation_ms: 0.0,
             buffering: 0,
             diagnostics: Vec::new(),
@@ -1786,11 +1844,14 @@ impl FramePacket {
         self.overlay.open_windows.clear();
         self.overlay.fade = [None; 3];
         self.dissolve = None;
+        self.battle_in = None;
+        self.myopia = None;
         self.overlay.script_sprites.clear();
         self.overlay.unresolved_message_commands = 0;
         self.overlay.message = None;
         self.overlay.camp_menu = None;
         self.overlay.camp_presentation = None;
+        self.overlay.battle_windows = None;
         self.overlay.debug_text = lycoris_engine::debug_text::DebugTextState::default();
         self.overlay.in_game_pause = None;
         #[cfg(feature = "step2-debug")]
@@ -1856,11 +1917,27 @@ impl FramePacket {
                 hash = hash.wrapping_mul(PRIME);
             }
         };
+        if self
+            .global_visual
+            .persistence
+            .is_some_and(|state| state.alpha_cap_enabled)
+        {
+            // A global37F130-only change rewrites polygon alpha even when
+            // every pose and placement remains identical.
+            fold(0x059d_353f);
+        }
 
         if let Some(map) = &self.map {
             for &(node, alpha) in &map.object_alphas {
                 fold(node as u32);
                 fold(alpha.to_bits());
+            }
+            if map.object_registration != 0 {
+                fold(map.object_registration as u32);
+                fold((map.object_registration >> 32) as u32);
+            }
+            if let Some(flags) = map.renderer_constructor_flags_59d {
+                fold(0x59d0_0000 | u32::from(flags));
             }
             fold(map.pose_digest as u32);
             fold((map.pose_digest >> 32) as u32);
@@ -1924,7 +2001,16 @@ impl FramePacket {
                 continue;
             }
             fold(placement.model_index);
+            if placement.object_registration != 0 {
+                fold(placement.object_registration as u32);
+                fold((placement.object_registration >> 32) as u32);
+            }
             fold(u32::from(placement.visible));
+            fold(match placement.model_camera_binding {
+                None => 0,
+                Some(lycoris_engine::session::ModelCameraBinding::Attached) => 1,
+                Some(lycoris_engine::session::ModelCameraBinding::Inherited) => 2,
+            });
             for row in placement.root.world {
                 for value in row {
                     fold(value.to_bits());
@@ -2136,10 +2222,11 @@ struct CollectionClock {
 /// has produced this tick and stops before executing another Run. Requiring the
 /// held tick to still be the simulation's current tick makes expiry, transport
 /// changes and stale status ordinary audio-gated cases again. A first-picture
-/// hold gets the same exception only when the last successful seek record names
-/// this tick under this host epoch. Initial startup therefore keeps its existing
-/// audio gate, and an older seek to the same numeric tick cannot authorize a new
-/// session or epoch.
+/// hold requires the worker's live epoch/tick receipt or a matching successful
+/// seek record. Initial held audio cannot earn the next EE tick while the worker
+/// waits for this exact picture to paint. Admitting its live receipt breaks that
+/// circular wait without advancing the audio clock or another Run. An older
+/// receipt or seek to the same numeric tick cannot authorize a new epoch.
 /// Transition endpoints keep the ordinary audio gate: simulation can run ahead
 /// of the presenter, so admitting an endpoint immediately would discard the
 /// intermediate fade pictures that are still due before it.
@@ -2152,9 +2239,10 @@ pub(crate) fn held_picture_admission_tick(
     capture.or_else(|| {
         status.first_picture_pending.filter(|pending| {
             *pending == status.tick
-                && status.seek_reports.last().is_some_and(|seek| {
-                    !seek.cancelled && seek.epoch == status.epoch && seek.target == pending.0
-                })
+                && (status.first_picture_admission == Some((status.epoch, *pending))
+                    || status.seek_reports.last().is_some_and(|seek| {
+                        !seek.cancelled && seek.epoch == status.epoch && seek.target == pending.0
+                    }))
         })
     })
 }

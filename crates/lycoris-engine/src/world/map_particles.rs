@@ -23,6 +23,24 @@ pub struct PreparedNode {
     pub composes: bool,
 }
 
+/// Native object fields for static camera-facing emitters. This is source
+/// hierarchy metadata, independent of whether the map owns a SAF controller.
+#[derive(Debug)]
+pub struct PreparedCameraHierarchy {
+    pub nodes: Vec<PreparedNode>,
+    pub order: Vec<usize>,
+    pub authored_scale: Vec<bool>,
+}
+
+impl PreparedCameraHierarchy {
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.nodes.capacity() * std::mem::size_of::<PreparedNode>()
+            + self.order.capacity() * std::mem::size_of::<usize>()
+            + self.authored_scale.capacity()
+    }
+}
+
 impl PreparedAnimation {
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
@@ -174,13 +192,29 @@ impl World {
             return Ok(());
         };
 
-        let frames = assets.sample_map_particles(
+        let camera = self
+            .camera_system
+            .frame
+            .map(|frame| crate::particles::frame::CameraFrame::from_world(&frame.world));
+        let active: Vec<_> = owner
+            .emitters
+            .iter()
+            .map(|&emitter| {
+                self.particles.emitters.get(emitter).is_some_and(|entry| {
+                    entry.alive && self.particles.engines.get(entry.engine).is_some()
+                })
+            })
+            .collect();
+        let frames = assets.sample_map_particles_with_camera(
             &owner.pack,
             self.map.animation.evaluated_frame(),
             self.map.background_phase()?,
             &self.map.object_animation.frames,
             &mut owner.locals,
             &mut owner.euler,
+            self.map.root_position_before_animation(),
+            camera,
+            &active,
         )?;
         let gate = self.policy.map_particle_visibility;
         for frame in frames {

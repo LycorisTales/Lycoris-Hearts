@@ -129,6 +129,7 @@ fn voice_at(pitch: u16) -> Voice {
         adsr2: 0x5fc3,
         voll: 0x3fff,
         volr: 0x3fff,
+        wet: false,
     })
 }
 

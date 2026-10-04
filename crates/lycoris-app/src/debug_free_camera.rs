@@ -181,6 +181,8 @@ pub(crate) fn marker(
     let colour_rate = [1.0, 1.0, 1.0, frame.marker_alpha];
     (
         ScenePackage {
+            model_camera_binding: None,
+            renderer_constructor_flags_59d: None,
             filter_capture_mode: None,
             prepared_materials: None,
             label: "Debug free-camera target".into(),

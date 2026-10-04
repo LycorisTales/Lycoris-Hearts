@@ -115,3 +115,51 @@ fn paf_and_move_share_creation_order() -> io::Result<()> {
     assert_eq!(reversed.sprites[0][0].position[0], 12);
     Ok(())
 }
+
+#[test]
+fn common_ui_page_admission_is_retained_and_preserves_explicit_slot_replacement() -> io::Result<()>
+{
+    struct SharedPage {
+        image: Arc<paf::TexturePageImage>,
+        requests: Vec<(u8, i16)>,
+    }
+    impl crate::world::EventAssets for SharedPage {
+        fn script_texture(
+            &mut self,
+            index: u8,
+            id: i16,
+        ) -> io::Result<Option<Arc<paf::TexturePageImage>>> {
+            self.requests.push((index, id));
+            assert_eq!((index, id), (1, 0));
+            Ok(Some(self.image.clone()))
+        }
+    }
+    let mut bytes = vec![0; 0xf0];
+    bytes[..4].copy_from_slice(b"FIS\0");
+    bytes[0x10..0x12].copy_from_slice(&0x1004u16.to_le_bytes());
+    bytes[0x1c..0x20].copy_from_slice(&0x30u32.to_le_bytes());
+    bytes[0x40..0x44].copy_from_slice(&[2, 0, 2, 0]);
+    bytes[0x44..0x48].copy_from_slice(&16u32.to_le_bytes());
+    bytes[0x48..0x4c].copy_from_slice(&0x50u32.to_le_bytes());
+    let image = Arc::new(paf::TexturePageImage::new(bytes, 0, 16)?);
+    let mut assets = SharedPage {
+        image: image.clone(),
+        requests: vec![],
+    };
+    let mut state = State::default();
+    state.prepare_common_ui_texture(&mut assets)?;
+    state.prepare_common_ui_texture(&mut assets)?;
+    assert_eq!(assets.requests, [(1, 0)]);
+    assert!(Arc::ptr_eq(&state.prepared_texture(1).unwrap(), &image));
+    assert_eq!(state.prepared_texture_identity(1), Some(0x1_0000));
+    let checkpoint = state.clone();
+    state.admit_prepared_texture(1, 6, 2, image.clone())?;
+    state.prepare_common_ui_texture(&mut assets)?;
+    assert_eq!(state.prepared_texture_identity(1), Some(0x6_0002));
+    state = checkpoint;
+    assert_eq!(state.prepared_texture_identity(1), Some(0x1_0000));
+    state.release_resource(0x60, 1)?;
+    state.prepare_common_ui_texture(&mut assets)?;
+    assert_eq!(assets.requests, [(1, 0), (1, 0)]);
+    Ok(())
+}

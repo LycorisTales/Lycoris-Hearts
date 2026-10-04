@@ -38,6 +38,7 @@ fn a_key_on_for_a_missing_bank_retires_the_slot_without_panicking() -> io::Resul
             adsr2: 0x5fc3,
             voll: 0x3fff,
             volr: 0x3fff,
+            wet: false,
         },
     }]);
     assert_eq!(mixer.sounding(), 1);
@@ -59,6 +60,7 @@ fn keyoff_release_keeps_source_referenced_until_the_mixer_retires_it() {
         adsr2: 0x5fc3,
         voll: 0x3fff,
         volr: 0x3fff,
+        wet: false,
     };
     mixer.voices[3] = Some(crate::voice::Voice::key_on(key));
     assert!(mixer.references_bank(9));

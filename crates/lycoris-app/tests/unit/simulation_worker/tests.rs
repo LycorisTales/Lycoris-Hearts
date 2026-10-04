@@ -225,6 +225,7 @@ fn clock() -> FixedStepClock {
 fn play_request(preview: bool) -> PlayRequest {
     PlayRequest {
         dialogue_mode: Default::default(),
+        sound_output: 0,
         accuracy_preview: preview,
         // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
         voice_source_2: None,
@@ -346,6 +347,8 @@ fn preparing_worker_with_payload(
         committed_motor: None,
         committed_motor_unpaced: false,
         finish_audio_on_completion: false,
+        preparing_native_title: false,
+        native_title_admission_pending: false,
         movie: MovieBridge::default(),
         overlay: None,
         status: Arc::new(Mutex::new(SimulationStatus {
@@ -381,6 +384,7 @@ fn preparing_worker_with_payload(
         runs_measured: 0,
         restore_transcript: None,
         restore_audio_holds: Vec::new(),
+        restore_visual_mode: crate::playback::VisualRestoreMode::Host,
         preparation: None,
     })
 }
@@ -1004,6 +1008,18 @@ fn first_picture_wait_preserves_tick_digest_and_rejects_stale_acknowledgements()
         .map(PlaybackSession::tick)
         .ok_or_else(|| std::io::Error::other("session missing"))?;
     assert_eq!(worker.awaiting_first_picture, Some((4, tick)));
+    {
+        let status = worker
+            .status
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        assert_eq!(status.first_picture_pending, Some(tick));
+        assert_eq!(status.first_picture_admission, Some((4, tick)));
+        assert_eq!(
+            crate::playback::held_picture_admission_tick(&status),
+            Some(tick)
+        );
+    }
     let active = worker.clock.active_nanos();
     for _ in 0..100 {
         assert!(!worker.execute_one());
@@ -1013,8 +1029,26 @@ fn first_picture_wait_preserves_tick_digest_and_rejects_stale_acknowledgements()
     worker.finish_first_picture(3, tick, Ok(()));
     worker.finish_first_picture(4, Tick(tick.0 + 1), Ok(()));
     assert!(worker.awaiting_first_picture.is_some());
+    assert_eq!(
+        worker
+            .status
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?
+            .first_picture_admission,
+        Some((4, tick)),
+        "a stale acknowledgement cannot retire the live admission",
+    );
     worker.finish_first_picture(4, tick, Ok(()));
     assert!(worker.awaiting_first_picture.is_none());
+    {
+        let status = worker
+            .status
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        assert_eq!(status.first_picture_pending, None);
+        assert_eq!(status.first_picture_admission, None);
+        assert_eq!(crate::playback::held_picture_admission_tick(&status), None);
+    }
     assert!(worker.resync);
     assert!(worker.execute_one());
     let mut baseline = preparing_worker(4)?;
@@ -2170,4 +2204,56 @@ fn an_interrupted_or_seeking_window_is_reported_uncalibrated() {
     assert!(record_run_stages(&mut timings, &status));
     assert_eq!(timings.calibrated(), Some(false));
     assert!(status.calibration.statement().contains("NOT calibrated"));
+}
+
+#[test]
+fn reset_title_transport_refuses_a_world_without_a_native_receipt() -> io::Result<()> {
+    let mut worker = preparing_worker(31)?;
+    worker.awaiting_preparation = None;
+    worker.playing = false;
+    worker.finish_audio_on_completion = true;
+    let epoch = worker.epoch.load(Ordering::Acquire);
+    let tick = worker.session.as_ref().unwrap().tick();
+    let digest = worker.session.as_ref().unwrap().last_digest().to_owned();
+    assert!(worker.apply(TransportCommand::StartTitleAfterReset {
+        save_available: false
+    }));
+    assert_eq!(worker.epoch.load(Ordering::Acquire), epoch);
+    assert_eq!(worker.session.as_ref().unwrap().tick(), tick);
+    assert_eq!(worker.session.as_ref().unwrap().last_digest(), digest);
+    assert!(
+        worker.finish_audio_on_completion,
+        "a refused reset cannot take the old audio lifetime"
+    );
+    assert!(!worker.native_title_admission_pending);
+    assert!(matches!(
+        worker.status.lock().unwrap().phase,
+        PlaybackPhase::Failed { .. }
+    ));
+    Ok(())
+}
+
+#[test]
+fn validated_native_restore_mode_is_applied_before_any_replayed_run() -> std::io::Result<()> {
+    use crate::playback::VisualRestoreMode;
+    let mut worker = preparing_worker(3)?;
+    let session = worker
+        .session
+        .as_mut()
+        .ok_or_else(|| std::io::Error::other("missing restore session"))?;
+    VisualRestoreMode::Host.configure(session)?;
+    assert!(!session.world().global_visual.source_qualified_video());
+    VisualRestoreMode::NativeReference.configure(session)?;
+    assert!(session.world().global_visual.source_qualified_video());
+    assert_eq!(session.tick(), Tick(0));
+    assert_eq!(session.world().global_visual.main_loop_serial, 0);
+    session.run()?;
+    let before = session.world().global_visual.clone();
+    assert!(
+        VisualRestoreMode::NativeReference
+            .configure(session)
+            .is_err()
+    );
+    assert_eq!(session.world().global_visual, before);
+    Ok(())
 }

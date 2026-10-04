@@ -220,6 +220,67 @@ impl PreparedGroundSource for Source {
     fn identity(&self) -> Option<GroundSourceIdentity> {
         Some(self.identity)
     }
+    fn water_surface_height(&mut self, group: u8) -> io::Result<Option<f32>> {
+        self.binding.as_mut().map_or(Ok(None), |binding| {
+            binding.water_surface_height(
+                group,
+                self.frame.animation_frame,
+                self.frame.day,
+                &self.frame.objects,
+            )
+        })
+    }
+    fn battle_lines(&mut self) -> io::Result<Vec<lycoris_engine::combat::movement::LandscapeLine>> {
+        use lycoris_engine::combat::movement::{LandscapeLine, MAX_BATTLE_LINES};
+        use lycoris_formats::reader::Reader;
+        let parsed = rlf::parse(&self.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;
+        let count = parsed.groups.iter().try_fold(0usize, |sum, group| {
+            sum.checked_add(group.edges.len() / 4)
+                .filter(|count| *count <= MAX_BATTLE_LINES)
+                .ok_or_else(|| gap("prepared battlefield line budget exceeded"))
+        })?;
+        let mut lines = Vec::new();
+        lines.try_reserve_exact(count).map_err(io::Error::other)?;
+        let vertex = |index: u16| -> io::Result<[f32; 3]> {
+            let reader = Reader::new(parsed.vertices);
+            let start = usize::from(index) * 16;
+            let mut point = [0.0; 3];
+            for (lane, value) in point.iter_mut().enumerate() {
+                *value = f32::from_bits(reader.u32(start + 4 * lane).map_err(io::Error::other)?);
+            }
+            if !point.into_iter().all(f32::is_finite) {
+                return Err(gap("non-finite prepared battlefield vertex"));
+            }
+            Ok(point)
+        };
+        // USA1B6530..1B6778: first group0, then remaining groups, each edge in
+        // source order. Iterator attribute points to that group's header.
+        for (index, group) in parsed.groups.iter().enumerate() {
+            let state = self
+                .states
+                .get(index)
+                .ok_or_else(|| gap("battlefield group state is unavailable"))?;
+            let (edges, tail) = group.edges.as_chunks::<4>();
+            if !tail.is_empty() {
+                return Err(gap("partial prepared battlefield edge"));
+            }
+            for edge in edges {
+                let a = vertex(u16::from_le_bytes([edge[0], edge[1]]))?;
+                let b = vertex(u16::from_le_bytes([edge[2], edge[3]]))?;
+                let start = [a[0] + state.origin[0], a[2] + state.origin[2]];
+                let end = [b[0] + state.origin[0], b[2] + state.origin[2]];
+                if !start.into_iter().chain(end).all(f32::is_finite) {
+                    return Err(gap("non-finite prepared battlefield line"));
+                }
+                lines.push(LandscapeLine {
+                    start,
+                    end,
+                    attribute: Some(state.flags.to_le_bytes()),
+                });
+            }
+        }
+        Ok(lines)
+    }
     fn height(&mut self, point: NativeQuad) -> io::Result<NativeHeight> {
         let targets = self.refresh_targets()?;
         let landscape = rlf::parse(&self.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;

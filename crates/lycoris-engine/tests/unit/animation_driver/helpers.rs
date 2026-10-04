@@ -1,7 +1,7 @@
 use super::*;
 
 impl AnimationDriver {
-    pub(super) fn take_switch(
+    pub(crate) fn take_switch(
         &mut self,
         actors: &mut ActorStore,
         assets: &mut dyn crate::world::EventAssets,

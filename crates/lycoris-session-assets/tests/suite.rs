@@ -12,6 +12,7 @@ mod glyph_metrics;
 mod map_object_play;
 mod map_particles;
 mod model_selector;
+mod native_sound_work;
 mod provider;
 mod rmf_names;
 mod rotation_look_runtime;
@@ -77,4 +78,8 @@ mod playtest_script_particle;
 mod playtest_vibration;
 mod playtest_voice;
 
+mod playtest_combat;
+mod playtest_combat_actions;
+mod playtest_combat_field;
+mod playtest_combat_magic;
 mod playtest_reward;

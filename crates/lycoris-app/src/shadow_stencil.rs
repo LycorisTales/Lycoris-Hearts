@@ -431,6 +431,7 @@ pub fn check_carried_copy(
     batches.try_reserve_exact(members.len())?;
     for (group, (rgb, alpha)) in members.iter().zip(colours) {
         batches.push(crate::shadow_pass::SceneBatch {
+            phase: crate::shadow_pass::ShadowPhase::COLOUR,
             volumes: group.as_slice(),
             rgb,
             alpha,
@@ -441,6 +442,7 @@ pub fn check_carried_copy(
         .iter()
         .zip(colours)
         .map(|(group, (rgb, alpha))| crate::shadow_pass::SceneBatch {
+            phase: crate::shadow_pass::ShadowPhase::COLOUR,
             volumes: group.as_slice(),
             rgb,
             alpha,
@@ -498,6 +500,7 @@ pub fn check_carried_copy(
                 &volume_pass
             },
             crate::shadow_pass::SceneTargets {
+                scissor: None,
                 colour: [&views[0], &views[1]],
                 resolved: &output_views[index],
                 depth: &depth_view,
@@ -922,6 +925,7 @@ pub fn check_at(
                 &colour_resolve,
                 &generated_volume,
                 crate::shadow_pass::Attachments {
+                    scissor: None,
                     output: if multisampled || mode >= 8 {
                         &msaa_view
                     } else {
@@ -933,6 +937,7 @@ pub fn check_at(
                     carry: None,
                 },
                 crate::shadow_pass::Batch {
+                    resolve_colour: true,
                     source: &colour_bindings[binding_index],
                     volumes: &[&submission],
                     setup,
@@ -948,6 +953,7 @@ pub fn check_at(
                     &colour_resolve,
                     &generated_volume,
                     crate::shadow_pass::SceneTargets {
+                        scissor: None,
                         colour: [&msaa_view, &destination_view],
                         resolved: &color_view,
                         depth: &depth_view,
@@ -958,12 +964,14 @@ pub fn check_at(
                     },
                     &[
                         crate::shadow_pass::SceneBatch {
+                            phase: crate::shadow_pass::ShadowPhase::COLOUR,
                             volumes: &[&submission],
                             rgb: [180, 20, 90],
                             alpha: 80,
                             setup,
                         },
                         crate::shadow_pass::SceneBatch {
+                            phase: crate::shadow_pass::ShadowPhase::COLOUR,
                             volumes: &[&submission],
                             rgb: [30, 210, 60],
                             alpha: 32,
@@ -1066,34 +1074,42 @@ pub fn check_at(
         };
         let expected = if lit { shadow } else { background };
 
-        let primed_rgb = |inside: bool| -> std::io::Result<[f32; 3]> {
-            let mut sum = [0.; 3];
+        // Independent GS sequence: each phase primes the actual previous
+        // framebuffer alpha, counts geometry, then writes its source alpha on
+        // a colour resolve. The isolated stencil cases do not publish counters.
+        let primed_rgba = |inside: bool| -> std::io::Result<[f32; 4]> {
+            let mut sum = [0.; 4];
             for sample in 0..u8::try_from(samples).map_err(std::io::Error::other)? {
-                let mut alpha = setup.prime(32 + 32 * sample);
-                for _ in 0..front + u32::from(case == 8 && inside) {
-                    alpha = lycoris_assets::shadow::counter_step(alpha, true);
-                }
-                for _ in 0..back {
-                    alpha = lycoris_assets::shadow::counter_step(alpha, false);
-                }
-                let destination = [96 + 32 * sample, 160, 192 - 32 * sample];
-                let mut rgb = if lycoris_assets::shadow::resolve_applies(alpha) {
-                    lycoris_assets::shadow::resolve_rgb([19, 51, 43], destination, 56)?
-                } else {
-                    destination
-                };
-                if mode >= 8 && lycoris_assets::shadow::resolve_applies(alpha) {
-                    rgb = lycoris_assets::shadow::resolve_rgb([180, 20, 90], rgb, 80)?;
-                    rgb = lycoris_assets::shadow::resolve_rgb([30, 210, 60], rgb, 32)?;
+                let mut rgb = [96 + 32 * sample, 160, 192 - 32 * sample];
+                let mut written_alpha = 32 + 32 * sample;
+                let phases = if mode >= 8 { 3 } else { 1 };
+                for phase in 0..phases {
+                    let mut counter = setup.prime(written_alpha);
+                    for _ in 0..front + u32::from((case == 8 || case == 9) && inside) {
+                        counter = lycoris_assets::shadow::counter_step(counter, true);
+                    }
+                    for _ in 0..back + u32::from(case == 9 && inside) {
+                        counter = lycoris_assets::shadow::counter_step(counter, false);
+                    }
+                    let (colour, alpha) =
+                        [([19, 51, 43], 56), ([180, 20, 90], 80), ([30, 210, 60], 32)][phase];
+                    if mode >= 4 && case >= 8 {
+                        written_alpha = counter;
+                    }
+                    if lycoris_assets::shadow::resolve_applies(counter) {
+                        rgb = lycoris_assets::shadow::resolve_rgb(colour, rgb, alpha)?;
+                        written_alpha = alpha;
+                    }
                 }
                 for channel in 0..3 {
                     sum[channel] += f32::from(rgb[channel]) / samples as f32;
                 }
+                sum[3] += f32::from(written_alpha) / samples as f32;
             }
             Ok(sum)
         };
-        let primed_inside = primed_rgb(true)?;
-        let primed_outside = primed_rgb(false)?;
+        let primed_inside = primed_rgba(true)?;
+        let primed_outside = primed_rgba(false)?;
         let mut mixed = 0;
         let correct = data
             .as_chunks::<4>()
@@ -1101,9 +1117,6 @@ pub fn check_at(
             .iter()
             .enumerate()
             .all(|(index, pixel)| {
-                if colour && pixel[3] != source_alpha_mean {
-                    return false;
-                }
                 if mode >= 4 {
                     let x = ((index % 64) as f32 + 0.5) / 32. - 1.;
                     let y = ((index / 64) as f32 + 0.5) / 32. - 1.;
@@ -1119,7 +1132,7 @@ pub fn check_at(
                     } else {
                         primed_outside
                     };
-                    return (0..3).all(|channel| {
+                    return (0..4).all(|channel| {
                         (f32::from(pixel[channel]) - expected[channel]).abs() <= 0.51
                     });
                 }
@@ -1133,14 +1146,23 @@ pub fn check_at(
                     }
 
                     if bottom > 0.06 && slope > 0.06 {
-                        return pixel[..3] == shadow;
+                        return pixel[..3] == shadow
+                            && (!colour || pixel[3] == [56, 0, 128][mode - 1]);
                     }
                     if bottom < -0.06 || slope < -0.06 {
-                        return pixel[..3] == background;
+                        return pixel[..3] == background
+                            && (!colour || pixel[3] == source_alpha_mean);
                     }
                     return true;
                 }
                 pixel[..3] == expected
+                    && (!colour
+                        || pixel[3]
+                            == if lit {
+                                [56, 0, 128][mode - 1]
+                            } else {
+                                source_alpha_mean
+                            })
             });
 
         if !correct {
@@ -1166,7 +1188,7 @@ pub fn check_at(
         ran += 1;
     }
     println!(
-        "Shadow stencil GPU contract at {samples}x: {ran} cases including three ordered colour batches, sample-alpha priming, alpha endpoints/preservation, closed-prism coverage and {} pass",
+        "Shadow stencil GPU contract at {samples}x: {ran} cases including three ordered colour batches, sample-alpha priming, native alpha endpoints/counter writes, closed-prism coverage and {} pass",
         if multisampled {
             "MSAA edges"
         } else {

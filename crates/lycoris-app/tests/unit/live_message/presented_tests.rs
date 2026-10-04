@@ -7,6 +7,7 @@ fn assets(font: Font) -> OverlayAssets {
     OverlayAssets {
         font,
         pause: None,
+        battle_in: None,
         #[cfg(feature = "step2-debug")]
         debug_font: None,
         roster: None,
@@ -17,6 +18,8 @@ fn assets(font: Font) -> OverlayAssets {
         item_card: None,
         camp_menu: None,
         camp_items: None,
+        battle_tactics: None,
+        battle_results: None,
         link_camp: None,
         warp_window: None,
         clock_window: None,

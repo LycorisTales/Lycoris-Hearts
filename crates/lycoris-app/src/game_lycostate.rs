@@ -369,6 +369,8 @@ struct HostState {
     widescreen: bool,
     #[serde(default)]
     title_picture_pending: bool,
+    #[serde(default)]
+    native_title_reset_boot: bool,
     media: serde_json::Value,
 }
 impl Game {
@@ -386,6 +388,7 @@ impl Game {
                 .map(|e| matches!(e, TitleEndpoint::ContinueSelectionRequired)),
             widescreen: self.settings.aspect_ratio == AspectRatio::Wide16x9,
             title_picture_pending: self.title_picture_epoch.is_some(),
+            native_title_reset_boot: self.native_title_reset_boot,
             media,
         }
     }
@@ -445,6 +448,7 @@ impl Game {
         }
         let media: MediaEnvelope =
             serde_json::from_value(host.media.clone()).map_err(|e| e.to_string())?;
+        let visual_mode = media.visual_restore_mode(transcript.target_tick)?;
         let boot = match host.boot.as_str() {
             "Init" => BootState::Init,
             "ReturnTitle" => BootState::ReturnTitle,
@@ -496,6 +500,8 @@ impl Game {
         // Validate the media leaves before retiring the current session.
         let mut presenter = game_presenter(self.settings.aspect_ratio);
         presenter.stage_native_media(media.native_visual.clone(), transcript.target_tick)?;
+        presenter.stage_persistence_media(media.persistence.clone(), transcript.target_tick)?;
+        presenter.stage_host_aa_media(media.host_aa.clone(), transcript.target_tick)?;
         presenter.set_texture_filter(self.playback_settings.texture_filter);
         presenter.set_texture_filtering(self.playback_settings.texture_filtering);
         presenter.depth_of_field_enabled = self.playback_settings.depth_of_field.enabled();
@@ -508,6 +514,8 @@ impl Game {
         if let Some(window) = &self.window {
             presenter
                 .import_dissolve_media(window.surface.render_state(), media.dissolve.as_ref())?;
+            presenter
+                .import_battle_in_media(window.surface.render_state(), media.battle_in.as_ref())?;
         }
         self.stop_motor_output(true);
         self.runtime.take();
@@ -519,6 +527,9 @@ impl Game {
         self.movies = movies;
         self.source = Some(request.game_path.clone());
         self.field_mode = host.field_mode;
+        self.native_title_reset_boot = host.native_title_reset_boot;
+        self.native_title_reset_consumed = None;
+        self.native_title_reset_resume_start = false;
         self.endpoint = host.endpoint.map(|value| {
             if value {
                 TitleEndpoint::ContinueSelectionRequired
@@ -582,6 +593,7 @@ impl Game {
                     },
                 )
                 .collect(),
+            visual_mode,
         );
         self.presenter
             .set_overlay(Some(Arc::new(overlay)), Some(runtime.overlay_channel()));
@@ -597,15 +609,36 @@ impl Game {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct MediaEnvelope {
     #[serde(default)]
     native_visual: Option<crate::native_visual::NativeMediaState>,
+    #[serde(default)]
+    persistence: Option<crate::native_visual::PersistenceDrawMediaState>,
+    #[serde(default)]
+    host_aa: Option<presentation::HostAaDrawMediaState>,
     dissolve: Option<presentation::DissolveMediaState>,
+    #[serde(default)]
+    battle_in: Option<presentation::BattleInMediaState>,
     movie: Option<movie_view::MovieMediaState>,
     #[serde(default)]
     audio_holds: Vec<(u64, u64)>,
 }
+impl MediaEnvelope {
+    fn visual_restore_mode(
+        &self,
+        target: u64,
+    ) -> Result<crate::playback::VisualRestoreMode, String> {
+        if self.native_visual.is_some() && self.host_aa.is_some() {
+            return Err("saved picture has both host AA and native S/H media".into());
+        }
+        if let Some(host) = &self.host_aa {
+            host.validate(target)?;
+        }
+        crate::playback::VisualRestoreMode::from_native_media(self.native_visual.as_ref(), target)
+    }
+}
+
 impl Game {
     pub(super) fn begin_automatic_state_save(
         &mut self,
@@ -1093,6 +1126,7 @@ impl Game {
         let target = transcript.target_tick;
         if (!self.movies.script_picture_pending_or_owned() || self.presenter.native_video_active())
             && self.presenter.uploaded_tick() != Some(target)
+            && !self.native_reset_retained_cut(target)
         {
             if let Some(error) = self.presenter.picture_failure(target) {
                 let message = format!("Could not capture state: picture {target} failed: {error}");
@@ -1124,6 +1158,9 @@ impl Game {
                 .presenter
                 .export_dissolve_media(window.surface.render_state())?;
             let movie = self.movies.capture_media_state()?;
+            let battle_in = self
+                .presenter
+                .export_battle_in_media(window.surface.render_state())?;
             if self.state_io.automatic_capture.is_some()
                 && self.movies.script_picture_pending_or_owned()
                 && movie.is_none()
@@ -1140,10 +1177,17 @@ impl Game {
                 .map(|hold| (hold.tick, hold.frames))
                 .collect();
             let media = serde_json::to_value(MediaEnvelope {
+                host_aa: self
+                    .presenter
+                    .export_host_aa_media(window.surface.render_state(), target)?,
+                persistence: self
+                    .presenter
+                    .export_persistence_media(window.surface.render_state(), target)?,
                 native_visual: self
                     .presenter
                     .export_native_media(window.surface.render_state(), target)?,
                 dissolve,
+                battle_in,
                 movie,
                 audio_holds,
             })
@@ -1292,5 +1336,77 @@ impl Game {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use super::*;
+    use crate::playback::VisualRestoreMode;
+
+    #[test]
+    fn host_and_native_media_roundtrip_select_distinct_launch_consumers() -> Result<(), String> {
+        let prepared = crate::native_visual::PreparedStamp {
+            tick: 0,
+            identity: [9; 32],
+        };
+        let host = presentation::HostAaDrawMediaState {
+            cut_tick: 0,
+            prepared,
+            pixels: crate::host_aa_pass::HostAaMediaState::new(
+                [1280, 720],
+                vec![35; 1280 * 720 * 4],
+            )?,
+        };
+        let envelope = MediaEnvelope {
+            host_aa: Some(host.clone()),
+            ..Default::default()
+        };
+        let bytes = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
+        let host_restored: MediaEnvelope =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        assert_eq!(
+            host_restored.visual_restore_mode(0)?,
+            VisualRestoreMode::Host
+        );
+        assert_eq!(host_restored.host_aa.as_ref(), Some(&host));
+        assert!(host_restored.visual_restore_mode(1).is_err());
+
+        let mut cpu = lycoris_engine::world::global_visual::GlobalVisualState::default();
+        cpu.install_virtual_gs(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)
+            .map_err(|error| error.to_string())?;
+        let mut video = crate::native_visual::NativeVideo::new(&cpu, prepared)?;
+        let draw = video.draw_submitted(prepared)?;
+        video.finish(draw)?;
+        video.startup_copy()?;
+        let native = video.export(
+            vec![0; 576 * 416 * 4],
+            vec![0; 640 * 224 * 4],
+            Default::default(),
+        )?;
+        let envelope = MediaEnvelope {
+            native_visual: Some(native.clone()),
+            ..Default::default()
+        };
+        let bytes = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
+        let native_restored: MediaEnvelope =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        assert_eq!(
+            native_restored.visual_restore_mode(0)?,
+            VisualRestoreMode::NativeReference
+        );
+        assert_eq!(native_restored.native_visual.as_ref(), Some(&native));
+        assert!(native_restored.visual_restore_mode(1).is_err());
+        let mixed = MediaEnvelope {
+            native_visual: Some(native),
+            host_aa: Some(host),
+            ..Default::default()
+        };
+        assert!(mixed.visual_restore_mode(0).is_err());
+        assert_eq!(
+            MediaEnvelope::default().visual_restore_mode(0)?,
+            VisualRestoreMode::Host
+        );
+        Ok(())
     }
 }

@@ -2244,6 +2244,7 @@ fn read_session_audio(document: &Value) -> Option<Vec<SessionAudioRecord>> {
                             token: v.get("token")?.as_u64()?,
                             left: v.get("left")?.as_i64()? as i16,
                             right: v.get("right")?.as_i64()? as i16,
+                            reverb: v.get("reverb").and_then(Value::as_u64).unwrap_or(0) as u8,
                         })
                     }),
                     params,
@@ -2253,6 +2254,7 @@ fn read_session_audio(document: &Value) -> Option<Vec<SessionAudioRecord>> {
                 token: entry.get("token")?.as_u64()?,
                 left: entry.get("left")?.as_i64()? as i16,
                 right: entry.get("right")?.as_i64()? as i16,
+                reverb: entry.get("reverb").and_then(Value::as_u64).unwrap_or(0) as u8,
             }),
             "se_stop" => Kind::SeStop {
                 key: hex_field(entry, "key"),

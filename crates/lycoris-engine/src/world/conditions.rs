@@ -34,6 +34,7 @@ pub(super) fn condition_base_with_values(
         0x10 => item_count_with_slot(host, word0, word1, slots),
         0x11 => line_of_sight(host, word0, word1, slots),
         0x12 => ground_height(host, word0, word1, slots),
+        0x13 => battle_attack_count(host, word0, word1, slots),
 
         _ => None,
     };
@@ -42,6 +43,61 @@ pub(super) fn condition_base_with_values(
             host.world.stats.condition_bases_answered.saturating_add(1);
     }
     answer
+}
+
+/// USA CheckCondition_19(2C7D10) compares active Param hit/guard counters.
+/// Early-outs leave control bit7 clear, so inversion remains a predicate fold.
+fn battle_attack_count(
+    host: &mut WorldHost<'_>,
+    word0: u32,
+    word1: u32,
+    slots: &ConditionSlots<'_>,
+) -> Option<BaseResult> {
+    let battle = slots.config_flag(220).or_else(|| {
+        host.world
+            .session_seed
+            .as_ref()
+            .map(|seed| seed.state.flags.get(220))
+    })?;
+    if !battle {
+        return Some(BaseResult::returned(false));
+    }
+    let (number, variant) = resolve_with_slot(host, word0 & 0xffff, (word0 >> 16) & 0xff, slots)?;
+    // SetAll3B6360 visits physical character slots. NumberID3B913C compares
+    // only the order instance's low byte, with no live/attach/team filter.
+    let Some(character) = host
+        .world
+        .battle
+        .characters
+        .iter()
+        .filter(|character| {
+            character.order.character == number && character.order.instance & 0xff == variant
+        })
+        .min_by_key(|character| character.actor.index)
+    else {
+        return Some(BaseResult::returned(false));
+    };
+    let count = match host.world.battle.plugins.get(&character.actor)?.ids[3] {
+        // Base383xxx getters397550/397540 both return zero, including when
+        // another retained parameter object owns nonzero counters.
+        0x400 => 0,
+        // Standard3AE100/3AE120 and Shot3AD140/3AD160 read their own counters.
+        0x401 | 0x402 => {
+            if word0 & 0x1000_0000 != 0 {
+                character.attack_hit_times
+            } else {
+                character
+                    .attack_hit_times
+                    .wrapping_add(character.attack_guard_times)
+            }
+        }
+        _ => return None,
+    };
+    Some(BaseResult::compared(
+        pack_control(0, (word0 >> 24) as u8),
+        count as i32,
+        word1 as i32,
+    ))
 }
 
 fn resolve(world: &World, number: u32, variant: u32) -> Option<(u32, u32)> {
@@ -154,7 +210,7 @@ fn character_parameter_with_slot(
     let (number, variant) = resolve_with_slot(host, word0 & 0xffff, 0, slots)?;
     let code = (word0 >> 16) & 255;
     // CheckCondition07 passes getter mode1. Native26 returns the packed
-    // resolved identity (debug29F1D0), including empty party slots as zero.
+    // resolved identity (USA2885C0), including empty party slots as zero.
     let left = if code == 26 {
         Some((number | (variant << 16)) as i32)
     } else {
@@ -893,7 +949,11 @@ fn character_present_resolved(world: &mut World, number: u32, variant: u32) -> O
 
 fn finish_word(world: &World, word0: u32) -> Option<BaseResult> {
     let operand = word0 as u16;
-    let mut actual = world.battle_transition.script_condition_finish_word()?;
+    let mut actual = if world.battle.runtime.is_some() {
+        world.battle.result_word
+    } else {
+        world.battle_transition.script_condition_finish_word()?
+    };
 
     if operand & 0x00ff == 0 {
         actual &= 0xff00;
@@ -1053,6 +1113,10 @@ mod event_leave_parameter_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/world/conditions/facing_orientation_tests.rs"]
 mod facing_orientation_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/conditions/battle_attack_count_tests.rs"]
+mod battle_attack_count_tests;
 
 #[cfg(test)]
 #[path = "../../tests/unit/world/conditions/helpers.rs"]

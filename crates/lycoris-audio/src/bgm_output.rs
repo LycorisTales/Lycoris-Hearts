@@ -135,6 +135,7 @@ pub(crate) struct NativeBgmConsumer {
     overrun: Option<BgmDeliveryOverrun>,
     reconstruction_target: Option<u64>,
     output_active: bool,
+    sound: crate::native_sound_output::NativeSoundConsumer,
 }
 
 impl NativeBgmConsumer {
@@ -166,6 +167,7 @@ impl NativeBgmConsumer {
             applied_receipts: VecDeque::new(),
             reconstruction_target: None,
             output_active: false,
+            sound: Default::default(),
         })
     }
 
@@ -189,8 +191,38 @@ impl NativeBgmConsumer {
     pub(crate) fn render_ready(&self, frames: usize) -> bool {
         self.reconstruction_target.is_some()
             || self.overrun.is_some()
-            || !self.output_active
-            || self.ready_frames() >= frames
+            || ((!self.output_active || self.ready_frames() >= frames)
+                && (!self.sound.enabled() || self.sound.ready_frames() >= frames))
+    }
+    pub(crate) fn has_native_sound(&self) -> bool {
+        self.sound.enabled()
+    }
+    pub(crate) fn sound_delivery_pending(&self) -> bool {
+        self.sound.enabled()
+            && (self.sound.ready_frames() > 0 || !self.queue.is_empty() || !self.staged.is_empty())
+    }
+    pub(crate) fn read_sound(
+        &mut self,
+        primary: &mut [i16],
+        mut alternate: Option<&mut [i16]>,
+    ) -> io::Result<([u8; 2], usize)> {
+        if self.reconstruction_target.is_some() {
+            // Canonical reconstruction has already consumed each committed
+            // prefix body as Discarded. Replaying the ordinary provenance
+            // schedule advances no additional source voice or DSP sample.
+            primary.fill(0);
+            if let Some(other) = alternate.as_deref_mut() {
+                other.fill(0);
+            }
+            return Ok(([0; 2], primary.len() / 2));
+        }
+        if self.sound.ready_frames() < primary.len() / 2 {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "source sound credit is not available for the complete physical block",
+            ));
+        }
+        self.sound.read(primary, alternate)
     }
 
     /// Leave a delivery in its existing bounded transport reservation while
@@ -206,22 +238,24 @@ impl NativeBgmConsumer {
             || batch.session_generation != self.attachment
             || batch.service_serial <= self.cut.service_serial
             || self.staged.contains_key(&batch.service_serial)
-            || self.ready_frames() < frames
+            || !self.render_ready(frames)
             || batch.output.len() > MAX_BGM_DELIVERY_SPANS
         {
             return false;
         }
-        let Some(bytes) = batch.output.iter().try_fold(0usize, |bytes, span| {
-            bytes.checked_add(span.pcm.len().checked_mul(4)?)
-        }) else {
-            return false;
-        };
+        let bytes = batch.pcm_bytes();
         if bytes > MAX_BGM_DELIVERY_PCM_BYTES {
             return false;
         }
         self.staged.len() >= MAX_BGM_DELIVERY_SPANS
-            || self.queue.len() + self.staged_spans + batch.output.len() > MAX_BGM_DELIVERY_SPANS
-            || self.retained_pcm_bytes + self.staged_pcm_bytes + bytes > MAX_BGM_DELIVERY_PCM_BYTES
+            || self.queue.len()
+                + self.sound.spans()
+                + self.staged_spans
+                + batch.output.len()
+                + usize::from(batch.sound_output.is_some())
+                > MAX_BGM_DELIVERY_SPANS
+            || self.retained_pcm_bytes + self.sound.bytes() + self.staged_pcm_bytes + bytes
+                > MAX_BGM_DELIVERY_PCM_BYTES
     }
     pub(crate) fn probe(&self) -> BgmConsumerProbe {
         BgmConsumerProbe {
@@ -293,6 +327,7 @@ impl NativeBgmConsumer {
         self.applied_receipts.clear();
         self.overrun = None;
         self.output_active = false;
+        self.sound = Default::default();
         self.reconstruction_target = Some(target);
     }
 
@@ -305,6 +340,7 @@ impl NativeBgmConsumer {
             || self.reconstruction_target != Some(cut.ee_tick)
             || self.cut != cut
             || !self.queue.is_empty()
+            || !self.sound.empty()
             || !self.staged.is_empty()
             || self.overrun.is_some()
             || self.converter.input_frames() != self.converter.output_frames()
@@ -379,6 +415,19 @@ impl NativeBgmConsumer {
         for span in batch.output.iter() {
             span.validate()?;
         }
+        if batch.control.sound.is_some() != batch.sound_output.is_some() {
+            return Err(invalid(
+                "qualified source sound credit has no matching PCM owner",
+            ));
+        }
+        if let Some(sound) = &batch.sound_output {
+            sound.validate()?;
+            if sound.service_serial != batch.service_serial || sound.ee_tick != batch.ee_tick {
+                return Err(invalid(
+                    "sound PCM boundary does not match its admitted credit",
+                ));
+            }
+        }
         let digest = batch_digest(batch);
         if let Some((_, applied)) = self
             .applied_receipts
@@ -447,15 +496,21 @@ impl NativeBgmConsumer {
                 .ok_or_else(|| invalid("native BGM staged byte count overflow"))?;
             prior_span = span.span_serial;
         }
+        bytes = batch.pcm_bytes();
         let attempted_spans = self
             .queue
             .len()
+            .checked_add(self.sound.spans())
+            .ok_or_else(|| invalid("native combined sound span count overflow"))?
             .checked_add(self.staged_spans)
-            .and_then(|count| count.checked_add(batch.output.len()))
+            .and_then(|count| {
+                count.checked_add(batch.output.len() + usize::from(batch.sound_output.is_some()))
+            })
             .ok_or_else(|| invalid("native BGM combined span count overflow"))?;
         let attempted_pcm_bytes = self
             .retained_pcm_bytes
-            .checked_add(self.staged_pcm_bytes)
+            .checked_add(self.sound.bytes())
+            .and_then(|count| count.checked_add(self.staged_pcm_bytes))
             .and_then(|count| count.checked_add(bytes))
             .ok_or_else(|| invalid("native BGM combined PCM byte count overflow"))?;
         if self.staged.len() >= MAX_BGM_DELIVERY_SPANS
@@ -478,14 +533,14 @@ impl NativeBgmConsumer {
             ));
         }
         self.staged_pcm_bytes += bytes;
-        self.staged_spans += batch.output.len();
+        self.staged_spans += batch.output.len() + usize::from(batch.sound_output.is_some());
         self.staged.insert(batch.service_serial, batch.clone());
         while let Some(next) = self.cut.service_serial.checked_add(1) {
             let Some(ready) = self.staged.remove(&next) else {
                 break;
             };
             self.staged_pcm_bytes -= ready.pcm_bytes();
-            self.staged_spans -= ready.output.len();
+            self.staged_spans -= ready.output.len() + usize::from(ready.sound_output.is_some());
             self.apply_ordered(&ready)?;
         }
         Ok(self.receipt(batch.service_serial, BgmDeliveryDisposition::Accepted))
@@ -574,11 +629,15 @@ impl NativeBgmConsumer {
         let attempted_spans = self
             .queue
             .len()
-            .checked_add(batch.output.len())
+            .checked_add(self.sound.spans())
+            .and_then(|count| {
+                count.checked_add(batch.output.len() + usize::from(batch.sound_output.is_some()))
+            })
             .ok_or_else(|| invalid("native BGM delivery span count overflow"))?;
         let attempted_pcm_bytes = self
             .retained_pcm_bytes
-            .checked_add(bytes)
+            .checked_add(self.sound.bytes())
+            .and_then(|count| count.checked_add(batch.pcm_bytes()))
             .ok_or_else(|| invalid("native BGM delivery byte count overflow"))?;
         if attempted_spans > MAX_BGM_DELIVERY_SPANS
             || attempted_pcm_bytes > MAX_BGM_DELIVERY_PCM_BYTES
@@ -607,7 +666,11 @@ impl NativeBgmConsumer {
                 .cloned()
                 .map(|span| PendingSpan { span, offset: 0 }),
         );
-        self.retained_pcm_bytes = attempted_pcm_bytes;
+        self.retained_pcm_bytes += bytes;
+        if let Some(sound) = &batch.sound_output {
+            self.sound
+                .accept(sound, self.reconstruction_target.is_some())?;
+        }
         self.control = Some(batch.control.clone());
         // An empty, ordered credit is the source owner's actual inactive
         // interval (startup, stop or pause); do not infer it from EE bank flags.
@@ -640,8 +703,10 @@ impl NativeBgmConsumer {
             service_serial,
             disposition,
             span_serial: self.cut.span_serial,
-            retained_spans: self.queue.len() + self.staged_spans,
-            retained_pcm_bytes: self.retained_pcm_bytes + self.staged_pcm_bytes,
+            retained_spans: self.queue.len() + self.sound.spans() + self.staged_spans,
+            retained_pcm_bytes: self.retained_pcm_bytes
+                + self.sound.bytes()
+                + self.staged_pcm_bytes,
         }
     }
 
@@ -786,6 +851,7 @@ impl NativeBgmConsumer {
             fold_hash(word, batch_digest(batch));
         }
         self.converter.fold_future(word);
+        self.sound.fold_future(word);
         word(self.reconstruction_target.is_some() as u32);
         if let Some(target) = self.reconstruction_target {
             fold_u64(word, target);
@@ -862,6 +928,10 @@ pub(crate) fn batch_digest(batch: &BgmCommittedBatch) -> [u8; 32] {
     word(batch.output.len() as u32);
     for span in batch.output.iter() {
         span.fold_digest(word);
+    }
+    if let Some(sound) = &batch.sound_output {
+        word(0x534e_4442);
+        sound.fold_digest(word);
     }
     hash.finish()
 }

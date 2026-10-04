@@ -1928,6 +1928,12 @@ pub struct FieldStopTransition {
     pub request_flags: u8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BattlePendingTransition {
+    pub plan: crate::animation_request_scheduler::BattleMotionPlan,
+    pub request_flags: u8,
+}
+
 /// The animation state one actor carries between Runs.
 ///
 /// It lives on [`crate::actors::Actor`] rather than in a side table, so
@@ -1937,6 +1943,11 @@ pub struct FieldStopTransition {
 /// play published there.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ActorAnimation {
+    /// Native animation+90 halt bits, independent of Character's global halt.
+    pub halt_flags_90: u8,
+    /// Native renderer constructor globals captured at actual model admission,
+    /// before any attach callback can change them or colour facts arrive.
+    pub renderer_constructors: Option<crate::animation_colour::RendererConstructors>,
     /// Exact set bytes captured at the load edge, independent of cache mode.
     pub(crate) loaded_sources: [Option<std::sync::Arc<[u8]>>; 8],
     /// Native mode1 bare rows or mode2 constructed controllers and their lifetime.
@@ -1962,6 +1973,10 @@ pub struct ActorAnimation {
     pub field_pending_stop: Option<FieldStopTransition>,
     /// Native Field processor byte+1; CheckNoMotion consumes it before inhibit.
     pub field_switch_countdown: u8,
+    /// Native battle processor byte+1 and saved +4..+9 transition. This is
+    /// independent of the field processor and survives its finish callback.
+    pub battle_switch_countdown: u8,
+    pub battle_pending_transition: Option<BattlePendingTransition>,
 
     pub motion_active_slot: u8,
 
@@ -2775,7 +2790,10 @@ impl AnimationDriver {
     }
 
     fn manager_animation_admitted(actor: &crate::actors::Actor) -> bool {
-        actor.data_attached && !actor.render.no_render && actor.halt_mask == 0
+        actor.data_attached
+            && !actor.render.no_render
+            && actor.halt_mask == 0
+            && actor.animation.halt_flags_90 == 0
     }
 
     pub(crate) fn main_admitted(actor: &crate::actors::Actor, sync: f32) -> bool {
@@ -3079,6 +3097,10 @@ impl AnimationDriver {
             return Ok(false);
         };
         if !Self::manager_animation_admitted(actor) {
+            if actor.animation.halt_flags_90 != 0 {
+                actor.animation.clear_motion_proxy();
+                actor.anim.set_root_delta([0.0; 3]);
+            }
             return Ok(false);
         }
         if !actor.anim.data_attached() || actor.animation.clone_source.is_some() {
@@ -3341,6 +3363,22 @@ impl AnimationDriver {
         was_finished: bool,
         prepared: Option<MainMarkerPhase>,
     ) -> io::Result<Option<TransitionSeek>> {
+        let Some(phase) = self.prepare_actor_transition(actors, assets, id, prepared)? else {
+            return Ok(None);
+        };
+        self.commit_actor_transition(actors, assets, id, sync, was_finished, phase)
+    }
+
+    /// Finish callback and ring selection precede the private StopScript in
+    /// native Main. The interpreter-aware World bridges that cleanup before
+    /// committing the incoming controller, with the outgoing sample retained.
+    pub(crate) fn prepare_actor_transition(
+        &mut self,
+        actors: &mut ActorStore,
+        assets: &mut dyn crate::world::EventAssets,
+        id: ActorId,
+        prepared: Option<MainMarkerPhase>,
+    ) -> io::Result<Option<MainTransitionPhase>> {
         let Some(actor) = actors.get_mut(id) else {
             return Ok(None);
         };
@@ -3414,6 +3452,36 @@ impl AnimationDriver {
             TickState::Looped
         } else {
             TickState::Finished
+        };
+        Ok(Some(MainTransitionPhase {
+            serials,
+            provisional,
+            overshoot,
+            reenter,
+            decision,
+            prepared,
+        }))
+    }
+
+    pub(crate) fn commit_actor_transition(
+        &mut self,
+        actors: &mut ActorStore,
+        assets: &mut dyn crate::world::EventAssets,
+        id: ActorId,
+        sync: f32,
+        was_finished: bool,
+        phase: MainTransitionPhase,
+    ) -> io::Result<Option<TransitionSeek>> {
+        let MainTransitionPhase {
+            serials,
+            provisional,
+            overshoot,
+            reenter,
+            decision,
+            prepared,
+        } = phase;
+        let Some(actor) = actors.get_mut(id) else {
+            return Ok(None);
         };
         let state = actor.anim.commit_boundary(decision, overshoot);
         match state {
@@ -3568,21 +3636,81 @@ impl AnimationDriver {
             };
             let now = (running.index % 50) as u8;
             let now_group = (running.index / 50) as u8;
-            let Some(plan) = crate::animation_request_scheduler::battle_motion_plan(
-                now, now_group, 0, 0, 0, true,
-            ) else {
+            let Some(file) = actor.file else {
                 return Ok(());
             };
+            let slot = actor.animation.motion_active_slot;
+            let Some(set) = actor
+                .animation_sets
+                .get(usize::from(slot))
+                .copied()
+                .flatten()
+            else {
+                return Ok(());
+            };
+            let pending = actor.animation.battle_pending_transition;
+            let Some(mut plan) = pending.map(|row| row.plan).or_else(|| {
+                crate::animation_request_scheduler::battle_motion_plan(
+                    now, now_group, 0, 0, 0, true,
+                )
+            }) else {
+                return Ok(());
+            };
+            let request_flags = pending.map_or(running.behaviour as u8, |row| row.request_flags);
+            let Some(presence) = assets.field_motion_presence(file.disk, set, now_group)? else {
+                self.note_ez_unresolved(id, now, now_group, vec![3]);
+                return Ok(());
+            };
+            let Some(next_presence) = assets.field_motion_presence(file.disk, set, plan.group)?
+            else {
+                self.note_ez_unresolved(id, now, plan.group, vec![3]);
+                return Ok(());
+            };
+            let actor = actors
+                .get_mut(id)
+                .ok_or_else(|| io::Error::other("battle motion finish actor is no longer live"))?;
+            let countdown = &mut actor.animation.battle_switch_countdown;
+            if pending.is_some() {
+                // MotionFinished clears flag4 and checks the saved stop; the
+                // following SetAnimation checks it again (2BCFA0/2BCB40).
+                plan.row.blend_flags &= !4;
+                plan = crate::animation_request_scheduler::battle_check_no_motion(
+                    plan,
+                    now_group,
+                    presence,
+                    next_presence,
+                    request_flags,
+                    countdown,
+                )
+                .0;
+            }
+            plan = crate::animation_request_scheduler::battle_check_no_motion(
+                plan,
+                now_group,
+                presence,
+                next_presence,
+                request_flags,
+                countdown,
+            )
+            .0;
+            let actor = actors
+                .get(id)
+                .ok_or_else(|| io::Error::other("battle motion finish actor is no longer live"))?;
             let block = AnimationRequest {
                 index: u32::from(plan.row.start_motion) + u32::from(plan.group) * 50,
-                slot: actor.animation.motion_active_slot,
-                behaviour: running.behaviour | behaviour::REPLACE,
+                slot,
+                behaviour: u16::from(request_flags) | behaviour::REPLACE,
                 repeats: plan.repeats,
                 play_speed: actor.anim.play_speed(),
-                blend: 0.0,
+                blend: ez_blend_frames(request_flags, plan.row.blend_flags, plan.row.blend_frames),
                 ..AnimationRequest::default()
             };
             self.park(actors, id, block);
+            actors
+                .get_mut(id)
+                .ok_or_else(|| io::Error::other("parked battle motion actor is no longer live"))?
+                .animation
+                .battle_pending_transition = None;
             return Ok(());
         }
         if !direct_finished
@@ -4071,14 +4199,17 @@ impl AnimationDriver {
             return Ok(false);
         };
         if resolution.processor == EzProcessor::Battle {
-            let plan = crate::animation_request_scheduler::battle_motion_plan(
-                now,
-                now_group,
-                resolution.motion,
-                resolution.group,
-                request.flags,
-                finished,
-            );
+            let pending = actor.animation.battle_pending_transition;
+            let plan = pending.map(|row| row.plan).or_else(|| {
+                crate::animation_request_scheduler::battle_motion_plan(
+                    now,
+                    now_group,
+                    resolution.motion,
+                    resolution.group,
+                    request.flags,
+                    finished,
+                )
+            });
             if let Some(actor) = actors.get_mut(id) {
                 if immediate {
                     if let Some((_, state)) = actor.animation.field_immediate.as_mut() {
@@ -4088,16 +4219,53 @@ impl AnimationDriver {
                     state.pending_blend = None;
                 }
             }
-            let Some(plan) = plan else {
+            let Some(mut plan) = plan else {
                 return Ok(false);
             };
-            let mut blend_flags = plan.row.blend_flags;
-            let mut blend_frames = plan.row.blend_frames;
-            if !finished
+            if pending.is_none() && request.flags & 1 != 0 {
+                plan.row.blend_flags |= 8;
+            }
+            if pending.is_none()
+                && !finished
                 && let Some((bits, frames)) = lasting.pending_blend.and_then(pending_blend_flags)
             {
-                blend_flags |= bits;
-                blend_frames = frames;
+                plan.row.blend_flags |= bits;
+                plan.row.blend_frames = frames;
+            }
+            let Some(presence) =
+                assets.field_motion_presence(file.disk, resolution.set, now_group)?
+            else {
+                self.note_ez_unresolved(id, request.request, now_group, vec![3]);
+                return Ok(false);
+            };
+            let Some(next_presence) =
+                assets.field_motion_presence(file.disk, resolution.set, plan.group)?
+            else {
+                self.note_ez_unresolved(id, request.request, plan.group, vec![3]);
+                return Ok(false);
+            };
+            let actor = actors
+                .get_mut(id)
+                .ok_or_else(|| io::Error::other("battle motion request actor is no longer live"))?;
+            let (plan, hold) = crate::animation_request_scheduler::battle_check_no_motion(
+                plan,
+                now_group,
+                presence,
+                next_presence,
+                request.flags,
+                &mut actor.animation.battle_switch_countdown,
+            );
+            actor.animation.battle_pending_transition = hold.then_some(BattlePendingTransition {
+                plan,
+                request_flags: request.flags,
+            });
+            if hold
+                || (!finished
+                    && plan.row.start_motion == now
+                    && plan.group == now_group
+                    && plan.row.blend_flags & 8 == 0)
+            {
+                return Ok(false);
             }
             let actor = actors.get(id).unwrap();
             let block = AnimationRequest {
@@ -4110,7 +4278,7 @@ impl AnimationDriver {
                 } else {
                     request.play_speed
                 },
-                blend: ez_blend_frames(request.flags, blend_flags, blend_frames),
+                blend: ez_blend_frames(request.flags, plan.row.blend_flags, plan.row.blend_frames),
                 ..AnimationRequest::default()
             };
             return Ok(self.park(actors, id, block));
@@ -4353,6 +4521,14 @@ impl AnimationDriver {
         let Some(parked) = actors.get(id).and_then(|actor| actor.anim.next_parked()) else {
             return Ok(());
         };
+        if actors.get(id).is_some_and(|actor| {
+            actor.animation.clip.is_some() && actor.animation.script.requires_stop_interpreter()
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "animation switch requires the outgoing private-script interpreter",
+            ));
+        }
         let root_switch = match prepared {
             Some(outgoing) => outgoing,
             None => self.outgoing_root_completion(actors, assets, id, arm)?,
@@ -5048,11 +5224,9 @@ impl AnimationDriver {
         };
         // USA28AE74/88 checks the live handler and differ bit only;
         // the surrounding manager captured visibility/halt admission.
-        if !actor.render.differential_motion || !actor.data_attached {
-            return;
-        }
+        let applies = actor.render.differential_motion && actor.data_attached;
         let delta = actor.animation.root_delta;
-        if delta != [0.0; 3] {
+        if applies && delta != [0.0; 3] {
             // USA28AE90..28AFBC accumulates the original 3D delta length,
             // before any matrix transform. At100000 it resets, not wraps.
             let distance = crate::movement::length3(delta);
@@ -5067,7 +5241,13 @@ impl AnimationDriver {
             actor.add_local_position(world);
             self.stats.differ_applications = self.stats.differ_applications.saturating_add(1);
         }
-        actor.animation.reflected_posture = actor.placement.posture;
+        if applies {
+            actor.animation.reflected_posture = actor.placement.posture;
+        }
+        // ReflectCharaDiffer28B0D0 consumes the character translation differ
+        // even when the handler/differ application gate refused it.
+        // CharacterAnim's separate root_delta remains the next blend's input.
+        actor.animation.root_delta = [0.0; 3];
         actor.animation.root_delta_world_space = false;
         actor.animation.root_delta_native_frame = false;
     }
@@ -5156,6 +5336,7 @@ impl AnimationDriver {
             return Ok(());
         };
         let selector = actor.modelling_selector;
+        let renderer_constructors = actor.animation.renderer_constructors;
         if let Some(tree) = assets.actor_node_tree(file.disk, selector)? {
             if let Some(actor) = actors.get_mut(id) {
                 actor.animation.applied.prepare_nodes(&tree.0, &tree.1)?;
@@ -5163,6 +5344,11 @@ impl AnimationDriver {
             }
         }
         let mut state = crate::animation_colour::ModelColourState::new(layout)?;
+        if let Some(birth) = renderer_constructors {
+            state.initialize_renderer_constructors(birth);
+            // CCharacter.SetSsfData28BA00 follows CreateTree with false.
+            state.set_persistence_all(false);
+        }
         if state.layout.nodes.iter().any(|node| {
             matches!(
                 node.destination,
@@ -5384,6 +5570,21 @@ impl MainMarkerPhase {
             self.state,
             TickState::Playing | TickState::Looped | TickState::Finished
         )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MainTransitionPhase {
+    serials: (u64, u64),
+    provisional: TickState,
+    overshoot: f32,
+    reenter: bool,
+    decision: TickState,
+    prepared: Option<MainMarkerPhase>,
+}
+impl MainTransitionPhase {
+    pub(crate) fn switches_controller(self) -> bool {
+        matches!(self.decision, TickState::Switch(_))
     }
 }
 

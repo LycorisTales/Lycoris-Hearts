@@ -206,18 +206,44 @@ pub fn sample_map_pose_with_objects_at_frame(
     map_animation_frame: Option<f32>,
     objects: &[lycoris_engine::world::map_object_animation::Frame],
 ) -> io::Result<Option<MapPose>> {
+    sample_map_pose_with_objects_and_root_at_frame(
+        scene,
+        slot4,
+        segment_limit,
+        limits,
+        day,
+        map_animation_frame,
+        objects,
+        None,
+    )
+}
+
+/// Native BackgroundProcess's Root SetPosition precedes its SAF writes. The
+/// loader's node identity belongs to the first FSS tree; it is not a world or
+/// camera translation. Static maps also retain and publish this hierarchy store.
+pub fn sample_map_pose_with_objects_and_root_at_frame(
+    scene: &[u8],
+    slot4: Option<&[u8]>,
+    segment_limit: usize,
+    limits: fas::Limits,
+    day: f32,
+    map_animation_frame: Option<f32>,
+    objects: &[lycoris_engine::world::map_object_animation::Frame],
+    root_position: Option<(usize, [f32; 3])>,
+) -> io::Result<Option<MapPose>> {
     if !day.is_finite() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "background node frame is nonfinite",
         ));
     }
-    let Some(bytes) = slot4 else {
+    let animation = slot4
+        .map(|bytes| fas::parse(bytes, segment_limit, limits))
+        .transpose()?
+        .flatten();
+    if animation.is_none() && root_position.is_none() {
         return Ok(None);
-    };
-    let Some(animation) = fas::parse(bytes, segment_limit, limits)? else {
-        return Ok(None);
-    };
+    }
     let segments = chain::segments(scene, segment_limit)?;
     let trees = segments
         .iter()
@@ -232,63 +258,85 @@ pub fn sample_map_pose_with_objects_at_frame(
         return Ok(None);
     };
     let tree = ssf::parse(tree_segment, segment_limit, segment_limit)?;
-    let mut pose = Pose::prepare(&animation)?;
-    let mut scratch = Scratch::new();
-    scratch.prepare(&animation)?;
-    let mut rows: Vec<MapTrackRow> = Vec::new();
-    let bindings = crate::pose::bind_tracks_cached(&tree, &animation, 0)?;
-    rows.try_reserve_exact(animation.tracks.len())
-        .map_err(io::Error::other)?;
-    for (index, track) in animation.tracks.iter().enumerate() {
-        let name = String::from_utf8_lossy(track.name_bytes()).into_owned();
-        let clock = MapTrackClock::for_name(&name);
-        let mut frame = match clock {
-            MapTrackClock::DayFrame => Some(day),
-            MapTrackClock::MapAnimation if !track.script_only() => map_animation_frame,
-            MapTrackClock::MapAnimation => None,
-            MapTrackClock::Halted => None,
-        };
-
-        let node = bindings.tracks.get(index).and_then(|binding| binding.node);
-        if clock != MapTrackClock::DayFrame
-            && let Some(object) = objects.iter().find(|object| Some(object.node) == node)
-            && (object.written_this_run || clock == MapTrackClock::Halted || track.script_only())
-        {
-            frame = Some(object.frame);
-        }
-        let mut channel_types = Vec::new();
-        channel_types
-            .try_reserve_exact(track.channels.len())
-            .map_err(io::Error::other)?;
-        channel_types.extend(track.channels.iter().map(|channel| channel.type_id));
-        rows.push(MapTrackRow {
-            track: index,
-            name,
-            clock,
-            frame,
-            channel_types,
-            node: None,
-        });
+    if root_position.is_some_and(|(index, _)| index >= tree.nodes.len()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "background Root SetPosition binding is outside the first FSS tree",
+        ));
     }
+    let positions: Vec<_> = root_position.into_iter().collect();
+    let mut rows: Vec<MapTrackRow> = Vec::new();
+    let mut scene_pose = if let Some(animation) = animation.as_ref() {
+        let mut pose = Pose::prepare(&animation)?;
+        let mut scratch = Scratch::new();
+        scratch.prepare(&animation)?;
+        let bindings = crate::pose::bind_tracks_cached(&tree, &animation, 0)?;
+        rows.try_reserve_exact(animation.tracks.len())
+            .map_err(io::Error::other)?;
+        for (index, track) in animation.tracks.iter().enumerate() {
+            let name = String::from_utf8_lossy(track.name_bytes()).into_owned();
+            let clock = MapTrackClock::for_name(&name);
+            let mut frame = match clock {
+                MapTrackClock::DayFrame => Some(day),
+                MapTrackClock::MapAnimation if !track.script_only() => map_animation_frame,
+                MapTrackClock::MapAnimation => None,
+                MapTrackClock::Halted => None,
+            };
 
-    sample_into_with(&animation, true, &mut pose, &mut scratch, |index, _| {
-        rows.get(index).and_then(|row| row.frame)
-    })?;
-    let scene_pose = ScenePose::apply(
-        &tree,
-        tree_segment.offset,
-        &animation,
-        map_animation_frame.unwrap_or(day),
-        &pose,
-        true,
-    )?;
-    for (row, binding) in rows.iter_mut().zip(scene_pose.bindings()) {
-        row.node = binding.node;
+            let node = bindings.tracks.get(index).and_then(|binding| binding.node);
+            if clock != MapTrackClock::DayFrame
+                && let Some(object) = objects.iter().find(|object| Some(object.node) == node)
+                && (object.written_this_run
+                    || clock == MapTrackClock::Halted
+                    || track.script_only())
+            {
+                frame = Some(object.frame);
+            }
+            let mut channel_types = Vec::new();
+            channel_types
+                .try_reserve_exact(track.channels.len())
+                .map_err(io::Error::other)?;
+            channel_types.extend(track.channels.iter().map(|channel| channel.type_id));
+            rows.push(MapTrackRow {
+                track: index,
+                name,
+                clock,
+                frame,
+                channel_types,
+                node: None,
+            });
+        }
+
+        sample_into_with(&animation, true, &mut pose, &mut scratch, |index, _| {
+            rows.get(index).and_then(|row| row.frame)
+        })?;
+        let scene_pose = ScenePose::apply_with_set_positions(
+            &tree,
+            tree_segment.offset,
+            &animation,
+            map_animation_frame.unwrap_or(day),
+            &pose,
+            true,
+            &positions,
+        )?;
+        for (row, binding) in rows.iter_mut().zip(scene_pose.bindings()) {
+            row.node = binding.node;
+        }
+        scene_pose
+    } else {
+        ScenePose::from_set_positions(tree_segment.offset, &positions)?
+    };
+    let mut runtime_root = lycoris_assets::transform::translated_root([0.0; 3])?;
+    if let Some((node, _)) = root_position
+        && tree.nodes[node].category() == 3
+    {
+        scene_pose.set_background_runtime_root(node)?;
+        runtime_root = scene_pose.runtime_root_matrix(node, runtime_root)?;
     }
     let matrices = lycoris_assets::lights::evaluate_tree_with(
         &tree,
         &segments,
-        lycoris_assets::transform::translated_root([0.0; 3])?,
+        runtime_root,
         crate::map_scene::package_scale_flag_mode(
             &segments,
             &crate::map_scene::MapSceneLimits::default(),
@@ -353,10 +401,21 @@ pub fn pose_digest(pose: &ScenePose) -> u64 {
         }
         None => fold(0),
     };
+    if let Some(root) = pose.background_runtime_root() {
+        fold(0x5343_344a);
+        fold(root as u32);
+    }
     for index in 0..pose.node_count() {
         let node = pose.node(index);
         fold_option(node.visibility, &mut fold);
         fold(u32::from(node.colour_rate_written));
+        if node.extra_alpha_applied {
+            fold(0x414c_5048);
+        }
+        if let Some(flags) = node.persistence_flags_59d {
+            fold(0x5950_059d);
+            fold(u32::from(flags));
+        }
         for lane in node.colour_rate {
             fold(lane.to_bits());
         }
@@ -484,6 +543,10 @@ pub fn pose_digest_parts(pose: &ScenePose) -> PoseDigestParts {
         }
     };
     fold_into(&mut geometry, pose.node_count() as u32);
+    if let Some(root) = pose.background_runtime_root() {
+        fold_into(&mut geometry, 0x5343_344a);
+        fold_into(&mut geometry, root as u32);
+    }
     for index in 0..pose.node_count() {
         let node = pose.node(index);
 
@@ -601,6 +664,13 @@ pub fn pose_digest_parts(pose: &ScenePose) -> PoseDigestParts {
         }
         // Colour half.
         fold_into(&mut colour, u32::from(node.colour_rate_written));
+        if node.extra_alpha_applied {
+            fold_into(&mut colour, 0x414c_5048);
+        }
+        if let Some(flags) = node.persistence_flags_59d {
+            fold_into(&mut colour, 0x5950_059d);
+            fold_into(&mut colour, u32::from(flags));
+        }
         for lane in node.colour_rate {
             fold_into(&mut colour, lane.to_bits());
         }

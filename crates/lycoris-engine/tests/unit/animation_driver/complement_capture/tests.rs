@@ -22,6 +22,9 @@ fn renderer_entry_stamp_restores_with_world_and_changes_digest() -> io::Result<(
     };
     let mut state = ModelColourState::new(Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name_hash: u32::from(b'R'),
             name,
             object,

@@ -139,7 +139,11 @@ pub fn battle_motion_plan(
     finished: bool,
 ) -> Option<BattleMotionPlan> {
     let current = usize::from(now);
-    if current >= BATTLE_TRANSITIONS.len() {
+    // MakeNext2BD0B0..2BD0D0 selects row0 for force flag1 before it
+    // consults the outgoing motion. Direct attacks and command motions
+    // are outside the locomotion table, but their finished callback forces
+    // the queued idle through this same path.
+    if current >= BATTLE_TRANSITIONS.len() && (finished || flags & 1 == 0) {
         return None;
     }
     let (row, group) = if finished {
@@ -186,6 +190,61 @@ pub fn battle_motion_plan(
         group,
         repeats,
     })
+}
+
+/// The shared processor checks after the table and explicit blend override.
+/// USA2BC890/2BC960 read the active set's current/next group attributes. The
+/// battle processor's byte0 is one, so missing stops retain the chosen group.
+pub fn battle_check_no_motion(
+    mut plan: BattleMotionPlan,
+    current_group: u8,
+    current_presence: u8,
+    next_presence: u8,
+    request_flags: u8,
+    countdown: &mut u8,
+) -> (BattleMotionPlan, bool) {
+    if plan.row.start_motion == 2 && current_presence & 0x10 == 0 {
+        plan.row = battle_row(3, 1, 4);
+        *countdown = 2;
+    } else if plan.row.start_motion == 4 && next_presence & 3 == 2 {
+        plan.row.start_motion = 3;
+    }
+
+    let mut early_return = false;
+    if matches!(plan.row.start_motion, 5 | 6) {
+        match (current_presence >> 2) & 3 {
+            0 => {
+                plan.row = battle_row(1, 2, 10);
+                early_return = true;
+            }
+            1 => {
+                plan.row = battle_row(5, 2, 10);
+                plan.group = current_group;
+                early_return = true;
+            }
+            2 if plan.row.blend_flags & 4 == 0 => {
+                plan.row = battle_row(6, 0, 0);
+                plan.group = current_group;
+                early_return = true;
+            }
+            3 if plan.row.blend_flags & 4 == 0 => plan.group = current_group,
+            _ => {}
+        }
+    }
+    let hold = if early_return {
+        false
+    } else if *countdown != 0 {
+        *countdown -= 1;
+        false
+    } else {
+        plan.row.blend_flags & 4 != 0
+    };
+    plan.repeats = if plan.row.start_motion <= 1 || request_flags & 0x80 != 0 {
+        -1
+    } else {
+        0
+    };
+    (plan, hold)
 }
 
 pub fn get_next<T: Copy>(

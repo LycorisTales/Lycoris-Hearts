@@ -452,3 +452,31 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
     assert!(world.game_mode.menu.personal_facts.is_none());
     Ok(())
 }
+
+#[test]
+fn equipment_capacity_change_counts_only_admitted_prefix_and_preserves_configuration()
+-> io::Result<()> {
+    let configured = [0, 1, 2, 3, 4];
+    let mut costs = [0xff; 12];
+    costs[..5].copy_from_slice(&[1, 2, 3, 2, 2]);
+    assert_eq!(
+        admitted_attack_slots(Some(configured), &costs, 10)?,
+        (configured, 10)
+    );
+    assert_eq!(
+        admitted_attack_slots(Some(configured), &costs, 4)?,
+        ([0, 1, 15, 15, 15], 3)
+    );
+    assert_eq!(
+        admitted_attack_slots(Some(configured), &costs, 10)?,
+        (configured, 10)
+    );
+    // USA3FCF94 retains requested-prefix cost after a rejection. A later
+    // cheap attack does not skip past the rejected slot to fill unused AP.
+    costs[..3].copy_from_slice(&[3, 2, 1]);
+    assert_eq!(
+        admitted_attack_slots(Some([0, 1, 2, 15, 15]), &costs, 4)?,
+        ([0, 15, 15, 15, 15], 3)
+    );
+    Ok(())
+}

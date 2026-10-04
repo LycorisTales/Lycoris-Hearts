@@ -1377,7 +1377,13 @@ pub fn map_bank(source: &dyn AssetSource, map: u32, limit: usize) -> io::Result<
         ));
     }
     let archive = source.read_range(disk, 0, size)?;
-    let kods = Kods::parse(&archive, 0)?;
+    map_bank_from_archive(&archive, limit)
+}
+
+/// Decode member9 from an already prepared map archive. This shares the exact
+/// bounds and absent/invalid distinction with source-side sound preparation.
+pub fn map_bank_from_archive(archive: &[u8], limit: usize) -> io::Result<MapSlot> {
+    let kods = Kods::parse(archive, 0)?;
     if MAP_SEQW_SLOT >= kods.count {
         return Ok(MapSlot::Absent);
     }
@@ -1388,6 +1394,12 @@ pub fn map_bank(source: &dyn AssetSource, map: u32, limit: usize) -> io::Result<
         .get(offset..)
         .ok_or_else(|| invalid("map SEQW slot outside the archive"))?;
     if tail.starts_with(SEQW_MAGIC) {
+        if tail.len() > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "map SEQW exceeds byte budget",
+            ));
+        }
         return Ok(MapSlot::Bank(tail.to_vec()));
     }
     // Attachments are stored as self-sized SLZ blocks; decode just this one.

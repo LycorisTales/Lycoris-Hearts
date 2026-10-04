@@ -24,6 +24,102 @@ pub(super) struct Playback {
     finished: bool,
 }
 impl State {
+    pub fn prepared_paf(&self, slot: u32) -> Option<Arc<paf::PafArchive>> {
+        self.pafs.get(slot as usize)?.clone()
+    }
+    pub fn prepared_texture(&self, slot: u32) -> Option<Arc<paf::TexturePageImage>> {
+        self.textures
+            .get(slot as usize)?
+            .as_ref()
+            .map(|texture| texture.image.clone())
+    }
+    pub fn prepared_texture_identity(&self, slot: u32) -> Option<u32> {
+        self.textures
+            .get(slot as usize)?
+            .as_ref()
+            .map(|texture| texture.identity)
+    }
+    /// Source preparation publishes decoded textures before Run. Native slot
+    /// replacement and release still happen only for the requested slot.
+    pub fn admit_prepared_texture(
+        &mut self,
+        slot: usize,
+        index: u8,
+        id: i16,
+        image: Arc<paf::TexturePageImage>,
+    ) -> io::Result<()> {
+        let target = self
+            .textures
+            .get_mut(slot)
+            .ok_or_else(|| invalid("texture slot out of range"))?;
+        *target = Some(LoadedTexture {
+            identity: (u32::from(index) << 16) | u32::from(id as u16),
+            image,
+        });
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn admit_prepared_paf(
+        &mut self,
+        slot: usize,
+        archive: Arc<paf::PafArchive>,
+    ) -> io::Result<()> {
+        let target = self
+            .pafs
+            .get_mut(slot)
+            .ok_or_else(|| invalid("PAF slot out of range"))?;
+        self.sequences.retain(|sequence| sequence.slot != slot);
+        *target = Some(archive);
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn prepare_system_texture(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        if !self.system_texture_initialized {
+            if let Some(image) = assets.script_texture(0, 0)? {
+                self.textures[0] = Some(LoadedTexture {
+                    identity: 0xffff_0000,
+                    image,
+                });
+            }
+            self.system_texture_initialized = true;
+        }
+        Ok(())
+    }
+
+    /// Resident common UI page1 (raw disc190), separate from indexed
+    /// texture packs. Battle cursor art references this absolute slot.
+    pub fn prepare_common_ui_texture(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        if self.textures[1].is_none()
+            && let Some(image) = assets.script_texture(1, 0)?
+        {
+            self.admit_prepared_texture(1, 1, 0, image)?;
+        }
+        Ok(())
+    }
+
+    pub fn release_resource(&mut self, opcode: u8, slot: usize) -> io::Result<()> {
+        match opcode {
+            0x60 => {
+                *self
+                    .textures
+                    .get_mut(slot)
+                    .ok_or_else(|| invalid("texture release slot out of range"))? = None
+            }
+            0x61 => {
+                *self
+                    .pafs
+                    .get_mut(slot)
+                    .ok_or_else(|| invalid("PAF release slot out of range"))? = None;
+                self.sequences.retain(|sequence| sequence.slot != slot);
+            }
+            _ => return Err(invalid("invalid sprite resource release opcode")),
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
     pub fn command_with_assets(
         &mut self,
         command: &DecodedCommand,

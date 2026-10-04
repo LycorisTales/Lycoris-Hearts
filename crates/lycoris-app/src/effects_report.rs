@@ -301,11 +301,12 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
     if scene.ordered_submission {
         entries.push(effect(
             "colour.framebuffer-alpha-scale",
-            "framebuffer alpha retains the host scale",
+            "framebuffer alpha retains native bytes",
             "The named RGB blend equations use GS integer arithmetic, including ordered \
-             per-sample destination reads for Alpha. Stored framebuffer alpha still uses the \
-             host's As/128 convention, consumed by the existing filters, rather than a raw \
-             GS alpha byte. This is not a claim of general framebuffer-format or DATE parity."
+             per-sample destination reads for Alpha. Framebuffer alpha stores the complete \
+             native byte independently of RGB's As/128 coefficient. Qualified polygon FBA \
+             flags OR its most significant bit after blending, and captures retain all \
+             eight bits. This is not a claim of general framebuffer-format or DATE parity."
                 .to_owned(),
         ));
         entries.push(effect(

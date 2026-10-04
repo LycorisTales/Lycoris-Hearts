@@ -182,10 +182,63 @@ impl World {
 
     /// Character::DetachData2A2360; actor slots and animation links are not
     /// destroyed by this model-only routine. Manager callbacks are separate.
+    #[cfg(test)]
     pub(super) fn detach_actor_model(&mut self, id: ActorId) -> io::Result<bool> {
+        self.detach_actor_model_with_scripts(&mut NoAssets, None, id)
+    }
+
+    pub(super) fn detach_actor_model_with_scripts(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+        id: ActorId,
+    ) -> io::Result<bool> {
         if self.actors.get(id).is_none() {
             return Ok(false);
         }
+        // Validate the whole model/clone detach before native callbacks or
+        // attachment writes. A corrupt child's portable particle owner must
+        // leave the master, Tail registry and retryable clone chain intact.
+        for target in self.actors.clone_deletion_order(id) {
+            if !self
+                .actors
+                .get(target)
+                .is_some_and(|actor| actor.data_attached)
+            {
+                continue;
+            }
+            for (index, owner) in self.actor_particle_owners.iter().enumerate() {
+                if owner.actor == target && !owner.emitters.is_empty() {
+                    self.validate_particle_retirement(&owner.emitters, index)?;
+                }
+            }
+            // Ground's destructor deletes its separately owned ripple. Its
+            // particle owner must also validate before ordinary effect-group
+            // callbacks can mutate the source model's retryable state.
+            if let Some(instance) = self
+                .actors
+                .get(target)
+                .and_then(|actor| actor.ground_water)
+                .and_then(|water| water.instance)
+                && let Some(effect) = self.actors.find(4014, u32::from(instance))
+            {
+                if effect == target {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "ground water record owns its own character",
+                    ));
+                }
+                for child in self.actors.clone_deletion_order(effect) {
+                    for (index, owner) in self.actor_particle_owners.iter().enumerate() {
+                        if owner.actor == child && !owner.emitters.is_empty() {
+                            self.validate_particle_retirement(&owner.emitters, index)?;
+                        }
+                    }
+                }
+            }
+        }
+        self.release_tail_effects(id);
+        self.release_ground_water_effect(assets, interpreter.as_deref_mut(), id)?;
 
         let mut detached = vec![id];
         detached.extend(
@@ -202,17 +255,18 @@ impl World {
         );
         for target in detached {
             let mut changed = false;
-            if let Some(actor) = self.actors.get_mut(target) {
-                if actor.attachment.is_some() {
-                    let local = crate::placement::Placement {
-                        position: actor.local_position(),
-                        posture: actor.local_posture(),
-                    };
-                    actor.attachment = None;
-                    actor.placement = local;
-                    actor.display_world = None;
-                    changed = true;
-                }
+            if let Some(actor) = self.actors.get_mut(target)
+                && actor.attachment.is_some()
+            {
+                let local = crate::placement::Placement {
+                    position: actor.local_position(),
+                    posture: actor.local_posture(),
+                };
+                actor.attachment = None;
+                actor.attachment_serial = 0;
+                actor.placement = local;
+                actor.display_world = None;
+                changed = true;
             }
             if changed {
                 self.event_leave_parent_changed(target, false);
@@ -229,7 +283,11 @@ impl World {
                 let Some(clone) = self.actors.get(id).and_then(|actor| actor.clone_next) else {
                     break;
                 };
-                if !self.detach_actor_model(clone)? {
+                if !self.detach_actor_model_with_scripts(
+                    assets,
+                    interpreter.as_deref_mut(),
+                    clone,
+                )? {
                     break;
                 }
             }
@@ -250,6 +308,7 @@ impl World {
         actor.detach_move_collision_option_classes()?;
         actor.data_attached = false;
         actor.invalidate_model_facts();
+        self.object_registration.retire_actor(id);
         self.faces.detach_model(id);
         Ok(true)
     }
@@ -257,6 +316,21 @@ impl World {
     pub(crate) fn remove_actor(&mut self, id: ActorId) -> io::Result<bool> {
         self.remove_actor_with_scripts(&mut NoAssets, None, id)
     }
+
+    /// CBtlCharacterManager::CharacterRelease USA390B90 forwards its event
+    /// listeners before deleting the battle shell, retaining the field slot.
+    pub(super) fn battle_character_released_with_scripts(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+        id: ActorId,
+    ) -> io::Result<()> {
+        self.release_tail_effects(id);
+        self.release_ground_water_effect(assets, interpreter.as_deref_mut(), id)?;
+        self.battle_visual_character_released(id);
+        self.battle_delete_character(assets, interpreter, id, true)
+    }
+
     pub(crate) fn remove_actor_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -281,16 +355,28 @@ impl World {
                 true,
             )?;
             self.detach_shared_actor_model_resource(target);
-            self.detach_actor_model(target)?;
+            self.detach_actor_model_with_scripts(assets, interpreter.as_deref_mut(), target)?;
             // Dedicated loadcheck detach callback2808F0 precedes the other
             // submanager callbacks and has no character-clone guard.
             self.detach_actor_action(target);
 
+            // USA282788 sends CharacterRelease while the physical slot is
+            // still alive, after DetachData_Main and before Character::Delete.
+            // Battle390B90 retires its shell with keep_field=true. Its priority
+            // 390B80 masks to0x800, before equipment296390's0x2800 callback.
+            self.battle_character_released_with_scripts(
+                assets,
+                interpreter.as_deref_mut(),
+                target,
+            )?;
             self.equipment_character_released_with_scripts(
                 assets,
                 interpreter.as_deref_mut(),
                 target,
             )?;
+            // Field class2's unsigned priority80000000 follows equipment.
+            // USA385A20 must read the identity before physical Delete2827B8.
+            self.chara_put_character_released(target);
             self.faces.detach_model(target);
             self.actors.remove(target);
         }

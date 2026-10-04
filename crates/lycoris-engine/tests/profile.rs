@@ -142,7 +142,7 @@ fn a_read_only_field_is_refused_by_validation() -> io::Result<()> {
         return Err(missing("a refusal for the read-only Level row"));
     };
     assert!(
-        error.to_string().contains("character parameter 012"),
+        error.to_string().contains("character parameter 067"),
         "{error}"
     );
     Ok(())
@@ -382,6 +382,25 @@ fn every_named_field_has_an_accessor_and_a_distinct_key() {
         Some("field_11_bits34"),
         "character parameter 072 is the +0x11 bits 3-4 field condition 07 reads in event 800/2"
     );
+}
+
+#[test]
+fn level_and_raw_ailment_use_distinct_native_personal_bytes() -> io::Result<()> {
+    let mut state = PersistentGameState::blank()?;
+    let record = state.people.get_mut(1).ok_or_else(|| missing("person1"))?;
+    record.prefix_mut()[0x25] = 37;
+    record.prefix_mut()[0x54] = 10;
+    let level = profile::field("level").ok_or_else(|| missing("level field"))?;
+    let ailment = profile::chara_para_code_field(12).ok_or_else(|| missing("ailment field"))?;
+    assert_eq!(profile::read_personal_field(record, level), 37);
+    assert_eq!(profile::read_personal_field(record, ailment), 10);
+    assert_eq!(
+        profile::chara_para_code_field(67).unwrap().offset,
+        level.offset
+    );
+    assert_eq!(ailment.key, "ailment");
+    assert!(level.read_only && ailment.read_only);
+    Ok(())
 }
 
 #[test]

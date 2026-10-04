@@ -844,12 +844,23 @@ impl<'a> AudioTimeline<'a> {
             ));
         }
 
+        if self.native_sound_delivery() && !self.native_bgm_ready_for_render() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "source sound credit is not available for the complete physical block",
+            ));
+        }
+
         self.apply_tick_state(tick);
         let strict_checkpoint = self.accuracy_strict.then(|| self.checkpoint());
         self.step_bgm(tick)?;
-        let se = self.step_se(banks, samples);
-        let voice = self.step_voice(samples)?;
-        let fault = if self.accuracy_strict {
+        let source_sound = self.native_sound_delivery();
+        let (se, voice) = if source_sound {
+            self.step_native_sound(samples, true)?
+        } else {
+            (self.step_se(banks, samples), self.step_voice(samples)?)
+        };
+        let fault = if self.accuracy_strict && !source_sound {
             self.se_synth
                 .accuracy_gap()
                 .map(|(finding, detail)| UnsupportedAudioEffect {
@@ -878,7 +889,7 @@ impl<'a> AudioTimeline<'a> {
         }
         let (bgm, starved) = self.step_bgm_pcm(frames)?;
 
-        if se.sounding + voice.sounding > VOICE_COUNT {
+        if !source_sound && se.sounding + voice.sounding > VOICE_COUNT {
             self.diagnostics.voice_pool_over_capacity += 1;
         }
 
@@ -915,7 +926,29 @@ impl<'a> AudioTimeline<'a> {
                 "host hold audio block is too short",
             ));
         }
+        if self.native_sound_delivery() && !self.native_bgm_ready_for_render() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "source sound credit is not available for the complete physical block",
+            ));
+        }
         let strict_checkpoint = self.accuracy_strict.then(|| self.checkpoint());
+        if self.native_sound_delivery() {
+            let (se, voice) = self.step_native_sound(samples, false)?;
+            let (bgm, starved) = self.step_bgm_pcm(frames)?;
+            let mix = self.mix(samples, out);
+            self.mix_secondary(samples, second)?;
+            return Ok(BlockReport {
+                tick: self.clock.tick(),
+                start_sample: self.clock.sample(),
+                frames,
+                se,
+                voice,
+                bgm,
+                mix,
+                bgm_starved_frames: starved,
+            });
+        }
         self.se_synth.begin_frame();
         let events = self.se_synth.frame(banks).to_vec();
         self.se_mixer.apply(&events);
@@ -1133,6 +1166,71 @@ impl<'a> AudioTimeline<'a> {
     /// The SE driver's frame, exactly as `se_schedule`'s contract requires:
     /// clear the event buffer, apply the tick's requests (which push events of
     /// their own), then run the frame.
+    pub fn native_sound_delivery(&self) -> bool {
+        self.native_bgm
+            .as_ref()
+            .is_some_and(NativeBgmConsumer::has_native_sound)
+    }
+
+    pub(crate) fn native_sound_delivery_pending(&self) -> bool {
+        self.native_bgm
+            .as_ref()
+            .is_some_and(NativeBgmConsumer::sound_delivery_pending)
+    }
+
+    /// Source sound already advanced its shared voices and DSP on the admitted
+    /// IOP credit. These schedules retain request provenance only; consuming
+    /// their due rows must not start another SE or dialogue decoder.
+    fn step_native_sound(
+        &mut self,
+        samples: usize,
+        drain_requests: bool,
+    ) -> io::Result<(SourceLevels, SourceLevels)> {
+        if drain_requests {
+            self.se_schedule.due(self.clock.tick());
+            self.voice_schedule.due(self.clock.tick());
+        }
+        self.voice_block[..samples].fill(0);
+        let alternate = self
+            .secondary
+            .as_mut()
+            .map(|lane| &mut lane.block[..samples]);
+        let (sounding, frames) = self
+            .native_bgm
+            .as_mut()
+            .unwrap()
+            .read_sound(&mut self.se_block[..samples], alternate)?;
+        if frames != samples / 2 {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "source sound credit is not available for the complete physical block",
+            ));
+        }
+        // PCM contains the canonical combined sound bus, including wet return.
+        // Count dialogue separately without attributing its energy twice.
+        let block = &self.se_block[..samples];
+        let se = SourceLevels {
+            frames,
+            sounding: usize::from(sounding[0]),
+            peak: block
+                .iter()
+                .map(|sample| i32::from(*sample).abs())
+                .max()
+                .unwrap_or(0),
+            energy: block
+                .iter()
+                .map(|sample| i64::from(*sample).pow(2) as u64)
+                .sum(),
+            clipped: 0,
+        };
+        let voice = SourceLevels {
+            frames,
+            sounding: usize::from(sounding[1]),
+            ..Default::default()
+        };
+        Ok((se, voice))
+    }
+
     fn step_se(&mut self, banks: &SeBankSet, samples: usize) -> SourceLevels {
         let tick = self.clock.tick();
         self.se_synth.begin_frame();
@@ -1317,11 +1415,13 @@ impl<'a> AudioTimeline<'a> {
     /// are added again — which is why the two outputs' music and effects are
     /// bit-identical.
     fn mix_secondary(&mut self, samples: usize, out: Option<&mut [i16]>) -> io::Result<()> {
+        let source_sound = self.native_sound_delivery();
         let Self {
             secondary,
             se_block,
             bgm_block,
             in_game_pause,
+            voice_block,
             ..
         } = self;
         let (Some(out), Some(lane)) = (out, secondary.as_mut()) else {
@@ -1336,7 +1436,11 @@ impl<'a> AudioTimeline<'a> {
         let (accumulator, block) = (&mut lane.accumulator, &lane.block);
         mix_into_master(
             &mut accumulator[..samples],
-            &se_block[..samples],
+            if source_sound {
+                &voice_block[..samples]
+            } else {
+                &se_block[..samples]
+            },
             &block[..samples],
             &bgm_block[..samples / 2],
             out,

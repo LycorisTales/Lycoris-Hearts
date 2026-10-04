@@ -67,6 +67,7 @@ fn particle_owner(world: &mut World, id: lycoris_engine::actors::ActorId) -> io:
     }];
     let emitters = world.particles.add_tree(&tree)?;
     let pack = Arc::new(MapParticlePack {
+        camera_hierarchy: None,
         map: 0,
         source_address: "sc11-fixture".into(),
         content_digest: "sc11-fixture".into(),
@@ -318,6 +319,9 @@ fn native_clone_scale_record_holds_wait_after_rebinding() -> io::Result<()> {
     };
     let layout = ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name,
             name_hash: 429,
             object,
@@ -467,6 +471,9 @@ fn named_command_32_colour_and_transparency_wait_run_and_restore() -> io::Result
                 .into_iter()
                 .enumerate()
                 .map(|(index, value)| ColourModelNode {
+                    source_node_type: 1,
+                    source_group_shadow_volume: false,
+                    render_flags: 0,
                     name_hash: 0,
                     name: name(value),
                     object: object(index),
@@ -799,6 +806,9 @@ fn native_command_32_visibility_selection_uses_authored_child_order() -> io::Res
                 },
             };
             lycoris_engine::animation_colour::ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name: node.name,
                 name_hash: node
                     .name
@@ -958,12 +968,18 @@ fn native_visibility_null_particle_redirect_skips_one_but_visits_child() -> io::
         colours: Arc::new(ColourModelLayout {
             nodes: vec![
                 ColourModelNode {
+                    source_node_type: 1,
+                    source_group_shadow_volume: false,
+                    render_flags: 0,
                     name_hash: 0,
                     name: name(b"smoke"),
                     object: object(0),
                     destination: ColourDestination::ParticleEngine(object(0)),
                 },
                 ColourModelNode {
+                    source_node_type: 1,
+                    source_group_shadow_volume: false,
+                    render_flags: 0,
                     name_hash: 0,
                     name: name(b"smoke_child"),
                     object: object(1),
@@ -972,6 +988,7 @@ fn native_visibility_null_particle_redirect_skips_one_but_visits_child() -> io::
             ],
         }),
         pack: Arc::new(MapParticlePack {
+            camera_hierarchy: None,
             map: 0,
             source_address: "visibility-null-fixture".into(),
             content_digest: "visibility-null-fixture".into(),

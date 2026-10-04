@@ -187,6 +187,11 @@ impl World {
         if command.opcode != 0xd5 {
             return Ok(false);
         }
+        if self.battle.active()
+            && self.battle_special_effect_command(assets, command, values.as_deref_mut())?
+        {
+            return Ok(true);
+        }
         let id = command.word(0)?;
         let abort = command.argument & 0x80 != 0;
         if abort && id != 0 && !super::equipment_effects::supported(id) {

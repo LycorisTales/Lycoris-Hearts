@@ -2,6 +2,33 @@
 use super::{ActorAnimation, PoseSnapshot};
 
 impl PoseSnapshot {
+    /// Object setters update the same retained local fields a subsequent SAF
+    /// sample reads. Later authored per-axis writes can overwrite these values.
+    pub(crate) fn set_node_transform(
+        &mut self,
+        node: u32,
+        position: Option<[f32; 3]>,
+        rotation: Option<[f32; 4]>,
+        scale: Option<[f32; 3]>,
+    ) -> bool {
+        if self.names.is_empty() {
+            return false;
+        }
+        let Some(entry) = self.entries.get_mut(node as usize) else {
+            return false;
+        };
+        if let Some(value) = position {
+            entry.position = value;
+        }
+        if let Some(value) = rotation {
+            entry.rotation = value;
+        }
+        if let Some(value) = scale {
+            entry.scale = value;
+        }
+        entry.stamped = true;
+        true
+    }
     pub(crate) fn node_scale(&self, node: u32) -> Option<[f32; 3]> {
         (!self.names.is_empty())
             .then(|| self.entries.get(node as usize).map(|entry| entry.scale))

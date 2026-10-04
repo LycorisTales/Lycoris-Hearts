@@ -20,6 +20,23 @@ use lycoris_engine::{
 };
 use std::io;
 
+/// Full World/driver Run consumes the pending Character+10 translation.
+/// Verify that ownership separately while measuring the motion it applied.
+fn applied_root_step(actor: &Actor, before: [f32; 3]) -> [f32; 3] {
+    assert_eq!(
+        actor.animation.root_delta, [0.0; 3],
+        "Reflect consumed the pending step"
+    );
+    assert!(!actor.animation.root_delta_world_space);
+    assert!(!actor.animation.root_delta_native_frame);
+    assert!(
+        actor.render.differential_motion,
+        "fixture admits applied translation"
+    );
+    let after = actor.local_position().as_array();
+    std::array::from_fn(|lane| after[lane] - before[lane])
+}
+
 fn create_with_set(id: u16, variant: u8, set_word: u32) -> Vec<u32> {
     let mut words = common::animation::create_with_set(id, variant, set_word);
     words[0] |= 1 << 31;
@@ -172,6 +189,9 @@ impl EventAssets for TestAssets {
                 node: 0,
             };
             vec![ColourModelNode {
+                source_node_type: 1,
+                source_group_shadow_volume: false,
+                render_flags: 0,
                 name_hash: b"Bip01 Head"
                     .iter()
                     .fold(0u32, |sum, byte| sum + u32::from(*byte)),
@@ -191,6 +211,9 @@ impl EventAssets for TestAssets {
                         node: index,
                     };
                     ColourModelNode {
+                        source_node_type: 1,
+                        source_group_shadow_volume: false,
+                        render_flags: 0,
                         name_hash: bytes
                             .iter()
                             .fold(0u32, |hash, byte| hash.wrapping_add(*byte as u32)),
@@ -582,6 +605,7 @@ fn authored_stop_waits_for_walk_endpoint_and_restores() -> io::Result<()> {
         };
         let actor = world.actors.get_mut(id).unwrap();
         actor.data_attached = true;
+        actor.render.differential_motion = true;
         actor.anim.set_data_attached();
         actor.set_animation_slot(0, FIELD_SET_WORD & 0xffff);
         actor.animation.field_lasting = Some(FieldLasting {
@@ -625,6 +649,33 @@ fn authored_stop_waits_for_walk_endpoint_and_restores() -> io::Result<()> {
         for _ in 0..3 {
             world.run_actors(&mut assets, 1.0)?;
         }
+        // Prove that this admitted fixture can still apply travel without
+        // moving the original arrival cut past any startup complement.
+        let pre_arrival = WorldState::capture(&world);
+        let pre_arrival_digest = world.seeded_digest("arrival-control".into());
+        let sample_count = assets.samples.len();
+        let resolved_count = assets.resolved.len();
+        let mut control_moved = false;
+        for _ in 0..16 {
+            let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
+            world.run_actors(&mut assets, 1.0)?;
+            let step = applied_root_step(world.actors.get(id).unwrap(), before_root_step);
+            if step[2] > 0.0 {
+                control_moved = true;
+                break;
+            }
+        }
+        assert!(
+            control_moved,
+            "the route must apply travel before arrival suppresses it"
+        );
+        pre_arrival.restore(&mut world)?;
+        assert_eq!(
+            world.seeded_digest("arrival-control".into()),
+            pre_arrival_digest
+        );
+        assets.samples.truncate(sample_count);
+        assets.resolved.truncate(resolved_count);
         assert_eq!(
             world.actors.get(id).unwrap().anim.running().unwrap().index,
             walk
@@ -667,11 +718,13 @@ fn authored_stop_waits_for_walk_endpoint_and_restores() -> io::Result<()> {
             let mut stopped = false;
             for _ in 0..30 {
                 let outgoing = world.actors.get(id).unwrap().anim.counter();
+                let before_root_step = world.actors.get(id).unwrap().local_position().as_array();
                 world.run_actors(&mut assets, 1.0)?;
                 let actor = world.actors.get(id).unwrap();
                 let running = actor.anim.running().unwrap();
                 assert_eq!(
-                    actor.animation.root_delta, [0.0; 3],
+                    applied_root_step(actor, before_root_step),
+                    [0.0; 3],
                     "arrival must stop translation while its body pose finishes"
                 );
                 if !stopped {
@@ -816,29 +869,34 @@ fn field_walk_uses_presence_and_finishes_its_cycle_without_repeated_commands() -
     options.checkpoints.interval = 10;
     let mut session = PlaybackSession::start(prepared(evd(&words)), Box::new(assets), options)?;
     session.advance(35)?;
-    let moving_ticks = (25..=35)
-        .filter(|tick| {
-            session.history().peek(Tick(*tick)).is_some_and(|snapshot| {
-                snapshot
+    let moving_at = |tick: u64, animation: Option<u32>| {
+        let Some(current) = session.history().peek(Tick(tick)) else {
+            return false;
+        };
+        let Some(previous) = session.history().peek(Tick(tick - 1)) else {
+            return false;
+        };
+        current.actors.iter().any(|actor| {
+            assert_eq!(
+                actor.root_delta, [0.0; 3],
+                "published snapshots follow Reflect"
+            );
+            animation.is_none_or(|index| actor.animation_index == Some(index))
+                && previous
                     .actors
                     .iter()
-                    .any(|actor| actor.root_delta[2] > 0.0)
-            })
+                    .find(|before| before.id == actor.id)
+                    .is_some_and(|before| actor.placement.position.z > before.placement.position.z)
         })
-        .count();
+    };
+    let moving_ticks = (25..=35).filter(|tick| moving_at(*tick, None)).count();
     assert!(
         moving_ticks >= 6,
         "field walk must publish translation after its four blend ticks, got {moving_ticks}"
     );
     for index in [3, 4] {
         assert!(
-            (20..=35).any(|tick| {
-                session.history().peek(Tick(tick)).is_some_and(|snapshot| {
-                    snapshot.actors.iter().any(|actor| {
-                        actor.animation_index == Some(index) && actor.root_delta[2] > 0.0
-                    })
-                })
-            }),
+            (20..=35).any(|tick| moving_at(tick, Some(index))),
             "walk half {index} must publish root displacement"
         );
     }
@@ -1921,18 +1979,20 @@ fn the_published_pose_keeps_per_axis_lanes_apart_from_whole_positions() -> io::R
     Ok(())
 }
 
-/// An actor with no running clip contributes **no** pose row. Absent means "the
-/// animation drives nothing", which is not the same as "drives it to the
-/// authored value" — the distinction the pose store exists to keep.
+/// No running clip contributes sampled tracks or transform overrides. Prepared
+/// renderer state publishes independently, without fabricating animation stores
+/// that would overwrite the model's authored values.
 #[test]
-fn an_actor_with_no_clip_publishes_no_pose_row() -> io::Result<()> {
+fn an_actor_with_no_clip_publishes_only_retained_model_state() -> io::Result<()> {
     let mut words = vec![0, 0];
     words.extend(create_with_set(1141, 0, EVENT_SET_WORD));
     for _ in 0..3 {
         words.extend(command(0x0f, 0, &[]));
     }
     words.extend(command(0x00, 0, &[]));
-    let mut session = session_with(evd(&words), TestAssets::with_lengths(&[(2, 60.0)]))?;
+    let mut assets = TestAssets::with_lengths(&[(2, 60.0)]);
+    assets.full_hierarchy = true;
+    let mut session = session_with(evd(&words), assets)?;
     session.advance(5)?;
     let latest = session
         .history()
@@ -1943,7 +2003,41 @@ fn an_actor_with_no_clip_publishes_no_pose_row() -> io::Result<()> {
         .peek(latest)
         .ok_or_else(|| io::Error::other("tick not retained"))?;
     assert_eq!(snapshot.actors.len(), 1);
-    assert!(snapshot.poses.is_empty());
+    let actor = session
+        .world()
+        .actors
+        .iter()
+        .next()
+        .ok_or_else(|| io::Error::other("no actor"))?;
+    assert_eq!(actor.number, 1141);
+    assert!(actor.anim.running().is_none());
+    assert!(actor.animation.clip.is_none());
+    let model = actor
+        .animation
+        .colours
+        .as_ref()
+        .ok_or_else(|| io::Error::other("no prepared renderer state"))?;
+    assert_eq!(model.layout.nodes.len(), TRACKS);
+    assert_eq!(snapshot.poses.len(), 1);
+    let pose = &snapshot.poses[0];
+    assert_eq!(pose.actor, actor.id);
+    assert!(pose.clip.is_none());
+    assert!(pose.tracks.is_empty());
+    assert!(pose.tracks.local_transforms().is_empty());
+    let renderers = pose
+        .object_colours
+        .as_ref()
+        .ok_or_else(|| io::Error::other("renderer state was not published"))?;
+    assert_eq!(renderers.len(), TRACKS);
+    for (renderer, expected) in renderers.iter().zip(TRACK_NAMES) {
+        assert_eq!(&renderer.name[..expected.len()], expected);
+        assert!(renderer.persistence_flags_59d.is_some());
+        assert!(!renderer.value_written);
+    }
+    assert_eq!(
+        lycoris_engine::session::animation_stats(session.world()).poses_sampled,
+        0
+    );
     Ok(())
 }
 
@@ -2677,8 +2771,15 @@ fn a_loop_relatches_the_root_proxy_instead_of_snapping_backwards() -> io::Result
         let mut session = session_with(evd(&words), TestAssets::with_lengths(&[(2, length)]))?;
         let mut started = false;
         for _ in 0..24 {
+            let before_root_step = session
+                .world()
+                .actors
+                .iter()
+                .next()
+                .map_or([0.0; 3], |actor| actor.local_position().as_array());
             session.run()?;
             if let Some(actor) = session.world().actors.iter().next() {
+                let step = applied_root_step(actor, before_root_step);
                 if actor
                     .anim
                     .running()
@@ -2686,7 +2787,7 @@ fn a_loop_relatches_the_root_proxy_instead_of_snapping_backwards() -> io::Result
                 {
                     if started {
                         assert_eq!(
-                            actor.animation.root_delta,
+                            step,
                             [0.0, 0.0, 1.0],
                             "every admitted step, including endpoint+overshoot, carries one frame of travel"
                         );
@@ -2732,9 +2833,15 @@ fn full_list_root_travel_includes_final_counter_after_endpoint_fold() -> io::Res
         let mut session = session_with(evd(&words), TestAssets::with_lengths(&[(2, 5.0)]))?;
         let mut travelled = 0.0f32;
         for _ in 0..12 {
+            let before_root_step = session
+                .world()
+                .actors
+                .iter()
+                .next()
+                .map_or([0.0; 3], |actor| actor.local_position().as_array());
             session.run()?;
             if let Some(actor) = session.world().actors.iter().next() {
-                travelled += actor.animation.root_delta[2];
+                travelled += applied_root_step(actor, before_root_step)[2];
             }
         }
         assert!(
@@ -2850,11 +2957,18 @@ fn a_natural_motion_chain_publishes_the_outgoing_completion_not_a_cross_clip_spa
     let mut session = session_with(evd(&words), TestAssets::with_lengths(&[(2, 5.0), (3, 5.0)]))?;
     let mut moving = Vec::new();
     for _ in 0..10 {
+        let before_root_step = session
+            .world()
+            .actors
+            .iter()
+            .next()
+            .map_or([0.0; 3], |actor| actor.local_position().as_array());
         session.run()?;
-        if let Some(actor) = session.world().actors.iter().next()
-            && actor.animation.root_delta[2] != 0.0
-        {
-            moving.push(actor.animation.root_delta[2]);
+        if let Some(actor) = session.world().actors.iter().next() {
+            let step = applied_root_step(actor, before_root_step);
+            if step[2] != 0.0 {
+                moving.push(step[2]);
+            }
         }
     }
     assert!(
@@ -2896,9 +3010,15 @@ fn complement_root_deltas(
     let mut session = session_with(evd(&words), assets)?;
     let mut published = Vec::new();
     for _ in 0..runs {
+        let before_root_step = session
+            .world()
+            .actors
+            .iter()
+            .next()
+            .map_or([0.0; 3], |actor| actor.local_position().as_array());
         session.run()?;
         if let Some(actor) = session.world().actors.iter().next() {
-            published.push(actor.animation.root_delta);
+            published.push(applied_root_step(actor, before_root_step));
         }
     }
     Ok(published)
@@ -2973,9 +3093,15 @@ fn a_switch_between_distant_root_lanes_publishes_no_cross_clip_span() -> io::Res
     let mut session = session_with(evd(&words), assets)?;
     let mut published = Vec::new();
     for _ in 0..12 {
+        let before_root_step = session
+            .world()
+            .actors
+            .iter()
+            .next()
+            .map_or([0.0; 3], |actor| actor.local_position().as_array());
         session.run()?;
         if let Some(actor) = session.world().actors.iter().next() {
-            published.push(actor.animation.root_delta);
+            published.push(applied_root_step(actor, before_root_step));
         }
     }
     let worst = published
@@ -3700,6 +3826,7 @@ fn an_arrived_route_takes_the_running_clips_position_differ() -> io::Result<()> 
         .get_mut(id)
         .ok_or_else(|| io::Error::other("actor absent"))?;
     actor.data_attached = true;
+    actor.render.differential_motion = true;
     actor.anim.set_data_attached();
     actor.set_animation_slot(0, EVENT_SET_WORD);
     // Establish ownership for the manually seeded live clip.
@@ -3721,10 +3848,11 @@ fn an_arrived_route_takes_the_running_clips_position_differ() -> io::Result<()> 
     let mut assets = TestAssets::with_lengths(&[(3, 100.0)]);
     let mut walked = 0.0f32;
     for _ in 0..4 {
+        let before_root_step = actors.get(id).unwrap().local_position().as_array();
         driver.run(&mut actors, &mut assets, 1.0)?;
         walked += actors
             .get(id)
-            .map_or(0.0, |actor| actor.animation.root_delta[2]);
+            .map_or(0.0, |actor| applied_root_step(actor, before_root_step)[2]);
     }
     assert!(
         walked > 1.0,
@@ -3751,10 +3879,11 @@ fn an_arrived_route_takes_the_running_clips_position_differ() -> io::Result<()> 
 
     let mut after = 0.0f32;
     for _ in 0..12 {
+        let before_root_step = actors.get(id).unwrap().local_position().as_array();
         driver.run(&mut actors, &mut assets, 1.0)?;
         after += actors
             .get(id)
-            .map_or(0.0, |actor| actor.animation.root_delta[2]);
+            .map_or(0.0, |actor| applied_root_step(actor, before_root_step)[2]);
     }
     assert!(
         actors
@@ -3784,6 +3913,7 @@ fn a_paused_route_takes_the_stop_idle_on_the_pause_run() -> io::Result<()> {
         .get_mut(id)
         .ok_or_else(|| io::Error::other("actor absent"))?;
     actor.data_attached = true;
+    actor.render.differential_motion = true;
     actor.anim.set_data_attached();
     actor.set_animation_slot(0, FIELD_SET_WORD & 0xffff);
 
@@ -3822,10 +3952,11 @@ fn a_paused_route_takes_the_stop_idle_on_the_pause_run() -> io::Result<()> {
     }
     let mut walked = 0.0f32;
     for _ in 0..4 {
+        let before_root_step = actors.get(id).unwrap().local_position().as_array();
         driver.run(&mut actors, &mut assets, 1.0)?;
         walked += actors
             .get(id)
-            .map_or(0.0, |actor| actor.animation.root_delta[2]);
+            .map_or(0.0, |actor| applied_root_step(actor, before_root_step)[2]);
     }
     assert!(
         walked > 1.0,
@@ -3865,10 +3996,11 @@ fn a_paused_route_takes_the_stop_idle_on_the_pause_run() -> io::Result<()> {
 
     let mut after = 0.0f32;
     for _ in 0..40 {
+        let before_root_step = actors.get(id).unwrap().local_position().as_array();
         driver.run(&mut actors, &mut assets, 1.0)?;
         after += actors
             .get(id)
-            .map_or(0.0, |actor| actor.animation.root_delta[2]);
+            .map_or(0.0, |actor| applied_root_step(actor, before_root_step)[2]);
     }
     assert_eq!(
         after, 0.0,
@@ -4041,13 +4173,19 @@ fn forced_replacement_publishes_current_outgoing_travel_with_its_own_gate() -> i
         let mut prior = None;
         let mut observed = false;
         for _ in 0..12 {
+            let before_root_step = session
+                .world()
+                .actors
+                .iter()
+                .next()
+                .map_or([0.0; 3], |actor| actor.local_position().as_array());
             session.run()?;
             if let Some(actor) = session.world().actors.iter().next() {
                 if let Some(request) = actor.anim.running() {
                     if request.index == 3 && prior.is_some() && !observed {
                         assert!(prior.unwrap() < 99.0);
                         assert_eq!(
-                            actor.animation.root_delta,
+                            applied_root_step(actor, before_root_step),
                             [0.0, 0.0, if outgoing_behaviour == 2 { 1.0 } else { 0.0 }]
                         );
                         observed = true;

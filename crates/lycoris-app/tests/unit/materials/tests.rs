@@ -3,6 +3,50 @@ use super::*;
 use lycoris_formats::{fps::Geometry, tgil::LightRecord};
 
 #[test]
+fn persistence_caps_the_object_manager_product_before_each_vertex_alpha() -> io::Result<()> {
+    let mut bindings = LightBindings::empty("native alpha preparation".to_owned());
+    bindings.manager_340 = [0.5, 2.0, 0.25, 4.0];
+    let renderer = [0.25, 0.5, 0.75, 0.25];
+    let uncapped = bindings.object_state_with_rate(0, [0.0; 3], renderer)?;
+    assert_eq!(uncapped.state.base_colour, [0.125, 1.0, 0.1875, 1.0]);
+    let capped = bindings.object_state_with_persistence(0, [0.0; 3], renderer, true, Some(0))?;
+    assert_eq!(
+        capped.state.base_colour[..3],
+        uncapped.state.base_colour[..3]
+    );
+    assert_eq!(capped.state.base_colour[3].to_bits(), 0x3f7e_353f);
+    for flags in [None, Some(2), Some(3)] {
+        let state = bindings.object_state_with_persistence(0, [0.0; 3], renderer, true, flags)?;
+        assert_eq!(state.state.base_colour, uncapped.state.base_colour);
+    }
+    assert_eq!(
+        bindings
+            .object_state_with_persistence(0, [0.0; 3], renderer, false, Some(0))?
+            .state
+            .base_colour,
+        uncapped.state.base_colour,
+    );
+    let below = bindings.object_state_with_persistence(
+        0,
+        [0.0; 3],
+        [1.0, 1.0, 1.0, 0.125],
+        true,
+        Some(0),
+    )?;
+    assert_eq!(below.state.base_colour[3], 0.5);
+    // This small stored alpha still receives the cap on prepared alpha; it
+    // must not be compared against the threshold after vertex multiplication.
+    assert_eq!(capped.state.shade_vertex_unlit([128, 128, 128, 64])?[3], 63);
+    assert_eq!(
+        capped
+            .state
+            .shade_vertex([0.0, 1.0, 0.0], [128, 128, 128, 64])?[3],
+        63
+    );
+    Ok(())
+}
+
+#[test]
 fn console_mode_is_the_gs_tex1_sampling_and_asks_for_no_chain() {
     assert_eq!(TextureFiltering::default(), TextureFiltering::Console);
     assert!(!TextureFiltering::Console.generates_mips());

@@ -45,6 +45,8 @@ mod actor_particles;
 mod background_globals;
 mod background_nodes;
 mod bgm_work;
+mod combat_sound;
+mod combat_source;
 #[cfg(feature = "step2-debug")]
 mod debug_tools;
 #[cfg(test)]
@@ -61,6 +63,8 @@ mod link_frame;
 pub mod map_object_animation;
 mod map_particles;
 pub mod map_preparation;
+mod native_sound_banks;
+pub mod native_sound_source;
 pub mod native_visual;
 #[cfg(test)]
 #[path = "../tests/unit/p06_travel_source_tests.rs"]
@@ -671,8 +675,10 @@ struct SceneCameraEntry {
 
     lens: lycoris_engine::camera_runtime::AuthoredLens,
     position: Option<[f32; 3]>,
+    local_object: Option<lycoris_engine::camera_runtime::SceneObject>,
     target_name: Option<[u8; CAMERA_NAME_BYTES]>,
     target_position: Option<[f32; 3]>,
+    target_local_object: Option<lycoris_engine::camera_runtime::SceneObject>,
 }
 
 #[derive(Debug)]
@@ -865,6 +871,14 @@ pub struct SourceAssets {
     /// stamped into `PreparedIdentity`. Direct fixture providers have no
     /// source-qualified initializer until their caller supplies one.
     source_revision: Option<String>,
+    /// Exact USA Main/step0 proof prepared by open; fixtures remain unqualified.
+    persistence_identity: Option<[u8; 32]>,
+    native_video_identity: Option<[u8; 32]>,
+    /// Immutable USA combat tables and all authored AI lists, admitted outside Run.
+    combat_source: combat_source::Cache,
+    sound_banks: combat_sound::Cache,
+    native_sound_banks: native_sound_banks::Cache,
+    battle_face_icons_digest: Option<[u8; 32]>,
     /// Immutable BGM catalog/tables/body preparation; numeric work is service-owned.
     bgm_factory: Option<bgm_work::BgmSourceFactory>,
     preparation_client: Option<preparation_service::Client>,
@@ -918,6 +932,8 @@ pub struct SourceAssets {
     /// FSS tree, the `NDNC` tables and the `LCTP` emitters all come out of the
     /// same bytes.
     models: BTreeMap<ModelKey, Option<Vec<u8>>>,
+    tail_texture_layouts:
+        BTreeMap<ModelKey, Option<Arc<lycoris_engine::tail_effects::TextureDatabaseLayout>>>,
     /// Attachment names on each selected actor model, decoded on first sampled material channel.
     model_material_indexes: BTreeMap<ModelKey, Option<actor_material_gap::ModelMaterialIndex>>,
     /// Which kind-0 entry each asked-for model resolved to, and its address.
@@ -969,6 +985,7 @@ pub struct SourceAssets {
     map_rbad: BTreeMap<u32, lycoris_engine::world::background_global::PreparedRbad>,
     map_phase_consumers: BTreeMap<u32, Arc<background_globals::PhaseConsumers>>,
     map_vibration: BTreeMap<u32, lycoris_engine::world::vibration::PreparedVibMember>,
+    map_sound: BTreeMap<u32, lycoris_engine::world::audio::MapSoundBank>,
 
     actor_particles: BTreeMap<
         actor_particles::ActorPackKey,
@@ -1133,6 +1150,7 @@ impl SourceAssets {
         self.packages.clear();
         self.model_slots.clear();
         self.models.clear();
+        self.tail_texture_layouts.clear();
         self.model_material_indexes.clear();
         self.model_addresses.clear();
         self.look.clear();
@@ -1425,6 +1443,7 @@ impl SourceAssets {
             && self.map_rbad.contains_key(&map)
             && self.map_phase_consumers.contains_key(&map)
             && self.map_vibration.contains_key(&map)
+            && self.map_sound.contains_key(&map)
             && self
                 .landscapes
                 .get(&map)
@@ -1487,6 +1506,7 @@ impl SourceAssets {
             map_rbad,
             map_phase_consumers,
             map_vibration,
+            map_sound,
             map_rails,
             map_exits
         );
@@ -1554,6 +1574,10 @@ impl SourceAssets {
         let mut assets = Self::new(source, build)?;
         assets.source_revision = Some(revision.clone());
         assets.bgm_factory = bgm_work::BgmSourceFactory::for_game(path, build);
+        assets.native_video_identity = native_visual::qualify(path, &assets, build)?;
+        assets.persistence_identity = assets
+            .native_video_identity
+            .map(|_| lycoris_engine::world::global_visual::ORDINARY_USA_PERSISTENCE);
         Ok((assets, build, revision))
     }
 
@@ -1760,6 +1784,12 @@ impl SourceAssets {
             prepared_packing_files: BTreeMap::new(),
             packing_files: lycoris_engine::world::packing_files::PackingFiles::default(),
             source_revision: None,
+            persistence_identity: None,
+            native_video_identity: None,
+            combat_source: combat_source::Cache::default(),
+            sound_banks: combat_sound::Cache::default(),
+            native_sound_banks: native_sound_banks::Cache::default(),
+            battle_face_icons_digest: None,
             bgm_factory: None,
             preparation_client: None,
             preparation_interests: Vec::new(),
@@ -1784,6 +1814,7 @@ impl SourceAssets {
             model_addresses: BTreeMap::new(),
             model_slots: BTreeMap::new(),
             models: BTreeMap::new(),
+            tail_texture_layouts: BTreeMap::new(),
             model_material_indexes: BTreeMap::new(),
             datacenter: None,
             item_parameters: None,
@@ -1812,6 +1843,7 @@ impl SourceAssets {
             map_rbad: BTreeMap::new(),
             map_phase_consumers: BTreeMap::new(),
             map_vibration: BTreeMap::new(),
+            map_sound: BTreeMap::new(),
             actor_particles: BTreeMap::new(),
             actor_node_trees: BTreeMap::new(),
             look: BTreeMap::new(),
@@ -2180,8 +2212,10 @@ impl SourceAssets {
                     entries.push(SceneCameraEntry {
                         name,
                         position: None,
+                        local_object: None,
                         target_name: None,
                         target_position: None,
+                        target_local_object: None,
                         lens: lycoris_engine::camera_runtime::AuthoredLens {
                             angle_260: camera.record.angle_260,
                             field_274: camera.record.field_274,
@@ -2256,6 +2290,44 @@ impl SourceAssets {
             )
             .ok();
             let hierarchy = tree.hierarchy()?;
+            let local_object = |index: usize,
+                                camera: bool|
+             -> Option<lycoris_engine::camera_runtime::SceneObject> {
+                if refused_nodes[index] {
+                    return None;
+                }
+                let node = tree.nodes.get(index)?;
+                let mut local = lycoris_assets::transform::created_transform(
+                    node.node_type(),
+                    applied_channels[index],
+                );
+                if camera {
+                    local.rotation =
+                        lycoris_assets::camera::loaded_rotation(local.rotation).ok()?;
+                }
+                let pivot = lycoris_assets::transform::created_transform(
+                    node.node_type(),
+                    node.pivot_transform().ok()?,
+                );
+                // SelectCamera27A1E8/27A200 and SetCameraTarget27A0EC
+                // detach the selected native object from its authored parent.
+                let matrices = lycoris_assets::transform::compose_node(
+                    local,
+                    pivot,
+                    None,
+                    node.authored_render_flags().ok()?,
+                    lycoris_assets::transform::ScaleFlagMode::Authored,
+                )
+                .ok()?;
+                Some(lycoris_engine::camera_runtime::SceneObject {
+                    position: local.position,
+                    scale: local.scale,
+                    basis: Some(std::array::from_fn(|row| {
+                        std::array::from_fn(|column| matrices.base[row][column])
+                    })),
+                    pivot: [pivot.position[0], pivot.position[1], pivot.position[2], 1.0],
+                })
+            };
             let position = |index: usize| -> Option<[f32; 3]> {
                 let mut ancestor = Some(index);
                 for _ in 0..=tree.nodes.len() {
@@ -2279,6 +2351,7 @@ impl SourceAssets {
                 entries.push(SceneCameraEntry {
                     name,
                     position: position(camera.node_index),
+                    local_object: local_object(camera.node_index, true),
                     target_name: camera
                         .target_node
                         .and_then(|index| tree.nodes.get(index))
@@ -2291,6 +2364,9 @@ impl SourceAssets {
                             name
                         }),
                     target_position: camera.target_node.and_then(position),
+                    target_local_object: camera
+                        .target_node
+                        .and_then(|index| local_object(index, false)),
                     lens: lycoris_engine::camera_runtime::AuthoredLens {
                         angle_260: camera.record.angle_260,
                         field_274: camera.record.field_274,
@@ -2819,6 +2895,10 @@ impl SourceAssets {
             rmf_cached: self.rmf.len() as u64,
             font_attached: self.font_report().0,
             font_spacing_arrays: self.font_report().1,
+            combat_tables_bytes: self.combat_source.tables_bytes() as u64,
+            combat_algorithms_bytes: self.combat_source.algorithms_bytes() as u64,
+            combat_algorithms_cached: self.combat_source.algorithm_count() as u64,
+            combat_characters_prepared: self.combat_source.character_count() as u64,
         }
     }
 }
@@ -2907,6 +2987,12 @@ pub struct AssetCounts {
 
     pub font_attached: bool,
     pub font_spacing_arrays: u64,
+    /// Preparation-owned combat storage; includes shared Arcs once per allocation.
+    pub combat_tables_bytes: u64,
+    pub combat_algorithms_bytes: u64,
+    pub combat_algorithms_cached: u64,
+    /// Includes archives whose algorithm list was authored absent.
+    pub combat_characters_prepared: u64,
 }
 
 /// Pull one `EVD` member out of a `Kods` container.
@@ -2946,11 +3032,72 @@ fn kods_member_slice(bytes: &[u8], member: u32) -> io::Result<Option<&[u8]>> {
 }
 
 impl EventAssets for SourceAssets {
+    fn prepare_battle_face_icons(&mut self) -> io::Result<Option<[u8; 32]>> {
+        if let Some(digest) = self.battle_face_icons_digest {
+            return Ok(Some(digest));
+        }
+        let revision = self.source.revision()?;
+        let icons = item_window::FaceIcons::load(self.source.as_ref())?;
+        let digest = icons.content_digest();
+        self.source.validate_revision(&revision)?;
+        self.battle_face_icons_digest = Some(digest);
+        Ok(Some(digest))
+    }
+
+    fn prepare_sound_bank(
+        &mut self,
+        kind: u8,
+        alias: u32,
+    ) -> io::Result<Option<lycoris_engine::world::SoundBankAdmission>> {
+        self.sound_banks.prepare(self.source.as_ref(), kind, alias)
+    }
+    fn prepare_native_sound_bank(
+        &mut self,
+        slot: i32,
+        kind: u8,
+        alias: u32,
+    ) -> io::Result<Option<lycoris_engine::native_sound::NativeSoundBankAdmission>> {
+        self.native_sound_banks.prepare(
+            self.source.as_ref(),
+            slot,
+            kind,
+            alias,
+            self.voices_primary
+                .as_ref()
+                .map(voice_source::SecondaryVoiceSource::path),
+            self.voices_secondary
+                .as_ref()
+                .map(voice_source::SecondaryVoiceSource::path),
+        )
+    }
+    fn prepare_battle_tables(
+        &mut self,
+    ) -> io::Result<Option<Arc<lycoris_engine::combat::assets::BattleSourceTables>>> {
+        self.prepare_combat_tables().map(Some)
+    }
+
+    fn prepare_battle_character_models(&mut self, models: &[(u16, u8)]) -> io::Result<()> {
+        SourceAssets::prepare_battle_character_models(self, models)
+    }
+
+    fn prepare_battle_algorithms(
+        &mut self,
+        characters: &[u16],
+    ) -> io::Result<Option<BTreeMap<(u16, u16), Arc<lycoris_formats::bcb::BcbFile>>>> {
+        self.prepare_combat_algorithms(characters).map(Some)
+    }
+
     fn prepared_map_vibration(
         &mut self,
         map: u32,
     ) -> io::Result<Option<lycoris_engine::world::vibration::PreparedVibMember>> {
         Ok(self.map_vibration.get(&map).cloned())
+    }
+    fn prepared_map_sound_bank(
+        &mut self,
+        map: u32,
+    ) -> io::Result<Option<lycoris_engine::world::audio::MapSoundBank>> {
+        Ok(self.map_sound.get(&map).copied())
     }
     fn retained_event_archive(&self, file: i32, script: u32) -> Option<Arc<[u8]>> {
         if file < 0 {
@@ -2966,7 +3113,9 @@ impl EventAssets for SourceAssets {
     ) -> io::Result<Option<Arc<dyn lycoris_engine::bgm_service::BgmServicePort>>> {
         self.bgm_factory
             .as_mut()
-            .map(|factory| factory.service())
+            .map(|factory| {
+                factory.service_with_sound(self.source.as_ref(), self.voices_secondary.is_some())
+            })
             .transpose()
             .map(Option::flatten)
     }
@@ -3013,6 +3162,20 @@ impl EventAssets for SourceAssets {
             .map(|data| data.costs);
         self.technique_archive = Some(archive);
         costs.map(Some)
+    }
+
+    fn prepared_camp_technique_names(
+        &mut self,
+        character: u16,
+        style: u8,
+        weapon_class: u8,
+    ) -> io::Result<Option<Arc<[u8]>>> {
+        combat_source::cached_technique_names(
+            self.technique_archive.as_ref(),
+            character,
+            style,
+            weapon_class,
+        )
     }
 
     fn equipment_skill_effects(&mut self) -> io::Result<Option<Vec<[u32; 6]>>> {
@@ -3145,6 +3308,13 @@ impl EventAssets for SourceAssets {
         task_artifact::prepare(self.source.as_ref(), number)
     }
 
+    fn persistence_main_loop_identity(&self) -> Option<[u8; 32]> {
+        self.persistence_identity
+    }
+    fn native_video_main_loop_identity(&self) -> Option<[u8; 32]> {
+        self.native_video_identity
+    }
+
     fn packing_file_size(&mut self, file: u16) -> io::Result<Option<u64>> {
         if file == 0 {
             return Ok(Some(0));
@@ -3200,6 +3370,16 @@ impl EventAssets for SourceAssets {
                 self.build,
                 32 * 1024 * 1024,
             )?
+        } else if id == 0 && index == 1 {
+            // The resident talk/window page is the complete disc190 FIS,
+            // not member zero of an indexed texture pack. This is the same
+            // source used by the app's WindowFramePage and name plate.
+            let bytes = session_initializer::decode_parameter_file(
+                self.source.as_ref(),
+                DiskIndex(190),
+                32 * 1024 * 1024,
+            )?;
+            lycoris_formats::paf::TexturePageImage::new(bytes, 0, 32 * 1024 * 1024)?
         } else {
             crate::item_window::read_texture_page(
                 self.source.as_ref(),
@@ -3363,6 +3543,9 @@ impl EventAssets for SourceAssets {
         }
         if !self.map_vibration.contains_key(&map) {
             missing.push("background vibration root member7");
+        }
+        if !self.map_sound.contains_key(&map) {
+            missing.push("background sound root member9");
         }
         if !self.scene_cameras.contains_key(&map) {
             missing.push("FSS cameras");
@@ -3601,6 +3784,21 @@ impl EventAssets for SourceAssets {
         ))
     }
 
+    fn background_root_position_target(
+        &mut self,
+        map: u32,
+    ) -> io::Result<Option<lycoris_engine::world::background_vibration::RootPositionTarget>> {
+        let Some(table) = self.scene_cameras.get(&map) else {
+            return Ok(None);
+        };
+        match table.background_nodes.as_ref() {
+            Some(nodes) => nodes.root_position_target().map(Some),
+            None => Ok(Some(
+                lycoris_engine::world::background_vibration::RootPositionTarget::Missing,
+            )),
+        }
+    }
+
     fn camera_animation_track_exists(
         &mut self,
         map: u32,
@@ -3738,6 +3936,28 @@ impl EventAssets for SourceAssets {
             locals,
             euler,
             winds,
+        )
+    }
+
+    fn sample_map_wind_with_root(
+        &mut self,
+        pack: &lycoris_engine::world::world_wind::MapWindPack,
+        frame: Option<f32>,
+        day: f32,
+        locals: &mut Vec<lycoris_formats::ssf::TransformChannels>,
+        euler: &mut [f32; 3],
+        winds: &mut [lycoris_engine::world::world_wind::WorldWind],
+        root: Option<lycoris_engine::world::background_vibration::RootPosition>,
+    ) -> io::Result<()> {
+        world_wind::sample_with_position(
+            &mut self.map_wind_sampler,
+            pack,
+            frame,
+            day,
+            locals,
+            euler,
+            winds,
+            root.map(|root| (root.node, root.position)),
         )
     }
     fn field_action_present(
@@ -4167,6 +4387,9 @@ impl EventAssets for SourceAssets {
                     ground_effect: block[0x08] & 0x10 != 0,
                     ground_sound_flags: block[0x0B],
                     option_class: block[0x09] & 0x10 != 0,
+                    weight_index: ((u16::from_le_bytes([block[0x0A], block[0x0B]]) >> 6) & 15)
+                        as u8,
+                    effect_root_sync: block[0x0A] & 0x10 != 0,
                 },
             })
         });
@@ -4409,6 +4632,29 @@ impl EventAssets for SourceAssets {
 
     fn character_file_source_owned(&self) -> bool {
         true
+    }
+
+    fn prepared_character_file_alias(
+        &mut self,
+        character: u16,
+        kind: u8,
+        list: u16,
+    ) -> io::Result<Option<u16>> {
+        if self.build != GameBuild::Usa {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "combat character aliases require the qualified USA build",
+            ));
+        }
+        self.datacenter
+            .as_mut()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "character-file aliases were not prepared",
+                )
+            })?
+            .file_alias(u32::from(character), kind, list)
     }
 
     fn character_file_span(
@@ -5232,6 +5478,43 @@ impl EventAssets for SourceAssets {
         Ok(found)
     }
 
+    fn camera_scene_local_object(
+        &mut self,
+        map: Option<u32>,
+        selector: u8,
+        cut: u32,
+        target: bool,
+        frame: f32,
+    ) -> io::Result<Option<lycoris_engine::camera_runtime::SceneObject>> {
+        let Some(map) = map else { return Ok(None) };
+        let Some(name) = lycoris_assets::camera::requested_camera_name(u32::from(selector), cut)
+        else {
+            return Ok(None);
+        };
+        let table = self.scene_cameras.get(&map).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "camera local object needs a prepared scene table",
+            )
+        })?;
+        let sampled =
+            Self::decode_scene_cameras(&table.scene, table.animation.as_deref(), true, frame)?;
+        if target {
+            let mut target_name = [0; CAMERA_NAME_BYTES];
+            target_name[..name.len()].copy_from_slice(&name);
+            target_name[name.len()..name.len() + 6].copy_from_slice(b"Target");
+            Ok(sampled
+                .iter()
+                .find(|entry| entry.target_name == Some(target_name))
+                .and_then(|entry| entry.target_local_object))
+        } else {
+            Ok(sampled
+                .iter()
+                .find(|entry| scene_camera_name_equals(&entry.name, &name))
+                .and_then(|entry| entry.local_object))
+        }
+    }
+
     fn has_landscape(&mut self, map: u32) -> bool {
         matches!(self.landscape(map), Ok(Some(_)))
     }
@@ -5711,6 +5994,54 @@ impl EventAssets for SourceAssets {
         )
     }
 
+    fn sample_map_particles_with_root(
+        &mut self,
+        pack: &lycoris_engine::world::MapParticlePack,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+        locals: &mut Vec<lycoris_formats::ssf::TransformChannels>,
+        euler: &mut [f32; 3],
+        root: Option<lycoris_engine::world::background_vibration::RootPosition>,
+    ) -> io::Result<Vec<lycoris_engine::world::map_particles::ParticleFrame>> {
+        map_particles::sample_with_position(
+            &mut self.map_particle_sampler,
+            pack,
+            frame,
+            day,
+            objects,
+            locals,
+            euler,
+            root.map(|root| (root.node, root.position)),
+        )
+    }
+
+    fn sample_map_particles_with_camera(
+        &mut self,
+        pack: &lycoris_engine::world::MapParticlePack,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+        locals: &mut Vec<lycoris_formats::ssf::TransformChannels>,
+        euler: &mut [f32; 3],
+        root: Option<lycoris_engine::world::background_vibration::RootPosition>,
+        camera: Option<lycoris_engine::particles::frame::CameraFrame>,
+        active: &[bool],
+    ) -> io::Result<Vec<lycoris_engine::world::map_particles::ParticleFrame>> {
+        map_particles::sample_with_camera(
+            &mut self.map_particle_sampler,
+            pack,
+            frame,
+            day,
+            objects,
+            locals,
+            euler,
+            root.map(|root| (root.node, root.position)),
+            camera,
+            active,
+        )
+    }
+
     fn actor_particle_pack(
         &mut self,
         disk: DiskIndex,
@@ -5752,6 +6083,26 @@ impl EventAssets for SourceAssets {
         let answer = (!hierarchy.0.is_empty()).then(|| Arc::new(hierarchy));
         self.actor_node_trees.insert(key, answer.clone());
         Ok(answer)
+    }
+
+    fn actor_texture_database_layout(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<lycoris_engine::tail_effects::TextureDatabaseLayout>>> {
+        let key = (disk.0, selector);
+        if let Some(layout) = self.tail_texture_layouts.get(&key) {
+            return Ok(layout.clone());
+        }
+        let layout = self
+            .model_chain_for(disk, selector)?
+            .map(|bytes| {
+                lycoris_engine::tail_effects::TextureDatabaseLayout::from_package(Arc::from(bytes))
+            })
+            .transpose()?
+            .map(Arc::new);
+        self.tail_texture_layouts.insert(key, layout.clone());
+        Ok(layout)
     }
 
     fn actor_colour_layout(
@@ -6969,6 +7320,14 @@ mod script_file_readiness_tests;
 mod camera_walk_tests;
 
 #[cfg(test)]
+#[path = "../tests/unit/lib/combat_countdown_tests.rs"]
+mod combat_countdown_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/lib/camera_parent_tests.rs"]
+mod camera_parent_tests;
+
+#[cfg(test)]
 #[path = "../tests/unit/lib/character_pose_tests.rs"]
 mod character_pose_tests;
 
@@ -6983,3 +7342,7 @@ mod packing_member_consumer_tests;
 #[cfg(test)]
 #[path = "../tests/unit/lib/retained_clip_scope_tests.rs"]
 mod retained_clip_scope_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/lib/particle_camera_frame_tests.rs"]
+mod particle_camera_frame_tests;

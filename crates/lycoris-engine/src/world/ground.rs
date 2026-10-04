@@ -10,6 +10,7 @@ use super::{
         GroundSourceIdentity,
     },
 };
+use crate::movement::battle_floor::{BattleGroundQuery, BattleHeight};
 use crate::movement::{CrossSegment, GroundHit, GroundQuery};
 use std::io;
 
@@ -182,3 +183,80 @@ impl GroundQuery for AssetGround<'_> {
         Ok(())
     }
 }
+
+impl BattleGroundQuery for AssetGround<'_> {
+    fn battle_height(&mut self, point: [f32; 3]) -> io::Result<BattleHeight> {
+        // USA2730AC/2730C4 return the input Y before clearing Background's
+        // query cache when slot0 is disabled or its RLF pointer is null.
+        // LandscapeInfo2A7E50 still reads the preserved rejection/payload.
+        if self.qualified_absence {
+            let payload = self
+                .background_query
+                .as_ref()
+                .and_then(|state| state.payload)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Battle2 disabled/null GetHeight reads uninitialized native query cache",
+                    )
+                })?;
+            return Ok(if payload.accepted() {
+                BattleHeight {
+                    height: point[1],
+                    accepted: true,
+                    payload: payload.words_1430_145f,
+                }
+            } else {
+                BattleHeight::MISS
+            });
+        }
+        if let Some(full) = self.assets.native_ground_height(self.map, point)? {
+            if let Some(state) = &mut self.background_query {
+                state.apply(full.cache_write, full.source);
+            }
+            let hit = match full.cache_write {
+                BackgroundWrite::Replace(payload) if payload.accepted() => BattleHeight {
+                    height: full.height,
+                    accepted: true,
+                    payload: payload.words_1430_145f,
+                },
+                BackgroundWrite::Replace(_) => BattleHeight::MISS,
+                BackgroundWrite::Preserve => {
+                    let payload = self.background_query.as_ref().and_then(|state| state.payload)
+                        .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported,
+                            "Battle2 preserved GetHeight reads uninitialized native query cache"))?;
+                    if payload.accepted() {
+                        BattleHeight {
+                            height: full.height,
+                            accepted: true,
+                            payload: payload.words_1430_145f,
+                        }
+                    } else {
+                        BattleHeight::MISS
+                    }
+                }
+            };
+            if hit.accepted {
+                self.height_hits = self.height_hits.saturating_add(1);
+            } else {
+                self.height_misses = self.height_misses.saturating_add(1);
+            }
+            return Ok(hit);
+        }
+        if !self.landscape {
+            self.absent_cross()?;
+            self.height_misses = self.height_misses.saturating_add(1);
+            return Ok(BattleHeight::MISS);
+        }
+        // Battle2 copies all48 bytes into two persistent recovery snapshots.
+        // A legacy three-word GroundHit cannot qualify the other nine words.
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Battle2 terrain requires a prepared native twelve-word height result",
+        ))
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/ground/battle_floor.rs"]
+mod battle_floor_tests;

@@ -18,6 +18,9 @@ fn retained_transform_survives_no_store_cache_and_checkpoint() -> io::Result<()>
     let actor = world.actors.get_mut(id).unwrap();
     actor.animation.colours = Some(ModelColourState::new(Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name,
             name_hash: 0,
             object,
@@ -114,6 +117,9 @@ fn colour_owner_publishes_without_sample_and_restores() -> io::Result<()> {
     };
     let mut state = ModelColourState::new(Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             object,
             name,
             name_hash: 397,
@@ -167,6 +173,9 @@ fn bitwise_cache_fixture() -> io::Result<(World, ActorId)> {
     let actor = world.actors.get_mut(id).unwrap();
     actor.animation.colours = Some(ModelColourState::new(Arc::new(ColourModelLayout {
         nodes: vec![ColourModelNode {
+            source_node_type: 1,
+            source_group_shadow_volume: false,
+            render_flags: 0,
             name,
             name_hash: 0,
             object,

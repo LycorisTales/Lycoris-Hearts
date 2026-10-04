@@ -1,6 +1,118 @@
 use super::{LOADING_BIT_BACKGROUND, LOADING_BITS, LoadingWaits, loading_bit};
 
 #[test]
+fn global_primitive_and_dialogue_queues_are_queried_outside_battle() {
+    let mut world =
+        crate::world::World::new_session(lycoris_core::GameBuild::Usa, Default::default());
+    assert!(!world.battle.active());
+    assert!(!super::dialogue_loading(&world));
+    assert!(!super::textures_loading(&world));
+    assert!(!super::pafs_loading(&world));
+    world.application.request_talk_primitive();
+    assert!(
+        super::dialogue_loading(&world),
+        "CTalk(-1) includes actual PAF3"
+    );
+    assert!(super::pafs_loading(&world));
+    world.application.invalidate_talk_primitive();
+    world.battle.sources.pafs.insert(3, 2);
+    world
+        .battle
+        .sources
+        .textures
+        .insert(8, (0, 28, 0xffff, false));
+    world.battle.sources.ready_pafs.insert(99);
+    world.battle.sources.ready_textures.insert(99);
+    assert!(super::dialogue_loading(&world));
+    assert!(
+        super::pafs_loading(&world),
+        "unrelated ready row does not complete requested PAF"
+    );
+    assert!(super::textures_loading(&world));
+    world.battle.sources.ready_pafs.insert(3);
+    world.battle.sources.ready_textures.insert(8);
+    assert!(!super::dialogue_loading(&world));
+    assert!(!super::pafs_loading(&world));
+    assert!(!super::textures_loading(&world));
+}
+
+#[test]
+fn animation_attachment_mask_includes_all_eight_slots_but_not_model_or_action() {
+    let mut world =
+        crate::world::World::new_session(lycoris_core::GameBuild::Usa, Default::default());
+    let crate::actors::CreateOutcome::Created(actor) = world.actors.create(1, 0, None, 0).unwrap()
+    else {
+        panic!("actor required");
+    };
+    for slot in 0..8 {
+        world.actors.get_mut(actor).unwrap().shared_model_load = Some(1 << (slot + 2));
+        assert!(super::animations_loading(&world), "slot{slot}");
+    }
+    for flags in [0, 1, 2, 0x0400, 0x0800, 0xfc00] {
+        world.actors.get_mut(actor).unwrap().shared_model_load = Some(flags);
+        assert!(!super::animations_loading(&world), "flags{flags:#x}");
+    }
+}
+
+#[test]
+fn animation_loading_checks_linked_equipment_by_identity_with_full_load_mask() {
+    let mut world =
+        crate::world::World::new_session(lycoris_core::GameBuild::Usa, Default::default());
+    let crate::actors::CreateOutcome::Created(equipment) =
+        world.actors.create(2001, (304 << 8) | 7, None, 0).unwrap()
+    else {
+        panic!("equipment required");
+    };
+    world.actors.get_mut(equipment).unwrap().shared_model_load = Some(1);
+    assert!(!super::animations_loading(&world), "no live person owner");
+    let crate::actors::CreateOutcome::Created(person) =
+        world.actors.create(304, 23, None, 0).unwrap()
+    else {
+        panic!("person required");
+    };
+    assert!(world.actors.get(equipment).unwrap().attachment.is_none());
+    for flags in [1, 2, 0x200] {
+        world.actors.get_mut(equipment).unwrap().shared_model_load = Some(flags);
+        assert!(super::animations_loading(&world), "linked flags{flags:#x}");
+    }
+    world.actors.get_mut(equipment).unwrap().shared_model_load = Some(1);
+    world.actors.get_mut(equipment).unwrap().packed = (305 << 8) | 7;
+    assert!(!super::animations_loading(&world), "different packed owner");
+    world.actors.get_mut(person).unwrap().number = 305;
+    assert!(
+        !super::animations_loading(&world),
+        "305 is outside person range"
+    );
+    world.actors.get_mut(person).unwrap().number = 304;
+    world.actors.get_mut(equipment).unwrap().packed = (304 << 8) | 255;
+    assert!(
+        super::animations_loading(&world),
+        "low identity byte is ignored"
+    );
+    world.actors.get_mut(equipment).unwrap().shared_model_load = Some(0x400);
+    assert!(!super::animations_loading(&world), "load mask ends at03FF");
+    let action = crate::world::action_files::ActionBinding {
+        key: crate::character_files::CharacterFileKey::action(2001, 1),
+        pending: true,
+    };
+    world.action_bindings.insert(person, action);
+    assert!(
+        !super::animations_loading(&world),
+        "person action alone is excluded"
+    );
+    world.action_bindings.insert(equipment, action);
+    assert!(
+        super::animations_loading(&world),
+        "linked action bit1 holds"
+    );
+    world.action_bindings.get_mut(&equipment).unwrap().pending = false;
+    assert!(
+        !super::animations_loading(&world),
+        "action attachment completed"
+    );
+}
+
+#[test]
 fn loading_bits_name_subsystems_and_reserved_entries() {
     assert_eq!(LOADING_BITS.len(), 16);
     assert_eq!(loading_bit(LOADING_BIT_BACKGROUND), "background");

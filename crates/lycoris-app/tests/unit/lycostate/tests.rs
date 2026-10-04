@@ -83,9 +83,13 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
             }),
             pad: None,
             dissolve_capture: None,
+            battle_capture: None,
             wide_display: None,
             dialogue_mode: Some(lycoris_engine::game_state::DialogueMode::TextOnly),
+            sound_output: Some(1),
+            battle_camera_homing: Some(true),
             settings_completion: Some(lycoris_engine::world::game_mode::CampSettingsCompletion {
+                battle_camera_homing: Some(true),
                 vibration: Some(lycoris_engine::world::game_mode::NativeVibrationOption {
                     enabled: true,
                     confirmation: false,
@@ -98,6 +102,7 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
             }),
             window_inputs: Vec::new(),
             save_load_events: Vec::new(),
+            title_after_reset: Some(false),
             prepare_normal_save: true,
             native_save: Some(lycoris_engine::normal_save_native::NativeSaveRequest {
                 slot: 99,
@@ -135,6 +140,7 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
         },
         launch: LaunchDto {
             dialogue_mode: 2,
+            sound_output: 3,
             file: 650,
             script: 1,
             mode: 1,
@@ -178,6 +184,7 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
     assert_eq!(restored.transcript()?, transcript);
     assert_eq!(restored.media(), &serde_json::json!({"frame": 12}));
     assert_eq!(restored.launch.dialogue_mode, 2);
+    assert_eq!(restored.launch.sound_output, 3);
     assert_eq!(
         restored.launch.primary_voice_source,
         state.launch.primary_voice_source
@@ -189,9 +196,20 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
         io::ErrorKind::InvalidData
     );
 
+    let mut malformed_sound = BoundaryDto::from(transcript.boundaries[0].clone());
+    malformed_sound.sound_output = Some(4);
+    assert_eq!(
+        ReplayBoundary::try_from(malformed_sound)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert!(decode_sound_output(4).is_err());
+
     let mut legacy_json = serde_json::to_value(&state).map_err(io::Error::other)?;
     if let Some(launch) = legacy_json.get_mut("launch").and_then(Value::as_object_mut) {
         launch.remove("dialogue_mode");
+        launch.remove("sound_output");
         launch.remove("primary_voice_source");
     }
     legacy_json
@@ -219,14 +237,23 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
         .map(|boundary| {
             boundary.remove("prepare_normal_save");
             boundary.remove("dialogue_mode");
+            boundary.remove("sound_output");
             boundary.remove("settings_completion");
+            boundary.remove("title_after_reset");
         });
     let legacy: LycoState = serde_json::from_value(legacy_json).map_err(io::Error::other)?;
     assert_eq!(legacy.transcript()?.initial_playtime, None);
     assert!(!legacy.transcript()?.boundaries[0].prepare_normal_save);
     assert_eq!(legacy.launch.dialogue_mode, 0);
+    assert_eq!(legacy.launch.sound_output, 0);
+    assert!(legacy.transcript()?.boundaries[0].sound_output.is_none());
     assert!(legacy.launch.primary_voice_source.is_none());
     assert!(legacy.transcript()?.boundaries[0].dialogue_mode.is_none());
+    assert!(
+        legacy.transcript()?.boundaries[0]
+            .title_after_reset
+            .is_none()
+    );
     assert!(
         legacy.transcript()?.boundaries[0]
             .settings_completion

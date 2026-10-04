@@ -22,7 +22,6 @@ pub fn command_gap(command: &DecodedCommand) -> Option<(&'static str, &'static s
         0x45 if (arg >> 3) & 3 == 2 => Some(("CB04", "default-name background speed")),
         0x46 | 0x4b if arg & 3 == 2 => Some(("CB04", "default-name background animation")),
         0x47 if (arg >> 6) & 3 == 2 => Some(("CB04", "default-name background visibility")),
-        0x4a => Some(("CB10b", "background vibration setter/clear")),
         // Flag 1 is a native no-store form. Only 2/4/8 have confirmed writes.
         0x4c if word0 & 0x0e != 0 => Some(("CB10c", "background/application field store")),
         0x4d => {
@@ -42,9 +41,12 @@ pub fn command_gap(command: &DecodedCommand) -> Option<(&'static str, &'static s
                 None
             }
         }
-        0x57 if arg & 3 != 0 => Some(("CB02", "camera/target vibration request")),
         0x67 if arg >> 4 == 2 => Some(("CB06", "battle-in fade")),
-        0x68 if arg & 2 != 0 => Some(("CB10d", "CPersistence render owner")),
+        0x68 if arg & 2 != 0
+            && !crate::world::global_visual::command_persistence_is_noop(command) =>
+        {
+            Some(("CB10d", "CPersistence render owner"))
+        }
         0x68 if arg & 1 != 0 => Some((
             "CB10d",
             "native AA video admission and retained display history",
@@ -89,6 +91,15 @@ pub fn command_gap_in_world(
 ) -> Option<(&'static str, &'static str)> {
     if command.opcode == 0x67 {
         let first = command.operands.first().copied()?;
+        if command.argument >> 4 == 2
+            && world.build == lycoris_core::GameBuild::Usa
+            && world.global_visual.native_dimensions().is_some()
+        {
+            // USA2D7FB0 forwards flags/duration to the concrete BattleIn
+            // owner. Native display dimensions are admitted by main-loop
+            // source proof; an unqualified provider keeps the catalogue gap.
+            return None;
+        }
         if command.argument >> 4 == 0
             && first & 0x0004_0000 == 0
             && first >> 28 == 15
@@ -109,28 +120,51 @@ pub fn command_gap_in_world(
     if matches!(command.opcode, 0x1f | 0x18) {
         return None;
     }
-    if command.opcode == 0x0a && world.map.transition.is_some() {
-        return None;
+    if command.opcode == 0x0a {
+        let mode = command.argument & 0x3f;
+        if matches!(mode, 3..=5) || (mode == 1 && world.battle.active()) {
+            // Camp and Reset1 have concrete stateful owners. Battle's
+            // authored Mode1 request owns its FieldProc return as well.
+            // Those consumers qualify the application/background and take
+            // native rejection paths; a catalogue warning cannot preempt them.
+            return None;
+        }
+        if world.map.transition.is_some() {
+            return None;
+        }
     }
     if command.opcode == 0x4c {
         return None; // The 4C owner checks raw-pointer admission and selected actual consumers.
     }
-    if command.opcode == 0x68 && command.argument & 3 == 0 {
-        return None; // Both native mutation selectors are clear.
+    if command.opcode == 0x68
+        && command.argument & 1 == 0
+        && (command.argument & 2 == 0
+            || crate::world::global_visual::command_persistence_is_noop(command)
+            || (world.build == lycoris_core::GameBuild::Usa
+                && world
+                    .global_visual
+                    .persistence_command_is_qualified(command)))
+    {
+        return None; // No AA write; CPP selectors require their separate owner.
     }
     if command.opcode == 0x68
-        && command.argument & 3 == 1
+        && command.argument & 1 != 0
+        && (command.argument & 2 == 0
+            || crate::world::global_visual::command_persistence_is_noop(command)
+            || world
+                .global_visual
+                .persistence_command_is_qualified(command))
         && world.build == lycoris_core::GameBuild::Usa
-        && world.global_visual.source_qualified_video()
+        && world.global_visual.source_qualified_aa()
         && command.operands.len() >= 2
         && world.global_visual.config.is_some_and(|config| {
             crate::world::global_visual::CopyPlan::compile(config, command.operands[0], 1, 0)
                 .is_ok()
         })
     {
-        // Only the exact source-qualified ordinary provider has the FIFO,
-        // native S/H consumer and drained restore. CPersistence and other
-        // coefficient/configuration domains retain their separate refusal.
+        // The source-qualified compiler is consumed either by progressive
+        // host AA or the explicitly opted-in native S/H reference owner.
+        // Coefficient/configuration domains and CPP controls remain validated.
         return None;
     }
     if command.opcode == 0x6a {
@@ -144,11 +178,8 @@ pub fn command_gap_in_world(
     }
     let actor_form = match command.opcode {
         0x24 => command_gap(command),
-        0x2a => match (command.argument >> 4) & 0x0f {
-            4 => Some(("AM02", "unowned connect controller")),
-            _ => None,
-        },
-        // Command2A/7 and A0/1,/4,/5 have ordered Fall consumers. Their
+        0x2a => None, // Ordered Move/Connect/Fall owners check their actual dependencies.
+        // Command2A/4,/7 and A0/1,/4,/5 have ordered consumers. Their
         // actual Move/Collision/parent/flag/query dependencies are checked
         // there, including private animation SCR_DATA callers. A stateless
         // actor-present guard must not preempt their native early returns.
@@ -205,7 +236,11 @@ pub fn known_native_noop(command: &DecodedCommand) -> bool {
             .operands
             .first()
             .is_some_and(|word| word & 0x0e == 0),
-        0x68 => command.argument & 3 == 0,
+        0x68 => {
+            command.argument & 1 == 0
+                && (command.argument & 2 == 0
+                    || crate::world::global_visual::command_persistence_is_noop(command))
+        }
         _ => false,
     }
 }

@@ -447,7 +447,9 @@ fn command_c5_writes_the_day_and_arms_the_transition() -> io::Result<()> {
         selected: 1,
         ..WorldClock::default()
     });
+    world.application.flags_174 = 0xf3;
     apply(&mut world, &command(0xc5, 1, &[0x0003_ffff]))?;
+    assert_eq!(world.application.flags_174, 0xff);
     let parts = TimeParts::split(world.map.world_clock.counters[0]);
     assert_eq!(
         (parts.day, parts.hour, parts.minute, parts.second),
@@ -463,11 +465,13 @@ fn command_c5_writes_the_day_and_arms_the_transition() -> io::Result<()> {
     assert_eq!(decoded.transition_mode, 1);
     let before = world.map.world_clock.counters;
     apply(&mut world, &command(0xc5, 0, &[0x0000_0a07]))?;
+    assert_eq!(world.application.flags_174, 0xf7);
     assert_eq!(world.map.world_clock.counters, before);
     // 0xFFFF keeps the clock's own day, so `day - 1` steps one day back.
     let decoded = command_c5(&command(0xc5, 2, &[0xffff_ffff]))?;
     assert_eq!(decoded.day, Some(DayArgument::Current));
     apply(&mut world, &command(0xc5, 2, &[0xffff_ffff]))?;
+    assert_eq!(world.application.flags_174, 0xfb);
     assert_eq!(TimeParts::split(world.map.world_clock.counters[0]).day, 1);
     assert!(
         world
