@@ -1154,3 +1154,152 @@ fn actual_usa_flee_announce_text_is_centered_after_reflection() -> io::Result<()
     }
     Ok(())
 }
+
+/// Uses the actual one-shot USA PAF; rewards are constructed to reach a single
+/// level reveal. No GPU, wall-clock delay, or guessed effect lifetime is used.
+#[test]
+#[ignore = "requires actual USA LYCORIS_GAME_SOURCE"]
+fn actual_usa_level_growth_stays_hidden_after_its_authored_last_frame() -> io::Result<()> {
+    let path = PathBuf::from(
+        std::env::var_os("LYCORIS_GAME_SOURCE")
+            .or_else(|| std::env::var_os("LYCORIS_GAME_PATH"))
+            .ok_or_else(|| io::Error::other("LYCORIS_GAME_SOURCE USA source is required"))?,
+    );
+    let (mut assets, build, _) = SourceAssets::open(&path)?;
+    assert_eq!(build, GameBuild::Usa);
+    let tables = assets
+        .prepare_battle_tables()?
+        .ok_or_else(|| invalid("battle tables absent"))?;
+    let archive = assets
+        .script_paf(4)?
+        .ok_or_else(|| invalid("USA battle PAF4 absent"))?;
+    let growth = archive
+        .member(0xd2, &paf::Limits::default())?
+        .ok_or_else(|| invalid("USA growth PAF4/0xD2 absent"))?;
+    assert_eq!(
+        (growth.attribute, growth.duration, growth.primitive_count),
+        (0, 37, 1)
+    );
+    assert_eq!(growth.blocks.last().map(|block| block.timestamp), Some(36));
+    drop(assets);
+    let mut thresholds = [0; 100];
+    thresholds[1] = 100;
+    thresholds[2] = 250;
+    let facts = ResultsWindowFacts {
+        experience: 100,
+        characters: vec![ResultCharacter {
+            character: 1,
+            actor: Some(ActorId {
+                index: 0,
+                generation: 1,
+            }),
+            name: "Jack".encode_utf16().collect(),
+            variant: 0,
+            level: 2,
+            stats: [120, 12, 22, 32, 44],
+            hp_cap: 9999,
+            experience: 100,
+            hp: 73,
+            ailment: 0,
+            controlled_hero: true,
+            party_leader: true,
+            next_experience: thresholds,
+            reflection: Some(ReflectionRecord {
+                character: 1,
+                initial_stats: [100, 10, 20, 30, 40],
+                levels: vec![LevelGrowth {
+                    level: 2,
+                    growth: [20, 2, 2, 2, 4],
+                }],
+                initial_level: 1,
+                initial_experience: 0,
+                final_level: 2,
+                final_experience: 100,
+            }),
+        }],
+        ..Default::default()
+    };
+    for wide in [false, true] {
+        let mut host = NativeHost {
+            archive: archive.clone(),
+            wide,
+            rows: Vec::new(),
+            status: BTreeMap::from([(1, (true, 73, 0))]),
+            requested: BTreeSet::new(),
+        };
+        let mut manager = ResultsWindowManager::default();
+        manager.admit(tables.results_window_native.clone(), BTreeMap::new())?;
+        manager.admit_ailment_icons(tables.battle_window_native.clone())?;
+        manager.frame_in(facts.clone(), 0, 1.0, &mut host)?;
+        manager.shown = true;
+        for _ in 0..500 {
+            if manager
+                .frames()
+                .iter()
+                .any(|frame| matches!(frame.panel, ResultsPanel::Growth(0, _)))
+            {
+                break;
+            }
+            tick(&mut manager, &mut host, 0)?;
+        }
+        let first: Vec<_> = manager
+            .frames()
+            .into_iter()
+            .filter(|frame| matches!(frame.panel, ResultsPanel::Growth(0, _)))
+            .collect();
+        assert_eq!(
+            first.len(),
+            6,
+            "USA stat reveal did not create six growth windows"
+        );
+        let mut anchors = BTreeMap::new();
+        for frame in &first {
+            let pose = frame.pose.evaluate(0.0, [0; 2]);
+            assert!(!pose.primitives[0].hidden(0));
+            assert_ne!(pose.primitives[0].position, Some([0; 2]));
+            anchors.insert(frame.panel, pose.primitives[0].position);
+        }
+        for age in 1..=70 {
+            tick(&mut manager, &mut host, 0)?;
+            let frames: Vec<_> = manager
+                .frames()
+                .into_iter()
+                .filter(|frame| matches!(frame.panel, ResultsPanel::Growth(0, _)))
+                .collect();
+            if age < 36 {
+                assert_eq!(frames.len(), 6, "growth retired before its authored hide");
+            }
+            for frame in frames {
+                let pose = frame.pose.evaluate(0.0, [0; 2]);
+                // Both absolute position keys (0 and33) are [0,0] in D2.
+                // Every visible frame must therefore retain its stat anchor.
+                assert_eq!(
+                    pose.primitives[0].position, anchors[&frame.panel],
+                    "growth lost its native sequence offset: wide={wide} age={age} panel={:?}",
+                    frame.panel
+                );
+                if age < 36 {
+                    assert!(
+                        !pose.primitives[0].hidden(0),
+                        "growth hid before its authored frame36: wide={wide} age={age} panel={:?}",
+                        frame.panel
+                    );
+                } else {
+                    assert!(
+                        pose.primitives.iter().all(|primitive| primitive.hidden(0)),
+                        "growth reappeared after authored hide: wide={wide} age={age} panel={:?} pose={:?}",
+                        frame.panel,
+                        pose.primitives
+                    );
+                }
+            }
+        }
+        assert!(
+            manager
+                .frames()
+                .iter()
+                .all(|frame| !matches!(frame.panel, ResultsPanel::Growth(0, _)))
+        );
+    }
+    Ok(())
+}

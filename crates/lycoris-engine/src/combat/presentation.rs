@@ -2081,6 +2081,8 @@ pub struct BattleVoltyDamage {
     pub window: BattlePafWindow,
     pub total: u16,
     pub style: u8,
+    /// Native CCampNumberObject helpers are absent until CountUp calls Update.
+    pub numbers_initialized: bool,
     pub visible: bool,
     pub exit_requested: bool,
     pub exiting: bool,
@@ -2131,6 +2133,7 @@ impl BattleVoltyDamage {
             window,
             total: parameter.amount.min(9999),
             style: parameter.style,
+            numbers_initialized: false,
             visible: true,
             exit_requested: false,
             exiting: false,
@@ -2140,6 +2143,9 @@ impl BattleVoltyDamage {
         // The native write is halfword-sized before its comparison/clamp.
         self.total = self.total.wrapping_add(parameter.amount).min(9999);
         self.style = parameter.style % 3;
+        // Init3F0290 only starts PAF110. CountUp3F0248 is the first
+        // Update/SetNumber call; ordinary Run refreshes existing helpers.
+        self.numbers_initialized = true;
         if let Some(primitive) = self.window.primitive_mut(8) {
             primitive.masked_word &= !0x8000_0000;
             primitive.masked_word_written = true;
@@ -2150,15 +2156,16 @@ impl BattleVoltyDamage {
     }
     pub fn frame(&self) -> BattlePrimitiveFrame {
         let mut primitives = self.window.primitives().to_vec();
-        // GetNumTexInfo3EFBA0: slot18, U0/V200, glyph40x64, PSMT4HL,
+        // GetNumTexInfo3EFBA0: slot18, U0/V0, glyph40x64, PSMT4HL,
         // selector1; MakeTexturePage installs TCC1/TFX0.
         let palette = [None, Some(0x0023_46AF), Some(0x008C_8C8C)];
         for (index, glyph) in primitives.iter_mut().take(8).enumerate() {
             let place = [1, 10, 100, 1000][index % 4];
-            let show = place == 1 || u32::from(self.total) >= place;
+            let show = self.numbers_initialized && (place == 1 || u32::from(self.total) >= place);
             let digit = (u32::from(self.total) / place) % 10;
             let base = &self.window.primitives()[index];
-            glyph.source_uv = Some([(digit * 40) as u16, 200]);
+            // Descriptor+4 is digit V; +6=200 is the separator U.
+            glyph.source_uv = Some([(digit * 40) as u16, 0]);
             glyph.size = Some([40, 64]);
             glyph.texture_page = Some(0x0011_2418);
             glyph.masked_word |= 0x5000_0000;
@@ -2193,6 +2200,7 @@ impl BattleVoltyDamage {
     fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
         fold(u32::from(self.total));
         fold(u32::from(self.style));
+        fold(u32::from(self.numbers_initialized));
         fold(u32::from(self.visible));
         fold(u32::from(self.exit_requested));
         fold(u32::from(self.exiting));

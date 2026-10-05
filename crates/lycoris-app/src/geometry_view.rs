@@ -8,6 +8,8 @@
 //! unchanged so the capture path, the GPU checks and the viewport keep working.
 use egui_wgpu::wgpu;
 use std::io;
+#[path = "gpu_timing.rs"]
+pub(crate) mod gpu_timing;
 
 #[cfg(test)]
 #[path = "../tests/unit/scene_bundle_gpu_tests.rs"]
@@ -516,6 +518,7 @@ pub struct GeometryView {
     shadow_bindings: std::cell::RefCell<crate::shadow_pass::SceneBindCache>,
     /// Per-component shadow-pass timing, off unless `LYCORIS_SHADOW_TIMING` is.
     shadow_timing: std::cell::RefCell<ShadowTimingLog>,
+    gpu_timing: std::cell::RefCell<gpu_timing::GpuTiming>,
     /// What the last encoded frame's volumes were scissored to and which batch
     /// each landed in. Written by [`GeometryView::batch_volumes`] and read back
     /// by the callers that report the pass, so a shadow that prepares a volume
@@ -1000,11 +1003,82 @@ impl GeometryView {
         lights: Option<&crate::materials::LightBindings>,
         prepared: Option<&crate::scene_pass::PreparedSceneContent>,
     ) -> io::Result<Self> {
+        Self::new_with_scene_content_impl(
+            device, queue, None, packages, live, target, options, lights, prepared,
+        )
+    }
+
+    pub(crate) fn new_with_scene_owned(
+        owner: &crate::scene_pass::ordered_alpha_admission::Owner,
+        packages: &[crate::scene_pass::ScenePackage<'_>],
+        target: CaptureTarget,
+        options: crate::scene_pass::SceneOptions,
+        lights: Option<&crate::materials::LightBindings>,
+    ) -> io::Result<Self> {
+        Self::new_with_scene_content_owned(owner, packages, &[], target, options, lights, None)
+    }
+
+    pub(crate) fn new_with_live_scene_owned(
+        owner: &crate::scene_pass::ordered_alpha_admission::Owner,
+        packages: &[crate::scene_pass::ScenePackage<'_>],
+        live: &[Option<crate::scene_pass::LivePlacement<'_>>],
+        target: CaptureTarget,
+        options: crate::scene_pass::SceneOptions,
+        lights: Option<&crate::materials::LightBindings>,
+    ) -> io::Result<Self> {
+        Self::new_with_scene_content_owned(owner, packages, live, target, options, lights, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_scene_content_owned(
+        owner: &crate::scene_pass::ordered_alpha_admission::Owner,
+        packages: &[crate::scene_pass::ScenePackage<'_>],
+        live: &[Option<crate::scene_pass::LivePlacement<'_>>],
+        target: CaptureTarget,
+        options: crate::scene_pass::SceneOptions,
+        lights: Option<&crate::materials::LightBindings>,
+        prepared: Option<&crate::scene_pass::PreparedSceneContent>,
+    ) -> io::Result<Self> {
+        Self::new_with_scene_content_impl(
+            owner.device(),
+            owner.queue(),
+            Some(owner),
+            packages,
+            live,
+            target,
+            options,
+            lights,
+            prepared,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_scene_content_impl(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        admission: Option<&crate::scene_pass::ordered_alpha_admission::Owner>,
+        packages: &[crate::scene_pass::ScenePackage<'_>],
+        live: &[Option<crate::scene_pass::LivePlacement<'_>>],
+        target: CaptureTarget,
+        options: crate::scene_pass::SceneOptions,
+        lights: Option<&crate::materials::LightBindings>,
+        prepared: Option<&crate::scene_pass::PreparedSceneContent>,
+    ) -> io::Result<Self> {
         target.validate()?;
         // With no live actor the plain entry point is taken, so a scene that
         // has always been built this way still goes through exactly the call
         // it did before.
-        let scene = if let Some(prepared) = prepared {
+        let scene = if let Some(owner) = admission {
+            crate::scene_pass::ScenePass::build_scene_content_owned(
+                owner,
+                packages,
+                live,
+                target.sample_count,
+                options,
+                lights,
+                prepared,
+            )?
+        } else if let Some(prepared) = prepared {
             crate::scene_pass::ScenePass::build_scene_content(
                 device,
                 queue,
@@ -1137,6 +1211,7 @@ impl GeometryView {
             shadow_volume,
             shadow_bindings: std::cell::RefCell::default(),
             shadow_timing: std::cell::RefCell::default(),
+            gpu_timing: std::cell::RefCell::default(),
             shadow_batch_rows: std::cell::RefCell::default(),
             shadow_volumes,
             wave_filter: std::cell::RefCell::new(None),
@@ -1419,7 +1494,20 @@ impl GeometryView {
                     .ok_or_else(|| io::Error::other("single-sample blend source absent"))?,
             )
         };
-        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut encoder =
+            crate::scene_pass::encoder::OrderedSceneEncoder::new(device, "scene_main");
+        let mut gpu_sample = self.gpu_timing.borrow_mut().begin(
+            device,
+            queue,
+            &mut encoder,
+            "scene_main",
+            None,
+            [
+                self.target.width,
+                self.target.height,
+                self.target.sample_count,
+            ],
+        );
         let submissions = self.scene.resolve_point().1;
         let first_end = if let Some(order) = &filter_order {
             if split {
@@ -1705,19 +1793,37 @@ impl GeometryView {
         if filter_before_bustup {
             let continuation =
                 multisampled.then_some(if slot == 0 { msaa_view } else { shadow_view });
-            let world = encoder.finish();
+            self.gpu_timing.borrow_mut().end(&mut encoder, gpu_sample);
+            let world = encoder.finish()?;
             if crate::dof_pass::coalesce_submit_by_environment() {
                 // Finish and submit world + DoF before portrait preparation:
                 // later portrait writes must not replace scene resources that
                 // either recorded command buffer observes.
-                self.run_depth_of_field(device, queue, request, continuation, Some(world))?;
+                self.run_depth_of_field(
+                    device,
+                    queue,
+                    request,
+                    continuation,
+                    Some(crate::scene_pass::encoder::single(world)?),
+                )?;
             } else {
-                queue.submit([world]);
+                queue.submit(world);
                 self.run_depth_of_field(device, queue, request, continuation, None)?;
             }
-            encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("portrait after world depth of field"),
-            });
+            encoder =
+                crate::scene_pass::encoder::OrderedSceneEncoder::new(device, "scene_portrait");
+            gpu_sample = self.gpu_timing.borrow_mut().begin(
+                device,
+                queue,
+                &mut encoder,
+                "scene_portrait",
+                None,
+                [
+                    self.target.width,
+                    self.target.height,
+                    self.target.sample_count,
+                ],
+            );
         }
 
         for (portrait_index, draw) in bustups.into_iter().flatten().enumerate() {
@@ -1769,7 +1875,8 @@ impl GeometryView {
             scene_cost.record = now.duration_since(start).as_secs_f64() * 1000.0;
             now
         });
-        let command = encoder.finish();
+        self.gpu_timing.borrow_mut().end(&mut encoder, gpu_sample);
+        let command = encoder.finish()?;
         let submit_started = finish_started.map(|start| {
             let now = std::time::Instant::now();
             scene_cost.finish = now.duration_since(start).as_secs_f64() * 1000.0;
@@ -1778,9 +1885,15 @@ impl GeometryView {
         let coalesce_dof =
             !filter_before_bustup && crate::dof_pass::coalesce_submit_by_environment();
         if coalesce_dof {
-            self.run_depth_of_field(device, queue, request, None, Some(command))?;
+            self.run_depth_of_field(
+                device,
+                queue,
+                request,
+                None,
+                Some(crate::scene_pass::encoder::single(command)?),
+            )?;
         } else {
-            queue.submit([command]);
+            queue.submit(command);
         }
         if let Some(start) = submit_started {
             scene_cost.submit = start.elapsed().as_secs_f64() * 1000.0;
@@ -1824,6 +1937,7 @@ impl GeometryView {
         if !filter_before_bustup && !coalesce_dof {
             self.run_depth_of_field(device, queue, request, None, None)?;
         }
+        self.scene.finish_alpha_input_probe();
         // Summarization is outside both the scene phases and historical shadow
         // timers. The outer caller still observes this diagnostic overhead.
         if scene_started.is_some() {

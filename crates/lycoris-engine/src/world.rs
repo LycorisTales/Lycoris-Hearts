@@ -3510,8 +3510,10 @@ impl World {
             .windows
             .fold_pad_digest(|word| ownership.update(&word.to_le_bytes()));
         if let Some(work) = &self.bgm_work {
-            ownership.update(b"native-bgm-work-v1\0");
-            work.fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+            ownership.update(b"native-bgm-work-v2\0");
+            // The BGS2 cut freshly hashes every work word into a typed runtime
+            // fingerprint. Asset and file checksums remain SHA-256.
+            ownership.update_words_le(|word| work.fold_digest(word));
         }
         ownership.update(b"native-rail-state-v1\0");
         self.camera_system

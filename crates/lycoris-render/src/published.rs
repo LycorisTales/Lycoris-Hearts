@@ -239,6 +239,27 @@ pub fn write_published(
         node.scale_axis = [None; 3];
     }
 
+    // SetVisibility retains object+200. SetValues2201C8..D4 can skip its
+    // apply-once channel while Renderer::Run219160 still reads that object.
+    // Keep the authored gate policy: publishing a retained value does not
+    // enable visibility gating on an object whose native gate is disabled.
+    for row in published.tracks.object_visibilities() {
+        if row.object.tree_offset != tree_offset {
+            continue;
+        }
+        let source = tree
+            .nodes
+            .get(row.object.node)
+            .ok_or_else(|| invalid("retained visibility node outside tree"))?;
+        let actual = source.name.unwrap_or(&[]);
+        if !(0..TRACK_NAME_BYTES).all(|i| actual.get(i).copied().unwrap_or(0) == row.name[i]) {
+            return Err(invalid("retained visibility node identity mismatch"));
+        }
+        pose.node_mut(row.object.node)
+            .ok_or_else(|| invalid("retained visibility pose node outside tree"))?
+            .visibility = Some(row.value);
+    }
+
     // A sparse/apply-once SAF sample can have no RGBA row while the native
     // IDOM object still owns its previous +40 colour multiplier. The retained
     // quad replaces the modifier multiplier; the normal vertex-colour and

@@ -793,7 +793,13 @@ impl World {
             {
                 actor.floor.touched = false;
             }
-            if self.field_active
+            // USA2B3908..3974 refreshes attached terrain at GetHeight in
+            // battle as well as field. PopMapDisp2C2008 restores SetBgDisp,
+            // whose2743C8..3F0 clears the temporary hidden group bit.
+            // Rebind the retained runtime before evaluating the current map
+            // state, so hidden cinematic/Fall queries cannot pin Battle2 to
+            // its last accepted floor position after display restoration.
+            if (self.field_active || battle)
                 && let Some(map) = self.map.data_map()
             {
                 self.bind_field_landscape(assets)?;

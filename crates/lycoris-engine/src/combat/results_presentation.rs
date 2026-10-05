@@ -997,7 +997,12 @@ impl ResultsWindowManager {
             [position[0].wrapping_add(offset), position[1]],
             host.wide(),
         );
-        window.set_source_offset([offset, 0]);
+        // CCampPlayPafAnim's single track retains the stat anchor copied by
+        // PlayPafSequence30A12C..38 into sequence+54/+56. Later absolute
+        // records (growth PAF D2 frame33) still use that per-sequence offset.
+        if !matches!(panel, ResultsPanel::Growth(_, _)) {
+            window.set_source_offset([offset, 0]);
+        }
         if let Some(entry) = entry {
             window.play(entry, host.paf(entry)?, sync);
         }
@@ -1123,11 +1128,10 @@ impl ResultsWindowManager {
                 host,
             )?;
         }
-        for panel in self.windows.keys().copied().collect::<Vec<_>>() {
-            if matches!(panel, ResultsPanel::Growth(_, _)) && self.idle(panel) {
-                self.play(panel, 0xd2, sync, host)?;
-            }
-        }
+        // Growth is a CCampPlayPafAnim with timer FLT_MAX (USA3FB0B4..CC).
+        // Run3198D4..EC leaves its finished PAF alone; GetEmptyEffect3FB160
+        // or the level window's DeleteThis owns later retirement. Keep the
+        // authored terminal visibility while waiting for that parent cleanup.
         for slot in 0..self.cards.len() {
             let panel = ResultsPanel::Party(slot as u8);
             if self.idle(panel) {

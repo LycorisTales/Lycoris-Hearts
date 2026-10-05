@@ -916,3 +916,74 @@ fn digest_covers_future_source_names_thresholds_decisions_and_text() {
     assert_ne!(before, digest(&manager));
     assert!(manager.retained_bytes() >= 400 * 2);
 }
+
+#[test]
+fn completed_level_growth_keeps_its_stat_anchor_without_an_idle_restart() {
+    let (mut manager, mut host) = start(ResultsWindowFacts {
+        experience: 250,
+        characters: vec![character()],
+        ..Default::default()
+    });
+    // Synthetic stationary pose with the retail D2 duration37 and a late
+    // absolute position rewrite at33. The track must keep its stat anchor
+    // through that rewrite and must not restart after completion.
+    let mut growth = (*layout()).clone();
+    growth.duration = 37;
+    let mut late = growth.blocks[0].clone();
+    late.timestamp = 33;
+    growth.blocks.push(late);
+    host.sources.insert(0xd2, Arc::new(growth));
+    for _ in 0..31 {
+        tick(&mut manager, &mut host, 0);
+    }
+    tick(&mut manager, &mut host, pad::CROSS);
+    tick(&mut manager, &mut host, pad::CROSS);
+    let before: Vec<_> = manager
+        .frames()
+        .into_iter()
+        .filter(|frame| matches!(frame.panel, ResultsPanel::Growth(0, _)))
+        .collect();
+    assert_eq!(before.len(), 6);
+    assert_eq!(
+        host.requested
+            .iter()
+            .filter(|member| **member == 0xd2)
+            .count(),
+        6
+    );
+    let mut restored = manager.clone();
+    let mut restored_host = Host::default();
+    restored_host.sources = host.sources.clone();
+    restored_host.status = host.status.clone();
+    for _ in 0..45 {
+        tick(&mut manager, &mut host, 0);
+        tick(&mut restored, &mut restored_host, 0);
+        let after: Vec<_> = manager
+            .frames()
+            .into_iter()
+            .filter(|frame| matches!(frame.panel, ResultsPanel::Growth(0, _)))
+            .collect();
+        assert_eq!(
+            after, before,
+            "growth PAF lost its anchor or restarted after completion"
+        );
+        assert_eq!(manager.frames(), restored.frames());
+    }
+    assert_eq!(
+        host.requested
+            .iter()
+            .filter(|member| **member == 0xd2)
+            .count(),
+        6
+    );
+    assert!(!restored_host.requested.contains(&0xd2));
+    for _ in 0..20 {
+        tick(&mut manager, &mut host, 0);
+    }
+    assert!(
+        manager
+            .frames()
+            .iter()
+            .all(|frame| !matches!(frame.panel, ResultsPanel::Growth(0, _)))
+    );
+}

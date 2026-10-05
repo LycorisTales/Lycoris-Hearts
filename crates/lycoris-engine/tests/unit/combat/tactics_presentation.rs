@@ -1336,3 +1336,88 @@ fn item_target_name_captures_object13_colour_and_retains_native_priority() {
         .unwrap();
     assert_eq!(manager.menu.as_ref().unwrap().character_target, None);
 }
+
+#[test]
+#[ignore = "requires original USA LYCORIS_GAME_PATH; native combo layout and motion aliases"]
+fn real_hit_counter_entry_and_count_up_use_their_own_native_aliases() -> io::Result<()> {
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| invalid("LYCORIS_GAME_PATH required"))?;
+    let source = lycoris_formats::source::open_source(
+        std::path::Path::new(&path),
+        lycoris_formats::source::DEFAULT_READ_LIMIT,
+    )?;
+    let archive = lycoris_formats::paf::read_archive(source.as_ref(), 4, 32 * 1024 * 1024)?
+        .ok_or_else(|| invalid("battle PAF4 missing"))?;
+    assert_eq!(archive.kods()?.raw(0xe8, true)? as i16, -107);
+    for member in [0xea, 0xeb, 0xee, 0xef] {
+        assert_eq!(archive.kods()?.raw(member, true)? as i16, 0);
+    }
+    for wide in [false, true] {
+        let mut host = Host {
+            wide,
+            ..Default::default()
+        };
+        for (handle, selected) in [
+            (0xe8, 0xe8),
+            (0xea, if wide { 0xeb } else { 0xea }),
+            (0xee, if wide { 0xef } else { 0xee }),
+            (0xec, 0xec),
+        ] {
+            let paf = archive
+                .member(selected, &Default::default())?
+                .ok_or_else(|| invalid("native combo PAF missing"))?;
+            host.sources.insert(handle, Arc::new(paf));
+            host.offsets.insert(
+                handle,
+                if wide {
+                    archive.kods()?.raw(selected, true)? as i16
+                } else {
+                    0
+                },
+            );
+        }
+        let mut manager = TacticsWindowManager::default();
+        let mut facts = TacticsWindowFacts {
+            hit_count: 2,
+            hit_counter_eligible: true,
+            ..Default::default()
+        };
+        manager.update_hit_counter(&facts, 1.0, &mut host)?;
+        for count in [2, 10, 99] {
+            if count != 2 {
+                facts.hit_count = count;
+                manager.update_hit_counter(&facts, 1.0, &mut host)?;
+            }
+            for _ in 0..10 {
+                let pool = manager.hit_counter.as_ref().unwrap().window.primitives();
+                for (index, [x, y]) in [
+                    [-250, -114],
+                    [-248, -114],
+                    [-245, -110],
+                    [-243, -110],
+                    [-210, -118],
+                    [-283, -134],
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    assert_eq!(
+                        pool[index].position,
+                        Some([x - if wide { 107 } else { 0 }, y]),
+                        "wide={wide} count={count} object={}",
+                        index + 1
+                    );
+                }
+                // Both authored digits and untouched static banner receive
+                // the single -107 displacement in native widescreen mode.
+                manager.run_primitives(1.0);
+            }
+            let saved = manager.clone();
+            assert_eq!(
+                manager.hit_counter.as_ref().unwrap().window,
+                saved.hit_counter.as_ref().unwrap().window
+            );
+        }
+    }
+    Ok(())
+}

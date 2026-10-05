@@ -554,3 +554,327 @@ pub(crate) fn actor_pose_words_for_test(
 ) -> io::Result<(u64, u64)> {
     pose_words(pose, segments)
 }
+
+/// Original USA4054 onset/loop, sampled by the engine and prepared by the
+/// ordinary retained pose bridge. The first picture deliberately misses the
+/// only loop visibility store. No effect lifetime or particle is fabricated.
+#[test]
+#[ignore = "requires original USA LYCORIS_GAME_PATH"]
+fn source_full_volty_4054_retains_loop_visibility_in_fresh_pictures() -> io::Result<()> {
+    use lycoris_core::{DiskIndex, GameBuild};
+    use lycoris_engine::{
+        actors::CreateOutcome,
+        animation_driver::{AnimationLimits, ClipAddress},
+        checkpoint::WorldState,
+        commands::{
+            DecodedCommand,
+            request::{ActorCommand, EngineRequest, RequestOrigin},
+        },
+        placement::character_file,
+        session::PublicationCache,
+        world::{EventAssets, PlaybackPolicy, World},
+    };
+    use lycoris_formats::{chain, fas, kods::Kods, ssf};
+    use lycoris_render::{pose::ScenePose, published::PublishedActor, scene};
+    const MESHES: [&[u8]; 6] = [
+        b"boltyV01",
+        b"bolty_wave01",
+        b"boltyedge01",
+        b"boltyV02",
+        b"boltyedge02",
+        b"vertical01",
+    ];
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH required"))?;
+    let (mut assets, build, _) = lycoris_session_assets::SourceAssets::open(&path)?;
+    assert_eq!(build, GameBuild::Usa);
+    let file = character_file(4054, build).ok_or_else(|| io::Error::other("4054 file absent"))?;
+    assert_eq!(file.disk, DiskIndex(2180));
+    let model = assets
+        .selected_model_chain_for_probe(file.disk, Some(1))?
+        .ok_or_else(|| io::Error::other("4054 model1 absent"))?
+        .to_vec();
+    assert_eq!(
+        lycoris_core::sha256::Sha256::digest_hex(&model),
+        "71bb421f235e5819f34ec40ac4a11d07a5ac54c2b74e78f7a20b2b1abc81ae56"
+    );
+    let source_set = assets
+        .animation_set_source(file.disk, 0x1401)?
+        .ok_or_else(|| io::Error::other("4054 source animation set absent"))?;
+    let mut durations = Vec::new();
+    for index in [1, 2] {
+        let address = ClipAddress {
+            disk: file.disk,
+            set: 0x1401,
+            index,
+            slot: 0,
+        };
+        let offset = Kods::parse(&source_set, 0)?
+            .internal_address(address.member() as usize)?
+            .ok_or_else(|| io::Error::other("4054 source motion absent"))?;
+        let animation = fas::parse(&source_set[offset..], 65_536, fas::Limits::default())?
+            .ok_or_else(|| io::Error::other("4054 source FAS absent"))?;
+        durations.push(animation.duration);
+        if index == 2 {
+            for name in MESHES {
+                let track = animation
+                    .tracks
+                    .iter()
+                    .find(|track| track.name_bytes() == name)
+                    .expect("4054 authored mesh track");
+                let visibility = track
+                    .channels
+                    .iter()
+                    .find(|channel| channel.type_id == 22)
+                    .expect("4054 loop constant visibility");
+                assert_eq!(visibility.key_count, 1);
+                let fas::Keys::Float(keys) = &visibility.keys else {
+                    panic!("4054 type22 Float keys")
+                };
+                assert_eq!((keys[0].time, keys[0].value), (0.0, 1.0));
+            }
+        }
+    }
+    assert_eq!(durations, [36.0, 38.0]);
+    let segments = chain::segments(&model, 65_536)?;
+    let tree_segment = segments
+        .iter()
+        .position(|segment| segment.magic == *b"FSS\0")
+        .ok_or_else(|| io::Error::other("4054 FSS absent"))?;
+    let tree = ssf::parse(&segments[tree_segment], 65_536, 65_536)?;
+    assert_eq!(segments[tree_segment].offset, 33_584);
+    assert_eq!(tree.nodes.len(), 16);
+    // FSS exposes all sixteen source bytes; FAS name_bytes() above is trimmed.
+    // Keep exact padded identity here and in the retained/sample checks below.
+    let mesh_names = MESHES.map(|name| {
+        let mut raw = [0u8; 16];
+        raw[..name.len()].copy_from_slice(name);
+        raw
+    });
+    let mesh_nodes = mesh_names
+        .iter()
+        .map(|name| {
+            tree.nodes
+                .iter()
+                .position(|node| node.name == Some(name.as_slice()))
+                .expect("4054 authored mesh node with exact sixteen-byte identity")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(mesh_nodes, [1, 3, 5, 7, 9, 12]);
+    for &node in &mesh_nodes {
+        assert_eq!(tree.nodes[node].floats::<1>(0x20)?, [0.0]);
+        assert_ne!(
+            tree.nodes[node].attributes()? & scene::RENDER_VISIBILITY_GATE,
+            0
+        );
+    }
+    let options = scene::BuildOptions {
+        specified_camera: Some(false),
+        specified_camera_sets_bucket: false,
+        ..Default::default()
+    };
+    let stored = scene::build_tree(&model, &segments, tree_segment, &options)?;
+    for &node in &mesh_nodes {
+        assert!(
+            !stored
+                .list
+                .items
+                .iter()
+                .any(|item| item.node_index == node as u32)
+        );
+    }
+    let mut world = World::new(build, PlaybackPolicy::default());
+    let CreateOutcome::Created(id) = world.actors.create(4054, 0, Some(file), 0)? else {
+        return Err(io::Error::other("4054 component actor allocation failed"));
+    };
+    {
+        let actor = world.actors.get_mut(id).unwrap();
+        actor.data_attached = true;
+        actor.anim.set_data_attached();
+        actor.modelling_selector = Some(1);
+        actor.set_animation_slot(0, 0x1401);
+    }
+    // USA38E04C/38E090 calls SwitchMotionDirect2BB590, which also owns
+    // the derived Main's direct count. SC23 reaches that same ordinary path;
+    // raw AnimationDriver::park only fills the base controller's request ring.
+    for (index, behaviour, repeats) in [(1u32, 7u32, 0i32), (2, 6, -1)] {
+        world.execute(
+            &mut assets,
+            EngineRequest::Actor(ActorCommand {
+                origin: RequestOrigin {
+                    tick: 0,
+                    slot: 0,
+                    mode: 1,
+                    script: 0,
+                },
+                command: DecodedCommand {
+                    offset: 0,
+                    header: 0x0021_0423,
+                    opcode: 0x23,
+                    argument: 0x21,
+                    operand_count: 4,
+                    keep_going: false,
+                    operands: vec![4054, behaviour, 0x0100_0000 | index, repeats as u32],
+                },
+            }),
+        )?;
+        let actor = world.actors.get(id).unwrap();
+        assert_eq!(actor.animation.direct_motion_count, index);
+        assert_eq!(actor.animation.motion_status, 2);
+        assert_eq!(actor.anim.parked(), index as usize);
+    }
+    let assert_picture =
+        |world: &World, cache: &mut PublicationCache, expected: f32| -> io::Result<_> {
+            let publications = cache.poses(&world.actors, AnimationLimits::default());
+            let published = publications
+                .iter()
+                .find(|row| row.actor == id)
+                .expect("4054 published pose");
+            let (pose, _) = ScenePose::from_published(
+                &tree,
+                segments[tree_segment].offset,
+                &PublishedActor::from_pose(published),
+            )?;
+            let prepared =
+                scene::build_tree_posed(&model, &segments, tree_segment, &options, &pose)?;
+            for &node in &mesh_nodes {
+                let live = published
+                    .tracks
+                    .object_visibilities()
+                    .iter()
+                    .find(|row| {
+                        row.object.tree_offset == segments[tree_segment].offset
+                            && row.object.node == node
+                    })
+                    .expect("4054 retained mesh visibility");
+                assert_eq!(Some(live.name.as_slice()), tree.nodes[node].name);
+                assert_eq!(live.value, expected);
+                assert_eq!(pose.node(node).visibility, Some(expected));
+                assert!(!pose.node(node).visibility_gate_enabled);
+                assert_eq!(
+                    prepared
+                        .list
+                        .items
+                        .iter()
+                        .any(|item| item.node_index == node as u32),
+                    expected >= 0.5,
+                    "4054 node{node} at frame{}",
+                    published.frame
+                );
+            }
+            assert!(prepared.diagnostics.is_empty());
+            Ok(publications)
+        };
+    let mut cache = PublicationCache::default();
+    let mut saw_once = false;
+    let mut first = None;
+    let mut loop_pictures = 0;
+    let mut loop_frames = std::collections::BTreeSet::new();
+    let mut previous_loop_frame: Option<f32> = None;
+    let mut loop_wraps = 0;
+    // Authored durations only bound this component regression, not the effect.
+    for _ in 0..(durations[0] + 2.0 * durations[1] + 2.0) as usize {
+        world.run_actors(&mut assets, 1.0)?;
+        let actor = world.actors.get(id).unwrap();
+        if actor
+            .animation
+            .pose
+            .clip()
+            .is_none_or(|clip| clip.index != 2)
+        {
+            continue;
+        }
+        let sampled = mesh_names
+            .iter()
+            .map(|name| {
+                let track = (0..actor.animation.pose.len())
+                    .find(|&track| actor.animation.pose.raw_name(track) == *name)
+                    .expect("4054 loop sampled track with exact sixteen-byte identity");
+                actor.animation.pose.row(track).unwrap().visibility
+            })
+            .collect::<Vec<_>>();
+        saw_once |= sampled.iter().all(|value| *value == Some(1.0));
+        let no_store = sampled.iter().all(Option::is_none);
+        if first.is_none() && !no_store {
+            continue;
+        }
+        assert!(
+            saw_once,
+            "sample original constant before its no-store continuation"
+        );
+        assert!(
+            actor.auto_rate.node_visibilities().is_empty(),
+            "source loop does not need an AutoRate visibility channel"
+        );
+        let frame = actor.animation.pose.frame();
+        assert_eq!(frame, actor.anim.counter());
+        assert_eq!(actor.animation.direct_motion_count, 1);
+        assert_eq!(actor.animation.motion_status, 2);
+        assert_eq!(actor.anim.running().unwrap().repeats, -1);
+        assert_eq!(actor.anim.end_frame(), Some(durations[1]));
+        let publications = assert_picture(&world, &mut cache, 1.0)?;
+        if first.is_none() {
+            assert!(
+                no_store,
+                "first picture skips the one-time visibility receipt"
+            );
+            first = Some((WorldState::capture(&world), publications.clone()));
+        }
+        let held = assert_picture(&world, &mut cache, 1.0)?;
+        assert!(Arc::ptr_eq(&publications[0].tracks, &held[0].tracks));
+        if let Some(previous) = previous_loop_frame {
+            let next = previous + 1.0;
+            assert_eq!(
+                frame,
+                if next == durations[1] { 0.0 } else { next },
+                "one native frame per Run, wrapping at the authored loop endpoint"
+            );
+            loop_wraps += usize::from(frame < previous);
+        }
+        previous_loop_frame = Some(frame);
+        loop_frames.insert(frame.to_bits());
+        loop_pictures += 1;
+    }
+    assert!(
+        loop_pictures >= durations[1] as usize,
+        "check every phase of a complete source loop: pictures={loop_pictures}, frames={loop_frames:?}"
+    );
+    assert_eq!(
+        loop_frames,
+        (0..durations[1] as u32)
+            .map(|frame| (frame as f32).to_bits())
+            .collect::<std::collections::BTreeSet<_>>(),
+        "fresh pictures must cover every authored loop phase, not repeat a held pose"
+    );
+    assert!(loop_wraps >= 1, "fresh pictures must span a real loop wrap");
+    world.actors.get_mut(id).unwrap().anim.stop();
+    world.run_actors(&mut assets, 1.0)?;
+    assert_picture(&world, &mut cache, 1.0)?;
+    let (saved, first_publications) = first.expect("4054 no-store continuation reached");
+    saved.restore(&mut world)?;
+    assert_eq!(assert_picture(&world, &mut cache, 1.0)?, first_publications);
+    let actor = world.actors.get_mut(id).unwrap();
+    let colour_model = actor.animation.colours.as_ref().unwrap();
+    for &node in &mesh_nodes {
+        let ordinal = colour_model
+            .layout
+            .nodes
+            .iter()
+            .position(|entry| {
+                entry.object.tree_offset == segments[tree_segment].offset
+                    && entry.object.node == node
+            })
+            .expect("4054 retained object identity");
+        actor
+            .animation
+            .applied
+            .write_visibility_for_node(colour_model, ordinal as u32, 0.0)?;
+    }
+    assert_picture(&world, &mut cache, 0.0)?;
+    println!(
+        "AURA4054_RETAINED_VISIBILITY source=USA model1 set1401 onset1/loop2 first_picture_after_no_store=true loop_pictures={loop_pictures} loop_phases={} loop_wraps={loop_wraps} meshes=6 checkpoint_restore=true explicit_hide=true",
+        loop_frames.len()
+    );
+    Ok(())
+}

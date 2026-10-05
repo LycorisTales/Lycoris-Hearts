@@ -19,6 +19,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "scene_alpha_probe.rs"]
+pub(crate) mod alpha_probe;
+
+#[path = "scene_encoder.rs"]
+pub(crate) mod encoder;
+
+#[path = "scene_ordered_alpha.rs"]
+mod ordered_alpha;
+
+#[path = "scene_ordered_alpha_admission.rs"]
+pub(crate) mod ordered_alpha_admission;
+
 #[path = "scene_projected_shadow.rs"]
 mod projected;
 #[path = "scene_shadow_objects.rs"]
@@ -41,6 +53,10 @@ mod gs_blend_tests;
 #[cfg(test)]
 #[path = "../tests/unit/scene_feedback_coverage_tests.rs"]
 mod feedback_coverage_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/scene_alpha_discard_tests.rs"]
+mod alpha_discard_tests;
 
 #[cfg(all(test, feature = "step2-debug"))]
 #[path = "../tests/unit/debug_free_camera/content_tests.rs"]
@@ -91,6 +107,7 @@ struct ScenePassProbe {
     feedback_max_group: usize,
     feedback_offscreen_triangles: usize,
     feedback_uncertain_triangles: usize,
+    feedback_alpha_rejected: usize,
     range_build: Duration,
     encode_calls: usize,
     encode: Duration,
@@ -1337,6 +1354,102 @@ struct ClipState {
     resolve_at: Option<usize>,
 }
 
+/// A zero-alpha triangle with the packed GS alpha test enabled cannot write
+/// colour, FBA or depth: shade_fragment discards before those operations.
+/// Use the same retained package/index ownership as alpha_probe::triangle_bin.
+/// Camera-late Fresnel and particles do not use these final retained bytes.
+fn alpha_test_discards_triangle(
+    builds: &[PackageBuild],
+    offsets: &[PackageOffsets],
+    particle_item_base: usize,
+    items: &[SceneItem],
+    state: &ClipState,
+    item_index: usize,
+    triangle: u32,
+) -> bool {
+    let Some(item) = items.get(item_index) else {
+        return false;
+    };
+    if item.shadow || item.key.blend != BlendMode::Alpha || item_index >= particle_item_base {
+        return false;
+    }
+    let Some(package) = offsets
+        .partition_point(|offset| offset.item_base <= item_index)
+        .checked_sub(1)
+    else {
+        return false;
+    };
+    let Some((build, offset)) = builds.get(package).zip(offsets.get(package)) else {
+        return false;
+    };
+    let Some(local_item) = item_index
+        .checked_sub(offset.item_base)
+        .and_then(|index| build.items.get(index))
+    else {
+        return false;
+    };
+    let Some(begin) = usize::try_from(triangle)
+        .ok()
+        .and_then(|index| index.checked_sub(state.index_base))
+    else {
+        return false;
+    };
+    let Some(indices) = begin
+        .checked_add(3)
+        .and_then(|end| state.output.get(begin..end))
+    else {
+        return false;
+    };
+    for &index in indices {
+        let Some(local) = usize::try_from(index)
+            .ok()
+            .and_then(|index| index.checked_sub(offset.vertex_base))
+        else {
+            return false;
+        };
+        if local
+            .checked_sub(local_item.vertex_base)
+            .is_none_or(|relative| relative >= local_item.vertex_count)
+        {
+            return false;
+        }
+        let Some(begin) = local.checked_mul(VERTEX_STRIDE_BYTES) else {
+            return false;
+        };
+        let Some(bytes) = begin
+            .checked_add(VERTEX_STRIDE_BYTES)
+            .and_then(|end| build.vertex_bytes.get(begin..end))
+        else {
+            return false;
+        };
+        let flags = u32::from_le_bytes(bytes[24..28].try_into().expect("packed vertex flags"));
+        let known_flags = FLAG_TEXTURED
+            | FLAG_PREMULTIPLY
+            | FLAG_ALPHA_TEST
+            | FLAG_FOGGED
+            | FLAG_SPHERE_MAP
+            | FLAG_GS_ADD_TRUNCATE
+            | FLAG_GS_SUBTRACT_CEIL
+            | FLAG_FRAMEBUFFER_ALPHA;
+        if flags & FLAG_ALPHA_TEST == 0
+            || flags & !known_flags != 0
+            || (flags & FLAG_TEXTURED != 0) != item.key.textured
+            || bytes[COLOUR_LANE_OFFSET + 3] != 0
+        {
+            return false;
+        }
+        if build.reflect_records.iter().any(|record| {
+            record.fresnel.is_some()
+                && local
+                    .checked_sub(record.vertex_base)
+                    .is_some_and(|relative| relative < record.positions.len())
+        }) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Which part of the prepared submission order one colour pass records.
 ///
 /// The console resolves a character's shadow at an insertion point in the
@@ -1603,6 +1716,7 @@ fn group_disjoint_footprints<T: Copy>(
 /// Preserve every overlapping primitive's order, while allowing independent
 /// triangles to share an earlier destination snapshot. Limit the scheduling
 /// window so dense meshes cannot introduce unbounded quadratic CPU work.
+#[cfg(test)]
 fn layer_disjoint_footprints<T: Copy>(
     start: u32,
     count: u32,
@@ -1653,6 +1767,163 @@ fn layer_disjoint_footprints<T: Copy>(
             layers[layer].push(triangle..triangle + 3);
         }
         preceding.push((footprint, layer));
+    }
+    result.append(&mut layers);
+    stats.max_group = result
+        .iter()
+        .map(|ranges| {
+            ranges
+                .iter()
+                .map(|range| ((range.end - range.start) / 3) as usize)
+                .sum()
+        })
+        .max()
+        .unwrap_or(0);
+    stats.saved_passes = stats.source_triangles.saturating_sub(result.len());
+    Ok((result, stats))
+}
+
+// These limits bound host scheduling work, never scene content. Reaching any
+// limit emits the pending layers and starts a new exact destination snapshot.
+const FEEDBACK_TILE_PIXELS: f64 = 64.0;
+const MAX_FEEDBACK_TILE_MEMBERS: usize = 64;
+const MAX_FEEDBACK_WINDOW_TRIANGLES: usize = 4096;
+const MAX_FEEDBACK_FOOTPRINT_TILES: usize = 256;
+const MAX_FEEDBACK_WINDOW_MEMBERSHIPS: usize = 16_384;
+
+#[derive(Clone, Copy)]
+struct FeedbackTiles {
+    minimum: [u32; 2],
+    maximum: [u32; 2],
+}
+
+impl FeedbackTiles {
+    fn covering(bounds: PixelBounds) -> Option<Self> {
+        let mut minimum = [0; 2];
+        let mut maximum = [0; 2];
+        for axis in 0..2 {
+            let low = bounds.minimum[axis];
+            let high = bounds.maximum[axis];
+            if !low.is_finite() || !high.is_finite() || low < 0.0 || low >= high {
+                return None;
+            }
+            // Division by a power of two is exact for the retained finite
+            // integral pixel bounds. Half-open touching tiles need not share
+            // an entry; every positive-area bounds overlap necessarily does.
+            let first = (low / FEEDBACK_TILE_PIXELS).floor();
+            let after_last = (high / FEEDBACK_TILE_PIXELS).ceil();
+            if after_last > f64::from(u32::MAX) || first >= after_last {
+                return None;
+            }
+            minimum[axis] = first as u32;
+            maximum[axis] = after_last as u32;
+        }
+        let width = usize::try_from(maximum[0] - minimum[0]).ok()?;
+        let height = usize::try_from(maximum[1] - minimum[1]).ok()?;
+        (width.checked_mul(height)? <= MAX_FEEDBACK_FOOTPRINT_TILES)
+            .then_some(Self { minimum, maximum })
+    }
+
+    fn keys(self) -> impl Iterator<Item = (u32, u32)> {
+        (self.minimum[1]..self.maximum[1])
+            .flat_map(move |y| (self.minimum[0]..self.maximum[0]).map(move |x| (x, y)))
+    }
+
+    fn len(self) -> usize {
+        // covering() checked the product against the small per-footprint cap.
+        ((self.maximum[0] - self.minimum[0]) * (self.maximum[1] - self.minimum[1])) as usize
+    }
+}
+
+/// Keep the original exact coverage predicate and dependency layering, but
+/// bound the active work by local screen occupancy instead of flushing every
+/// 64 triangles even when they cover independent regions of the target.
+fn layer_spatial_feedback_footprints(
+    start: u32,
+    count: u32,
+    mut coverage: impl FnMut(u32) -> Option<TriangleCoverage>,
+) -> io::Result<(Vec<Vec<std::ops::Range<u32>>>, DisjointPassStats)> {
+    if !count.is_multiple_of(3) {
+        return Err(other("prepared submission has a partial triangle"));
+    }
+    let end = start
+        .checked_add(count)
+        .ok_or_else(|| other("submission index range overflow"))?;
+    let mut result = Vec::new();
+    let mut layers: Vec<Vec<std::ops::Range<u32>>> = Vec::new();
+    let mut preceding: Vec<(TriangleCoverage, usize)> = Vec::new();
+    let mut seen: Vec<u32> = Vec::new();
+    let mut tiles: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+    let mut memberships = 0usize;
+    let mut stats = DisjointPassStats {
+        source_triangles: (count / 3) as usize,
+        ..DisjointPassStats::default()
+    };
+    for triangle in (start..end).step_by(3) {
+        let footprint = coverage(triangle);
+        if footprint.is_some_and(TriangleCoverage::is_empty) {
+            stats.offscreen_triangles += 1;
+            continue;
+        }
+        let covered = footprint.and_then(|footprint| FeedbackTiles::covering(footprint.bounds));
+        let full = preceding.len() == MAX_FEEDBACK_WINDOW_TRIANGLES
+            || covered.is_some_and(|covered| {
+                memberships + covered.len() > MAX_FEEDBACK_WINDOW_MEMBERSHIPS
+                    || covered.keys().any(|key| {
+                        tiles
+                            .get(&key)
+                            .is_some_and(|members| members.len() == MAX_FEEDBACK_TILE_MEMBERS)
+                    })
+            });
+        if full || covered.is_none() {
+            result.append(&mut layers);
+            preceding.clear();
+            seen.clear();
+            tiles.clear();
+            memberships = 0;
+        }
+        let (Some(footprint), Some(covered)) = (footprint, covered) else {
+            // Unknown, non-finite or excessively wide footprints are complete
+            // barriers. They are still rendered, with the original per-triangle
+            // capture, and cannot commute with either neighbouring window.
+            result.push(vec![triangle..triangle + 3]);
+            stats.uncertain_triangles += usize::from(footprint.is_none());
+            continue;
+        };
+        let mut layer = 0;
+        for key in covered.keys() {
+            if let Some(members) = tiles.get(&key) {
+                for &index in members {
+                    // A prior triangle may occupy several shared tiles; apply
+                    // the unchanged exact predicate only once for this pair.
+                    if seen[index] == triangle {
+                        continue;
+                    }
+                    seen[index] = triangle;
+                    let (prior, prior_layer) = preceding[index];
+                    if prior.overlaps(footprint) {
+                        layer = layer.max(prior_layer + 1);
+                    }
+                }
+            }
+        }
+        while layers.len() <= layer {
+            layers.push(Vec::new());
+        }
+        if let Some(last) = layers[layer].last_mut().filter(|last| last.end == triangle) {
+            last.end += 3;
+        } else {
+            layers[layer].push(triangle..triangle + 3);
+        }
+        let index = preceding.len();
+        preceding.push((footprint, layer));
+        // A validated triangle start can never be u32::MAX: three indices must
+        // fit below the checked range end. This sentinel cannot alias a visit.
+        seen.push(u32::MAX);
+        memberships += covered.len();
+        for key in covered.keys() {
+            tiles.entry(key).or_default().push(index);
+        }
     }
     result.append(&mut layers);
     stats.max_group = result
@@ -1792,6 +2063,10 @@ struct TriangleCoverage {
     bounds: PixelBounds,
     /// Only unclipped, finite triangles can qualify for the shared-edge rule.
     corners: Option<[RasterCorner; 3]>,
+    // Shared endpoints require identical shader projection inputs, including
+    // the selected main/SubCamera and the actual pass viewport. No hash.
+    projection_rows: [[u32; 4]; 4],
+    projection_viewport: [u32; 4],
 }
 
 impl TriangleCoverage {
@@ -1850,6 +2125,11 @@ impl TriangleCoverage {
     }
 
     fn has_disjoint_shared_edge(self, other: Self) -> bool {
+        if self.projection_rows != other.projection_rows
+            || self.projection_viewport != other.projection_viewport
+        {
+            return false;
+        }
         let (Some(left), Some(right)) = (self.corners, other.corners) else {
             return false;
         };
@@ -1976,7 +2256,12 @@ fn triangle_coverage(
         }
         Some(corners)
     })();
-    Some(TriangleCoverage { bounds, corners })
+    Some(TriangleCoverage {
+        bounds,
+        corners,
+        projection_rows: clip_rows.map(|row| row.map(f32::to_bits)),
+        projection_viewport: frame.viewport,
+    })
 }
 
 /// Caster geometry one shadow-branch node contributes, with everything the
@@ -2093,6 +2378,8 @@ pub struct ScenePass {
     /// was constructed. The disabled path performs no environment lookup or
     /// timing work per picture.
     pass_probe: Option<RefCell<ScenePassProbe>>,
+    alpha_input_probe: Option<RefCell<alpha_probe::AlphaInputProbe>>,
+    ordered_alpha: Option<RefCell<ordered_alpha::OrderedAlpha>>,
     /// Exact frame transform inputs for the opt-in disjoint-pass diagnostic.
     /// A missing viewport makes every candidate triangle uncertain/singleton.
     pass_viewport: Cell<Option<PassViewport>>,
@@ -2485,6 +2772,54 @@ impl ScenePass {
         lights: Option<&materials::LightBindings>,
         prepared: Option<&PreparedSceneContent>,
     ) -> io::Result<Self> {
+        Self::build_scene_content_impl(
+            device,
+            queue,
+            None,
+            packages,
+            live,
+            sample_count,
+            options,
+            lights,
+            prepared,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_scene_content_owned(
+        owner: &ordered_alpha_admission::Owner,
+        packages: &[ScenePackage<'_>],
+        live: &[Option<LivePlacement<'_>>],
+        sample_count: u32,
+        options: SceneOptions,
+        lights: Option<&materials::LightBindings>,
+        prepared: Option<&PreparedSceneContent>,
+    ) -> io::Result<Self> {
+        Self::build_scene_content_impl(
+            owner.device(),
+            owner.queue(),
+            Some(owner),
+            packages,
+            live,
+            sample_count,
+            options,
+            lights,
+            prepared,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_scene_content_impl(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        admission: Option<&ordered_alpha_admission::Owner>,
+        packages: &[ScenePackage<'_>],
+        live: &[Option<LivePlacement<'_>>],
+        sample_count: u32,
+        options: SceneOptions,
+        lights: Option<&materials::LightBindings>,
+        prepared: Option<&PreparedSceneContent>,
+    ) -> io::Result<Self> {
         if packages.is_empty() && prepared.is_none() {
             return Err(other("scene has no packages"));
         }
@@ -2683,6 +3018,19 @@ impl ScenePass {
             label: Some("scene pass"),
             source: wgpu::ShaderSource::Wgsl(scene_shader_source(sample_count)),
         });
+        let ordered_alpha = admission
+            .map(|owner| {
+                ordered_alpha::OrderedAlpha::new_if_enabled(
+                    owner,
+                    &camera_layout,
+                    library.layout(),
+                    &feedback_layout,
+                    sample_count,
+                )
+            })
+            .transpose()?
+            .flatten()
+            .map(RefCell::new);
         let resource_time = probe.mark();
         let mut pipelines = BTreeMap::new();
         // Playback's first-picture admission holds the producer while this
@@ -2837,6 +3185,8 @@ impl ScenePass {
             draw_stats: Cell::new(SceneDrawStats::default()),
             pass_probe: std::env::var_os("LYCORIS_SCENE_PASS_PROBE")
                 .map(|_| RefCell::new(ScenePassProbe::default())),
+            alpha_input_probe: alpha_probe::AlphaInputProbe::new().map(RefCell::new),
+            ordered_alpha,
             pass_viewport: Cell::new(None),
             #[cfg(test)]
             bundles: RefCell::new(bundle::BundleCache::default()),
@@ -4154,6 +4504,9 @@ impl ScenePass {
     ) -> io::Result<Option<usize>> {
         let mut phase = cost.as_ref().map(|_| Instant::now());
         self.draw_stats.set(SceneDrawStats::default());
+        if let Some(probe) = &self.alpha_input_probe {
+            probe.borrow_mut().begin_picture();
+        }
         if let Some(probe) = &self.pass_probe {
             probe.borrow_mut().begin_picture();
         }
@@ -4337,7 +4690,7 @@ impl ScenePass {
     /// that cannot be represented by fixed-function Alpha blending.
     pub(crate) fn encode_colour_range(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut impl encoder::ColourEncoder,
         snapshot: &GsBlendSnapshot,
         source: &wgpu::BindGroup,
         target: &SceneColourTarget<'_>,
@@ -4364,7 +4717,7 @@ impl ScenePass {
 
     pub(crate) fn encode_bustup_colour(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut impl encoder::ColourEncoder,
         snapshot: &GsBlendSnapshot,
         source: &wgpu::BindGroup,
         target: &SceneColourTarget<'_>,
@@ -4457,6 +4810,7 @@ impl ScenePass {
         // non-Alpha draws as barriers, and retain each triangle's real source
         // submission and absolute index when mapping the bounded layers back.
         let mut triangles = Vec::new();
+        let mut source_triangles = self.pass_probe.as_ref().map(|_| 0usize);
         for unit in units.drain(..) {
             let (item, start, count) = if unit.indices.is_some() {
                 self.range_triangle_draw(&state.draws, &unit)?
@@ -4469,9 +4823,13 @@ impl ScenePass {
             let end = start
                 .checked_add(count)
                 .ok_or_else(|| other("submission index range overflow"))?;
+            if let Some(source_triangles) = &mut source_triangles {
+                *source_triangles += (count / 3) as usize;
+            }
             triangles.extend(
                 (start..end)
                     .step_by(3)
+                    .filter(|&index| !self.alpha_test_discards_triangle(state, item, index))
                     .map(|index| (unit.submissions.start, item, index)),
             );
         }
@@ -4479,22 +4837,10 @@ impl ScenePass {
             .ok()
             .and_then(|n| n.checked_mul(3))
             .ok_or_else(|| other("feedback triangle count overflow"))?;
-        let (groups, stats) = layer_disjoint_footprints(
-            0,
-            count,
-            |triangle| {
-                let (_, item, index) = triangles[(triangle / 3) as usize];
-                self.feedback_triangle_coverage(state, target, item, index)
-            },
-            TriangleCoverage::is_empty,
-            |left, right| {
-                #[cfg(test)]
-                if self.feedback_reference_per_triangle {
-                    return true;
-                }
-                left.overlaps(right)
-            },
-        )?;
+        let (groups, stats) = layer_spatial_feedback_footprints(0, count, |triangle| {
+            let (_, item, index) = triangles[(triangle / 3) as usize];
+            self.feedback_triangle_coverage(state, target, item, index)
+        })?;
         if self
             .pass_probe
             .as_ref()
@@ -4513,9 +4859,14 @@ impl ScenePass {
         }
         if let Some(probe) = &self.pass_probe {
             let mut probe = probe.borrow_mut();
-            probe.feedback_source_triangles += stats.source_triangles;
+            let source_triangles = source_triangles.expect("enabled pass probe source count");
+            let rejected = source_triangles - stats.source_triangles;
+            // Keep source/saved counts relative to every original triangle,
+            // while distinguishing alpha rejection from geometric clipping.
+            probe.feedback_source_triangles += source_triangles;
+            probe.feedback_alpha_rejected += rejected;
             probe.feedback_ranges += groups.len();
-            probe.feedback_saved_passes += stats.saved_passes;
+            probe.feedback_saved_passes += stats.saved_passes + rejected;
             probe.feedback_max_group = probe.feedback_max_group.max(stats.max_group);
             probe.feedback_offscreen_triangles += stats.offscreen_triangles;
             probe.feedback_uncertain_triangles += stats.uncertain_triangles;
@@ -4542,6 +4893,22 @@ impl ScenePass {
             result.push(mapped);
         }
         Ok(())
+    }
+
+    fn alpha_test_discards_triangle(&self, state: &ClipState, item: usize, triangle: u32) -> bool {
+        #[cfg(test)]
+        if self.feedback_reference_per_triangle {
+            return false;
+        }
+        alpha_test_discards_triangle(
+            &self.builds,
+            &self.offsets,
+            self.particle_offset.item_base,
+            &self.items,
+            state,
+            item,
+            triangle,
+        )
     }
 
     fn item_clip_rows(&self, state: &ClipState, item: usize) -> Option<[[f32; 4]; 4]> {
@@ -4670,7 +5037,46 @@ impl ScenePass {
     #[allow(clippy::too_many_arguments)]
     fn encode_colour_draws(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut impl encoder::ColourEncoder,
+        snapshot: &GsBlendSnapshot,
+        source: &wgpu::BindGroup,
+        target: &SceneColourTarget<'_>,
+        state: &ClipState,
+        camera: &wgpu::BindGroup,
+        allow_sub_camera: bool,
+        ranges: Vec<ScenePassRange>,
+    ) -> io::Result<()> {
+        if let Some(ordered) = &self.ordered_alpha
+            && ordered.borrow_mut().encode(
+                self,
+                encoder,
+                snapshot,
+                source,
+                target,
+                state,
+                camera,
+                allow_sub_camera,
+                &ranges,
+            )?
+        {
+            return Ok(());
+        }
+        self.encode_colour_draws_legacy(
+            encoder,
+            snapshot,
+            source,
+            target,
+            state,
+            camera,
+            allow_sub_camera,
+            ranges,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_colour_draws_legacy(
+        &self,
+        encoder: &mut impl encoder::ColourEncoder,
         snapshot: &GsBlendSnapshot,
         source: &wgpu::BindGroup,
         target: &SceneColourTarget<'_>,
@@ -4684,33 +5090,35 @@ impl ScenePass {
         // Clear before the first capture, including a span whose first draw
         // is Alpha. Later boundaries preserve both depth and colour samples.
         if target.clear_colour.is_some() || target.clear_depth {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("scene colour clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target.colour,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: target
-                            .clear_colour
-                            .map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: target.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: if target.clear_depth {
-                            wgpu::LoadOp::Clear(1.0)
-                        } else {
-                            wgpu::LoadOp::Load
+            let _pass = encoder
+                .raw()
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("scene colour clear"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target.colour,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: target
+                                .clear_colour
+                                .map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
+                            store: wgpu::StoreOp::Store,
                         },
-                        store: wgpu::StoreOp::Store,
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: target.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: if target.clear_depth {
+                                wgpu::LoadOp::Clear(1.0)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
                     }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
+                    ..Default::default()
+                });
         }
         for (index, group) in ranges.iter().enumerate() {
             let mut selected = Vec::new();
@@ -4731,9 +5139,17 @@ impl ScenePass {
                         .get(item)
                         .is_some_and(|item| !item.shadow && item.key.blend == BlendMode::Alpha)
                 });
+            // The preceding pass has ended. Rotate only here, before the
+            // complete snapshot capture + colour draw dependency pair.
+            if let Some(probe) = &self.alpha_input_probe {
+                probe
+                    .borrow_mut()
+                    .observe_group(self, state, &selected, feedback);
+            }
+            encoder.before_colour_group()?;
             if feedback {
                 snapshot.capture(
-                    encoder,
+                    encoder.raw(),
                     source,
                     self.feedback_capture_scissor(
                         state,
@@ -4746,35 +5162,37 @@ impl ScenePass {
                     ),
                 )?;
             }
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(if feedback {
-                    "scene GS integer Alpha"
-                } else {
-                    "scene colour span"
-                }),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target.colour,
-                    depth_slice: None,
-                    resolve_target: if index + 1 == ranges.len() {
-                        target.resolve
+            let mut pass = encoder
+                .raw()
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(if feedback {
+                        "scene GS integer Alpha"
                     } else {
-                        None
-                    },
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: target.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+                        "scene colour span"
                     }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target.colour,
+                        depth_slice: None,
+                        resolve_target: if index + 1 == ranges.len() {
+                            target.resolve
+                        } else {
+                            None
+                        },
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: target.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
             if let Some([x, y, width, height]) = target.viewport {
                 pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
             }
@@ -4838,6 +5256,17 @@ impl ScenePass {
     // Disabled in production: the exact DX12 4x comparison failed. Preserve
     // the candidate only for diagnosis; no runtime knob can enable it.
 
+    pub(crate) fn finish_alpha_input_probe(&self) {
+        if let Some(ordered) = &self.ordered_alpha {
+            ordered.borrow_mut().finish_picture();
+        }
+        if let Some(probe) = &self.alpha_input_probe {
+            probe
+                .borrow_mut()
+                .finish_picture(self.options.polygon_alpha_cap_enabled);
+        }
+    }
+
     pub(crate) fn draw_stats(&self) -> SceneDrawStats {
         let draws = self.draw_stats.get();
         if let Some(probe) = &self.pass_probe {
@@ -4869,7 +5298,7 @@ impl ScenePass {
                 draws.material_sets,
             );
             eprintln!(
-                "SCENEFEEDBACKTIMING picture={} source_triangles={} ranges={} saved_passes={} max_group={} offscreen_triangles={} uncertain_triangles={}",
+                "SCENEFEEDBACKTIMING picture={} source_triangles={} ranges={} saved_passes={} max_group={} offscreen_triangles={} uncertain_triangles={} feedback_alpha_rejected={}",
                 probe.picture,
                 probe.feedback_source_triangles,
                 probe.feedback_ranges,
@@ -4877,6 +5306,7 @@ impl ScenePass {
                 probe.feedback_max_group,
                 probe.feedback_offscreen_triangles,
                 probe.feedback_uncertain_triangles,
+                probe.feedback_alpha_rejected,
             );
         }
         draws

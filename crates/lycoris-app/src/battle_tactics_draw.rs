@@ -333,7 +333,9 @@ impl Draw<'_, '_> {
             lycoris_render::sprites::page_uv([u16::from(digit) * 40, 0], size, page.dimensions)?;
         let rect = lycoris_render::sprites::plane_sprite(
             primitive.position.unwrap_or([0; 2]),
-            [0; 2],
+            // ReflectSpriteState322470/78 copies both template origins.
+            // The tens origin places that column to the left of the ones.
+            primitive.origin.unwrap_or([0; 2]),
             size,
             primitive.scale.unwrap_or([1.0; 2]),
         )
@@ -897,6 +899,236 @@ mod tests {
                     .all(|item| item.corners == [target_colour; 4]),
                 "target colour must reach every glyph even when disabled/selected elsewhere"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires original USA LYCORIS_GAME_PATH; actual combat HUD art, origins, and 1280x720 placement"]
+    fn real_combat_numeric_hud_keeps_native_helper_lifetime_atlas_and_origins() -> io::Result<()> {
+        use lycoris_engine::combat::{
+            presentation::{BattlePafWindow, BattleVoltyDamage, BattleVoltyParameter},
+            window_frame::BattleWindowTexture,
+        };
+        use lycoris_render::overlay::Placement;
+        use std::{collections::BTreeMap, sync::Arc};
+        let path = std::env::var_os("LYCORIS_GAME_PATH")
+            .ok_or_else(|| invalid("LYCORIS_GAME_PATH required"))?;
+        let source = lycoris_formats::source::open_source(
+            std::path::Path::new(&path),
+            lycoris_formats::source::DEFAULT_READ_LIMIT,
+        )?;
+        let archive = paf::read_archive(source.as_ref(), 4, 32 * 1024 * 1024)?
+            .ok_or_else(|| invalid("battle PAF4 missing"))?;
+        let member = |id| -> io::Result<Arc<paf::Paf>> {
+            archive
+                .member(id, &Default::default())?
+                .map(Arc::new)
+                .ok_or_else(|| invalid("combat numeric PAF missing"))
+        };
+        // BattleMain LoadEtc loads texture bank6/member1 into native slot18.
+        let texture = Arc::new(lycoris_session_assets::item_window::read_texture_page(
+            source.as_ref(),
+            6,
+            1,
+        )?);
+        let font = Font::load(source.as_ref(), GameBuild::Usa, &Default::default())?;
+        let assets = TacticsDrawPage::load(source.as_ref(), GameBuild::Usa)?;
+        let placement = Placement::draw_target([1280, 720])?;
+        for (wide, display) in [
+            (false, DisplayMode::FourThree),
+            (true, DisplayMode::SixteenNine),
+        ] {
+            let alias = if wide {
+                archive.kods()?.raw(0x10e, true)? as i16
+            } else {
+                0
+            };
+            assert_eq!(alias, if wide { -107 } else { 0 });
+            let mut volty = BattleVoltyDamage::new_at_wide(
+                BattleVoltyParameter::default(),
+                member(0x10e)?,
+                member(0x110)?,
+                1.0,
+                [alias, 0],
+                wide,
+            )?;
+            let mut frame = BattleWindowFrame {
+                huds: vec![],
+                fence: None,
+                primitives: vec![],
+                menus: vec![],
+                results: vec![],
+                textures: vec![BattleWindowTexture {
+                    slot: 0x18,
+                    identity: 20,
+                    image: texture.clone(),
+                }],
+            };
+            let mut images = Vec::new();
+            for tick in 0..20 {
+                frame.primitives = vec![volty.frame()];
+                let mut items = Vec::new();
+                battle_window_draw::draw(&mut items, &mut images, &frame, display)?;
+                assert!(
+                    items.is_empty(),
+                    "Volty Init/Refresh cannot invent glyphs before CountUp: wide={wide} tick={tick}"
+                );
+                volty.window.run(1.0);
+            }
+            volty.count_up(
+                BattleVoltyParameter {
+                    amount: 4321,
+                    style: 2,
+                },
+                member(0x114)?,
+                1.0,
+            );
+            for _ in 0..5 {
+                volty.window.run(1.0);
+            }
+            frame.primitives = vec![volty.frame()];
+            let mut items = Vec::new();
+            battle_window_draw::draw(&mut items, &mut images, &frame, display)?;
+            assert_eq!(
+                items.len(),
+                9,
+                "four source digits, four shadows, one authored streak"
+            );
+            for (index, item) in items[..8].iter().enumerate() {
+                let tex = item.texture.unwrap();
+                let page = images.iter().find(|image| image.key == tex.key).unwrap();
+                let digit = index % 4 + 1;
+                assert_eq!(
+                    tex.uv,
+                    lycoris_render::sprites::page_uv(
+                        [(digit * 40) as u16, 0],
+                        [40, 64],
+                        page.dimensions
+                    )?,
+                    "GetNumTexInfo +4 names digit V0; +6=200 names separator U"
+                );
+                assert!(
+                    item.pixels(&placement).x0 > 0.0,
+                    "native Volty digits stay inside the host frame"
+                );
+                if index >= 4 {
+                    assert_eq!(item.corners, [0x808c_8c8c; 4]);
+                }
+            }
+            // Test the independent dynamic combo consumer against the original
+            // E8/EA/EB records. The engine's manager/alias regression separately
+            // verifies this same source pose is what ordinary publication emits.
+            let layout_alias = if wide {
+                archive.kods()?.raw(0xe8, true)? as i16
+            } else {
+                0
+            };
+            let mut window = BattlePafWindow::from_sequence_at_wide(
+                0xe8,
+                member(0xe8)?,
+                1.0,
+                [layout_alias, 0],
+                wide,
+            );
+            window.set_source_offset([0, 0]);
+            assert!(window.play(0xea, member(if wide { 0xeb } else { 0xea })?, 1.0));
+            frame.primitives.clear();
+            for tick in 0..9 {
+                let mut pool = window.pose().evaluate(0.0, [0; 2]);
+                for primitive in &mut pool.primitives[..4] {
+                    primitive.masked_word &= !0x8000_0000;
+                    primitive.attribute_mask |= 0x8000_0000;
+                }
+                let authored = pool.primitives.clone();
+                frame.menus = vec![TacticsMenuFrame {
+                    panel: TacticsPanel::HitCounter,
+                    pose: Arc::new(pool.snapshot()),
+                    rows: vec![],
+                    first_row: 0,
+                    incoming_row: None,
+                    selected_row: 0,
+                    cursor_position: None,
+                    cursor_cost: 0,
+                    hit_count: 10,
+                    party_gauge_widths: [None; 6],
+                    character_mode: 0,
+                    character_target: None,
+                    shortcuts: [-1; 4],
+                    descriptors: Arc::from([]),
+                    native: Arc::from([]),
+                    announce_id: 0,
+                    announce_kind: 0,
+                    selected_item: None,
+                    selected_tactic: None,
+                    text: BTreeMap::new(),
+                    can_item: true,
+                    can_tactics: true,
+                    restricted_item: 0,
+                    affordable_tactics: std::array::from_fn(|_| false),
+                    learned_formations: [false; 15],
+                    active_formation: 0,
+                    can_formations: [false; 15],
+                    prompt_packet: 0,
+                    analysis: None,
+                }];
+                items.clear();
+                let mut diagnostics = Vec::new();
+                draw(
+                    &mut items,
+                    &mut images,
+                    &frame,
+                    &assets,
+                    display,
+                    &font,
+                    None,
+                    &mut diagnostics,
+                )?;
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+                assert_eq!(items.len(), 4);
+                let horizontal = f64::from(display.overlay_horizontal_scale());
+                for index in 0..4 {
+                    let primitive = &authored[index];
+                    let [x, y] = primitive.position.unwrap();
+                    let [ox, oy] = primitive.origin.unwrap();
+                    let [sx, sy] = primitive.scale.unwrap();
+                    let expected = [
+                        f64::from(i32::from(x) - (f32::from(ox) * sx) as i32) * horizontal,
+                        f64::from(i32::from(y) - (f32::from(oy) * sy) as i32),
+                        f64::from((40.0 * sx) as i32) * horizontal,
+                        f64::from((64.0 * sy) as i32),
+                    ];
+                    assert_eq!(
+                        items[index].rect,
+                        expected,
+                        "USA ReflectSpriteState origin: wide={wide} tick={tick} object={}",
+                        index + 1
+                    );
+                }
+                if tick == 8 {
+                    let x = if wide { -352.0 } else { -245.0 };
+                    assert_eq!(
+                        items[2].rect,
+                        [x * horizontal, -142.0, 40.0 * horizontal, 64.0]
+                    );
+                    assert_eq!(
+                        items[3].rect,
+                        [(x - 38.0) * horizontal, -142.0, 40.0 * horizontal, 64.0]
+                    );
+                    assert!(
+                        items[3].pixels(&placement).x0 < items[2].pixels(&placement).x0,
+                        "tens are left of ones, not overlapping at the same origin"
+                    );
+                    if wide {
+                        let bounds = items[2].pixels(&placement);
+                        // Native GS rounding gives x=-3799/16 and y=-1969/16
+                        // in the 576x416 AA buffer, then host1280x720 scanout.
+                        assert_eq!(bounds.x0, (288.0 - 3799.0 / 16.0) * 1280.0 / 576.0);
+                        assert_eq!(bounds.y0, (208.0 - 1969.0 / 16.0) * 720.0 / 416.0);
+                    }
+                }
+                window.run(1.0);
+            }
         }
         Ok(())
     }

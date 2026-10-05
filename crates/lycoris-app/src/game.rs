@@ -2897,6 +2897,7 @@ impl ApplicationHandler for Game {
                         WgpuSetupCreateNew::from_display_handle(events.owned_display_handle());
                     setup.instance_descriptor.backends = backend.wgpu_backends();
                     setup.power_preference = egui_wgpu::wgpu::PowerPreference::HighPerformance;
+                    crate::geometry_view::gpu_timing::configure(&mut setup);
 
                     if std::env::var_os("WGPU_DX12_USE_FRAME_LATENCY_WAITABLE_OBJECT").is_none() {
                         setup

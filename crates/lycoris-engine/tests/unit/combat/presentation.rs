@@ -497,8 +497,8 @@ fn volty_sum_wraps_halfword_before_cap_and_glyphs_use_source_large_font() {
     assert_eq!(damage.total, 4463);
     assert_eq!(damage.style, 2);
     let primitives = frame_primitives(&damage.frame());
-    assert_eq!(primitives[0].source_uv, Some([120, 200]));
-    assert_eq!(primitives[3].source_uv, Some([160, 200]));
+    assert_eq!(primitives[0].source_uv, Some([120, 0]));
+    assert_eq!(primitives[3].source_uv, Some([160, 0]));
     assert_eq!(primitives[4].texture_page, Some(0x0011_2418));
     assert_eq!(primitives[4].size, Some([40, 64]));
     assert_eq!(primitives[4].colours, Some([0x808C_8C8C; 4]));
@@ -802,4 +802,65 @@ fn native_miss_label_stops_after_one_authored_cycle_while_regular_tracks_can_loo
     }
     assert!(!looping.idle());
     Ok(())
+}
+
+#[test]
+fn volty_number_helpers_are_created_by_count_up_and_survive_checkpoint() {
+    // Volty Init3F0290 does not call Update; CCampNumberObject323130 starts
+    // with no glyph array. Refresh3223B4 returns while that array is absent.
+    // This includes nonzero initial parameters: it is helper lifetime, not
+    // a zero-value display rule or an invented opening-animation delay.
+    for initial in [0, 4321] {
+        let mut damage = BattleVoltyDamage::new(
+            BattleVoltyParameter {
+                amount: initial,
+                style: 0,
+            },
+            layout(9),
+            animation(9),
+            1.0,
+        )
+        .unwrap();
+        for _ in 0..30 {
+            assert!(
+                frame_primitives(&damage.frame())[..8]
+                    .iter()
+                    .all(|p| p.hidden(0))
+            );
+            damage.window.run(1.0);
+        }
+        let saved = damage.clone();
+        let mut altered = saved.clone();
+        altered.numbers_initialized = true;
+        let (mut absent_digest, mut present_digest) = (Vec::new(), Vec::new());
+        saved.fold_digest(&mut |word| absent_digest.push(word));
+        altered.fold_digest(&mut |word| present_digest.push(word));
+        assert_ne!(
+            absent_digest, present_digest,
+            "glyph allocation state is checkpointed"
+        );
+        let mut restored = saved;
+        for live in [&mut damage, &mut restored] {
+            live.count_up(
+                BattleVoltyParameter {
+                    amount: 0,
+                    style: 2,
+                },
+                animation(101),
+                1.0,
+            );
+            let posed = frame_primitives(&live.frame());
+            assert!(!posed[0].hidden(0), "CountUp creates even a zero digit");
+            assert!(!posed[4].hidden(0));
+            assert!(!posed[8].hidden(0), "CountUp shows the authored streak");
+            assert_eq!(
+                posed[..8].iter().filter(|p| !p.hidden(0)).count(),
+                if initial == 0 { 2 } else { 8 }
+            );
+        }
+        assert_eq!(
+            frame_primitives(&damage.frame()),
+            frame_primitives(&restored.frame())
+        );
+    }
 }

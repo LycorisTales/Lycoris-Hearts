@@ -5879,7 +5879,27 @@ where
                     pause_result?;
                     return Err(error);
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    // Preserve the bounded trace even when this render fails.
+                    // This does not retry, pad, skip or weaken the source guard.
+                    let error = if error.kind() == io::ErrorKind::WouldBlock {
+                        io::Error::new(
+                            error.kind(),
+                            format!(
+                                "{error}; audio_tick={tick} host_hold={host_hold} \
+                             published_through={published_through:?} native_ready={} \
+                             native_sound={} native_consumer={:?}",
+                                timeline.native_bgm_ready_for_render(),
+                                timeline.native_sound_delivery(),
+                                timeline.bgm_consumer_probe(),
+                            ),
+                        )
+                    } else {
+                        error
+                    };
+                    probe.finish(&mut notes);
+                    return Err(error);
+                }
             };
             let render_micros = render_started
                 .map(|started| started.elapsed().as_micros() as u64)

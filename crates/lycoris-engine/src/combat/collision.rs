@@ -777,7 +777,9 @@ fn resolve_hit_inner(
                 {
                     queue.push(ApcAddEffect {
                         id: 0x1018,
-                        value: f32::from(characters[owner].revisions.steal_hp).to_bits(),
+                        // USA 39C0E8..39C10C stores the positive LH word directly;
+                        // the 0x1018 dispatcher multiplies integer damage/percent.
+                        value: characters[owner].revisions.steal_hp as u32,
                     });
                 }
                 if attack.damage.flags & 0x80 == 0 && owner.is_some() {

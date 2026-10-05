@@ -39,6 +39,7 @@ pub struct FrameSurface {
     manual_readback: Option<u64>,
     manual_readback_result: Option<(u64, Result<PresentedSurfaceImage, String>)>,
     last_presentation: Option<Instant>,
+    gpu_timing: crate::geometry_view::gpu_timing::GpuTiming,
 }
 
 /// Pixels copied from the submitted post-egui surface, then read back only
@@ -110,7 +111,7 @@ pub struct WindowCaptureRequest {
 impl FrameSurface {
     pub async fn new(
         window: Arc<Window>,
-        config: WgpuConfiguration,
+        mut config: WgpuConfiguration,
         options: RendererOptions,
         requested_captures: Vec<WindowCaptureRequest>,
         composition_probe: bool,
@@ -118,6 +119,26 @@ impl FrameSurface {
         if options.depth_stencil_format.is_some() {
             return Err("window.surface: UI depth attachment is not configured".to_owned());
         }
+        if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup {
+            crate::scene_pass::ordered_alpha_admission::configure(setup);
+        }
+        // Record the applied policy, not an inference from environment absence.
+        // Auto may select DXC; qualification runs on this actual device.
+        let compiler_policy = match &config.wgpu_setup {
+            egui_wgpu::WgpuSetup::CreateNew(setup) => {
+                format!(
+                    "{:?}",
+                    setup
+                        .instance_descriptor
+                        .backend_options
+                        .dx12
+                        .shader_compiler
+                )
+            }
+            egui_wgpu::WgpuSetup::Existing(_) => {
+                "existing instance (policy not exposed)".to_owned()
+            }
+        };
         let instance = config.wgpu_setup.new_instance().await;
         let surface = instance
             .create_surface(window.clone())
@@ -127,6 +148,7 @@ impl FrameSurface {
             .map_err(|error| format!("window.surface.device: {error}"))?;
         let diagnostics = gpu_diagnostics::GpuDiagnostics::new(&render.adapter.get_info());
         diagnostics.install(&render.device);
+        crate::scene_pass::ordered_alpha_admission::install(&render, compiler_policy);
         let size = window.inner_size();
         let capabilities = surface.get_capabilities(&render.adapter);
         let mut configuration = surface
@@ -195,6 +217,7 @@ impl FrameSurface {
             manual_readback: None,
             manual_readback_result: None,
             last_presentation: None,
+            gpu_timing: Default::default(),
         };
         result.prepare()?;
         Ok(result)
@@ -570,6 +593,18 @@ impl FrameSurface {
             )
         };
         self.diagnostics.check()?;
+        let gpu_sample = self.gpu_timing.begin(
+            &self.render.device,
+            &self.render.queue,
+            &mut encoder,
+            "surface_egui",
+            picture.map(|(tick, _)| tick),
+            [
+                self.configuration.width,
+                self.configuration.height,
+                self.samples,
+            ],
+        );
         let target = frame.texture.create_view(&Default::default());
         let (view, resolve_target) = self
             .multisample
@@ -687,6 +722,7 @@ impl FrameSurface {
                 }
             }
         });
+        self.gpu_timing.end(&mut encoder, gpu_sample);
         let encoded = encoder.finish();
         self.diagnostics.check()?;
         let start = Instant::now();
@@ -694,7 +730,8 @@ impl FrameSurface {
             .queue
             .submit(commands.into_iter().chain([encoded]));
         self.diagnostics.check()?;
-        let mut submission_seconds = start.elapsed().as_secs_f64();
+        let submit_seconds = start.elapsed().as_secs_f64();
+        let mut submission_seconds = submit_seconds;
         // Preserve egui's free-after-submit lifetime rule.
         {
             let mut renderer = self.render.renderer.write();
@@ -706,8 +743,20 @@ impl FrameSurface {
         let start = Instant::now();
         self.render.queue.present(frame);
         self.diagnostics.check()?;
-        submission_seconds += start.elapsed().as_secs_f64();
+        let present_seconds = start.elapsed().as_secs_f64();
+        submission_seconds += present_seconds;
         let presented_at = Instant::now();
+        if crate::metrics::cadence_probe::enabled() {
+            crate::metrics::cadence_probe::record(
+                "surface_submit_present",
+                &format!(
+                    "{},{:.6},{:.6}",
+                    picture.map_or(-1i128, |(tick, _)| i128::from(tick)),
+                    submit_seconds * 1000.0,
+                    present_seconds * 1000.0
+                ),
+            );
+        }
         self.last_presentation = Some(presented_at);
         if let Some((mark_id, capture)) = manual_readback {
             let result = capture

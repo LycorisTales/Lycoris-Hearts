@@ -516,3 +516,139 @@ fn model_detach_keeps_clone_slots_and_action_residency_but_drops_model_ownership
     }
     Ok(())
 }
+
+#[test]
+fn source_command_21_flag7_deletes_attached_tree_in_native_order_and_releases_scripts()
+-> io::Result<()> {
+    use crate::{
+        commands::{
+            DecodedCommand,
+            request::{ActorCommand, EngineRequest, RequestOrigin},
+        },
+        placement::{AttachedTransform, Attachment},
+    };
+    let (mut world, mut assets, root, unrelated) = setup()?;
+    let mut ids = vec![root];
+    for variant in 2..=4 {
+        world.actors.create(7, variant, None, 0)?;
+        ids.push(world.actors.find(7, variant).unwrap());
+    }
+    let [_, older, grandchild, newer] = ids.as_slice() else {
+        unreachable!()
+    };
+    for (child, parent) in [(*older, root), (*grandchild, *older), (*newer, root)] {
+        world.actors.set_attachment_native(
+            child,
+            Some(Attachment::CharacterBone {
+                parent,
+                bone: *b"Weapon10\0\0\0\0\0\0\0\0",
+                transform: AttachedTransform::default(),
+            }),
+        )?;
+    }
+    assert_eq!(world.actors.children_native(root), [*newer, *older]);
+    for id in ids.iter().copied().chain([unrelated]) {
+        world.load_actor_action(&mut assets, id, 3)?;
+        world.actors.get_mut(id).unwrap().data_attached = true;
+    }
+    let saved = WorldState::capture(&world);
+    let before = world.seeded_digest("delete-attached-tree".into());
+    // Each actor's real StopScript cleanup appends its digit to global80.
+    // The expected4321 proves sibling head order and descendants before root.
+    let cleanup = |digit: u32| -> Arc<[u8]> {
+        let mut words = vec![
+            0x01445645u32,
+            0,
+            0,
+            0xb00000f0,
+            0x100000f0,
+            0x700000f0,
+            0x80000314,
+            0xf13,
+            80,
+            10,
+            0x80000314,
+            0xf11,
+            80,
+            digit,
+            0,
+        ];
+        words[2] = words.len() as u32;
+        words.extend([3, 3, 4, 5]);
+        words
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>()
+            .into()
+    };
+    for flagged in [false, true, true] {
+        saved.restore(&mut world)?;
+        assert_eq!(world.seeded_digest("delete-attached-tree".into()), before);
+        let mut interpreter = empty_interpreter();
+        for (index, id) in ids.iter().copied().chain([unrelated]).enumerate() {
+            let actor = world.actors.get(id).unwrap();
+            let slot = interpreter.slot_mut(index).unwrap();
+            slot.defaults.status = 2;
+            slot.defaults.character = actor.number as u16;
+            slot.defaults.variant = (actor.packed & 255) as u16;
+            slot.script_number = 15;
+            slot.cursor = crate::script::Cursor(Some(12));
+            slot.payload = Some(cleanup(index as u32 + 1));
+        }
+        // Exact argument/header shape used by the retail Ridley/Elwen
+        // Volty15 DeleteCharacter9953/9954 calls:80810221 / identity /1.
+        let argument = if flagged { 0x81 } else { 1 };
+        let command = EngineRequest::Actor(ActorCommand {
+            origin: RequestOrigin {
+                tick: 0,
+                slot: 10,
+                mode: 2,
+                script: 15,
+            },
+            command: DecodedCommand {
+                offset: 12,
+                header: 0x80000221 | (u32::from(argument) << 16),
+                opcode: 0x21,
+                argument,
+                operand_count: 2,
+                keep_going: true,
+                operands: vec![7, 1],
+            },
+        });
+        assert!(crate::interpreter::ScriptHost::prepare_script_request(
+            &mut WorldHost {
+                world: &mut world,
+                assets: &mut assets
+            },
+            &command,
+            &mut interpreter,
+        )?);
+        assert!(world.actors.get(root).is_none());
+        assert!(world.actors.get(unrelated).is_some());
+        assert!(interpreter.slots()[4].live());
+        assert_eq!(
+            interpreter.values.global[80],
+            if flagged { 4321 } else { 1 }
+        );
+        for (index, child) in ids.iter().copied().enumerate().skip(1) {
+            assert_eq!(world.actors.get(child).is_none(), flagged);
+            assert_eq!(!interpreter.slots()[index].live(), flagged);
+            assert_eq!(!world.action_bindings.contains_key(&child), flagged);
+        }
+        if !flagged {
+            assert!(world.actors.get(*older).unwrap().attachment.is_none());
+            assert!(world.actors.get(*newer).unwrap().attachment.is_none());
+            assert!(matches!(world.actors.get(*grandchild).unwrap().attachment,
+                Some(Attachment::CharacterBone { parent, .. }) if parent == *older));
+        }
+        assert_eq!(
+            world
+                .character_files
+                .node(CharacterFileKey::action(7, 3))
+                .unwrap()
+                .references,
+            if flagged { 1 } else { 4 }
+        );
+    }
+    Ok(())
+}

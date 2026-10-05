@@ -674,7 +674,7 @@ impl PlaybackSession {
             return self.last_digest.clone();
         }
         let mut hash = lycoris_core::sha256::Sha256::new();
-        hash.update(b"lycoris-held-bgm-cut-v68\0");
+        hash.update(b"lycoris-held-bgm-cut-v79\0");
         hash.update(self.last_digest.as_bytes());
         hash.update(&self.bgm_last_run_credit.to_le_bytes());
         cut.fold_digest(&mut |word| hash.update(&word.to_le_bytes()));

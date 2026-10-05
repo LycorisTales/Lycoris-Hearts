@@ -2723,6 +2723,11 @@ impl Presenter {
 
     /// Upload what changed and submit the colour pass.
     fn submit(&mut self, render: &RenderState, packet: &FramePacket) -> Result<Submission, String> {
+        let _alpha_input_context = crate::scene_pass::alpha_probe::picture_context(
+            packet.epoch,
+            packet.tick.0,
+            packet.map.as_ref().map_or(-1, |map| i64::from(map.map)),
+        );
         static UPLOAD_PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let probe = (*UPLOAD_PROBE.get_or_init(|| {
             std::env::var_os("LYCORIS_UPLOAD_PROBE").is_some_and(|value| value == "1")
@@ -4075,9 +4080,8 @@ impl Presenter {
             .map_err(|error| error.to_string())?;
             self.retired_layouts = self.retired_layouts.saturating_add(1);
         } else {
-            let view = GeometryView::new_with_scene_content(
-                &render.device,
-                &render.queue,
+            let view = GeometryView::new_with_scene_content_owned(
+                &crate::scene_pass::ordered_alpha_admission::for_render(render),
                 &packages,
                 &live,
                 picture_target(&packet.global_visual),

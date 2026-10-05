@@ -603,6 +603,27 @@ impl World {
     }
 }
 
+/// USA3CF39C..3CF3B0 searches the requesting number/instance, mode2 and
+/// attack event number together. Another actor's script15 cannot keep this
+/// Volty's outer character-halt save alive after its own event has retired.
+fn volty_script_live(interpreter: &Interpreter, pending: Option<&PendingVolty>) -> bool {
+    pending.is_some_and(|pending| {
+        pending.script.is_some_and(|script| {
+            crate::interpreter::search_script_slot(
+                interpreter.slots(),
+                crate::interpreter::SlotQuery {
+                    character: pending.user.number as u16,
+                    variant: pending.user.instance as u16,
+                    mode: Some(2),
+                    script: Some(script as u32),
+                },
+                -1,
+            )
+            .is_some()
+        })
+    })
+}
+
 impl BattleLifecycleHost for BattleHost<'_> {
     fn observe(&self, _phase: BattlePhase) -> io::Result<BattleEvidence> {
         let world = &self.world;
@@ -810,13 +831,14 @@ impl BattleLifecycleHost for BattleHost<'_> {
                     .slots()
                     .iter()
                     .any(|slot| slot.live() && slot.mode() == 1),
-                volty_script_live: world
-                    .battle
-                    .runtime
-                    .as_ref()
-                    .and_then(|runtime| runtime.pending_volty())
-                    .and_then(|pending| pending.script)
-                    .is_some_and(|script| self.interpreter.script_running(2, script as u32)),
+                volty_script_live: volty_script_live(
+                    self.interpreter,
+                    world
+                        .battle
+                        .runtime
+                        .as_ref()
+                        .and_then(|runtime| runtime.pending_volty()),
+                ),
                 event_return_enabled: seed.state.config.bytes()[2] & 1 != 0,
                 field_task_readiness: world.application.task_readiness(2),
                 field_fade_complete: world.fade.get(0).is_none_or(|fade| fade.working() & 3 != 1),

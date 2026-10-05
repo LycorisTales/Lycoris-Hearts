@@ -1610,3 +1610,80 @@ fn retained_rgba_reaches_a_fresh_picture_with_no_sampled_channel() -> io::Result
     assert!(bridge(&package, &value).is_err());
     Ok(())
 }
+
+#[test]
+fn retained_visibility_reaches_fresh_picture_by_exact_identity_without_enabling_gate()
+-> io::Result<()> {
+    use lycoris_engine::{
+        animation_colour::ColourObjectId,
+        session::{PosePage, PublishedObjectVisibility},
+    };
+    let mut package = tree_package(&["Joint", "Joint"])?;
+    // The second object's authored gate and hidden value mirror the aura.
+    put_u32(&mut package, 32 + NODE_SIZE + 0x1c, 8)?;
+    put_u32(&mut package, 32 + NODE_SIZE + 0x20, 0.0f32.to_bits())?;
+    let mut value = publication(Vec::new());
+    let row = PublishedObjectVisibility {
+        object: ColourObjectId {
+            tree_offset: 0,
+            node: 1,
+        },
+        name: track("Joint", TrackPose::default()).name,
+        value: 1.0,
+    };
+    let foreign = PublishedObjectVisibility {
+        object: ColourObjectId {
+            tree_offset: 64,
+            node: 0,
+        },
+        value: 0.0,
+        ..row
+    };
+    value.tracks = PosePage::shared_with_object_visibilities(Vec::new(), vec![foreign, row]);
+    let (pose, _) = bridge(&package, &value)?;
+    assert_eq!(
+        pose.node(0).visibility,
+        None,
+        "same name in another tree must not alias"
+    );
+    assert_eq!(pose.node(1).visibility, Some(1.0));
+    assert!(
+        !pose.node(1).visibility_gate_enabled,
+        "retained values do not force a native gate"
+    );
+    assert_eq!(bridge(&package, &value)?.0.node(1), pose.node(1));
+    let visible_digest = *value.tracks.digest();
+    value.tracks = PosePage::shared_with_object_visibilities(
+        Vec::new(),
+        vec![PublishedObjectVisibility { value: 0.0, ..row }],
+    );
+    let (hidden, _) = bridge(&package, &value)?;
+    assert_eq!(hidden.node(1).visibility, Some(0.0));
+    assert_ne!(value.tracks.digest(), &visible_digest);
+    assert_ne!(hidden.paint_identity(), pose.paint_identity());
+    let mut wrong = row;
+    wrong.name[0] = b'X';
+    value.tracks = PosePage::shared_with_object_visibilities(Vec::new(), vec![wrong]);
+    assert!(
+        bridge(&package, &value).is_err(),
+        "strict model identity stays enforced"
+    );
+    value.tracks = PosePage::shared_with_object_visibilities(
+        Vec::new(),
+        vec![PublishedObjectVisibility {
+            object: ColourObjectId {
+                tree_offset: 0,
+                node: 0,
+            },
+            value: 0.0,
+            ..row
+        }],
+    );
+    let (ungated, _) = bridge(&package, &value)?;
+    assert_eq!(ungated.node(0).visibility, Some(0.0));
+    assert!(
+        !ungated.node(0).visibility_gate_enabled,
+        "un-gated authored objects remain un-gated"
+    );
+    Ok(())
+}

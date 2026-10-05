@@ -397,6 +397,7 @@ fn screen_transfer_terms(clip: &lycoris_assets::skin::MatrixRows) -> Option<(f32
 
 /// The textures, pipelines and buffers one target size needs.
 pub(crate) struct DofPass {
+    gpu_timing: std::cell::RefCell<crate::geometry_view::gpu_timing::GpuTiming>,
     width: u32,
     height: u32,
     samples: u32,
@@ -865,6 +866,7 @@ impl DofPass {
             make_pipeline(label, layout, entry, target, 1)
         };
         let pass = Self {
+            gpu_timing: Default::default(),
             width,
             height,
             samples,
@@ -1233,6 +1235,14 @@ impl DofPass {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("depth of field"),
         });
+        let gpu_sample = self.gpu_timing.borrow_mut().begin(
+            device,
+            queue,
+            &mut encoder,
+            "depth_of_field",
+            None,
+            [self.width, self.height, self.samples],
+        );
         let offscreen = |encoder: &mut wgpu::CommandEncoder,
                          view: &wgpu::TextureView,
                          pipeline: &wgpu::RenderPipeline,
@@ -1367,6 +1377,7 @@ impl DofPass {
             },
         );
         let encode_done = probe.map(|_| Instant::now());
+        self.gpu_timing.borrow_mut().end(&mut encoder, gpu_sample);
         let command = encoder.finish();
         if let Some(preceding) = preceding {
             // Submission order is execution order. DoF therefore observes the

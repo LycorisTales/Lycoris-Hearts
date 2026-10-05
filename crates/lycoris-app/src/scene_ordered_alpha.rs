@@ -1,0 +1,669 @@
+//! Qualified structural Alpha path. Scene boundaries and legacy non-Alpha draws stay owned by ScenePass.
+use super::*;
+#[path = "scene_ordered_alpha_gpu.rs"]
+pub(super) mod gpu;
+
+#[derive(Clone, Copy)]
+struct Triangle {
+    item: usize,
+    index: u32,
+    footprint: gpu::Footprint,
+}
+struct AlphaRun {
+    triangles: Vec<Triangle>,
+    batches: Vec<gpu::BatchPlan>,
+    prepared: Option<gpu::PreparedSpan>,
+}
+enum Unit {
+    Legacy(Vec<ScenePassRange>),
+    Alpha(AlphaRun),
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TestReceipt {
+    pub spans: usize,
+    pub batches: usize,
+    pub triangles: usize,
+    pub initializations: usize,
+    pub commits: usize,
+}
+
+pub(super) struct OrderedAlpha {
+    #[cfg(test)]
+    test_receipt: TestReceipt,
+    gpu: Option<gpu::Gpu>,
+    owner: super::ordered_alpha_admission::Owner,
+    warned_target: bool,
+    probe: bool,
+    pictures: u64,
+    spans: usize,
+    batches: usize,
+    triangles: usize,
+    max_source_bytes: u64,
+}
+
+impl OrderedAlpha {
+    pub(super) fn new_if_enabled(
+        owner: &super::ordered_alpha_admission::Owner,
+        camera: &wgpu::BindGroupLayout,
+        material: &wgpu::BindGroupLayout,
+        feedback: &wgpu::BindGroupLayout,
+        samples: u32,
+    ) -> io::Result<Option<Self>> {
+        let device = owner.device();
+        if !owner.supports(samples) {
+            return Ok(None);
+        }
+        let gpu = match super::ordered_alpha_admission::scoped_attempt(device, || {
+            gpu::Gpu::new(
+                device,
+                camera,
+                material,
+                feedback,
+                samples,
+                front_face(),
+                include_str!("scene_pass.wgsl"),
+            )
+            .map_err(|error| error.to_string())
+        }) {
+            Ok(gpu) => gpu,
+            Err(error) => {
+                owner.revoke();
+                eprintln!("ORDEREDALPHA legacy: optional pipeline creation failed: {error}");
+                return Ok(None);
+            }
+        };
+        Ok(Some(Self {
+            #[cfg(test)]
+            test_receipt: TestReceipt::default(),
+            gpu: Some(gpu),
+            owner: owner.clone(),
+            warned_target: false,
+            probe: std::env::var_os("LYCORIS_ORDERED_ALPHA_PROBE").is_some(),
+            pictures: 0,
+            spans: 0,
+            batches: 0,
+            triangles: 0,
+            max_source_bytes: 0,
+        }))
+    }
+
+    /// All decisions and allocations precede the first clear/capture. Returning
+    /// false therefore means the caller may safely execute its whole legacy call.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode(
+        &mut self,
+        scene: &ScenePass,
+        encoder: &mut impl encoder::ColourEncoder,
+        snapshot: &GsBlendSnapshot,
+        source: &wgpu::BindGroup,
+        target: &SceneColourTarget<'_>,
+        state: &ClipState,
+        camera: &wgpu::BindGroup,
+        allow_sub_camera: bool,
+        ranges: &[ScenePassRange],
+    ) -> io::Result<bool> {
+        // The first slice leaves portrait and authored multipass producers on
+        // their complete existing path. No partially delayed colour crosses them.
+        if !allow_sub_camera {
+            return Ok(false);
+        }
+        #[cfg(test)]
+        if scene.feedback_reference_per_triangle {
+            return Ok(false);
+        }
+        if !self.owner.supports(scene.sample_count) {
+            self.gpu = None;
+            return Ok(false);
+        }
+        let Some(gpu) = self.gpu.as_mut() else {
+            return Ok(false);
+        };
+        let texture = target.colour.texture();
+        let extent = texture.size();
+        let size = [extent.width, extent.height];
+        let depth = target.depth.texture();
+        let depth_extent = depth.size();
+        let compatible = gpu.supports_target(size)
+            && texture.format() == COLOUR_FORMAT
+            && texture.sample_count() == scene.sample_count
+            && texture.dimension() == wgpu::TextureDimension::D2
+            && extent.depth_or_array_layers == 1
+            && texture.usage().contains(
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            )
+            && depth.format() == DEPTH_FORMAT
+            && depth.sample_count() == scene.sample_count
+            && depth_extent == extent
+            && depth.dimension() == wgpu::TextureDimension::D2
+            && depth
+                .usage()
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT);
+        if !compatible {
+            if !self.warned_target {
+                eprintln!(
+                    "ORDEREDALPHA legacy target: incompatible attachments or accumulator exceeds device limits"
+                );
+                self.warned_target = true;
+            }
+            return Ok(false);
+        }
+        validate_target_region(target, size)?;
+        let mut units = plan(scene, state, target, ranges, size)?;
+        if !units.iter().any(|unit| matches!(unit, Unit::Alpha(_))) {
+            return Ok(false);
+        }
+        // Prepare every immutable descriptor while the target still has its
+        // original contents. This call has one size/resource generation; each
+        // PreparedSpan also retains its own mask handle to make ownership explicit.
+        let device = gpu.device().clone();
+        let preparation = super::ordered_alpha_admission::scoped_attempt(&device, || {
+            for unit in &mut units {
+                if let Unit::Alpha(run) = unit {
+                    run.prepared = Some(
+                        gpu.prepare(target.colour, &run.batches)
+                            .map_err(|error| error.to_string())?,
+                    );
+                }
+            }
+            Ok(())
+        });
+        if let Err(error) = preparation {
+            // No encoder commands or attachment writes have happened. Release
+            // every prepared binding and the possibly invalid target generation
+            // before the caller executes its complete legacy colour call.
+            drop(units);
+            self.gpu = None;
+            self.owner.revoke();
+            eprintln!("ORDEREDALPHA legacy: optional resource preparation failed: {error}");
+            return Ok(false);
+        }
+        if target.clear_colour.is_some() || target.clear_depth {
+            let _pass = encoder
+                .raw()
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("scene colour clear"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target.colour,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: target
+                                .clear_colour
+                                .map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: target.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: if target.clear_depth {
+                                wgpu::LoadOp::Clear(1.0)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+        }
+        let unit_count = units.len();
+        for (index, unit) in units.into_iter().enumerate() {
+            let local_target = SceneColourTarget {
+                colour: target.colour,
+                depth: target.depth,
+                resolve: if index + 1 == unit_count {
+                    target.resolve
+                } else {
+                    None
+                },
+                clear_colour: None,
+                clear_depth: false,
+                viewport: target.viewport,
+                scissor: target.scissor,
+            };
+            match unit {
+                Unit::Legacy(ranges) => scene.encode_colour_draws_legacy(
+                    encoder,
+                    snapshot,
+                    source,
+                    &local_target,
+                    state,
+                    camera,
+                    allow_sub_camera,
+                    ranges,
+                )?,
+                Unit::Alpha(run) => {
+                    // Never split inside a capture/compute dependency. This is
+                    // compatible with serial or optional parallel encoder owners.
+                    encoder.before_colour_group()?;
+                    gpu.encode(
+                        encoder.raw(),
+                        target.colour,
+                        target.depth,
+                        local_target.resolve,
+                        target.viewport,
+                        run.prepared.as_ref().expect("all spans preflighted"),
+                        |pass, batch, gpu| {
+                            record(scene, state, camera, source, pass, &run, batch, gpu)
+                        },
+                    )?;
+                    #[cfg(test)]
+                    {
+                        self.test_receipt.spans += 1;
+                        self.test_receipt.batches += run.batches.len();
+                        self.test_receipt.triangles += run.triangles.len();
+                        self.test_receipt.initializations += 1;
+                        self.test_receipt.commits += 1;
+                    }
+                    if self.probe {
+                        self.spans += 1;
+                        self.batches += run.batches.len();
+                        self.triangles += run.triangles.len();
+                        self.max_source_bytes = self.max_source_bytes.max(
+                            run.batches
+                                .iter()
+                                .map(|b| b.source_bytes)
+                                .max()
+                                .unwrap_or(0),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_receipt(&self) -> TestReceipt {
+        self.test_receipt
+    }
+
+    pub(super) fn finish_picture(&mut self) {
+        if !self.probe {
+            return;
+        }
+        self.pictures += 1;
+        eprintln!(
+            "ORDEREDALPHA picture={} spans={} batches={} triangles={} max_source_bytes={}",
+            self.pictures, self.spans, self.batches, self.triangles, self.max_source_bytes
+        );
+        self.spans = 0;
+        self.batches = 0;
+        self.triangles = 0;
+        self.max_source_bytes = 0;
+    }
+}
+
+fn validate_target_region(target: &SceneColourTarget<'_>, size: [u32; 2]) -> io::Result<()> {
+    if let Some(viewport) = target.viewport {
+        gpu::validate_rect(viewport, size)?;
+    }
+    // Empty scissors are left to the unchanged legacy path before planning.
+    if let Some([x, y, width, height]) = target.scissor {
+        if x.checked_add(width).is_none_or(|end| end > size[0])
+            || y.checked_add(height).is_none_or(|end| end > size[1])
+        {
+            return Err(other("ordered Alpha scene scissor is outside its target"));
+        }
+    }
+    if let Some(resolve) = target.resolve {
+        let texture = resolve.texture();
+        if texture.format() != COLOUR_FORMAT
+            || texture.sample_count() != 1
+            || texture.size() != target.colour.texture().size()
+            || !texture
+                .usage()
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        {
+            return Err(other(
+                "ordered Alpha final resolve does not match the scene target",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn flush_alpha(
+    units: &mut Vec<Unit>,
+    triangles: &mut Vec<Triangle>,
+    size: [u32; 2],
+    samples: u32,
+) -> io::Result<()> {
+    if triangles.is_empty() {
+        return Ok(());
+    }
+    let footprints: Vec<_> = triangles.iter().map(|t| t.footprint).collect();
+    let batches = gpu::plan_batches(size, samples, &footprints, gpu::SOURCE_BYTES)?;
+    units.push(Unit::Alpha(AlphaRun {
+        triangles: std::mem::take(triangles),
+        batches,
+        prepared: None,
+    }));
+    Ok(())
+}
+fn push_legacy(units: &mut Vec<Unit>, range: ScenePassRange) {
+    if let Some(Unit::Legacy(ranges)) = units.last_mut() {
+        ranges.push(range);
+    } else {
+        units.push(Unit::Legacy(vec![range]));
+    }
+}
+
+fn plan(
+    scene: &ScenePass,
+    state: &ClipState,
+    target: &SceneColourTarget<'_>,
+    ranges: &[ScenePassRange],
+    size: [u32; 2],
+) -> io::Result<Vec<Unit>> {
+    let mut result = Vec::new();
+    let mut pending = Vec::new();
+    for range in ranges {
+        let units = if range.indices.is_some() {
+            vec![range.clone()]
+        } else {
+            isolate_pass_ranges(
+                &state.draws,
+                range.submissions.clone(),
+                |_, (item, _, count)| {
+                    let item = scene
+                        .items
+                        .get(item)
+                        .ok_or_else(|| other("ordered Alpha submission has no item"))?;
+                    Ok(
+                        if count != 0 && !item.shadow && item.key.blend == BlendMode::Alpha {
+                            PassIsolation::Submission
+                        } else {
+                            PassIsolation::Ordinary
+                        },
+                    )
+                },
+            )?
+        };
+        for unit in units {
+            if unit.indices.is_some() {
+                // Prevalidate legacy ranges too. No late invalid range may be
+                // discovered after a preceding Alpha span or clear is recorded.
+                scene.range_triangle_draw(&state.draws, &unit)?;
+            }
+            let selected = state
+                .draws
+                .get(unit.submissions.clone())
+                .ok_or_else(|| other("ordered Alpha span leaves the prepared order"))?;
+            // Validate material/camera ownership for every selected ordinary or
+            // fallback draw, not only those accepted into a new capture batch.
+            for &(item, start, count) in selected {
+                start
+                    .checked_add(count)
+                    .ok_or_else(|| other("ordered Alpha prepared index range overflow"))?;
+                if count == 0 {
+                    continue;
+                }
+                let item_ref = scene
+                    .items
+                    .get(item)
+                    .ok_or_else(|| other("ordered Alpha draw has no item"))?;
+                if item_ref.shadow {
+                    continue;
+                }
+                if scene.materials.bind(item_ref.material).is_none()
+                    || !scene.pipelines.contains_key(&item_ref.key)
+                {
+                    return Err(other(
+                        "ordered Alpha prepared draw has no material or pipeline",
+                    ));
+                }
+                let paint = scene
+                    .list
+                    .items
+                    .get(item)
+                    .ok_or_else(|| other("ordered Alpha draw has no camera owner"))?;
+                if paint.screen_locked && scene.sub_camera.is_none() {
+                    return Err(other("ordered Alpha SubCamera receipt is absent"));
+                }
+            }
+            let alpha = selected.len() == 1
+                && selected[0].2 != 0
+                && scene
+                    .items
+                    .get(selected[0].0)
+                    .is_some_and(|item| !item.shadow && item.key.blend == BlendMode::Alpha);
+            if !alpha {
+                flush_alpha(&mut result, &mut pending, size, scene.sample_count)?;
+                push_legacy(&mut result, unit);
+                continue;
+            }
+            let (item, start, count) = if unit.indices.is_some() {
+                scene.range_triangle_draw(&state.draws, &unit)?
+            } else {
+                selected[0]
+            };
+            if count % 3 != 0 {
+                return Err(other("ordered Alpha received a partial triangle"));
+            }
+            let end = start
+                .checked_add(count)
+                .ok_or_else(|| other("ordered Alpha index range overflow"))?;
+            for index in (start..end).step_by(3) {
+                if scene.alpha_test_discards_triangle(state, item, index) {
+                    continue;
+                }
+                let Some(fba) = uniform_fba(scene, state, item, index) else {
+                    flush_alpha(&mut result, &mut pending, size, scene.sample_count)?;
+                    push_legacy(
+                        &mut result,
+                        ScenePassRange {
+                            submissions: unit.submissions.clone(),
+                            indices: Some(index..index + 3),
+                        },
+                    );
+                    continue;
+                };
+                let scissor = target.scissor.unwrap_or([0, 0, size[0], size[1]]);
+                let bounds = if scene.list.items[item].screen_locked
+                    && state.sub_camera_clip_rows.is_none()
+                {
+                    None // No exact SubCamera rows: admit the whole active scissor.
+                } else {
+                    scene.feedback_triangle_bounds(state, target, item, index)
+                };
+                let rect = if let Some(bounds) = bounds {
+                    let x0 = (bounds.minimum[0] as u32).max(scissor[0]);
+                    let y0 = (bounds.minimum[1] as u32).max(scissor[1]);
+                    let x1 = (bounds.maximum[0] as u32).min(scissor[0] + scissor[2]);
+                    let y1 = (bounds.maximum[1] as u32).min(scissor[1] + scissor[3]);
+                    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+                } else {
+                    scissor
+                };
+                if rect[2] == 0 || rect[3] == 0 {
+                    continue;
+                }
+                gpu::validate_rect(rect, size)?;
+                let source_bytes = u64::from(rect[2])
+                    .checked_mul(u64::from(rect[3]))
+                    .and_then(|n| n.checked_mul(u64::from(scene.sample_count) * 16))
+                    .ok_or_else(|| other("ordered Alpha primitive footprint size overflow"))?;
+                if source_bytes > gpu::SOURCE_BYTES {
+                    // A large or uncertain primitive alone cannot fit. Decide
+                    // the exact legacy boundary now, before any target write;
+                    // other small footprints at this resolution remain eligible.
+                    flush_alpha(&mut result, &mut pending, size, scene.sample_count)?;
+                    push_legacy(
+                        &mut result,
+                        ScenePassRange {
+                            submissions: unit.submissions.clone(),
+                            indices: Some(index..index + 3),
+                        },
+                    );
+                    continue;
+                }
+                pending.push(Triangle {
+                    item,
+                    index,
+                    footprint: gpu::Footprint { rect, fba },
+                });
+            }
+        }
+    }
+    flush_alpha(&mut result, &mut pending, size, scene.sample_count)?;
+    Ok(result)
+}
+
+/// FBA is flat per primitive. Certify only identical final retained flag bytes
+/// across all three actual submitted indices, using exact package ownership.
+/// Late Fresnel/UV uploads clone these bytes and change only UV/alpha, not flags
+/// or positions. Particle expansion has another owner and stays legacy here.
+fn uniform_fba(
+    scene: &ScenePass,
+    state: &ClipState,
+    item_index: usize,
+    triangle: u32,
+) -> Option<bool> {
+    if item_index >= scene.particle_offset.item_base {
+        return None;
+    }
+    let item = scene.items.get(item_index)?;
+    let package = scene
+        .offsets
+        .partition_point(|o| o.item_base <= item_index)
+        .checked_sub(1)?;
+    let offset = scene.offsets.get(package)?;
+    let build = scene.builds.get(package)?;
+    let local_item = build.items.get(item_index.checked_sub(offset.item_base)?)?;
+    let begin = usize::try_from(triangle)
+        .ok()?
+        .checked_sub(state.index_base)?;
+    let indices = state.output.get(begin..begin.checked_add(3)?)?;
+    let mut same = None;
+    for &index in indices {
+        let local = usize::try_from(index)
+            .ok()?
+            .checked_sub(offset.vertex_base)?;
+        if local
+            .checked_sub(local_item.vertex_base)
+            .is_none_or(|relative| relative >= local_item.vertex_count)
+        {
+            return None;
+        }
+        let start = local.checked_mul(VERTEX_STRIDE_BYTES)?;
+        let vertex = build
+            .vertex_bytes
+            .get(start..start.checked_add(VERTEX_STRIDE_BYTES)?)?;
+        let flags = u32::from_le_bytes(vertex[24..28].try_into().ok()?);
+        // Unknown flags may acquire geometry semantics. Admit only today's
+        // known non-point flags, exactly like the zero-alpha proof boundary.
+        let known = FLAG_TEXTURED
+            | FLAG_PREMULTIPLY
+            | FLAG_ALPHA_TEST
+            | FLAG_FOGGED
+            | FLAG_SPHERE_MAP
+            | FLAG_GS_ADD_TRUNCATE
+            | FLAG_GS_SUBTRACT_CEIL
+            | FLAG_FRAMEBUFFER_ALPHA;
+        if flags & !known != 0 || (flags & FLAG_TEXTURED != 0) != item.key.textured {
+            return None;
+        }
+        if same.is_some_and(|previous| previous != flags) {
+            return None;
+        }
+        same = Some(flags);
+    }
+    same.map(|flags| flags & FLAG_FRAMEBUFFER_ALPHA != 0)
+}
+
+fn record(
+    scene: &ScenePass,
+    _state: &ClipState,
+    camera: &wgpu::BindGroup,
+    source: &wgpu::BindGroup,
+    pass: &mut wgpu::RenderPass<'_>,
+    run: &AlphaRun,
+    batch_index: usize,
+    gpu: &gpu::Gpu,
+) -> io::Result<()> {
+    let batch = &run.batches[batch_index];
+    let triangles = &run.triangles[batch.first..batch.first + batch.footprints.len()];
+    pass.set_bind_group(0, camera, &[]);
+    pass.set_bind_group(2, source, &[]);
+    pass.set_vertex_buffer(0, scene.vertices.slice(..));
+    pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint32);
+    let mut pipeline = None;
+    let mut material = None;
+    let mut sub = false;
+    let mut stats = scene.draw_stats.get();
+    let mut ordinal = 0;
+    while ordinal < triangles.len() {
+        let triangle = &triangles[ordinal];
+        let item = &scene.items[triangle.item];
+        let use_sub = scene.list.items[triangle.item].screen_locked;
+        if use_sub != sub {
+            pass.set_bind_group(
+                0,
+                if use_sub {
+                    &scene.sub_camera_bind
+                } else {
+                    camera
+                },
+                &[],
+            );
+            sub = use_sub;
+        }
+        let key = (item.key.depth_write, item.key.cull == Cull::Back);
+        if pipeline != Some(key) {
+            pass.set_pipeline(gpu.pipeline(key.0, key.1));
+            pipeline = Some(key);
+            stats.pipeline_sets += 1;
+        }
+        if material != Some(item.material) {
+            pass.set_bind_group(
+                1,
+                scene
+                    .materials
+                    .bind(item.material)
+                    .expect("preflight material"),
+                &[],
+            );
+            material = Some(item.material);
+            stats.material_sets += 1;
+        }
+        // Primitive IDs start at zero for each indexed draw. The instance
+        // carries this group's first batch-local ordinal, including when a
+        // binding change splits a batch. Keep the original prepared index
+        // stream, final vertex bytes and source order; only adjacent compatible
+        // triangles in this one batch may share a hardware draw.
+        let mut end = ordinal + 1;
+        if gpu.uses_primitive_index() {
+            while end < triangles.len() {
+                let next = &triangles[end];
+                let next_item = &scene.items[next.item];
+                if triangles[end - 1].index.checked_add(3) != Some(next.index)
+                    || next_item.key != item.key
+                    || next_item.material != item.material
+                    || scene.list.items[next.item].screen_locked != use_sub
+                {
+                    break;
+                }
+                end += 1;
+            }
+        }
+        // The descriptor uses this exact conservative coverage function with
+        // the same camera/viewport and final retained positions. Its two-pixel
+        // padding includes every covered pixel/sample; no shader OOB discard
+        // or narrowed per-triangle scissor is used to conceal a bad bound.
+        pass.draw_indexed(
+            triangle.index..triangles[end - 1].index + 3,
+            0,
+            ordinal as u32..ordinal as u32 + 1,
+        );
+        stats.draw_calls += 1;
+        stats.logical_draws += (end - ordinal) as u64;
+        ordinal = end;
+    }
+    scene.draw_stats.set(stats);
+    Ok(())
+}

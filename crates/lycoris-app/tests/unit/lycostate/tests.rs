@@ -278,3 +278,28 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
     fs::remove_file(path)?;
     Ok(())
 }
+
+#[test]
+fn previous_runtime_fingerprint_protocol_is_rejected_as_an_old_transcript() {
+    let mut transcript = ReplayTranscript {
+        map_readiness: Vec::new(),
+        bgm_credits: Vec::new(),
+        accuracy_stop: None,
+        version: REPLAY_TRANSCRIPT_VERSION,
+        generation: 1,
+        target_tick: 0,
+        target_digest: "00".repeat(32),
+        seed_source_revision: None,
+        initial_config_flags: Vec::new(),
+        initial_playtime: None,
+        boundaries: Vec::new(),
+    };
+    validate_transcript(&transcript).unwrap();
+    transcript.version -= 1;
+    let error = validate_transcript(&transcript).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unsupported replay transcript version")
+    );
+}

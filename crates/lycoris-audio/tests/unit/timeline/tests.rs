@@ -928,3 +928,101 @@ fn silent_source_reconstruction_replays_provenance_then_resumes_credited_output(
     assert_eq!(timeline.clock().tick(), 2);
     Ok(())
 }
+
+#[test]
+fn detached_native_sound_refuses_both_render_paths_before_any_state_or_pcm_advances()
+-> io::Result<()> {
+    use crate::bgm_output::tests::{sound_batch, span};
+    use crate::bgm_output::{BgmDeliveryDisposition, BgmDeliveryOverrunReason};
+
+    // Both an explicit producer detach and a consumer capacity refusal can
+    // arrive after the worker's earlier delivery check. Retained full blocks
+    // must not make either fault eligible for a partial combined-bus render.
+    for capacity in [false, true] {
+        let mut timeline = voice_timeline()?;
+        timeline.arm_secondary_voice_lane();
+        timeline.submit_voice(ScheduledVoice {
+            tick: 0,
+            order: 0,
+            request: fixture_voice(1, 0x2000_0001),
+        });
+        timeline.submit_se(ScheduledRequest {
+            tick: 0,
+            order: 1,
+            request: AudioRequest::StopSe {
+                key: 0,
+                mask: 0,
+                fade: 0,
+            },
+        });
+        let retained = if capacity { 4 } else { 1 };
+        for serial in 1..=retained {
+            let mut batch = sound_batch(1, serial, 1, [17, -23], Some([29, -31]));
+            batch.output = vec![span(1, serial, 1, serial, 800)].into();
+            assert_eq!(
+                timeline.commit_bgm(&batch, 1)?.disposition,
+                BgmDeliveryDisposition::Accepted
+            );
+        }
+        assert!(timeline.native_bgm_ready_for_render());
+        let reason = if capacity {
+            let mut next = sound_batch(1, 5, 1, [41, -43], Some([47, -53]));
+            next.output = vec![span(1, 5, 1, 5, 800)].into();
+            assert_eq!(
+                timeline.commit_bgm(&next, 1)?.disposition,
+                BgmDeliveryDisposition::DeliveryOverrun
+            );
+            BgmDeliveryOverrunReason::Capacity
+        } else {
+            let cut = timeline.bgm_consumer_inspection().unwrap().cut;
+            timeline.detach_bgm_delivery(1, cut)?;
+            BgmDeliveryOverrunReason::ProducerDetached
+        };
+        assert_eq!(
+            timeline
+                .bgm_consumer_probe()
+                .unwrap()
+                .overrun
+                .unwrap()
+                .reason,
+            reason
+        );
+        assert!(!timeline.native_bgm_ready_for_render());
+        let before = (
+            timeline.clock(),
+            timeline.voice_future_digest(),
+            timeline.bgm_consumer_inspection(),
+        );
+        let banks = SeBankSet::new();
+        let mut primary = vec![99; 1600];
+        let mut alternate = vec![77; 1600];
+        for held in [false, true] {
+            let result = if held {
+                timeline.render_host_hold_dual(&banks, &mut primary, Some(&mut alternate))
+            } else {
+                timeline.render_tick_dual(&banks, &mut primary, Some(&mut alternate))
+            };
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(
+                (
+                    timeline.clock(),
+                    timeline.voice_future_digest(),
+                    timeline.bgm_consumer_inspection()
+                ),
+                before
+            );
+            assert!(primary.iter().all(|sample| *sample == 99));
+            assert!(alternate.iter().all(|sample| *sample == 77));
+        }
+    }
+
+    // Preserve the existing music-only transport's detached-silence contract.
+    let mut legacy = voice_timeline()?;
+    let batch = crate::bgm_output::tests::batch(1, 1, 1, vec![span(1, 1, 1, 1, 800)]);
+    legacy.commit_bgm(&batch, 1)?;
+    let cut = legacy.bgm_consumer_inspection().unwrap().cut;
+    legacy.detach_bgm_delivery(1, cut)?;
+    assert!(!legacy.native_sound_delivery());
+    assert!(legacy.native_bgm_ready_for_render());
+    Ok(())
+}

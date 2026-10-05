@@ -500,10 +500,15 @@ impl MenuWindow {
         let offset = [host.paf_offset(layout)?, 0];
         let mut window =
             BattlePafWindow::from_sequence_at_wide(layout, source, sync, offset, host.wide());
-        if let Some(entry) = entry
-            && !window.play(entry, host.paf(entry)?, sync)
-        {
-            return Err(invalid("tactics PAF handle pool exhausted"));
+        if let Some(entry) = entry {
+            // PlayPafAnim32070C..94 replaces the layout's alias with the
+            // selected motion's alias without translating existing sprites.
+            // E8 uses -107 in wide mode; EB already authors that displacement
+            // in its digit positions and has alias zero.
+            window.set_source_offset([host.paf_offset(entry)?, 0]);
+            if !window.play(entry, host.paf(entry)?, sync) {
+                return Err(invalid("tactics PAF handle pool exhausted"));
+            }
         }
         // CCampCursorStopWindow::Setup31DB80 allocates the per-owner line;
         // its Init31EC30 uses PAF4. Battle list SetCursorPoints only binds
@@ -1310,6 +1315,7 @@ impl TacticsWindowManager {
         } else if facts.hit_count > self.hit_count && facts.hit_count >= 2 {
             if let Some(window) = self.hit_counter.as_mut() {
                 self.hit_counter_count = facts.hit_count.min(99) as u8;
+                window.window.set_source_offset([host.paf_offset(0xee)?, 0]);
                 if !window.window.play(0xee, host.paf(0xee)?, sync) {
                     return Err(invalid("hit counter PAF handle pool exhausted"));
                 }

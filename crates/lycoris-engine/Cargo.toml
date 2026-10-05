@@ -12,6 +12,7 @@ step2-debug = []
 [dependencies]
 lycoris-core.workspace = true
 lycoris-formats.workspace = true
+rapidhash = { version = "=4.5.1", default-features = false }
 [lints]
 workspace = true
 

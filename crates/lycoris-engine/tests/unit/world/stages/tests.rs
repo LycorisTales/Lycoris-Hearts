@@ -679,6 +679,13 @@ fn live_battle_floor_mode_probes_above_terrain_and_publishes_complete_native_sta
             resource: (slot == 0).then_some(resource),
         }
     }));
+    // This synthetic terrain fixture has an explicit null RBAD attachment.
+    // Collision still reads the attached primary background phase owner.
+    crate::world::background_global::attach_owner(
+        &mut world.map.background_globals,
+        resource,
+        &crate::world::background_global::PreparedRbad::Absent,
+    )?;
     let actor = native_collision_actor(&mut world, 1008, 12.0, 0)?;
     {
         let actor = world.actors.get_mut(actor).unwrap();
@@ -1195,5 +1202,218 @@ fn battle_floor_null_model_peer_uses_native_zero_position_for_contact_and_push()
         );
         assert_eq!(world.actors.get(peer).unwrap().placement.position.x, 1000.0);
     }
+    Ok(())
+}
+
+#[test]
+fn battle_floor_refreshes_restored_map_visibility_after_hidden_terrain_was_retained()
+-> io::Result<()> {
+    use crate::world::{
+        MapResource,
+        fall_ground::{
+            BackgroundPayload, BackgroundWrite, GroundAdmission, GroundBinding,
+            GroundSourceIdentity, NativeHeight, PreparedGroundSource,
+        },
+        field_landscape::{Group, Runtime},
+    };
+    struct Ground {
+        resource: MapResource,
+        hidden: bool,
+    }
+    struct Lines(MapResource);
+    impl PreparedGroundSource for Lines {
+        fn admission(&self) -> GroundAdmission {
+            GroundAdmission::Enabled {
+                resource: self.0,
+                geometry_digest: [7; 32],
+            }
+        }
+        fn identity(&self) -> Option<GroundSourceIdentity> {
+            Some(GroundSourceIdentity {
+                resource: self.0,
+                archive_digest: [6; 32],
+                geometry_digest: Some([7; 32]),
+            })
+        }
+        fn height(&mut self, _: crate::fall_control::NativeQuad) -> io::Result<NativeHeight> {
+            Err(io::Error::other(
+                "line snapshot does not own ordinary height casts",
+            ))
+        }
+        fn cross_line(
+            &mut self,
+            _: u8,
+            _: crate::fall_control::NativeQuad,
+            _: crate::fall_control::NativeQuad,
+        ) -> io::Result<Option<crate::movement::CrossSegment>> {
+            Ok(None)
+        }
+        fn runtime(&self) -> io::Result<Option<Runtime>> {
+            Ok(None)
+        }
+        fn battle_lines(&mut self) -> io::Result<Vec<crate::combat::movement::LandscapeLine>> {
+            Ok(Vec::new())
+        }
+    }
+    impl EventAssets for Ground {
+        fn select_field_landscape(
+            &mut self,
+            resource: MapResource,
+            runtime: Option<&Runtime>,
+        ) -> io::Result<()> {
+            assert_eq!(resource, self.resource);
+            if let Some(runtime) = runtime {
+                self.hidden = runtime.groups[0].flags & 0x8000 != 0;
+            }
+            Ok(())
+        }
+        fn update_field_landscape(
+            &mut self,
+            _: u32,
+            _: Option<f32>,
+            _: f32,
+            _: &[crate::world::map_object_animation::Frame],
+            visibility: &crate::background::BackgroundVisibility,
+            _: &crate::background::LandscapeVisibility,
+        ) -> io::Result<()> {
+            self.hidden = visibility.display(0) == Some(false);
+            Ok(())
+        }
+        fn capture_field_landscape(&mut self, runtime: &mut Runtime) -> io::Result<bool> {
+            runtime.ground_source = Lines(self.resource).identity();
+            runtime.groups = vec![Group {
+                flags: u16::from(self.hidden) << 15,
+                origin: [0.0; 3],
+            }];
+            Ok(true)
+        }
+        fn prepared_ground_admission(&mut self, _: GroundBinding) -> io::Result<GroundAdmission> {
+            Ok(Lines(self.resource).admission())
+        }
+        fn prepare_native_fall_ground(
+            &mut self,
+            _: GroundBinding,
+            _: Option<&Runtime>,
+            _: &crate::world::fall_ground::GroundFrame,
+        ) -> io::Result<Box<dyn PreparedGroundSource>> {
+            Ok(Box::new(Lines(self.resource)))
+        }
+        fn native_ground_height(
+            &mut self,
+            _: Option<u32>,
+            _: [f32; 3],
+        ) -> io::Result<Option<NativeHeight>> {
+            let mut payload = BackgroundPayload::reset(self.hidden);
+            if !self.hidden {
+                payload.words_1430_145f[0] = 0x0100_0000;
+                payload.words_1430_145f[4] = 1;
+                payload.words_1430_145f[7] = 0x1234_5678;
+            }
+            Ok(Some(NativeHeight {
+                height: 0.0,
+                cache_write: BackgroundWrite::Replace(payload),
+                source: Lines(self.resource).identity(),
+            }))
+        }
+    }
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let resource = MapResource {
+        map: 733,
+        serial: 12,
+        disk: None,
+    };
+    world.map.displayed = Some(resource.map);
+    world.map.slots = crate::background::BackgroundSlots::from_slots(std::array::from_fn(|slot| {
+        crate::background::BackgroundSlot {
+            map: if slot == 0 {
+                u16::try_from(resource.map).unwrap()
+            } else {
+                0
+            },
+            status: if slot == 0 { 0x40 } else { 0 },
+            flags: 0,
+            resource: (slot == 0).then_some(resource),
+        }
+    }));
+    // This synthetic terrain fixture has an explicit null RBAD attachment.
+    // Collision still reads the attached primary background phase owner.
+    crate::world::background_global::attach_owner(
+        &mut world.map.background_globals,
+        resource,
+        &crate::world::background_global::PreparedRbad::Absent,
+    )?;
+    assert!(
+        !world.field_active,
+        "battle floor must not depend on the field application"
+    );
+    let actor = native_collision_actor(&mut world, 1, 0.0, 0)?;
+    {
+        let actor = world.actors.get_mut(actor).unwrap();
+        actor.floor.attribute = 2 | 4 | 0x100;
+        actor.floor.landscape_follow = true;
+        actor.animation.root_delta = [4.0, 0.0, 0.0];
+    }
+    let mut assets = Ground {
+        resource,
+        hidden: true,
+    };
+    let mut retained = Runtime::new(resource);
+    assets.capture_field_landscape(&mut retained)?;
+    world
+        .map
+        .landscape_runtimes
+        .insert(resource.serial, retained);
+    world.map.visibility.set_display(0, true);
+    let command = |pop| crate::world::clock::Command11 {
+        mask: 0x40,
+        control: 2 << 28,
+        pop,
+        time: false,
+        select: 0,
+        map_animation: false,
+        map_animation_select: 0,
+    };
+    world.script_environment_command(command(false))?;
+    world.floor_stage_selected_mode(
+        &mut assets,
+        1.0,
+        Some(actor),
+        &mut CollisionFrame::default(),
+        true,
+    )?;
+    assert!(!world.actors.get(actor).unwrap().floor_hit);
+    assert_eq!(
+        world.actors.get(actor).unwrap().animation.root_delta,
+        [0.0; 3]
+    );
+    assert_ne!(
+        world.map.landscape_runtimes[&resource.serial].groups[0].flags & 0x8000,
+        0
+    );
+    world.script_environment_command(command(true))?;
+    assert_eq!(world.map.visibility.display(0), Some(true));
+    assert!(world.script_environment.is_pristine());
+    world.actors.get_mut(actor).unwrap().animation.root_delta = [4.0, 0.0, 0.0];
+    world.floor_stage_selected_mode(
+        &mut assets,
+        1.0,
+        Some(actor),
+        &mut CollisionFrame::default(),
+        true,
+    )?;
+    let restored = world.actors.get(actor).unwrap();
+    assert!(restored.floor_hit && restored.floor_regrounded);
+    assert_eq!(restored.animation.root_delta, [4.0, 0.0, 0.0]);
+    assert_eq!(restored.floor.previous_velocity, [4.0, 0.0, 0.0, 0.0]);
+    assert_eq!(restored.floor.battle.accepted.position, [4.0, 0.0, 0.0]);
+    assert_eq!(restored.floor.battle.accepted.payload[7], 0x1234_5678);
+    assert_eq!(
+        world.map.landscape_runtimes[&resource.serial].groups[0].flags & 0x8000,
+        0
+    );
+    world
+        .animation
+        .reflect_actor_differ(&mut world.actors, actor);
+    assert_eq!(world.actors.get(actor).unwrap().placement.position.x, 4.0);
     Ok(())
 }

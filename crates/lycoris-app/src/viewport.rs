@@ -92,9 +92,8 @@ pub fn sync(geometry: &mut Option<GeometryView>, shell: &mut Shell, render: Opti
                 None
             }
         };
-        match GeometryView::new_with_scene(
-            &render.device,
-            &render.queue,
+        match GeometryView::new_with_scene_owned(
+            &crate::scene_pass::ordered_alpha_admission::for_render(render),
             &[crate::scene_pass::ScenePackage {
                 model_camera_binding: None,
                 renderer_constructor_flags_59d: None,

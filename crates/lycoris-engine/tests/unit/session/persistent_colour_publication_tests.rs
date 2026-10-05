@@ -535,3 +535,95 @@ fn retained_rgba_survives_sparse_sample_stop_cache_and_checkpoint() -> io::Resul
     );
     Ok(())
 }
+
+#[test]
+fn retained_visibility_without_rate_or_transform_survives_cache_and_checkpoint() -> io::Result<()> {
+    let (mut world, id) = bitwise_cache_fixture()?;
+    world.actors.get_mut(id).unwrap().animation.pose = ActorPose::default();
+    let mut cache = PublicationCache::default();
+    let absent = cache.poses(&world.actors, AnimationLimits::default());
+    assert!(absent[0].tracks.object_visibilities().is_empty());
+    let write = |world: &mut World, value| -> io::Result<()> {
+        let actor = world.actors.get_mut(id).unwrap();
+        actor.animation.applied.write_visibility_for_node(
+            actor.animation.colours.as_ref().unwrap(),
+            0,
+            value,
+        )
+    };
+    write(&mut world, 1.0)?;
+    let saved = WorldState::capture(&world);
+    let visible = cache.poses(&world.actors, AnimationLimits::default());
+    let page = &visible[0].tracks;
+    assert!(page.is_empty());
+    assert!(
+        page.local_transforms().is_empty(),
+        "visibility does not require a PRS write"
+    );
+    assert!(
+        world
+            .actors
+            .get(id)
+            .unwrap()
+            .auto_rate
+            .node_visibilities()
+            .is_empty()
+    );
+    assert_eq!(page.object_visibilities().len(), 1);
+    let retained = page.object_visibilities()[0];
+    assert_eq!(
+        retained.object,
+        ColourObjectId {
+            tree_offset: 32,
+            node: 1
+        }
+    );
+    assert_eq!(retained.value, 1.0);
+    assert_ne!(page.digest(), absent[0].tracks.digest());
+    let held = cache.poses(&world.actors, AnimationLimits::default());
+    assert!(Arc::ptr_eq(page, &held[0].tracks));
+    let steady = cache.stats();
+    for _ in 0..3 {
+        let next = cache.poses(&world.actors, AnimationLimits::default());
+        assert!(Arc::ptr_eq(page, &next[0].tracks));
+    }
+    assert_eq!(cache.stats().pages_rotated, steady.pages_rotated);
+    assert_eq!(cache.stats().scratch_capacity, steady.scratch_capacity);
+    let mut previous = Arc::clone(page);
+    for value in [
+        0.0,
+        -0.0,
+        f32::from_bits(0x3eff_ffff),
+        0.5,
+        f32::from_bits(0x7fc0_0051),
+        f32::from_bits(0x7fc0_0052),
+    ] {
+        write(&mut world, value)?;
+        let changed = cache.poses(&world.actors, AnimationLimits::default());
+        let current = &changed[0].tracks;
+        assert_eq!(
+            current.object_visibilities()[0].value.to_bits(),
+            value.to_bits()
+        );
+        assert_ne!(previous.digest(), current.digest());
+        let fresh = PublicationCache::default().poses(&world.actors, AnimationLimits::default());
+        assert_eq!(current.digest(), fresh[0].tracks.digest());
+        let same = cache.poses(&world.actors, AnimationLimits::default());
+        assert!(
+            Arc::ptr_eq(current, &same[0].tracks),
+            "reuse compares native float bits"
+        );
+        previous = Arc::clone(current);
+    }
+    saved.restore(&mut world)?;
+    assert_eq!(
+        cache.poses(&world.actors, AnimationLimits::default()),
+        visible
+    );
+    assert_eq!(
+        page.object_visibilities()[0].value,
+        1.0,
+        "leased picture is immutable"
+    );
+    Ok(())
+}

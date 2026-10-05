@@ -189,10 +189,17 @@ impl NativeBgmConsumer {
     }
 
     pub(crate) fn render_ready(&self, frames: usize) -> bool {
-        self.reconstruction_target.is_some()
-            || self.overrun.is_some()
-            || ((!self.output_active || self.ready_frames() >= frames)
-                && (!self.sound.enabled() || self.sound.ready_frames() >= frames))
+        if self.reconstruction_target.is_some() {
+            return true;
+        }
+        if self.overrun.is_some() {
+            // A qualified combined sound bus cannot render a detached music
+            // block as silence while consuming its retained sound credit.
+            // The worker reports the existing delivery fault before resuming.
+            return !self.sound.enabled();
+        }
+        (!self.output_active || self.ready_frames() >= frames)
+            && (!self.sound.enabled() || self.sound.ready_frames() >= frames)
     }
     pub(crate) fn has_native_sound(&self) -> bool {
         self.sound.enabled()

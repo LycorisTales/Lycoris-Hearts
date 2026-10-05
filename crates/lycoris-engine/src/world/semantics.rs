@@ -820,6 +820,17 @@ impl World {
                     }
                 }
                 Effect::Call(call) => {
+                    // SC20 returns immediately after a refused data-centre
+                    // load; already admitted owners remain retained.
+                    let stop_on_refusal = opcode == 0x20
+                        && matches!(
+                            &call,
+                            Call::DataCentre {
+                                priority: actor_semantics::DataCentrePriority::Load(_)
+                                    | actor_semantics::DataCentrePriority::LoadLowest,
+                                ..
+                            }
+                        );
                     if self.apply_call(
                         assets,
                         origin,
@@ -829,6 +840,8 @@ impl World {
                         script_values.as_deref_mut(),
                     )? {
                         executed = true;
+                    } else if stop_on_refusal {
+                        break;
                     }
                 }
                 Effect::Unimplemented(value) => {
@@ -904,6 +917,15 @@ impl World {
                     }
                 }
                 Effect::Call(call) => {
+                    let stop_on_refusal = opcode == 0x20
+                        && matches!(
+                            &call,
+                            Call::DataCentre {
+                                priority: actor_semantics::DataCentrePriority::Load(_)
+                                    | actor_semantics::DataCentrePriority::LoadLowest,
+                                ..
+                            }
+                        );
                     let defaults = self.slot_defaults;
                     let family = self.current_family;
                     let result = if Self::call_needs_script_owner(&call) {
@@ -925,6 +947,8 @@ impl World {
                     self.current_family = family;
                     if result? {
                         executed = true;
+                    } else if stop_on_refusal {
+                        break;
                     }
                 }
                 Effect::Unimplemented(value) => {
@@ -1976,23 +2000,80 @@ impl World {
                     }
                 }
             }
-            Call::DataCentre { kind, .. } => {
-                self.note_once_dynamic(
-                    format!("session.actor.datacenter_path_unowned:{kind:?}"),
-                    "session.actor.datacenter_path_unowned",
-                    format!(
-                        "opcode 0x20 mode 2 drives asset index's {kind:?} load/release with the sign of (s16)(word >> 16) selecting the direction; this session holds no data-centre reference counts, so the request is recorded and not applied"
-                    ),
-                    Some(0x20),
-                );
-                Ok(false)
+            Call::DataCentre {
+                kind,
+                character,
+                id,
+                second,
+                priority,
+            } => {
+                use crate::model_resources::{Key, SourceLocator};
+                let key = Key {
+                    character: character as u16,
+                    selector: id as u16,
+                };
+                let modeling = kind == actor_semantics::DataCentreKind::Modeling;
+                // Action/algorithm calls are handled above. SC20 mode2 owns
+                // counted model/animation resources without creating actors.
+                match priority {
+                    actor_semantics::DataCentrePriority::Release(amount) => {
+                        if modeling {
+                            self.model_resources.release_model(key, amount);
+                            // USA2D4520..4534 separately releases linked slot7.
+                            self.model_resources.release_animation(
+                                Key {
+                                    selector: key.selector | 0x1800,
+                                    ..key
+                                },
+                                amount,
+                            );
+                        } else {
+                            self.model_resources.release_animation(key, amount);
+                        }
+                        Ok(true)
+                    }
+                    _ => {
+                        if !assets.character_file_source_owned() {
+                            return Err(crate::accuracy::UnsupportedBehavior::new(
+                                "SC20",
+                                "model/animation data-centre source admission has no owner",
+                                self.tick,
+                            )
+                            .into_error());
+                        }
+                        let count = match priority {
+                            actor_semantics::DataCentrePriority::Load(count) => count as u32,
+                            actor_semantics::DataCentrePriority::LoadLowest => 0x8000_0000,
+                            _ => unreachable!(),
+                        };
+                        let mut locator = SourceLocator {
+                            assets,
+                            packing: &self.packing_files,
+                        };
+                        // Mode2 passes the second byte as DataCenter flags,
+                        // not the manager's ordinal animation-kind selector.
+                        let result = if modeling {
+                            self.model_resources
+                                .load_model(key, second, count, &mut locator)?
+                        } else {
+                            self.model_resources.load_animation(
+                                key,
+                                count,
+                                false,
+                                None,
+                                &mut locator,
+                            )?
+                        };
+                        Ok(result >= 0)
+                    }
+                }
             }
-            Call::DeleteCharacter { actor, .. } => {
+            Call::DeleteCharacter { actor, flags } => {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
                 };
 
-                if self.remove_actor_with_scripts(assets, interpreter.as_deref_mut(), id)? {
+                if self.delete_actor_with_scripts(assets, interpreter.as_deref_mut(), id, flags)? {
                     self.stats.actors_removed = self.stats.actors_removed.saturating_add(1);
                 }
                 Ok(true)

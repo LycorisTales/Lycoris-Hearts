@@ -779,3 +779,176 @@ fn hidden_or_halted_parent_queries_collision_and_equipment_ignore_retained_displ
     }
     Ok(())
 }
+
+struct VoltyCentreAssets;
+impl EventAssets for VoltyCentreAssets {
+    fn actor_node_tree(
+        &mut self,
+        _: DiskIndex,
+        _: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::particles::tree::Hierarchy>>> {
+        let mut name = [0; 16];
+        name[..4].copy_from_slice(b"Bone");
+        Ok(Some(Arc::new((
+            vec![name],
+            vec![NodeChannels {
+                position: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+                pivot: IDENTITY,
+                runtime_root: true,
+            }],
+            vec![None],
+            vec![0],
+        ))))
+    }
+}
+
+#[test]
+fn command_d4_uses_same_run_placements_for_both_centres_and_surface_points() -> io::Result<()> {
+    use crate::{
+        checkpoint::WorldState,
+        commands::{DecodedCommand, request::RequestOrigin},
+        flags::EventFlags,
+        interpreter::Interpreter,
+        rng::EngineRandom,
+        world::application::ProcessTask,
+    };
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.application.records[0] = ProcessTask {
+        number: 4,
+        status: 7,
+        task_present: true,
+        task_ready_byte: 1,
+        ..Default::default()
+    };
+    let source = add_world_actor(&mut world, 3, [0.0, 0.0, -300.0])?;
+    let target = add_world_actor(&mut world, 1, [0.0, 0.0, 1000.0])?;
+    for (id, radius, position) in [(source, 50.0_f32, 0.0), (target, 100.0, 2700.0)] {
+        let actor = world.actors.get_mut(id).unwrap();
+        actor.display_world = Some(actor.placement);
+        actor.animation.collision_fields.volume_mut(0).unwrap()[7] = radius.to_bits();
+        // Retail Ridley15 places both copies immediately before D4, without
+        // yielding to the display manager between these operations.
+        actor.set_local_position(Vector3::new(0.0, 0.0, position));
+    }
+    let retained_source = world.actors.get(source).unwrap().display_world;
+    let retained_target = world.actors.get(target).unwrap().display_world;
+    let saved = WorldState::capture(&world);
+    for _ in 0..2 {
+        saved.restore(&mut world)?;
+        let mut interpreter =
+            Interpreter::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(7));
+        interpreter.slot_mut(0).unwrap().defaults.character = 3;
+        let command = DecodedCommand {
+            offset: 0,
+            header: 0x800303d4,
+            opcode: 0xd4,
+            argument: 3,
+            operand_count: 3,
+            keep_going: true,
+            operands: vec![3, 1, 2700.0_f32.to_bits()],
+        };
+        world.battle_script_command_with_interpreter(
+            &mut VoltyCentreAssets,
+            &command,
+            RequestOrigin {
+                tick: 0,
+                slot: 0,
+                mode: 2,
+                script: 15,
+            },
+            &mut interpreter,
+        )?;
+        // Centre distance2700 minus surface distance2550 plus base2700.
+        assert_eq!(
+            interpreter.slots()[0].float_slot.map(f32::from_bits),
+            [0.0, 0.0, 2850.0, 1.0]
+        );
+        assert_eq!(
+            world.actors.get(source).unwrap().display_world,
+            retained_source
+        );
+        assert_eq!(
+            world.actors.get(target).unwrap().display_world,
+            retained_target
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn battle_centre_refreshes_attached_parent_and_preserves_walk_and_display_gates() -> io::Result<()>
+{
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let parent = add_world_actor(&mut world, 1, [10.0, 0.0, 0.0])?;
+    let child = add_world_actor(&mut world, 3001, [-100.0, 0.0, 0.0])?;
+    let mut bone = [0; 16];
+    bone[..4].copy_from_slice(b"Bone");
+    {
+        let actor = world.actors.get_mut(parent).unwrap();
+        actor.display_world = Some(actor.placement);
+        actor.render.no_render = true;
+        actor.halt_mask = 8;
+    }
+    {
+        let actor = world.actors.get_mut(child).unwrap();
+        actor.display_world = Some(actor.placement);
+        actor.attachment = Some(Attachment::CharacterBone {
+            parent,
+            bone,
+            transform: AttachedTransform {
+                local: crate::placement::Placement {
+                    position: Vector3::new(3.0, 0.0, 0.0),
+                    ..Default::default()
+                },
+                resolved: true,
+                ..Default::default()
+            },
+        });
+        actor.camera_walk = Some(crate::character_display::CharacterWalk {
+            centre_x: 2.0,
+            height: 100.0,
+            centre_z: 4.0,
+            radius: 5.0,
+            half_x: 5.0,
+            half_z: 5.0,
+            kind: 1,
+        });
+    }
+    let retained_parent = world.actors.get(parent).unwrap().display_world;
+    let retained_child = world.actors.get(child).unwrap().display_world;
+    let mut assets = PreparedAssets::default();
+    for x in [30.0, 70.0] {
+        world
+            .actors
+            .get_mut(parent)
+            .unwrap()
+            .set_local_position(Vector3::new(x, 0.0, 0.0));
+        // Parent bone base is x+1, child local adds3. Parent render pivot5
+        // is excluded, and Walk adds its own unit-scale offset (2,-50,4).
+        assert_eq!(
+            world.battle_native_centre(&mut assets, child)?,
+            [x + 6.0, -50.0, 4.0]
+        );
+        world.actors.get_mut(child).unwrap().collision_present = false;
+        assert_eq!(
+            world.battle_native_centre(&mut assets, child)?,
+            [x + 4.0, 0.0, 0.0]
+        );
+        world.actors.get_mut(child).unwrap().collision_present = true;
+        assert_eq!(
+            world.actors.get(parent).unwrap().display_world,
+            retained_parent
+        );
+        assert_eq!(
+            world.actors.get(child).unwrap().display_world,
+            retained_child
+        );
+        assert!(world.actors.get(parent).unwrap().render.no_render);
+        assert_eq!(world.actors.get(parent).unwrap().halt_mask, 8);
+    }
+    world.actors.get_mut(child).unwrap().data_attached = false;
+    assert_eq!(world.battle_native_centre(&mut assets, child)?, [0.0; 3]);
+    Ok(())
+}

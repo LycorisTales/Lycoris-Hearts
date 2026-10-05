@@ -548,6 +548,9 @@ pub struct MaterialLibrary {
     mip_texels: usize,
     binds: Vec<Option<wgpu::BindGroup>>,
     bind_pixels: Vec<usize>,
+    // Present only for the bounded input diagnostic; exact uploaded texels,
+    // not a shader alpha certificate or a production optimization predicate.
+    alpha_uploads: Option<BTreeMap<usize, crate::scene_pass::alpha_probe::TextureExtent>>,
     /// Registered packages, indexed by [`PackageId::index`].
     packages: BTreeMap<PackageId, PackageIdentity>,
     next_package: u32,
@@ -678,6 +681,7 @@ impl MaterialLibrary {
             mip_texels: 0,
             binds: Vec::new(),
             bind_pixels: Vec::new(),
+            alpha_uploads: crate::scene_pass::alpha_probe::enabled().then(BTreeMap::new),
             packages: BTreeMap::new(),
             next_package: 0,
             cache: BTreeMap::new(),
@@ -742,6 +746,63 @@ impl MaterialLibrary {
         self.timing.unwrap_or_default()
     }
 
+    pub(crate) fn alpha_input_receipt(
+        &self,
+        index: usize,
+    ) -> crate::scene_pass::alpha_probe::TextureReceipt {
+        use crate::scene_pass::alpha_probe::TextureReceipt;
+        let excluded = |kind| TextureReceipt { kind, extent: None };
+        if self.bind(index).is_none() {
+            return excluded("missing_bind");
+        }
+        if self
+            .multipass_targets
+            .values()
+            .any(|&target| target == index)
+        {
+            return excluded("gpu_target");
+        }
+        if self.camera_scroll.borrow().contains_key(&index) {
+            return excluded("camera_scroll");
+        }
+        // palette_pixels also retains every ordinary static decode, so its
+        // presence is not evidence of an animated owner. Inspect cache keys.
+        let animated = self.animated.values().any(|(_, bound)| *bound == index)
+            || self
+                .cache
+                .iter()
+                .any(|(key, &bound)| bound == index && (!key.4.is_empty() || !key.5.is_empty()));
+        match self
+            .alpha_uploads
+            .as_ref()
+            .and_then(|receipts| receipts.get(&index))
+            .copied()
+        {
+            Some(extent) => TextureReceipt {
+                kind: if animated {
+                    "animated_upload"
+                } else {
+                    "immutable_upload"
+                },
+                extent: Some(extent),
+            },
+            None => excluded("missing_upload_receipt"),
+        }
+    }
+
+    fn record_alpha_upload(
+        &mut self,
+        index: usize,
+        extent: Option<crate::scene_pass::alpha_probe::TextureExtent>,
+    ) {
+        if let Some(receipts) = &mut self.alpha_uploads {
+            receipts.remove(&index);
+            if let Some(extent) = extent {
+                receipts.insert(index, extent);
+            }
+        }
+    }
+
     pub fn bind(&self, index: usize) -> Option<&wgpu::BindGroup> {
         self.binds.get(index).and_then(Option::as_ref)
     }
@@ -784,6 +845,7 @@ impl MaterialLibrary {
                     .get_mut(index)
                     .ok_or_else(|| io::Error::other("multipass bind slot is missing"))?;
                 *slot = Some(bind);
+                self.record_alpha_upload(index, None);
                 continue;
             }
             let index = self.binds.len();
@@ -791,6 +853,7 @@ impl MaterialLibrary {
             self.bind_pixels.try_reserve(1).map_err(io::Error::other)?;
             self.binds.push(Some(bind));
             self.bind_pixels.push(0);
+            self.record_alpha_upload(index, None);
             self.multipass_targets.insert(key, index);
         }
         Ok(())
@@ -893,6 +956,9 @@ impl MaterialLibrary {
         self.palette_pixels.retain(|index, _| live.contains(index));
         for (index, bind) in self.binds.iter_mut().enumerate() {
             if !live.contains(&index) && bind.take().is_some() {
+                if let Some(receipts) = &mut self.alpha_uploads {
+                    receipts.remove(&index);
+                }
                 self.remaining_pixels = self
                     .remaining_pixels
                     .saturating_add(self.bind_pixels.get(index).copied().unwrap_or_default());
@@ -902,6 +968,7 @@ impl MaterialLibrary {
             }
         }
         while self.binds.last().is_some_and(Option::is_none) {
+            self.record_alpha_upload(self.binds.len() - 1, None);
             self.binds.pop();
             self.bind_pixels.pop();
         }
@@ -948,6 +1015,7 @@ impl MaterialLibrary {
                 continue;
             }
             if self.binds.get_mut(index).and_then(Option::take).is_some() {
+                self.record_alpha_upload(index, None);
                 self.remaining_pixels = self
                     .remaining_pixels
                     .saturating_add(self.bind_pixels.get(index).copied().unwrap_or_default());
@@ -957,6 +1025,7 @@ impl MaterialLibrary {
             }
         }
         while self.binds.last().is_some_and(Option::is_none) {
+            self.record_alpha_upload(self.binds.len() - 1, None);
             self.binds.pop();
             self.bind_pixels.pop();
         }
@@ -1300,6 +1369,7 @@ impl MaterialLibrary {
                 self.animated.remove(held);
                 if *index != existing {
                     self.binds[*index] = None;
+                    self.record_alpha_upload(*index, None);
                     self.remaining_pixels = self
                         .remaining_pixels
                         .saturating_add(self.bind_pixels[*index]);
@@ -1323,6 +1393,7 @@ impl MaterialLibrary {
         for (held, retired) in &replaceable {
             self.animated.remove(held);
             self.binds[*retired] = None;
+            self.record_alpha_upload(*retired, None);
             self.bind_pixels[*retired] = 0;
             self.palette_pixels.remove(retired);
             self.camera_scroll.borrow_mut().remove(retired);
@@ -1569,6 +1640,7 @@ impl MaterialLibrary {
                     if let Some(slot) = self.binds.get_mut(retired) {
                         *slot = None;
                     }
+                    self.record_alpha_upload(retired, None);
                     if let Some(pixels) = self.bind_pixels.get_mut(retired) {
                         if prior_palette
                             .as_ref()
@@ -1754,6 +1826,12 @@ impl MaterialLibrary {
         } else {
             Vec::new()
         };
+        let alpha_extent = self.alpha_uploads.as_ref().and_then(|_| {
+            crate::scene_pass::alpha_probe::TextureExtent::from_levels(
+                std::iter::once(image.pixels.as_slice())
+                    .chain(mips.iter().map(|mip| mip.pixels.as_slice())),
+            )
+        });
         let mip_level_count = u32::try_from(mips.len())
             .ok()
             .and_then(|levels| levels.checked_add(1))
@@ -1854,6 +1932,7 @@ impl MaterialLibrary {
                 *slot = Some(bind);
                 *pixels = image.pixels.len();
                 self.camera_scroll.borrow_mut().remove(&index);
+                self.record_alpha_upload(index, alpha_extent);
                 return Ok(index);
             }
             return Err(io::Error::other(
@@ -1864,7 +1943,9 @@ impl MaterialLibrary {
         self.bind_pixels.try_reserve(1).map_err(io::Error::other)?;
         self.binds.push(Some(bind));
         self.bind_pixels.push(image.pixels.len());
-        Ok(self.binds.len() - 1)
+        let index = self.binds.len() - 1;
+        self.record_alpha_upload(index, alpha_extent);
+        Ok(index)
     }
 }
 

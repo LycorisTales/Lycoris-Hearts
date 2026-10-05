@@ -3678,6 +3678,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         };
         apply_dynamic_dxc_override(&mut instance_descriptor, dynamic_dxc_path.as_deref());
+        let compiler_policy = format!(
+            "{:?}",
+            instance_descriptor.backend_options.dx12.shader_compiler
+        );
         let instance = wgpu::Instance::new(instance_descriptor);
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
         if adapter.get_info().backend != backend.selected.wgpu_backend() {
@@ -3696,6 +3700,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let _ordered_alpha_admission = scene_pass::ordered_alpha_admission::qualify(
+            &adapter,
+            &device,
+            &queue,
+            compiler_policy,
+        );
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         shadow_gpu::check_counter(&device, &queue)?;
         shadow_stencil::check(&device, &queue)?;
@@ -4281,9 +4291,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             None => Vec::new(),
         };
-        let geometry = geometry_view::GeometryView::new_with_live_scene(
-            &device,
-            &queue,
+        let geometry = geometry_view::GeometryView::new_with_live_scene_owned(
+            &_ordered_alpha_admission,
             &packages,
             &live,
             target,

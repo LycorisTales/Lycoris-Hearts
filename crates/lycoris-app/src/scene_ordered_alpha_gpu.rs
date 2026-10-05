@@ -1,0 +1,761 @@
+//! Bounded ordered Alpha storage/mask engine. No scene scheduling or GPU waits.
+use egui_wgpu::wgpu::{self, util::DeviceExt};
+use std::io;
+
+pub(crate) const MAX_PRIMITIVES: usize = 44;
+pub(crate) const SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Footprint {
+    pub rect: [u32; 4],
+    pub fba: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct BatchPlan {
+    pub first: usize,
+    pub footprints: Vec<Footprint>,
+    pub bases: Vec<u32>,
+    pub region: [u32; 4],
+    pub source_bytes: u64,
+}
+
+fn error(message: impl std::fmt::Display) -> io::Error {
+    io::Error::other(message.to_string())
+}
+
+pub(crate) fn union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    let low = [a[0].min(b[0]), a[1].min(b[1])];
+    let high = [
+        (a[0] + a[2]).max(b[0] + b[2]),
+        (a[1] + a[3]).max(b[1] + b[3]),
+    ];
+    [low[0], low[1], high[0] - low[0], high[1] - low[1]]
+}
+
+pub(crate) fn validate_rect(rect: [u32; 4], size: [u32; 2]) -> io::Result<()> {
+    if rect[2] == 0
+        || rect[3] == 0
+        || rect[0].checked_add(rect[2]).is_none_or(|end| end > size[0])
+        || rect[1].checked_add(rect[3]).is_none_or(|end| end > size[1])
+    {
+        return Err(error(
+            "ordered Alpha rectangle is empty, overflowing, or outside its target",
+        ));
+    }
+    Ok(())
+}
+
+/// Preflight every allocation/address before a capture can mutate real depth.
+/// An oversized input returns an error; it is never dropped or truncated.
+pub(crate) fn plan_batches(
+    size: [u32; 2],
+    samples: u32,
+    footprints: &[Footprint],
+    budget: u64,
+) -> io::Result<Vec<BatchPlan>> {
+    if !matches!(samples, 1 | 4) || size.contains(&0) || budget == 0 || budget > SOURCE_BYTES {
+        return Err(error("ordered Alpha target/sample/budget is invalid"));
+    }
+    let mut result: Vec<BatchPlan> = Vec::new();
+    for (index, &footprint) in footprints.iter().enumerate() {
+        validate_rect(footprint.rect, size)?;
+        let records = u64::from(footprint.rect[2])
+            .checked_mul(u64::from(footprint.rect[3]))
+            .and_then(|n| n.checked_mul(u64::from(samples)))
+            .ok_or_else(|| error("ordered Alpha footprint size overflow"))?;
+        let bytes = records
+            .checked_mul(16)
+            .ok_or_else(|| error("ordered Alpha source size overflow"))?;
+        if bytes > budget {
+            return Err(error(
+                "one ordered Alpha primitive exceeds the preflight source arena",
+            ));
+        }
+        let append = result.last().is_some_and(|batch| {
+            batch.footprints.len() < MAX_PRIMITIVES
+                && batch
+                    .source_bytes
+                    .checked_add(bytes)
+                    .is_some_and(|n| n <= budget)
+        });
+        if !append {
+            result.push(BatchPlan {
+                first: index,
+                footprints: Vec::new(),
+                bases: Vec::new(),
+                region: footprint.rect,
+                source_bytes: 0,
+            });
+        }
+        let batch = result.last_mut().expect("just created or existing batch");
+        batch
+            .bases
+            .push(u32::try_from(batch.source_bytes / 16).map_err(error)?);
+        batch.region = union(batch.region, footprint.rect);
+        batch.footprints.push(footprint);
+        batch.source_bytes += bytes;
+    }
+    Ok(result)
+}
+
+fn specialize(source: &str, samples: u32) -> String {
+    let (texture, parameter, index) = if samples == 4 {
+        (
+            "texture_multisampled_2d<f32>",
+            ", @builtin(sample_index) gs_sample: u32",
+            "i32(gs_sample)",
+        )
+    } else {
+        ("texture_2d<f32>", "", "0")
+    };
+    source
+        .replace("GS_DESTINATION_TEXTURE", texture)
+        .replace("GS_SAMPLE_PARAM", parameter)
+        .replace("GS_SAMPLE_INDEX", index)
+}
+
+pub(crate) fn collector_source(scene: &str, samples: u32) -> io::Result<String> {
+    let anchors = [
+        "    @location(5) view_depth: f32,",
+        "fn vs_main(\n",
+        "    output.flags = flags;",
+    ];
+    for anchor in anchors {
+        if scene.matches(anchor).count() != 1 {
+            return Err(error("ordered Alpha production shader anchor changed"));
+        }
+    }
+    let source = scene
+        .replace(
+            anchors[0],
+            &format!(
+                "{}\n    @location(6) @interpolate(flat) ordinal: u32,",
+                anchors[0]
+            ),
+        )
+        .replace(
+            anchors[1],
+            "fn vs_main(\n    @builtin(instance_index) instance_ordinal: u32,\n",
+        )
+        .replace(
+            anchors[2],
+            &format!("{}\n    output.ordinal = instance_ordinal;", anchors[2]),
+        );
+    Ok(specialize(&(source + COLLECT), samples))
+}
+
+/// Use the optional builtin only on a device created with PRIMITIVE_INDEX.
+/// The ordinary source remains the reference for devices without the feature.
+fn grouped_collector_source(scene: &str, samples: u32) -> io::Result<String> {
+    let source = collector_source(scene, samples)?;
+    let entry = "fn fs_ordered_collect(input: VertexOutput";
+    let ordinal = "let ordinal = input.ordinal;";
+    if source.matches(entry).count() != 1 || source.matches(ordinal).count() != 1 {
+        return Err(error("ordered Alpha grouped shader anchor changed"));
+    }
+    Ok("enable primitive_index;\n".to_owned()
+        + &source
+            .replace(entry, "fn fs_ordered_collect(input: VertexOutput, @builtin(primitive_index) primitive_index: u32")
+            .replace(ordinal, "let ordinal = input.ordinal + primitive_index;"))
+}
+
+const PARAMS: &str = r#"
+struct Primitive { rect: vec4<u32>, data: vec4<u32> }
+struct Batch { size: vec4<u32>, region: vec4<u32>, primitives: array<Primitive, 44> }
+"#;
+const COLLECT: &str = r#"
+struct OrderedPrimitive { rect: vec4<u32>, data: vec4<u32> }
+struct OrderedBatch { size: vec4<u32>, region: vec4<u32>, primitives: array<OrderedPrimitive, 44> }
+@group(3) @binding(0) var<storage, read_write> ordered_sources: array<vec4<f32>>;
+@group(3) @binding(1) var<uniform> ordered_batch: OrderedBatch;
+@fragment fn fs_ordered_collect(input: VertexOutput GS_SAMPLE_PARAM) -> @location(0) vec4<f32> {
+    let source = shade_fragment(input);
+    let pixel = vec2<u32>(input.clip.xy);
+    let ordinal = input.ordinal;
+    let primitive = ordered_batch.primitives[ordinal];
+    let relative = pixel - primitive.rect.xy;
+    let address = primitive.data.x + (relative.y * primitive.rect.z + relative.x)
+        * ordered_batch.size.z + u32(GS_SAMPLE_INDEX);
+    ordered_sources[address] = source;
+    let lane = ordinal / 11u;
+    let bit = f32(1u << (ordinal % 11u));
+    return vec4(select(0.0, bit, lane == 0u), select(0.0, bit, lane == 1u),
+                select(0.0, bit, lane == 2u), select(0.0, bit, lane == 3u));
+}
+"#;
+const INIT: &str = r#"
+@group(0) @binding(0) var initial: GS_DESTINATION_TEXTURE;
+@group(0) @binding(1) var<storage, read_write> colours: array<u32>;
+@group(0) @binding(2) var<storage, read_write> touched: array<u32>;
+@group(0) @binding(3) var<uniform> batch: Batch;
+@compute @workgroup_size(8, 8)
+fn initialize(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= batch.region.zw) { return; }
+    let pixel = id.xy + batch.region.xy;
+    let address = pixel.y * batch.size.x + pixel.x;
+    touched[address] = 0u;
+    for (var gs_sample = 0u; gs_sample < batch.size.z; gs_sample++) {
+        colours[address * batch.size.z + gs_sample] =
+            pack4x8unorm(textureLoad(initial, vec2<i32>(pixel), GS_SAMPLE_INDEX));
+    }
+}
+"#;
+const BLEND: &str = r#"
+@group(0) @binding(0) var accepted: GS_DESTINATION_TEXTURE;
+@group(0) @binding(1) var<storage, read> sources: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> colours: array<u32>;
+@group(0) @binding(3) var<storage, read_write> touched: array<u32>;
+@group(0) @binding(4) var<uniform> batch: Batch;
+@compute @workgroup_size(8, 8)
+fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= batch.region.zw) { return; }
+    let pixel = id.xy + batch.region.xy;
+    let pixel_address = pixel.y * batch.size.x + pixel.x;
+    var written = touched[pixel_address];
+    // One invocation owns this pixel and all stored samples; no touch-bit race.
+    for (var gs_sample = 0u; gs_sample < batch.size.z; gs_sample++) {
+        let mask = vec4<u32>(textureLoad(accepted, vec2<i32>(pixel), GS_SAMPLE_INDEX));
+        if all(mask == vec4<u32>(0u)) { continue; }
+        let address = pixel_address * batch.size.z + gs_sample;
+        var previous = unpack4x8unorm(colours[address]);
+        for (var lane = 0u; lane < 4u; lane++) {
+            var bits = mask[lane];
+            while bits != 0u {
+                let ordinal = lane * 11u + firstTrailingBit(bits);
+                bits &= bits - 1u;
+                let primitive = batch.primitives[ordinal];
+                let relative = pixel - primitive.rect.xy;
+                let source_address = primitive.data.x + (relative.y * primitive.rect.z + relative.x)
+                    * batch.size.z + gs_sample;
+                let source = sources[source_address];
+                let cs = vec3<i32>(source.rgb);
+                let cd = vec3<i32>(round(previous.rgb * 255.0));
+                let alpha = i32(source.a);
+                let product = (cs - cd) * vec3<i32>(alpha);
+                let rgb = clamp((product >> vec3<u32>(7u)) + cd, vec3<i32>(0), vec3<i32>(255));
+                var alpha_byte = u32(source.a);
+                if primitive.data.y != 0u { alpha_byte |= 128u; }
+                previous = vec4(vec3<f32>(rgb) / 255.0, f32(alpha_byte) / 255.0);
+            }
+        }
+        colours[address] = pack4x8unorm(previous);
+        written |= 1u << gs_sample;
+    }
+    touched[pixel_address] = written;
+}
+"#;
+const COMMIT: &str = r#"
+@group(0) @binding(0) var<storage, read> colours: array<u32>;
+@group(0) @binding(1) var<storage, read> touched: array<u32>;
+@group(0) @binding(2) var<uniform> batch: Batch;
+@vertex fn fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let points = array<vec2<f32>, 3>(vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.));
+    return vec4(points[index], 0., 1.);
+}
+@fragment fn commit(@builtin(position) position: vec4<f32> GS_SAMPLE_PARAM) -> @location(0) vec4<f32> {
+    let pixel = vec2<u32>(position.xy);
+    let address = pixel.y * batch.size.x + pixel.x;
+    if (touched[address] & (1u << u32(GS_SAMPLE_INDEX))) == 0u { discard; }
+    return unpack4x8unorm(colours[address * batch.size.z + u32(GS_SAMPLE_INDEX)]);
+}
+"#;
+
+fn make_bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    resources: &[wgpu::BindingResource<'_>],
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ordered Alpha immutable bindings"),
+        layout,
+        entries: &resources
+            .iter()
+            .enumerate()
+            .map(|(binding, resource)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: resource.clone(),
+            })
+            .collect::<Vec<_>>(),
+    })
+}
+fn shader(device: &wgpu::Device, source: String) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ordered Alpha"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    })
+}
+fn compute(
+    device: &wgpu::Device,
+    source: &str,
+    samples: u32,
+    entry: &str,
+) -> wgpu::ComputePipeline {
+    let shader = shader(device, specialize(&(PARAMS.to_string() + source), samples));
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("ordered Alpha compute"),
+        layout: None,
+        module: &shader,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+struct Target {
+    size: [u32; 2],
+    mask: wgpu::TextureView,
+    sources: wgpu::Buffer,
+    colours: wgpu::Buffer,
+    touched: wgpu::Buffer,
+}
+pub(crate) struct PreparedBatch {
+    gather: wgpu::BindGroup,
+    blend: wgpu::BindGroup,
+    region: [u32; 4],
+}
+pub(crate) struct PreparedSpan {
+    mask: wgpu::TextureView,
+    init: wgpu::BindGroup,
+    commit: wgpu::BindGroup,
+    region: [u32; 4],
+    batches: Vec<PreparedBatch>,
+}
+pub(crate) struct Gpu {
+    device: wgpu::Device,
+    samples: u32,
+    primitive_index: bool,
+    gather_layout: wgpu::BindGroupLayout,
+    pipelines: Vec<wgpu::RenderPipeline>,
+    init: wgpu::ComputePipeline,
+    blend: wgpu::ComputePipeline,
+    commit: wgpu::RenderPipeline,
+    target: Option<Target>,
+}
+
+impl Gpu {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        camera: &wgpu::BindGroupLayout,
+        material: &wgpu::BindGroupLayout,
+        feedback: &wgpu::BindGroupLayout,
+        samples: u32,
+        front_face: wgpu::FrontFace,
+        scene_source: &str,
+    ) -> io::Result<Self> {
+        if !matches!(samples, 1 | 4)
+            || !matches!(
+                device.adapter_info().backend,
+                wgpu::Backend::Dx12 | wgpu::Backend::Vulkan
+            )
+        {
+            return Err(error(
+                "ordered Alpha prototype requires a qualified DX12/Vulkan 1x/4x device",
+            ));
+        }
+        let limits = device.limits();
+        if u64::from(limits.max_storage_buffer_binding_size) < SOURCE_BYTES
+            || limits.max_buffer_size < SOURCE_BYTES
+            || limits.max_bind_groups < 4
+            || limits.max_storage_buffers_per_shader_stage < 3
+        {
+            return Err(error(
+                "ordered Alpha prototype device limits cannot hold its bounded arena",
+            ));
+        }
+        let gather_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ordered Alpha source and immutable batch"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ordered Alpha collector"),
+            bind_group_layouts: &[
+                Some(camera),
+                Some(material),
+                Some(feedback),
+                Some(&gather_layout),
+            ],
+            ..Default::default()
+        });
+        let primitive_index = device.features().contains(wgpu::Features::PRIMITIVE_INDEX);
+        let module = shader(
+            device,
+            if primitive_index {
+                grouped_collector_source(scene_source, samples)?
+            } else {
+                collector_source(scene_source, samples)?
+            },
+        );
+        let addition = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let pipelines = (0..4).map(|key| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ordered Alpha hardware acceptance"), layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 40, step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint8x4, 3 => Uint32, 4 => Float32x3] })] },
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_ordered_collect"), compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: MASK_FORMAT, blend: Some(wgpu::BlendState { color: addition, alpha: addition }), write_mask: wgpu::ColorWrites::ALL })] }),
+            primitive: wgpu::PrimitiveState { cull_mode: (key & 2 != 0).then_some(wgpu::Face::Back), front_face, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth24PlusStencil8,
+                depth_write_enabled: Some(key & 1 != 0), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default() }),
+            multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false }, multiview_mask: None, cache: None,
+        })).collect();
+        let commit_module = shader(device, specialize(&(PARAMS.to_string() + COMMIT), samples));
+        let commit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ordered Alpha final stored-sample commit"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &commit_module,
+                entry_point: Some("fullscreen"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &commit_module,
+                entry_point: Some("commit"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: samples,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
+        Ok(Self {
+            device: device.clone(),
+            samples,
+            primitive_index,
+            gather_layout,
+            pipelines,
+            init: compute(device, INIT, samples, "initialize"),
+            blend: compute(device, BLEND, samples, "blend"),
+            commit,
+            target: None,
+        })
+    }
+
+    pub(crate) fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub(crate) fn supports_target(&self, size: [u32; 2]) -> bool {
+        let limits = self.device.limits();
+        let binding_limit =
+            u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
+        let pixels = u64::from(size[0]).checked_mul(u64::from(size[1]));
+        !size.contains(&0)
+            && size.into_iter().all(|n| {
+                n <= limits.max_texture_dimension_2d
+                    && n.div_ceil(8) <= limits.max_compute_workgroups_per_dimension
+            })
+            && pixels
+                .and_then(|n| n.checked_mul(u64::from(self.samples) * 4))
+                .is_some_and(|bytes| bytes <= binding_limit && bytes / 4 <= u64::from(u32::MAX))
+            && pixels
+                .and_then(|n| n.checked_mul(4))
+                .is_some_and(|bytes| bytes <= binding_limit)
+    }
+
+    fn ensure_target(&mut self, size: [u32; 2]) -> io::Result<()> {
+        if !self.supports_target(size) {
+            return Err(error(
+                "ordered Alpha target exceeds texture/accumulator binding limits",
+            ));
+        }
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|target| target.size == size)
+        {
+            return Ok(());
+        }
+        let pixels = u64::from(size[0]) * u64::from(size[1]);
+        let mask = self
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("ordered Alpha exact 44-bit hardware mask"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: self.samples,
+                dimension: wgpu::TextureDimension::D2,
+                format: MASK_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let create = |label, size| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
+        };
+        self.target = Some(Target {
+            size,
+            mask,
+            sources: create("ordered Alpha bounded source arena", SOURCE_BYTES),
+            colours: create(
+                "ordered Alpha persistent stored colours",
+                pixels * u64::from(self.samples) * 4,
+            ),
+            touched: create("ordered Alpha touched sample bits", pixels * 4),
+        });
+        Ok(())
+    }
+
+    fn params(&self, size: [u32; 2], region: [u32; 4], plan: Option<&BatchPlan>) -> wgpu::Buffer {
+        let mut words = Vec::with_capacity(8 + MAX_PRIMITIVES * 8);
+        words.extend([
+            size[0],
+            size[1],
+            self.samples,
+            plan.map_or(0, |p| p.footprints.len() as u32),
+        ]);
+        words.extend(region);
+        for index in 0..MAX_PRIMITIVES {
+            if let Some(plan) = plan.filter(|p| index < p.footprints.len()) {
+                words.extend(plan.footprints[index].rect);
+                words.extend([
+                    plan.bases[index],
+                    u32::from(plan.footprints[index].fba),
+                    0,
+                    0,
+                ]);
+            } else {
+                words.extend([0; 8]);
+            }
+        }
+        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        self.device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("ordered Alpha immutable descriptor"),
+                contents: &bytes,
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
+    }
+
+    pub(crate) fn prepare(
+        &mut self,
+        colour: &wgpu::TextureView,
+        plans: &[BatchPlan],
+    ) -> io::Result<PreparedSpan> {
+        let texture = colour.texture();
+        let extent = texture.size();
+        let size = [extent.width, extent.height];
+        if plans.is_empty()
+            || texture.format() != wgpu::TextureFormat::Rgba8Unorm
+            || texture.sample_count() != self.samples
+        {
+            return Err(error("ordered Alpha span/target is incompatible"));
+        }
+        self.ensure_target(size)?;
+        let target = self.target.as_ref().expect("just prepared");
+        let region = plans
+            .iter()
+            .map(|p| p.region)
+            .reduce(union)
+            .expect("nonempty plans");
+        let params = self.params(size, region, None);
+        let init = make_bind(
+            &self.device,
+            &self.init.get_bind_group_layout(0),
+            &[
+                wgpu::BindingResource::TextureView(colour),
+                target.colours.as_entire_binding(),
+                target.touched.as_entire_binding(),
+                params.as_entire_binding(),
+            ],
+        );
+        let commit = make_bind(
+            &self.device,
+            &self.commit.get_bind_group_layout(0),
+            &[
+                target.colours.as_entire_binding(),
+                target.touched.as_entire_binding(),
+                params.as_entire_binding(),
+            ],
+        );
+        let batches = plans
+            .iter()
+            .map(|plan| {
+                let params = self.params(size, plan.region, Some(plan));
+                PreparedBatch {
+                    region: plan.region,
+                    gather: make_bind(
+                        &self.device,
+                        &self.gather_layout,
+                        &[
+                            target.sources.as_entire_binding(),
+                            params.as_entire_binding(),
+                        ],
+                    ),
+                    blend: make_bind(
+                        &self.device,
+                        &self.blend.get_bind_group_layout(0),
+                        &[
+                            wgpu::BindingResource::TextureView(&target.mask),
+                            target.sources.as_entire_binding(),
+                            target.colours.as_entire_binding(),
+                            target.touched.as_entire_binding(),
+                            params.as_entire_binding(),
+                        ],
+                    ),
+                }
+            })
+            .collect();
+        Ok(PreparedSpan {
+            mask: target.mask.clone(),
+            init,
+            commit,
+            region,
+            batches,
+        })
+    }
+
+    pub(crate) fn uses_primitive_index(&self) -> bool {
+        self.primitive_index
+    }
+
+    pub(crate) fn pipeline(&self, depth_write: bool, cull_back: bool) -> &wgpu::RenderPipeline {
+        &self.pipelines[usize::from(depth_write) | (usize::from(cull_back) << 1)]
+    }
+
+    /// Entire span completes on this encoder. A callback records only the original
+    /// draw/material/camera sequence, while this engine owns all attachment handoffs.
+    pub(crate) fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        colour: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        resolve: Option<&wgpu::TextureView>,
+        viewport: Option<[u32; 4]>,
+        prepared: &PreparedSpan,
+        mut draws: impl FnMut(&mut wgpu::RenderPass<'_>, usize, &Self) -> io::Result<()>,
+    ) -> io::Result<()> {
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ordered Alpha span initialize"),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.init);
+            pass.set_bind_group(0, &prepared.init, &[]);
+            pass.dispatch_workgroups(
+                prepared.region[2].div_ceil(8),
+                prepared.region[3].div_ceil(8),
+                1,
+            );
+        }
+        for (index, batch) in prepared.batches.iter().enumerate() {
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ordered Alpha hardware survivor capture"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &prepared.mask,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                if let Some([x, y, width, height]) = viewport {
+                    pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0., 1.);
+                }
+                let [x, y, width, height] = batch.region;
+                pass.set_scissor_rect(x, y, width, height);
+                pass.set_bind_group(3, &batch.gather, &[]);
+                draws(&mut pass, index, self)?;
+            }
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("ordered Alpha integer replay"),
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.blend);
+                pass.set_bind_group(0, &batch.blend, &[]);
+                pass.dispatch_workgroups(
+                    batch.region[2].div_ceil(8),
+                    batch.region[3].div_ceil(8),
+                    1,
+                );
+            }
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ordered Alpha span commit"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: colour,
+                    depth_slice: None,
+                    resolve_target: resolve,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            // Full-target viewport maps the commit triangle to the original pixel coordinates.
+            // The preflight region is already intersected with the scene's actual scissor.
+            let [x, y, width, height] = prepared.region;
+            pass.set_scissor_rect(x, y, width, height);
+            pass.set_pipeline(&self.commit);
+            pass.set_bind_group(0, &prepared.commit, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "scene_ordered_alpha_planner_tests.rs"]
+mod tests;

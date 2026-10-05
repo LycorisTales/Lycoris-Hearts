@@ -8,6 +8,7 @@ use crate::{
 };
 use lycoris_core::{GameBuild, sha256::Sha256};
 use lycoris_formats::sac::work;
+use rapidhash::v3::{RapidSecrets, RapidStreamHasherV3};
 use std::{io, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -315,9 +316,17 @@ pub struct BgmIopControls {
     pub played_counter: u32,
     pub iop_frame: u64,
 }
+/// Portable noncryptographic identity of every canonical BGM work word.
+/// This is a runtime/replay fingerprint, never a source or save-file checksum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BgmRuntimeFingerprint(pub u64);
+
+const BGM_RUNTIME_FINGERPRINT_DOMAIN: &[u8] = b"lycoris-bgm-work-runtime-v1\0";
+static BGM_RUNTIME_FINGERPRINT_SECRETS: RapidSecrets = RapidSecrets::seed(0);
+
 #[derive(Clone, Debug)]
 pub struct BgmSourceStep {
-    pub before_digest: [u8; 32],
+    pub before_fingerprint: BgmRuntimeFingerprint,
     pub credit_serial: u64,
     pub next: BgmWorkState,
     pub receipts: Vec<BgmReceipt>,
@@ -326,28 +335,64 @@ pub struct BgmSourceStep {
     pub sound_output: Option<crate::native_sound::NativeSoundPcm>,
 }
 
-/// One finite service job's checked predecessor. The owned work and its digest
-/// cannot be replaced independently, and no mutable work reference escapes.
-/// This is deliberately not a cache on the public, mutable `BgmWorkState`.
-///
-/// Shared descendants must obey `NativeSoundWork`'s immutable checkpoint
-/// contract: bind/advance return new numeric owners without changing this cut.
-/// The service still freshly hashes its live head at finish, so an illicit
-/// shared mutation refuses acceptance rather than relying on Arc identity.
-pub(super) struct BgmCheckedPredecessor {
+/// One accepted or staged numeric owner. A job borrows this exact Arc; it
+/// cannot replace the work independently of its fingerprint. Every canonical
+/// word is freshly hashed at admission, acceptance and staged commit, including
+/// shared interior-mutable sound descendants. No word cache is retained.
+#[derive(Debug)]
+pub(super) struct BgmOwnedHead {
     work: BgmWorkState,
-    digest: [u8; 32],
+    fingerprint: BgmRuntimeFingerprint,
+}
+
+impl BgmOwnedHead {
+    pub(super) fn seal(work: BgmWorkState) -> Arc<Self> {
+        let fingerprint = work.runtime_fingerprint();
+        Arc::new(Self { work, fingerprint })
+    }
+
+    pub(super) fn as_work(&self) -> &BgmWorkState {
+        &self.work
+    }
+
+    pub(super) fn matches_fresh(&self) -> bool {
+        self.work.runtime_fingerprint() == self.fingerprint
+    }
+}
+
+impl std::ops::Deref for BgmOwnedHead {
+    type Target = BgmWorkState;
+    fn deref(&self) -> &Self::Target {
+        &self.work
+    }
+}
+
+/// Finite job lease of an owned numeric predecessor, not a second work clone.
+pub(super) struct BgmCheckedPredecessor {
+    head: Arc<BgmOwnedHead>,
 }
 
 impl BgmCheckedPredecessor {
+    #[cfg(test)]
     pub(super) fn capture(work: &BgmWorkState) -> Self {
-        let work = work.clone();
-        let digest = work.digest();
-        Self { work, digest }
+        Self {
+            head: BgmOwnedHead::seal(work.clone()),
+        }
     }
 
-    pub(super) fn digest(&self) -> [u8; 32] {
-        self.digest
+    pub(super) fn lease(head: Arc<BgmOwnedHead>) -> io::Result<Self> {
+        if !head.matches_fresh() {
+            return Err(invalid("BGM accepted source head changed before its lease"));
+        }
+        Ok(Self { head })
+    }
+
+    pub(super) fn still_owns(&self, head: &Arc<BgmOwnedHead>) -> bool {
+        Arc::ptr_eq(&self.head, head) && self.head.matches_fresh()
+    }
+
+    pub(super) fn fingerprint(&self) -> BgmRuntimeFingerprint {
+        self.head.fingerprint
     }
 
     pub(super) fn execute_with_sound(
@@ -358,7 +403,7 @@ impl BgmCheckedPredecessor {
         commands: &[StampedBgmSourceCommand],
         budget: BgmWorkBudget,
     ) -> io::Result<BgmSourceStep> {
-        self.work.execute_with_sound_from_predecessor(
+        self.head.as_work().execute_with_sound_from_predecessor(
             prepared,
             sound_banks,
             credit,
@@ -375,8 +420,13 @@ impl BgmCheckedPredecessor {
         commands: &[StampedBgmSourceCommand],
         budget: BgmWorkBudget,
     ) -> io::Result<()> {
-        self.work
-            .validate_step_from_predecessor(step, credit, commands, budget, Some(self))
+        self.head.as_work().validate_step_from_predecessor(
+            step,
+            credit,
+            commands,
+            budget,
+            Some(self),
+        )
     }
 }
 
@@ -491,6 +541,28 @@ impl BgmWorkState {
         }
         Ok(())
     }
+    /// Fresh portable RapidHash V3, seed zero, over the domain tag followed by
+    /// every canonical work word in little-endian order. Stream writes have
+    /// byte-concatenation semantics; no platform-dependent Rust Hash is used.
+    pub fn runtime_fingerprint(&self) -> BgmRuntimeFingerprint {
+        let mut hash = RapidStreamHasherV3::new(&BGM_RUNTIME_FINGERPRINT_SECRETS);
+        hash.write(BGM_RUNTIME_FINGERPRINT_DOMAIN);
+        let mut block = [0u8; 4096];
+        let mut used = 0;
+        self.fold_digest(&mut |word| {
+            block[used..used + 4].copy_from_slice(&word.to_le_bytes());
+            used += 4;
+            if used == block.len() {
+                hash.write(&block);
+                used = 0;
+            }
+        });
+        hash.write(&block[..used]);
+        BgmRuntimeFingerprint(hash.finish())
+    }
+
+    /// Fresh canonical SHA-256 for offline source/checkpoint evidence. Runtime
+    /// ownership and publication use the separately typed fingerprint above.
     pub fn digest(&self) -> [u8; 32] {
         let mut sha = Sha256::new();
         // Keep the canonical fresh traversal, including every native sound
@@ -593,7 +665,7 @@ impl BgmWorkState {
         predecessor: Option<&BgmCheckedPredecessor>,
     ) -> io::Result<BgmSourceStep> {
         let mut cost =
-            crate::bgm_service::BgmCostProbe::start("source", credit.ee_tick, Some(*credit));
+            crate::bgm_service::BgmCostProbe::start("source_split", credit.ee_tick, Some(*credit));
         self.validate()?;
         if credit.dma_frames != 800
             || Some(credit.serial) != self.last_credit_serial.checked_add(1)
@@ -612,12 +684,12 @@ impl BgmWorkState {
         for admission in prepared {
             admission.validate()?;
         }
-        let before_digest = self.predecessor_digest(predecessor)?;
+        let before_fingerprint = self.predecessor_fingerprint(predecessor)?;
         if let Some(cost) = &mut cost {
             cost.mark();
         }
         let mut step = BgmSourceStep {
-            before_digest,
+            before_fingerprint,
             credit_serial: credit.serial,
             next: self.clone(),
             receipts: Vec::new(),
@@ -635,6 +707,11 @@ impl BgmWorkState {
                 unsupported("native sound admission has no qualified source driver")
             })?;
             step.next.sound = Some(sound.bind_bank(admission)?);
+        }
+        // Optional host-only timing: separate immutable bank binding from
+        // music work and the exact native 800-sample sound advancement.
+        if let Some(cost) = &mut cost {
+            cost.mark();
         }
         step.next.last_boundary.ee_tick = credit.ee_tick;
         step.next.last_boundary.iop_frame = credit.iop_frame;
@@ -1178,6 +1255,9 @@ impl BgmWorkState {
                 )?;
             }
         }
+        if let Some(cost) = &mut cost {
+            cost.mark();
+        }
         if let Some(sound) = &step.next.sound {
             let result = sound.advance(credit, &sound_commands)?;
             if result.next.profile() != sound.profile()
@@ -1250,14 +1330,16 @@ impl BgmWorkState {
         self.validate_step_from_predecessor(step, credit, commands, budget, None)
     }
 
-    fn predecessor_digest(
+    fn predecessor_fingerprint(
         &self,
         predecessor: Option<&BgmCheckedPredecessor>,
-    ) -> io::Result<[u8; 32]> {
+    ) -> io::Result<BgmRuntimeFingerprint> {
         match predecessor {
-            None => Ok(self.digest()),
-            Some(checked) if std::ptr::eq(self, &checked.work) => Ok(checked.digest),
-            Some(_) => Err(invalid("BGM checked digest names another predecessor")),
+            None => Ok(self.runtime_fingerprint()),
+            Some(checked) if std::ptr::eq(self, checked.head.as_work()) => {
+                Ok(checked.fingerprint())
+            }
+            Some(_) => Err(invalid("BGM checked fingerprint names another predecessor")),
         }
     }
 
@@ -1269,7 +1351,7 @@ impl BgmWorkState {
         budget: BgmWorkBudget,
         predecessor: Option<&BgmCheckedPredecessor>,
     ) -> io::Result<()> {
-        if step.before_digest != self.predecessor_digest(predecessor)?
+        if step.before_fingerprint != self.predecessor_fingerprint(predecessor)?
             || step.credit_serial != credit.serial
             || step.next.last_credit_serial != credit.serial
             || step.next.last_boundary.ee_tick != credit.ee_tick

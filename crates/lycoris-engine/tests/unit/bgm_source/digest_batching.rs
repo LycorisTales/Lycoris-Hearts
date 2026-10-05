@@ -145,3 +145,75 @@ fn word_batched_digest_preserves_work_without_a_sound_owner() {
     work.last_boundary.iop_frame = work.controls.iop_frame;
     assert_eq!(work.digest(), legacy_digest(&work));
 }
+
+fn portable_runtime_reference(work: &BgmWorkState) -> BgmRuntimeFingerprint {
+    // Independent materialized bytes check buffering, domain, byte order, and
+    // fixed seed. The live helper uses only a 4 KiB streaming scratch buffer.
+    let mut bytes = b"lycoris-bgm-work-runtime-v1\0".to_vec();
+    work.fold_digest(&mut |word| bytes.extend_from_slice(&word.to_le_bytes()));
+    BgmRuntimeFingerprint(rapidhash::v3::rapidhash_v3_seeded(
+        &bytes,
+        &RapidSecrets::seed(0),
+    ))
+}
+
+#[test]
+fn runtime_fingerprint_matches_portable_v3_bytes_across_block_boundaries() {
+    for count in (0..=1_040).chain([98_368, 98_369]) {
+        let mut work = BgmWorkState::new(QualifiedBgmInit::usa_small_ring(false)).unwrap();
+        work.sound = Some(Arc::new(DigestWords::new(count)));
+        assert_eq!(
+            work.runtime_fingerprint(),
+            portable_runtime_reference(&work)
+        );
+    }
+}
+
+#[test]
+fn owned_head_fresh_fingerprint_covers_all_words_without_retained_proof_storage() {
+    for count in [0, 17, 98_368, 262_145] {
+        let sound = Arc::new(DigestWords::new(count));
+        let shared = sound.shared_word.clone();
+        let mut work = BgmWorkState::new(QualifiedBgmInit::usa_small_ring(false)).unwrap();
+        work.sound = Some(sound);
+        let canonical = work.digest();
+        let head = BgmOwnedHead::seal(work.clone());
+        assert_eq!(head.fingerprint, portable_runtime_reference(&work));
+        assert!(head.matches_fresh());
+        assert_eq!(work.digest(), canonical);
+        assert_eq!(canonical, legacy_digest(&work));
+        shared.store(0xfeed_1234, Ordering::SeqCst);
+        assert!(!head.matches_fresh(), "interior mutation count={count}");
+        assert_ne!(work.runtime_fingerprint(), head.fingerprint);
+        assert_ne!(work.digest(), canonical);
+    }
+}
+
+#[test]
+fn fresh_runtime_fingerprint_observes_tail_and_extent_beyond_old_receipt_limit() {
+    let count = 262_144 + 17;
+    let mut work = BgmWorkState::new(QualifiedBgmInit::usa_small_ring(false)).unwrap();
+    work.sound = Some(Arc::new(DigestWords::new(count)));
+    let fingerprint = work.runtime_fingerprint();
+    for mutation in 0..3 {
+        let mut changed = DigestWords::new(count);
+        match mutation {
+            0 => *changed.words.last_mut().unwrap() ^= 0x8000_0000,
+            1 => {
+                changed.words.pop();
+            }
+            _ => changed.words.push(0),
+        }
+        let mut candidate = work.clone();
+        candidate.sound = Some(Arc::new(changed));
+        assert_ne!(
+            candidate.runtime_fingerprint(),
+            fingerprint,
+            "tail mutation={mutation}"
+        );
+        assert_eq!(
+            candidate.runtime_fingerprint(),
+            portable_runtime_reference(&candidate)
+        );
+    }
+}

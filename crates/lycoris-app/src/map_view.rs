@@ -2162,9 +2162,8 @@ pub fn clear_colour(background: BackgroundColour) -> wgpu::Color {
 /// The bindings come back with the view: [`prepare_shadows`] runs the manager
 /// walk again per caster and must see exactly the lights the records were
 /// shaded with, not a second decode of the same package.
-pub fn build_scene(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+pub(crate) fn build_scene(
+    owner: &crate::scene_pass::ordered_alpha_admission::Owner,
     prepared: &PreparedMap,
     target: CaptureTarget,
     options: SceneOptions,
@@ -2209,9 +2208,8 @@ pub fn build_scene(
         notes.try_reserve(1).map_err(other)?;
         notes.push(pose.summary());
     }
-    let view = GeometryView::new_with_live_scene(
-        device,
-        queue,
+    let view = GeometryView::new_with_live_scene_owned(
+        owner,
         &[map_package(prepared, &hidden_nodes, true)],
         &[live],
         target,
@@ -2813,8 +2811,7 @@ pub fn sync(
                 return;
             };
             build_scene(
-                &render.device,
-                &render.queue,
+                &crate::scene_pass::ordered_alpha_admission::for_render(render),
                 prepared,
                 target,
                 SceneOptions {
@@ -3298,12 +3295,20 @@ pub fn capture(request: &CaptureRequest) -> Result<(), Box<dyn std::error::Error
         state.free_fly = FreeFly::default();
     }
 
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+    let descriptor = wgpu::InstanceDescriptor {
         backends: request.backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
+    };
+    let compiler_policy = format!("{:?}", descriptor.backend_options.dx12.shader_compiler);
+    let instance = wgpu::Instance::new(descriptor);
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let _ordered_alpha_admission = crate::scene_pass::ordered_alpha_admission::qualify(
+        &adapter,
+        &device,
+        &queue,
+        compiler_policy,
+    );
     for format in [
         crate::scene_pass::COLOUR_FORMAT,
         crate::scene_pass::DEPTH_FORMAT,
@@ -3326,8 +3331,7 @@ pub fn capture(request: &CaptureRequest) -> Result<(), Box<dyn std::error::Error
         .prepared()
         .ok_or("the prepared map disappeared before the scene was built")?;
     let (view, lights, notes) = build_scene(
-        &device,
-        &queue,
+        &_ordered_alpha_admission,
         prepared,
         request.target,
         request.scene_options,
@@ -3351,8 +3355,7 @@ pub fn capture(request: &CaptureRequest) -> Result<(), Box<dyn std::error::Error
     } else {
         println!("Map scene: {}", crate::map_workspace::facing_note(&facing));
         let (view, lights, notes) = build_scene(
-            &device,
-            &queue,
+            &_ordered_alpha_admission,
             prepared,
             request.target,
             request.scene_options,

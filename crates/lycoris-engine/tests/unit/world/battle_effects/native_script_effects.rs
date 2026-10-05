@@ -882,3 +882,184 @@ mod captured_volty_hit {
         Ok(())
     }
 }
+
+mod absorb_hp_hit {
+    use super::*;
+    use crate::combat::{
+        collision::{HitFacts, HitRequest, resolve_hit},
+        damage::DamageStats,
+    };
+
+    struct ObservedEffects<'a> {
+        inner: BattleHitEffectHost<'a>,
+        seen: Vec<(HitEffectRequest, u32)>,
+    }
+    impl HitEffects for ObservedEffects<'_> {
+        fn execute(
+            &mut self,
+            request: HitEffectRequest,
+            characters: &mut [BattleCharacter],
+            random: &mut EngineRandom,
+        ) -> io::Result<u32> {
+            self.seen
+                .push((request, find_character(characters, request.victim)?.hp));
+            self.inner.execute(request, characters, random)
+        }
+    }
+
+    fn run_case(
+        shot: bool,
+        revision: i16,
+        damage: u32,
+        owner_hp: u32,
+        owner_max: u32,
+        victim_hp: u32,
+        volty: bool,
+    ) -> io::Result<(
+        Vec<BattleCharacter>,
+        Vec<(HitEffectRequest, u32)>,
+        Vec<EffectCommand>,
+    )> {
+        let mut effect_world = world();
+        let mut rows = std::mem::take(&mut effect_world.battle.characters);
+        for (index, row) in rows.iter_mut().enumerate() {
+            row.order.character = [238, 4256, 1020][index];
+            row.team = u8::from(index == 2);
+            row.hp = [owner_hp, 1, victim_hp][index];
+            row.hp_max = [owner_max, 1, victim_hp][index];
+            row.hp_writable = index != 1;
+            row.collision.on_ground = true;
+            row.collision.hurt_enabled = true;
+            row.damage_stats = DamageStats {
+                level: 10,
+                attack: 100,
+                defence: 100,
+                ..DamageStats::default()
+            };
+            row.revisions.steal_hp = if index == 2 { 0 } else { revision };
+            let parameter = effect_world.battle.parameters.get_mut(&row.actor).unwrap();
+            parameter.persistent_person = None;
+            parameter.is_enemy = index == 2;
+            parameter.life[0x25] = 10;
+            for (offset, value) in [(0, row.hp), (4, row.hp_max), (12, row.hp_max)] {
+                parameter.life[offset..offset + 4].copy_from_slice(&(value as i32).to_le_bytes());
+            }
+            effect_world.battle.progression.attached.insert(row.actor);
+        }
+        rows[1].owner = Some(rows[0].actor);
+        rows[1].status_reference = Some(rows[0].actor);
+        rows[1].volty_reference = Some(rows[0].actor);
+        let mut revision_stage = EffectRevisionStage::default();
+        for row in &rows {
+            let reference = row.status_reference.unwrap_or(row.actor);
+            revision_stage.references.insert(row.actor, reference);
+            revision_stage.values.insert(reference, row.revisions);
+        }
+        let mut attack = RuntimeAttack::native_dummy();
+        attack.damage.damage_type = 4;
+        attack.damage.power = damage as f32;
+        // This flag excludes equipped on-hit effects, but the native owner
+        // percentage at39C0E8..39C10C is independent of that later gate.
+        attack.damage.flags = 0x80;
+        let request = HitRequest {
+            attacker: rows[usize::from(shot)].actor,
+            victim: rows[2].actor,
+            attack,
+            point: [0.0; 3],
+            volty_index: volty.then_some(0),
+            equipment_effects: Vec::new(),
+        };
+        let tables = effect_world.battle.tables.clone().unwrap();
+        let item_table = ItemParameters::parse(&tables.item_parameters, 1024)?;
+        let mut effects = ObservedEffects {
+            inner: BattleHitEffectHost {
+                manager: &mut effect_world.battle.effects,
+                parameters: &mut effect_world.battle.parameters,
+                acquisition: &mut effect_world.battle.acquisition,
+                progression: &mut effect_world.battle.progression,
+                seed: &mut effect_world.session_seed,
+                frame: EffectFrame {
+                    battle_clock: 1.0,
+                    world_clock: 0,
+                    in_battle: true,
+                    battle_running: true,
+                    during_setup: false,
+                },
+                battle_lookup_ready: true,
+                personal_effects_owned: false,
+                hero: 238,
+                item_table: &item_table,
+                revision_stage: &mut revision_stage,
+            },
+            seen: Vec::new(),
+        };
+        let mut random = EngineRandom::from_seed(19);
+        let result = resolve_hit(
+            &mut rows,
+            &request,
+            HitFacts::default(),
+            &mut random,
+            &mut effects,
+        )?;
+        assert_eq!(result.damage, damage);
+        let seen = std::mem::take(&mut effects.seen);
+        drop(effects);
+        Ok((rows, seen, effect_world.battle.progression.pending_effects))
+    }
+
+    #[test]
+    fn absorb_hp_keeps_integer_percent_creator_and_pre_cap_hit_damage() -> io::Result<()> {
+        // Original USA OtherData5/member2 row30: [18,2,4,6,8,10].
+        // Person238 has skill row30/level3, hence 6 percent. The fixed-damage
+        // fixtures isolate the on-hit ABI, not Valkyrie's authored attack power.
+        for (shot, damage, hp, max, victim_hp, healed, shown) in [
+            (false, 133, 970, 1000, 1000, 7, 7),
+            (true, 133, 999, 1000, 1000, 1, 7),
+            (true, 1, 100, 1000, 1000, 0, 0),
+            (true, 20_000, 100, 10_000, 37, 1200, 1200),
+            (true, 200_000, 100, 20_000, 37, 9999, 9999),
+        ] {
+            let (rows, seen, pending) = run_case(shot, 6, damage, hp, max, victim_hp, false)?;
+            assert_eq!(seen.len(), 1);
+            let (request, hp_at_effect) = seen[0];
+            assert_eq!(
+                request.effect,
+                ApcAddEffect {
+                    id: 0x1018,
+                    value: 6
+                }
+            );
+            assert_eq!(request.owner, Some(rows[0].actor));
+            assert_eq!(request.attacker, rows[usize::from(shot)].actor);
+            assert_eq!(request.victim, rows[2].actor);
+            assert_eq!(request.damage, damage as i32);
+            assert_eq!(
+                hp_at_effect, victim_hp,
+                "native drain runs before target SetDamage"
+            );
+            assert_eq!(rows[0].hp, hp + healed);
+            assert_eq!(rows[1].hp, 1, "the shot has no HP writer");
+            assert_eq!(rows[2].hp, victim_hp.saturating_sub(damage.min(9999)));
+            assert_eq!(
+                pending,
+                [EffectCommand::CureHp {
+                    actor: rows[0].actor,
+                    amount: shown
+                }]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn absorb_hp_requires_positive_revision_and_normal_hit() -> io::Result<()> {
+        for (revision, volty) in [(0, false), (-6, false), (6, true)] {
+            let (rows, seen, pending) = run_case(true, revision, 133, 100, 1000, 1000, volty)?;
+            assert!(seen.is_empty());
+            assert!(pending.is_empty());
+            assert_eq!(rows[0].hp, 100);
+            assert_eq!(rows[2].hp, 867);
+        }
+        Ok(())
+    }
+}

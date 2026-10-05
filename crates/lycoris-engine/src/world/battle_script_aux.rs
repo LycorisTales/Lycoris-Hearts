@@ -569,11 +569,22 @@ impl World {
         let Some(root) = self.battle_local_node_channels(assets, id, None)? else {
             return Ok([0.0; 3]);
         };
+        // GetCharaPosition38CC20 calls root MakeMatrix before reading its
+        // translation. A preceding SC24/attachment setter in this same script
+        // must be visible even when the display manager has not run.
+        let Some(matrix) = self.position_character_matrix(
+            assets,
+            id,
+            crate::commands::actor_semantics::NodeName::None,
+            &mut Vec::new(),
+        )?
+        else {
+            return Ok([0.0; 3]);
+        };
         let actor = self
             .actors
             .get(id)
             .ok_or_else(|| io::Error::other("required battle script actor disappeared"))?;
-        let matrix = actor.hierarchy_root();
         let translation = [matrix[0][3], matrix[1][3], matrix[2][3]];
         let Some(walk) = actor
             .collision_present

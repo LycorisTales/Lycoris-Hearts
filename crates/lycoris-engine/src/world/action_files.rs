@@ -331,6 +331,27 @@ impl World {
         self.battle_delete_character(assets, interpreter, id, true)
     }
 
+    /// DeleteCharacter2828A0 tests bit0 and repeatedly deletes the current
+    /// GetChildrenClass(0) before DeleteOneCharacter. SC21's argument bit7
+    /// owns this recursion; unflagged model detach only releases the links.
+    pub(crate) fn delete_actor_with_scripts(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+        id: ActorId,
+        flags: u32,
+    ) -> io::Result<bool> {
+        if self.actors.get(id).is_none() {
+            return Ok(false);
+        }
+        if flags & 1 != 0 {
+            while let Some(child) = self.actors.children_native(id).first().copied() {
+                self.delete_actor_with_scripts(assets, interpreter.as_deref_mut(), child, flags)?;
+            }
+        }
+        self.remove_actor_with_scripts(assets, interpreter, id)
+    }
+
     pub(crate) fn remove_actor_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,

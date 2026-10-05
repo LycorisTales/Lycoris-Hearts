@@ -368,7 +368,8 @@ pub struct PreparedIdentity {
     pub layout_version: u32,
 }
 
-pub const LAYOUT_VERSION: u32 = 16;
+// Retained object visibility is part of each immutable published pose.
+pub const LAYOUT_VERSION: u32 = 17;
 
 /// Which script a session starts.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1195,6 +1196,7 @@ pub struct PosePage {
     morph_writes: Vec<crate::animation_driver::TrackMorphWrite>,
     local_transforms: Vec<PublishedLocalTransform>,
     rgba_modifiers: Vec<PublishedRgbaModifier>,
+    object_visibilities: Vec<PublishedObjectVisibility>,
     digest: [u8; 32],
 }
 
@@ -1217,6 +1219,15 @@ pub struct PublishedRgbaModifier {
     pub mesh: crate::animation_colour::ColourObjectId,
     pub modifier: crate::animation_colour::ColourObjectId,
     pub value: [f32; 4],
+}
+
+/// Native hierarchy object+0x200, retained independently of the current SAF
+/// write list and keyed by exact selected-model identity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PublishedObjectVisibility {
+    pub object: crate::animation_colour::ColourObjectId,
+    pub name: [u8; TRACK_NAME_BYTES],
+    pub value: f32,
 }
 
 /// The presence mask is at most two `u32` words, so a lane can never fall
@@ -1242,7 +1253,14 @@ impl PosePage {
         local_transforms: Vec<PublishedLocalTransform>,
         scratch: &mut Vec<u8>,
     ) -> Self {
-        Self::build_retained(tracks, morph_writes, local_transforms, Vec::new(), scratch)
+        Self::build_retained(
+            tracks,
+            morph_writes,
+            local_transforms,
+            Vec::new(),
+            Vec::new(),
+            scratch,
+        )
     }
 
     fn build_retained(
@@ -1250,6 +1268,7 @@ impl PosePage {
         morph_writes: Vec<crate::animation_driver::TrackMorphWrite>,
         local_transforms: Vec<PublishedLocalTransform>,
         rgba_modifiers: Vec<PublishedRgbaModifier>,
+        object_visibilities: Vec<PublishedObjectVisibility>,
         scratch: &mut Vec<u8>,
     ) -> Self {
         scratch.clear();
@@ -1318,6 +1337,16 @@ impl PosePage {
                 }
             }
         }
+        if !object_visibilities.is_empty() {
+            scratch.extend_from_slice(b"retained-object-visibility-v1\0");
+            scratch.extend_from_slice(&(object_visibilities.len() as u64).to_le_bytes());
+            for row in &object_visibilities {
+                scratch.extend_from_slice(&(row.object.tree_offset as u64).to_le_bytes());
+                scratch.extend_from_slice(&(row.object.node as u64).to_le_bytes());
+                scratch.extend_from_slice(&row.name);
+                scratch.extend_from_slice(&row.value.to_bits().to_le_bytes());
+            }
+        }
         let mut hasher = lycoris_core::sha256::Sha256::new();
         hasher.update(scratch);
         Self {
@@ -1325,6 +1354,7 @@ impl PosePage {
             morph_writes,
             local_transforms,
             rgba_modifiers,
+            object_visibilities,
             digest: hasher.finish(),
         }
     }
@@ -1368,8 +1398,28 @@ impl PosePage {
             Vec::new(),
             Vec::new(),
             rgba_modifiers,
+            Vec::new(),
             &mut Vec::new(),
         ))
+    }
+
+    /// Republish retained hierarchy visibility without requiring a sampled row.
+    pub fn shared_with_object_visibilities(
+        tracks: Vec<PublishedTrack>,
+        object_visibilities: Vec<PublishedObjectVisibility>,
+    ) -> Arc<Self> {
+        Arc::new(Self::build_retained(
+            tracks,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            object_visibilities,
+            &mut Vec::new(),
+        ))
+    }
+
+    pub fn object_visibilities(&self) -> &[PublishedObjectVisibility] {
+        &self.object_visibilities
     }
 
     pub fn rgba_modifiers(&self) -> &[PublishedRgbaModifier] {
@@ -1405,6 +1455,7 @@ impl PosePage {
                 * std::mem::size_of::<crate::animation_driver::TrackMorphWrite>()
             + self.local_transforms.capacity() * std::mem::size_of::<PublishedLocalTransform>()
             + self.rgba_modifiers.capacity() * std::mem::size_of::<PublishedRgbaModifier>()
+            + self.object_visibilities.capacity() * std::mem::size_of::<PublishedObjectVisibility>()
     }
 }
 
@@ -2754,11 +2805,10 @@ pub enum SessionState {
     Closed,
 }
 
-// Version 77 retains script environment and model RGBA state, and corrects
-// battle action, collision and presentation semantics from USA source evidence.
-// Older input histories keep their archived executable instead of being replayed
-// with new semantics; their production identity and digest remain unchanged.
-pub const REPLAY_TRANSCRIPT_VERSION: u32 = 77;
+// Version 79 uses the BGS2 portable RapidHash V3 runtime fingerprint.
+// This intentionally changes replay digests, not ordinary game-save bytes.
+// Older transcripts are rejected by the ordinary exact-version guard.
+pub const REPLAY_TRANSCRIPT_VERSION: u32 = 79;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapReadiness {
@@ -7411,6 +7461,13 @@ impl PublicationCache {
                 .map(|row| (row.mesh, row.modifier, row.value.map(f32::to_bits)))
                 .eq(retained_rgba_modifiers(actor)
                     .map(|row| (row.mesh, row.modifier, row.value.map(f32::to_bits))))
+            && cached
+                .page
+                .object_visibilities
+                .iter()
+                .map(|row| (row.object, row.name, row.value.to_bits()))
+                .eq(retained_object_visibilities(actor)
+                    .map(|row| (row.object, row.name, row.value.to_bits())))
         {
             self.stats.pages_reused = self.stats.pages_reused.saturating_add(1);
             return Some(Arc::clone(&cached.page));
@@ -7431,11 +7488,13 @@ impl PublicationCache {
             .collect();
         let local_transforms = retained_local_transforms(actor).collect();
         let rgba_modifiers = retained_rgba_modifiers(actor).collect();
+        let object_visibilities = retained_object_visibilities(actor).collect();
         let page = Arc::new(PosePage::build_retained(
             tracks,
             morph_writes,
             local_transforms,
             rgba_modifiers,
+            object_visibilities,
             &mut self.scratch,
         ));
         self.stats.pages_rotated = self.stats.pages_rotated.saturating_add(1);
@@ -7447,6 +7506,32 @@ impl PublicationCache {
         }
         Some(page)
     }
+}
+
+fn retained_object_visibilities(
+    actor: &crate::actors::Actor,
+) -> impl Iterator<Item = PublishedObjectVisibility> + '_ {
+    actor.animation.colours.iter().flat_map(|model| {
+        model
+            .layout
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| {
+                let value = actor
+                    .animation
+                    .applied
+                    .object_fields(index)?
+                    .visibility_200?;
+                (actor.animation.applied.raw_name(index) == Some(node.name)).then_some(
+                    PublishedObjectVisibility {
+                        object: node.object,
+                        name: node.name,
+                        value,
+                    },
+                )
+            })
+    })
 }
 
 fn retained_rgba_modifiers(

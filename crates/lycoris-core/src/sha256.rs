@@ -1,6 +1,6 @@
 //! SHA-256 (FIPS 180-4) for fixture and provenance hashing. Pure safe Rust so
 //! the workspace can hash VFS members offline without a registry dependency.
-//! Not a performance path; verification tooling only.
+//! Used for source provenance and deterministic retained-state hashing.
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -69,6 +69,22 @@ impl Sha256 {
         }
         self.buffer[..rest.len()].copy_from_slice(rest);
         self.buffered = rest.len();
+    }
+
+    /// Append a fresh ordered stream of little-endian u32 words. The producer
+    /// is always traversed completely; buffering only reduces tiny updates.
+    pub fn update_words_le(&mut self, produce: impl FnOnce(&mut dyn FnMut(u32))) {
+        let mut block = [0u8; 64];
+        let mut used = 0;
+        produce(&mut |word| {
+            block[used..used + 4].copy_from_slice(&word.to_le_bytes());
+            used += 4;
+            if used == block.len() {
+                self.update(&block);
+                used = 0;
+            }
+        });
+        self.update(&block[..used]);
     }
 
     pub fn finish(mut self) -> [u8; 32] {

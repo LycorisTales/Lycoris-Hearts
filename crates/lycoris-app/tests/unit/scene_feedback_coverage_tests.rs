@@ -268,3 +268,216 @@ fn feedback_culling_uses_the_pipeline_winding_and_keeps_uncertain_edges() {
             .is_empty()
     );
 }
+
+fn boxed_coverage(minimum: [f64; 2], maximum: [f64; 2]) -> TriangleCoverage {
+    TriangleCoverage {
+        bounds: PixelBounds { minimum, maximum },
+        corners: None,
+        projection_rows: IDENTITY.map(|row| row.map(f32::to_bits)),
+        projection_viewport: FRAME.viewport,
+    }
+}
+
+fn assert_spatial_dependencies(footprints: &[Option<TriangleCoverage>]) -> io::Result<()> {
+    let (layers, _) = layer_spatial_feedback_footprints(12, 3 * footprints.len() as u32, |i| {
+        footprints[((i - 12) / 3) as usize]
+    })?;
+    let mut assigned = vec![None; footprints.len()];
+    for (layer, ranges) in layers.iter().enumerate() {
+        for index in ranges.iter().flat_map(|range| range.clone().step_by(3)) {
+            let index = ((index - 12) / 3) as usize;
+            assert!(
+                assigned[index].replace(layer).is_none(),
+                "duplicate {index}"
+            );
+        }
+    }
+    for (i, &left) in footprints.iter().enumerate() {
+        assert_eq!(
+            assigned[i].is_none(),
+            left.is_some_and(TriangleCoverage::is_empty)
+        );
+        for (j, &right) in footprints.iter().enumerate().skip(i + 1) {
+            if left.is_some_and(TriangleCoverage::is_empty)
+                || right.is_some_and(TriangleCoverage::is_empty)
+            {
+                continue;
+            }
+            if left.zip(right).is_none_or(|(a, b)| a.overlaps(b)) {
+                assert!(
+                    assigned[i].unwrap() < assigned[j].unwrap(),
+                    "dependency {i} -> {j}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn spatial_feedback_combines_independent_regions_beyond_the_old_window() -> io::Result<()> {
+    let footprints: Vec<_> = (0..256)
+        .map(|i| {
+            let [x, y] = [((i % 16) * 64) as f64, ((i / 16) * 64) as f64];
+            boxed_coverage([x + 2.0, y + 2.0], [x + 10.0, y + 10.0])
+        })
+        .collect();
+    let (old, _) = layer_disjoint_footprints(
+        0,
+        768,
+        |i| Some(footprints[(i / 3) as usize]),
+        TriangleCoverage::is_empty,
+        TriangleCoverage::overlaps,
+    )?;
+    let (new, stats) =
+        layer_spatial_feedback_footprints(0, 768, |i| Some(footprints[(i / 3) as usize]))?;
+    assert_eq!(old.len(), 4);
+    assert_eq!(new, vec![vec![0..768]]);
+    assert_eq!(stats.max_group, 256);
+    assert_eq!(stats.saved_passes, 255);
+    Ok(())
+}
+
+#[test]
+fn spatial_feedback_preserves_tile_edges_bridges_and_unknown_barriers() -> io::Result<()> {
+    let footprints = [
+        Some(boxed_coverage([1.0, 1.0], [2.0, 2.0])),
+        Some(boxed_coverage([65.0, 1.0], [66.0, 2.0])),
+        Some(boxed_coverage([1.0, 1.0], [66.0, 2.0])),
+        Some(boxed_coverage([64.5, 1.0], [65.5, 2.0])),
+        Some(boxed_coverage([130.0, 1.0], [131.0, 2.0])),
+        None,
+        Some(boxed_coverage([0.0, 0.0], [0.0, 0.0])),
+        Some(boxed_coverage([63.5, 63.5], [64.5, 64.5])),
+        Some(boxed_coverage([64.0, 64.0], [65.0, 65.0])),
+    ];
+    assert_spatial_dependencies(&footprints)?;
+    let left = FeedbackTiles::covering(boxed_coverage([0.0, 0.0], [64.0, 64.0]).bounds).unwrap();
+    let right = FeedbackTiles::covering(boxed_coverage([64.0, 0.0], [128.0, 64.0]).bounds).unwrap();
+    assert_eq!(left.keys().collect::<Vec<_>>(), vec![(0, 0)]);
+    assert_eq!(right.keys().collect::<Vec<_>>(), vec![(1, 0)]);
+    let crossing = FeedbackTiles::covering(footprints[7].unwrap().bounds).unwrap();
+    assert_eq!(
+        crossing.keys().collect::<Vec<_>>(),
+        vec![(0, 0), (1, 0), (0, 1), (1, 1)]
+    );
+    assert!(layer_spatial_feedback_footprints(0, 2, |_| None).is_err());
+    assert!(layer_spatial_feedback_footprints(u32::MAX - 1, 3, |_| None).is_err());
+    Ok(())
+}
+
+#[test]
+fn spatial_feedback_keeps_dense_and_wide_fallbacks_ordered() -> io::Result<()> {
+    let same = boxed_coverage([2.0, 2.0], [10.0, 10.0]);
+    let footprints = vec![Some(same); 193];
+    assert_spatial_dependencies(&footprints)?;
+    let (layers, _) = layer_spatial_feedback_footprints(0, 579, |_| Some(same))?;
+    assert_eq!(layers.len(), 193);
+    let wide = boxed_coverage([0.0, 0.0], [64.0 * 257.0, 8.0]);
+    let invalid = boxed_coverage([0.0, 0.0], [f64::INFINITY, 8.0]);
+    assert!(FeedbackTiles::covering(wide.bounds).is_none());
+    assert!(FeedbackTiles::covering(invalid.bounds).is_none());
+    let footprints = [
+        Some(same),
+        Some(wide),
+        Some(same),
+        Some(invalid),
+        Some(same),
+    ];
+    let (layers, _) = layer_spatial_feedback_footprints(0, 15, |i| footprints[(i / 3) as usize])?;
+    assert_eq!(
+        layers,
+        vec![
+            vec![0..3],
+            vec![3..6],
+            vec![6..9],
+            vec![9..12],
+            vec![12..15]
+        ]
+    );
+    // The normal 1280x720 target needs only240 tiles even for a full-screen
+    // primitive, so the footprint cap does not force that common case out.
+    assert_eq!(
+        FeedbackTiles::covering(boxed_coverage([0.0, 0.0], [1280.0, 720.0]).bounds)
+            .unwrap()
+            .len(),
+        240
+    );
+    Ok(())
+}
+
+#[test]
+fn spatial_feedback_bounds_total_window_and_tile_memberships() -> io::Result<()> {
+    let count = MAX_FEEDBACK_WINDOW_TRIANGLES + 1;
+    let (layers, stats) = layer_spatial_feedback_footprints(0, 3 * count as u32, |i| {
+        let x = f64::from(i / 3) * 64.0;
+        Some(boxed_coverage([x, 0.0], [x + 2.0, 2.0]))
+    })?;
+    assert_eq!(layers.len(), 2);
+    assert_eq!(stats.max_group, MAX_FEEDBACK_WINDOW_TRIANGLES);
+    let members_per_triangle = MAX_FEEDBACK_FOOTPRINT_TILES;
+    let count = MAX_FEEDBACK_WINDOW_MEMBERSHIPS / members_per_triangle + 1;
+    let (layers, stats) = layer_spatial_feedback_footprints(0, 3 * count as u32, |i| {
+        let x = f64::from(i / 3) * 64.0 * members_per_triangle as f64;
+        Some(boxed_coverage(
+            [x, 0.0],
+            [x + 64.0 * members_per_triangle as f64, 2.0],
+        ))
+    })?;
+    assert_eq!(layers.len(), 2);
+    assert_eq!(
+        stats.max_group,
+        MAX_FEEDBACK_WINDOW_MEMBERSHIPS / members_per_triangle
+    );
+    Ok(())
+}
+
+#[test]
+fn spatial_feedback_matches_all_pair_dependencies_on_adversarial_rectangles() -> io::Result<()> {
+    let mut state = 0x419a_0195u32;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    let footprints: Vec<_> = (0..1025)
+        .map(|i| {
+            let x = f64::from(next() % 1280);
+            let y = f64::from(next() % 720);
+            let width = f64::from(next() % 258);
+            let height = f64::from(next() % 130);
+            if i % 193 == 0 {
+                None
+            } else {
+                Some(boxed_coverage([x, y], [x + width, y + height]))
+            }
+        })
+        .collect();
+    assert_spatial_dependencies(&footprints)
+}
+
+#[test]
+fn shared_world_endpoints_under_different_cameras_cannot_prove_a_shared_raster_edge() {
+    let a = [-0.5, 0.0, 0.5];
+    let b = [0.5, 0.0, 0.5];
+    let left = triangle_coverage(&[0, 1, 2], &[a, b, [-0.5, -0.5, 0.5]], &IDENTITY, FRAME).unwrap();
+    let mut shifted = IDENTITY;
+    shifted[1][3] = -0.25;
+    let right = triangle_coverage(&[0, 1, 2], &[a, b, [-0.5, 0.5, 0.5]], &shifted, FRAME).unwrap();
+    assert!(left.bounds.overlaps(right.bounds));
+    assert!(!left.has_disjoint_shared_edge(right));
+    assert!(!left.has_separating_edge(right));
+    assert!(left.overlaps(right));
+    let mut changed_viewport = FRAME;
+    changed_viewport.viewport[1] += 14;
+    let right_viewport = triangle_coverage(
+        &[0, 1, 2],
+        &[a, b, [-0.5, 0.5, 0.5]],
+        &IDENTITY,
+        changed_viewport,
+    )
+    .unwrap();
+    assert!(!left.has_disjoint_shared_edge(right_viewport));
+    assert!(left.overlaps(right_viewport));
+}

@@ -45,3 +45,40 @@ fn million_a() {
         "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
     );
 }
+
+#[test]
+fn folded_word_stream_preserves_prefix_tail_and_every_word() {
+    // Non-aligned prefixes catch treating local 64-byte batches as aligned
+    // compressor blocks. The largest case spans both full reverb memories.
+    for prefix_len in [0usize, 1, 7, 60, 63, 64, 65] {
+        for word_count in [0usize, 1, 15, 16, 17, 1023, 49_184 * 2] {
+            let prefix: Vec<u8> = (0..prefix_len).map(|i| (i * 71) as u8).collect();
+            let words: Vec<u32> = (0..word_count)
+                .map(|i| (i as u32).wrapping_mul(0x9e37_79b9).rotate_left(13) ^ 0xfedc_ba98)
+                .collect();
+            let suffix = b"retained source state after the native cut\0";
+            let mut canonical = prefix.clone();
+            for word in &words {
+                canonical.extend_from_slice(&word.to_le_bytes());
+            }
+            canonical.extend_from_slice(suffix);
+
+            let mut actual = Sha256::new();
+            actual.update(&prefix);
+            let mut visited = 0;
+            actual.update_words_le(|emit| {
+                for &word in &words {
+                    visited += 1;
+                    emit(word);
+                }
+            });
+            actual.update(suffix);
+            assert_eq!(visited, word_count);
+            assert_eq!(
+                actual.finish_hex(),
+                Sha256::digest_hex(&canonical),
+                "prefix={prefix_len} words={word_count}"
+            );
+        }
+    }
+}

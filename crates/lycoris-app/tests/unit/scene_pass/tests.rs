@@ -2645,8 +2645,39 @@ fn renderer_rates_reach_full_and_retained_vertices_once() -> io::Result<()> {
     plan.sources = (0..4).map(|instance| (instance, 0)).collect();
     for (index, item) in plan.items.iter_mut().enumerate() {
         item.lit = matches!(index, 0 | 2);
+        item.blend = BlendMode::Alpha;
         item.node_index = u32::from(index == 3);
     }
+    for (submission, item) in plan.submissions.iter_mut().zip(&plan.items) {
+        submission.key = PipelineKey::from_item(item, BackfacePolicy::default());
+        submission.flags = submission
+            .key
+            .shader_flags(AlphaTestPolicy::DominantGreaterZero);
+    }
+    let discarded = |build: &PackageBuild| {
+        let state = ClipState {
+            index_base: 19,
+            output: build
+                .items
+                .iter()
+                .flat_map(|item| item.triangles.iter().flatten().copied())
+                .collect(),
+            ..Default::default()
+        };
+        (0..build.items.len())
+            .map(|item| {
+                alpha_test_discards_triangle(
+                    std::slice::from_ref(build),
+                    &[PackageOffsets::default()],
+                    build.items.len(),
+                    &build.items,
+                    &state,
+                    item,
+                    19 + item as u32 * 3,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
     // A real parsed RGBA selection makes loss of the modifier observable.
     let mut idom = vec![0; 16 + 0x24];
     idom[16..18].copy_from_slice(&1u16.to_le_bytes());
@@ -2679,7 +2710,7 @@ fn renderer_rates_reach_full_and_retained_vertices_once() -> io::Result<()> {
     bindings.ambient = [1.0; 4];
     for lights in [Some(&bindings), None] {
         let mut retained: Option<PackageBuild> = None;
-        for rate in [0.0, 0.25, 0.5, 1.0, 0.25] {
+        for rate in [0.0, 0.25, 0.5, 1.0, 0.25, 0.0] {
             let mut pose = lycoris_render::pose::ScenePose::stored();
             pose.set_node_colour_rate(0x200, 2, 0, [rate; 4])?;
             pose.set_node_colour_rate(0x200, 2, 1, [rate; 4])?;
@@ -2727,11 +2758,21 @@ fn renderer_rates_reach_full_and_retained_vertices_once() -> io::Result<()> {
                     lights.is_some()
                 );
             }
+            assert_eq!(
+                discarded(&fresh),
+                vec![rate == 0.0; 4],
+                "fresh shader bytes"
+            );
             fresh.shade.complete = true;
             fresh.plan = Some(plan.clone());
             if let Some(prior) = retained.as_mut() {
                 let before = prior.vertex_bytes.clone();
                 shade_only_content(Some(&live), &context, package.colour_rate, prior)?;
+                assert_eq!(
+                    discarded(prior),
+                    vec![rate == 0.0; 4],
+                    "colour-only rewrite must requalify zero/nonzero alpha"
+                );
                 assert_eq!(
                     prior.vertex_bytes,
                     fresh.vertex_bytes,

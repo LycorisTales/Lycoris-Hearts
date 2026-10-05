@@ -1540,9 +1540,8 @@ fn upload(
     {
         return present(geometry, shell, render);
     }
-    let view = crate::geometry_view::GeometryView::new_with_live_scene(
-        &render.device,
-        &render.queue,
+    let view = crate::geometry_view::GeometryView::new_with_live_scene_owned(
+        &crate::scene_pass::ordered_alpha_admission::for_render(render),
         &packages,
         &live,
         crate::geometry_view::CaptureTarget::default(),

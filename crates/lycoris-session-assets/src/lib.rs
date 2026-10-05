@@ -5672,7 +5672,10 @@ impl EventAssets for SourceAssets {
             ));
         }
         match &mut cache.field_binding {
-            Some(Ok(binding)) => binding.update(
+            // USA2B3924..3934 hides an attached group without replacing
+            // its previous origin. Visible queries clear the bit and publish
+            // the current matrix at2B3938..3974.
+            Some(Ok(binding)) => binding.update_query_targets(
                 &mut cache.states,
                 frame,
                 day,

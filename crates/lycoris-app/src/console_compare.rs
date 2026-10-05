@@ -1012,8 +1012,7 @@ pub struct ConsoleCompareRequest {
 }
 
 fn build_scene_with_actors(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    owner: &crate::scene_pass::ordered_alpha_admission::Owner,
     prepared: &PreparedMap,
     actors: &PreparedActors,
     target: CaptureTarget,
@@ -1105,9 +1104,8 @@ fn build_scene_with_actors(
 
     live.push(crate::map_view::map_live_placement(prepared));
     live.extend(actor_live);
-    let view = GeometryView::new_with_live_scene(
-        device,
-        queue,
+    let view = GeometryView::new_with_live_scene_owned(
+        owner,
         &packages,
         &live,
         target,
@@ -1398,12 +1396,20 @@ pub fn run(request: &ConsoleCompareRequest) -> Result<(), Box<dyn std::error::Er
         )
         .into());
     }
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+    let descriptor = wgpu::InstanceDescriptor {
         backends: request.backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
+    };
+    let compiler_policy = format!("{:?}", descriptor.backend_options.dx12.shader_compiler);
+    let instance = wgpu::Instance::new(descriptor);
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let _ordered_alpha_admission = crate::scene_pass::ordered_alpha_admission::qualify(
+        &adapter,
+        &device,
+        &queue,
+        compiler_policy,
+    );
 
     let world_path = live_actors::world_report_path(&request.frame, &state.stem);
     let world = match (&world_path, request.live_actors) {
@@ -1470,8 +1476,7 @@ pub fn run(request: &ConsoleCompareRequest) -> Result<(), Box<dyn std::error::Er
     }
     let (view, lights, notes) = if actors.actors.is_empty() {
         map_view::build_scene(
-            &device,
-            &queue,
+            &_ordered_alpha_admission,
             &prepared,
             target,
             scene_options,
@@ -1480,8 +1485,7 @@ pub fn run(request: &ConsoleCompareRequest) -> Result<(), Box<dyn std::error::Er
         )?
     } else {
         build_scene_with_actors(
-            &device,
-            &queue,
+            &_ordered_alpha_admission,
             &prepared,
             &actors,
             target,

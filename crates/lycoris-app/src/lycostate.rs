@@ -1224,3 +1224,7 @@ mod combat19_steering_probe;
 #[cfg(test)]
 #[path = "../tests/unit/lycostate/combat19_performance_probe.rs"]
 mod combat19_performance_probe;
+
+#[cfg(test)]
+#[path = "../tests/unit/lycostate/combat20_restore_probe.rs"]
+mod combat20_restore_probe;

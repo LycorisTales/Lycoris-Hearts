@@ -742,3 +742,59 @@ fn preview_application_is_installed_only_after_source_backed_battle_task_start()
     assert_eq!(world.application.task_readiness(1), 0);
     Ok(())
 }
+
+#[test]
+fn volty_completion_matches_requesting_character_instance_mode_and_event() {
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let pending = PendingVolty {
+        user: BattleId {
+            number: 12,
+            instance: 0,
+        },
+        script: Some(15),
+    };
+    // These live events have the same number or actor but must not retain
+    // Elwen's completed Volty: other actor, copied instance, mode, event.
+    for (index, (character, instance, mode, script)) in [
+        (1, 0, 2, 15),
+        (12, 1, 2, 15),
+        (12, 0, 4, 15),
+        (12, 0, 2, 14),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let slot = interpreter.slot_mut(index).unwrap();
+        slot.defaults.status = mode;
+        slot.defaults.character = character;
+        slot.defaults.variant = instance;
+        slot.script_number = script;
+        slot.cursor = crate::script::Cursor(Some(12));
+    }
+    assert!(
+        interpreter.script_running(2, 15),
+        "the old broad predicate would hold"
+    );
+    assert!(!volty_script_live(&interpreter, Some(&pending)));
+    let own = interpreter.slot_mut(4).unwrap();
+    own.defaults.status = 2;
+    own.defaults.character = 12;
+    own.defaults.variant = 0;
+    own.script_number = 15;
+    own.cursor = crate::script::Cursor(Some(12));
+    assert!(volty_script_live(&interpreter, Some(&pending)));
+    interpreter.slot_mut(4).unwrap().defaults.status = 0;
+    interpreter.slot_mut(4).unwrap().cursor = crate::script::Cursor(None);
+    assert!(!volty_script_live(&interpreter, Some(&pending)));
+    assert!(!volty_script_live(&interpreter, None));
+    assert!(!volty_script_live(
+        &interpreter,
+        Some(&PendingVolty {
+            script: None,
+            ..pending
+        })
+    ));
+}
