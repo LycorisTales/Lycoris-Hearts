@@ -343,51 +343,78 @@ fn a_sub_frame_turn_snaps_to_its_target() -> io::Result<()> {
 
 #[test]
 fn a_walk_re_aims_from_the_heading_it_committed() -> io::Result<()> {
-    fn walk(live_arm: bool) -> io::Result<(f32, f32)> {
-        let mut moving = point_speed_walk([400.0, 0.0, 400.0], 2000, 32)?;
-        let mut input = base_input();
-
-        input.posture_yaw = 0.0;
-        moving.move_start(0, 0.0, &input);
-        // `[rotate+0x30]`, the drawn posture the null-class arm would answer.
-        let mut drawn = 0.0f32;
-        for _ in 0..24 {
-            let outcome = moving.run(&input);
-            let committed = match outcome.posture {
-                Some(posture) => posture[1],
-                None => input.posture_yaw,
-            };
-            if let Some(world) = outcome.world_position {
-                input.position = world;
-            }
-
-            drawn += 0.2 * (committed - drawn);
-            input.posture_yaw = if live_arm { committed } else { drawn };
+    let mut moving = point_speed_walk([400.0, 0.0, 400.0], 2000, 32)?;
+    let mut input = base_input();
+    moving.move_start(0, 0.0, &input);
+    for _ in 0..32 {
+        let previous_time = moving.facing().unwrap().time();
+        let outcome = moving.run(&input);
+        let committed = outcome.posture.unwrap()[1];
+        let next = moving.facing().unwrap();
+        if previous_time > 0.0 && next.time() == 0.0 {
+            require_close(
+                next.value(),
+                committed,
+                1e-6,
+                "re-aim starts at the committed heading",
+            )?;
+            require(
+                (next.value() - input.posture_yaw).abs() > 0.01,
+                "the drawn posture must not replace the newly committed heading",
+            )?;
+            return Ok(());
         }
-        let bearing = movement::look_at(input.position, [400.0, 0.0, 400.0]).1;
-        Ok((input.posture_yaw, bearing))
+        input.position = outcome.world_position.unwrap();
+        // The drawn posture can still lag behind this Run's steering request.
+        input.posture_yaw += 0.2 * (committed - input.posture_yaw);
     }
-
-    let (committed, bearing) = walk(true)?;
-    require_close(
-        committed,
-        bearing,
-        1e-5,
-        "the live arm converges onto the live bearing and holds there",
-    )?;
-
-    let (lagging, bearing) = walk(false)?;
-    require(
-        (lagging - bearing).abs() > 0.005
-            && (lagging - bearing).abs() > 100.0 * (committed - bearing).abs(),
-        "seeding `from` with the drawn posture instead never finishes the turn",
-    )?;
-    Ok(())
+    Err(invalid("the first steering curve never completed"))
 }
 
 // ---------------------------------------------------------------------------
 // The straight walk and its arrival
 // ---------------------------------------------------------------------------
+
+#[test]
+fn authored_point_speed_turns_and_arrives_with_stationary_animation() -> io::Result<()> {
+    // A script can supply path speed without requesting a walking animation.
+    // Its zero animation differ must not repeatedly restart the path's turn.
+    let target = [88.0, 0.0, 80.0];
+    for speed in [2000, 7000, 12000] {
+        for sync in [0.5, 1.0, 2.0] {
+            let mut moving = point_speed_walk(target, speed, 32)?;
+            let mut input = base_input();
+            input.sync_count = sync;
+            input.posture_yaw = std::f32::consts::FRAC_PI_2;
+            moving.move_start(0, 0.0, &input);
+            for _ in 0..160 {
+                let outcome = moving.run(&input);
+                assert!(
+                    outcome.motion.is_none(),
+                    "authored motion0 retains the animation"
+                );
+                if let Some(position) = outcome.world_position {
+                    input.position = position;
+                }
+                if let Some(posture) = outcome.posture {
+                    input.posture_yaw = posture[1];
+                }
+                if !moving.running() {
+                    break;
+                }
+            }
+            assert!(
+                !moving.running(),
+                "speed={speed} sync={sync}: path failed to arrive: {:?}",
+                input.position
+            );
+            for lane in 0..3 {
+                require_close(input.position[lane], target[lane], 1e-4, "path endpoint")?;
+            }
+        }
+    }
+    Ok(())
+}
 
 /// A whole one-leg walk, hand-derived: two units a frame down `+Z` to a point
 /// 100 units away with a 32-unit arrival radius.

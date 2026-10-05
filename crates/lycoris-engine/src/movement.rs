@@ -2130,7 +2130,17 @@ impl CharacterMove {
             let running = rate.run(input.sync_count);
             self.facing = Some(rate);
             if !running || !is_less(gain, REAIM_SPEED_GAIN * input.sync_count) {
-                self.calc_rotate_from(input, committed_yaw);
+                // USA299BC8 publishes the step before CalcRotate299C10 reads
+                // character+10 and latches its magnitude at2995F4. A point
+                // speed can differ from the incoming animation speed. Reusing
+                // that old speed restarts the turn every Run for fast paths.
+                // CalcRotate only uses the differ's length; the rigid handler
+                // rotation performed by SetCharaDiffer preserves that length.
+                let published = TickInput {
+                    root_delta: std::array::from_fn(|lane| world[lane] - live[lane]),
+                    ..*input
+                };
+                self.calc_rotate_from(&published, committed_yaw);
             }
         }
 

@@ -47,6 +47,115 @@ fn session(file: u32, script: u32) -> io::Result<PlaybackSession> {
 
 #[test]
 #[ignore = "requires original USA source through LYCORIS_GAME_PATH"]
+fn infirmary_get_up_path_reaches_its_authored_endpoint() -> io::Result<()> {
+    let path = std::env::var("LYCORIS_GAME_PATH").map_err(io::Error::other)?;
+    let (mut assets, build, revision) = SourceAssets::open(Path::new(&path))?;
+    let (mut seed, report) = assets.session_initializer_assets()?.fresh_r1_executed()?;
+    assert!(report.finished);
+    let ready = seed.ready_mut().unwrap();
+    ready.entry.active_map = Some(517);
+    ready.state.config.set_field_map_and_stand(517, 1);
+    ready.state.config.set_current_character(1);
+    ready.state.config.set_startup_script(513, 8);
+    let mut prepared = PreparedEvent::discover_with_maps(
+        PreparedIdentity {
+            source_revision: revision,
+            build,
+            semantic_version: env!("CARGO_PKG_VERSION"),
+            layout_version: LAYOUT_VERSION,
+        },
+        EventEntry {
+            file: 513,
+            script: 8,
+            mode: 1,
+            schedule_percent: 0.0,
+        },
+        assets.event_script(513, 8)?.unwrap(),
+        DiscoveryLimits::default(),
+        |map, mode, nested| match (map, mode) {
+            (_, 1) => assets.payload(false, 513, nested),
+            (Some(map), 3) => assets.map_script(map, nested),
+            _ => Ok(None),
+        },
+    )?;
+    prepared.add_map_dependency(517);
+    assets.prepare_script_resource_metadata()?;
+    assets.prewarm(&prepared.dependencies, || false)?;
+    let mut options =
+        SessionOptions::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(0));
+    options.policy.preload_trigger_map = false;
+    options.policy.message_auto_advance = false;
+    // Match the app's scene inspection policy: the map's unrelated loading
+    // bit0x400 has no strict owner. Movement itself needs no continuation.
+    options.policy.accuracy = lycoris_engine::accuracy::AccuracyPolicy::Preview;
+    let mut session = PlaybackSession::start_field(prepared, Box::new(assets), options, &seed)?;
+    let mut first_talk = None;
+    let mut endpoint = None;
+    let mut arrival_tick = None;
+    for tick in 0..1600 {
+        if let Some(frame) = session.world().dissolve_frame.filter(|f| f.capture_pending) {
+            session.set_dissolve_capture_ready(frame.id);
+        }
+        session.run_once()?;
+        let world = session.world();
+        if world.talk.runtime.window_open()
+            && world.talk.origin_script == Some(8)
+            && world.talk.packet_index == 0
+        {
+            first_talk.get_or_insert(tick);
+        }
+        let Some(first) = first_talk else {
+            continue;
+        };
+        let jack = world
+            .actors
+            .find(1, 0)
+            .and_then(|id| world.actors.get(id))
+            .ok_or_else(|| io::Error::other("Jack absent at opening dialogue"))?;
+        let target = *endpoint.get_or_insert_with(|| {
+            assert_eq!(jack.movement.points().len(), 1);
+            assert_eq!(jack.movement.points()[0].motion, 0);
+            jack.movement.points()[0].position()
+        });
+        if !jack.movement.running() {
+            arrival_tick.get_or_insert(tick);
+        }
+        if arrival_tick.is_some() {
+            for (actual, expected) in jack.placement.position.as_array().into_iter().zip(target) {
+                assert!(
+                    (actual - expected).abs() < 0.01,
+                    "Jack slid past the authored endpoint: {:?} vs {target:?}",
+                    jack.placement.position
+                );
+            }
+        }
+        if tick == first || tick % 10 == 0 {
+            eprintln!(
+                "BED tick={tick} pos={:?} yaw={} state={} remaining={}",
+                jack.placement.position,
+                jack.placement.posture.yaw,
+                jack.movement.state(),
+                jack.movement.remaining()
+            );
+        }
+        if tick >= first + 90 {
+            assert!(
+                arrival_tick.is_some(),
+                "scripted path never arrived: {:?}",
+                jack.placement.position
+            );
+            eprintln!(
+                "BED reached authored endpoint {target:?} at tick{} and remained there",
+                arrival_tick.unwrap()
+            );
+            return Ok(());
+        }
+    }
+    panic!("opening dialogue never reached");
+}
+
+#[test]
+#[ignore = "requires original USA source through LYCORIS_GAME_PATH"]
 fn event_500_character_rotation_reaches_the_drawn_posture() -> io::Result<()> {
     let mut session = session(500, 13)?;
     for _ in 0..3800 {
