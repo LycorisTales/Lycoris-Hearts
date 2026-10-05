@@ -2805,10 +2805,11 @@ pub enum SessionState {
     Closed,
 }
 
-// Version 79 uses the BGS2 portable RapidHash V3 runtime fingerprint.
-// This intentionally changes replay digests, not ordinary game-save bytes.
+// Version 80 restores native tutorial counters, controller selection, map
+// script retirement and polar hit launch. These change simulation/replay
+// behavior, not ordinary game-save bytes or the BGS2 runtime fingerprint.
 // Older transcripts are rejected by the ordinary exact-version guard.
-pub const REPLAY_TRANSCRIPT_VERSION: u32 = 79;
+pub const REPLAY_TRANSCRIPT_VERSION: u32 = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapReadiness {

@@ -14771,6 +14771,18 @@ impl ScriptHost for WorldHost<'_> {
         code: u32,
         store: Option<u32>,
     ) -> Option<u32> {
+        if self.world.build == GameBuild::Usa && matches!(code, 10 | 11 | 70 | 71) {
+            // USA2894F0/2893F0/286690/2864D0: these are live battle
+            // virtuals, including script-owned counters, not personal data.
+            if self.world.application.task_readiness(4) != 4 {
+                return Some(0);
+            }
+            let character = self.native_character_number(character)?;
+            return Some(
+                self.world
+                    .battle_script_progress_parameter(character, variant, code, store),
+            );
+        }
         if self.world.build == GameBuild::Usa && matches!(code, 0 | 1 | 12) {
             // USA289F10/289C50/289280 dispatch selected battle Param virtuals
             // at readiness4; other task states use direct personal life.

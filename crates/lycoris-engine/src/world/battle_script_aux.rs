@@ -28,6 +28,104 @@ fn packed_actor(world: &World, id: ActorId) -> u32 {
         .map_or(0, |actor| actor.number | actor.packed.wrapping_shl(16))
 }
 
+impl World {
+    /// Script counters and tactic/formation queries shared by every battle.
+    /// USA2894F0/2893F0 use active Param virtuals, not a cached Standard.
+    pub(in crate::world) fn battle_script_progress_parameter(
+        &mut self,
+        number: u32,
+        variant: u32,
+        code: u32,
+        store: Option<u32>,
+    ) -> u32 {
+        let Some(actor) = self.battle_action_parameter_character(number, variant) else {
+            return 0;
+        };
+        if matches!(code, 10 | 11) {
+            if !self
+                .battle
+                .plugins
+                .get(&actor)
+                .is_some_and(|p| p.ids[3] == 0x401)
+            {
+                // Base and Shot share no-op setters and literal-zero getters
+                // at39DAA0..39DAD4. Standard stores raw words at+B4/B8.
+                return 0;
+            }
+            let Some(character) = self.battle.character_mut(actor) else {
+                return 0;
+            };
+            let counter = if code == 10 {
+                &mut character.guard_times_for_script
+            } else {
+                &mut character.damage_times_for_script
+            };
+            return if let Some(value) = store {
+                *counter = value;
+                0
+            } else {
+                *counter
+            };
+        }
+        if store.is_some() {
+            return 0;
+        }
+        if code == 70 {
+            // USA286690: Param.vt164 -> active permanent history ->+14.
+            return self
+                .battle_active_tactics(actor, 1)
+                .map_or(0, |order| u32::from(order.id));
+        }
+        // USA2864D0 first tests the subject's IsFormationMember (vt94),
+        // then reads GetActiveFormationID (vt14C) on its same-team leader.
+        if !self
+            .battle
+            .plugins
+            .get(&actor)
+            .is_some_and(|p| p.ids[2] == 0x301)
+        {
+            return 0;
+        }
+        let Some(subject) = self
+            .battle
+            .character(actor)
+            .filter(|c| c.action.formation_active)
+        else {
+            return 0;
+        };
+        let Some(leader) = self
+            .battle
+            .characters
+            .iter()
+            .filter(|c| {
+                c.leader
+                    && if subject.team == 0xf {
+                        // SameTeam(-2), USA3B6CA0..6CB8: neutral subjects
+                        // resolve only their own CharacterClass.
+                        c.actor == actor
+                    } else {
+                        c.team == subject.team
+                    }
+            })
+            .min_by_key(|c| c.actor.index)
+            .filter(|c| {
+                self.battle
+                    .plugins
+                    .get(&c.actor)
+                    .is_some_and(|p| p.ids[2] == 0x301)
+            })
+        else {
+            return 0;
+        };
+        self.battle
+            .formations
+            .managers
+            .iter()
+            .find(|manager| manager.leader.actor == leader.actor)
+            .map_or(0, |manager| manager.id as u32)
+    }
+}
+
 impl ScriptBattleOwner<'_> {
     fn pair(&self) -> (u16, u16) {
         (self.defaults.character, self.defaults.variant)

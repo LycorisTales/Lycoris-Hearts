@@ -12,6 +12,183 @@ use lycoris_engine::{
 use lycoris_session_assets::SourceAssets;
 use std::{io, path::Path};
 
+#[test]
+#[ignore = "requires original USA source through LYCORIS_GAME_PATH"]
+fn jarvis_tutorial_entry_keeps_authored_battle_music() -> io::Result<()> {
+    use lycoris_engine::session::DiscoveryLimits;
+    use lycoris_formats::evd::Script;
+
+    let path = std::env::var("LYCORIS_GAME_PATH").map_err(io::Error::other)?;
+    let (mut assets, build, revision) = SourceAssets::open(Path::new(&path))?;
+    assert_eq!(build, GameBuild::Usa);
+    let (mut seed, report) = assets.session_initializer_assets()?.fresh_r1_executed()?;
+    assert!(report.finished);
+    let ready = seed.ready_mut().unwrap();
+    // 506/14 starts in field508, then enters battle map490.
+    ready.entry.active_map = Some(508);
+    ready.state.config.set_field_map_and_stand(508, 1);
+    ready.state.config.set_current_character(1);
+    ready.state.config.set_party([1, 20, 0, 0, 0]);
+    ready.state.config.set_startup_script(506, 14);
+    // Keep the original battle setup/order/entry bytes. Only skip the long
+    // preceding story dialogue; this checks entry and music, not the lesson.
+    let original = assets.event_script(506, 14)?.unwrap();
+    let parsed = Script::parse_slice(&original, original.len(), 65535)?;
+    let mut offset = 12;
+    while parsed.script.instruction(offset)?.opcode() != 0x16 {
+        offset = parsed.script.instruction(offset)?.next_offset();
+    }
+    let mut payload = [0x0144_5645u32, 0, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    // Let the native field startup settle where the original preceding
+    // dialogue would run. Entering during Step3 is correctly refused.
+    for _ in 0..32 {
+        payload.extend_from_slice(&0x0fu32.to_le_bytes());
+    }
+    payload.extend_from_slice(&parsed.script.payload()[offset..]);
+    let mut prepared = PreparedEvent::discover_with_files(
+        PreparedIdentity {
+            source_revision: revision,
+            build,
+            semantic_version: env!("CARGO_PKG_VERSION"),
+            layout_version: LAYOUT_VERSION,
+        },
+        EventEntry {
+            file: 506,
+            script: 14,
+            mode: 1,
+            schedule_percent: 0.0,
+        },
+        payload.into(),
+        DiscoveryLimits::default(),
+        |entry| match (entry.map, entry.mode) {
+            (Some(map), 3) => assets.map_script(map, entry.script),
+            (_, 1) => assets.event_script(entry.file.unwrap_or(506), entry.script),
+            _ => Ok(None),
+        },
+    )?;
+    prepared.add_map_dependency(490);
+    prepared.add_map_dependency(508);
+    assets.prepare_script_resource_metadata()?;
+    assets.prewarm(&prepared.dependencies, || false)?;
+    let mut options = SessionOptions::new(
+        EventFlags::from_words([0; 256]),
+        EngineRandom::from_seed(17),
+    );
+    options.policy.accuracy = lycoris_engine::accuracy::AccuracyPolicy::Strict;
+    options.policy.preload_trigger_map = false;
+    options.policy.message_auto_advance = false;
+    let mut session = PlaybackSession::start_field(prepared, Box::new(assets), options, &seed)?;
+    let mut battle_music_started = None;
+    let mut requests = Vec::new();
+    let mut loop_runs = 0;
+    // Native incremental model development also drains the title/UI preload
+    // queue. Bound startup, then observe one second of the opening lesson.
+    for _ in 0..640 {
+        if let Some(frame) = session
+            .world()
+            .battle
+            .presentation
+            .battle_in_frame()
+            .filter(|frame| frame.capture_pending)
+        {
+            session.set_battle_capture_ready(frame.id);
+        }
+        if let Some(frame) = session
+            .world()
+            .dissolve_frame
+            .filter(|frame| frame.capture_pending)
+        {
+            session.set_dissolve_capture_ready(frame.id);
+        }
+        let outcome = session.run()?;
+        assert!(
+            session.accuracy_stop().is_none(),
+            "{:?}",
+            session.accuracy_stop()
+        );
+        for request in outcome.audio.requests {
+            if matches!(
+                request.kind,
+                AudioRequestKind::BgmSet { .. }
+                    | AudioRequestKind::BgmPlay { .. }
+                    | AudioRequestKind::BgmStop { .. }
+            ) {
+                eprintln!("Jarvis BGM tick{} {:?}", request.tick, request.kind);
+                requests.push((request.tick, request.kind.clone()));
+            }
+            if let AudioRequestKind::BgmSet {
+                bank: 1, music: 39, ..
+            } = request.kind
+            {
+                battle_music_started = Some(request.tick);
+            }
+            if let Some(started) = battle_music_started {
+                assert!(
+                    !matches!(request.kind, AudioRequestKind::BgmPlay { bank: 0 }),
+                    "field BGM resumed after tutorial music at tick{started}: {requests:?}"
+                );
+            }
+        }
+        if session
+            .world()
+            .battle
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| {
+                runtime.phase() == lycoris_engine::combat::runtime::BattlePhase::BattleLoop
+            })
+        {
+            loop_runs += 1;
+            if loop_runs == 60 {
+                break;
+            }
+        }
+    }
+    assert!(
+        battle_music_started.is_some(),
+        "battle entry never selected Teach Me Please: {requests:?}; {:?}",
+        session.diagnostics()
+    );
+    assert_eq!(
+        session.world().map.displayed,
+        Some(490),
+        "battle={:?}; map={:?}; scripts={:?}; diagnostics={:?}",
+        session
+            .world()
+            .battle
+            .runtime
+            .as_ref()
+            .map(|runtime| runtime.phase()),
+        session
+            .world()
+            .map
+            .slots
+            .slots()
+            .iter()
+            .map(|slot| (slot.map, slot.status))
+            .collect::<Vec<_>>(),
+        session
+            .interpreter()
+            .slots()
+            .iter()
+            .filter(|slot| slot.live())
+            .map(|slot| (slot.mode(), slot.script_number, slot.cursor.0))
+            .collect::<Vec<_>>(),
+        session.diagnostics()
+    );
+    assert!(session.world().battle.managers_present);
+    assert_eq!(
+        loop_runs, 60,
+        "opening lesson was not reached within the entry budget"
+    );
+    assert_eq!(session.world().audio.bgm_playing_bank, Some(1));
+    assert_eq!(session.world().audio.bgm[1].staged_music, Some(39));
+    Ok(())
+}
+
 fn map_740_requests(
     clock: i32,
     world_clock_running: bool,

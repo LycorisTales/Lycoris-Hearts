@@ -15,10 +15,7 @@ use crate::combat::{
     runtime::{BattleEffect, BattleId, BattleReply},
     setup::BattleOrder,
 };
-use crate::{
-    character_files::CharacterFileKey,
-    fall_control::{MotionGroupRequest, NativeQuad},
-};
+use crate::{character_files::CharacterFileKey, fall_control::MotionGroupRequest};
 use crate::{complement::AnimationRequest, placement::Posture};
 use crate::{
     interpreter::Interpreter,
@@ -574,7 +571,14 @@ impl World {
         }
         self.battle.characters.push(character);
         self.battle.characters.sort_by_key(|c| c.actor.index);
-        self.battle.plugins.insert(id, BattlePlugins::default());
+        self.battle.plugins.insert(
+            id,
+            BattlePlugins {
+                // USA3A19AC passes character+0A to ComThink::_LoadStart.
+                attachment: order.placement_a,
+                ..BattlePlugins::default()
+            },
+        );
         Ok(Some(id))
     }
 
@@ -764,13 +768,36 @@ impl World {
             destination.shot_attack_motion = shot_attack_motion;
             destination.runtime_set_flags = owner_plugin.runtime_set_flags;
             destination.item_attacks = owner_plugin.item_attacks;
+        } else if plugin == 0x102 && fresh {
+            let destination = self
+                .battle
+                .plugins
+                .get_mut(&id)
+                .ok_or_else(|| absent("ComThink actor absent"))?;
+            // Capture the authored selector at activation, as USA3A1990
+            // does. -2 has no engine; -1 has no loader (3DFDFC).
+            destination.ai_aux.algorithm = u16::try_from(destination.attachment).ok();
+            destination.ai_aux.stage = if destination.ai_aux.algorithm.is_some() {
+                1
+            } else {
+                4
+            };
         } else if plugin == 0x301 && fresh {
+            // IsCanInterrupt3918D0 queries the active Loader's GetAnimType.
+            // A script may recreate Action while its loader is already ready.
+            let animation_type = self
+                .battle
+                .plugins
+                .get(&id)
+                .filter(|p| p.ids[1] == 0x201)
+                .map_or(0, |p| p.loader_animation_type);
             let character = self
                 .battle
                 .character_mut(id)
                 .ok_or_else(|| absent("battle character absent"))?;
             let untargetable = character.action.untargetable;
-            character.action = ActionState::new(character.controlled_hero, [0xff; 5], 0);
+            character.action =
+                ActionState::new(character.controlled_hero, [0xff; 5], animation_type);
             // ParamStandard+CA belongs to the retained parameter object.
             character.action.untargetable = untargetable;
             let destination = self
@@ -4022,21 +4049,10 @@ impl World {
             .actors
             .get_mut(id)
             .ok_or_else(|| absent("inertia actor absent"))?;
-        let context = super::fall_control::actor_context(actor);
         let Some(fall) = actor.fall.as_mut() else {
             return Ok(());
         };
-        // USA2B2CC0's polar vector is in world coordinates. Its final true
-        // argument admits the native bounce branch; it is not local rotation.
-        let (sin_pitch, cos_pitch) = pitch.sin_cos();
-        let (sin_yaw, cos_yaw) = yaw.sin_cos();
-        let vector = NativeQuad::from_f32([
-            magnitude * cos_pitch * sin_yaw,
-            -magnitude * sin_pitch,
-            magnitude * cos_pitch * cos_yaw,
-            1.0,
-        ]);
-        fall.set_inertia(vector, false, true, &context)
+        fall.set_polar_inertia(magnitude, pitch, yaw, true)
     }
 
     pub(super) fn battle_sync_parameter_aliases(&mut self) -> io::Result<()> {

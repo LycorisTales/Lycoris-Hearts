@@ -216,6 +216,43 @@ impl FallController {
         word(u32::from(self.flags));
         word(u32::from(self.definition_mask));
     }
+    /// USA2B2CC0 polar overload. Unlike vector inertia, this retains the
+    /// launch parameters, divides by +7C weight and has a zero-weight gate.
+    pub fn set_polar_inertia(
+        &mut self,
+        magnitude: f32,
+        pitch: f32,
+        yaw: f32,
+        bounce: bool,
+    ) -> io::Result<()> {
+        let weight = f32::from_bits(self.drag_scale_bits);
+        if weight == 0.0 {
+            self.flags |= 16;
+            return Ok(());
+        }
+        finite(weight, "fall inertia weight")?;
+        finite(magnitude, "fall inertia magnitude")?;
+        finite(pitch, "fall inertia pitch")?;
+        finite(yaw, "fall inertia yaw")?;
+        // Rotate [0,0,magnitude,1] about X by -pitch, then about Y by
+        // yaw. Native negative Y is upward: an authored negative launch
+        // pitch must remain negative after the X rotation.
+        let [pitch_cos, pitch_sin] = crate::particles::math::fast_sincos(-pitch);
+        let [yaw_cos, yaw_sin] = crate::particles::math::fast_sincos(yaw);
+        let z = magnitude * pitch_cos;
+        let inverse_weight = 1.0 / weight;
+        let vector = NativeQuad::from_f32([
+            (z * yaw_sin) * inverse_weight,
+            (magnitude * -pitch_sin) * inverse_weight,
+            (z * yaw_cos) * inverse_weight,
+            inverse_weight,
+        ]);
+        finite_quad(vector, "fall polar inertia")?;
+        self.parameter = NativeQuad::from_f32([pitch, yaw, 0.0, magnitude]);
+        self.inertia = vector;
+        self.flags = (self.flags & !(4 | 16)) | 8 | if bounce { 4 } else { 0 };
+        Ok(())
+    }
     /// VectorInertia writes all lanes before optional handler-yaw rotation.
     pub fn set_inertia(
         &mut self,

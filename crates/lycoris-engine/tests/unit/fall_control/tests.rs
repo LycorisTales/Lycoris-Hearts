@@ -56,6 +56,64 @@ fn armed(velocity: [f32; 4]) -> FallController {
 }
 
 #[test]
+fn polar_hit_launch_uses_native_weight_and_moves_up_and_away() -> io::Result<()> {
+    let mut fall = FallController::fresh();
+    fall.drag_scale_bits = 2.0f32.to_bits();
+    let pitch = -crate::particles::math::PI / 4.0;
+    let yaw = crate::particles::math::HALF_PI;
+    fall.set_polar_inertia(100.0, pitch, yaw, true)?;
+    assert_eq!(fall.parameter.to_f32(), [pitch, yaw, 0.0, 100.0]);
+    let impulse = fall.inertia.to_f32();
+    assert!((impulse[0] - 35.35534).abs() < 0.001);
+    assert!((impulse[1] + 35.35534).abs() < 0.001);
+    assert!(impulse[2].abs() < 0.001);
+    assert_eq!(impulse[3], 0.5);
+    let mut ctx = context(0.0, false);
+    let mut queries = Queries::default();
+    // Damage animations own FallStart. The hit only arms the impulse;
+    // it must not discard that impulse or start a separate fallback motion.
+    assert_eq!(fall.velocity, NativeQuad::IDENTITY);
+    fall.start(None, &mut ctx, &mut queries)?;
+    assert_eq!(fall.section, 2);
+    assert_eq!(fall.flags & 8, 0);
+    let mut position = [0.0; 3];
+    for _ in 0..4 {
+        fall.process(1.0, &mut ctx, &mut queries)?;
+        for (lane, delta) in position.iter_mut().zip(fall.output.xyz()) {
+            *lane += delta;
+        }
+    }
+    assert!(
+        position[0] > impulse[0],
+        "horizontal launch did not continue: {position:?}"
+    );
+    assert!(
+        position[1] < impulse[1],
+        "upward launch became a ground impact: {position:?}"
+    );
+    assert!(queries.height_points.is_empty());
+    Ok(())
+}
+
+#[test]
+fn zero_weight_polar_hit_preserves_inertia_and_suppresses_one_start() -> io::Result<()> {
+    let mut fall = armed([1.0, -2.0, 3.0, 1.0]);
+    let before = fall.clone();
+    // USA2B2CF4 branches before reading the supplied polar operands.
+    fall.set_polar_inertia(f32::NAN, f32::NAN, f32::NAN, true)?;
+    assert_eq!(fall.inertia, before.inertia);
+    assert_eq!(fall.parameter, before.parameter);
+    assert_eq!(fall.flags, before.flags | 16);
+    fall.start(None, &mut context(0.0, false), &mut Queries::default())?;
+    assert_eq!(fall.flags, before.flags);
+    assert_eq!(fall.velocity, before.velocity);
+    fall.drag_scale_bits = 1.0f32.to_bits();
+    fall.set_polar_inertia(10.0, 0.0, 0.0, false)?;
+    assert_eq!(fall.flags & (4 | 8 | 16), 8);
+    Ok(())
+}
+
+#[test]
 fn fresh_clear_and_destructor_keep_native_undefined_and_unwritten_fields() {
     let mut fall = FallController::fresh();
     assert_eq!(fall.definition_mask, 0);

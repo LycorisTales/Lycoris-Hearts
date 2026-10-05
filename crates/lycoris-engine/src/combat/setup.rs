@@ -191,7 +191,7 @@ pub struct BattleOrder {
     pub instance: u32,
     /// Order +8; stand-position meaning is inferred from the authored corpus.
     pub stand: u16,
-    /// The remaining placement fields are retained without invented semantics.
+    /// Signed initial ComThink file (USA3A19AC); -2 disables its engine.
     pub placement_a: i16,
     pub placement_b: u16,
     pub placement_c: u8,

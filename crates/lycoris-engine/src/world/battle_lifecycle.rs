@@ -980,7 +980,18 @@ impl BattleHost<'_> {
             }
             E::PlaySe { bank, number } => self.world.push_audio_request(audio::AudioRequestKind::SePlay { bank: *bank as i32, id: *number, packed: 0x5000_0000, positional: false, spatial: None, params: audio::SeParams { p5: 0, p6: 0x70, p7: 0x40, p8: 0 } }),
             E::FadeOutAllSe => self.world.push_audio_request(audio::AudioRequestKind::SeStop { key: 0, mask: 0, fade: 0 }),
-            E::DeleteBackgroundData(slot) => { self.world.delete_background_data(*slot as usize)?; }
+            E::DeleteBackgroundData(slot) => {
+                // USA DetachData2753F4/275410/275500..275510: an attached
+                // primary map owns every mode3 script, including the debug
+                // tutorial launcher and ambient music. Retire them before
+                // releasing the map and before the scene resumes scripts.
+                // Secondary and already-detached data have no such owner.
+                if *slot == 0 && self.world.map.slots.slots()[0].status & 0x40 != 0 {
+                    self.world.pending_script_starts.retain(|start| start.mode != map_change::MAP_SCRIPT_MODE);
+                    self.interpreter.stop_mode(&mut WorldHost { world: self.world, assets: self.assets }, map_change::MAP_SCRIPT_MODE)?;
+                }
+                self.world.delete_background_data(*slot as usize)?;
+            }
             E::SaveFieldState => self.world.battle_save_field_state()?,
             E::SetTask { number, flags } => { self.world.application.set_process_task(*number, *flags); }
             E::ReleaseTask(number) => {

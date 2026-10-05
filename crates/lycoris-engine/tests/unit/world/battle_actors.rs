@@ -289,6 +289,59 @@ fn motion_fixture(world: &mut World) -> io::Result<ActorId> {
 }
 
 #[test]
+fn tutorial_action_recreation_keeps_loaded_motion_capability() -> io::Result<()> {
+    use crate::combat::control::{PadAction, PadFacts};
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let id = motion_fixture(&mut world)?;
+    let plugin = world.battle.plugins.get_mut(&id).unwrap();
+    plugin.ids[1] = 0x201;
+    plugin.loader_status = 4;
+    plugin.loader_animation_type = 4;
+    // Gerald8007/1 parks ActionBase for dialogue. Lesson2 recreates
+    // ActionStandard without recreating/reloading Jack's animation loader.
+    world.battle_activate_plugin(&mut NoAssets, None, id, 0x301, 0)?;
+    world.battle_activate_plugin(&mut NoAssets, None, id, 0x300, 0)?;
+    world.battle_activate_plugin(&mut NoAssets, None, id, 0x101, 0)?;
+    world.battle_activate_plugin(&mut NoAssets, None, id, 0x301, 0)?;
+    assert_eq!(world.battle.plugins[&id].loader_status, 4);
+    assert_eq!(world.battle.character(id).unwrap().action.animation_type, 4);
+    assert!(world.battle.character(id).unwrap().action.can_interrupt(3));
+    // Once the real idle-motion callback is received, native status is1.
+    world.battle_animation_event(&mut NoAssets, None, id, ActionAnimationEvent::ChangeKind(1))?;
+    let status = world.battle.character(id).unwrap().action.public_status();
+    assert_eq!(status, 1);
+    world.battle_control_message(&mut NoAssets, None, id, 0x101, 1, 0x8000_0af7)?;
+    let input = crate::pad::Ps2PadState {
+        connected: true,
+        pressed: crate::pad::TRIANGLE,
+        held: crate::pad::TRIANGLE,
+        sticks: [255, 128, 128, 128],
+        ..Default::default()
+    };
+    let frame = world
+        .battle
+        .plugins
+        .get_mut(&id)
+        .unwrap()
+        .pad
+        .as_mut()
+        .unwrap()
+        .process(
+            input,
+            PadFacts {
+                public_status: status,
+                can_use_item: true,
+                ..PadFacts::default()
+            },
+            1.0,
+            &mut crate::particles::random::FastRandom::from_seed(9),
+        )?;
+    assert_eq!(frame.action, Some(PadAction::Camp));
+    assert!(frame.movement.is_some_and(|v| v[0] != 0.0 || v[2] != 0.0));
+    Ok(())
+}
+
+#[test]
 fn motion_group_request_is_latched_until_process_and_idle_waits_the_next_process() -> io::Result<()>
 {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());

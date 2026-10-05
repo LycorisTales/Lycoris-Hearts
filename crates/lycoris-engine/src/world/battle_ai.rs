@@ -378,19 +378,24 @@ impl World {
                     .character,
             )
             .map_err(|_| invalid("ComThink character exceeds native number"))?;
-            let file = if let Some(file) = plugin.ai_aux.algorithm {
-                file
-            } else if self.battle.algorithms.contains_key(&(number, 0)) {
-                0
-            } else {
+            let requested = plugin.ai_aux.algorithm.unwrap_or(0);
+            // _LoadStart3A18F0 retries file1 only when file0 has no loader.
+            // Explicit scripts (e.g. tutorial file2) never run that selector.
+            let file = if requested == 0 && !self.battle.algorithms.contains_key(&(number, 0)) {
                 1
+            } else {
+                requested
             };
-            let source = self
-                .battle
-                .algorithms
-                .get(&(number, file))
-                .cloned()
-                .ok_or_else(|| invalid(format!("prepared AI {number}_{file} is unavailable")))?;
+            let Some(source) = self.battle.algorithms.get(&(number, file)).cloned() else {
+                let plugin = self
+                    .battle
+                    .plugins
+                    .get_mut(&id)
+                    .ok_or_else(|| invalid("ComThink actor absent"))?;
+                plugin.ai = None;
+                plugin.ai_aux.stage = 4;
+                return Ok(());
+            };
             let actor = handle(
                 self.battle
                     .character(id)

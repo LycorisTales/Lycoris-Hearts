@@ -34,6 +34,110 @@ fn create(world: &mut World, number: u32, instance: u32) -> io::Result<ActorId> 
 }
 
 #[test]
+fn battle_map_detach_retires_tutorial_launcher_before_scripts_resume() -> io::Result<()> {
+    struct NoSources;
+    impl EventAssets for NoSources {}
+    for (deleted_slot, status, retired) in [(0, 0x40, true), (1, 0x40, false), (0, 4, false)] {
+        let mut world = field_world()?;
+        world.map.slots =
+            crate::background::BackgroundSlots::from_slots(std::array::from_fn(|_| {
+                crate::background::BackgroundSlot {
+                    map: 994,
+                    status,
+                    flags: 0,
+                    resource: None,
+                }
+            }));
+        let mut interpreter = Interpreter::new(
+            crate::flags::EventFlags::from_words([0; 256]),
+            crate::rng::EngineRandom::from_seed(17),
+        );
+        // As in debug994/195, the launcher's next instruction after yielding
+        // belongs to another tutorial branch. It must never resume on detach.
+        let payload: std::sync::Arc<[u8]> = [
+            0x0144_5645u32,
+            0,
+            0,
+            0x0f, // Yielding NOP; opcode0 would terminate the script.
+            0x8000_0314,
+            0x0000_0f10,
+            34,
+            999,
+            0,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>()
+        .into();
+        for (mode, script) in [(3, 195), (3, 297), (2, 2)] {
+            interpreter.set_prepared_script_number(
+                &mut WorldHost {
+                    world: &mut world,
+                    assets: &mut NoSources,
+                },
+                payload.clone(),
+                mode,
+                script,
+                0,
+                0,
+                0.0,
+            )?;
+            world
+                .pending_script_starts
+                .push(super::super::PendingScriptStart {
+                    mode,
+                    script,
+                    character: 0,
+                    variant: 0,
+                });
+        }
+        interpreter.run(&mut WorldHost {
+            world: &mut world,
+            assets: &mut NoSources,
+        })?;
+        assert_eq!(interpreter.values.global[34], 0);
+        assert!(interpreter.script_running(3, 195));
+        assert!(interpreter.script_running(3, 297));
+        assert!(interpreter.script_running(2, 2));
+        BattleHost {
+            world: &mut world,
+            assets: &mut NoSources,
+            interpreter: &mut interpreter,
+            sync: 1.0,
+        }
+        .execute_scene(&BattleEffect::DeleteBackgroundData(deleted_slot))?;
+        for number in [195, 297] {
+            assert_eq!(interpreter.script_running(3, number), !retired);
+        }
+        assert!(interpreter.script_running(2, 2));
+        assert_eq!(
+            world.pending_script_starts.len(),
+            if retired { 1 } else { 3 }
+        );
+        // Keep the independent action-script owner parked, then check that no old
+        // map instruction (party setup or ambient BGM) can run after unhalt.
+        let event_slot = interpreter
+            .slots()
+            .iter()
+            .position(|slot| slot.mode() == 2)
+            .unwrap();
+        interpreter.stop_slot(
+            &mut WorldHost {
+                world: &mut world,
+                assets: &mut NoSources,
+            },
+            event_slot,
+        );
+        interpreter.run(&mut WorldHost {
+            world: &mut world,
+            assets: &mut NoSources,
+        })?;
+        assert_eq!(interpreter.values.global[34], if retired { 0 } else { 999 });
+    }
+    Ok(())
+}
+
+#[test]
 fn scene_environment_pop_discards_snapshot_and_keeps_new_live_owners() -> io::Result<()> {
     let mut world = field_world()?;
     let actor = create(&mut world, 1, 0)?;

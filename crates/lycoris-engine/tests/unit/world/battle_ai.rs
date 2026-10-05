@@ -242,6 +242,38 @@ fn tactics_world(
     Ok((world, actor, interpreter))
 }
 
+#[test]
+fn tutorial_comthink_uses_authored_file_two_and_disabled_order_stays_inert() -> io::Result<()> {
+    let source = TacticsSource::new().finish();
+    let (mut world, actor, mut interpreter) = tactics_world(source.clone())?;
+    world.battle.algorithms.insert((1008, 0), source.clone());
+    world.battle.algorithms.insert((1008, 1), source.clone());
+    world.battle.algorithms.insert((1008, 2), source);
+    let plugin = world.battle.plugins.get_mut(&actor).unwrap();
+    plugin.ids[0] = 0x100;
+    plugin.ai = None;
+    plugin.ai_aux = BattleAiAux::default();
+    plugin.attachment = 2;
+    world.battle_activate_plugin(&mut NoAssets, Some(&mut interpreter), actor, 0x102, 0)?;
+    world.battle_ai_run(&mut NoAssets, actor, 1.0, &mut interpreter)?;
+    assert_eq!(world.battle.plugins[&actor].ai_aux.algorithm, Some(2));
+    assert_eq!(world.battle.plugins[&actor].ai_aux.stage, 2);
+    assert!(world.battle.plugins[&actor].ai.is_some());
+    // A new control's -2 is deliberately engine-less; it must not silently
+    // run the ordinary file0/1 selector merely because those files exist.
+    let plugin = world.battle.plugins.get_mut(&actor).unwrap();
+    plugin.ids[0] = 0x100;
+    plugin.cached_ids[0].clear();
+    plugin.ai = None;
+    plugin.ai_aux = BattleAiAux::default();
+    plugin.attachment = -2;
+    world.battle_activate_plugin(&mut NoAssets, Some(&mut interpreter), actor, 0x102, 0)?;
+    world.battle_ai_run(&mut NoAssets, actor, 1.0, &mut interpreter)?;
+    assert_eq!(world.battle.plugins[&actor].ai_aux.stage, 4);
+    assert!(world.battle.plugins[&actor].ai.is_none());
+    Ok(())
+}
+
 fn local_integer(world: &World, actor: ActorId, register: usize) -> i32 {
     world.battle.plugins[&actor]
         .ai
