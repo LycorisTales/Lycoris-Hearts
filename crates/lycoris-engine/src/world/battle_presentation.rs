@@ -695,11 +695,15 @@ impl World {
                 ) {
                     continue;
                 }
-                actor.animation.applied.write_visibility_for_node(
-                    model,
-                    node as u32,
-                    if hidden { 0.0 } else { 1.0 },
-                )?;
+                let value = if hidden { 0.0 } else { 1.0 };
+                actor
+                    .animation
+                    .applied
+                    .write_visibility_for_node(model, node as u32, value)?;
+                // USA38768C calls the direct all-object SetVisibility3128E0.
+                // Register that retained write for Session publication too;
+                // no rate is started and an existing rate is not cancelled.
+                actor.auto_rate.sync_node_visibility(node as u32, value);
             }
         }
         Ok(())

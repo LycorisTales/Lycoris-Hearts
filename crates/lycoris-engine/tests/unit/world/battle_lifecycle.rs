@@ -561,3 +561,184 @@ fn native_group_admission_waits_for_later_physical_row_task_end() -> io::Result<
     assert!(world.application.artifacts[title].is_none());
     Ok(())
 }
+
+#[test]
+fn battle_map_change_waits_only_for_native_initializer_slot() -> io::Result<()> {
+    use crate::{
+        bgm_control::{BgmController, QualifiedBgmInit},
+        native_sound::{NativeSoundProfile, RoomParameters},
+    };
+    struct NoSources;
+    impl EventAssets for NoSources {}
+    let mut world = field_world()?;
+    let mut sound = BgmController::new(QualifiedBgmInit::usa_small_ring(false)).unwrap();
+    sound
+        .install_sound(NativeSoundProfile {
+            libsd_sha256: [0; 32],
+            driver_sha256: [[0; 32]; 3],
+            room_table_sha256: [0; 32],
+            rooms: [RoomParameters {
+                mode: 5,
+                depth: 0x1fff,
+                delay: 0,
+                feedback: 0,
+                distance_curve: [1, 126, 5000, -31072],
+            }; 8],
+        })
+        .unwrap();
+    world.audio.native_bgm = Some(sound);
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(17),
+    );
+    // USA3D2764..277C passes mode3, script0 and wildcard character0 to
+    // SearchScriptSlot. Its 2C6A58..6A64 checks the script number even zero.
+    // An unrelated long-running map script must not hold battle admission;
+    // both active and deferred initializer slots must still hold it.
+    for (status, number, cursor, expected) in [
+        (3, 298, Some(12), false),
+        (1, 0, Some(12), false),
+        (3, 0, Some(12), true),
+        (0x43, 0, None, true),
+        (3, 0, None, false),
+    ] {
+        let slot = interpreter.slot_mut(0).unwrap();
+        slot.clear();
+        slot.defaults.status = status;
+        slot.defaults.character = 99; // Native character0 query is a wildcard.
+        slot.script_number = number;
+        slot.cursor.0 = cursor;
+        let evidence = BattleHost {
+            world: &mut world,
+            assets: &mut NoSources,
+            interpreter: &mut interpreter,
+            sync: 1.0,
+        }
+        .observe(BattlePhase::ChangeMapWait)?;
+        assert_eq!(
+            evidence.loading.unwrap().type3_script_live,
+            expected,
+            "status={status:#x}, script={number}, cursor={cursor:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn preview_application_is_installed_only_after_source_backed_battle_task_start() -> io::Result<()> {
+    struct NoSources;
+    impl EventAssets for NoSources {}
+
+    // Isolate the application lifecycle from unrelated scene resources. The
+    // scene's task effects and readiness still use the ordinary World owner;
+    // the real watcher below executes the complete battle TaskStart.
+    struct SceneTasks<'a>(BattleHost<'a>);
+    impl BattleLifecycleHost for SceneTasks<'_> {
+        fn observe(&self, _: BattlePhase) -> io::Result<BattleEvidence> {
+            let map = u16::try_from(self.0.world.map.displayed.unwrap()).unwrap();
+            Ok(BattleEvidence {
+                entry: Some(EntryEvidence {
+                    current_map: map,
+                    fallback_map: map,
+                    field_return_map: map,
+                    task4_readiness: self.0.world.application.task_readiness(4),
+                    ..EntryEvidence::default()
+                }),
+                ..BattleEvidence::default()
+            })
+        }
+
+        fn execute(&mut self, effect: &BattleEffect) -> io::Result<BattleReply> {
+            match effect {
+                BattleEffect::SetTask { .. }
+                | BattleEffect::RunTask { .. }
+                | BattleEffect::ReleaseTask(_) => self.0.execute_scene(effect),
+                BattleEffect::DeleteAllCharacters(_) => Ok(BattleReply::Integer(0)),
+                _ => Ok(BattleReply::Done),
+            }
+        }
+    }
+
+    fn scene_step(
+        world: &mut World,
+        runtime: &mut BattleRuntime,
+        interpreter: &mut Interpreter,
+    ) -> io::Result<RuntimeStep> {
+        runtime.run_scene_host(&mut SceneTasks(BattleHost {
+            world,
+            assets: &mut NoSources,
+            interpreter,
+            sync: 1.0,
+        }))
+    }
+
+    let mut world = field_world()?;
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(17),
+    );
+    assert!(!world.application.installed);
+    assert!(!world.field_active);
+    assert!(
+        BattleHost {
+            world: &mut world,
+            assets: &mut NoSources,
+            interpreter: &mut interpreter,
+            sync: 1.0,
+        }
+        .execute_scene(&BattleEffect::PublishTaskStarted(4))
+        .is_err()
+    );
+    assert!(!world.application.installed);
+
+    let mut runtime = BattleRuntime::new(crate::combat::setup::BattleSetup::default(), true);
+    for expected in [BattlePhase::EntryFadeAndSave, BattlePhase::EntryLoadOverlay] {
+        assert_eq!(
+            scene_step(&mut world, &mut runtime, &mut interpreter)?.after,
+            expected
+        );
+    }
+    assert_eq!(world.application.task_readiness(4), 1);
+    assert!(!world.application.installed);
+    // The ordinary preload publisher rejects incorrect overlay metadata and
+    // leaves the scene waiting for its registered row's source completion.
+    assert!(!world.publish_battle_preload_application_artifact(task_artifact(4)));
+    assert_eq!(
+        scene_step(&mut world, &mut runtime, &mut interpreter)?.after,
+        BattlePhase::EntryLoadOverlay
+    );
+    let mut source = task_artifact(4);
+    source.overlay_index = 4;
+    assert!(world.publish_battle_preload_application_artifact(source));
+    assert_eq!(world.application.task_readiness(4), 2);
+    assert!(!world.application.installed);
+
+    for expected in [
+        BattlePhase::EntryLoadPacking,
+        BattlePhase::EntryDeleteCharacters,
+        BattlePhase::EntryReleaseHold,
+        BattlePhase::TaskStart,
+    ] {
+        assert_eq!(
+            scene_step(&mut world, &mut runtime, &mut interpreter)?.after,
+            expected
+        );
+        assert!(!world.application.installed);
+    }
+    assert_eq!(world.application.task_readiness(4), 3);
+    assert!(!world.battle.managers_present);
+    world.battle.runtime = Some(runtime);
+    world.run_battle_task_watcher(&mut NoSources, &mut interpreter)?;
+    assert_eq!(
+        world.battle.runtime.as_ref().unwrap().phase(),
+        BattlePhase::Start
+    );
+    assert!(world.application.installed);
+    assert!(world.battle.managers_present);
+    assert_eq!(world.application.task_readiness(4), 4);
+    assert_eq!(world.application.game_mode_tag, 4);
+    assert!(!world.field_active);
+    assert_eq!(world.application.task_readiness(2), 0);
+    assert_eq!(world.application.task_readiness(1), 0);
+    Ok(())
+}

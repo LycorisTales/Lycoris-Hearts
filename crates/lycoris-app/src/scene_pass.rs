@@ -6660,8 +6660,15 @@ impl std::fmt::Debug for PreparedSceneContent {
 }
 
 impl PreparedSceneContent {
-    pub(crate) fn has_particle_draws(&self) -> bool {
-        !self.valid || !self.particles.items.is_empty()
+    /// A geometry-free picture can still own particle or framebuffer-filter draws.
+    /// An unfinished preparation cannot qualify for the clear-only fast path.
+    pub(crate) fn has_non_geometry_draws(&self) -> bool {
+        !self.valid
+            || !self.particles.items.is_empty()
+            || self
+                .builds
+                .iter()
+                .any(|build| !build.wave_filters.is_empty() || !build.block_filters.is_empty())
     }
 
     /// Diagnostic view of the actual retained upload stream, without sampling
@@ -8354,6 +8361,19 @@ fn lighting_colour_rate(
     rate
 }
 
+/// PrepareLight already folds the renderer rate into LIGHTSTATE. Keep the
+/// RGBA modifier and the other pose lanes, but let only the admitted shader
+/// apply that rate. Unshaded records still need the posed-unpack colour path.
+fn colour_pose_before_lightstate(
+    mut pose: Option<lycoris_render::pose::NodePose>,
+    shaded: bool,
+) -> Option<lycoris_render::pose::NodePose> {
+    if shaded && let Some(pose) = pose.as_mut() {
+        pose.colour_rate_written = false;
+    }
+    pose
+}
+
 fn shade_only_content(
     placement: Option<&LivePlacement<'_>>,
     context: &ContentContext<'_>,
@@ -8524,9 +8544,18 @@ fn shade_only_rows(
             .get(index)
             .copied()
             .ok_or_else(|| other("a colour-lane rewrite names no pose node"))?;
-        let posed = placement
-            .zip(pose_node)
-            .map(|(placement, node)| placement.pose.node(node));
+        let shade = build
+            .shade
+            .shaded
+            .get(index)
+            .copied()
+            .ok_or_else(|| other("a colour-lane rewrite names no shading outcome"))?;
+        let posed = colour_pose_before_lightstate(
+            placement
+                .zip(pose_node)
+                .map(|(placement, node)| placement.pose.node(node)),
+            shade,
+        );
         let scale = materials::modifier_scale(record_index, tint, posed)?;
         let stored = build
             .shade
@@ -8549,12 +8578,6 @@ fn shade_only_rows(
                 }
             }
         }
-        let shade = build
-            .shade
-            .shaded
-            .get(index)
-            .copied()
-            .ok_or_else(|| other("a colour-lane rewrite names no shading outcome"))?;
         let painted: &[[u8; 4]] =
             if shade {
                 let instance =
@@ -8856,6 +8879,18 @@ fn write_posed_content(
                     [materials::STORED_COLOUR_ONE; 4],
                 ),
             }
+            let item = plan
+                .items
+                .get(index)
+                .ok_or_else(|| other("paint source has no planned item"))?;
+            // Match write_item_rows' actual admission, including the unlit
+            // colour-rate shader and its missing-normal Lambert fallback.
+            let shade = object_states
+                .get(instance_index)
+                .and_then(Option::as_ref)
+                .is_some()
+                && (!item.lit || mesh.geometry.normals.as_deref().unwrap_or(&[]).len() == count);
+            let posed = colour_pose_before_lightstate(posed, shade);
             match build.colours.get_mut(index) {
                 Some(slot) => materials::record_colours_posed_into(
                     &mesh.geometry,

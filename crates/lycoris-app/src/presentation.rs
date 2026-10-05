@@ -2767,9 +2767,12 @@ impl Presenter {
         // Camp and transition clear pictures have no geometry. Keep the last
         // bounded scene resident while drawing their actual empty background,
         // so returning to the field does not decode/upload its assets again.
-        let clear_only = resolved.is_empty()
-            && packet.map.as_ref().is_none_or(|map| !map.display_visible)
-            && !packet.prepared_scene.has_particle_draws();
+        let focus_filter = self.depth_of_field_enabled
+            && crate::dof_pass::enabled_by_environment()
+            && self.camera_mode == CameraMode::Script
+            && packet.camera.frame.is_some()
+            && packet.camera.focus.active();
+        let clear_only = clear_only_picture(packet, resolved.is_empty(), focus_filter);
         let layout_changed = self.view.is_none()
             || (!clear_only
                 && (self.layout != Some(packet.layout) || self.uploaded_map_hidden != map_hidden));
@@ -4251,6 +4254,22 @@ fn empty_picture_is_pending(packet: &FramePacket) -> bool {
             .placements
             .iter()
             .any(|placement| placement.visible && placement.package.is_none())
+}
+
+/// Retain an uploaded field only when this picture needs no scene-owned
+/// passes. Disabled CPP is not admitted by USA MakePaintingListSub1F1C10;
+/// its retained history and accepted-picture stamp need no scene draw.
+fn clear_only_picture(packet: &FramePacket, no_visible_actors: bool, focus_filter: bool) -> bool {
+    no_visible_actors
+        && packet.map.as_ref().is_none_or(|map| !map.display_visible)
+        && !packet.prepared_scene.has_non_geometry_draws()
+        && packet.myopia.is_none()
+        && !packet
+            .global_visual
+            .persistence
+            .as_ref()
+            .is_some_and(|state| state.enabled)
+        && !focus_filter
 }
 
 fn map_geometry_hidden_nodes(packet: &FramePacket) -> &[(usize, u32)] {

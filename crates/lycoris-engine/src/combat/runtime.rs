@@ -389,6 +389,7 @@ pub struct LoadingEvidence {
     pub script_file_busy: bool,
     pub background_loading: bool,
     pub background_busy: bool,
+    /// Native SearchScriptSlot(0,0,3,0,-1): map initializer0 only.
     pub type3_script_live: bool,
     pub sound_busy: bool,
     /// Native CheckLoading masks; set bits identify currently busy source groups.

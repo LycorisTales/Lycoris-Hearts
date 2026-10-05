@@ -757,11 +757,11 @@ impl BattleLifecycleHost for BattleHost<'_> {
                     || world.tick < world.event_file_ready_tick,
                 background_loading,
                 background_busy: world.map.transition.is_some(),
+                // USA3D2764..277C asks SearchScriptSlot(0,0,3,0,-1):
+                // only initializer0 holds this wait, not every map script.
                 type3_script_live: self
                     .interpreter
-                    .slots()
-                    .iter()
-                    .any(|slot| slot.live() && slot.mode() == 3),
+                    .script_running(map_change::MAP_SCRIPT_MODE, map_change::MAP_SCRIPT_NUMBER),
                 sound_busy,
                 trigger_busy,
                 technique_loaded: world.battle.sources.technique_requested
@@ -976,7 +976,14 @@ impl BattleHost<'_> {
                 }
                 if *number == 4 { self.world.battle.scene_mode = 0; }
             }
-            E::PublishTaskStarted(number) => { if !self.world.application.publish_started(*number as u8) { return Err(io::Error::other("battle task started before its source image was admitted")); } }
+            E::PublishTaskStarted(number) => {
+                if !self.world.application.publish_started(*number as u8) {
+                    return Err(io::Error::other("battle task started before its source image was admitted"));
+                }
+                // As with field/title startup, the admitted source and its
+                // running owner now qualify the application task table.
+                self.world.application.installed = true;
+            }
             E::SettingsLocked(locked) => self.world.battle_transition.preparation.decoded.set_locked(*locked),
             E::StoreBattleMap(map) => self.world.battle_transition.preparation.decoded.settings.map = *map,
             E::LoadMap { map, mode, preload } => self.world.background_load_with_entry(self.assets, self.world.field_origin(), crate::background::BackgroundLoad { slot: *mode as u8, map: u32::from(*map), option: *preload }, 0)?,

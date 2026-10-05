@@ -1882,3 +1882,129 @@ fn placement_cache_identity_distinguishes_model_camera_binding_without_changing_
         3
     );
 }
+
+#[test]
+#[ignore = "requires original USA LYCORIS_GAME_PATH; cursor model publication consumer"]
+fn real_command_cursor_publication_hides_and_restores_ring_and_icon() -> io::Result<()> {
+    use lycoris_engine::{
+        actors::ActorId,
+        animation_colour::ColourModelLayout,
+        session::{ActorPosePresentation, NodeVisibilityPresentation, PosePage},
+    };
+    use lycoris_render::{published::PublishedPoses, scene};
+
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH required"))?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut vfs = lycoris_formats::vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    let bytes = vfs.read(&"2263#0.1/1~0".parse()?)?;
+    assert_eq!(
+        lycoris_core::sha256::Sha256::digest_hex(&bytes),
+        "1778431ee991917b1c91302d8c461cefca05ad95ab0b7ff40def1ed2e2e03c95"
+    );
+    let layout = ColourModelLayout::from_package(&bytes)?;
+    let expected = [
+        ("Root", 0, 0, 420),
+        ("maru_Command", 1, 4, 1235),
+        ("BillDummy01", 9, 0, 1008),
+        ("CommandIcon", 1, 0x20, 1096),
+    ];
+    assert_eq!(layout.nodes.len(), expected.len());
+    for (index, (node, &(text, node_type, flags, hash))) in
+        layout.nodes.iter().zip(&expected).enumerate()
+    {
+        let mut name = [0; 16];
+        name[..text.len()].copy_from_slice(text.as_bytes());
+        assert_eq!(node.name, name);
+        assert_eq!(node.object.tree_offset, 0x2CD0);
+        assert_eq!(node.object.node, index);
+        assert_eq!(
+            (node.source_node_type, node.render_flags, node.name_hash),
+            (node_type, flags, hash)
+        );
+    }
+    let segments = lycoris_formats::chain::segments(&bytes, 65_536)?;
+    let publication = ActorPosePresentation {
+        actor: ActorId {
+            index: 0,
+            generation: 1,
+        },
+        clip: None,
+        frame: 0.0,
+        blend: 0.0,
+        refusals: 0,
+        blended_channels: 0,
+        unbound_channels: 0,
+        cut_channels: 0,
+        tracks: PosePage::shared(Vec::new()),
+        billboards: Vec::new(),
+        object_colours: None,
+        link_parents: Vec::new(),
+        target_rolls: Vec::new(),
+        dynamics: Vec::new(),
+        truncated: 0,
+    };
+    let mut poses = PublishedPoses::default();
+    // The engine's companion Session regression produces these four rows
+    // through RunTargetCursors/ShowTargetCursors, including checkpoint restore.
+    // Exercise both ordinary picture-worker paths with the real source model.
+    for published in [None, Some(&publication)] {
+        let mut shown_paint = None;
+        let mut hidden_paint = None;
+        for value in [None, Some(0.0), Some(1.0), Some(0.0), Some(1.0)] {
+            let visibility = value.map_or_else(Vec::new, |value| {
+                (0..4)
+                    .map(|node| NodeVisibilityPresentation { node, value })
+                    .collect()
+            });
+            poses.begin();
+            let posed = apply_pose(
+                &bytes,
+                published,
+                &Default::default(),
+                None,
+                None,
+                None,
+                1.0,
+                &[],
+                &[],
+                &visibility,
+                &[],
+                &mut poses,
+            )?;
+            let scene = scene::build_package_posed(
+                &bytes,
+                &segments,
+                &scene::BuildOptions::default(),
+                poses.get(posed.pose).unwrap(),
+            )?;
+            if value == Some(0.0) {
+                assert!(
+                    scene.list.items.is_empty(),
+                    "native hide must remove both real meshes"
+                );
+                hidden_paint = Some(posed.paint);
+            } else {
+                let nodes = scene
+                    .list
+                    .items
+                    .iter()
+                    .map(|item| item.node_index)
+                    .collect::<std::collections::BTreeSet<_>>();
+                assert_eq!(
+                    nodes,
+                    std::collections::BTreeSet::from([1, 3]),
+                    "missing publication reproduces the visible ring; showing must restore both meshes"
+                );
+                if value.is_some() {
+                    shown_paint = Some(posed.paint);
+                }
+            }
+        }
+        assert_ne!(
+            hidden_paint, shown_paint,
+            "visibility changes must invalidate retained paint"
+        );
+    }
+    Ok(())
+}

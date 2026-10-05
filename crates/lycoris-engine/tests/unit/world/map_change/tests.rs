@@ -1092,3 +1092,42 @@ fn map_refusal_and_native_skipped_initializer_clear_flags_but_startup_event_pres
     assert!(world.pending_script_starts.is_empty());
     Ok(())
 }
+
+#[test]
+fn battle_map_initializer_preserves_but_does_not_wait_for_the_field_return_event() -> io::Result<()>
+{
+    // USA274884 skips cfg+84C only in battle. The map-script argument bit
+    // still controls initializer admission, and the return event is retained.
+    for (battle, argument, result, starts) in [(false, 2, -2, 0), (true, 2, 0, 1), (true, 0, -2, 0)]
+    {
+        let mut world = map_initializer_world()?;
+        let state = &mut world.session_seed.as_mut().unwrap().state;
+        state.set_config_event_flag(220, battle);
+        state.config.set_startup_script(500, 3);
+        assert_eq!(setting_map(&mut world, &mut NoAssets, argument)?, result);
+        assert_eq!(world.pending_script_starts.len(), starts);
+        if let Some(start) = world.pending_script_starts.first() {
+            assert_eq!(
+                (start.mode, start.script, start.character, start.variant),
+                (3, 0, 0, 0)
+            );
+        }
+        assert_eq!(
+            world
+                .session_seed
+                .as_ref()
+                .unwrap()
+                .state
+                .config
+                .startup_script(),
+            Some((500, 3))
+        );
+        let expected_flags = if battle && argument & 2 == 0 {
+            MAP_INIT_SCRIPT_FLAGS.map(|flag| (flag, false)).to_vec()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(world.field_transition_flags, expected_flags);
+    }
+    Ok(())
+}

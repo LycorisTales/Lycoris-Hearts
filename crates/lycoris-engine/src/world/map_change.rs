@@ -269,11 +269,15 @@ pub(crate) fn setting_map_with_init_suppressed(
         }
     }
 
-    if world
-        .session_seed
-        .as_ref()
-        .and_then(|seed| seed.state.config.startup_script())
-        .is_some()
+    // USA274884 jumps directly to274C40 while config220 is set,
+    // bypassing the field startup-event test at274C20. Command16 retains
+    // the return event in that same field throughout the battle.
+    if !placement_override
+        && world
+            .session_seed
+            .as_ref()
+            .and_then(|seed| seed.state.config.startup_script())
+            .is_some()
     {
         return Ok(-2);
     }

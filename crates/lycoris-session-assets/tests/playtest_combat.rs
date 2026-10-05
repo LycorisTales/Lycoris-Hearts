@@ -1113,3 +1113,231 @@ fn usa_native_flee_ball_item_escapes_and_restores_the_field() -> io::Result<()> 
     assert!(session.world().battle.escaped);
     Ok(())
 }
+
+/// Executes the complete original Coliseum cutscene, stopping at the first
+/// BattleLoop. This is an entry regression, with no attack or battle outcome.
+#[test]
+#[ignore = "requires original USA ISO through LYCORIS_GAME_PATH"]
+fn usa_original_event500_2_reaches_battle_control() -> io::Result<()> {
+    let path = std::env::var("LYCORIS_GAME_PATH").map_err(io::Error::other)?;
+    let (mut assets, build, revision) = SourceAssets::open(Path::new(&path))?;
+    assert_eq!(build, GameBuild::Usa);
+    // Match app playback.rs618..650 for a selected mode1 event: the
+    // source-initialized personal roster, clear story flags and start_seeded.
+    // A fresh field startup plus debug8000 would exercise a different route.
+    let mut seed = assets.session_initializer_assets()?.event_preview(1)?;
+    let start_ticks = 13 * lycoris_engine::world::clock::HOUR_TICKS;
+    seed.ready_mut().unwrap().state.config.set_world_clock(
+        lycoris_engine::world::clock::WorldClock {
+            counters: [start_ticks, 0],
+            running: [false, false],
+            ..Default::default()
+        },
+    );
+    let payload = assets
+        .event_script(500, 2)?
+        .ok_or_else(|| io::Error::other("original USA event500/2 is absent"))?;
+    assert_eq!(payload.len(), 7340);
+    let mut prepared = PreparedEvent::discover_with_files(
+        PreparedIdentity {
+            source_revision: revision,
+            build,
+            semantic_version: env!("CARGO_PKG_VERSION"),
+            layout_version: LAYOUT_VERSION,
+        },
+        EventEntry {
+            file: 500,
+            script: 2,
+            mode: 1,
+            schedule_percent: 0.0,
+        },
+        payload,
+        DiscoveryLimits::default(),
+        |entry| match (entry.map, entry.mode) {
+            (Some(map), 3) => assets.map_script(map, entry.script),
+            (_, 1) => assets.event_script(entry.file.unwrap_or(500), entry.script),
+            _ => Ok(None),
+        },
+    )?;
+    for map in [135, 388] {
+        prepared.add_map_dependency(map);
+    }
+    assets.prepare_script_resource_metadata()?;
+    assets.prewarm(&prepared.dependencies, || false)?;
+    // App startup_random consumes one draw for its independent fast RNG.
+    let mut random = EngineRandom::from_seed(17);
+    let fast_seed = random.draw();
+    let mut options = SessionOptions::new(EventFlags::from_words([0; 256]), random);
+    options.policy.particle_fast_seed = fast_seed;
+    options.policy.world_clock_start_ticks = Some(start_ticks);
+    // Match ordinary playtest policy. Any accuracy stop is reported below;
+    // native readiness and script flags are never manufactured by this test.
+    options.policy.accuracy = lycoris_engine::accuracy::AccuracyPolicy::Preview;
+    options.policy.preload_trigger_map = true;
+    options.policy.message_auto_advance = true;
+    options.policy.window_auto_confirm = Some(30);
+    options.checkpoints.interval = 600;
+    let mut session = PlaybackSession::start_seeded(prepared, Box::new(assets), options, &seed)?;
+    // The ordinary source-qualified event startup owns CPU display state;
+    // it does not opt into reference video or invent a field process task.
+    assert!(session.world().global_visual.source_qualified_host_aa());
+    assert!(!session.world().global_visual.source_qualified_video());
+    assert!(session.world().global_visual.native_dimensions().is_some());
+    assert!(!session.world().application.installed);
+    assert!(
+        session
+            .world()
+            .application
+            .records
+            .iter()
+            .all(|row| row.status == 0)
+    );
+    let mut pad = Ps2PadState::default();
+    let mut previous = None;
+    let mut entry_tick = None;
+    // The first cap includes the authored cutscene and its voiced dialogue.
+    // Once battle entry starts only 900 further Runs are permitted. Neither
+    // cap releases a wait or changes any game state; expiry is test failure.
+    for run in 0..12_000 {
+        let phase = session.world().battle.runtime.as_ref().map(|r| r.phase());
+        if phase != previous || run % 120 == 0 {
+            eprintln!("EVENT500_2 {}", event500_2_entry_state(&session));
+            previous = phase;
+        }
+        if phase.is_some() {
+            let first = *entry_tick.get_or_insert(session.tick().0);
+            assert!(
+                session.tick().0 - first <= 900,
+                "original event500/2 entry stalled: {}",
+                event500_2_entry_state(&session)
+            );
+        }
+        if phase == Some(BattlePhase::BattleLoop) {
+            assert_eq!(session.world().map.displayed, Some(388));
+            let roster: Vec<_> = session
+                .world()
+                .battle
+                .characters
+                .iter()
+                .map(|c| (c.order.character, c.order.flags.team()))
+                .collect();
+            assert!(
+                roster.contains(&(1, 0)) && roster.contains(&(3, 1)),
+                "{roster:?}"
+            );
+            assert!(!session.interpreter().flags.get(0x213));
+            assert!(!session.interpreter().flags.get(0x214));
+            assert_eq!(session.world().application.task_readiness(4), 4);
+            assert!(session.world().application.installed);
+            assert_eq!(
+                session
+                    .world()
+                    .session_seed
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .config
+                    .startup_script(),
+                Some((500, 3))
+            );
+            assert!(session.world().global_visual.source_qualified_host_aa());
+            assert!(!session.world().global_visual.source_qualified_video());
+            eprintln!("EVENT500_2_ENTRY_COMPLETE tick={}", session.tick().0);
+            return Ok(());
+        }
+        if let Some(frame) = session
+            .world()
+            .battle
+            .presentation
+            .battle_in_frame()
+            .filter(|frame| frame.capture_pending)
+        {
+            session.set_battle_capture_ready(frame.id);
+        }
+        if let Some(frame) = session
+            .world()
+            .dissolve_frame
+            .filter(|frame| frame.capture_pending)
+        {
+            session.set_dissolve_capture_ready(frame.id);
+        }
+        pad.sample(true, 0, [128; 4], [0; 12]);
+        session.set_pad_state(pad);
+        if let Err(error) = session.run() {
+            return Err(io::Error::other(format!(
+                "event500/2 Run failed: {error}; {}",
+                event500_2_entry_state(&session)
+            )));
+        }
+        assert!(
+            session.accuracy_stop().is_none(),
+            "event500/2 accuracy stop {:?}; {}",
+            session.accuracy_stop(),
+            event500_2_entry_state(&session)
+        );
+    }
+    Err(io::Error::other(format!(
+        "original event500/2 never reached BattleLoop: {}",
+        event500_2_entry_state(&session)
+    )))
+}
+
+fn event500_2_entry_state(session: &PlaybackSession) -> String {
+    let world = session.world();
+    let live: Vec<_> = session
+        .interpreter()
+        .slots()
+        .iter()
+        .enumerate()
+        .filter(|(_, slot)| slot.live())
+        .map(|(index, slot)| {
+            (
+                index,
+                slot.mode(),
+                slot.script_number,
+                slot.cursor.0,
+                format!("{:?}", slot.triggers),
+            )
+        })
+        .collect();
+    let actors: Vec<_> = world
+        .actors
+        .iter()
+        .map(|actor| (actor.id, actor.number, actor.model_load))
+        .collect();
+    let windows: Vec<_> = world
+        .messages
+        .windows
+        .processes()
+        .iter()
+        .map(|window| (window.id, window.result()))
+        .collect();
+    let map_slots: Vec<_> = world
+        .map
+        .slots
+        .slots()
+        .iter()
+        .map(|slot| (slot.map, slot.status, slot.flags, slot.resource))
+        .collect();
+    format!(
+        "tick={} phase={:?} map={:?} slots={:?} transition={:?} tasks={:?} \
+         script_halt={} script_files={:?} script_ready_tick={} packing={:?} \
+         character_files={:?} battle_sources={:?} intro={}/{} \
+         fade={:?} actors={actors:?} windows={windows:?} live={live:?}",
+        session.tick().0,
+        world.battle.runtime.as_ref().map(|runtime| runtime.phase()),
+        world.map.displayed,
+        map_slots,
+        world.map.transition,
+        world.application.records,
+        world.clock_environment.scripts_halted,
+        world.script_files,
+        world.event_file_ready_tick,
+        world.packing_files.pending().collect::<Vec<_>>(),
+        world.character_files.pending().collect::<Vec<_>>(),
+        world.battle.sources,
+        session.interpreter().flags.get(0x213),
+        session.interpreter().flags.get(0x214),
+        world.battle.presentation.battle_in_frame(),
+    )
+}

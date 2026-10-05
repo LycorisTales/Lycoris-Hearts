@@ -133,6 +133,9 @@ pub(super) fn append_content(
         }
         build.quads += draw.vertices.len() / 4;
         build.items.push(SceneItem {
+            // Generated trail geometry has its own effect admission, rather
+            // than a map FSS node for the retained visibility mask.
+            node: None,
             key,
             material: 0,
             tex1_1: Ok(None),

@@ -223,6 +223,7 @@ impl Fixture {
         let mut indices = Vec::new();
         let mut draws = Vec::new();
         scene.items.clear();
+        scene.list.items.clear();
         scene.positions.clear();
         for submission in submissions {
             let key = PipelineKey {
@@ -255,6 +256,32 @@ impl Fixture {
             }
             let count = u32::try_from(triangles.len() * 3)?;
             let item = scene.items.len();
+            // Prepared geometry has a parallel paint row that selects its
+            // camera. Rebuild those rows with the synthetic submissions too.
+            scene.list.items.push(DrawItem {
+                name: None,
+                model_index: 0,
+                node_index: u32::try_from(item)?,
+                record_index: 0,
+                render_pass: 0,
+                clone_passes: 0,
+                bucket: bucket::UNSORTED_DEFAULT,
+                blend: submission.blend,
+                texture: None,
+                triangles: count / 3,
+                inherits_state: false,
+                textured: false,
+                two_sided: true,
+                zmsk: Some(!submission.depth_write),
+                lit: false,
+                second_pass: false,
+                sphere_map: false,
+                shadow: false,
+                screen_locked: false,
+                colour_sum: 0.0,
+                sphere: None,
+                forced_sort_depth: None,
+            });
             scene.items.push(SceneItem {
                 node: None,
                 key,

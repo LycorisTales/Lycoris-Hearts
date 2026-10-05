@@ -130,6 +130,7 @@ fn install(
         empty: false,
     });
     build.items.push(SceneItem {
+        node: None,
         key,
         material: if textured { 1 } else { 0 },
         tex1_1: Ok(None),
@@ -142,6 +143,7 @@ fn install(
         bustup: None,
     });
     let assembled = SceneItem {
+        node: None,
         key,
         material: if textured { 1 } else { 0 },
         tex1_1: Ok(None),

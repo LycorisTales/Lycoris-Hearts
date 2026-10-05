@@ -2577,3 +2577,253 @@ fn original_countdown_marked_model_keeps_ordinary_subcamera_when_main_camera_mov
     assert!(unbound.chunks_exact(4).all(|pixel| pixel[..3] == [0, 0, 0]));
     Ok(())
 }
+
+/// Exercise both upload writers with one lit record, the unlit LIGHTSTATE
+/// shader, a Lambert record missing a normal, and a node with no LIGHTSTATE.
+/// No asset, device, or alternate shader implementation is involved.
+#[test]
+fn renderer_rates_reach_full_and_retained_vertices_once() -> io::Result<()> {
+    use lycoris_assets::assembly::{AttachmentSource, Instance};
+    use lycoris_formats::{
+        chain::Segment,
+        fps::Geometry,
+        model::{Mesh, Prepared},
+    };
+    let mut fss = vec![0; 16];
+    for word in [2u32, 0, 2, 3] {
+        fss.extend_from_slice(&word.to_le_bytes());
+    }
+    for kind in [1u8, 0x20] {
+        let mut node = [0u8; 0x90];
+        node[..2].copy_from_slice(&0x90u16.to_le_bytes());
+        node[4..8].copy_from_slice(&(-1i32).to_le_bytes());
+        node[15] = kind;
+        for offset in [0x30, 0x44, 0x48, 0x4c, 0x60, 0x74, 0x78, 0x7c] {
+            node[offset..offset + 4].copy_from_slice(&1.0f32.to_le_bytes());
+        }
+        fss.extend_from_slice(&node);
+    }
+    fss.extend_from_slice(&1u32.to_le_bytes());
+    let segments = [Segment {
+        magic: *b"FSS\0",
+        offset: 0x200,
+        previous_size: 0,
+        next_delta: 0,
+        data: &fss,
+    }];
+    let instances: Vec<_> = [3, 0, 2, 0]
+        .into_iter()
+        .enumerate()
+        .map(|(record, normals)| Instance {
+            attachment: Some(AttachmentSource {
+                tree_segment: 0,
+                node: usize::from(record == 3),
+            }),
+            // Geometry has already been unpacked for this writer fixture. There
+            // is no source FPS carrying a UV-shift/Fresnel operation.
+            segment_index: 1,
+            shadow_flags: 0,
+            shadow_parameters: None,
+            prepared: Prepared {
+                meshes: vec![Mesh {
+                    geometry: Geometry {
+                        record_offset: 0,
+                        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                        triangles: vec![[0, 1, 2]],
+                        colours: Some(vec![[128, 64, 96, 128]; 3]),
+                        normals: Some(vec![[0.0, 1.0, 0.0]; normals]),
+                        uvs: None,
+                    },
+                    material: None,
+                }],
+                materials: Vec::new(),
+                outgoing: Default::default(),
+            },
+        })
+        .collect();
+    let mut plan = build(0, 0, 4, 0).plan.take().unwrap();
+    plan.sources = (0..4).map(|instance| (instance, 0)).collect();
+    for (index, item) in plan.items.iter_mut().enumerate() {
+        item.lit = matches!(index, 0 | 2);
+        item.node_index = u32::from(index == 3);
+    }
+    // A real parsed RGBA selection makes loss of the modifier observable.
+    let mut idom = vec![0; 16 + 0x24];
+    idom[16..18].copy_from_slice(&1u16.to_le_bytes());
+    idom[18..20].copy_from_slice(&1u16.to_le_bytes());
+    idom[20..24].copy_from_slice(&0x24u32.to_le_bytes());
+    for (channel, rate) in [0.5f32, 1.0, 1.0, 1.0].into_iter().enumerate() {
+        idom[24 + channel * 4..28 + channel * 4].copy_from_slice(&rate.to_le_bytes());
+    }
+    let tint = lycoris_formats::physique::parse_rgba(
+        &Segment {
+            magic: *b"IDOM",
+            offset: 0,
+            previous_size: 0,
+            next_delta: 0,
+            data: &idom,
+        },
+        Default::default(),
+    )?;
+    plan.tints.push(materials::RgbaTint {
+        mesh_segment: 1,
+        initial: tint.initial,
+        selection: tint.selection,
+    });
+    for submission in &mut plan.submissions {
+        submission.tint = Some(0);
+    }
+    let package = package(0, &[]);
+    let root = lycoris_assets::transform::translated_root([0.0; 3])?;
+    let mut bindings = materials::LightBindings::empty("renderer ownership fixture".to_owned());
+    bindings.ambient = [1.0; 4];
+    for lights in [Some(&bindings), None] {
+        let mut retained: Option<PackageBuild> = None;
+        for rate in [0.0, 0.25, 0.5, 1.0, 0.25] {
+            let mut pose = lycoris_render::pose::ScenePose::stored();
+            pose.set_node_colour_rate(0x200, 2, 0, [rate; 4])?;
+            pose.set_node_colour_rate(0x200, 2, 1, [rate; 4])?;
+            let live = LivePlacement {
+                root,
+                pose: &pose,
+                page: 1,
+                colour_page: rate.to_bits() as u64,
+                node_colour_rates: &[],
+                shadow_colour_rate: [1.0; 4],
+            };
+            let mut fresh = PackageBuild::new(None);
+            fresh.shade.lit_scene = lights.is_some();
+            let mut context = ContentContext::new(SceneOptions::default(), lights);
+            write_posed_content(
+                &PosedStage {
+                    plan: &plan,
+                    instances: &instances,
+                    segments: &segments,
+                    package: &package,
+                    placement: Some(&live),
+                    root,
+                    scale_flags: lycoris_assets::transform::ScaleFlagMode::ForceInherit,
+                    package_fogged: false,
+                    replanned: true,
+                },
+                &mut context,
+                &mut Vec::new(),
+                &mut fresh,
+            )?;
+            assert_eq!(
+                fresh.shade.shaded,
+                if lights.is_some() {
+                    vec![true, true, false, false]
+                } else {
+                    vec![false; 4]
+                }
+            );
+            let expected = [64u8, 64, 96, 128].map(|byte| (f32::from(byte) * rate) as u8);
+            for vertex in fresh.vertex_bytes.chunks_exact(VERTEX_STRIDE_BYTES) {
+                assert_eq!(
+                    &vertex[COLOUR_LANE_OFFSET..COLOUR_LANE_OFFSET + 4],
+                    &expected,
+                    "full write: lights={} rate={rate}",
+                    lights.is_some()
+                );
+            }
+            fresh.shade.complete = true;
+            fresh.plan = Some(plan.clone());
+            if let Some(prior) = retained.as_mut() {
+                let before = prior.vertex_bytes.clone();
+                shade_only_content(Some(&live), &context, package.colour_rate, prior)?;
+                assert_eq!(
+                    prior.vertex_bytes,
+                    fresh.vertex_bytes,
+                    "retained write: lights={} rate={rate}",
+                    lights.is_some()
+                );
+                for (old, new) in before
+                    .chunks_exact(VERTEX_STRIDE_BYTES)
+                    .zip(prior.vertex_bytes.chunks_exact(VERTEX_STRIDE_BYTES))
+                {
+                    assert_eq!(&old[..COLOUR_LANE_OFFSET], &new[..COLOUR_LANE_OFFSET]);
+                    assert_eq!(
+                        &old[COLOUR_LANE_OFFSET + 4..],
+                        &new[COLOUR_LANE_OFFSET + 4..]
+                    );
+                }
+                assert_eq!(
+                    prior.shade.stored,
+                    vec![[128, 64, 96, 128]; 12],
+                    "raw colours survive zero fade"
+                );
+            } else {
+                retained = Some(fresh);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn geometry_free_filter_packages_still_require_a_scene_draw() -> io::Result<()> {
+    use crate::wave_filter_pass::{PreparedBlockFilter, PreparedFilter};
+    let mut prepared = PreparedSceneContent::default();
+    prepared.prepare(&[], &[], None)?;
+    assert!(!prepared.has_non_geometry_draws());
+    let wave = lycoris_render::wave_filter::WaveFilter {
+        angular_samples: 4,
+        radial_samples: 4,
+        depth_always: true,
+        blend_index: 0,
+        angles: [0.0; 3],
+        amplitudes: [0.0; 3],
+        inner_radius: 0.0,
+        outer_radius: 1.0,
+        inner_colour: [128; 4],
+        outer_colour: [128; 4],
+        texture_scale: [1.0; 2],
+    };
+    let mut package = build(0, 0, 0, 0);
+    package.wave_filters.push(PreparedFilter {
+        mesh: wave.mesh()?,
+        instance: lycoris_render::wave_filter::Instance {
+            tree_offset: 0,
+            node: 0,
+            world: placement(0, 0.0).world,
+            filter: wave,
+        },
+    });
+    prepared.builds.push(package);
+    assert!(
+        prepared.has_non_geometry_draws(),
+        "LFVW without ordinary mesh items"
+    );
+    prepared.builds[0].wave_filters.clear();
+    let block = lycoris_render::block_filter::BlockFilter {
+        columns: 4,
+        rows: 4,
+        depth_always: true,
+        blend_index: 0,
+        first_wave: [0.0; 3],
+        second_wave: [0.0; 3],
+        half_extent: [1.0; 2],
+        colour: [128; 4],
+        texture_scale: [1.0; 2],
+    };
+    prepared.builds[0].block_filters.push(PreparedBlockFilter {
+        mesh: block.mesh()?,
+        instance: lycoris_render::block_filter::Instance {
+            tree_offset: 0,
+            node: 0,
+            world: placement(0, 0.0).world,
+            filter: block,
+        },
+    });
+    assert!(
+        prepared.has_non_geometry_draws(),
+        "LFLB without ordinary mesh items"
+    );
+    prepared.builds[0].block_filters.clear();
+    assert!(
+        !prepared.has_non_geometry_draws(),
+        "filter package retired its draws"
+    );
+    Ok(())
+}

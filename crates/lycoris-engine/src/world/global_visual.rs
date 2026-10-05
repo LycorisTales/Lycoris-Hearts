@@ -686,7 +686,20 @@ impl super::World {
         &mut self,
         assets: &dyn super::EventAssets,
     ) -> io::Result<bool> {
-        if self.build != lycoris_core::GameBuild::Usa || !self.application.installed {
+        if !self.application.installed {
+            return Ok(false);
+        }
+        self.install_source_visual_main_loop(assets)
+    }
+
+    /// The isolated seeded event entry has a MainLoop but no field/title
+    /// process task. Admit only the provider's original Main/step0 receipts;
+    /// display capabilities do not register or start an application task.
+    pub(crate) fn install_source_visual_main_loop(
+        &mut self,
+        assets: &dyn super::EventAssets,
+    ) -> io::Result<bool> {
+        if self.build != lycoris_core::GameBuild::Usa {
             return Ok(false);
         }
         let mut candidate = self.global_visual.clone();

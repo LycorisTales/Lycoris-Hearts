@@ -1269,3 +1269,62 @@ fn host_aa_stamp_survives_sampler_rebuild_but_restarts_at_native_reset() -> Resu
     assert!(presenter.host_aa_draw.is_none());
     Ok(())
 }
+
+#[test]
+fn empty_pictures_keep_scene_passes_and_only_plain_clears_retain_the_field() -> std::io::Result<()>
+{
+    use lycoris_engine::{
+        combat::myopia::MyopiaFrame, world::global_visual::persistence::PersistenceState,
+    };
+    let mut packet = FramePacket::default();
+    assert!(
+        !clear_only_picture(&packet, true, false),
+        "unprepared picture"
+    );
+    let mut prepared = crate::scene_pass::PreparedSceneContent::default();
+    prepared.prepare(&[], &[], None)?;
+    packet.prepared_scene = std::sync::Arc::new(prepared);
+    assert!(
+        clear_only_picture(&packet, true, false),
+        "plain empty picture"
+    );
+    assert!(!clear_only_picture(&packet, false, false), "visible actor");
+    assert!(
+        !clear_only_picture(&packet, true, true),
+        "active focus filter"
+    );
+    for cpp in [
+        PersistenceState::default(),
+        PersistenceState {
+            enabled: false,
+            ..PersistenceState::ordinary_main_loop()
+        },
+    ] {
+        packet.global_visual.persistence = Some(cpp);
+        assert!(packet.global_visual.source_qualified_persistence());
+        assert!(
+            clear_only_picture(&packet, true, false),
+            "disabled CPP retains its history without a scene draw"
+        );
+    }
+    packet.global_visual.persistence = Some(PersistenceState::ordinary_main_loop());
+    assert!(
+        !clear_only_picture(&packet, true, false),
+        "enabled CPP owns alpha/history work even with no geometry"
+    );
+    packet.global_visual.persistence.as_mut().unwrap().enabled = false;
+    assert!(
+        clear_only_picture(&packet, true, false),
+        "disabling CPP restores the resident-field optimization"
+    );
+    for intensity in [0.0, 0.5, 1.0] {
+        packet.myopia = Some(MyopiaFrame::single(intensity));
+        assert!(
+            !clear_only_picture(&packet, true, false),
+            "a registered Myopia draw keeps its framebuffer capture"
+        );
+    }
+    packet.myopia = None;
+    assert!(clear_only_picture(&packet, true, false), "filters retired");
+    Ok(())
+}

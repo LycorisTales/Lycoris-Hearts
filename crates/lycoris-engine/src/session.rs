@@ -2693,12 +2693,12 @@ pub enum SessionState {
     Closed,
 }
 
-// Version 75 retains native camera captures, equipment reload and HUD repeat
-// owners, and records active-game Battle Camera edits at Sync. Combat motion,
-// steering, intro hold and cross-track music restoration now follow USA owners.
+// Version 76 publishes direct command-cursor visibility and narrows battle map
+// admission to the native initializer wait. It also includes the main-branch
+// visibility, colour and audio preparation changes reconciled with combat.
 // Older input histories keep their archived executable instead of being replayed
 // with new semantics; their production identity and digest remain unchanged.
-pub const REPLAY_TRANSCRIPT_VERSION: u32 = 75;
+pub const REPLAY_TRANSCRIPT_VERSION: u32 = 76;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapReadiness {
@@ -3265,7 +3265,14 @@ impl PlaybackSession {
         }
 
         if title_map.is_none() && !field_active {
+            let seeded_event =
+                session.prepared.entry.mode == 1 && session.world.session_seed.is_some();
             let Self { world, assets, .. } = &mut session;
+            if seeded_event {
+                // The app's isolated mode1 route also owns the ordinary
+                // source-qualified display before its first script command.
+                world.install_source_visual_main_loop(assets.as_ref())?;
+            }
             world.hero_loading(assets.as_mut())?;
         }
         if title_map.is_none() && !field_active {
@@ -7424,3 +7431,7 @@ pub(crate) mod battle_digest_publication_tests;
 #[cfg(test)]
 #[path = "../tests/unit/session/model_camera_publication_tests.rs"]
 mod model_camera_publication_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/session/seeded_event_visual_bootstrap_tests.rs"]
+mod seeded_event_visual_bootstrap_tests;
