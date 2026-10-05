@@ -97,15 +97,21 @@ fn parent_scale_flags_and_pivot_inheritance_follow_engine_paths() -> std::io::Re
         scale: [0.; 3],
         ..identity
     };
-    assert!(
+    assert_eq!(
         compose_node(
             collapsed,
             identity,
             Some(&parent.base),
             0,
             ScaleFlagMode::Authored
-        )
-        .is_err()
+        )?
+        .base,
+        [
+            [0., 0., 0., 0.],
+            [0., 0., 0., 0.],
+            [0., 0., 0., 0.],
+            [0., 0., 0., 1.],
+        ]
     );
     assert!(
         compose_node(
@@ -308,4 +314,125 @@ fn translated_runtime_root_retains_child_offset() -> std::io::Result<()> {
     assert!(translated_root([f32::NAN, 0., 0.]).is_err());
     assert!(translated_root([0., f32::INFINITY, 0.]).is_err());
     Ok(())
+}
+
+#[test]
+fn usa_vu106_zero_columns_keep_signed_zero_translation_and_native_scale_order()
+-> std::io::Result<()> {
+    // USA327E78..88 scales before VU106 at327B60; CPU1CEC50..58 scales
+    // again afterward. RSQRT(1,+0) saturates to finite +MAX, so MULq on
+    // exact zero preserves its sign, rather than raising a host 0*infinity.
+    let identity = TransformChannels {
+        rotation: [0., 0., 0., 1.],
+        position: [0.; 3],
+        scale: [1.; 3],
+    };
+    let parent = [
+        [2., 0., 0., 4.],
+        [0., -4., 0., 5.],
+        [0., 0., 8., 6.],
+        [0., 0., 0., 1.],
+    ];
+    let collapsed = compose_node(
+        TransformChannels {
+            position: [1., 2., 3.],
+            scale: [0., -0., 0.],
+            ..identity
+        },
+        identity,
+        Some(&parent),
+        0,
+        ScaleFlagMode::Authored,
+    )?;
+    assert_eq!(
+        collapsed.base.map(|row| row.map(f32::to_bits)),
+        [
+            [0, 0, 0, 0x40c0_0000],
+            [0, 0x8000_0000, 0, 0xc040_0000],
+            [0, 0, 0, 0x41f0_0000],
+            [0, 0, 0, 0x3f80_0000],
+        ]
+    );
+    assert!(collapsed.world.iter().flatten().all(|v| v.is_finite()));
+    // A collapsed parent also reaches exact-zero RSQRT with a nonzero
+    // local scale. Retain the source translation; do not install identity.
+    let child = compose_node(
+        TransformChannels {
+            position: [7., 8., 9.],
+            scale: [-2., 4., -8.],
+            ..identity
+        },
+        identity,
+        Some(&collapsed.base),
+        0,
+        ScaleFlagMode::Authored,
+    )?;
+    assert_eq!(
+        child.base.map(|row| row.map(f32::to_bits)),
+        [
+            [0, 0, 0, 0x40c0_0000],
+            [0, 0, 0, 0xc040_0000],
+            [0, 0, 0, 0x41f0_0000],
+            [0, 0, 0, 0x3f80_0000],
+        ]
+    );
+    let mirrored = compose_node(
+        TransformChannels {
+            position: [1., 2., 3.],
+            scale: [-2., 4., -8.],
+            ..identity
+        },
+        identity,
+        Some(&parent),
+        0,
+        ScaleFlagMode::Authored,
+    )?;
+    assert_eq!(
+        mirrored.base,
+        [
+            [2., 0., 0., 6.],
+            [0., -4., 0., -3.],
+            [0., 0., 8., 30.],
+            [0., 0., 0., 1.],
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn normalization_still_refuses_nonzero_underflow_overflow_and_nonfinite_columns() {
+    let identity = TransformChannels {
+        rotation: [0., 0., 0., 1.],
+        position: [0.; 3],
+        scale: [1.; 3],
+    };
+    for x in [
+        f32::from_bits(1),
+        f32::MIN_POSITIVE,
+        1.0e-30,
+        1.0e30,
+        f32::INFINITY,
+        f32::NAN,
+    ] {
+        let parent = [
+            [x, 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [0., 0., 0., 1.],
+        ];
+        let error = compose_node(
+            identity,
+            identity,
+            Some(&parent),
+            0,
+            ScaleFlagMode::Authored,
+        )
+        .expect_err("only exact zero columns have newly qualified semantics");
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert!(
+            error
+                .to_string()
+                .contains("degenerate VU column normalization")
+        );
+    }
 }

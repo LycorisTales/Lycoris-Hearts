@@ -293,3 +293,66 @@ fn base_parameter_virtual_skips_addition_but_shared_status_remains_live() {
     assert_eq!(roster[0].volty.value, 0);
     assert_eq!(roster[1].volty, roster[0].owned_volty);
 }
+
+#[test]
+fn volty_conversions_preserve_ee_integer_saturation_and_rtz_float_endpoints() {
+    for (bits, whole) in [
+        (0x3ffe_b852, 1),
+        (0xbffe_b852, -1),
+        (0x4eff_ffff, 2_147_483_520),
+        (0x4f00_0000, i32::MAX),
+        (0xcf00_0000, i32::MIN),
+        (0xcf00_0001, i32::MIN),
+    ] {
+        assert_eq!(volty_integer(f32::from_bits(bits)).unwrap(), whole);
+    }
+    for (word, bits) in [
+        (16_777_219, 0x4b80_0001),
+        (-16_777_219, 0xcb80_0001),
+        (i32::MAX, 0x4eff_ffff),
+        (-i32::MAX, 0xceff_ffff),
+        (i32::MIN, 0xcf00_0000),
+    ] {
+        assert_eq!(volty_float(word).to_bits(), bits);
+    }
+    assert!(volty_integer(f32::INFINITY).is_err());
+    assert!(volty_integer(f32::NAN).is_err());
+}
+
+#[test]
+fn volty_addition_wraps_the_native_word_before_clamp_and_keeps_overflow_carry() {
+    let mut gauge = VoltyGauge {
+        value: 50,
+        carry: 0.75,
+    };
+    // CVT.W.S(2^31)=INT_MAX; ADDU(50,INT_MAX) is negative, and
+    // CVT.S.W(INT_MAX)=2^31-128. Native therefore writes gauge 0/carry 128.
+    gauge.add(f32::from_bits(0x4f00_0000)).unwrap();
+    assert_eq!(
+        gauge,
+        VoltyGauge {
+            value: 0,
+            carry: 128.0
+        }
+    );
+    gauge.add(1.25).unwrap();
+    assert_eq!(
+        gauge,
+        VoltyGauge {
+            value: 100,
+            carry: 0.25
+        }
+    );
+    gauge.add(f32::from_bits(0xcf00_0000)).unwrap();
+    assert_eq!(
+        gauge,
+        VoltyGauge {
+            value: 0,
+            carry: 0.25
+        }
+    );
+    let before = gauge;
+    assert!(gauge.add(f32::INFINITY).is_err());
+    assert!(gauge.add(f32::NAN).is_err());
+    assert_eq!(gauge, before);
+}

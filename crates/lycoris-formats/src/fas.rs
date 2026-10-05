@@ -128,7 +128,8 @@ impl OutOfRange {
 pub struct VectorKey {
     pub value: [f32; 3],
     pub time: f32,
-    /// Whole authored quads; the fourth lane has no reader in the interpolator.
+    /// Whole authored quads. Native vector interpolation evaluates XYZW;
+    /// full-quad consumers such as background ambient preserve the fourth lane.
     pub tangent_in: Option<[f32; 4]>,
     pub tangent_out: Option<[f32; 4]>,
 }

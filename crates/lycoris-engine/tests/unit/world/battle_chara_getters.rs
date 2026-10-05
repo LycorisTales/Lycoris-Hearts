@@ -300,3 +300,87 @@ fn authored_theft66_reads_the_first_active_standard_record_and_restores() -> io:
     assert_eq!(world.stats.character_parameter_writes, 0);
     Ok(())
 }
+
+#[test]
+fn escape_property24_drives_authored_item_success_branch_and_survives_fall_and_restore()
+-> io::Result<()> {
+    let mut world = fixture();
+    // Battle deletion runs the effect-owner cleanup even when no effects are
+    // active. Admit the same empty, valid item owner as the grab fixture;
+    // this test exercises flags and teardown, with no item lookup or RNG.
+    world.battle.tables = Some(std::sync::Arc::new(
+        crate::combat::assets::BattleSourceTables {
+            item_parameters: std::sync::Arc::from(vec![0; 28]),
+            ..Default::default()
+        },
+    ));
+    let jack = character(&mut world, 1, 0, 0)?;
+    world.actors.get_mut(jack).unwrap().reaction_disabled = true;
+    // Verbatim item8+0x940..0x95F: local1000 <- CharaPara24; local &=2048.
+    // The final copy only makes that authored branch operand observable.
+    let read_success = |world: &mut World| -> io::Result<u32> {
+        let interpreter = run(
+            world,
+            1,
+            0,
+            &[
+                0x8000_0314,
+                0x0000_0210,
+                0x0000_03e8,
+                0x1800_0000,
+                0x8000_0314,
+                0x0000_0f16,
+                0x0000_03e8,
+                0x0000_0800,
+                0x8000_0314,
+                0x0000_0110,
+                34,
+                1000,
+                0,
+            ],
+        )?;
+        Ok(interpreter.values.global[34])
+    };
+    assert_eq!(read_success(&mut world)?, 0);
+    world.battle_activate_plugin(&mut NoAssets, None, jack, 0x103, 0)?;
+    assert_eq!(read_success(&mut world)?, 0x800);
+    assert_eq!(parameter(&mut world, 1, 0, 24, None), Some(0x810));
+    assert_eq!(parameter(&mut world, 1, 0, 24, Some(0)), Some(0));
+    assert_eq!(
+        read_success(&mut world)?,
+        0x800,
+        "native property24 has no store arm"
+    );
+    let actor = world.actors.get_mut(jack).unwrap();
+    actor.set_fall_flags_0c(0x21);
+    actor.attach_move_collision_classes()?;
+    actor.detach_move_collision_option_classes()?;
+    assert_eq!(
+        read_success(&mut world)?,
+        0x800,
+        "unrelated Fall updates/destructors must preserve escape bit11"
+    );
+    let saved = WorldState::capture(&world);
+    world.battle_activate_plugin(&mut NoAssets, None, jack, 0x100, 0)?;
+    assert_eq!(read_success(&mut world)?, 0);
+    assert_eq!(parameter(&mut world, 1, 0, 24, None), Some(0x10));
+    saved.restore(&mut world)?;
+    assert_eq!(
+        read_success(&mut world)?,
+        0x800,
+        "restored successful Flee must take the same source branch"
+    );
+    // Battle teardown also deactivates Escape before returning a field
+    // character, even though PreEnd locked normal plugin activation.
+    world
+        .battle
+        .plugins
+        .get_mut(&jack)
+        .unwrap()
+        .activation_locked = true;
+    world.battle_delete_character(&mut NoAssets, None, jack, true)?;
+    assert!(world.actors.get(jack).is_some());
+    assert_eq!(read_success(&mut world)?, 0);
+    assert_eq!(parameter(&mut world, 1, 0, 24, None), Some(0x10));
+    Ok(())
+}

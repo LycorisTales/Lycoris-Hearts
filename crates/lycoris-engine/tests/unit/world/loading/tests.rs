@@ -156,3 +156,27 @@ fn an_empty_mask_opens_no_row() {
     assert!(waits.waits().is_empty());
     assert_eq!(waits.checks, 1);
 }
+
+#[test]
+fn title_sound_observation_never_overrides_a_present_unqualified_controller() {
+    let mut world =
+        crate::world::World::new_session(lycoris_core::GameBuild::Usa, Default::default());
+    assert_eq!(super::sound_loading(&world), None);
+    world.audio.title_sound_observation = Some([false, false, false].into());
+    assert_eq!(super::sound_loading(&world), Some(false));
+    world.audio.native_bgm = Some(
+        crate::bgm_control::BgmController::new(
+            crate::bgm_control::QualifiedBgmInit::usa_small_ring(true),
+        )
+        .unwrap(),
+    );
+    assert!(
+        !world.audio.native_bgm.as_ref().unwrap().has_native_sound(),
+        "this fixture intentionally has no native sound qualification"
+    );
+    assert_eq!(
+        super::sound_loading(&world),
+        None,
+        "an unrelated observation cannot turn unknown owner state into idle"
+    );
+}

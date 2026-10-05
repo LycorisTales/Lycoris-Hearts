@@ -24,6 +24,7 @@ pub enum MovementResult {
     Moving = -1,
     Arrived = 0,
     TargetLost = 1,
+    /// Native result2: the target holds a victim (IsSucking).
     TargetHeld = 2,
 }
 
@@ -141,7 +142,10 @@ pub struct MovementTarget {
     pub position: [f32; 3],
     /// Native command transmitter is attached (state1 or2).
     pub attached: bool,
-    pub being_held: bool,
+    /// Attack approaches query Command_IsLive before collision geometry.
+    pub live: bool,
+    /// Native IsSucking: this target holds a victim (Action+78 is non-null).
+    pub holding_target: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -193,7 +197,8 @@ pub struct MovementFacts {
     pub owner: ActorId,
     pub position: [f32; 3],
     pub public_status: u8,
-    pub being_held: bool,
+    /// Native IsSucking on the owner, rather than the owner being a victim.
+    pub holding_target: bool,
     pub sync: f32,
 }
 
@@ -383,8 +388,16 @@ impl MovementState {
                     | Some(MovementTarget {
                         attached: false, ..
                     }) => finish = Some(MovementResult::TargetLost),
+                    Some(MovementTarget { live: false, .. })
+                        if matches!(request, MovementRequest::Attack { .. }) =>
+                    {
+                        // USA3A94B0/3A9778: attack approaches require IsLive;
+                        // ordinary MoveToChara only requires attachment.
+                        finish = Some(MovementResult::TargetLost);
+                    }
                     Some(MovementTarget {
-                        being_held: true, ..
+                        holding_target: true,
+                        ..
                     }) => finish = Some(MovementResult::TargetHeld),
                     Some(target_facts) => {
                         if !finite3(target_facts.position) {
@@ -484,7 +497,7 @@ impl MovementState {
         if self.kind == MovementKind::Flying
             && !self.frozen
             && (1..=4).contains(&facts.public_status)
-            && !facts.being_held
+            && !facts.holding_target
         {
             let floor = query.floor_height(facts.owner, facts.position)?;
             finite(floor)?;
@@ -1024,10 +1037,17 @@ fn sub2(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
 fn scale2(a: [f32; 2], value: f32) -> [f32; 2] {
     a.map(|v| v * value)
 }
+#[track_caller]
 fn unit2(a: [f32; 2]) -> io::Result<[f32; 2]> {
     let length = dot2(a, a).sqrt();
     if !length.is_finite() {
-        return Err(invalid("invalid battle steering direction"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "invalid battle steering direction: unit2 input={a:?} length={length:?} caller={}",
+                std::panic::Location::caller(),
+            ),
+        ));
     }
     // Retail divides1 by the length then scales the vector with VU. The EE
     // divide overflow saturates: a zero vector remains zero, and must not be
@@ -1038,10 +1058,17 @@ fn unit2(a: [f32; 2]) -> io::Result<[f32; 2]> {
     Ok(a.map(|v| v / length))
 }
 
+#[track_caller]
 fn unit3(a: [f32; 3]) -> io::Result<[f32; 3]> {
     let length = (dot2([a[0], a[1]], [a[0], a[1]]) + a[2] * a[2]).sqrt();
     if !length.is_finite() {
-        return Err(invalid("invalid battle steering direction"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "invalid battle steering direction: unit3 input={a:?} length={length:?} caller={}",
+                std::panic::Location::caller(),
+            ),
+        ));
     }
     if length == 0.0 {
         return Ok(a);

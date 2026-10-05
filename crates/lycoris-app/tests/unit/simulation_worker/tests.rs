@@ -2257,3 +2257,6 @@ fn validated_native_restore_mode_is_applied_before_any_replayed_run() -> std::io
     assert_eq!(session.world().global_visual, before);
     Ok(())
 }
+
+#[path = "retained_title_handoff.rs"]
+mod retained_title_handoff;

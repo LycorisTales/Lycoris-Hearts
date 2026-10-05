@@ -190,8 +190,13 @@ fn append_tree(
     } else {
         &stored
     };
-    for index in 0..tree.nodes.len() {
-        append_node(package, segments, &tree, index, &rgba, options, pose, scene)?;
+    // CRendererObject::Run219160..2191A8 refreshes hidden from the inherited
+    // value every frame, after animation may have raised a child locally.
+    let visibility = pose.inherited_visibilities(&tree)?;
+    for (index, visibility) in visibility.into_iter().enumerate() {
+        append_node(
+            package, segments, &tree, index, &rgba, options, pose, visibility, scene,
+        )?;
     }
     Ok(())
 }
@@ -259,6 +264,7 @@ fn append_node(
     rgba: &[(usize, RgbaTint)],
     options: &BuildOptions,
     pose: &ScenePose,
+    visibility: f32,
     scene: &mut ScenePreparation,
 ) -> io::Result<()> {
     let node = tree
@@ -306,8 +312,7 @@ fn append_node(
 
     if render_flags & RENDER_VISIBILITY_GATE != 0 || posed.visibility_gate_enabled {
         let stored = node.floats::<1>(0x20)?[0];
-        let effective = posed.visibility.unwrap_or(stored);
-        if effective < crate::pose::VISIBILITY_THRESHOLD {
+        if visibility < crate::pose::VISIBILITY_THRESHOLD {
             scene.hidden_at_spawn.push((node_index, name));
             return Ok(());
         }

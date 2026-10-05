@@ -126,6 +126,9 @@ pub(crate) fn observation(session: &PlaybackSession) -> Value {
         "floor": format!("{:?}", actor.floor), "airborne": actor.ground_airborne_mask,
         "clone_of": format!("{:?}", actor.clone_of),
         "render": format!("{:?}", actor.render),
+        "specified_camera": actor.specified_camera,
+        "animation_sets": format!("{:?}", actor.animation_sets),
+        "animation_running": format!("{:?}", actor.anim.running()),
         "attributes": format!("{:?}", actor.attributes),
         "node_visibility": (0..actor.animation.applied.len()).filter_map(|node| {
             let visibility = actor.animation.applied.object_fields(node)?.visibility_200?;
@@ -142,6 +145,7 @@ pub(crate) fn observation(session: &PlaybackSession) -> Value {
         })).collect::<Vec<_>>(),
         "camera": {
             "frame": format!("{:?}", world.camera_system.frame),
+            "display_option": format!("{:?}", world.camera_system.display_option),
             "mode": world.camera_system.system.mode().as_byte(),
             "rail_current": world.camera_system.rail_current,
             "rail_forced": world.camera_system.rail_forced,
@@ -281,6 +285,11 @@ pub(crate) fn observation(session: &PlaybackSession) -> Value {
                 "variant": actor.variant, "file": format!("{:?}", actor.file),
                 "modelling_selector": actor.modelling_selector,
                 "visible": actor.visible, "camera_alpha": actor.camera_alpha,
+                "placement": format!("{:?}", actor.placement),
+                "data_attached": actor.data_attached,
+                "bustup_camera": actor.bustup_camera,
+                "model_camera_binding": format!("{:?}", actor.model_camera_binding()),
+                "node_scales": format!("{:?}", actor.node_scales),
                 "colour_rate": actor.colour_rate, "eye_uv": format!("{:?}", actor.eye_uv),
                 "node_colour_rate_count": actor.node_colour_rates.len(), "node_colour_rates": node_rates,
                 "node_visibility": visibility,
@@ -303,6 +312,7 @@ pub(crate) fn observation(session: &PlaybackSession) -> Value {
                         "colour_rate": row.colour_rate, "colour_rate_written": row.colour_rate_written,
                         "colour_rate_lanes": row.colour_rate_lanes,
                         "rgba": row.rgba, "visibility": row.visibility,
+                        "pose": format!("{row:?}"),
                     }))
             }).take(MAX_COLOUR_ROWS).collect::<Vec<_>>();
             serde_json::json!({
@@ -310,6 +320,7 @@ pub(crate) fn observation(session: &PlaybackSession) -> Value {
                 "frame": pose.frame, "blend": pose.blend, "track_count": pose.tracks.len(),
                 "object_colour_count": pose.object_colours.as_ref().map(Vec::len),
                 "object_colours": colours, "tracks": tracks,
+                "local_transforms": format!("{:?}", pose.tracks.local_transforms()),
             })
         }).collect::<Vec<_>>();
         published.insert("actor_materials".into(), serde_json::json!(materials));

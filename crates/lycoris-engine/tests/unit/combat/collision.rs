@@ -815,3 +815,13 @@ fn one_hit_adds_both_rewards_sequentially_to_a_shared_team_gauge() {
     assert_eq!(rows[0].owned_volty, rows[0].volty);
     assert_eq!(rows[1].owned_volty.value, 0);
 }
+
+#[test]
+fn hit_volty_zero_divisor_preserves_sll_word_sign_before_conversion() -> io::Result<()> {
+    // SLL32, not float multiplication: sufficiently large positive damage
+    // yields a negative numerator and the negative CVT.W.S endpoint.
+    assert_eq!(hit_volty_gain(1, 0, 1.99)?.to_bits(), 0x4eff_ffff);
+    assert_eq!(hit_volty_gain(1 << 30, 0, 1.99)?.to_bits(), 0xcf00_0000);
+    assert_eq!(hit_volty_gain(i32::MAX, 0, 1.99)?.to_bits(), 0xcf00_0000);
+    Ok(())
+}

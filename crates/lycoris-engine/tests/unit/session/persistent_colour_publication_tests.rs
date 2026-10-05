@@ -465,3 +465,73 @@ fn cached_retained_locals_keep_each_float_bit_through_restore() -> io::Result<()
     assert_fresh_page(&other_nan, &world, id);
     Ok(())
 }
+
+#[test]
+fn retained_rgba_survives_sparse_sample_stop_cache_and_checkpoint() -> io::Result<()> {
+    use crate::animation_precreate::modifiers::{
+        ModifierEntryBinding, ModifierModelLayout, ModifierOwner, ModifierRuntimeState,
+        ModifierValue,
+    };
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let CreateOutcome::Created(id) = world.actors.create(4175, 0, None, 0)? else {
+        panic!("actor");
+    };
+    let owner = ModifierOwner {
+        mesh: ColourObjectId {
+            tree_offset: 119760,
+            node: 7,
+        },
+        modifier: ColourObjectId {
+            tree_offset: 119760,
+            node: 8,
+        },
+        value: ModifierValue::Rgba {
+            initial: [1.0f32, 1.0, 1.0, 0.0].map(f32::to_bits),
+        },
+    };
+    let binding = ModifierEntryBinding {
+        track: 0,
+        channel: 2,
+        owner,
+    };
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.animation.colours = Some(ModelColourState::new(Arc::new(ColourModelLayout {
+        nodes: Vec::new(),
+    }))?);
+    actor.animation.modifiers = ModifierRuntimeState::from_layout(&ModifierModelLayout {
+        owners: vec![owner],
+    })?;
+    actor
+        .animation
+        .modifiers
+        .apply_rgba_lanes(&binding, [None, None, None, Some(1.0)])
+        .map_err(io::Error::other)?;
+    // The current SAF sample is empty and both controllers have been stopped.
+    // These are no-stores to the model-owned RGBA multiplier.
+    actor.animation.modifiers.clear_bindings(false);
+    actor.animation.modifiers.clear_bindings(true);
+    let saved = WorldState::capture(&world);
+    let mut cache = PublicationCache::default();
+    let first = cache.poses(&world.actors, AnimationLimits::default());
+    let held = cache.poses(&world.actors, AnimationLimits::default());
+    assert!(first[0].tracks.is_empty());
+    assert_eq!(first[0].tracks.rgba_modifiers()[0].value, [1.0; 4]);
+    assert!(Arc::ptr_eq(&first[0].tracks, &held[0].tracks));
+    world
+        .actors
+        .get_mut(id)
+        .unwrap()
+        .animation
+        .modifiers
+        .apply_rgba_lanes(&binding, [None, None, None, Some(0.0)])
+        .map_err(io::Error::other)?;
+    let hidden = cache.poses(&world.actors, AnimationLimits::default());
+    assert!(hidden[0].tracks.rgba_modifiers().is_empty());
+    assert_ne!(hidden[0].tracks.digest(), first[0].tracks.digest());
+    saved.restore(&mut world)?;
+    assert_eq!(
+        cache.poses(&world.actors, AnimationLimits::default()),
+        first
+    );
+    Ok(())
+}

@@ -541,7 +541,7 @@ impl World {
             CharacterParameters {
                 hp: 1,
                 hp_max: 1,
-                damage: DamageStats::default(),
+                damage: DamageStats::base_parameter(),
                 volty: 0,
                 ailment: 0,
             },
@@ -809,6 +809,12 @@ impl World {
                 .ok_or_else(|| absent("battle plugin actor absent"))?
                 .escape
                 .get_or_insert_with(EscapeControl::default);
+            // USA Escape::Activate3A10FC..3A1120 sets Character+0C bit11.
+            // Jack item8 reads it through CharaPara24 before its follow-up.
+            self.actors
+                .get_mut(id)
+                .ok_or_else(|| absent("escape field actor absent"))?
+                .fall_character_bits |= 0x800;
         } else if matches!(plugin, 0x601 | 0x602) {
             let character = self
                 .battle
@@ -906,6 +912,14 @@ impl World {
         }
         if matches!(plugin, 0x401 | 0x402) {
             self.battle_retain_parameter(id, plugin)?;
+        }
+        if plugin == 0x103 {
+            // USA Escape::Deactivate3A10A4..3A10C8 clears only this bit;
+            // the Escape object itself remains in the plugin cache.
+            self.actors
+                .get_mut(id)
+                .ok_or_else(|| absent("escape field actor absent"))?
+                .fall_character_bits &= !0x800;
         }
         // Base38AE00, Pad3A44B4, Move3AC740/Fly3A67D0 and both
         // Collision3A0BA0/39F840 return1. ComThink/Escape and Params return0.
@@ -3386,8 +3400,11 @@ impl World {
                 approach: plugin.action_approach_status()?,
                 detouring: plugin.action_detouring()?,
                 direction_difference: plugin.direction_difference,
+                // Process398820 and the charge/item/backstep gates query
+                // the action's retained +288 target, not Param.GetTarget().
                 target_holding: character
-                    .target
+                    .action
+                    .attack_target
                     .and_then(|target| self.battle.character(target))
                     .is_some_and(|target| target.action.grab.is_some()),
                 airborne: character.airborne,
@@ -4175,6 +4192,24 @@ impl World {
         if !self.battle_collision_process_ready(id)? {
             return Ok(());
         }
+        // Standard.Process3A07A8..3A081C publishes Action.IsNoDown to the
+        // field Collision+68 bit4 before DoProcess's attack-window filter.
+        // ForShot does not write it; the base Action virtual returns false.
+        if self.battle.plugins[&id].ids[5] == 0x601
+            && self
+                .actors
+                .get(id)
+                .is_some_and(|actor| actor.collision_present)
+        {
+            let no_hit_back = self.battle.plugins[&id].ids[2] == 0x301
+                && self
+                    .battle
+                    .character(id)
+                    .ok_or_else(|| absent("collision action owner absent"))?
+                    .action
+                    .super_armour;
+            self.actors.get_mut(id).unwrap().floor.battle.no_hit_back = no_hit_back;
+        }
         self.battle_sync_parameter_aliases()?;
         self.battle_refresh_current_attack(id)?;
         if self
@@ -4576,10 +4611,9 @@ impl World {
         if item.target_type == 4 && item.revive_identity.is_none() {
             return Err(absent("revive item target has no native identity"));
         }
-        self.battle
-            .character_mut(id)
-            .ok_or_else(|| absent("item user absent"))?
-            .target = item.target;
+        // USA DoUseItem39AA38 retains the recipient in Action+288 only.
+        // The user's Param target remains the combat target, including when
+        // the recipient is self or the action refuses the item request.
         match self.dispatch_battle_action(assets, id, random, |character, _, _| {
             // USA39A908 reads Action+45 = MotionController+29, written by
             // ResetMotion393080. Camp Exit2 deliberately sets this latch
@@ -4653,6 +4687,17 @@ impl World {
             ));
         }
         self.battle_sync_parameter_aliases()?;
+        // CBtlCharacter destructor38AAE0..38AB28 selects every base plugin
+        // even when activation was locked. Release Escape's Character+0C
+        // flag before retaining the field actor after a successful battle.
+        if self
+            .battle
+            .plugins
+            .get(&id)
+            .is_some_and(|plugin| plugin.ids[0] == 0x103)
+        {
+            self.battle_deactivate_plugin(assets, interpreter.as_deref_mut(), id, 0x103)?;
+        }
         // ActionStandard destructor39DD08 calls its manager DeleteThis(true)
         // while the leader's parameter and all member slots still exist.
         if owns_formation {

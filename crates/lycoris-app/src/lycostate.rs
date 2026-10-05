@@ -176,6 +176,8 @@ struct BoundaryDto {
     native_save: Option<NativeSaveDto>,
     #[serde(default)]
     title_after_reset: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title_sound_observation: Option<[bool; 3]>,
     window_inputs: Vec<WindowInputDto>,
     #[serde(default)]
     save_load_events: Vec<SaveLoadHostEventDto>,
@@ -836,6 +838,7 @@ impl From<ReplayBoundary> for BoundaryDto {
             prepare_normal_save: value.prepare_normal_save,
             native_save: value.native_save.map(Into::into),
             title_after_reset: value.title_after_reset,
+            title_sound_observation: value.title_sound_observation.map(Into::into),
             window_inputs: value.window_inputs.into_iter().map(Into::into).collect(),
             save_load_events: value.save_load_events.into_iter().map(Into::into).collect(),
         }
@@ -859,6 +862,7 @@ impl TryFrom<BoundaryDto> for ReplayBoundary {
             prepare_normal_save: value.prepare_normal_save,
             native_save: value.native_save.map(Into::into),
             title_after_reset: value.title_after_reset,
+            title_sound_observation: value.title_sound_observation.map(Into::into),
             window_inputs: value.window_inputs.into_iter().map(Into::into).collect(),
             save_load_events: value
                 .save_load_events
@@ -1212,3 +1216,11 @@ mod playtest3_field;
 #[cfg(test)]
 #[path = "../tests/unit/lycostate/playtest3_bustup.rs"]
 mod playtest3_bustup;
+
+#[cfg(test)]
+#[path = "../tests/unit/lycostate/combat19_steering_probe.rs"]
+mod combat19_steering_probe;
+
+#[cfg(test)]
+#[path = "../tests/unit/lycostate/combat19_performance_probe.rs"]
+mod combat19_performance_probe;

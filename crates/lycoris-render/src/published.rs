@@ -239,6 +239,41 @@ pub fn write_published(
         node.scale_axis = [None; 3];
     }
 
+    // A sparse/apply-once SAF sample can have no RGBA row while the native
+    // IDOM object still owns its previous +40 colour multiplier. The retained
+    // quad replaces the modifier multiplier; the normal vertex-colour and
+    // renderer colour-rate multiplication below remains unchanged.
+    for (index, row) in published.tracks.rgba_modifiers().iter().enumerate() {
+        if row.mesh.tree_offset != tree_offset {
+            continue;
+        }
+        let modifier = tree
+            .nodes
+            .get(row.modifier.node)
+            .ok_or_else(|| invalid("retained RGBA modifier node outside tree"))?;
+        let mesh = tree
+            .nodes
+            .get(row.mesh.node)
+            .ok_or_else(|| invalid("retained RGBA mesh node outside tree"))?;
+        if row.modifier.tree_offset != tree_offset
+            || modifier.node_type() != lycoris_formats::physique::NODE_RGBA
+            || modifier.parent()? != i32::try_from(row.mesh.node).map_err(io::Error::other)?
+            || mesh.node_type() != 1
+        {
+            return Err(invalid("retained RGBA modifier/mesh identity mismatch"));
+        }
+        if published.tracks.rgba_modifiers()[..index]
+            .iter()
+            .any(|prior| prior.mesh == row.mesh)
+        {
+            return Err(invalid("retained RGBA modifier order ambiguous"));
+        }
+        let node = pose
+            .node_mut(row.mesh.node)
+            .ok_or_else(|| invalid("retained RGBA pose node outside tree"))?;
+        node.rgba_components = row.value.map(Some);
+    }
+
     for link in &published.link_parents {
         if link.object.tree_offset != tree_offset {
             continue;

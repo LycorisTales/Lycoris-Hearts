@@ -1,7 +1,10 @@
 //! Cache-only admission for background controller phases. Sources are parsed
 //! during map preparation; numeric sampling never opens or decodes an archive.
 use lycoris_assets::animation::{self, PoseKind, Scratch};
-use lycoris_engine::world::background_global::EnvironmentPhases;
+use lycoris_engine::world::{
+    background_environment::{LightState, PreparedEnvironment},
+    background_global::EnvironmentPhases,
+};
 use lycoris_formats::fas::{self, OwnedAnimation};
 use std::{io, sync::Arc};
 
@@ -9,13 +12,18 @@ use std::{io, sync::Arc};
 pub(crate) struct PhaseConsumers {
     animation: Option<Arc<OwnedAnimation>>,
     flare_glare: bool,
+    ambient_quad: Option<(usize, usize)>,
+    environment: PreparedEnvironment,
 }
 impl PhaseConsumers {
-    pub(crate) fn prepare(bytes: Option<&[u8]>) -> io::Result<Self> {
+    pub(crate) fn prepare(scene: Option<&[u8]>, bytes: Option<&[u8]>) -> io::Result<Self> {
+        let mut environment = environment_seed(scene)?;
         let Some(bytes) = bytes else {
             return Ok(Self {
                 animation: None,
                 flare_glare: false,
+                ambient_quad: None,
+                environment,
             });
         };
         let parsed = match fas::parse(bytes, crate::SEGMENT_LIMIT, fas::Limits::default()) {
@@ -25,6 +33,8 @@ impl PhaseConsumers {
                 return Ok(Self {
                     animation: None,
                     flare_glare: false,
+                    ambient_quad: None,
+                    environment,
                 });
             }
         };
@@ -32,12 +42,58 @@ impl PhaseConsumers {
             let name = track.name_bytes();
             name.starts_with(b"LFlare") || name.starts_with(b"LGlare")
         });
+        environment.light_writer = flare_glare;
+        let mut ambient_count = 0;
+        let mut ambient_quad = None;
+        for (ti, track) in parsed.tracks.iter().enumerate() {
+            for (ci, channel) in track.channels.iter().enumerate() {
+                if matches!(
+                    animation::pose_kind(channel),
+                    PoseKind::AmbientColour | PoseKind::AmbientLane(_)
+                ) {
+                    ambient_count += 1;
+                    if track.name_bytes() == b"AmbientColor"
+                        && channel.slot == 0xe0
+                        && channel.axis & 0x0f == 0
+                    {
+                        ambient_quad = Some((ti, ci));
+                    }
+                }
+            }
+        }
+        environment.ambient_writer = ambient_count != 0;
+        // Qualify the single named native writer. Multiple/partial ambient
+        // lanes keep Picture's existing reader and a partial SaveEnv.
+        if ambient_count != 1 {
+            ambient_quad = None;
+        }
         let owned = OwnedAnimation::try_from_animation(parsed, 32 * 1024 * 1024)?
             .ok_or_else(|| unsupported("background controller retention exceeds 32 MiB"))?;
         Ok(Self {
             animation: Some(Arc::new(owned)),
             flare_glare,
+            ambient_quad,
+            environment,
         })
+    }
+    pub(crate) fn environment(&self) -> PreparedEnvironment {
+        self.environment
+    }
+    pub(crate) fn ambient_quad(&self, frame: f32) -> Option<[u32; 4]> {
+        let (ti, ci) = self.ambient_quad?;
+        let channel = self
+            .animation
+            .as_ref()?
+            .animation()
+            .tracks
+            .get(ti)?
+            .channels
+            .get(ci)?;
+        // Refusal means unqualified, not absent. The caller retains the
+        // legacy RGB sampler and will report partial SaveEnv if requested.
+        animation::sample_vector_channel_ambient_quad_profile(channel, frame)
+            .ok()
+            .map(|quad| quad.map(f32::to_bits))
     }
     pub(crate) fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>() + self.animation.as_ref().map_or(0, |a| a.retained_bytes())
@@ -122,4 +178,76 @@ impl PhaseConsumers {
 }
 fn unsupported(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, reason)
+}
+
+// CreateTree's opcode4 lower-clamps only RGB. Opcode8/9 copy raw GF fields;
+// their padding and flag order are not an ambient alpha or an RGB clamp.
+fn environment_seed(scene: Option<&[u8]>) -> io::Result<PreparedEnvironment> {
+    let mut environment = PreparedEnvironment {
+        seed_rgb: None,
+        ambient_writer: false,
+        light_writer: false,
+        glare_write: None,
+        flare_write: None,
+    };
+    let Some(scene) = scene else {
+        return Ok(environment);
+    };
+    for segment in lycoris_formats::chain::segments(scene, crate::SEGMENT_LIMIT)? {
+        if segment.magic != *b"FSS\0" {
+            continue;
+        }
+        let tree = lycoris_formats::ssf::parse(
+            &segment,
+            crate::SCENE_NODE_LIMIT,
+            crate::SCENE_NODE_LIMIT,
+        )?;
+        for command in &tree.commands {
+            match command.opcode {
+                4 => {
+                    let mut rgb = [0; 3];
+                    for (lane, word) in rgb.iter_mut().enumerate() {
+                        let bytes =
+                            command.payload.get(lane * 4..lane * 4 + 4).ok_or_else(|| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "truncated ambient record",
+                                )
+                            })?;
+                        let value = f32::from_le_bytes(bytes.try_into().unwrap());
+                        if !value.is_finite() {
+                            return Err(unsupported("nonfinite ambient seed"));
+                        }
+                        *word = if value < 0.0 { 0 } else { value.to_bits() };
+                    }
+                    environment.seed_rgb = Some(rgb);
+                }
+                8 | 9 => {
+                    let bytes = command.payload.get(..20).ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "truncated glare/flare record")
+                    })?;
+                    // USA23E8F0/23E948: p15 -> AF, p16 -> AE. Only these
+                    // two flags are normalized; all other saved bits survive.
+                    let state = LightState {
+                        strength_a0: u32::from_le_bytes(bytes[..4].try_into().unwrap()),
+                        falloff_a4: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+                        colour_a8: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+                        bytes_ac_af: [
+                            bytes[12],
+                            bytes[13],
+                            u8::from(bytes[16] != 0),
+                            u8::from(bytes[15] != 0),
+                        ],
+                    };
+                    if command.opcode == 8 {
+                        environment.glare_write = Some(state);
+                    } else {
+                        environment.flare_write = Some(state);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(environment)
 }

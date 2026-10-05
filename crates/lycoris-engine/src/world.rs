@@ -11,6 +11,7 @@ mod application_runtime;
 pub mod audio;
 mod auto_rate_colour;
 mod auto_rate_scale;
+pub mod background_environment;
 pub mod background_global;
 pub mod background_vibration;
 pub mod battle_actors;
@@ -140,6 +141,7 @@ mod proper_name;
 #[cfg(test)]
 #[path = "../tests/unit/world/scale_digest_tests.rs"]
 mod scale_digest_tests;
+pub mod script_environment;
 pub mod script_files;
 pub mod script_pause;
 pub mod semantics;
@@ -1388,6 +1390,25 @@ pub trait EventAssets {
         Ok(None)
     }
 
+    /// Prepared source facts only; None is unqualified, never absent controllers.
+    fn prepared_background_environment(
+        &mut self,
+        _map: u32,
+    ) -> io::Result<Option<background_environment::PreparedEnvironment>> {
+        Ok(None)
+    }
+
+    /// Cache-only full AmbientColor output at the native selected phase.
+    /// None leaves the existing Picture sampler active and SaveEnv partial;
+    /// it does not mean the native controller is absent.
+    fn sample_background_ambient_quad(
+        &mut self,
+        _map: u32,
+        _frame: f32,
+    ) -> io::Result<Option<[u32; 4]>> {
+        Ok(None)
+    }
+
     fn map_environment_colour(&mut self, _map: u32) -> io::Result<Option<u32>> {
         Ok(None)
     }
@@ -2443,6 +2464,7 @@ pub struct MapState {
     pub auto_rate: crate::auto_rate::CharaAutoRate,
 
     pub environment_colour: Option<u32>,
+    pub environment: background_environment::BackgroundEnvironment,
 
     pub animation: map_animation::MapAnimationClock,
     /// Native SSlot+09 for slots1..3. Slot0 is `animation.halt`.
@@ -2536,6 +2558,7 @@ impl Default for MapState {
             animation_halt_saved: None,
             time_transition: None,
             environment_colour: None,
+            environment: Default::default(),
         }
     }
 }
@@ -3030,6 +3053,7 @@ pub struct World {
     pub pending_script_starts: Vec<PendingScriptStart>,
     pub persons: crate::person::PersonManager,
     pub clock_environment: clock::TimeTransitionEnvironment,
+    pub script_environment: script_environment::ScriptEnvironment,
     pub battle_transition: battle_transition::BattleTransition,
     pub battle: battle_runtime::BattleWorld,
     pub experience: crate::experience::State,
@@ -3381,6 +3405,7 @@ impl World {
             pending_script_starts: Vec::new(),
             persons: crate::person::PersonManager::default(),
             clock_environment: Default::default(),
+            script_environment: Default::default(),
             battle_transition: Default::default(),
             battle: Default::default(),
             experience: crate::experience::State::default(),
@@ -3518,6 +3543,12 @@ impl World {
             .fold_suspend_digest(&mut |word| ownership.update(&word.to_le_bytes()));
         self.actors
             .fold_attachment_order_digest(&mut |bytes| ownership.update(bytes));
+        if self.map.environment != background_environment::BackgroundEnvironment::default() {
+            ownership.update(b"background-environment-v1\0");
+            self.map
+                .environment
+                .fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
+        }
         ownership.update(b"background-global-owners-v1\0");
         ownership.update(b"background-position-vibration-v1\0");
         self.map
@@ -3534,6 +3565,11 @@ impl World {
         }
         for resource in &self.map.ready_maps {
             ownership.update(&resource.serial.to_le_bytes());
+        }
+        if !self.script_environment.is_pristine() {
+            ownership.update(b"native-script-scene-environment-v1\0");
+            self.script_environment
+                .fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
         }
         let snapshot_digest = ownership.finish_hex();
         use std::sync::{
@@ -5165,6 +5201,7 @@ impl World {
         );
 
         self.map.auto_rate.run(sync);
+        self.run_background_environment(assets)?;
         Ok(())
     }
 
@@ -6515,7 +6552,7 @@ impl World {
                 event_value,
                 ..
             } => {
-                let write = self.world_clock_command(request, event_value);
+                let write = self.world_clock_command(request, event_value)?;
                 if let (Some(values), Some((id, value))) = (script_values.as_deref_mut(), write) {
                     values.set(id, value);
                 } else if let Some(write) = write
@@ -7079,6 +7116,7 @@ impl World {
             if slot == 0 {
                 if result != 1 {
                     self.map.animation.detach();
+                    self.map.environment.detach_primary();
                     self.map.object_animation.clear();
                     self.camera_system.reset_scene_objects();
                 }
@@ -8518,6 +8556,9 @@ impl World {
         script_values: Option<&crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<()> {
         let _ = origin;
+        if command.opcode == 0x59 && command.argument >> 4 == 15 {
+            return self.ambient_colour_command(command);
+        }
         let opcode = command.opcode;
         let mut decoded = Vec::new();
         let requests = match decode_camera_command(command, &mut decoded) {
@@ -15095,6 +15136,9 @@ impl ScriptHost for WorldHost<'_> {
                     (u32::from(actor.kick_contact) << 2)
                         | (u32::from(actor.event_leave_hold) << 3)
                         | (u32::from(actor.reaction_disabled) << 4)
+                        // CharaParaCode_0242886D4 reads Character+0C.
+                        // Escape's bit11 gates item8's authored4099 effect.
+                        | (actor.fall_character_bits & 0x800)
                 });
             return Some(status);
         }

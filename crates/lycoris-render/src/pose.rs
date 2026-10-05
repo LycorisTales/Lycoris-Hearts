@@ -524,6 +524,47 @@ impl ScenePose {
         Ok(())
     }
 
+    /// USA1CE910: each object's +200 is multiplied by its parent's inherited
+    /// value only when +20C bit0x200 is set. CreateTree copies source +14 to
+    /// +20C (23BC28/23BE50); runtime-root +200 starts at one (1CF0A4).
+    pub(crate) fn inherited_visibilities(&self, tree: &ssf::Tree<'_>) -> io::Result<Vec<f32>> {
+        let hierarchy = tree.hierarchy()?;
+        let mut parents = hierarchy.parents;
+        let linked = self.nodes.iter().any(|node| node.link_parent.is_some());
+        if linked {
+            for (node, value) in self.nodes.iter().enumerate() {
+                if let Some(parent) = value.link_parent {
+                    if node >= parents.len() || parent >= parents.len() {
+                        return Err(invalid("linked visibility parent outside FSS tree"));
+                    }
+                    parents[node] = Some(parent);
+                }
+            }
+        }
+        let order = if linked {
+            linked_hierarchy_order(&parents)?
+        } else {
+            hierarchy.order
+        };
+        let mut values = vec![1.0; tree.nodes.len()];
+        for index in order {
+            let node = &tree.nodes[index];
+            let local = match self.node(index).visibility {
+                Some(value) => value,
+                None if matches!((node.category(), node.node_type()), (0 | 2, 1 | 8 | 9)) => {
+                    node.floats::<1>(0x20)?[0]
+                }
+                None => 1.0,
+            };
+            values[index] = if node.authored_render_flags()? & 0x200 != 0 {
+                local * parents[index].map_or(1.0, |parent| values[parent])
+            } else {
+                local
+            };
+        }
+        Ok(values)
+    }
+
     pub fn set_node_visibilities<I>(&mut self, count: usize, values: I) -> io::Result<()>
     where
         I: IntoIterator<Item = (u32, f32)>,
@@ -2503,6 +2544,38 @@ impl ScenePose {
     /// How many nodes this pose covers. Zero is [`ScenePose::stored`].
     pub fn node_count(&self) -> usize {
         self.nodes.len()
+    }
+
+    /// Paint identity including GetInheritVisibility branch outcomes. The
+    /// source tree is fixed by the package cache key; binary writes already
+    /// have distinct local identities, so only fractional visibility or
+    /// runtime parent links require the extra hierarchy walk.
+    pub fn paint_identity_with_visibility(
+        &self,
+        segments: &[lycoris_formats::chain::Segment<'_>],
+    ) -> io::Result<u64> {
+        let mut hash = self.paint_identity();
+        if !self.nodes.iter().any(|node| {
+            node.link_parent.is_some()
+                || node
+                    .visibility
+                    .is_some_and(|value| value != 0.0 && value != 1.0)
+        }) {
+            return Ok(hash);
+        }
+        for segment in segments
+            .iter()
+            .filter(|segment| segment.magic == *b"FSS\0" && self.applies_to(segment.offset))
+        {
+            let tree = ssf::parse(segment, 65536, 65536)?;
+            for (node, visibility) in tree.nodes.iter().zip(self.inherited_visibilities(&tree)?) {
+                if matches!(node.category(), 0 | 2) && node.node_type() == 1 {
+                    hash ^= u64::from(visibility < VISIBILITY_THRESHOLD);
+                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+        }
+        Ok(hash)
     }
 
     pub fn paint_identity(&self) -> u64 {

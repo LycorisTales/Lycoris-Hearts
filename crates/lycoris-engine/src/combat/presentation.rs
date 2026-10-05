@@ -1862,9 +1862,10 @@ impl BattleDamageNumber {
                             0x8030_A28A,
                             0x80A2_8264,
                         ][usize::from(request.style)];
-                        let mut colors = primitive.colours.unwrap_or([0x8080_8080; 4]);
-                        colors[0] = color;
-                        primitive.colours = Some(colors);
+                        // SetData3E4DA4 allocates flat CSpriteG objects:
+                        // SetColor(0)3E500C changes the single RGBA emitted
+                        // by SetSprite310F58. Our quad carries four corners.
+                        primitive.colours = Some([color; 4]);
                     }
                 }
                 count += 1;

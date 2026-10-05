@@ -493,7 +493,20 @@ impl BgmWorkState {
     }
     pub fn digest(&self) -> [u8; 32] {
         let mut sha = Sha256::new();
-        self.fold_digest(&mut |word| sha.update(&word.to_le_bytes()));
+        // Keep the canonical fresh traversal, including every native sound
+        // checkpoint word, while sending SHA complete blocks instead of one
+        // four-byte update per word. The byte stream and its order are exact.
+        let mut block = [0u8; 64];
+        let mut used = 0;
+        self.fold_digest(&mut |word| {
+            block[used..used + 4].copy_from_slice(&word.to_le_bytes());
+            used += 4;
+            if used == block.len() {
+                sha.update(&block);
+                used = 0;
+            }
+        });
+        sha.update(&block[..used]);
         sha.finish()
     }
     pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
@@ -1491,3 +1504,7 @@ fn hex(value: [u8; 32]) -> String {
 #[cfg(test)]
 #[path = "../tests/unit/bgm_source/ring_cache_bound.rs"]
 mod ring_cache_bound_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/bgm_source/digest_batching.rs"]
+mod digest_batching_tests;

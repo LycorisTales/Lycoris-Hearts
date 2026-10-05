@@ -788,6 +788,7 @@ impl SpotCoefficients {
 /// Static authored evaluation, including forward target references. This is not
 /// the engine's animated dirty-object scheduler. Cyclic constraints require
 /// runtime state and are explicitly unsupported here.
+#[track_caller]
 pub fn evaluate_tree(
     tree: &Tree<'_>,
     segments: &[Segment<'_>],
@@ -800,6 +801,7 @@ pub fn evaluate_tree(
     })
 }
 
+#[track_caller]
 pub fn evaluate_tree_with<F>(
     tree: &Tree<'_>,
     segments: &[Segment<'_>],
@@ -814,6 +816,7 @@ where
         lycoris_formats::ssf::TransformChannels,
     ) -> (lycoris_formats::ssf::TransformChannels, Option<f32>),
 {
+    let evaluation_caller = std::panic::Location::caller();
     let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
     if tree.nodes.len() > max_nodes {
         return Err(invalid("light hierarchy node budget exceeded"));
@@ -935,8 +938,23 @@ where
                     transform.local.rotation =
                         crate::camera::loaded_rotation(transform.local.rotation)?;
                 }
+                let node_context = |error: io::Error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!(
+                            "{error}; light_tree_caller={evaluation_caller}; node={index} node_offset={:#x} category={} type={} name={:?} parent={:?}; loaded_local={loaded_local:?} loaded_scale_bits={:08x?}; posed_local={posed_local:?} posed_scale_bits={:08x?}; posed_roll={posed_roll:?}",
+                            node.offset,
+                            node.category(),
+                            node.node_type(),
+                            node.name.map(String::from_utf8_lossy),
+                            hierarchy.parents[index],
+                            loaded_local.scale.map(f32::to_bits),
+                            posed_local.scale.map(f32::to_bits),
+                        ),
+                    )
+                };
                 result[index] = Some(if bindings[index].is_some() {
-                    transform.prepare(target)?
+                    transform.prepare(target).map_err(&node_context)?
                 } else {
                     let mut matrices = crate::transform::compose_node(
                         transform.local,
@@ -944,7 +962,8 @@ where
                         parent_base.as_ref(),
                         transform.authored_flags,
                         mode,
-                    )?;
+                    )
+                    .map_err(node_context)?;
                     if camera_bindings[index].is_some()
                         && let Some((position, roll)) = target
                     {

@@ -553,3 +553,332 @@ fn escape_effect_retains_live_interpreter_for_party_follower_exit_and_native_ran
         }
     }
 }
+
+#[test]
+fn flee_ball_boss_permission_refusal_preserves_control_movement_and_rng() {
+    use crate::{
+        combat::{
+            finish::FinishCondition, movement::MovementRequest, runtime::BattleRuntime,
+            setup::BattleSetup,
+        },
+        flags::EventFlags,
+    };
+    let mut world = world();
+    effect_field_actors(&mut world);
+    world.battle.character_mut(id(1)).unwrap().team = 0;
+    world.battle.plugins.get_mut(&id(1)).unwrap().ids[0] = 0x101;
+    world.battle.plugins.get_mut(&id(2)).unwrap().ids[0] = 0x102;
+    world
+        .battle_start_movement(
+            id(1),
+            MovementRequest::Direction {
+                mode: -1,
+                magnitude: 1.0,
+                yaw: 2.0,
+                flags: 1,
+            },
+        )
+        .unwrap();
+    let movement = world.battle.plugins[&id(1)].movement.clone();
+    // Actual USA event416/25 (map733/EtherealQueen): code12 only.
+    // Native3BFD78 adds teamFE dead/escaped; +40 for team0 stays zero.
+    let mut setup = BattleSetup::default();
+    setup.settings.finish = [
+        FinishCondition::new(12, 0),
+        FinishCondition::default(),
+        FinishCondition::default(),
+    ];
+    world.battle.runtime = Some(BattleRuntime::test_with_initialized_finish(setup, true));
+    assert_eq!(
+        world
+            .battle
+            .runtime
+            .as_ref()
+            .unwrap()
+            .finish()
+            .unwrap()
+            .escape_enabled(),
+        [false, true, true, true]
+    );
+    let mut interpreter = Interpreter::new(
+        EventFlags::from_words([0; 256]),
+        EngineRandom::from_seed(123),
+    );
+    let random = interpreter.random.clone();
+    world
+        .battle
+        .progression
+        .pending_effects
+        .push(EffectCommand::Escape { target: id(1) });
+    world
+        .battle_flush_effects_with_scripts(&mut NoAssets, &mut interpreter)
+        .unwrap();
+    assert_eq!(interpreter.random, random);
+    assert_eq!(world.battle.plugins[&id(1)].ids[0], 0x101);
+    assert_eq!(world.battle.plugins[&id(2)].ids[0], 0x102);
+    assert_eq!(world.battle.plugins[&id(1)].movement, movement);
+    assert!(
+        world
+            .battle
+            .plugins
+            .values()
+            .all(|plugin| plugin.escape.is_none())
+    );
+    assert!(
+        world
+            .battle
+            .characters
+            .iter()
+            .all(|character| !character.escaped)
+    );
+}
+
+mod captured_volty_hit {
+    use super::*;
+    use crate::combat::{
+        collision::{HitFacts, HitRequest, resolve_hit},
+        damage::{DamageAttack, DamageStats},
+    };
+    fn actor(index: u16) -> ActorId {
+        ActorId {
+            index,
+            generation: 1,
+        }
+    }
+    fn character(index: u16, number: u32, team: u8) -> BattleCharacter {
+        let mut result = BattleCharacter::new(
+            actor(index),
+            BattleOrder {
+                character: number,
+                instance: 0,
+                stand: 0,
+                placement_a: 0,
+                placement_b: 0,
+                placement_c: 0,
+                flags: OrderFlags(0),
+            },
+            CharacterParameters {
+                hp: 1000,
+                hp_max: 1000,
+                damage: DamageStats {
+                    level: 10,
+                    attack: 100,
+                    defence: 100,
+                    ..DamageStats::default()
+                },
+                volty: 0,
+                ailment: 0,
+            },
+            ActionState::new(false, [0, 1, 2, 3, 4], 4),
+        )
+        .unwrap();
+        result.team = team;
+        result.attach_status = 4;
+        result.collision.on_ground = true;
+        result.collision.hurt_enabled = true;
+        result
+    }
+    fn words(draws: &[u32]) -> EngineRandom {
+        let mut table = [0; crate::rng::TABLE_WORDS];
+        table[2..2 + draws.len()].copy_from_slice(draws);
+        EngineRandom::from_state(table, 1).unwrap()
+    }
+    struct ObservedHitEffects<'a> {
+        inner: BattleHitEffectHost<'a>,
+        seen: Vec<(u32, Option<ActorId>, ActorId, ActorId)>,
+    }
+    impl HitEffects for ObservedHitEffects<'_> {
+        fn execute(
+            &mut self,
+            request: HitEffectRequest,
+            characters: &mut [BattleCharacter],
+            random: &mut EngineRandom,
+        ) -> io::Result<u32> {
+            self.seen.push((
+                request.effect.id,
+                request.owner,
+                request.attacker,
+                request.victim,
+            ));
+            self.inner.execute(request, characters, random)
+        }
+    }
+    #[test]
+    fn captured_4256_hit_with_zero_defence_completes_volty_gain_after_enemy_ko() -> io::Result<()> {
+        // S1 diagnostic tick 898: shot 4256/1 -> enemy 1020/2, power 0.6, flags 128,
+        // Status2 defence 0 at victim reward. This isolated test uses the captured
+        // attack/stats and the already-produced zero-defence state; it does not
+        // reconstruct the earlier effect/RNG history of the recorded battle.
+        for (revision, gauge, carry_bits) in [(0, 100, 0), (50, 0, 0x4e7f_fffe), (-100, 50, 0)] {
+            let mut effect_world = world();
+            let template = effect_world.battle.parameters.get(&id(1)).unwrap().clone();
+            let mut owner = character(1, 238, 0);
+            owner.actor.generation = 3;
+            owner.volty.set(50);
+            owner.owned_volty = owner.volty;
+            let mut shot = character(4, 4256, 0);
+            shot.actor.generation = 5;
+            shot.order.instance = 1;
+            shot.order.placement_a = -2;
+            shot.order.placement_c = 1;
+            shot.owner = Some(owner.actor);
+            shot.status_reference = Some(owner.actor);
+            shot.volty_reference = Some(owner.actor);
+            shot.hp = 1;
+            shot.hp_max = 1;
+            shot.hp_writable = false;
+            shot.damage_stats = DamageStats {
+                level: 77,
+                luck: 355,
+                avoidance: 288,
+                attack: 323,
+                defence: 476,
+                dexterous: 45,
+                equipment_element: 0,
+                defence_element: 0,
+            };
+            owner.damage_stats = shot.damage_stats;
+            shot.position = [399.89655, -129.24222, -381.11572];
+            let mut victim = character(5, 1020, 1);
+            victim.actor.generation = 3;
+            victim.order.instance = 2;
+            victim.order.stand = 161;
+            victim.order.placement_b = 20;
+            victim.order.flags = OrderFlags(1);
+            victim.hp = 29;
+            victim.hp_max = 29;
+            victim.damage_stats = DamageStats {
+                level: 2,
+                luck: 42,
+                avoidance: 32,
+                attack: 27,
+                defence: 0,
+                dexterous: 5,
+                equipment_element: 0,
+                defence_element: 0,
+            };
+            victim.position = [407.02515, -84.333275, -339.6179];
+            victim.volty.set(50);
+            victim.owned_volty = victim.volty;
+            victim.revisions.volty_up = revision;
+            let hit = HitRequest {
+                attacker: shot.actor,
+                victim: victim.actor,
+                attack: RuntimeAttack {
+                    damage: DamageAttack {
+                        power: 0.6,
+                        damage_type: 1,
+                        flags: 128,
+                        element: 0,
+                        attack_class: 0,
+                    },
+                    collision_attribute: 4,
+                    target_filter: 3,
+                    stop_range: 550.0,
+                    reach: 0.1,
+                    launch_angle: -0.5235988,
+                    attack_angle: 0.0,
+                    knockback: 20.0,
+                    rehit_lock: f32::MAX,
+                    hit_stop: 3.0,
+                    hit_sound: 64,
+                    hit_effect_character: 4001,
+                    hit_effect_number: 1,
+                    script: 0,
+                    runtime_set_flag: 0,
+                    add_effects: vec![
+                        ApcAddEffect {
+                            id: 5,
+                            value: 2.0f32.to_bits(),
+                        },
+                        ApcAddEffect {
+                            id: 9,
+                            value: 3.0f32.to_bits(),
+                        },
+                    ],
+                },
+                point: [402.00812, -123.461105, -368.8236],
+                volty_index: None,
+                equipment_effects: Vec::new(),
+            };
+            let mut rows = vec![owner, shot, victim];
+            // Supply the same production effect manager/parameter owner used by
+            // collision. The all-zero unit RNG legitimately rejects both ailment
+            // attempts (shot luck 44 minus victim resistance 5 < 91); it does not
+            // reconstruct the recorded battle's earlier zero-defence producer.
+            effect_world.battle.parameters.clear();
+            let mut revision_stage = EffectRevisionStage::default();
+            for row in &rows {
+                let mut parameter = template.clone();
+                parameter.persistent_person = None;
+                parameter.is_enemy = row.order.character >= 1000;
+                parameter.life[0x25] = row.damage_stats.level;
+                for (at, value) in [(0, row.hp), (4, row.hp_max), (12, row.hp_max)] {
+                    parameter.life[at..at + 4].copy_from_slice(&(value as i32).to_le_bytes());
+                }
+                parameter.core = CoreStats {
+                    attack: row.damage_stats.attack,
+                    defence: row.damage_stats.defence,
+                    avoidance: row.damage_stats.avoidance,
+                    luck: row.damage_stats.luck,
+                };
+                parameter.status2 = Status2::calculate(
+                    parameter.core,
+                    parameter.equipment_stats,
+                    row.damage_stats.defence == 0,
+                );
+                effect_world.battle.parameters.insert(row.actor, parameter);
+                effect_world.battle.progression.attached.insert(row.actor);
+                let reference = row.status_reference.unwrap_or(row.actor);
+                revision_stage.references.insert(row.actor, reference);
+                revision_stage.values.insert(reference, row.revisions);
+            }
+            let tables = effect_world.battle.tables.clone().unwrap();
+            let item_table = ItemParameters::parse(&tables.item_parameters, 1024)?;
+            let mut effects = ObservedHitEffects {
+                inner: BattleHitEffectHost {
+                    manager: &mut effect_world.battle.effects,
+                    parameters: &mut effect_world.battle.parameters,
+                    acquisition: &mut effect_world.battle.acquisition,
+                    progression: &mut effect_world.battle.progression,
+                    seed: &mut effect_world.session_seed,
+                    frame: EffectFrame {
+                        battle_clock: 898.0,
+                        world_clock: 0,
+                        in_battle: true,
+                        battle_running: true,
+                        during_setup: false,
+                    },
+                    battle_lookup_ready: true,
+                    personal_effects_owned: false,
+                    hero: 1,
+                    item_table: &item_table,
+                    revision_stage: &mut revision_stage,
+                },
+                seen: Vec::new(),
+            };
+            let result = resolve_hit(
+                &mut rows,
+                &hit,
+                HitFacts::default(),
+                &mut words(&[0; 12]),
+                &mut effects,
+            )?;
+            assert_eq!(
+                effects.seen,
+                [5, 9].map(|effect| (effect, Some(rows[0].actor), hit.attacker, hit.victim))
+            );
+            assert_eq!(result.effect_flags & 8, 0);
+            assert!(result.damage > 29);
+            assert!(result.died);
+            assert_eq!((rows[2].hp, rows[2].ailment), (0, 10));
+            assert_eq!(rows[2].damage_stats.defence, 0);
+            assert_eq!(rows[2].volty.value, gauge);
+            assert_eq!(rows[2].volty.carry.to_bits(), carry_bits);
+            assert_eq!(rows[1].volty, rows[0].volty);
+            assert!(rows[0].volty.value > 50);
+            assert_eq!(rows[2].last_damage.unwrap().other, hit.attacker);
+        }
+        Ok(())
+    }
+}

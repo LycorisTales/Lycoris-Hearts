@@ -615,6 +615,9 @@ impl AccuracyFaultSender {
 
 /// Asset admission is host preparation, never an engine trigger or script input.
 enum WorkerCommand {
+    RetainTitleSound {
+        reply: SyncSender<Result<Option<crate::bgm_bridge::RetainedTitleSound>, String>>,
+    },
     AccuracyFault {
         epoch: u64,
         fault: lycoris_engine::accuracy::UnsupportedBehavior,
@@ -1196,6 +1199,26 @@ impl SimulationWorker {
         self.epoch.load(Ordering::Acquire)
     }
 
+    /// Transfer native sound at a completed boundary and join its old producer.
+    pub(crate) fn take_title_sound(
+        &mut self,
+    ) -> io::Result<Option<crate::bgm_bridge::RetainedTitleSound>> {
+        let (reply, received) = sync_channel(1);
+        self.commands
+            .send(WorkerCommand::RetainTitleSound { reply })
+            .map_err(|_| io::Error::other("title sound producer is no longer available"))?;
+        let result = received
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|error| io::Error::other(format!("title sound handoff failed: {error}")))?
+            .map_err(io::Error::other)?;
+        if let Some(thread) = self.thread.take() {
+            thread
+                .join()
+                .map_err(|_| io::Error::other("title sound producer panicked"))?;
+        }
+        Ok(result)
+    }
+
     /// Stop the worker and join it. Called by `Drop` too, so a session's
     /// resources are released exactly once at a deterministic point.
     pub fn shutdown(&mut self) {
@@ -1221,6 +1244,8 @@ impl Drop for SimulationWorker {
 /// audio takes: nothing is published and no seek is mirrored.
 #[derive(Clone, Debug, Default)]
 pub struct AudioAttachment {
+    /// Only a retained native title/menu lifecycle may translate legacy title records.
+    pub(crate) retained_title_sound: Option<crate::bgm_bridge::RetainedTitleSound>,
     /// Takes one `TickSnapshot::audio` per Run.
     pub sender: Option<SessionPublicationSender>,
     /// Flushes the adapter and re-primes the service under a new generation.
@@ -1390,7 +1415,63 @@ impl Worker {
         });
     }
 
+    fn retain_title_sound(&mut self) -> io::Result<Option<crate::bgm_bridge::RetainedTitleSound>> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| io::Error::other("no title session owns this sound handoff"))?;
+        if session.world().map.displayed != Some(u32::from(lycoris_engine::boot::TITLE_MAP))
+            || self.strict_paused
+            || self.audio_lifecycle_fault.is_some()
+        {
+            return Err(io::Error::other(
+                "sound retention requires a healthy completed title",
+            ));
+        }
+        let clock = session.world().map.world_clock.current() as u32;
+        self.playing = false;
+        self.step_budget = 0;
+        self.resume_bgm_host()?;
+        if let Some(owner) = self.audio.retained_title_sound.clone() {
+            owner.set_driver_activity(true, false)?;
+            owner.set_paused(false)?;
+            // The menu now owns continuous sound; release must not stop it.
+            self.audio.retained_title_sound = None;
+            return Ok(Some(owner));
+        }
+        self.bgm
+            .take()
+            .map(|bgm| crate::bgm_bridge::RetainedTitleSound::new(bgm, clock))
+            .transpose()
+    }
+
+    fn update_bgm_host_activity(&self) -> io::Result<()> {
+        let running = self.playing
+            && self.fast_forward_remaining() == 0
+            && !self.strict_paused
+            && !self.bgm_frozen_for_host;
+        let held = !self.strict_paused
+            && !self.bgm_frozen_for_host
+            && (self.settings_pending()
+                || self.awaiting_transition_picture.is_some()
+                || (self.mailbox.ordered()
+                    && !self
+                        .mailbox
+                        .has_capacity_in_epoch(self.epoch.load(Ordering::Acquire))));
+        if let Some(bgm) = &self.bgm {
+            bgm.set_running(running);
+            bgm.set_held(held);
+        }
+        if let Some(owner) = &self.audio.retained_title_sound {
+            owner.set_driver_activity(running, held)?;
+        }
+        Ok(())
+    }
+
     fn freeze_bgm_host(&mut self) -> io::Result<()> {
+        if let Some(owner) = &self.audio.retained_title_sound {
+            owner.set_paused(true)?;
+        }
         self.mute_motor_publication();
         if let Some(bgm) = &self.bgm {
             bgm.set_running(false);
@@ -1404,6 +1485,9 @@ impl Worker {
     }
 
     fn resume_bgm_host(&mut self) -> io::Result<()> {
+        if let Some(owner) = &self.audio.retained_title_sound {
+            owner.set_paused(false)?;
+        }
         if self.bgm_frozen_for_host {
             if let Some(session) = &self.session {
                 session.resume_bgm_after_export()?;
@@ -1793,6 +1877,12 @@ impl Worker {
                         let _ = reply.try_send(result);
                         true
                     }
+                    WorkerCommand::RetainTitleSound { reply } => {
+                        let result = self.retain_title_sound();
+                        let transferred = result.is_ok();
+                        let _ = reply.try_send(result.map_err(|error| error.to_string()));
+                        !transferred
+                    }
                     WorkerCommand::SettingsMusic { epoch, reply } => {
                         let _ = reply.try_send(self.settings_music(epoch));
                         true
@@ -1857,23 +1947,8 @@ impl Worker {
             if let Some(error) = self.bgm.as_ref().and_then(NativeBgm::take_error) {
                 self.apply_bgm_source_fault(error);
             }
-            if let Some(bgm) = &self.bgm {
-                bgm.set_running(
-                    self.playing
-                        && self.fast_forward_remaining() == 0
-                        && !self.strict_paused
-                        && !self.bgm_frozen_for_host,
-                );
-                bgm.set_held(
-                    !self.strict_paused
-                        && !self.bgm_frozen_for_host
-                        && (self.settings_pending()
-                            || self.awaiting_transition_picture.is_some()
-                            || (self.mailbox.ordered()
-                                && !self
-                                    .mailbox
-                                    .has_capacity_in_epoch(self.epoch.load(Ordering::Acquire)))),
-                );
+            if let Err(error) = self.update_bgm_host_activity() {
+                self.apply_bgm_source_fault(error);
             }
             if !self.strict_paused
                 && let Some(fault) = self
@@ -2110,6 +2185,17 @@ impl Worker {
             && let Err(error) = session.submit_movie_feedback(feedback)
         {
             eprintln!("movie feedback refused: {error}");
+        }
+        // Feedback is a possible live branch input. Latch it before deciding
+        // whether this Run reuses a recorded sound observation.
+        if let Some(owner) = self.audio.retained_title_sound.as_ref() {
+            let observation = owner
+                .port()
+                .and_then(|port| session.observe_retained_title_sound(port.as_ref()));
+            if let Err(error) = observation {
+                self.apply_bgm_source_fault(error);
+                return false;
+            }
         }
 
         let started = Instant::now();
@@ -2505,7 +2591,21 @@ impl Worker {
         {
             audio_refused = Some(format!("native BGM predecessor fence failed: {error}"));
         }
-        if let Some(sender) = self.audio.sender.as_ref()
+        if let Some(owner) = &self.audio.retained_title_sound {
+            let published = (|| -> io::Result<()> {
+                let port = owner.port()?;
+                let prepared = session.prepare_retained_title_music(port.as_ref())?;
+                owner.publish(
+                    &outcome.audio,
+                    session.world().map.displayed,
+                    prepared,
+                    Some(session.world().map.world_clock.current() as u32),
+                )
+            })();
+            if let Err(error) = published {
+                audio_refused = Some(error.to_string());
+            }
+        } else if let Some(sender) = self.audio.sender.as_ref()
             && let Err(error) =
                 sender.publish_with_map(&outcome.audio, session.world().map.displayed)
         {
@@ -2515,6 +2615,10 @@ impl Worker {
             bgm.finish_publication();
         }
         if let Some(message) = audio_refused {
+            if self.audio.retained_title_sound.is_some() {
+                self.apply_bgm_source_fault(io::Error::other(message));
+                return false;
+            }
             self.note(format!("audio publication refused: {message}"));
         }
         if finished
@@ -3687,6 +3791,11 @@ impl Worker {
 
     fn release(&mut self) {
         self.retire_motor_commit();
+        if let Some(owner) = &self.audio.retained_title_sound
+            && let Err(error) = owner.set_driver_activity(false, false)
+        {
+            self.note(format!("retained sound release failed: {error}"));
+        }
         // Join the independent host driver before invalidating its session cut.
         self.bgm.take();
         self.bgm_frozen_for_host = false;
@@ -3786,6 +3895,12 @@ impl Worker {
             audio.pause();
         }
         let result = (|| -> Result<ReplayTranscript, String> {
+            if let Some(owner) = &self.audio.retained_title_sound {
+                owner
+                    .set_driver_activity(false, false)
+                    .map_err(|error| error.to_string())?;
+                owner.set_paused(true).map_err(|error| error.to_string())?;
+            }
             let session = self
                 .session
                 .as_mut()
@@ -3855,7 +3970,7 @@ impl Worker {
             self.note(format!("state capture failed: {message}"));
         }
         let _ = reply.try_send(result);
-        self.bgm_frozen_for_host = self.bgm.is_some();
+        self.bgm_frozen_for_host = self.bgm.is_some() || self.audio.retained_title_sound.is_some();
     }
 
     fn capture_session_result(&self) {

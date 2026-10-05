@@ -438,4 +438,106 @@ mod tests {
         assert_eq!(gauge_width(280, u32::MAX, u32::MAX).unwrap(), Some(280));
         assert!(gauge_width(280, 1, 0).is_err());
     }
+
+    #[test]
+    #[ignore = "requires original USA LYCORIS_GAME_PATH; numeric PAF through battle overlay"]
+    fn real_damage_styles_emit_flat_palette_and_preserve_authored_shadows() -> io::Result<()> {
+        use lycoris_engine::{
+            actors::ActorId,
+            combat::presentation::{BattleDamageNumber, BattleDamageRequest},
+        };
+        let path = std::env::var_os("LYCORIS_GAME_PATH")
+            .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH required"))?;
+        let source = lycoris_formats::source::open_source(
+            std::path::Path::new(&path),
+            lycoris_formats::source::DEFAULT_READ_LIMIT,
+        )?;
+        let archive = paf::read_archive(source.as_ref(), 4, 32 * 1024 * 1024)?
+            .ok_or_else(|| io::Error::other("battle PAF4 missing"))?;
+        let numeric = Arc::new(
+            archive
+                .member(0xa, &Default::default())?
+                .ok_or_else(|| io::Error::other("numeric PAF A missing"))?,
+        );
+        assert_eq!((numeric.duration, numeric.primitive_count), (31, 8));
+        let initial = numeric.evaluate(0.0, [0; 2]);
+        assert_eq!(initial.primitives[0].colours, Some([0x8080_8080; 4]));
+        assert_eq!(initial.primitives[1].colours, Some([0x281e_4605; 4]));
+        let binding = initial.primitives[0].page().unwrap().binding(paf::PSMT8H);
+        for (style, colour) in [
+            0x8080_8080,
+            0x8023_46af,
+            0x808c_8c8c,
+            0x8030_a28a,
+            0x80a2_8264,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let request = BattleDamageRequest {
+                actor: ActorId {
+                    index: 1,
+                    generation: 1,
+                },
+                value: 1234,
+                style: style as u8,
+                delay: 0.0,
+                capture_time: -1.0,
+            };
+            // Play samples timestamp zero, then native BaseRun advances by
+            // the live sync. Zero sync would finish this one-shot handle at
+            // the lower boundary (USA309A24..30) before our first advance.
+            let mut number = BattleDamageNumber::new(request, numeric.clone(), 1.0)?;
+            let (mut frame, mut images) = page_fixture(0x18, binding)?;
+            for tick in 0..numeric.duration {
+                assert!(!number.window.idle(), "style={style} tick={tick}");
+                frame.primitives = vec![number.frame()];
+                let mut items = Vec::new();
+                draw(&mut items, &mut images, &frame, DisplayMode::FourThree)?;
+                assert_eq!(items.len(), 8, "style={style} tick={tick}");
+                let authored = numeric.evaluate(f32::from(tick), [0; 2]);
+                for (index, item) in items.iter().enumerate() {
+                    let source_colour = authored.primitives[index].colours.unwrap()[0];
+                    let expected = if index % 2 == 0 {
+                        (source_colour & 0xff00_0000) | (colour & 0x00ff_ffff)
+                    } else {
+                        source_colour
+                    };
+                    assert_eq!(
+                        item.corners,
+                        [expected; 4],
+                        "flat CSpriteG style={style} tick={tick} object={}",
+                        index + 1
+                    );
+                }
+                number.window.run(1.0);
+            }
+            assert!(
+                number.window.idle(),
+                "numeric PAF completes its one-shot cycle"
+            );
+        }
+        let miss = Arc::new(
+            archive
+                .member(0xc, &Default::default())?
+                .ok_or_else(|| io::Error::other("MISS PAF C missing"))?,
+        );
+        let request = BattleDamageRequest {
+            actor: ActorId {
+                index: 1,
+                generation: 1,
+            },
+            value: -1,
+            style: 4,
+            delay: 0.0,
+            capture_time: -1.0,
+        };
+        let number = BattleDamageNumber::new(request, miss.clone(), 1.0)?;
+        assert_eq!(
+            number.window.primitives()[0].colours,
+            miss.evaluate(0.0, [0; 2]).primitives[0].colours,
+            "MISS keeps source colours instead of numeric style"
+        );
+        Ok(())
+    }
 }

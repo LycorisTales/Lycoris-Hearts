@@ -168,6 +168,7 @@ pub(crate) fn setting_map_with_init_suppressed(
         world.delete_background_data(0)?;
         world.map.displayed = None;
         world.map.animation.detach();
+        world.map.environment.detach_primary();
         world.map.object_animation.clear();
         world.emit(super::SessionEvent::MapReleased {
             tick: world.tick,
@@ -195,6 +196,10 @@ pub(crate) fn setting_map_with_init_suppressed(
         world.attach_map_sound_bank(assets, resource.map, new_tree)?;
     }
     world.attach_background_global_primary(assets, true)?;
+    if let Some(resource) = world.map.slots.slots()[0].resource {
+        let source = assets.prepared_background_environment(resource.map)?;
+        world.map.environment.attach(resource, source, new_tree);
+    }
     let map = world
         .map
         .slots
@@ -432,6 +437,7 @@ pub(crate) fn process_with_scripts(
                 }
 
                 world.map.animation.detach();
+                world.map.environment.detach_primary();
                 world.map.object_animation.clear();
                 advance(world);
             }
@@ -488,6 +494,8 @@ pub(crate) fn process_with_scripts(
                         )?;
                     world.attach_map_sound_bank(assets, resource.map, new_tree)?;
                     world.attach_background_global_primary(assets, false)?;
+                    let source = assets.prepared_background_environment(resource.map)?;
+                    world.map.environment.attach(resource, source, new_tree);
                     world.bind_field_landscape_resource(assets, resource)?;
                 }
                 world.note_once(

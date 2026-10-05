@@ -35,21 +35,19 @@ impl VoltyGauge {
                 "non-finite Volty addition",
             ));
         }
-        let value = if value > 0.0 {
-            value + self.carry
+        let positive = value > 0.0;
+        let value = if positive {
+            crate::camera_runtime::r5900::add(value, self.carry)
         } else {
             value
         };
-        if !(-2_147_483_648.0..2_147_483_648.0).contains(&value) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Volty addition exceeds native integer range",
-            ));
-        }
-        let whole = value as i32;
-        self.value = (i64::from(self.value) + i64::from(whole)).clamp(0, 100) as u8;
-        if value > 0.0 {
-            self.carry = value - whole as f32;
+        // CVT.W.S saturates before ADDU32 at 3ADEF4..3ADF00. A large
+        // positive gain can therefore wrap the signed sum before the gauge
+        // clamp. The same sequence is used for nonpositive input at 3ADF54.
+        let whole = volty_integer(value)?;
+        self.value = i32::from(self.value).wrapping_add(whole).clamp(0, 100) as u8;
+        if positive {
+            self.carry = crate::camera_runtime::r5900::sub(value, volty_float(whole));
         }
         Ok(())
     }
@@ -59,6 +57,30 @@ impl VoltyGauge {
         } else {
             f32::from(self.value) / 100.0
         }
+    }
+}
+
+/// EE CVT.W.S in the qualified Volty arithmetic chain (39D384/39D43C,
+/// 3ADEF4/3ADF54). Finite overflow saturates to the signed endpoint. Host
+/// nonfinite values still indicate an unsupported upstream arithmetic path.
+pub(super) fn volty_integer(value: f32) -> io::Result<i32> {
+    if !value.is_finite() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "non-finite Volty integer conversion",
+        ));
+    }
+    Ok(value as i32)
+}
+
+/// EE CVT.S.W at 39D38C/39D444/3ADF40 discards low significand bits.
+/// In particular INT_MAX becomes 0x4EFFFFFF, not the host cast's 2^31.
+pub(super) fn volty_float(word: i32) -> f32 {
+    let converted = word as f32;
+    if f64::from(converted).abs() > f64::from(word).abs() {
+        f32::from_bits(converted.to_bits() - 1)
+    } else {
+        converted
     }
 }
 

@@ -1377,3 +1377,6 @@ fn deferred_readydata_exact_source_single_owner_and_clone_bounds() -> io::Result
     );
     Ok(())
 }
+
+#[path = "bank_identity_tests.rs"]
+mod bank_identity_tests;

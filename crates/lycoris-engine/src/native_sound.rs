@@ -153,8 +153,113 @@ pub struct NativeVocalBank {
     pub programs: Arc<[u16]>,
 }
 
+// Admission metadata is public and must be checked on every use. Only the
+// actual SHA of one immutable allocation is reusable. A strong Arc pins both
+// its identity and bytes; Arc::make_mut must detach before changing them.
+// This process-local cache is not sound work and never enters a checkpoint.
+const BANK_HASH_CACHE_ENTRIES: usize = 64 * 3;
+
+struct BankContentHash {
+    bytes: Arc<Vec<u8>>,
+    sha256: [u8; 32],
+}
+
+struct BankContentHashes {
+    entries: std::collections::VecDeque<BankContentHash>,
+    retained_capacity: usize,
+}
+
+impl BankContentHashes {
+    fn get(&mut self, bytes: &Arc<Vec<u8>>) -> Option<[u8; 32]> {
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| Arc::ptr_eq(&entry.bytes, bytes))?;
+        let entry = self.entries.remove(index)?;
+        let sha256 = entry.sha256;
+        self.entries.push_back(entry);
+        Some(sha256)
+    }
+
+    fn insert(
+        &mut self,
+        bytes: &Arc<Vec<u8>>,
+        sha256: [u8; 32],
+        entry_limit: usize,
+        capacity_limit: usize,
+    ) {
+        // Another validating thread may have computed the same immutable
+        // allocation while this thread hashed outside the cache lock.
+        if self.get(bytes).is_some() || entry_limit == 0 || bytes.capacity() > capacity_limit {
+            return;
+        }
+        while self.entries.len() >= entry_limit
+            || self.retained_capacity.saturating_add(bytes.capacity()) > capacity_limit
+        {
+            let Some(old) = self.entries.pop_front() else {
+                break;
+            };
+            self.retained_capacity -= old.bytes.capacity();
+        }
+        self.retained_capacity += bytes.capacity();
+        self.entries.push_back(BankContentHash {
+            bytes: bytes.clone(),
+            sha256,
+        });
+    }
+}
+
+struct BankContentHashCache {
+    hashes: std::sync::Mutex<BankContentHashes>,
+    #[cfg(test)]
+    computed: std::sync::atomic::AtomicUsize,
+}
+
+impl BankContentHashCache {
+    const fn new() -> Self {
+        Self {
+            hashes: std::sync::Mutex::new(BankContentHashes {
+                entries: std::collections::VecDeque::new(),
+                retained_capacity: 0,
+            }),
+            #[cfg(test)]
+            computed: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn hash(&self, bytes: &Arc<Vec<u8>>) -> [u8; 32] {
+        if let Ok(mut hashes) = self.hashes.lock()
+            && let Some(sha256) = hashes.get(bytes)
+        {
+            return sha256;
+        }
+        // A miss always reads the actual bytes, never the caller's claimed
+        // identity. Keep large first-admission hashing outside the mutex.
+        let sha256 = lycoris_formats::sac::work::hash(bytes);
+        #[cfg(test)]
+        self.computed
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut hashes) = self.hashes.lock() {
+            hashes.insert(bytes, sha256, BANK_HASH_CACHE_ENTRIES, SOUND_WORK_LIMIT);
+        }
+        sha256
+    }
+}
+
+static BANK_CONTENT_HASHES: BankContentHashCache = BankContentHashCache::new();
+
+/// Actual content SHA for one immutable bank allocation. This does not
+/// validate an admission's claimed identity, metadata, source or profile.
+pub fn bank_content_sha256(bytes: &Arc<Vec<u8>>) -> [u8; 32] {
+    BANK_CONTENT_HASHES.hash(bytes)
+}
+
 impl NativeSoundBankAdmission {
     pub fn validate(&self) -> io::Result<()> {
+        self.validate_with_hashes(&BANK_CONTENT_HASHES)
+    }
+
+    fn validate_with_hashes(&self, hashes: &BankContentHashCache) -> io::Result<()> {
         if self.bytes.is_empty()
             || self.bytes.len() > SOUND_BANK_LIMIT
             || !matches!(self.slot, -3..=9)
@@ -163,16 +268,14 @@ impl NativeSoundBankAdmission {
                 "native sound-bank admission exceeds its source domain",
             ));
         }
-        let mut sha = Sha256::new();
-        sha.update(&self.bytes);
-        if sha.finish() != self.content_sha256 {
+        if hashes.hash(&self.bytes) != self.content_sha256 {
             return Err(invalid("native sound-bank content identity mismatch"));
         }
         for vocal in self.vocal.iter().chain(self.alternate.iter()) {
             if vocal.bytes.is_empty()
                 || vocal.bytes.len() > SOUND_BANK_LIMIT
                 || vocal.programs.len() > 4
-                || lycoris_formats::sac::work::hash(&vocal.bytes) != vocal.content_sha256
+                || hashes.hash(&vocal.bytes) != vocal.content_sha256
             {
                 return Err(invalid(
                     "native vocal substitution exceeds its source identity or bound",
@@ -1267,3 +1370,7 @@ fn invalid(message: &str) -> io::Error {
 #[cfg(test)]
 #[path = "../tests/unit/native_sound/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/native_sound/admission_hash_tests.rs"]
+mod admission_hash_tests;

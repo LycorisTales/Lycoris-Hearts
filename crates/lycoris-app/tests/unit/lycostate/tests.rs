@@ -103,6 +103,7 @@ fn codec_round_trip_and_checksum_rejection() -> io::Result<()> {
             window_inputs: Vec::new(),
             save_load_events: Vec::new(),
             title_after_reset: Some(false),
+            title_sound_observation: Some([true, false, true].into()),
             prepare_normal_save: true,
             native_save: Some(lycoris_engine::normal_save_native::NativeSaveRequest {
                 slot: 99,

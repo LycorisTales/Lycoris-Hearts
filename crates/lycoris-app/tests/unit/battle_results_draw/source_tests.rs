@@ -1016,3 +1016,141 @@ fn actual_usa_results_rewards_learning_overflow_gpu_capture() -> io::Result<()> 
     println!("USA Results GPU captures: {}", capture.output.display());
     Ok(())
 }
+
+/// Exercises the real Flee Ball selection and authored announce window on CPU.
+/// This checks sprite geometry; it is not a console screenshot comparison.
+#[test]
+#[ignore = "requires actual USA LYCORIS_GAME_SOURCE"]
+fn actual_usa_flee_announce_text_is_centered_after_reflection() -> io::Result<()> {
+    let path = PathBuf::from(
+        std::env::var_os("LYCORIS_GAME_SOURCE")
+            .or_else(|| std::env::var_os("LYCORIS_GAME_PATH"))
+            .ok_or_else(|| io::Error::other("LYCORIS_GAME_SOURCE USA source is required"))?,
+    );
+    let source =
+        lycoris_formats::source::open_source(&path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
+    let (mut assets, build, _) = SourceAssets::open(&path)?;
+    assert_eq!(build, GameBuild::Usa);
+    let tables = assets
+        .prepare_battle_tables()?
+        .ok_or_else(|| invalid("battle tables absent"))?;
+    let archive = assets
+        .script_paf(4)?
+        .ok_or_else(|| invalid("battle PAF4 absent"))?;
+    let page = crate::battle_tactics_draw::TacticsDrawPage::load(source.as_ref(), build)?;
+    let font = Font::load(
+        source.as_ref(),
+        build,
+        &lycoris_formats::font::Limits::default(),
+    )?;
+    let parameters =
+        lycoris_formats::item_parameters::ItemParameters::parse(&tables.item_parameters, 4096)?;
+    let record = parameters.record(866)?;
+    let item = TacticsItemRow {
+        number: 866,
+        count: 1,
+        flags: 0,
+        use_style: (record.bytes()[0x15] >> 3) & 7,
+        special_effect: record.special_effect() & 0x0fff,
+    };
+    assert_eq!((item.use_style, item.special_effect), (4, 0x7a));
+    let hero = ActorId {
+        index: 0,
+        generation: 1,
+    };
+    let mut facts = TacticsWindowFacts {
+        hero: Some(hero),
+        hero_character: 1,
+        hero_live: true,
+        hero_leader: true,
+        can_pause: true,
+        can_item: true,
+        items: vec![item],
+        ..Default::default()
+    };
+    facts.party[0] = Some(TacticsCharacterRow {
+        character: 1,
+        actor: Some(hero),
+        hp: 100,
+        previous_hp: 100,
+        hp_max: 100,
+        enabled: true,
+        ..Default::default()
+    });
+    for display in [DisplayMode::FourThree, DisplayMode::SixteenNine] {
+        let mut host = NativeHost {
+            archive: archive.clone(),
+            wide: display == DisplayMode::SixteenNine,
+            rows: Vec::new(),
+            status: BTreeMap::new(),
+            requested: BTreeSet::new(),
+        };
+        let mut manager = TacticsWindowManager::default();
+        manager.admit_descriptors(tables.battle_window_descriptors.clone())?;
+        manager.admit_native(tables.battle_window_native.clone())?;
+        manager.admit_text(tables.battle_window_text.clone());
+        manager.frame_in(&facts, 1.0, &mut host)?;
+        manager.request(0x3ea);
+        tactics_idle(&mut manager, &facts, &mut host, 60)?;
+        assert_eq!(manager.mode, TacticsMode::Items);
+        tactics_tick(&mut manager, &facts, &mut host, pad::CROSS)?;
+        tactics_idle(&mut manager, &facts, &mut host, 60)?;
+        let announce = manager
+            .menu_frames()
+            .into_iter()
+            .find(|frame| frame.panel == TacticsPanel::Announce)
+            .ok_or_else(|| invalid("Flee selection did not publish its announcement"))?;
+        assert_eq!((announce.announce_id, announce.announce_kind), (866, 1));
+        let primitive = crate::item_window_draw::primitives(&announce.pose)[1];
+        let wide = announce.pose.evaluate(0.0, [0; 2]).primitives[1].attribute(0)
+            & paf::ATTRIBUTE_WIDE_SCALE
+            != 0;
+        let scale = if wide {
+            f64::from(display.overlay_horizontal_scale())
+        } else {
+            1.0
+        };
+        let left = f64::from(primitive.position[0]) * scale;
+        let width = f64::from((f32::from(primitive.size[0]) * primitive.scale[0]) as i32) * scale;
+        let frame = BattleWindowFrame {
+            huds: Vec::new(),
+            fence: None,
+            primitives: Vec::new(),
+            menus: vec![announce],
+            results: Vec::new(),
+            textures: Vec::new(),
+        };
+        let (mut items, mut images, mut diagnostics) = (Vec::new(), Vec::new(), Vec::new());
+        crate::battle_tactics_draw::draw(
+            &mut items,
+            &mut images,
+            &frame,
+            &page,
+            display,
+            &font,
+            None,
+            &mut diagnostics,
+        )?;
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert!(!items.is_empty());
+        let text_left = items
+            .iter()
+            .map(|item| item.rect[0])
+            .fold(f64::INFINITY, f64::min);
+        let text_right = items
+            .iter()
+            .map(|item| item.rect[0] + item.rect[2])
+            .fold(f64::NEG_INFINITY, f64::max);
+        // USA ChangeCenter's arithmetic right-shift permits a one-pixel bias
+        // for an odd remainder; centering before reflection fails this check.
+        let left_margin = text_left - left;
+        let right_margin = left + width - text_right;
+        assert!(
+            (left_margin - right_margin).abs() <= scale + 0.001,
+            "{display:?}: text [{text_left},{text_right}], object [{left},{}]",
+            left + width
+        );
+        assert!(left_margin > 0.0);
+    }
+    Ok(())
+}

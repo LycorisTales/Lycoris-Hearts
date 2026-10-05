@@ -2827,3 +2827,328 @@ fn geometry_free_filter_packages_still_require_a_scene_draw() -> io::Result<()> 
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires original USA LYCORIS_GAME_PATH; same-frame actor RGBA cache transitions"]
+fn actor_rgba_only_changes_refresh_retained_content_at_the_same_frame() -> io::Result<()> {
+    use lycoris_assets::animation::{Pose, Sample, Scratch, sample_into_with_entry_frames};
+    use lycoris_engine::{animation_driver::ClipAddress, world::EventAssets};
+    use lycoris_formats::{
+        fas::{self, Animation, Channel, ControllerClass, HFAS_VERSION, Keys, Track},
+        kods::Kods,
+    };
+    use lycoris_render::pose::ScenePose;
+
+    let path =
+        std::env::var_os("LYCORIS_GAME_PATH").ok_or_else(|| other("LYCORIS_GAME_PATH required"))?;
+    let (mut assets, build, _) =
+        lycoris_session_assets::SourceAssets::open(std::path::Path::new(&path))?;
+    assert_eq!(build, lycoris_core::GameBuild::Usa);
+    let bytes = assets
+        .selected_model_chain_for_probe(lycoris_core::DiskIndex(2301), Some(1))?
+        .ok_or_else(|| other("4175 model1 absent"))?
+        .to_vec();
+    assert_eq!(
+        lycoris_core::sha256::Sha256::digest_hex(&bytes),
+        "8528056e54b2c262136343e67240af7a5e8244ca9594cc8fc3241c6b56694af2"
+    );
+    let segments = chain::segments(&bytes, 65_536)?;
+    let segment = segments
+        .iter()
+        .find(|segment| segment.magic == *b"FSS\0")
+        .ok_or_else(|| other("4175 FSS absent"))?;
+    let tree = lycoris_formats::ssf::parse(segment, 65_536, 65_536)?;
+    let mut packages = [package(0, &bytes)];
+    // Event8001/10 attaches this ordinary, non-clone model. The real worker
+    // uses its authored SSF+8C camera bit and attached-model screen bucket.
+    packages[0].model_camera_binding = Some(lycoris_engine::session::ModelCameraBinding::Attached);
+    let root = lycoris_assets::transform::translated_root([0.0; 3])?;
+    let glyphs = [7usize, 9, 11, 13, 15, 17, 19, 21];
+    let source_set = assets
+        .animation_set_source(lycoris_core::DiskIndex(2301), 0x1401)?
+        .ok_or_else(|| other("4175 slot2 source set absent"))?;
+    let address = ClipAddress {
+        disk: lycoris_core::DiskIndex(2301),
+        set: 0x1401,
+        index: 16,
+        slot: 2,
+    };
+    let offset = Kods::parse(&source_set, 0)?
+        .internal_address(address.member() as usize)?
+        .ok_or_else(|| other("4175 motion16 member absent"))?;
+    let source_animation = fas::parse(&source_set[offset..], 65_536, fas::Limits::default())?
+        .ok_or_else(|| other("4175 motion16 FAS absent"))?;
+    let source_frame = source_animation
+        .tracks
+        .iter()
+        .find(|track| track.name_bytes().starts_with(b"logo_"))
+        .and_then(|track| track.channels.iter().find(|channel| channel.type_id == 73))
+        .and_then(|channel| match &channel.keys {
+            Keys::Float(keys) => keys.first().map(|key| key.time),
+            _ => None,
+        })
+        .ok_or_else(|| other("motion16 authored alpha entry absent"))?;
+    // The archive starts every glyph hidden. Keep motion16's real rotation
+    // and visibility channels at its authored entry; only the six RGBA test
+    // inputs vary. The separate source component test covers motion15's
+    // retained local transforms and the later apply-once publication.
+    // Public already-sampled APIs bind all lanes to the actual glyph names.
+    let tracks = glyphs
+        .into_iter()
+        .map(|mesh| {
+            let name = tree.nodes[mesh]
+                .name
+                .ok_or_else(|| other("glyph name absent"))?;
+            assert_eq!(tree.nodes[mesh].floats::<1>(0x20)?, [0.0]);
+            let mesh_segment = tree.nodes[mesh]
+                .referenced_segment(&segments)?
+                .expect("source glyph FPS");
+            let stored = lycoris_formats::model::prepare(
+                &segments[mesh_segment],
+                lycoris_formats::fps::POSITION_DIVISOR,
+                lycoris_formats::fps::Record::polygon_vif_profile(),
+                lycoris_render::scene::BuildOptions::default().limits,
+            )?;
+            assert_eq!(stored.meshes.len(), 1);
+            assert_eq!(stored.meshes[0].geometry.positions.len(), 4);
+            assert_eq!(stored.meshes[0].geometry.triangles.len(), 2);
+            assert_eq!(
+                stored.meshes[0]
+                    .geometry
+                    .colours
+                    .as_ref()
+                    .expect("source glyph colour packet")
+                    .as_slice(),
+                &[[128, 128, 128, 53]; 4]
+            );
+            let source = source_animation
+                .tracks
+                .iter()
+                // Both source records own the same fixed-width 16-byte name.
+                .find(|track| track.name.as_ref() == name)
+                .ok_or_else(|| other("motion16 glyph track absent"))?;
+            assert_eq!(
+                source
+                    .channels
+                    .iter()
+                    .map(|channel| channel.type_id)
+                    .collect::<Vec<_>>(),
+                [5, 23, 73]
+            );
+            let Keys::Float(visibility) = &source.channels[1].keys else {
+                panic!("motion16 visibility Float keys");
+            };
+            assert_eq!(visibility.len(), 2);
+            assert!(visibility.iter().all(|key| key.value == 1.0));
+            assert_eq!(visibility[0].time, source_frame);
+            let mut channels = [(68, 0), (73, 0), (71, 0), (71, 1), (71, 2), (71, 3)]
+                .into_iter()
+                .map(|(type_id, axis)| Channel {
+                    offset: 0,
+                    raw_out_of_range: [0; 2],
+                    axis,
+                    slot: 0,
+                    type_id,
+                    key_count: 0,
+                    size: 16,
+                    per_object_flag: 0,
+                    parameter_kind: 0,
+                    unknown_0e: [0; 2],
+                    class: ControllerClass::for_type(type_id),
+                    parameter: Vec::new().into(),
+                    keys: Keys::Undecoded,
+                    spare: Vec::new().into(),
+                    data: Vec::new().into(),
+                })
+                .collect::<Vec<_>>();
+            channels.extend(source.channels[..2].iter().cloned());
+            Ok(Track {
+                offset: 0,
+                name: name.to_vec().into(),
+                flags: 0,
+                channel_count: channels.len() as i16,
+                unknown_16: 0,
+                name_hash: lycoris_render::pose::name_hash(name),
+                unknown_1c: 0,
+                channels,
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let animation = Animation {
+        header_offset: 0,
+        track_count: tracks.len() as u32,
+        controller_count: tracks.iter().map(|track| track.channels.len() as u32).sum(),
+        version: HFAS_VERSION,
+        duration: source_animation.duration,
+        flags: [0; 2],
+        header_unknown: [0; 14],
+        track_offsets: vec![0; tracks.len()],
+        tracks,
+    };
+    let mut retained = PreparedSceneContent::default();
+    let mut previous: Option<Vec<u8>> = None;
+    let mut first_paint = None;
+    // All pictures have the same model, placement and animation frame. These
+    // are modifier multipliers, independent of the renderer colour-rate gate.
+    // Exercise absolute RGB/alpha, all partial lanes and a retained full quad.
+    let cases = [
+        (None, None, [None; 4]),
+        (None, Some(1.0), [None; 4]),
+        (Some([0.25, 0.5, 0.75]), Some(1.0), [None; 4]),
+        (
+            Some([0.25, 0.5, 0.75]),
+            Some(1.0),
+            [Some(0.75), None, None, None],
+        ),
+        (
+            Some([0.25, 0.5, 0.75]),
+            Some(1.0),
+            [Some(0.75), Some(0.25), None, None],
+        ),
+        (
+            Some([0.25, 0.5, 0.75]),
+            Some(1.0),
+            [Some(0.75), Some(0.25), Some(0.5), None],
+        ),
+        (
+            Some([0.25, 0.5, 0.75]),
+            Some(1.0),
+            [Some(0.75), Some(0.25), Some(0.5), Some(0.5)],
+        ),
+        (None, None, [Some(1.0); 4]),
+        (None, None, [None; 4]),
+    ];
+    // Source vertices are RGB128/alpha53. Native modifier application
+    // multiplies then truncates, so an alpha multiplier0.5 produces byte26.
+    let expected_colours = [
+        [128, 128, 128, 0],
+        [128, 128, 128, 53],
+        [32, 64, 96, 53],
+        [96, 64, 96, 53],
+        [96, 32, 96, 53],
+        [96, 32, 64, 53],
+        [96, 32, 64, 26],
+        [128, 128, 128, 53],
+        [128, 128, 128, 0],
+    ];
+    let mut scratch = Scratch::new();
+    scratch.prepare(&animation)?;
+    for (step, (rgb, alpha, components)) in cases.into_iter().enumerate() {
+        let mut sampled = Pose::prepare(&animation)?;
+        sample_into_with_entry_frames(
+            &animation,
+            false,
+            &mut sampled,
+            &mut scratch,
+            |_, channel| (channel >= 6).then_some(source_frame),
+        )?;
+        assert!(sampled.refusals().is_empty());
+        for (track, source) in animation.tracks.iter().enumerate() {
+            let samples = [rgb.map(Sample::Vector), alpha.map(Sample::Scalar)]
+                .into_iter()
+                .chain(components.map(|lane| lane.map(Sample::Scalar)));
+            for (channel, sample) in samples.enumerate() {
+                if let Some(sample) = sample {
+                    assert!(sampled.write_sample(
+                        track,
+                        channel,
+                        &source.channels[channel],
+                        sample
+                    ));
+                }
+            }
+        }
+        let pose = ScenePose::apply_actor(
+            &tree,
+            segment.offset,
+            &animation,
+            source_frame,
+            &sampled,
+            false,
+        )?;
+        for (track, mesh) in glyphs.into_iter().enumerate() {
+            assert_eq!(pose.bindings()[track].node, Some(mesh));
+            let node = pose.node(mesh);
+            assert_eq!(node.visibility, Some(1.0));
+            assert!(node.rotation.is_some());
+            assert_eq!(node.rgba_colour, rgb);
+            assert_eq!(node.rgba_alpha, alpha);
+            assert_eq!(node.rgba_components, components);
+        }
+        let (paint, page) = crate::picture_worker::actor_pose_words_for_test(&pose, &segments)?;
+        assert_eq!(pose.frame(), source_frame);
+        assert_eq!(
+            *first_paint.get_or_insert(paint),
+            paint,
+            "RGBA must keep the paint plan"
+        );
+        let live = [Some(LivePlacement {
+            root,
+            pose: &pose,
+            page,
+            colour_page: 0, // Actual actor composition contract.
+            node_colour_rates: &[],
+            shadow_colour_rate: [1.0; 4],
+        })];
+        retained.prepare(&packages, &live, None)?;
+        let mut fresh = PreparedSceneContent::default();
+        fresh.prepare(&packages, &live, None)?;
+        let built = &retained.builds[0];
+        let plan = built.plan.as_ref().expect("source glyph paint plan");
+        assert_eq!(plan.items.len(), glyphs.len());
+        assert_eq!(built.items.len(), glyphs.len());
+        for mesh in glyphs {
+            let matches = plan
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.node_index == mesh as u32)
+                .collect::<Vec<_>>();
+            assert_eq!(matches.len(), 1, "glyph {mesh} at step{step}");
+            let (index, item) = matches[0];
+            assert!(item.screen_locked);
+            assert_eq!(item.bucket, 12);
+            assert_eq!(item.triangles, 2);
+            assert_eq!(built.items[index].vertex_count, 4);
+            assert_eq!(built.items[index].triangles.len(), 2);
+        }
+        let vertices = built.vertex_bytes.clone();
+        assert_eq!(vertices.len(), glyphs.len() * 4 * VERTEX_STRIDE_BYTES);
+        for vertex in vertices.chunks_exact(VERTEX_STRIDE_BYTES) {
+            assert_eq!(
+                &vertex[COLOUR_LANE_OFFSET..COLOUR_LANE_OFFSET + COLOUR_LANE_BYTES],
+                &expected_colours[step],
+                "actual glyph RGBA bytes at step{step}"
+            );
+        }
+        assert_eq!(
+            vertices, fresh.builds[0].vertex_bytes,
+            "stale RGBA at step{step}"
+        );
+        if let Some(previous) = previous {
+            assert_ne!(
+                vertices, previous,
+                "transition must change rendered colour at step{step}"
+            );
+            assert_eq!(retained.stats.unchanged, 0);
+            assert_eq!(retained.stats.rewritten, 1);
+            assert_eq!(retained.stats.replanned, 0);
+            for (before, after) in previous
+                .chunks_exact(VERTEX_STRIDE_BYTES)
+                .zip(vertices.chunks_exact(VERTEX_STRIDE_BYTES))
+            {
+                assert_eq!(&before[..COLOUR_LANE_OFFSET], &after[..COLOUR_LANE_OFFSET]);
+                assert_eq!(
+                    &before[COLOUR_LANE_OFFSET + COLOUR_LANE_BYTES..],
+                    &after[COLOUR_LANE_OFFSET + COLOUR_LANE_BYTES..]
+                );
+            }
+        }
+        previous = Some(vertices);
+        // Repeating the same input still reaches the real unchanged-content gate.
+        retained.prepare(&packages, &live, None)?;
+        assert_eq!(retained.stats.unchanged, 1);
+        assert_eq!(retained.stats.rewritten, 0);
+    }
+    Ok(())
+}

@@ -762,6 +762,216 @@ impl HeldService for BgmBridge {
     }
 }
 
+/// The native sound owner outlives the visual title session and its load menu.
+/// The original bridge retains its sender origin, delivery queue and host clock.
+#[derive(Clone)]
+pub(crate) struct RetainedTitleSound(Arc<Mutex<RetainedTitleSoundState>>);
+
+struct RetainedTitleSoundState {
+    // Declaration order also joins the source before releasing consumption
+    // when the last shared owner is dropped without an explicit stop.
+    native: Option<NativeBgm>,
+    host_work: Option<lycoris_audio::playback_service::RetainedHostWork>,
+    selected_clock_word: u32,
+    paused: bool,
+    driver_running: bool,
+    driver_held: bool,
+    failure: Option<String>,
+}
+
+impl std::fmt::Debug for RetainedTitleSound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RetainedTitleSound").finish_non_exhaustive()
+    }
+}
+
+impl RetainedTitleSound {
+    pub(crate) fn new(native: NativeBgm, selected_clock_word: u32) -> io::Result<Self> {
+        // The IOP keeps sounding before the menu's first Run and between its
+        // Runs. Retain physical consumption before enabling that source clock.
+        let host_work = native
+            .bridge
+            .audio
+            .as_ref()
+            .map(AudioSeek::retain_host_work)
+            .transpose()?;
+        native.set_held(false);
+        let cut = native.bridge.port.cut()?;
+        native.bridge.port.resume(cut)?;
+        native.set_running(true);
+        if let Some(audio) = &native.bridge.audio {
+            audio.resume();
+        }
+        Ok(Self(Arc::new(Mutex::new(RetainedTitleSoundState {
+            native: Some(native),
+            host_work,
+            selected_clock_word,
+            paused: false,
+            driver_running: true,
+            driver_held: false,
+            failure: None,
+        }))))
+    }
+
+    pub(crate) fn port(&self) -> io::Result<Arc<dyn BgmServicePort>> {
+        let state = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("retained sound lock poisoned"))?;
+        Ok(Arc::clone(
+            &state
+                .native
+                .as_ref()
+                .ok_or_else(|| io::Error::other("retained sound has stopped"))?
+                .bridge
+                .port,
+        ))
+    }
+
+    pub(crate) fn publish(
+        &self,
+        publication: &lycoris_engine::world::audio::AudioPublication,
+        map: Option<u32>,
+        prepared: Vec<lycoris_engine::bgm_source::BgmPreparedAdmission>,
+        selected_clock_word: Option<u32>,
+    ) -> io::Result<()> {
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("retained sound lock poisoned"))?;
+        if let Some(error) = &state.failure {
+            return Err(io::Error::other(error.clone()));
+        }
+        if state.paused {
+            return Err(io::Error::other(
+                "retained title Sound Run submitted during transport pause",
+            ));
+        }
+        if let Some(word) = selected_clock_word {
+            state.selected_clock_word = word;
+        }
+        let result = (|| {
+            let native = state
+                .native
+                .as_ref()
+                .ok_or_else(|| io::Error::other("retained sound has stopped"))?;
+            if let Some(error) = native.take_error() {
+                return Err(error);
+            }
+            // Pay the same clock's next deadline with the ordinary credit.
+            // The driver can prepare held work, but cannot pass Publication.
+            let preparation = native.preparation_hold(true);
+            let mut audio = publication.clone();
+            let committed = lycoris_engine::session::PlaybackSession::commit_retained_title_sound(
+                native.bridge.port.as_ref(),
+                &mut audio,
+                prepared,
+                state.selected_clock_word,
+            );
+            drop(preparation);
+            let committed = committed?;
+            if let Some(sender) = &native.bridge.sender {
+                if let Err(error) = native.bridge.flush_prior(committed.batch.service_serial) {
+                    if error.kind() != io::ErrorKind::WouldBlock {
+                        return Err(error);
+                    }
+                    // Match the ordinary worker: a paused predecessor keeps
+                    // its receipt while this bounded normal batch is queued.
+                    eprintln!("retained title native BGM predecessor fence: {error}");
+                }
+                sender.publish_with_map(&audio, map)?;
+            }
+            native.bridge.port.resume(committed.frozen.cut)?;
+            native.finish_publication();
+            Ok(())
+        })();
+        if let Err(error) = &result {
+            if let Some(native) = &state.native {
+                native.set_running(false);
+                native.set_held(false);
+            }
+            state.failure = Some(error.to_string());
+        }
+        result
+    }
+
+    /// Continuous/Held clock eligibility is separate from the source barrier.
+    /// In particular, thawing for one debug Step must not start a running clock.
+    pub(crate) fn set_driver_activity(&self, running: bool, held: bool) -> io::Result<()> {
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("retained sound lock poisoned"))?;
+        state.driver_running = running;
+        state.driver_held = held;
+        if let Some(error) = &state.failure {
+            // The first fault already stopped native admission. A paused
+            // worker may keep applying its disabled eligibility each pass.
+            return if running || held {
+                Err(io::Error::other(error.clone()))
+            } else {
+                Ok(())
+            };
+        }
+        let Some(native) = state.native.as_ref() else {
+            return if running || held {
+                Err(io::Error::other("retained sound has stopped"))
+            } else {
+                Ok(())
+            };
+        };
+        if let Some(error) = native.take_error() {
+            native.set_running(false);
+            native.set_held(false);
+            state.failure = Some(error.to_string());
+            return Err(error);
+        }
+        native.set_running(running && !state.paused);
+        native.set_held(held && !state.paused);
+        Ok(())
+    }
+
+    pub(crate) fn set_paused(&self, paused: bool) -> io::Result<()> {
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("retained sound lock poisoned"))?;
+        if let Some(error) = &state.failure {
+            return Err(io::Error::other(error.clone()));
+        }
+        if state.paused == paused {
+            return Ok(());
+        }
+        let native = state
+            .native
+            .as_ref()
+            .ok_or_else(|| io::Error::other("retained sound has stopped"))?;
+        if paused {
+            native.set_running(false);
+            native.set_held(false);
+            native.bridge.port.freeze(BgmBarrierKind::Hold)?;
+        } else {
+            let cut = native.bridge.port.cut()?;
+            native.bridge.port.resume(cut)?;
+            native.set_running(state.driver_running);
+            native.set_held(state.driver_held);
+        }
+        state.paused = paused;
+        Ok(())
+    }
+
+    /// Join the native producer before the physical lane is closed or stopped.
+    pub(crate) fn stop(&self) -> io::Result<()> {
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| io::Error::other("retained sound lock poisoned"))?;
+        drop(state.native.take());
+        drop(state.host_work.take());
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1115,3 +1325,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/bgm_bridge/retained_title_sound.rs"]
+mod retained_title_sound_tests;

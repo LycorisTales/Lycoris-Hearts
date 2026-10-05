@@ -283,9 +283,15 @@ impl World {
                     self.map_particle_owner = None;
                     self.map_wind = Default::default();
                     self.particle_observed_map = None;
-                    self.camera_system = Default::default();
+                    // ResetAllConfig2B47A0 preserves config+0..1, including
+                    // widescreen bit1. Display configuration survives scene teardown.
+                    self.camera_system = SessionCamera {
+                        display_option: self.camera_system.display_option,
+                        ..SessionCamera::default()
+                    };
                     self.camera = Default::default();
                     self.clock_environment = Default::default();
+                    self.script_environment = Default::default();
                     self.field_active = false;
                     self.retire_field_chara_put_manager();
                     self.field_transition = None;

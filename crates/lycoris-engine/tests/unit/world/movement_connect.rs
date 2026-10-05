@@ -499,3 +499,104 @@ fn map_type_four_uses_actual_named_matrix_and_same_blend_for_different_sync() ->
     assert_eq!(world.actors.get(subject).unwrap().local_position(), result);
     Ok(())
 }
+
+#[test]
+fn authored_flee_camera_connection_keeps_target_and_follows_current_camera() -> io::Result<()> {
+    let (mut world, subject, _) = setup()?;
+    world
+        .camera_system
+        .system
+        .set_camera_position([10.0, 20.0, 30.0]);
+    world
+        .camera_system
+        .system
+        .set_camera_target(Some([10.0, 20.0, 1030.0]));
+    // Jack item8+AD0, replacing only abstraction9953 with the fixture's actor.
+    // Control0x0213 has no node-name selector; it retains the Camera target.
+    let command = DecodedCommand {
+        offset: 0xad0,
+        header: 0x8041_082a,
+        opcode: 0x2a,
+        argument: 0x41,
+        operand_count: 8,
+        keep_going: true,
+        operands: vec![4001, 0x0213_0001, 0, 0, 400.0f32.to_bits(), 0, 0, 0],
+    };
+    world.actor_semantics_command_with_values(
+        &mut Assets::default(),
+        RequestOrigin {
+            tick: 0,
+            slot: 0,
+            mode: 2,
+            script: 8,
+        },
+        &command,
+        None,
+    )?;
+    assert!(
+        world.camera_system.frame.is_none(),
+        "capture must not require a rendered frame"
+    );
+    let connection = world.actors.get(subject).unwrap().movement.connection();
+    assert_eq!(connection.target, Some(CaptureTarget::Camera));
+    assert_eq!(connection.kind, 1);
+    assert_eq!(connection.capture_offset, [0.0, 0.0, 400.0, 0.0]);
+    assert!(connection.capture_local);
+    run_connect(&mut world, &mut Assets::default(), subject, 1.0)?;
+    assert_eq!(
+        world
+            .actors
+            .get(subject)
+            .unwrap()
+            .local_position()
+            .as_array(),
+        [10.0, 20.0, 430.0]
+    );
+    let saved = WorldState::capture(&world);
+    // A current camera move/turn must be seen before the next camera publication.
+    world
+        .camera_system
+        .system
+        .set_camera_position([100.0, 30.0, 50.0]);
+    world
+        .camera_system
+        .system
+        .set_camera_target(Some([1100.0, 30.0, 50.0]));
+    run_connect(&mut world, &mut Assets::default(), subject, 1.0)?;
+    assert_eq!(
+        world
+            .actors
+            .get(subject)
+            .unwrap()
+            .local_position()
+            .as_array(),
+        [500.0, 30.0, 50.0]
+    );
+    assert_eq!(
+        world
+            .actors
+            .get(subject)
+            .unwrap()
+            .movement
+            .connection()
+            .target,
+        Some(CaptureTarget::Camera)
+    );
+    assert_ne!(
+        world.actors.get(subject).unwrap().fall_character_bits & (1 << 10),
+        0
+    );
+    let future = world.seeded_digest("flee camera connection".into());
+    saved.restore(&mut world)?;
+    world
+        .camera_system
+        .system
+        .set_camera_position([100.0, 30.0, 50.0]);
+    world
+        .camera_system
+        .system
+        .set_camera_target(Some([1100.0, 30.0, 50.0]));
+    run_connect(&mut world, &mut Assets::default(), subject, 1.0)?;
+    assert_eq!(world.seeded_digest("flee camera connection".into()), future);
+    Ok(())
+}

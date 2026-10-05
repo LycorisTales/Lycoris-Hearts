@@ -263,3 +263,38 @@ fn scalar_scale_patches_only_its_axis_and_obeys_whole_write_order() -> io::Resul
     );
     Ok(())
 }
+
+#[test]
+fn inherited_visibility_resolves_later_runtime_parents_and_rejects_cycles() -> io::Result<()> {
+    let mut records = [[0u8; 0x90]; 3];
+    for (index, record) in records.iter_mut().enumerate() {
+        record[4..8].copy_from_slice(&(if index == 1 { 0_i32 } else { -1 }).to_le_bytes());
+        record[15] = if index == 1 { 1 } else { 9 };
+        record[0x14..0x16].copy_from_slice(&0x3ff_u16.to_le_bytes());
+        record[0x20..0x24].copy_from_slice(&(if index == 2 { 0.0_f32 } else { 1.0 }).to_le_bytes());
+    }
+    let tree = ssf::Tree {
+        flags: 0,
+        commands: vec![],
+        nodes: records
+            .iter()
+            .enumerate()
+            .map(|(offset, data)| ssf::Node {
+                offset,
+                data,
+                name: None,
+            })
+            .collect(),
+    };
+    let mut pose = ScenePose::stored();
+    assert_eq!(pose.inherited_visibilities(&tree)?, [1.0, 1.0, 0.0]);
+    pose.nodes.resize(3, NodePose::default());
+    pose.nodes[1].link_parent = Some(2);
+    assert_eq!(pose.inherited_visibilities(&tree)?, [1.0, 0.0, 0.0]);
+    pose.nodes[2].link_parent = Some(1);
+    assert!(pose.inherited_visibilities(&tree).is_err());
+    pose.nodes[2].link_parent = None;
+    pose.nodes[1].link_parent = Some(3);
+    assert!(pose.inherited_visibilities(&tree).is_err());
+    Ok(())
+}

@@ -7,6 +7,166 @@ use crate::bgm_service::{
 use std::sync::Arc;
 
 impl PlaybackSession {
+    /// Observe the global native title sound manager without taking command or
+    /// clock ownership. Sync records these EE fields for checkpoint/seek replay.
+    pub fn observe_retained_title_sound(&mut self, port: &dyn BgmServicePort) -> io::Result<()> {
+        self.validate_retained_title_sound_observation()?;
+        if self.retained_title_sound_replays_next_run() {
+            return Ok(());
+        }
+        if let Some(failure) = port.failure() {
+            return Err(io::Error::other(failure));
+        }
+        let control = port
+            .committed_control()?
+            .ok_or_else(|| io::Error::other("retained title native control is unavailable"))?;
+        let observation = crate::world::audio::TitleSoundObservation::from_control(&control)
+            .ok_or_else(|| io::Error::other("retained title native sound owner is unavailable"))?;
+        self.pending_title_sound_observation = Some(observation);
+        Ok(())
+    }
+
+    fn retained_title_sound_replays_next_run(&self) -> bool {
+        // Portable replay has not set transcript_replay yet when the host
+        // observes before replay_transcript_step. The installed target owns
+        // those inputs, even when a present-day service would answer differently.
+        self.transcript_replay
+            || self.silent
+            || self.replay_target.is_some()
+            || (self.replaying_recorded_inputs
+                && self.tick().0.saturating_add(1) <= self.map_readiness_tip
+                && !self.has_pending_host_inputs()
+                // These two additional Sync branch inputs are not part of the
+                // native BGM preparation helper's current host-input predicate.
+                && self.pending_battle_camera_homing.is_none()
+                && self.pending_title_after_reset.is_none()
+                && !self.bgm_branch_pending)
+    }
+
+    pub(super) fn validate_retained_title_sound_observation(&self) -> io::Result<()> {
+        if self.world.map.displayed != Some(u32::from(crate::boot::TITLE_MAP))
+            || self.bgm_service.is_some()
+            || self.world.audio.native_bgm.is_some()
+        {
+            return Err(io::Error::other(
+                "retained sound observation requires the standalone title",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Prepare immutable title music on the fresh visual session's provider.
+    /// The retained service still owns the selected source and native clock.
+    pub fn prepare_retained_title_music(
+        &mut self,
+        port: &dyn BgmServicePort,
+    ) -> io::Result<Vec<crate::bgm_source::BgmPreparedAdmission>> {
+        if self.world.map.displayed != Some(u32::from(crate::boot::TITLE_MAP))
+            || self.bgm_service.is_some()
+        {
+            return Err(io::Error::other(
+                "retained sound requires the standalone title",
+            ));
+        }
+        port.prepared_demands()?
+            .into_iter()
+            .map(|music| {
+                self.assets.prepare_bgm_source(music)?.ok_or_else(|| {
+                    io::Error::other(format!("retained title music {music} is unprepared"))
+                })
+            })
+            .collect()
+    }
+
+    /// Execute one host-owned title/menu Sound Run on an existing native owner.
+    /// This leaves the committed cut frozen until its caller publishes it.
+    pub fn commit_retained_title_sound(
+        port: &dyn BgmServicePort,
+        audio: &mut crate::world::audio::AudioPublication,
+        prepared: Vec<crate::bgm_source::BgmPreparedAdmission>,
+        selected_clock_word: u32,
+    ) -> io::Result<crate::bgm_service::BgmRunCommitted> {
+        if !matches!(audio.bgm_dispatch, BgmDispatch::LegacyRequests) {
+            return Err(io::Error::other(
+                "retained title sound received an already committed Run",
+            ));
+        }
+        let base = port.freeze(BgmBarrierKind::Run)?;
+        let result = (|| {
+            for admission in prepared {
+                port.bind_prepared(admission)?;
+            }
+            let tick = base
+                .cut
+                .ee_tick
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("retained title Sound tick overflow"))?;
+            let credit = base.clock().next(BgmCreditKind::BeforeRun, tick)?;
+            let staged = port.stage_before_run(credit)?;
+            let mut owner =
+                crate::bgm_control::BgmController::new(port.profile()).map_err(io::Error::other)?;
+            owner
+                .restore(&staged.candidate.control)
+                .map_err(io::Error::other)?;
+            let boundary = staged.candidate.source_boundary(tick);
+            owner
+                .observe_in_run(&staged.candidate.callbacks, boundary)
+                .map_err(io::Error::other)?;
+            for record in &audio.requests {
+                let order = u32::try_from(record.order)
+                    .ok()
+                    .filter(|order| *order < u32::MAX)
+                    .ok_or_else(|| io::Error::other("retained sound order overflow"))?;
+                let serial = tick
+                    .checked_mul(1u64 << 32)
+                    .and_then(|value| value.checked_add(u64::from(order) + 1))
+                    .ok_or_else(|| io::Error::other("retained sound producer serial overflow"))?;
+                owner
+                    .request_audio(
+                        &record.kind,
+                        crate::bgm_control::BgmOrigin {
+                            session: 1,
+                            tick,
+                            order,
+                            serial,
+                        },
+                    )
+                    .map_err(io::Error::other)?;
+            }
+            let step = owner
+                .run_sound_with_clock(audio.sync, boundary, selected_clock_word)
+                .map_err(io::Error::other)?;
+            let committed = port.commit_run(BgmRunCommit {
+                from: staged.from,
+                ee_tick: tick,
+                controller: step.snapshot,
+                consumed_receipt: staged
+                    .candidate
+                    .callbacks
+                    .last()
+                    .map_or(staged.candidate.consumed_receipt, |row| row.serial),
+                commands: step.commands.into(),
+                effects: step.effects.into(),
+            })?;
+            audio.tick = tick;
+            audio.generation = committed.batch.session_generation;
+            for record in &mut audio.requests {
+                record.tick = tick;
+                record.generation = audio.generation;
+            }
+            audio.state.native_bgm = Some(owner);
+            audio.state.mirror_native_bgm_control();
+            audio.bgm_dispatch = BgmDispatch::NativeCommitted(committed.batch.clone());
+            Ok(committed)
+        })();
+        if result.is_err() {
+            // Only a pre-commit error reaches here. A committed publication is
+            // returned once and is never retried as a new native Run.
+            port.abort_run(base.cut)?;
+        }
+        result
+    }
+
     pub fn bgm_service_port(&self) -> Option<Arc<dyn BgmServicePort>> {
         self.bgm_service.clone()
     }
@@ -101,6 +261,7 @@ impl PlaybackSession {
             || self.pending_dialogue_mode.is_some()
             || self.pending_sound_output.is_some()
             || self.pending_settings_completion.is_some()
+            || self.pending_title_sound_observation.is_some()
             || !self.pending_window_inputs.is_empty()
             || !self.pending_save_load_events.is_empty()
             || self.pending_normal_save
@@ -689,3 +850,7 @@ impl PlaybackSession {
 #[cfg(test)]
 #[path = "../tests/unit/session/bgm_late_producer_tests.rs"]
 mod late_producer_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/session/title_sound_observation_tests.rs"]
+mod title_sound_observation_tests;

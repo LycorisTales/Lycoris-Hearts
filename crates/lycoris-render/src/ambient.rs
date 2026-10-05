@@ -463,6 +463,8 @@ pub enum AmbientSource {
     AuthoredSeed,
 
     DayChannel,
+    /// Mutable USA background/environment save owner.
+    RetainedEnvironment,
     /// An ambient channel rewrites `+0x310` every tick and the sampler refused
     /// it at this frame. The seed is reported but is **not** engine state.
     DayClockUndecoded,
@@ -476,7 +478,7 @@ impl AmbientSource {
     pub fn engine_derived(self) -> bool {
         matches!(
             self,
-            Self::Constructed | Self::AuthoredSeed | Self::DayChannel
+            Self::Constructed | Self::AuthoredSeed | Self::DayChannel | Self::RetainedEnvironment
         )
     }
 
@@ -485,6 +487,7 @@ impl AmbientSource {
             Self::Constructed => "constructed",
             Self::AuthoredSeed => "authored-seed",
             Self::DayChannel => "day-channel",
+            Self::RetainedEnvironment => "retained-environment",
             Self::DayClockUndecoded => "day-clock-undecoded",
             Self::Substituted => "substituted",
         }

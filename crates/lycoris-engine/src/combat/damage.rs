@@ -91,6 +91,23 @@ pub struct DamageStats {
     pub defence_element: u8,
 }
 
+impl DamageStats {
+    /// Base Param400 virtual getters: USA3879D0, 388AA0..388B00.
+    /// These constant getters remain active without a StatusParameter object.
+    pub const fn base_parameter() -> Self {
+        Self {
+            level: 1,
+            luck: 1,
+            avoidance: 1,
+            attack: 1,
+            defence: 1,
+            dexterous: 1,
+            equipment_element: 0,
+            defence_element: 0,
+        }
+    }
+}
+
 /// Revisions belong to the first creator with order id < 2000, if one exists.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DamageOwner {

@@ -185,3 +185,73 @@ fn values_outside_the_shipped_fog_envelope_are_refused() {
         Err(SampleError::Refused(Refusal::FogProfileDomain))
     );
 }
+
+#[test]
+fn ambient_quad_keeps_key_time_and_tangent_w_through_cycle_endpoints() -> io::Result<()> {
+    let mut lane = channel(
+        vec![
+            VectorKey {
+                value: [0.25; 3],
+                time: 0.0,
+                tangent_in: Some([0.0, 0.0, 0.0, 1.0]),
+                tangent_out: Some([0.0, 0.0, 0.0, 1.0]),
+            },
+            VectorKey {
+                value: [0.75; 3],
+                time: 10.0,
+                tangent_in: Some([0.0, 0.0, 0.0, 1.0]),
+                tangent_out: Some([0.0, 0.0, 0.0, 1.0]),
+            },
+            VectorKey {
+                value: [3.0; 3],
+                time: 20.0,
+                tangent_in: Some([0.0, 0.0, 0.0, 3.0]),
+                tangent_out: Some([0.0, 0.0, 0.0, 3.0]),
+            },
+        ],
+        ControllerClass::VectorHermite,
+        2,
+        2,
+    );
+    lane.slot = 0xe0;
+    lane.type_id = 79;
+    // USA21E550 coefficients at s=.25: .84375,.15625,.140625,-.046875.
+    // W is 1.65625, distinct from time2.5, homogeneous1, and RGB.328125.
+    assert_eq!(
+        sample_vector_channel_ambient_quad_profile(&lane, 2.5).map_err(io::Error::from)?,
+        [0.328125, 0.328125, 0.328125, 1.65625]
+    );
+    // Native substitutes the first complete key/tangent at a Cycle endpoint.
+    assert_eq!(
+        sample_vector_channel_ambient_quad_profile(&lane, 15.0).map_err(io::Error::from)?,
+        [0.5, 0.5, 0.5, 5.0]
+    );
+    assert_eq!(
+        sample_vector_channel_ambient_quad_profile(&lane, 20.0).map_err(io::Error::from)?,
+        [0.25, 0.25, 0.25, 0.0]
+    );
+    assert!(sample_vector_channel_ambient_quad_profile(&lane, 121.0).is_err());
+    lane.raw_out_of_range = [0, 0];
+    assert!(sample_vector_channel_ambient_quad_profile(&lane, 2.5).is_err());
+    Ok(())
+}
+
+#[test]
+fn ambient_single_key_returns_its_complete_authored_quad() -> io::Result<()> {
+    let lane = channel(
+        vec![VectorKey {
+            value: [0.25, 0.5, 0.75],
+            time: 12.0,
+            tangent_in: Some([0.0; 4]),
+            tangent_out: Some([0.0; 4]),
+        }],
+        ControllerClass::VectorHermite,
+        2,
+        2,
+    );
+    assert_eq!(
+        sample_vector_channel_ambient_quad_profile(&lane, 31.0).map_err(io::Error::from)?,
+        [0.25, 0.5, 0.75, 12.0]
+    );
+    Ok(())
+}

@@ -1075,17 +1075,16 @@ fn resolve_hit_inner(
     }
     if damage > 0 {
         if aux > 0 && attack.runtime_set_flag == 0 {
-            let gain =
-                native_integer(f32::from_bits(0x3f7d_70a4) + 2.0 * damage as f32 / aux as f32)?
-                    as f32;
+            let gain = hit_volty_gain(damage, aux, f32::from_bits(0x3f7d_70a4))?;
             let revision = characters[attacker].revisions.volty_up;
             super::character::add_shared_volty(characters, attacker, scale_volty(gain, revision))?;
         }
         if characters[victim].team != 0 {
-            let gain = native_integer(
-                f32::from_bits(0x3ffe_b852)
-                    + 2.0 * damage as f32 / f32::from(characters[victim].damage_stats.defence),
-            )? as f32;
+            let gain = hit_volty_gain(
+                damage,
+                i32::from(characters[victim].damage_stats.defence),
+                f32::from_bits(0x3ffe_b852),
+            )?;
             let revision = characters[victim].revisions.volty_up;
             super::character::add_shared_volty(characters, victim, scale_volty(gain, revision))?;
         }
@@ -1342,16 +1341,45 @@ fn reaction_motion(
 fn roll_below(random: &mut EngineRandom, revision: i16) -> bool {
     random.draw_modulo(100) < revision as i32 as u32
 }
+fn hit_volty_gain(damage: i32, divisor: i32, bias: f32) -> io::Result<f32> {
+    use super::character::{volty_float, volty_integer};
+    use crate::camera_runtime::r5900;
+
+    // Both callers supply a nonnegative integer getter. Native SLL32
+    // precedes CVT.S.W at 39D354/39D400, including signed word wrap.
+    let twice_damage = damage.wrapping_mul(2);
+    let whole = if divisor == 0 {
+        // DIV.S at 39D430 returns signed EE maximum for /0; ADD.S of the
+        // small bias keeps its magnitude above the CVT.W.S integer limit.
+        // Collapse only that source-qualified chain, avoiding an IEEE Inf
+        // intermediate. Defence 0 is authored behavior, not a missing stat.
+        if twice_damage < 0 { i32::MIN } else { i32::MAX }
+    } else {
+        volty_integer(r5900::add(
+            bias,
+            volty_float(twice_damage) / volty_float(divisor),
+        ))?
+    };
+    Ok(volty_float(whole))
+}
 fn scale_volty(gain: f32, revision: i16) -> f32 {
     if revision == 0 {
         gain
     } else {
-        gain * (100 + i32::from(revision)) as f32 / 100.0
+        // USA 39D3B4/39D46C divides the revision ratio first; the following
+        // MUL.S scales the converted gain.
+        let ratio = (100 + i32::from(revision)) as f32 / 100.0;
+        crate::camera_runtime::r5900::mul(gain, ratio)
     }
 }
+#[track_caller]
 fn native_integer(value: f32) -> io::Result<i32> {
     if !value.is_finite() || !(-2_147_483_648.0..2_147_483_648.0).contains(&value) {
-        Err(invalid("hit float conversion is unqualified"))
+        Err(invalid(&format!(
+            "hit float conversion is unqualified; native_integer_caller={} value={value:?} value_bits={:#010x}",
+            std::panic::Location::caller(),
+            value.to_bits(),
+        )))
     } else {
         Ok(value as i32)
     }

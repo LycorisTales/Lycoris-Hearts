@@ -399,7 +399,7 @@ impl World {
         character.hp = 1;
         character.hp_max = 1;
         character.hp_writable = false;
-        character.damage_stats = DamageStats::default();
+        character.damage_stats = DamageStats::base_parameter();
         character.status_reference = None;
         character.volty = VoltyGauge::default();
         character.volty_reference = None;

@@ -389,9 +389,14 @@ pub fn character_run_battle<Q: BattleGroundQuery + ?Sized>(
     let mut candidate = std::array::from_fn(|lane| current[lane] + input.differ[lane]);
     let mut contact = None;
     if body.eligible {
-        let no_push = follow.battle.no_hit_back
-            && distance(xz(candidate), xz(current)) + (candidate[1] - current[1]).powi(2)
-                < f32::from_bits(0x3a83_126f);
+        let no_push = follow.battle.no_hit_back && {
+            let dx = candidate[0] - current[0];
+            let dy = candidate[1] - current[1];
+            let dz = candidate[2] - current[2];
+            // Battle2 2A0338..2A034C groups X/Y before adding Z. The strict
+            // threshold can distinguish this from an X/Z-first sum.
+            dz * dz + (dx * dx + dy * dy) < f32::from_bits(0x3a83_126f)
+        };
         if no_push {
             contact = contacts(body, candidate, bodies);
         } else if follow.attribute & 0x100 != 0 {

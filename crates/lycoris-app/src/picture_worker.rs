@@ -1367,14 +1367,17 @@ struct PlacementKey {
 ///
 /// FNV-1a, floats as bit patterns: `TickSnapshot::digest`'s rule, so a lane
 /// that sampled to `-0.0` is not folded into one that sampled to `0.0`.
-fn pose_words(pose: &lycoris_render::pose::ScenePose) -> (u64, u64) {
+fn pose_words(
+    pose: &lycoris_render::pose::ScenePose,
+    segments: &[lycoris_formats::chain::Segment<'_>],
+) -> io::Result<(u64, u64)> {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
     // The paint half is `ScenePose::paint_identity`, which the render crate
     // owns because it owns what `build_tree_posed` reads. There is one
     // definition of "the lanes a paint list depends on", and this is the same
     // one the scene pass's content plan is keyed by.
-    let paint = pose.paint_identity();
+    let paint = pose.paint_identity_with_visibility(segments)?;
     let mut full = OFFSET;
     let fold = |hash: &mut u64, value: u32| {
         for byte in value.to_le_bytes() {
@@ -1415,6 +1418,30 @@ fn pose_words(pose: &lycoris_render::pose::ScenePose) -> (u64, u64) {
         fold(&mut full, u32::from(node.colour_rate_written));
         for lane in node.colour_rate {
             fold(&mut full, lane.to_bits());
+        }
+        // Actor LivePlacement uses this full word as its content identity.
+        // RGBA changes can arrive at an unchanged animation frame, including
+        // retained IDOM values after an apply-once SAF write has disappeared.
+        if node.rgba_colour.is_some()
+            || node.rgba_alpha.is_some()
+            || node.rgba_components.iter().any(Option::is_some)
+        {
+            fold(&mut full, 0x5247_4241);
+            for lane in node
+                .rgba_colour
+                .map_or([None; 3], |rgb| rgb.map(Some))
+                .into_iter()
+                .chain([node.rgba_alpha])
+                .chain(node.rgba_components)
+            {
+                match lane {
+                    Some(value) => {
+                        fold(&mut full, 1);
+                        fold(&mut full, value.to_bits());
+                    }
+                    None => fold(&mut full, 0),
+                }
+            }
         }
         // The transform half reaches `prepare_posed`, never the paint list.
         match node.position {
@@ -1487,7 +1514,7 @@ fn pose_words(pose: &lycoris_render::pose::ScenePose) -> (u64, u64) {
         fold(&mut full, write.target_id);
         fold(&mut full, write.weight.to_bits());
     }
-    (paint, full)
+    Ok((paint, full))
 }
 
 // ---------------------------------------------------------------------------
@@ -2751,7 +2778,7 @@ impl Picture {
 
                 let animation_frame = snapshot.map.animation_frame();
                 let mut light_notes = Vec::new();
-                let live_ambient = match scene
+                let mut live_ambient = match scene
                     .prepared
                     .live_ambient_at_frame(day_frame, phases.ambient)
                 {
@@ -2801,6 +2828,12 @@ impl Picture {
                         None
                     }
                 };
+                if let (Some(retained), Some(ambient)) =
+                    (snapshot.map.ambient, live_ambient.as_mut())
+                {
+                    ambient.manager_310 = retained;
+                    ambient.source = lycoris_render::ambient::AmbientSource::RetainedEnvironment;
+                }
                 let mut lights = scene.lights.as_ref().map(|base| {
                     let (bindings, notes) = crate::map_view::tick_map_lighting(
                         base,
@@ -2810,6 +2843,12 @@ impl Picture {
                     light_notes.extend(notes);
                     bindings
                 });
+
+                if let (Some(retained), Some(bindings)) = (snapshot.map.ambient, lights.as_mut()) {
+                    bindings.ambient = retained;
+                    bindings.ambient_source =
+                        lycoris_render::ambient::AmbientSource::RetainedEnvironment;
+                }
 
                 let (pose, pose_notes) = match scene
                     .prepared
@@ -3859,7 +3898,11 @@ fn apply_pose(
         if let Some(output) = eye_uv {
             poses.apply_eye_uv(pose, &tree, tree_offset, output)?;
         }
-        let (paint, word) = poses.get(pose).map_or((0, 0), pose_words);
+        let (paint, word) = poses
+            .get(pose)
+            .map(|pose| pose_words(pose, &segments))
+            .transpose()?
+            .unwrap_or((0, 0));
         return Ok(PosedPlacement {
             tree_segment,
             tree_offset,
@@ -3899,7 +3942,11 @@ fn apply_pose(
     if let Some(output) = eye_uv {
         poses.apply_eye_uv(pose, &tree, tree_offset, output)?;
     }
-    let (paint, word) = poses.get(pose).map_or((0, 0), pose_words);
+    let (paint, word) = poses
+        .get(pose)
+        .map(|pose| pose_words(pose, &segments))
+        .transpose()?
+        .unwrap_or((0, 0));
     Ok(PosedPlacement {
         tree_segment,
         tree_offset,

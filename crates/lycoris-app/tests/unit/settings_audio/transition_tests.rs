@@ -88,7 +88,7 @@ fn assert_title_handoff_preserves_pcm(
         sender.publish_with_map(&publication, None)?;
         std::thread::sleep(Duration::from_nanos(16_666_667));
     }
-    let mut settings = SettingsAudio::from_title_audio(lane)?;
+    let mut settings = SettingsAudio::from_title_audio(lane, Path::new("unused-legacy-source"))?;
     assert!(
         settings.sounds.is_empty(),
         "the title cue must never be queued again"

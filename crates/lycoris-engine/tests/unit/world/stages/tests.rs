@@ -983,3 +983,217 @@ fn collision_live_class_retirement_prunes_only_its_cache_and_new_classes_wait_fo
     assert!(!world.actors.get(peer).unwrap().floor.touched);
     Ok(())
 }
+
+#[test]
+fn battle_floor_body_eligibility_uses_the_rta_handler_independently_of_model_attachment()
+-> io::Result<()> {
+    use crate::animation_precreate::collision::{CollisionControllerLayout, CollisionRuntimeState};
+    // A real handler with no move sphere is still eligible with radius zero.
+    // The null-handler case must therefore inspect handler ownership, not radius.
+    for (own_handler, peer_handler, peer_model, peer_radius, contact, expected_x) in [
+        (true, false, true, 0.0, false, 1.0),
+        (false, true, true, 8.0, false, 1.0),
+        (true, true, true, 8.0, true, -14.0),
+        // Present handler is eligible, but a null model supplies position0.
+        (true, true, false, 8.0, true, 17.0),
+        (true, true, true, 0.0, true, -6.0),
+    ] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        world.field_active = true;
+        let hero = native_collision_actor(&mut world, 1, 0.0, 0)?;
+        let peer = native_collision_actor(&mut world, 2, 3.0, 0)?;
+        for (id, handler, radius) in [(hero, own_handler, 8.0), (peer, peer_handler, peer_radius)] {
+            let mut state = if handler {
+                CollisionRuntimeState::from_layout(CollisionControllerLayout {
+                    handler_present: true,
+                    ..Default::default()
+                })?
+            } else {
+                CollisionRuntimeState::null_handler()
+            };
+            if handler {
+                state.set_move_collision_radius(radius);
+            }
+            assert!(state.installed());
+            world.actors.get_mut(id).unwrap().animation.collision_fields = state;
+        }
+        world.actors.get_mut(peer).unwrap().data_attached = peer_model;
+        let actor = world.actors.get_mut(hero).unwrap();
+        actor.floor.attribute = 0x101;
+        actor.animation.root_delta = [1.0, 0.0, 0.0];
+        actor.animation.root_delta_world_space = true;
+
+        world.floor_stage_selected_mode(
+            &mut NoAssets,
+            1.0,
+            Some(hero),
+            &mut CollisionFrame::default(),
+            true,
+        )?;
+
+        let actor = world.actors.get(hero).unwrap();
+        assert_eq!(actor.floor.battle.contact, contact);
+        assert_eq!(actor.animation.root_delta, [expected_x, 0.0, 0.0]);
+    }
+    Ok(())
+}
+
+#[test]
+fn battle_floor_rotated_contact_uses_world_differ_without_field_application() -> io::Result<()> {
+    use crate::animation_precreate::collision::{CollisionControllerLayout, CollisionRuntimeState};
+    // Native Battle2 selects this coordinate contract using flag220, even
+    // when the field application is inactive. Keep the established field case.
+    for field_active in [false, true] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        world.field_active = field_active;
+        let hero = native_collision_actor(&mut world, 1, 0.0, 0)?;
+        let peer = native_collision_actor(&mut world, 2, 3.0, 0)?;
+        for id in [hero, peer] {
+            let mut state = CollisionRuntimeState::from_layout(CollisionControllerLayout {
+                handler_present: true,
+                ..Default::default()
+            })?;
+            state.set_move_collision_radius(8.0);
+            world.actors.get_mut(id).unwrap().animation.collision_fields = state;
+        }
+        let actor = world.actors.get_mut(hero).unwrap();
+        actor.floor.attribute = 0x101;
+        actor.placement.posture.yaw = std::f32::consts::FRAC_PI_2;
+        // Seed the animation differ's retained posture through its owner.
+        world
+            .animation
+            .reflect_actor_differ(&mut world.actors, hero);
+        world.actors.get_mut(hero).unwrap().animation.root_delta = [0.0, 0.0, 1.0];
+
+        world.floor_stage_selected_mode(
+            &mut NoAssets,
+            1.0,
+            Some(hero),
+            &mut CollisionFrame::default(),
+            true,
+        )?;
+        let actor = world.actors.get(hero).unwrap();
+        assert!(actor.floor.battle.contact);
+        assert!(actor.animation.root_delta_world_space);
+        // Local forward is +worldX. Native contact therefore resolves the
+        // two radius8 bodies at x3 to x-14, including its one-unit margin.
+        assert!((actor.animation.root_delta[0] + 14.0).abs() < 1e-5);
+        assert!(actor.animation.root_delta[2].abs() < 1e-5);
+        assert_eq!(
+            actor.floor.previous_velocity[0],
+            actor.animation.root_delta[0]
+        );
+        assert_eq!(
+            actor.floor.previous_velocity[2],
+            actor.animation.root_delta[2]
+        );
+        world
+            .animation
+            .reflect_actor_differ(&mut world.actors, hero);
+        let actor = world.actors.get(hero).unwrap();
+        assert!((actor.placement.position.x + 14.0).abs() < 1e-5);
+        assert!(actor.placement.position.z.abs() < 1e-5);
+        assert_eq!(actor.animation.root_delta, [0.0; 3]);
+    }
+    Ok(())
+}
+
+#[test]
+fn battle_floor_recovery_anchor_is_not_rotated_again_without_field_application() -> io::Result<()> {
+    use crate::{
+        movement::battle_floor::FloorSnapshot, placement::Vector3,
+        world::fall_ground::BackgroundPayload,
+    };
+    // Character12's captured near-pi yaw and accepted/recovery positions.
+    // A missed terrain query must return to the saved world point once;
+    // rotating its correction by this yaw instead creates positive feedback.
+    let start = [-557.97797, 5.00679e-5, 973.62744];
+    let anchor = [-664.47107, 0.0, 1493.8087];
+    for field_active in [false, true] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        world.field_active = field_active;
+        // Disabled native GetHeight preserves rejection memory. This admits
+        // the same missed-query recovery branch with no asset approximation.
+        world.background_query.payload = Some(BackgroundPayload::reset(true));
+        let id = native_collision_actor(&mut world, 12, start[0], 0)?;
+        let actor = world.actors.get_mut(id).unwrap();
+        actor.placement.position = Vector3::new(start[0], start[1], start[2]);
+        actor.placement.posture.yaw = 2.9917147;
+        actor.floor.attribute = 4;
+        actor.floor.landscape_follow = true;
+        actor.floor.battle.walkable = FloorSnapshot {
+            position: anchor,
+            height: anchor[1],
+            payload: [1, 0, 0, 0, 1, 0, 0, 0, 0, 3212109839, 0, 944301660],
+        };
+        actor.floor.battle.accepted = actor.floor.battle.walkable;
+        world.animation.reflect_actor_differ(&mut world.actors, id);
+        for _ in 0..4 {
+            let before = world.actors.get(id).unwrap().placement.position.as_array();
+            world.floor_stage_selected_mode(
+                &mut NoAssets,
+                1.0,
+                Some(id),
+                &mut CollisionFrame::default(),
+                true,
+            )?;
+            let actor = world.actors.get(id).unwrap();
+            assert!(actor.animation.root_delta_world_space);
+            assert!(!actor.floor.battle.contact);
+            assert!(actor.floor.battle.boundary_corrected);
+            assert_eq!(actor.floor.battle.walkable.position, anchor);
+            for lane in 0..3 {
+                assert_eq!(
+                    actor.floor.previous_velocity[lane],
+                    anchor[lane] - before[lane]
+                );
+            }
+            world.animation.reflect_actor_differ(&mut world.actors, id);
+            let actor = world.actors.get(id).unwrap();
+            for (actual, wanted) in actor.placement.position.as_array().into_iter().zip(anchor) {
+                assert!((actual - wanted).abs() < 2e-4, "{actual} != {wanted}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn battle_floor_null_model_peer_uses_native_zero_position_for_contact_and_push() -> io::Result<()> {
+    use crate::animation_precreate::collision::{CollisionControllerLayout, CollisionRuntimeState};
+    for resolve in [false, true] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        let hero = native_collision_actor(&mut world, 1, 0.0, 0)?;
+        let peer = native_collision_actor(&mut world, 2, 1000.0, 0)?;
+        for id in [hero, peer] {
+            let mut collision = CollisionRuntimeState::from_layout(CollisionControllerLayout {
+                handler_present: true,
+                ..Default::default()
+            })?;
+            collision.set_move_collision_radius(8.0);
+            world.actors.get_mut(id).unwrap().animation.collision_fields = collision;
+        }
+        world.actors.get_mut(peer).unwrap().data_attached = false;
+        let actor = world.actors.get_mut(hero).unwrap();
+        actor.floor.attribute = if resolve { 0x101 } else { 1 };
+        actor.animation.root_delta = [1.0, 0.0, 0.0];
+        actor.animation.root_delta_world_space = true;
+        world.floor_stage_selected_mode(
+            &mut NoAssets,
+            1.0,
+            Some(hero),
+            &mut CollisionFrame::default(),
+            true,
+        )?;
+        let actor = world.actors.get(hero).unwrap();
+        assert!(actor.floor.battle.contact);
+        // CheckTouch2A7CDC and AvrNormal2A798C substitute zero for a
+        // null peer model. Its stale stored x1000 is never used natively.
+        assert_eq!(
+            actor.animation.root_delta,
+            [if resolve { 17.0 } else { 0.0 }, 0.0, 0.0]
+        );
+        assert_eq!(world.actors.get(peer).unwrap().placement.position.x, 1000.0);
+    }
+    Ok(())
+}

@@ -141,7 +141,7 @@ fn assert_camp_handoff_preserves_pcm(
     }
     // A synchronous acknowledgment fixes the held sample boundary for exact
     // comparison and cold restoration. The caller still has no new EE Run.
-    settings.set_paused(true);
+    settings.set_paused(true)?;
     let holds = control.host_holds()?;
     let held_frames = holds.iter().map(|hold| hold.frames).sum::<u64>();
     assert!(held_frames > 0);

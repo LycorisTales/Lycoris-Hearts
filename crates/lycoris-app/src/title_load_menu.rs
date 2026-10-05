@@ -117,14 +117,11 @@ impl TitleLoadMenu {
         }
         Ok(audio)
     }
-    pub fn set_paused(&self, paused: bool) {
-        if let Some(control) = self.audio.as_ref().and_then(|lane| lane.seeker()) {
-            if paused {
-                control.pause();
-            } else {
-                control.resume();
-            }
+    pub fn set_paused(&self, paused: bool) -> io::Result<()> {
+        if let Some(audio) = &self.audio {
+            audio.set_title_sound_paused(paused)?;
         }
+        Ok(())
     }
     pub fn queue_pad(&mut self, pad: Ps2PadState) {
         self.pad.accumulate_sample(pad);
@@ -171,9 +168,9 @@ impl TitleLoadMenu {
                 self.audio_tick, kind
             );
         }
-        if let Some(sender) = self.audio.as_ref().and_then(|lane| lane.sender()) {
-            // Declare native KEEPSE residency through the existing asset-demand owner.
-            sender.publish_with_map(&publication, None)?;
+        if let Some(audio) = self.audio.as_ref() {
+            // A retained native owner already owns KEEP0; legacy lanes declare it.
+            audio.publish_title_sound(&publication)?;
             for request in &publication.requests {
                 if let lycoris_engine::world::audio::AudioRequestKind::SePlay { id, .. } =
                     request.kind

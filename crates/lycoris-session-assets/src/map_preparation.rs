@@ -375,7 +375,10 @@ impl PreparedMapBundle {
                         }
                     }
                     if needs_phase_consumers {
-                        match background_globals::PhaseConsumers::prepare(saf.as_deref()) {
+                        match background_globals::PhaseConsumers::prepare(
+                            scene.as_deref(),
+                            saf.as_deref(),
+                        ) {
                             Ok(prepared) => {
                                 self.map_phase_consumers.insert(map, Arc::new(prepared));
                             }

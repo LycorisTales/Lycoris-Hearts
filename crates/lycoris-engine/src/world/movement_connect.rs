@@ -172,9 +172,23 @@ impl World {
                     character: None,
                 }))
             }
-            // SetTargetObjectName always replaces Camera with Map (no cached character).
-            // This temporary capture is overwritten before ConnectProc can observe it.
-            Some(CaptureTarget::Camera) | None => Ok(None),
+            Some(CaptureTarget::Camera) => {
+                // SetConnectTargetCamera298F28 selects the background camera,
+                // Capture_sub291550 -> MakeMatrixEx291588. Rebuild its current
+                // look-at matrix like CTargetObject2699F8, before camera Run;
+                // the last published rendering frame may have an older pose.
+                let camera = &self.camera_system.system;
+                let matrix = crate::camera_runtime::look_at_world(
+                    camera.camera_world_position()?,
+                    camera.target().world_position(),
+                    camera.lens().roll_214,
+                )?;
+                Ok(Some(CaptureSample {
+                    matrix,
+                    character: None,
+                }))
+            }
+            None => Ok(None),
         }
     }
 
@@ -222,22 +236,26 @@ impl World {
                     priority,
                 );
             }
-            // Native SetTargetObjectName first captures the OLD name/root. A failed
-            // capture clears cached_character even when its character still exists.
-            let sample = self.movement_connect_capture(assets, &connection)?;
-            connection.capture(sample)?;
-            let target = connection
-                .cached_character
-                .and_then(|id| self.actors.get(id))
-                .map_or(CaptureTarget::Map, |actor| CaptureTarget::Character {
-                    number: actor.number as u16,
-                    variant: (actor.packed & 0xff) as u16,
-                });
             let name = request.name.map_or([0; 16], |name| match name {
                 NodeName::None => [0; 16],
                 NodeName::Inline(name) | NodeName::Default(name) => name,
             });
-            connection.retarget_name(target, name);
+            // Command2a2D2AAC skips SetTargetObjectName when no name was
+            // authored. Retain Camera and named targets across partial updates.
+            if request.name.is_some() {
+                // SetTargetObjectName captures the OLD name/root first. Failed
+                // lookup clears cached_character even if the character exists.
+                let sample = self.movement_connect_capture(assets, &connection)?;
+                connection.capture(sample)?;
+                let target = connection
+                    .cached_character
+                    .and_then(|id| self.actors.get(id))
+                    .map_or(CaptureTarget::Map, |actor| CaptureTarget::Character {
+                        number: actor.number as u16,
+                        variant: (actor.packed & 0xff) as u16,
+                    });
+                connection.retarget_name(target, name);
+            }
             if let Some(offset) = request.capture_offset {
                 let values = offset.as_array();
                 if values.iter().any(|v| !v.is_finite()) {

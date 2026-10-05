@@ -337,3 +337,377 @@ fn native_player_camera_uses_forward_axis_and_vertical_fallback() {
         pi + 1.0f32.atan2(-1.0)
     );
 }
+
+fn facing_actor(world: &mut World, number: u32, position: [f32; 3]) -> io::Result<ActorId> {
+    let crate::actors::CreateOutcome::Created(id) = world.actors.create(number, 0, None, 0)? else {
+        panic!("facing fixture actor was not created");
+    };
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.data_attached = true;
+    actor.placement.position =
+        crate::placement::Vector3::new(position[0], position[1], position[2]);
+    let mut action = ActionState::new(false, [0, 1, 2, 3, 4], 4);
+    action.kind = 1;
+    action.animation_type = 2;
+    world.battle.characters.push(BattleCharacter::new(
+        id,
+        BattleOrder {
+            character: number,
+            instance: 0,
+            stand: 0,
+            placement_a: 0,
+            placement_b: 0,
+            placement_c: 0,
+            flags: OrderFlags(0),
+        },
+        CharacterParameters {
+            hp: 100,
+            hp_max: 100,
+            damage: DamageStats::default(),
+            volty: 0,
+            ailment: 0,
+        },
+        action,
+    )?);
+    world.battle.plugins.insert(id, BattlePlugins::default());
+    Ok(id)
+}
+
+#[test]
+fn action_facing_reads_captured_target_and_live_positions_instead_of_rotation_capture()
+-> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let owner = facing_actor(&mut world, 1, [20.0, 100.0, -30.0])?;
+    let target = facing_actor(&mut world, 2, [120.0, -300.0, -30.0])?;
+    let newer_target = facing_actor(&mut world, 3, [20.0, 0.0, 70.0])?;
+    let character = world.battle.character_mut(owner).unwrap();
+    character.action.attack_target = Some(target);
+    character.target = Some(newer_target);
+    // All BattleCharacter position caches remain at their default. Native
+    // GetDirectionDif398180 reads the live field model positions instead.
+    world
+        .actors
+        .get_mut(owner)
+        .unwrap()
+        .rotate
+        .set_chara_posture(Posture::default());
+    assert_eq!(
+        world.actors.get(owner).unwrap().rotate.remaining_angle(),
+        0.0
+    );
+    world.battle_rotation_difference(owner)?;
+    assert!(
+        (world.battle.plugins[&owner].direction_difference - std::f32::consts::FRAC_PI_2).abs()
+            < 1.0e-5
+    );
+
+    // The retained target moves into view before RotateClass updates. Its
+    // old smoothing target may still be a different direction entirely.
+    let actor = world.actors.get_mut(owner).unwrap();
+    actor
+        .rotate
+        .set_chara_posture_smooth(Posture::from_yaw(std::f32::consts::PI));
+    world.actors.get_mut(target).unwrap().placement.position =
+        crate::placement::Vector3::new(20.0, -300.0, 70.0);
+    world.battle_rotation_difference(owner)?;
+    assert_eq!(world.battle.plugins[&owner].direction_difference, 0.0);
+    Ok(())
+}
+
+#[test]
+fn backstep_facing_gate_uses_wrapped_live_bearing_and_ignores_stale_rotate_target() -> io::Result<()>
+{
+    use crate::combat::action::{ActionCatalog, ActionFrameFacts};
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let owner = facing_actor(&mut world, 1, [0.0; 3])?;
+    let target = facing_actor(&mut world, 2, [0.0, -100.0, 100.0])?;
+    let character = world.battle.character_mut(owner).unwrap();
+    character.action.attack_target = Some(target);
+    character.action.backstep_state = 1;
+    character.target = Some(target);
+    let mut catalog = ActionCatalog::default();
+    catalog.motions.insert(10);
+    let mut random = EngineRandom::from_seed(1);
+
+    // Source398180 wraps 350 degrees against a target at0, yielding10.
+    // A completed RotateClass capture still reports0 and must not start it.
+    world.actors.get_mut(owner).unwrap().placement.posture.yaw = 350.0f32.to_radians();
+    world.battle_rotation_difference(owner)?;
+    let angle = world.battle.plugins[&owner].direction_difference;
+    assert!((angle - 10.0f32.to_radians()).abs() < 1.0e-5);
+    let character = world.battle.character_mut(owner).unwrap();
+    let parameters = character.action_parameters();
+    let effects = character.action.advance_requests_before_colour(
+        ActionFrameFacts {
+            direction_difference: angle,
+            target: Some(target),
+            ..ActionFrameFacts::default()
+        },
+        parameters,
+        &catalog,
+        &mut random,
+    )?;
+    assert_eq!(character.action.backstep_state, 1);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, ActionEffect::MotionRequest { action_kind: 6, .. }))
+    );
+
+    // Once the live facing is within the native5-degree threshold, an old
+    // RotateClass target180 degrees away cannot keep the backstep pending.
+    let actor = world.actors.get_mut(owner).unwrap();
+    actor.placement.posture.yaw = 358.0f32.to_radians();
+    actor
+        .rotate
+        .set_chara_posture_smooth(Posture::from_yaw(std::f32::consts::PI));
+    world.battle_rotation_difference(owner)?;
+    let angle = world.battle.plugins[&owner].direction_difference;
+    assert!((angle - 2.0f32.to_radians()).abs() < 1.0e-5);
+    let character = world.battle.character_mut(owner).unwrap();
+    let parameters = character.action_parameters();
+    let effects = character.action.advance_requests_before_colour(
+        ActionFrameFacts {
+            direction_difference: angle,
+            target: Some(target),
+            ..ActionFrameFacts::default()
+        },
+        parameters,
+        &catalog,
+        &mut random,
+    )?;
+    assert_eq!(character.action.backstep_state, 2);
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        ActionEffect::MotionRequest {
+            motion: 10,
+            action_kind: 6,
+            ..
+        }
+    )));
+    Ok(())
+}
+
+#[test]
+fn action_facing_reads_model_locals_and_native_null_model_zeroes() -> io::Result<()> {
+    use crate::placement::{AttachedTransform, Attachment, Placement, Vector3};
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let owner = facing_actor(&mut world, 1, [-1000.0, 0.0, 1000.0])?;
+    let target = facing_actor(&mut world, 2, [-1000.0, 0.0, 2000.0])?;
+    world
+        .battle
+        .character_mut(owner)
+        .unwrap()
+        .action
+        .attack_target = Some(target);
+    let own_local = Placement {
+        position: Vector3::new(20.0, 0.0, -30.0),
+        posture: Posture::from_yaw(std::f32::consts::FRAC_PI_2),
+    };
+    for (id, local) in [
+        (owner, own_local),
+        (
+            target,
+            Placement {
+                position: Vector3::new(120.0, 0.0, -30.0),
+                ..Placement::default()
+            },
+        ),
+    ] {
+        world.actors.get_mut(id).unwrap().attachment = Some(Attachment::BackgroundRoot {
+            name: [0; 16],
+            transform: AttachedTransform {
+                local,
+                ..AttachedTransform::default()
+            },
+        });
+    }
+    // The native reader uses raw model+20/+30, not the composed+90 matrix.
+    world.battle_rotation_difference(owner)?;
+    assert!(world.battle.plugins[&owner].direction_difference.abs() < 1.0e-5);
+
+    // A field character can outlive its model. Native substitutes zero PRS,
+    // not its retained local/world placement or last RotateClass capture.
+    world.actors.get_mut(target).unwrap().data_attached = false;
+    world.battle_rotation_difference(owner)?;
+    let expected = std::f32::consts::FRAC_PI_2 - (-20.0f32).atan2(30.0);
+    assert!((world.battle.plugins[&owner].direction_difference - expected).abs() < 1.0e-5);
+    world.actors.get_mut(owner).unwrap().data_attached = false;
+    world.battle_rotation_difference(owner)?;
+    assert_eq!(world.battle.plugins[&owner].direction_difference, 0.0);
+    Ok(())
+}
+
+#[test]
+fn escape_first_tick_enables_native_standard_action_invincibility() -> io::Result<()> {
+    for (action_plugin, expected) in [(0x301, 6), (0x300, 4)] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        let crate::actors::CreateOutcome::Created(id) = world.actors.create(1, 0, None, 0)? else {
+            panic!("escape actor was not created");
+        };
+        let mut action = ActionState::new(true, [0, 1, 2, 3, 4], 4);
+        action.base_status = 1;
+        action.status_invincibility = 4;
+        world.battle.characters.push(BattleCharacter::new(
+            id,
+            BattleOrder {
+                character: 1,
+                instance: 0,
+                stand: 0,
+                placement_a: 0,
+                placement_b: 0,
+                placement_c: 0,
+                flags: OrderFlags(0),
+            },
+            CharacterParameters {
+                hp: 100,
+                hp_max: 100,
+                damage: DamageStats::default(),
+                volty: 0,
+                ailment: 0,
+            },
+            action,
+        )?);
+        let mut plugins = BattlePlugins::default();
+        plugins.ids[0] = 0x103;
+        plugins.ids[2] = action_plugin;
+        plugins.escape = Some(crate::combat::control::EscapeControl::default());
+        world.battle.plugins.insert(id, plugins);
+        let mut interpreter = Interpreter::new(
+            crate::flags::EventFlags::from_words([0; 256]),
+            EngineRandom::from_seed(17),
+        );
+        world.battle_escape_control_run(&mut Assets, id, 1.0, &mut interpreter)?;
+        let action = &world.battle.character(id).unwrap().action;
+        assert_eq!(action.status_invincibility, expected);
+        assert!(action.is_invincible(None, false));
+        assert!(!action.is_invincible(None, true));
+        assert_eq!(
+            world.battle.plugins[&id].escape.as_ref().unwrap().phase(),
+            1
+        );
+        assert!(world.battle.plugins[&id].movement.is_moving());
+        // The native write belongs to phase0, not every later Process call.
+        world
+            .battle
+            .character_mut(id)
+            .unwrap()
+            .action
+            .status_invincibility = 0;
+        world.battle_escape_control_run(&mut Assets, id, 1.0, &mut interpreter)?;
+        assert_eq!(
+            world
+                .battle
+                .character(id)
+                .unwrap()
+                .action
+                .status_invincibility,
+            0
+        );
+        assert!(!world.battle.character(id).unwrap().escaped);
+        world.battle_escape_control_run(&mut Assets, id, 59.0, &mut interpreter)?;
+        assert!(world.battle.character(id).unwrap().escaped);
+    }
+    Ok(())
+}
+
+fn movement_target_request(target: ActorId, attack_class: Option<u8>) -> MovementRequest {
+    if let Some(class) = attack_class {
+        MovementRequest::Attack {
+            target,
+            mode: -1,
+            magnitude: 1.0,
+            flags: 0,
+            attack: AttackApproach {
+                stop_range: 20.0,
+                class,
+                reach: 50.0,
+                angle: 0.0,
+                weapon_extent: false,
+            },
+        }
+    } else {
+        MovementRequest::Character {
+            target,
+            mode: -1,
+            magnitude: 1.0,
+            angle_offset: 0.0,
+            flags: 0,
+        }
+    }
+}
+
+#[test]
+fn movement_stop_checks_the_targets_own_grab_instead_of_its_holder() -> io::Result<()> {
+    use crate::combat::action::GrabState;
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let owner = facing_actor(&mut world, 1, [0.0; 3])?;
+    let target = facing_actor(&mut world, 2, [0.0, 0.0, 100.0])?;
+    for id in [owner, target] {
+        world.actors.get_mut(id).unwrap().collision_present = false;
+    }
+    let target_character = world.battle.character_mut(target).unwrap();
+    target_character.position = [0.0, 0.0, 100.0];
+    target_character.action.grab = Some(GrabState {
+        victim: owner,
+        remaining: 120.0,
+    });
+    target_character.held_by = None;
+    let mut random = EngineRandom::from_seed(17);
+    for class in [None, Some(0), Some(1)] {
+        world
+            .battle
+            .plugins
+            .get_mut(&owner)
+            .unwrap()
+            .movement
+            .start(owner, movement_target_request(target, class), 0.0)?;
+        world.battle_movement_run(&mut Assets, owner, 1.0, &mut random)?;
+        let movement = &world.battle.plugins[&owner].movement;
+        assert_eq!(movement.result, MovementResult::TargetHeld);
+        assert!(!movement.is_moving());
+    }
+    // A target held by someone else does not satisfy Action.IsSucking.
+    let target_character = world.battle.character_mut(target).unwrap();
+    target_character.action.grab = None;
+    target_character.held_by = Some(owner);
+    target_character.position = [0.0, 0.0, 1.0];
+    let movement = &mut world.battle.plugins.get_mut(&owner).unwrap().movement;
+    movement.set_suitable_distance(2.0)?;
+    movement.start(owner, movement_target_request(target, None), 0.0)?;
+    world.battle_movement_run(&mut Assets, owner, 1.0, &mut random)?;
+    assert_eq!(
+        world.battle.plugins[&owner].movement.result,
+        MovementResult::Arrived
+    );
+    Ok(())
+}
+
+#[test]
+fn dead_attack_target_stops_before_world_collision_geometry_is_loaded() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let owner = facing_actor(&mut world, 1, [0.0; 3])?;
+    let target = facing_actor(&mut world, 2, [0.0, 0.0, 100.0])?;
+    for id in [owner, target] {
+        world.actors.get_mut(id).unwrap().collision_present = false;
+    }
+    let target_character = world.battle.character_mut(target).unwrap();
+    target_character.hp_writable = true;
+    target_character.hp = 0;
+    let mut random = EngineRandom::from_seed(17);
+    // No RTA body/model source is installed. Native IsLive rejects first.
+    for class in [0, 1] {
+        world
+            .battle
+            .plugins
+            .get_mut(&owner)
+            .unwrap()
+            .movement
+            .start(owner, movement_target_request(target, Some(class)), 0.0)?;
+        world.battle_movement_run(&mut Assets, owner, 1.0, &mut random)?;
+        let movement = &world.battle.plugins[&owner].movement;
+        assert_eq!(movement.result, MovementResult::TargetLost);
+        assert!(!movement.is_moving());
+    }
+    Ok(())
+}

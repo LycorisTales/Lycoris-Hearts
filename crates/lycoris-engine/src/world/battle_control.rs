@@ -8,7 +8,7 @@ use crate::{
         action::{ActionEffect, ApproachStatus, AttackRequest, ailment_can_item},
         control::{
             CameraEffect, CameraFacts, PadAction, PadFacts, RotationEffect, TargetCandidate,
-            TargetFacts, confusion_target,
+            TargetFacts, confusion_target, normalize,
         },
         movement::{
             ApproachGeometry, AttackApproach, LandscapeLine, MovementFacts, MovementKind,
@@ -48,6 +48,12 @@ impl MovementQuery for BattleMovementQuery {
             &self.characters,
             &self.lines,
         )
+        .map_err(|error| {
+            invalid(&format!(
+                "{error}; steering_query={request:?} forward={:?} collision={:?} team={} characters={:?} lines={:?}",
+                self.forward, self.collision, self.team, self.characters, self.lines,
+            ))
+        })
     }
     fn approach(
         &self,
@@ -540,12 +546,64 @@ impl World {
     }
 
     pub(crate) fn battle_rotation_difference(&mut self, id: ActorId) -> io::Result<()> {
-        let angle = self
+        // USA398180 reads the live model positions and current owner yaw.
+        // Its target is Action+288, independent of the retained RotateClass
+        // capture or a later Param.SetTarget write.
+        let owner = self
             .actors
             .get(id)
-            .ok_or_else(|| invalid("rotation actor absent"))?
-            .rotate
-            .remaining_angle();
+            .ok_or_else(|| invalid("rotation actor absent"))?;
+        let target = self
+            .battle
+            .character(id)
+            .ok_or_else(|| invalid("rotation battle character absent"))?
+            .action
+            .attack_target;
+        let angle = if let Some(target) = target {
+            let target = self
+                .actors
+                .get(target)
+                .ok_or_else(|| invalid("action facing target absent"))?;
+            // Model+20/+30 are local PRS even when an attachment has a
+            // different published world placement. A null model supplies
+            // the zero vectors at3981A8/3981C8/398208.
+            let own_position = if owner.data_attached {
+                owner.local_position()
+            } else {
+                crate::placement::Vector3::ZERO
+            };
+            let target_position = if target.data_attached {
+                target.local_position()
+            } else {
+                crate::placement::Vector3::ZERO
+            };
+            let yaw = if owner.data_attached {
+                let posture = owner.local_posture();
+                let quaternion = if owner.rotate.current == posture {
+                    owner.rotate.current_quaternion()
+                } else {
+                    crate::dynamics::root_quaternion([posture.pitch, posture.yaw, posture.roll])
+                };
+                // GetDirectionDif calls CQuaternion::ToEuler1EA360.
+                crate::particles::frame::quaternion_to_euler(quaternion)[1]
+            } else {
+                0.0
+            };
+            let dx = target_position.x - own_position.x;
+            let dz = target_position.z - own_position.z;
+            // Native fmods each angle before taking the absolute difference,
+            // then folds values greater than pi around the full turn.
+            let bearing = normalize(dx.atan2(dz));
+            let yaw = normalize(yaw);
+            let difference = (yaw - bearing).abs();
+            if difference > std::f32::consts::PI {
+                std::f32::consts::TAU - difference
+            } else {
+                difference
+            }
+        } else {
+            0.0
+        };
         self.battle
             .plugins
             .get_mut(&id)
@@ -660,6 +718,7 @@ impl World {
         let Some(plugin) = self.battle.plugins.get(&id) else {
             return Ok(());
         };
+        let selected_control = plugin.ids[0];
         let mut movement = plugin.movement.clone();
         let need_lines = movement.request.is_some_and(|request| match request {
             MovementRequest::Direction { flags, .. }
@@ -696,7 +755,10 @@ impl World {
                         MovementTarget {
                             position: c.position,
                             attached: true,
-                            being_held: c.held_by.is_some(),
+                            live: c.live(),
+                            // Command_IsSucking38C890 reads Action+78, the
+                            // target's own grab victim, not its grab owner.
+                            holding_target: c.action.grab.is_some(),
                         },
                     )
                 })
@@ -721,7 +783,7 @@ impl World {
                 .targets
                 .get(&target_id)
                 .copied()
-                .filter(|target| target.attached && !target.being_held)
+                .filter(|target| target.attached && target.live && !target.holding_target)
         {
             let (target_point, _) =
                 self.battle_shortest_point(assets, target_id, character.position, 0x20)?;
@@ -741,11 +803,20 @@ impl World {
                 owner: id,
                 position: character.position,
                 public_status: character.action.public_status(),
-                being_held: character.held_by.is_some(),
+                // Fly.Process3A7F5C uses the same own IsSucking predicate.
+                holding_target: character.action.grab.is_some(),
                 sync,
             },
             &query,
-        )?;
+        )
+        .map_err(|error| {
+            invalid(&format!(
+                "{error}; movement_owner={id:?} order={:?} selected_control={:#x} action_kind={} status={} action_phase={} target={:?} request={:?} approach={:?}",
+                character.order, selected_control,
+                character.action.kind, character.action.public_status(),
+                character.action.attack_phase, character.target, movement.request, query.approach,
+            ))
+        })?;
         if let Some(ground) = query.ground {
             ground.into_inner().commit(self, id)?;
         }
@@ -1152,6 +1223,16 @@ impl World {
             .clone()
             .ok_or_else(|| invalid("selected Escape control has no prepared state"))?;
         let nearest = if escape.phase() == 0 {
+            // Escape::Process3A0D88 calls the active Action's +5C virtual
+            // before choosing a direction. ActionStandard39EA20 sets +2C0
+            // bit1; the base Action virtual is a no-op.
+            if self.battle.plugins[&id].ids[2] == 0x301 {
+                self.battle
+                    .character_mut(id)
+                    .unwrap()
+                    .action
+                    .status_invincibility |= 2;
+            }
             self.battle_nearest_landscape(assets, id, character.position)?
         } else {
             None

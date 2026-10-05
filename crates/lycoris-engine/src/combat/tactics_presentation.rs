@@ -239,6 +239,8 @@ pub struct TacticsMenuFrame {
     pub hit_count: u8,
     pub party_gauge_widths: [Option<u16>; 6],
     pub character_mode: u8,
+    /// Item target row +1C8 and the colour captured from source object13.
+    pub character_target: Option<(usize, u32)>,
     /// Native formation shortcut order: the masks come from the USA overlay.
     pub shortcuts: [i32; 4],
     pub descriptors: Arc<[u8]>,
@@ -260,6 +262,28 @@ pub struct TacticsMenuFrame {
 }
 
 impl TacticsMenuFrame {
+    /// CBtlChrListWindow::Update3ECA48..3ECB14. The appended hero target
+    /// uses Init's captured colour even when it would otherwise be disabled.
+    pub fn character_row_colour(&self, slot: usize) -> Option<u32> {
+        match self.rows.get(slot)? {
+            TacticsRow::Team => (!self.can_tactics).then_some(0x8028_2828),
+            TacticsRow::Character(row) => {
+                if self.character_mode == 1
+                    && let Some((target, colour)) = self.character_target
+                    && target == slot
+                {
+                    return Some(colour);
+                }
+                let disabled = if self.character_mode == 2 {
+                    row.actor.is_some()
+                } else {
+                    !row.enabled || self.character_mode >= 3 && !self.can_tactics
+                };
+                disabled.then_some(0x8028_2828)
+            }
+            _ => None,
+        }
+    }
     fn rendered_pose(&self, pose: Paf) -> Paf {
         let mut pool = pose.evaluate(0.0, [0; 2]);
         let mut show = |object: usize| {
@@ -346,6 +370,9 @@ impl TacticsMenuFrame {
             self.incoming_row.map_or(u32::MAX, |row| row as u32),
             self.selected_row as u32,
             u32::from(self.character_mode),
+            self.character_target
+                .map_or(u32::MAX, |(row, _)| row as u32),
+            self.character_target.map_or(0, |(_, colour)| colour),
             self.announce_id as u32,
             u32::from(self.announce_kind),
             u32::from(self.can_item),
@@ -419,6 +446,7 @@ struct MenuWindow {
     working: bool,
     result: i32,
     character_mode: u8,
+    character_target: Option<(usize, u32)>,
     cursor_line: Option<BattlePafWindow>,
     line_target: Option<usize>,
     arrows: [Option<BattlePafWindow>; 2],
@@ -511,6 +539,7 @@ impl MenuWindow {
             working: true,
             result: 0,
             character_mode,
+            character_target: None,
             cursor_line,
             line_target: None,
             arrows: std::array::from_fn(|_| None),
@@ -1375,6 +1404,7 @@ impl TacticsWindowManager {
                     working: true,
                     result: 0,
                     character_mode: 0,
+                    character_target: None,
                     cursor_line: None,
                     line_target: None,
                     arrows: std::array::from_fn(|_| None),
@@ -1662,6 +1692,17 @@ impl TacticsWindowManager {
             }
         };
         let mut window = MenuWindow::new(panel, rows, character_mode, sync, host)?;
+        if character_mode == 1 && facts.hero_target.is_some() {
+            // USA3EC7D8 retains the appended target's row; Init3ECCDC..3ECD04
+            // captures object13's colour after layout/entry sampling.
+            let colour = window
+                .window
+                .primitives()
+                .get(12)
+                .and_then(|primitive| primitive.colours)
+                .ok_or_else(|| invalid("character list lacks target colour object13"))?[0];
+            window.character_target = Some((window.rows.len() - 1, colour));
+        }
         self.info = match mode {
             TacticsSubMode::ItemList => Some(MenuWindow::new(
                 TacticsPanel::ItemInfo,
@@ -2170,6 +2211,7 @@ impl TacticsWindowManager {
             hit_count: self.hit_counter_count,
             party_gauge_widths: self.party_gauge_widths,
             character_mode: window.character_mode,
+            character_target: window.character_target,
             shortcuts: self.shortcuts,
             descriptors: self.descriptors.clone(),
             native: self.native.clone(),
@@ -2393,6 +2435,10 @@ impl TacticsWindowManager {
                     u32::from(window.working),
                     window.result as u32,
                     u32::from(window.character_mode),
+                    window
+                        .character_target
+                        .map_or(u32::MAX, |(row, _)| row as u32),
+                    window.character_target.map_or(0, |(_, colour)| colour),
                 ] {
                     fold(value);
                 }
@@ -2736,6 +2782,7 @@ impl AnalysisWindowManager {
             hit_count: 0,
             party_gauge_widths: [None; 6],
             character_mode: 0,
+            character_target: None,
             shortcuts: [-1; 4],
             descriptors: Arc::from([]),
             native: self.native.clone(),

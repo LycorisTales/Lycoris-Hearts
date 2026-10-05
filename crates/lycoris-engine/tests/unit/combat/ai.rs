@@ -1261,3 +1261,159 @@ fn authored_usa_ai_corpus_runs_bounded_and_restores_identical_vm_state() {
             .join("\n")
     );
 }
+
+#[test]
+fn usa_action_and_tactics_classes_follow_raw_byte_readers() {
+    // Consecutive raw bytes, not DWORD text. USA step1_02 SHA256:
+    // ad51d759e6901c3c054f72077e154fad83a26950a1e8f3759ac5e67128c12397.
+    // GetAction uses lbu at3DE3BC; ConvertTacticsID uses lb at3D9248.
+    const ACTION_BYTES: [u8; 22] = [
+        0x01, 0x01, 0x01, 0x06, 0x07, 0x02, 0x03, 0x05, 0x04, 0x04, 0x00, 0x00, 0x09, 0x06, 0x07,
+        0x06, 0x07, 0x06, 0x09, 0x09, 0x08, 0x01,
+    ];
+    const TACTICS_BYTES: [u8; 31] = [
+        0x00, 0x03, 0x01, 0x02, 0x04, 0x05, 0x06, 0x00, 0x07, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff,
+    ];
+    let mut source = Source::new();
+    let action = source.block(commands(&[(0x2015, 1, vec![0xffff_fffe])]));
+    let tactics = source.block(commands(&[(0x0014, 0, vec![reg(1, 0)])]));
+    let mut engine = ComThinkEngine::new(source.finish(), SELF);
+    let mut shared = ComThinkShared::default();
+    let mut host = Host::new();
+    engine
+        .initialize(&mut host, &mut shared, AiBudget::default())
+        .unwrap();
+    for (status, byte) in ACTION_BYTES.into_iter().enumerate() {
+        host.characters[0].status = status as u8;
+        engine
+            .execute_block(action, &mut host, &mut shared, AiBudget::default())
+            .unwrap();
+        assert_eq!(
+            shared.r[0],
+            AiRegister::integer(i32::from(byte)),
+            "status{status}"
+        );
+        assert_eq!(
+            shared.r[2],
+            AiRegister::integer(i32::from(byte != 7)),
+            "status{status}"
+        );
+    }
+    for (id, byte) in TACTICS_BYTES.into_iter().enumerate() {
+        engine.m[0] = AiRegister::integer(id as i32);
+        engine
+            .execute_block(tactics, &mut host, &mut shared, AiBudget::default())
+            .unwrap();
+        assert_eq!(
+            shared.r[0],
+            AiRegister::integer(i32::from(byte as i8)),
+            "tactic{id}"
+        );
+    }
+}
+
+#[test]
+fn usa_character12_g7_s2_waits_through_attack_approach_before_backstep() {
+    use crate::combat::action::ActionState;
+    // Exact USA character12 kind8/list1 bytes8D78..8DF4, G7.S2 steps7/8.
+    // Decoded BCB SHA256:
+    // 0c8a91c9b4c40eb1404b1b4daaed066cfe1707dbc317f6215924c519cfa89256.
+    // Keep absolute branches, eight globals, and G7's seven states.
+    // Other handlers are inert to isolate this recorded authored wait.
+    const WAIT_AND_BACKSTEP: &[u8] = &[
+        0x15, 0x20, 0x01, 0x01, 0xfe, 0xff, 0xff, 0xff, 0x07, 0x10, 0x03, 0x01, 0x06, 0x00, 0xff,
+        0x00, 0x05, 0x00, 0xff, 0x00, 0x06, 0x00, 0x00, 0x00, 0x07, 0x10, 0x03, 0x01, 0x06, 0x01,
+        0xff, 0x00, 0x05, 0x00, 0xff, 0x00, 0x07, 0x00, 0x00, 0x00, 0x06, 0x10, 0x02, 0x00, 0x06,
+        0x00, 0xff, 0x00, 0x06, 0x01, 0xff, 0x00, 0x09, 0x10, 0x02, 0x04, 0xbc, 0x8d, 0x00, 0x00,
+        0x06, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x10, 0x02, 0x00, 0x06, 0x00, 0xff, 0x00, 0x01, 0x01, 0xff, 0x00, 0x05, 0x10,
+        0x02, 0x01, 0x06, 0x00, 0xff, 0x00, 0x01, 0x00, 0x00, 0x00, 0x09, 0x10, 0x02, 0x04, 0xec,
+        0x8d, 0x00, 0x00, 0x06, 0x00, 0xff, 0x00, 0x09, 0x20, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+    ];
+    let mut source = Source::new();
+    source.bytes.resize(0x200, 0);
+    source.u16(10, 8);
+    for global in 0..8 {
+        let at = 0x40 + global * 16;
+        source.u16(at, 0);
+        source.u16(at + 2, if global == 7 { 7 } else { 1 });
+        source.u32(at + 4, if global == 7 { 0xd4 } else { 0xc0 });
+        source.u32(at + 8, 0);
+        source.u32(at + 12, 0);
+    }
+    source.u16(0xc0, 0);
+    source.u16(0xc2, 1);
+    source.u32(0xc4, 0x160);
+    let idle = source.block(cmd(0, 0, &[]));
+    source.u32(0x160, idle);
+    let mut step_table = 0x164;
+    for (state, count) in [5u16, 2, 11, 2, 1, 1, 2].into_iter().enumerate() {
+        let at = 0xd4 + state * 20;
+        source.u16(at, 0);
+        source.u16(at + 2, count);
+        source.u32(at + 4, step_table as u32);
+        for step in 0..usize::from(count) {
+            let code = if state == 2 && step == 7 {
+                0x8d78
+            } else if state == 2 && step == 8 {
+                0x8dc4
+            } else {
+                idle
+            };
+            source.u32(step_table + step * 4, code);
+        }
+        step_table += usize::from(count) * 4;
+    }
+    source.bytes.resize(0x8d78, 0);
+    source.bytes.extend_from_slice(WAIT_AND_BACKSTEP);
+    let mut engine = ComThinkEngine::new(source.finish(), SELF);
+    let mut shared = ComThinkShared::default();
+    let mut host = Host::new();
+    engine
+        .initialize(&mut host, &mut shared, AiBudget::default())
+        .unwrap();
+    engine.global = 7;
+    engine.state = 2;
+    engine.step = 7;
+    engine.m[1] = AiRegister::integer(1); // captured post-attack backstep bit
+    host.actions.clear();
+    let mut action = ActionState::new(false, [0xff; 5], 1);
+    action.kind = 1;
+    action.base_status = 1;
+    for phase in [1, 2, 3] {
+        action.attack_phase = phase;
+        host.characters[0].status = action.public_status();
+        host.characters[0].can_first_attack = false;
+        engine
+            .process(&mut host, &mut shared, 1.0, AiBudget::default())
+            .unwrap();
+        assert_eq!(shared.r[0], AiRegister::integer(6));
+        assert_eq!(engine.flow(), (7, 2, 7), "phase{phase}");
+        assert!(
+            !host
+                .actions
+                .iter()
+                .any(|(_, action)| matches!(action, AiAction::BackStep))
+        );
+    }
+    action.attack_phase = 0;
+    host.characters[0].status = action.public_status();
+    engine
+        .process(&mut host, &mut shared, 1.0, AiBudget::default())
+        .unwrap();
+    assert_eq!(engine.flow(), (7, 2, 8));
+    engine
+        .process(&mut host, &mut shared, 1.0, AiBudget::default())
+        .unwrap();
+    assert_eq!(engine.flow(), (7, 2, 9));
+    assert_eq!(
+        host.actions
+            .iter()
+            .filter(|(_, action)| matches!(action, AiAction::BackStep))
+            .count(),
+        1
+    );
+}

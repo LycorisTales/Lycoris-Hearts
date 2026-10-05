@@ -533,3 +533,44 @@ fn usa_arena241_recorded_ant_probe_and_airborne_handling() -> io::Result<()> {
     assert_eq!(airborne.last_height, 0.0);
     Ok(())
 }
+
+#[test]
+fn no_hit_back_uses_native_xyz_sum_at_strict_stationary_boundary() -> io::Result<()> {
+    // USA Battle2 2A0338..2A034C sums Z² + (X² + Y²), then tests strictly
+    // below 0x3A83126F. The old XZ-first sum rounds the first case one ULP
+    // lower and incorrectly suppresses its contact correction.
+    for (dy_bits, should_push) in [(0x3c13_960e, true), (0x3c13_960d, false)] {
+        let mut terrain = Terrain::default();
+        let mut follow = FloorFollow {
+            attribute: 0x100,
+            ..FloorFollow::default()
+        };
+        follow.battle.no_hit_back = true;
+        let request = input(
+            [0.0; 3],
+            [
+                f32::from_bits(0x3b77_dc07),
+                f32::from_bits(dy_bits),
+                f32::from_bits(0x3cf6_6181),
+            ],
+        );
+        let result = character_run_battle(
+            &mut follow,
+            &request,
+            body(0, request.world_position),
+            &[body(1, [3.0, 0.0, 0.0])],
+            false,
+            false,
+            &[],
+            &mut terrain,
+        )?;
+        assert!(follow.battle.contact);
+        assert_eq!(result.differ[1], request.differ[1]);
+        if should_push {
+            assert!(result.world_position[0] < -1.0);
+        } else {
+            assert_eq!(result.differ, request.differ);
+        }
+    }
+    Ok(())
+}

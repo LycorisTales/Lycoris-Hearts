@@ -1015,3 +1015,46 @@ fn native_projection_saturates_camera_plane_points_without_aborting_banter() -> 
     }
     Ok(())
 }
+
+#[test]
+fn volty_count_up_uses_last_paf_when_optional_widescreen_member_is_out_of_range() -> io::Result<()>
+{
+    // USA archive4 has277 slots: CountUp0x114 is valid, adjacent0x115 is not.
+    // Keep the same boundary, with a bounded minimal PAF for the window path.
+    let mut bytes = b"Kods".to_vec();
+    bytes.extend_from_slice(&0x115u32.to_le_bytes());
+    bytes.extend_from_slice(&vec![0; 0x115 * 4]);
+    bytes.extend_from_slice(b"PAF1");
+    bytes.extend_from_slice(&[0; 4]);
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&9u16.to_le_bytes());
+    bytes.extend_from_slice(&[0; 16]);
+    let archive = Arc::new(paf::PafArchive {
+        id: 4,
+        span: 0..bytes.len() as u64,
+        bytes,
+    });
+    assert!(archive.member(0x115, &paf::Limits::default()).is_err());
+    for wide in [false, true] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        world.set_wide_display(wide);
+        world
+            .script_sprites
+            .admit_prepared_paf(0x18, archive.clone())?;
+        world.battle_window_message(0x1B, 1)?;
+        world.battle_window_message(0x1B, 11)?;
+        world.battle_window_parameter(
+            &mut NoSources,
+            0x1B,
+            &crate::message::window::WindowParam::VoltyDamage {
+                amount: 37,
+                field_06: 0,
+                amount_from_event_value: false,
+            },
+        )?;
+        let damage = world.battle.presentation.volty_damage.as_ref().unwrap();
+        assert_eq!(damage.total, 37);
+        assert!(damage.window.contains(0x114));
+    }
+    Ok(())
+}

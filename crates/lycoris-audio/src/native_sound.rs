@@ -54,9 +54,11 @@ impl Binding {
     }
 }
 
-fn effective_bank_identity(bytes: &[u8], admission: &NativeSoundBankAdmission) -> [u8; 32] {
+fn effective_bank_identity(bytes: &Arc<Vec<u8>>, admission: &NativeSoundBankAdmission) -> [u8; 32] {
     let mut hash = lycoris_core::sha256::Sha256::new();
-    hash.update(&lycoris_formats::sac::work::hash(bytes));
+    // Preserve the composed identity schema while reusing the actual byte
+    // hash already proved for this immutable allocation during admission.
+    hash.update(&lycoris_engine::native_sound::bank_content_sha256(bytes));
     hash.update(&[u8::from(admission.vocal.is_some())]);
     if let Some(vocal) = &admission.vocal {
         hash.update(&vocal.content_sha256);

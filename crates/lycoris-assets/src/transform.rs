@@ -126,6 +126,7 @@ pub fn evaluate_tree(
     Ok(result)
 }
 
+#[track_caller]
 pub fn compose_node(
     local: TransformChannels,
     pivot: TransformChannels,
@@ -146,10 +147,36 @@ pub fn compose_node(
             let mut square = base[0][column] * base[0][column];
             square += base[1][column] * base[1][column];
             square += base[2][column] * base[2][column];
+            if square == 0.
+                && base[..3]
+                    .iter()
+                    .all(|row| row[column].to_bits() & 0x7fff_ffff == 0)
+                && local.scale[column].is_finite()
+            {
+                // USA VU106: RSQRT(1,+0) saturates Q to positive finite
+                // MAX; MULq preserves each exact signed zero. The CPU then
+                // reapplies local scale at1CEC50..58. Do not admit nonzero
+                // columns whose square merely underflowed on the host.
+                for row in base.iter_mut().take(3) {
+                    row[column] *= local.scale[column];
+                }
+                continue;
+            }
             if square <= 0. || !square.is_finite() {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "degenerate VU column normalization requires exceptional-float semantics",
+                    format!(
+                        "degenerate VU column normalization requires exceptional-float semantics; compose_caller={}; column={column}; square={square:?} square_bits={:#010x}; authored_flags={authored_flags:#06x} effective_flags={flags:#06x} mode={mode:?}; local={local:?}; local_scale_bits={:08x?} local_rotation_bits={:08x?} local_position_bits={:08x?}; pivot={pivot:?}; parent_rows={parent_base:?}; parent_bits={:08x?}; base_rows={base:?}; failing_column_bits={:08x?}",
+                        std::panic::Location::caller(),
+                        square.to_bits(),
+                        local.scale.map(f32::to_bits),
+                        local.rotation.map(f32::to_bits),
+                        local.position.map(f32::to_bits),
+                        parent_base
+                            .copied()
+                            .map(|rows| rows.map(|row| row.map(f32::to_bits))),
+                        [base[0][column], base[1][column], base[2][column]].map(f32::to_bits),
+                    ),
                 ));
             }
             let reciprocal = 1. / square.sqrt();

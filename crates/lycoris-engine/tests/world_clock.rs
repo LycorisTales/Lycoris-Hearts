@@ -402,9 +402,10 @@ fn command_11_pushes_and_pops_the_time_environment() -> io::Result<()> {
         running: [true, false],
         ..WorldClock::default()
     });
-    // Push, with `word1 & 3 == 2` also writing bit 29 with (2-1)&1 = 1.
+    // USA PushRadiTimeEnable control2 enables cfg+3 bit4; selector bit5 stays unchanged.
     apply(&mut world, &command(0x11, 0, &[1, 2]))?;
-    assert_eq!(world.map.world_clock.selected, 1);
+    assert_eq!(world.map.world_clock.selected, 0);
+    assert!(world.map.world_clock.enabled);
     assert!(world.map.world_clock.saved.is_some());
 
     world.map.world_clock.counters[0] = 0;
@@ -419,10 +420,10 @@ fn command_11_pushes_and_pops_the_time_environment() -> io::Result<()> {
     assert_eq!(world.map.world_clock.selected, 0);
     assert!(world.map.world_clock.running[0]);
     assert!(world.map.world_clock.saved.is_none());
-    // Word 0 bit 0 clear leaves the clock alone and reports.
+    // An empty native mask leaves the clock alone without a missing-owner report.
     apply(&mut world, &command(0x11, 1, &[0, 0]))?;
     assert!(
-        world
+        !world
             .diagnostics()
             .iter()
             .any(|event| event.code == "session.clock.save_environment_partial")

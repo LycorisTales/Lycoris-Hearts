@@ -1405,17 +1405,16 @@ impl Game {
             self.stop_motor_output(false);
         }
         if paused != self.paused {
-            if let Some(menu) = &self.title_load_menu {
-                menu.set_paused(paused);
-            }
-            if let Some((audio, _)) = &self.retained_title_audio
-                && let Some(control) = audio.seeker()
-            {
-                if paused {
-                    control.pause();
-                } else {
-                    control.resume();
-                }
+            let sound_pause = if let Some(menu) = &self.title_load_menu {
+                menu.set_paused(paused)
+            } else if let Some((audio, _)) = &self.retained_title_audio {
+                audio.set_title_sound_paused(paused)
+            } else {
+                Ok(())
+            };
+            if let Err(error) = sound_pause {
+                self.error = Some(error.to_string());
+                return;
             }
             if let Some(runtime) = &self.runtime
                 && (self.field_mode || self.boot.state() == BootState::TitleScript)

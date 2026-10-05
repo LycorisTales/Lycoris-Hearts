@@ -1,5 +1,41 @@
 use super::*;
 
+#[test]
+fn retained_host_work_survives_temporary_scope_release_without_releasing_other_owners()
+-> io::Result<()> {
+    let (send, _receive) = mpsc::channel();
+    let control = ServiceControl {
+        control: send,
+        counters: Arc::new(Counters::default()),
+        host: Arc::new(HostAudioState::default()),
+        unsupported: Arc::new(Mutex::new(None)),
+        bgm_budget: Arc::new(Mutex::new(BgmDeliveryBudget::default())),
+        bgm_overrun: Arc::new(Mutex::new(None)),
+    };
+    let first = control.retain_realtime_host_work()?;
+    let second = control.clone().retain_realtime_host_work()?;
+    assert_eq!(control.host.effective_mode(), HostAudioState::REALTIME);
+    // Returned Worker Run/presentation and New Game preparation scopes keep
+    // their original temporary setter/clearer; neither owns the retained lease.
+    control.set_realtime_host_hold();
+    control.set_host_hold(false);
+    assert_eq!(control.host.effective_mode(), HostAudioState::REALTIME);
+    control.set_host_hold(true);
+    assert_eq!(control.host.effective_mode(), HostAudioState::PREPARATION);
+    drop(first);
+    control.set_host_hold(false);
+    assert_eq!(control.host.effective_mode(), HostAudioState::REALTIME);
+    // Releasing the last retained owner does not clear a temporary owner.
+    control.set_host_hold(true);
+    drop(second);
+    assert_eq!(control.host.effective_mode(), HostAudioState::PREPARATION);
+    control.set_host_hold(false);
+    assert_eq!(control.host.effective_mode(), 0);
+    assert_eq!(control.host.retained_realtime.load(Ordering::Acquire), 0);
+    assert_eq!(control.host_audio_progress(), HostAudioProgress::default());
+    Ok(())
+}
+
 fn voice_test_shared() -> Shared {
     Shared {
         host: Arc::new(HostAudioState::default()),

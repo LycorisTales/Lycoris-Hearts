@@ -342,3 +342,56 @@ fn cached_shot_refreshes_its_captured_status_without_replacing_the_actors_own_st
     assert_eq!(world.battle.parameters[&actor].persistent_person, Some(1));
     Ok(())
 }
+
+#[test]
+fn base_parameter_hit_uses_constant_getters_then_restores_retained_standard_stats() -> io::Result<()>
+{
+    use crate::combat::collision::{HitFacts, HitRequest, NoHitEffects, resolve_hit};
+
+    let mut world = fixture();
+    let attacker = standard(&mut world, 1, 89)?;
+    let victim = standard_with_flags(&mut world, 2, 37, OrderFlags(1))?;
+    let retained_stats = world.battle.character(victim).unwrap().damage_stats;
+    world.battle_activate_plugin(&mut NoAssets, None, victim, 0x400, 0)?;
+    assert_eq!(world.battle.plugins[&victim].ids[3], 0x400);
+    assert_eq!(
+        world.battle.character(victim).unwrap().damage_stats.defence,
+        1
+    );
+
+    let mut attack = RuntimeAttack::native_dummy();
+    attack.damage.damage_type = 4;
+    attack.damage.power = 7.0;
+    attack.damage.flags = 8;
+    let request = HitRequest {
+        attacker,
+        victim,
+        attack,
+        point: [0.0; 3],
+        volty_index: None,
+        equipment_effects: Vec::new(),
+    };
+    // DoDamage computes victim Volty even when its Param400 AddVolty is
+    // empty. A zero-filled portable getter view used to divide by zero here.
+    let outcome = resolve_hit(
+        &mut world.battle.characters,
+        &request,
+        HitFacts::default(),
+        &mut EngineRandom::from_seed(19),
+        &mut NoHitEffects,
+    )?;
+    assert_eq!(outcome.damage, 7);
+    let character = world.battle.character(victim).unwrap();
+    assert_eq!(character.hp, 1);
+    assert_eq!(character.volty.value, 0);
+    assert!(!character.hp_writable);
+    assert!(!character.volty_enabled);
+
+    world.battle_activate_plugin(&mut NoAssets, None, victim, 0x401, 0)?;
+    let character = world.battle.character(victim).unwrap();
+    assert_eq!(character.hp, 37);
+    assert_eq!(character.damage_stats, retained_stats);
+    assert!(character.hp_writable);
+    assert!(character.volty_enabled);
+    Ok(())
+}

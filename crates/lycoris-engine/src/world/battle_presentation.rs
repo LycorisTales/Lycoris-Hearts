@@ -114,7 +114,12 @@ impl World {
             let archive = self.script_sprites.prepared_paf(slot).ok_or_else(|| {
                 missing(format!("battle PAF slot {slot:#x} has not been prepared"))
             })?;
-            if let Some(source) = archive.member(usize::from(next), &paf::Limits::default())? {
+            // USA RevisePafID320EB4 probes an optional adjacent PAF.
+            // GetKodsAddress304E00..10 returns absent for index >= count;
+            // archive4 ends at0x114, so Volty CountUp has no wide0x115.
+            if usize::from(next) < archive.kods()?.count
+                && let Some(source) = archive.member(usize::from(next), &paf::Limits::default())?
+            {
                 return Ok(Arc::new(source));
             }
         }

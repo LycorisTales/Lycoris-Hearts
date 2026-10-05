@@ -64,12 +64,14 @@ pub(super) fn pafs_loading(world: &super::World) -> bool {
 /// USA2F34E0..3578 reads RadiSound+A0[7],D8,E0 and68. Its manager's
 /// current task and live music/SE are not loading predicates.
 pub(super) fn sound_loading(world: &super::World) -> Option<bool> {
-    world
-        .audio
-        .native_bgm
-        .as_ref()?
-        .sound_loading()
-        .map(|loading| world.audio.sound_bank_loading() || loading)
+    let loading = match &world.audio.native_bgm {
+        Some(owner) => owner.sound_loading(),
+        None => world
+            .audio
+            .title_sound_observation
+            .map(|view| view.sound_loading),
+    };
+    loading.map(|loading| world.audio.sound_bank_loading() || loading)
 }
 
 /// USA CheckLoading2F3438..349C queries the same character and DataCenter

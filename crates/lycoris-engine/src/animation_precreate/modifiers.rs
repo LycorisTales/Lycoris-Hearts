@@ -392,6 +392,23 @@ impl ModifierRuntimeState {
             owners: self.owners.clone(),
         }
     }
+    /// Live IDOM kind-6 values that differ from the model's initial bytes.
+    /// SetValues2201C8..D4 can skip a later store without restoring those bytes;
+    /// CRgbaModifier::ApplyModifier2196F0 still reads the retained +40 quad.
+    /// Unchanged values need no sidecar because the renderer has the same model.
+    pub fn changed_rgba_values(&self) -> impl Iterator<Item = (ModifierOwner, [f32; 4])> + '_ {
+        self.owners
+            .iter()
+            .copied()
+            .zip(self.values.iter().copied())
+            .filter_map(|(owner, value)| match value {
+                ModifierValue::Rgba { initial } if value != owner.value => {
+                    Some((owner, initial.map(f32::from_bits)))
+                }
+                _ => None,
+            })
+    }
+
     pub fn bindings(&self, sub: bool) -> &[ModifierEntryBinding] {
         if sub {
             &self.sub_bindings

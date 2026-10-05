@@ -368,7 +368,7 @@ pub struct PreparedIdentity {
     pub layout_version: u32,
 }
 
-pub const LAYOUT_VERSION: u32 = 15;
+pub const LAYOUT_VERSION: u32 = 16;
 
 /// Which script a session starts.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1194,6 +1194,7 @@ pub struct PosePage {
     tracks: Vec<PublishedTrack>,
     morph_writes: Vec<crate::animation_driver::TrackMorphWrite>,
     local_transforms: Vec<PublishedLocalTransform>,
+    rgba_modifiers: Vec<PublishedRgbaModifier>,
     digest: [u8; 32],
 }
 
@@ -1207,6 +1208,15 @@ pub struct PublishedLocalTransform {
     pub position: [f32; 3],
     pub rotation: [f32; 4],
     pub scale: [f32; 3],
+}
+
+/// Retained IDOM kind-6 multiplier, independent of the current SAF write list.
+/// Both identities refer to the selected model's exact FSS objects.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PublishedRgbaModifier {
+    pub mesh: crate::animation_colour::ColourObjectId,
+    pub modifier: crate::animation_colour::ColourObjectId,
+    pub value: [f32; 4],
 }
 
 /// The presence mask is at most two `u32` words, so a lane can never fall
@@ -1230,6 +1240,16 @@ impl PosePage {
         tracks: Vec<PublishedTrack>,
         morph_writes: Vec<crate::animation_driver::TrackMorphWrite>,
         local_transforms: Vec<PublishedLocalTransform>,
+        scratch: &mut Vec<u8>,
+    ) -> Self {
+        Self::build_retained(tracks, morph_writes, local_transforms, Vec::new(), scratch)
+    }
+
+    fn build_retained(
+        tracks: Vec<PublishedTrack>,
+        morph_writes: Vec<crate::animation_driver::TrackMorphWrite>,
+        local_transforms: Vec<PublishedLocalTransform>,
+        rgba_modifiers: Vec<PublishedRgbaModifier>,
         scratch: &mut Vec<u8>,
     ) -> Self {
         scratch.clear();
@@ -1285,12 +1305,26 @@ impl PosePage {
                 }
             }
         }
+        if !rgba_modifiers.is_empty() {
+            scratch.extend_from_slice(b"retained-rgba-modifiers-v1\0");
+            scratch.extend_from_slice(&(rgba_modifiers.len() as u64).to_le_bytes());
+            for row in &rgba_modifiers {
+                for object in [row.mesh, row.modifier] {
+                    scratch.extend_from_slice(&(object.tree_offset as u64).to_le_bytes());
+                    scratch.extend_from_slice(&(object.node as u64).to_le_bytes());
+                }
+                for value in row.value {
+                    scratch.extend_from_slice(&value.to_bits().to_le_bytes());
+                }
+            }
+        }
         let mut hasher = lycoris_core::sha256::Sha256::new();
         hasher.update(scratch);
         Self {
             tracks,
             morph_writes,
             local_transforms,
+            rgba_modifiers,
             digest: hasher.finish(),
         }
     }
@@ -1324,6 +1358,24 @@ impl PosePage {
         ))
     }
 
+    /// Build a complete retained RGBA sidecar for an independently supplied pose.
+    pub fn shared_with_rgba_modifiers(
+        tracks: Vec<PublishedTrack>,
+        rgba_modifiers: Vec<PublishedRgbaModifier>,
+    ) -> Arc<Self> {
+        Arc::new(Self::build_retained(
+            tracks,
+            Vec::new(),
+            Vec::new(),
+            rgba_modifiers,
+            &mut Vec::new(),
+        ))
+    }
+
+    pub fn rgba_modifiers(&self) -> &[PublishedRgbaModifier] {
+        &self.rgba_modifiers
+    }
+
     pub fn tracks(&self) -> &[PublishedTrack] {
         &self.tracks
     }
@@ -1352,6 +1404,7 @@ impl PosePage {
             + self.morph_writes.capacity()
                 * std::mem::size_of::<crate::animation_driver::TrackMorphWrite>()
             + self.local_transforms.capacity() * std::mem::size_of::<PublishedLocalTransform>()
+            + self.rgba_modifiers.capacity() * std::mem::size_of::<PublishedRgbaModifier>()
     }
 }
 
@@ -1578,6 +1631,8 @@ pub struct MapPresentation {
     pub object_animation: crate::world::map_object_animation::State,
 
     pub environment_colour: Option<u32>,
+    /// Native retained manager RGB for qualified static/script ownership.
+    pub ambient: Option<[f32; 4]>,
     /// Whether the event still owns the colour; a released animation leaves
     /// its last word installed only until a map day channel writes again.
     pub environment_colour_animation_active: bool,
@@ -2390,6 +2445,12 @@ impl TickSnapshot {
             }
             None => word(0),
         }
+        if let Some(ambient) = self.map.ambient {
+            word(0x414d_4249);
+            for lane in ambient {
+                word(lane.to_bits());
+            }
+        }
         if self.map.environment_colour.is_some() || self.map.environment_colour_animation_active {
             word(0x464f_4720);
             word(u32::from(self.map.environment_colour.is_some()));
@@ -2693,12 +2754,11 @@ pub enum SessionState {
     Closed,
 }
 
-// Version 76 publishes direct command-cursor visibility and narrows battle map
-// admission to the native initializer wait. It also includes the main-branch
-// visibility, colour and audio preparation changes reconciled with combat.
+// Version 77 retains script environment and model RGBA state, and corrects
+// battle action, collision and presentation semantics from USA source evidence.
 // Older input histories keep their archived executable instead of being replayed
 // with new semantics; their production identity and digest remain unchanged.
-pub const REPLAY_TRANSCRIPT_VERSION: u32 = 76;
+pub const REPLAY_TRANSCRIPT_VERSION: u32 = 77;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapReadiness {
@@ -2809,6 +2869,8 @@ pub struct ReplayBoundary {
     pub native_save: Option<crate::normal_save_native::NativeSaveRequest>,
     /// OpeningTitleInit on the retained MainLoop after a native Reset1.
     pub title_after_reset: Option<bool>,
+    /// Native retained-title EE manager fields observed before this Sync.
+    pub title_sound_observation: Option<crate::world::audio::TitleSoundObservation>,
 }
 
 /// Portable deterministic inputs needed to reconstruct a running session from
@@ -2887,6 +2949,7 @@ pub struct PlaybackSession {
     pending_normal_save: bool,
     pending_native_save: Option<crate::normal_save_native::NativeSaveRequest>,
     pending_title_after_reset: Option<bool>,
+    pending_title_sound_observation: Option<crate::world::audio::TitleSoundObservation>,
     prepared_reset_title: Option<title_reset::PreparedResetTitle>,
     native_save_result: Option<io::Result<Vec<u8>>>,
     normal_save_result: Option<io::Result<crate::normal_save::SaveGame>>,
@@ -3146,6 +3209,7 @@ impl PlaybackSession {
             pending_normal_save: false,
             pending_native_save: None,
             pending_title_after_reset: None,
+            pending_title_sound_observation: None,
             prepared_reset_title: None,
             native_save_result: None,
             normal_save_result: None,
@@ -4342,6 +4406,7 @@ impl PlaybackSession {
         self.native_save_result = None;
         self.pending_movie_input = MovieInput::default();
         self.pending_title_after_reset = None;
+        self.pending_title_sound_observation = None;
         self.prepared_reset_title = None;
         self.pending_pad_state = None;
         self.pending_map_loads.clear();
@@ -4459,6 +4524,7 @@ impl PlaybackSession {
             self.pending_normal_save,
             self.pending_native_save,
             self.pending_title_after_reset,
+            self.pending_title_sound_observation,
         );
         let replay = (
             self.replay_boundary_cursor,
@@ -4486,7 +4552,8 @@ impl PlaybackSession {
             || !self.pending_save_load_events.is_empty()
             || self.pending_normal_save
             || self.pending_native_save.is_some()
-            || self.pending_title_after_reset.is_some();
+            || self.pending_title_after_reset.is_some()
+            || self.pending_title_sound_observation.is_some();
         let checkpoints = (self.tick().0 == 0
             || ((branching || (self.bgm_service.is_some() && self.replaying_recorded_inputs))
                 && self
@@ -4529,6 +4596,7 @@ impl PlaybackSession {
                     self.pending_normal_save,
                     self.pending_native_save,
                     self.pending_title_after_reset,
+                    self.pending_title_sound_observation,
                 ) = pending;
                 self.normal_save_result = None;
                 self.native_save_result = None;
@@ -4961,6 +5029,7 @@ impl PlaybackSession {
                             && !self.pending_normal_save
                             && self.pending_native_save.is_none()
                             && self.pending_title_after_reset.is_none()
+                            && self.pending_title_sound_observation.is_none()
                             && !self.bgm_branch_pending)
                     {
                         self.movie_boundaries
@@ -4979,6 +5048,7 @@ impl PlaybackSession {
                         let battle_camera_homing = self.pending_battle_camera_homing.take();
                         let settings_completion = self.pending_settings_completion.take();
                         let title_after_reset = self.pending_title_after_reset.take();
+                        let title_sound_observation = self.pending_title_sound_observation.take();
                         let window_inputs = std::mem::take(&mut self.pending_window_inputs);
                         let save_load_events = std::mem::take(&mut self.pending_save_load_events);
                         if input != MovieInput::default()
@@ -4992,6 +5062,7 @@ impl PlaybackSession {
                             || battle_camera_homing.is_some()
                             || settings_completion.is_some()
                             || title_after_reset.is_some()
+                            || title_sound_observation.is_some()
                             || !window_inputs.is_empty()
                             || !save_load_events.is_empty()
                             || self.pending_normal_save
@@ -5022,6 +5093,7 @@ impl PlaybackSession {
                                 prepare_normal_save: false,
                                 native_save: None,
                                 title_after_reset,
+                                title_sound_observation,
                             };
                             self.movie_boundaries.push(record.clone());
                             Some(record)
@@ -5029,6 +5101,15 @@ impl PlaybackSession {
                             None
                         }
                     };
+                    let title_sound_observation = boundary
+                        .as_ref()
+                        .and_then(|record| record.title_sound_observation);
+                    if title_sound_observation.is_some() {
+                        self.validate_retained_title_sound_observation()?;
+                    }
+                    // A host readout belongs to exactly one Run. Missing input
+                    // is unknown, including after a checkpoint or host stop.
+                    self.world.audio.title_sound_observation = title_sound_observation;
                     recorded_normal_save = boundary
                         .as_ref()
                         .is_some_and(|record| record.prepare_normal_save);
@@ -5648,6 +5729,7 @@ impl PlaybackSession {
                                     && record.save_load_events.is_empty()
                                     && record.native_save.is_none()
                                     && record.title_after_reset.is_none()
+                                    && record.title_sound_observation.is_none()
                                     && native_save.is_none()
                                 {
                                     self.movie_boundaries.pop();
@@ -5871,7 +5953,8 @@ impl PlaybackSession {
                     && self.pending_save_load_events.is_empty()
                     && !self.pending_normal_save
                     && self.pending_native_save.is_none()
-                    && self.pending_title_after_reset.is_none()));
+                    && self.pending_title_after_reset.is_none()
+                    && self.pending_title_sound_observation.is_none()));
         let mut admissions = PreparedMapAdmissions {
             tick,
             replay,
@@ -6133,6 +6216,7 @@ impl PlaybackSession {
                 object_display: self.world.map.object_display.alphas(),
                 object_animation: self.world.map.object_animation.clone(),
                 environment_colour: self.world.map.environment_colour,
+                ambient: self.world.map.environment.manager_colour(),
                 environment_colour_animation_active: self
                     .world
                     .camera_system
@@ -6287,6 +6371,7 @@ impl PlaybackSession {
         self.pending_sound_output = None;
         self.pending_battle_camera_homing = None;
         self.pending_settings_completion = None;
+        self.pending_title_sound_observation = None;
         self.settings_input_release = false;
         if let Some(source_revision) = transcript.seed_source_revision.as_ref()
             && let Some(seed) = self.world.session_seed.as_mut()
@@ -6437,6 +6522,7 @@ impl PlaybackSession {
             self.pending_save_load_events.clone(),
             self.pending_map_loads.clone(),
             self.pending_title_after_reset,
+            self.pending_title_sound_observation,
         );
         let replay = (
             self.replaying_recorded_inputs,
@@ -6473,6 +6559,7 @@ impl PlaybackSession {
                     self.pending_save_load_events,
                     self.pending_map_loads,
                     self.pending_title_after_reset,
+                    self.pending_title_sound_observation,
                 ) = pending;
                 (
                     self.replaying_recorded_inputs,
@@ -6592,6 +6679,7 @@ impl PlaybackSession {
         self.native_save_result = None;
         self.pending_movie_input = MovieInput::default();
         self.pending_title_after_reset = None;
+        self.pending_title_sound_observation = None;
         self.pending_pad_state = None;
         self.state = SessionState::Running;
         // The old timeline is retired: its ticks are about to be re-derived,
@@ -7170,7 +7258,8 @@ impl PublicationCache {
     /// An actor with no running clip, or one whose provider sampled no pose,
     /// contributes no row at all: the absence is the honest publication of "this
     /// session posed nothing for it", and a consumer keeps whatever it had.
-    fn poses(
+    #[doc(hidden)]
+    pub fn poses(
         &mut self,
         actors: &ActorStore,
         limits: AnimationLimits,
@@ -7315,6 +7404,13 @@ impl PublicationCache {
                         local.scale.map(f32::to_bits),
                     )
                 }))
+            && cached
+                .page
+                .rgba_modifiers
+                .iter()
+                .map(|row| (row.mesh, row.modifier, row.value.map(f32::to_bits)))
+                .eq(retained_rgba_modifiers(actor)
+                    .map(|row| (row.mesh, row.modifier, row.value.map(f32::to_bits))))
         {
             self.stats.pages_reused = self.stats.pages_reused.saturating_add(1);
             return Some(Arc::clone(&cached.page));
@@ -7334,10 +7430,12 @@ impl PublicationCache {
             .copied()
             .collect();
         let local_transforms = retained_local_transforms(actor).collect();
-        let page = Arc::new(PosePage::build_with_locals(
+        let rgba_modifiers = retained_rgba_modifiers(actor).collect();
+        let page = Arc::new(PosePage::build_retained(
             tracks,
             morph_writes,
             local_transforms,
+            rgba_modifiers,
             &mut self.scratch,
         ));
         self.stats.pages_rotated = self.stats.pages_rotated.saturating_add(1);
@@ -7349,6 +7447,20 @@ impl PublicationCache {
         }
         Some(page)
     }
+}
+
+fn retained_rgba_modifiers(
+    actor: &crate::actors::Actor,
+) -> impl Iterator<Item = PublishedRgbaModifier> + '_ {
+    actor
+        .animation
+        .modifiers
+        .changed_rgba_values()
+        .map(|(owner, value)| PublishedRgbaModifier {
+            mesh: owner.mesh,
+            modifier: owner.modifier,
+            value,
+        })
 }
 
 fn retained_local_transforms(

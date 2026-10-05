@@ -47,6 +47,7 @@ const EFFECT_DRAIN_LIMIT_TICKS: u16 = 300;
 
 pub struct SettingsAudio {
     lane: AudioLane,
+    prepared_title_music: Option<lycoris_engine::bgm_source::BgmPreparedAdmission>,
     caller_music: Option<SettingsMusicHold>,
     tick: u64,
     new_game: bool,
@@ -63,16 +64,31 @@ pub struct SettingsAudio {
 impl SettingsAudio {
     /// The title selection already published its native cue. Keep that same
     /// decoder, queued PCM and publication stream through initial Settings.
-    pub fn from_title_audio(mut lane: AudioLane) -> io::Result<Self> {
+    pub fn from_title_audio(mut lane: AudioLane, source: &Path) -> io::Result<Self> {
         lane.continue_from_next_tick()?;
-        if let Some(control) = lane.seeker() {
-            control.resume();
-        }
+        lane.set_title_sound_paused(false)?;
+        let prepared_title_music = if lane.retained_title_sound().is_some() {
+            use lycoris_engine::world::EventAssets;
+            // Initial Settings selects a new SAC (USA417FB0); the
+            // retained owner still owns the source clock and KEEP0.
+            // Prepare immutable bytes only, without creating a service.
+            let (mut assets, _, _) = lycoris_session_assets::SourceAssets::open(source)?;
+            Some(
+                assets
+                    .prepare_bgm_source(INITIAL_SETTINGS_BGM)?
+                    .ok_or_else(|| {
+                        io::Error::other("native initial-settings music source is unavailable")
+                    })?,
+            )
+        } else {
+            None
+        };
         eprintln!(
             "settings.audio stage=title-handoff retained=true replayed_confirm=0 {}",
             lane.counters().summary()
         );
         let mut audio = Self::with_lane(lane, true);
+        audio.prepared_title_music = prepared_title_music;
         // This fence also covers the already-published selection cue if Back
         // is accepted before Settings has published another menu sound.
         audio.last_sound_tick = Some(0);
@@ -88,6 +104,7 @@ impl SettingsAudio {
     fn with_lane(lane: AudioLane, new_game: bool) -> Self {
         Self {
             lane,
+            prepared_title_music: None,
             caller_music: None,
             tick: 0,
             new_game,
@@ -134,12 +151,23 @@ impl SettingsAudio {
         if self.closed {
             return Ok(());
         }
-        let opening = std::mem::take(&mut self.opening_pending);
+        // USA418000 waits for RadiSound+68 before replacing title
+        // music. Ordinary Sound Runs still finish the pending stop.
+        let opening_ready = !self.opening_pending
+            || self.close_ticks.is_some()
+            || self.retained_music_transition_idle()?;
+        let opening = self.opening_pending && opening_ready;
+        if opening {
+            self.opening_pending = false;
+        }
+        let start_bgm = self.new_game && opening && self.close_ticks.is_none();
         let stopping = std::mem::take(&mut self.stop_pending);
         let publication = menu_audio_publication(
             self.tick,
-            self.new_game && opening && self.close_ticks.is_none(),
-            self.new_game && stopping,
+            start_bgm,
+            // USA417F5C stops only after Settings selected its music.
+            // A retained admission still waiting for Idle is not owned.
+            self.new_game && stopping && self.prepared_title_music.is_none(),
             std::mem::take(&mut self.sounds),
         );
         if publication
@@ -163,8 +191,18 @@ impl SettingsAudio {
                 self.new_game, self.tick,
             );
         }
-        if let Some(sender) = self.lane.sender() {
-            sender.publish_with_map(&publication, None)?;
+        if let Some(prepared) = start_bgm
+            .then(|| self.prepared_title_music.take())
+            .flatten()
+        {
+            // Bind the new immutable SAC at the existing owner's
+            // joined Run boundary; requests are committed only once.
+            self.lane
+                .retained_title_sound()
+                .ok_or_else(|| io::Error::other("prepared settings music lost its native owner"))?
+                .publish(&publication, None, vec![prepared], None)?;
+        } else {
+            self.lane.publish_title_sound(&publication)?;
         }
         self.tick = self
             .tick
@@ -179,7 +217,23 @@ impl SettingsAudio {
         Ok(())
     }
 
+    fn retained_music_transition_idle(&self) -> io::Result<bool> {
+        let Some(owner) = self.lane.retained_title_sound() else {
+            return Ok(true);
+        };
+        let control = owner
+            .port()?
+            .committed_control()?
+            .ok_or_else(|| io::Error::other("retained settings sound has no committed control"))?;
+        Ok(control.phase == lycoris_engine::bgm_control::BgmPhase::Idle)
+    }
+
     fn finish_effects_before_eof(&mut self) -> io::Result<()> {
+        // USA417EC4 keeps Exit2 alive until the owned native stop
+        // completes its release/callback phases after the fade.
+        if !self.retained_music_transition_idle()? {
+            return Ok(());
+        }
         if self.effects_completion.is_none()
             && let Some(tick) = self.last_sound_tick
         {
@@ -232,17 +286,11 @@ impl SettingsAudio {
         self.closed && self.lane.is_drained()
     }
 
-    pub fn set_paused(&self, paused: bool) {
+    pub fn set_paused(&self, paused: bool) -> io::Result<()> {
         if let Some(music) = &self.caller_music {
             music.set_paused(paused);
         }
-        if let Some(control) = self.lane.seeker() {
-            if paused {
-                control.pause();
-            } else {
-                control.resume();
-            }
-        }
+        self.lane.set_title_sound_paused(paused)
     }
 
     /// Call after the last queued samples drain, or for an explicit abort.
@@ -333,6 +381,7 @@ mod tests {
     };
     include!("../tests/unit/settings_audio/transition_tests.rs");
     include!("../tests/unit/settings_audio/camp_transition_tests.rs");
+    include!("../tests/unit/settings_audio/retained_native_tests.rs");
 
     fn submit_to_timeline(timeline: &mut AudioTimeline<'_>, audio: &AudioPublication) {
         for request in session_batch(audio).requests {
@@ -463,6 +512,7 @@ mod tests {
     fn audio_for_lane(lane: AudioLane) -> SettingsAudio {
         SettingsAudio {
             lane,
+            prepared_title_music: None,
             caller_music: None,
             tick: 0,
             new_game: false,

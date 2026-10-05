@@ -239,8 +239,9 @@ pub struct Actor {
     /// Native Move owns Fall. Compatibility movement storage exists before
     /// mask1 AttachData and does not establish class presence.
     pub fall: Option<FallController>,
-    /// Previously unmodeled character+0C bits0/5 and inhibit bit10. Existing
-    /// contact/event/reaction booleans remain their sole owners.
+    /// Retained character+0C bits0/5 and inhibit bit10 for Fall, plus bit11
+    /// written by Escape Activate/Deactivate and read by CharaPara24.
+    /// Existing contact/event/reaction booleans remain their sole owners.
     pub fall_character_bits: u32,
     pub collision_present: bool,
     /// Identity of the native Collision allocation, distinct from actor-slot

@@ -2650,6 +2650,7 @@ struct HostAudioState {
     // One atomic keeps release from momentarily restoring the long reserve.
     // 0: no hold, 1: explicit preparation, 2: live Run/presentation work.
     mode: AtomicU8,
+    retained_realtime: AtomicU64,
     frames: AtomicU64,
     music_frames: AtomicU64,
     music_energy: AtomicU64,
@@ -2661,6 +2662,15 @@ struct HostAudioState {
 impl HostAudioState {
     const PREPARATION: u8 = 1;
     const REALTIME: u8 = 2;
+
+    fn effective_mode(&self) -> u8 {
+        let mode = self.mode.load(Ordering::Acquire);
+        if mode == 0 && self.retained_realtime.load(Ordering::Acquire) != 0 {
+            Self::REALTIME
+        } else {
+            mode
+        }
+    }
 
     fn logical_sample(&self, physical: u64) -> u64 {
         let spans = self
@@ -2744,6 +2754,22 @@ enum ServiceCommand {
         complete: Sender<io::Result<()>>,
     },
     Stop,
+}
+
+/// An independent owner of already credited PCM while the next EE Run is held.
+/// Temporary Run/preparation scopes cannot release this owner's permission.
+/// This lease grants no source credits and never resumes a paused endpoint.
+#[must_use]
+#[derive(Debug)]
+pub struct RetainedHostWork {
+    host: Arc<HostAudioState>,
+}
+
+impl Drop for RetainedHostWork {
+    fn drop(&mut self) {
+        let previous = self.host.retained_realtime.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(previous > 0);
+    }
 }
 
 /// A cloneable handle on the worker's control channel.
@@ -2847,6 +2873,21 @@ impl ServiceControl {
             .mode
             .store(HostAudioState::REALTIME, Ordering::Release);
     }
+    /// Retain fixed-EE consumption across a producer handoff or host menu.
+    /// Each returned lease releases only its own permission; ordinary host
+    /// mode changes keep their existing preparation and presentation scope.
+    pub fn retain_realtime_host_work(&self) -> io::Result<RetainedHostWork> {
+        self.host
+            .retained_realtime
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                count.checked_add(1)
+            })
+            .map_err(|_| io::Error::other("retained audio host-work lease count overflow"))?;
+        Ok(RetainedHostWork {
+            host: Arc::clone(&self.host),
+        })
+    }
+
     pub fn host_audio_progress(&self) -> HostAudioProgress {
         HostAudioProgress {
             frames: self.host.frames.load(Ordering::Relaxed),
@@ -5614,7 +5655,7 @@ where
                 break;
             }
             probe.note_wanted(tick);
-            let host_hold_mode = shared.host.mode.load(Ordering::Acquire);
+            let host_hold_mode = shared.host.effective_mode();
             // Before the first ordinary publication, accepted source sound
             // is the startup hold. It must be allowed to prime and then drain
             // at the existing bounded device lead during host preparation.
@@ -6024,7 +6065,7 @@ where
         }
 
         if config.stop_when_source_finishes
-            && shared.host.mode.load(Ordering::Acquire) == 0
+            && shared.host.effective_mode() == 0
             && reconstruction.is_none()
             && !matches!(state, ServiceState::Paused)
             && source_rendered

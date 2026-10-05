@@ -278,6 +278,7 @@ impl PlaybackRuntime {
         let sets = Arc::new(FrameBufferSets::new(FRAME_BUFFER_SETS));
         let overlay = Arc::new(crate::live_message::LiveOverlayChannel::new());
         let attachment = AudioAttachment {
+            retained_title_sound: audio.retained_title_sound(),
             sender: audio.sender(),
             seek: audio.seeker(),
         };
@@ -359,11 +360,12 @@ impl PlaybackRuntime {
     /// Join the only producer before transferring its sound service. Shutdown does
     /// not issue Stop's device pause; no old publisher survives the join.
     pub fn take_audio_for_menu(&mut self) -> std::io::Result<(AudioLane, Option<i32>)> {
-        self.simulation.shutdown();
+        let retained_sound = self.simulation.take_title_sound()?;
         let mut audio = std::mem::replace(
             &mut self.audio,
             AudioLane::detached("audio owner transferred to title menu".into()),
         );
+        audio.retain_title_sound(retained_sound);
         audio.continue_from_next_tick()?;
         let bank = audio.published_bgm_bank()?;
         Ok((audio, bank))

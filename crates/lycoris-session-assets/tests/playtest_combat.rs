@@ -4,6 +4,8 @@
 //! the disc through the same provider and session used by the application.
 #[path = "combat_countdown/tests.rs"]
 mod countdown;
+#[path = "combat_flee/tests.rs"]
+mod flee;
 
 use lycoris_core::GameBuild;
 use lycoris_engine::{

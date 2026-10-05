@@ -46,6 +46,9 @@ pub(super) fn check_trigger(host: &mut WorldHost<'_>, record: &mut TriggerRecord
                     }
                 }
             }
+            if let Some(view) = host.world.audio.title_sound_observation {
+                return Some(view.trigger_holds(record.flags));
+            }
             unowned(
                 host.world,
                 "session.trigger.sound_state_unowned",

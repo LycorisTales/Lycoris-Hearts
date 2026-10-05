@@ -12,7 +12,7 @@ fn facts() -> MovementFacts {
         owner: id(0),
         position: [0.0; 3],
         public_status: 1,
-        being_held: false,
+        holding_target: false,
         sync: 1.0,
     }
 }
@@ -30,7 +30,8 @@ impl Default for Query {
             target: Some(MovementTarget {
                 position: [0.0, 0.0, 100.0],
                 attached: true,
-                being_held: false,
+                live: true,
+                holding_target: false,
             }),
             geometry: ApproachGeometry {
                 target_point: [0.0, 0.0, 100.0],
@@ -160,7 +161,7 @@ fn target_losses_and_holding_stop_before_geometry_queries() {
     assert!(query.requests.borrow().is_empty());
     let query = Query {
         target: Some(MovementTarget {
-            being_held: true,
+            holding_target: true,
             ..Query::default().target.unwrap()
         }),
         ..Query::default()
@@ -375,7 +376,7 @@ fn fly_defaults_and_height_adjustment_match_native_coordinate_sign() {
         state
             .process(
                 MovementFacts {
-                    being_held: true,
+                    holding_target: true,
                     ..facts()
                 },
                 &query
@@ -894,4 +895,56 @@ fn landscape_detour_w_survives_unchanged_character_pass_and_final_norm() {
     assert_eq!(steering.detour_count, 2);
     assert!((steering.direction[2] + 10.0 / 101.0f32.sqrt()).abs() < 1e-6);
     assert_eq!(steering.direction[..2], [0.0, 0.0]);
+}
+
+#[test]
+fn attack_approach_rejects_dead_targets_before_geometry_but_character_move_does_not() {
+    // Near/Far variants of both native movement plugins test IsLive first.
+    // Ordinary MoveToChara instead tests whether its transmitter is attached.
+    for kind in [MovementKind::Ground, MovementKind::Flying] {
+        let query = Query {
+            target: Some(MovementTarget {
+                live: false,
+                ..Query::default().target.unwrap()
+            }),
+            geometry: ApproachGeometry {
+                target_point: [f32::NAN; 3],
+                own_point: [f32::NAN; 3],
+                intersection: [f32::NAN; 3],
+            },
+            ..Query::default()
+        };
+        let mut state = MovementState::new(kind);
+        for class in [0, 1] {
+            state
+                .start(
+                    id(0),
+                    MovementRequest::Attack {
+                        target: id(1),
+                        mode: -1,
+                        magnitude: 1.0,
+                        flags: 0,
+                        attack: AttackApproach {
+                            stop_range: 20.0,
+                            class,
+                            reach: 50.0,
+                            angle: 0.0,
+                            weapon_extent: false,
+                        },
+                    },
+                    0.0,
+                )
+                .unwrap();
+            let frame = state.process(facts(), &query).unwrap();
+            assert_eq!(frame.result, MovementResult::TargetLost);
+            assert!(!state.is_moving());
+            assert!(frame.desired_move.is_none());
+            assert!(query.requests.borrow().is_empty());
+        }
+        // The same retained dead actor remains a valid MoveToChara target.
+        state.start(id(0), character_request(), 0.0).unwrap();
+        let frame = state.process(facts(), &query).unwrap();
+        assert_eq!(frame.result, MovementResult::Moving);
+        assert_eq!(query.requests.borrow().len(), 1);
+    }
 }

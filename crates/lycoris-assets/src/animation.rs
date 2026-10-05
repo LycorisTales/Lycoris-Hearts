@@ -932,6 +932,65 @@ pub fn sample_vector_channel_fog_profile(
     Ok(value)
 }
 
+/// Full native quad for the finite day-driven, cyclic vector-Hermite
+/// ambient reader. GetValueDirect21E4B8..21E4C4 operates on XYZW: the
+/// key's W is its time and each tangent contributes its authored fourth lane.
+/// RGB follows the existing source-qualified fog arithmetic profile. Other
+/// controller/wrap/domain combinations remain explicitly unqualified here.
+pub fn sample_vector_channel_ambient_quad_profile(
+    channel: &Channel<'_>,
+    frame: f32,
+) -> Result<[f32; 4], SampleError> {
+    if channel.class != Some(ControllerClass::VectorHermite)
+        || channel.out_of_range_before().nibble() != 2
+        || channel.out_of_range_after().nibble() != 2
+    {
+        return Err(Refusal::FogProfileDomain.into());
+    }
+    let rgb = sample_vector_channel_fog_profile(channel, frame)?;
+    let Keys::Vector(keys) = &channel.keys else {
+        return Err(Refusal::NonNumeric.into());
+    };
+    let w = match fog_profile_vector_place(keys, WrapMode::Cycle, WrapMode::Cycle, frame)? {
+        Placement::Key(index) => keys[index].time,
+        Placement::Segment {
+            a,
+            b,
+            frame,
+            cycle_endpoint,
+            ..
+        } => {
+            use fog_profile::{add, div, mul, sub};
+            let ka = &keys[a];
+            let kb = &keys[b];
+            // Cycle substitutes the first complete quad at the far end,
+            // while the segment duration still uses the last key's time.
+            let far = if cycle_endpoint { &keys[0] } else { kb };
+            let span = sub(kb.time, ka.time);
+            let s = if span == 0.0 {
+                sub(frame, ka.time)
+            } else {
+                div(sub(frame, ka.time), span)
+            };
+            let two_s = mul(2.0, s);
+            let one_minus = sub(1.0, s);
+            let s_squared = mul(s, s);
+            let minus_one = sub(s, 1.0);
+            let basis = [
+                mul(mul(minus_one, minus_one), add(1.0, two_s)),
+                mul(s_squared, sub(3.0, two_s)),
+                mul(mul(one_minus, one_minus), s),
+                mul(minus_one, s_squared),
+            ];
+            let ma = ka.tangent_out.ok_or(Refusal::NonNumeric)?[3];
+            let mb = far.tangent_in.ok_or(Refusal::NonNumeric)?[3];
+            let endpoints = add(mul(basis[0], ka.time), mul(basis[1], far.time));
+            add(add(endpoints, mul(basis[2], ma)), mul(basis[3], mb))
+        }
+    };
+    Ok([rgb[0], rgb[1], rgb[2], w])
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/animation/fog_profile_tests.rs"]
 mod fog_profile_tests;

@@ -164,6 +164,68 @@ impl World {
         if self.audio.native_bgm.is_none() {
             return;
         }
+        let Some(order) = u32::try_from(order).ok().filter(|order| *order < u32::MAX) else {
+            self.refuse_accuracy("SC17", "native BGM request caller order exceeds its bound");
+            return;
+        };
+        let Some(serial) = self
+            .tick
+            .checked_mul(1u64 << 32)
+            .and_then(|tick| tick.checked_add(u64::from(order) + 1))
+        else {
+            self.refuse_accuracy("SC17", "native BGM producer identity exceeds its bound");
+            return;
+        };
+        let origin = BgmOrigin {
+            // Logical lineage, independent of the transport epoch changed by
+            // seeking. Reset/source/slot incarnations live in the controller.
+            session: 1,
+            tick: self.tick,
+            order,
+            serial,
+        };
+        let result = self
+            .audio
+            .native_bgm
+            .as_mut()
+            .unwrap()
+            .request_audio(kind, origin);
+        if let Err(error) = result {
+            self.refuse_accuracy("SC17", &format!("native BGM command dependency: {error}"));
+        }
+    }
+
+    pub(crate) fn mirror_native_bgm_control(&mut self) {
+        self.audio.mirror_native_bgm_control();
+    }
+}
+
+impl super::audio::AudioState {
+    pub(crate) fn mirror_native_bgm_control(&mut self) {
+        let Some(owner) = &self.native_bgm else {
+            return;
+        };
+        let snapshot = owner.snapshot();
+        self.bgm_playing_bank = (snapshot.active_bank >= 0).then_some(snapshot.active_bank);
+        for (index, (mirror, bank)) in self.bgm.iter_mut().zip(snapshot.banks).enumerate() {
+            mirror.staged_music = (bank.music != 0).then_some(bank.music);
+            mirror.staged_volume = bank.volume;
+            mirror.committed = snapshot.active_bank == index as i32;
+            mirror.volume = bank.volume;
+            mirror.volume_time = f32::from_bits(snapshot.ramp.duration) as i32;
+            mirror.fade = bank.field_08;
+            mirror.paused = bank.paused;
+        }
+    }
+}
+
+impl crate::bgm_control::BgmController {
+    /// Common native request mapping for World and the retained title sound owner.
+    pub fn request_audio(
+        &mut self,
+        kind: &AudioRequestKind,
+        origin: BgmOrigin,
+    ) -> Result<(), crate::bgm_control::BgmUnsupported> {
         let request = match *kind {
             AudioRequestKind::BgmSet {
                 bank,
@@ -192,38 +254,17 @@ impl World {
             | AudioRequestKind::SeStop { .. }
             | AudioRequestKind::SeSpatial(_)
             | AudioRequestKind::Voice { .. } => None,
-            _ => return,
+            _ => return Ok(()),
         };
-        let Some(order) = u32::try_from(order).ok().filter(|order| *order < u32::MAX) else {
-            self.refuse_accuracy("SC17", "native BGM request caller order exceeds its bound");
-            return;
-        };
-        let Some(serial) = self
-            .tick
-            .checked_mul(1u64 << 32)
-            .and_then(|tick| tick.checked_add(u64::from(order) + 1))
-        else {
-            self.refuse_accuracy("SC17", "native BGM producer identity exceeds its bound");
-            return;
-        };
-        let origin = BgmOrigin {
-            // Logical lineage, independent of the transport epoch changed by
-            // seeking. Reset/source/slot incarnations live in the controller.
-            session: 1,
-            tick: self.tick,
-            order,
-            serial,
-        };
-        let owner = self.audio.native_bgm.as_mut().unwrap();
-        let result = if let Some(request) = request {
-            owner.request(request, origin)
+        if let Some(request) = request {
+            self.request(request, origin)
         } else {
-            if !owner.has_native_sound() && !matches!(kind, AudioRequestKind::SeStack { .. }) {
-                return;
+            if !self.has_native_sound() && !matches!(kind, AudioRequestKind::SeStack { .. }) {
+                return Ok(());
             }
             match *kind {
-                AudioRequestKind::SeStack { pushed, fade } => owner.stack(pushed, fade, origin),
-                AudioRequestKind::Room { room } => owner.request_room(room, origin),
+                AudioRequestKind::SeStack { pushed, fade } => self.stack(pushed, fade, origin),
+                AudioRequestKind::Room { room } => self.request_room(room, origin),
                 AudioRequestKind::SePlay {
                     bank,
                     id,
@@ -231,7 +272,7 @@ impl World {
                     positional,
                     spatial,
                     params,
-                } => owner.request_se(
+                } => self.request_se(
                     crate::native_sound::NativeSePlay {
                         bank,
                         id,
@@ -244,12 +285,12 @@ impl World {
                     origin,
                 ),
                 AudioRequestKind::SeStop { key, mask, fade } => {
-                    owner.stop_se(key, mask, fade, origin)
+                    self.stop_se(key, mask, fade, origin)
                 }
-                AudioRequestKind::SeSpatial(volume) => owner.spatial_se(volume, origin),
+                AudioRequestKind::SeSpatial(volume) => self.spatial_se(volume, origin),
                 AudioRequestKind::Voice {
                     alias, key, params, ..
-                } => owner.request_se(
+                } => self.request_se(
                     crate::native_sound::NativeSePlay {
                         bank: -1,
                         id: alias,
@@ -263,26 +304,7 @@ impl World {
                 ),
                 _ => unreachable!(),
             }
-        };
-        if let Err(error) = result {
-            self.refuse_accuracy("SC17", &format!("native BGM command dependency: {error}"));
         }
-    }
-
-    pub(crate) fn mirror_native_bgm_control(&mut self) {
-        let Some(owner) = &self.audio.native_bgm else {
-            return;
-        };
-        let snapshot = owner.snapshot();
-        self.audio.bgm_playing_bank = (snapshot.active_bank >= 0).then_some(snapshot.active_bank);
-        for (index, (mirror, bank)) in self.audio.bgm.iter_mut().zip(snapshot.banks).enumerate() {
-            mirror.staged_music = (bank.music != 0).then_some(bank.music);
-            mirror.staged_volume = bank.volume;
-            mirror.committed = snapshot.active_bank == index as i32;
-            mirror.volume = bank.volume;
-            mirror.volume_time = f32::from_bits(snapshot.ramp.duration) as i32;
-            mirror.fade = bank.field_08;
-            mirror.paused = bank.paused;
-        }
+        .map(|_| ())
     }
 }

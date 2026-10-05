@@ -251,3 +251,25 @@ fn reset_stage_one_destroys_battle_windows_before_resources_and_characters() -> 
     assert_eq!(actual, expected);
     Ok(())
 }
+
+#[test]
+fn native_reset_preserves_display_option_through_each_teardown_stage() -> io::Result<()> {
+    for config_byte in [0x91, 0x93] {
+        let (mut world, mut interpreter) = reset_world()?;
+        let option = camera::DisplayOption::from_config_byte(config_byte);
+        world.camera_system.display_option = option;
+        world.game_mode.pending = 5;
+        world.run_title_mode()?;
+        for stage in [2, 3, 3] {
+            world.run_application_reset(&mut Assets, &mut interpreter)?;
+            assert_eq!(world.application.reset.unwrap().stage, stage);
+            assert_eq!(world.camera_system.display_option, option);
+        }
+        assert!(world.native_title_reset().is_some());
+        assert_eq!(
+            world.camera_system.display_option.widescreen(),
+            config_byte & 2 != 0
+        );
+    }
+    Ok(())
+}

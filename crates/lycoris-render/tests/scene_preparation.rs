@@ -1101,3 +1101,103 @@ fn ordinary_attachment_selects_only_marked_nodes_and_clone_keeps_camera_without_
     );
     Ok(())
 }
+
+#[test]
+fn inherited_visibility_uses_parent_product_and_keeps_authored_opt_out() -> io::Result<()> {
+    use lycoris_render::pose::ScenePose;
+    let node = NodeSpec {
+        name: "child",
+        render_flags: scene::RENDER_VISIBILITY_GATE,
+        visibility: 1.0,
+        mesh: mesh(0, 0, vec![record(0x015, 0)]),
+        ..NodeSpec::default()
+    };
+    let mut package = build_package(&[node.clone(), node.clone(), node])?;
+    // Dummy0 -> mesh1 inherits (+14 bit0x200); mesh2 explicitly opts out.
+    package[32 + 0x0f] = 9;
+    put_u32(&mut package, 32 + 0x20, 0.0_f32.to_bits())?;
+    for index in [1, 2] {
+        put_u32(&mut package, 32 + NODE_SIZE * index + 4, 0)?;
+    }
+    put_u16(&mut package, 32 + NODE_SIZE + 0x14, 0x3ff)?;
+    put_u16(&mut package, 32 + NODE_SIZE * 2 + 0x14, 0x1ff)?;
+    let segments = chain::segments(&package, 64)?;
+    let nodes = |pose: &ScenePose| -> io::Result<Vec<u32>> {
+        Ok(
+            scene::build_package_posed(&package, &segments, &BuildOptions::default(), pose)?
+                .list
+                .items
+                .iter()
+                .map(|item| item.node_index)
+                .collect(),
+        )
+    };
+    assert_eq!(nodes(&ScenePose::stored())?, [2]);
+    let mut pose = ScenePose::stored();
+    pose.set_node_visibilities(3, [(0, 1.0), (1, 1.0), (2, 1.0)])?;
+    assert_eq!(nodes(&pose)?, [1, 2]);
+    pose.set_node_visibilities(3, [(0, 0.75), (1, 0.75)])?;
+    assert_eq!(nodes(&pose)?, [1, 2]);
+    let shown = pose.paint_identity_with_visibility(&segments)?;
+    let local = pose.paint_identity();
+    pose.set_node_visibilities(3, [(0, 0.6), (1, 0.6)])?;
+    assert_eq!(
+        local,
+        pose.paint_identity(),
+        "neither local channel crossed 0.5"
+    );
+    assert_eq!(nodes(&pose)?, [2]);
+    let hidden = pose.paint_identity_with_visibility(&segments)?;
+    assert_ne!(
+        shown, hidden,
+        "inherited draw boundary invalidates retained paint"
+    );
+    pose.set_node_visibilities(3, [(0, 0.62)])?;
+    assert_eq!(
+        hidden,
+        pose.paint_identity_with_visibility(&segments)?,
+        "continuous visibility within one draw outcome retains paint"
+    );
+    Ok(())
+}
+
+#[test]
+fn runtime_root_visibility_defaults_to_one_and_accepts_published_hide() -> io::Result<()> {
+    use lycoris_render::pose::ScenePose;
+    let node = NodeSpec {
+        name: "root-child",
+        render_flags: scene::RENDER_VISIBILITY_GATE,
+        visibility: 1.0,
+        mesh: mesh(0, 0, vec![record(0x015, 0)]),
+        ..NodeSpec::default()
+    };
+    let mut package = build_package(&[node.clone(), node])?;
+    package[32 + 0x0e] = 3;
+    package[32 + 0x0f] = 0;
+    put_u32(&mut package, 32 + 4, 0)?;
+    put_u32(&mut package, 32 + 0x20, 0.0_f32.to_bits())?;
+    put_u32(&mut package, 32 + NODE_SIZE + 4, 0)?;
+    put_u16(&mut package, 32 + NODE_SIZE + 0x14, 0x3ff)?;
+    let segments = chain::segments(&package, 64)?;
+    assert_eq!(
+        scene::build_package(&package, &segments, &BuildOptions::default())?
+            .list
+            .len(),
+        1
+    );
+    let mut pose = ScenePose::stored();
+    pose.set_node_visibilities(2, [(0, 0.0), (1, 1.0)])?;
+    assert!(
+        scene::build_package_posed(&package, &segments, &BuildOptions::default(), &pose)?
+            .list
+            .is_empty()
+    );
+    pose.set_node_visibilities(2, [(0, 1.0)])?;
+    assert_eq!(
+        scene::build_package_posed(&package, &segments, &BuildOptions::default(), &pose)?
+            .list
+            .len(),
+        1
+    );
+    Ok(())
+}

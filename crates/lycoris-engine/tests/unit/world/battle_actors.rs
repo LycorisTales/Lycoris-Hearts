@@ -1539,7 +1539,7 @@ fn action_waits_for_a_new_move_even_when_the_last_request_arrived() -> io::Resul
             owner,
             position: [0.0; 3],
             public_status: 1,
-            being_held: false,
+            holding_target: false,
             sync: 1.0,
         };
         plugin.movement.start(
@@ -1636,7 +1636,7 @@ fn explicit_stop_with_retained_running_result_aborts_attack_and_charge() -> io::
                 owner,
                 position: [0.0; 3],
                 public_status: 1,
-                being_held: false,
+                holding_target: false,
                 sync: 1.0,
             },
             &ActionApproachQuery,
@@ -2433,5 +2433,248 @@ fn collision_model_change_notification_is_owned_by_body_reload_only() -> io::Res
             body_change
         );
     }
+    Ok(())
+}
+
+#[test]
+fn standard_collision_publishes_stationary_super_armour_before_attack_filter() -> io::Result<()> {
+    use crate::movement::battle_floor::{
+        BattleBody, BattleGroundQuery, BattleHeight, character_run_battle,
+    };
+    struct NoGround;
+    impl BattleGroundQuery for NoGround {
+        fn battle_height(&mut self, _: [f32; 3]) -> io::Result<BattleHeight> {
+            Err(io::Error::other("contact-only fixture queried terrain"))
+        }
+    }
+
+    let (mut world, id) = collision_lifecycle_fixture()?;
+    world.battle_activate_plugin(&mut NoAssets, None, id, 0x601, 0)?;
+    world.battle_attach_character(&mut NoAssets, None, id)?;
+    world.battle.plugins.get_mut(&id).unwrap().ids[2] = 0x301;
+    world.battle.character_mut(id).unwrap().action.super_armour = true;
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        EngineRandom::from_seed(91),
+    );
+    assert_eq!(
+        world.battle.character(id).unwrap().collision.attribute & 0xffc0_0000,
+        0,
+        "the writer must run even without an active attack window"
+    );
+    world.battle_collision_run(&mut NoAssets, &mut interpreter, id)?;
+    assert!(world.actors.get(id).unwrap().floor.battle.no_hit_back);
+
+    let input = crate::movement::FloorInput {
+        sync_count: 1.0,
+        world_position: [0.0; 3],
+        differ: [0.0; 3],
+        yaw: 0.0,
+    };
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.floor.landscape_follow = false;
+    let own = BattleBody {
+        slot: usize::from(id.index),
+        position: input.world_position,
+        radius: actor.animation.collision_fields.move_collision_radius(),
+        eligible: true,
+        team: Some(0),
+        teammate_collision_disabled: false,
+    };
+    assert_eq!(own.radius, 8.0);
+    let other = BattleBody {
+        slot: own.slot + 1,
+        position: [3.0, 0.0, 0.0],
+        team: Some(1),
+        ..own
+    };
+    let held = character_run_battle(
+        &mut actor.floor,
+        &input,
+        own,
+        &[other],
+        false,
+        false,
+        &[],
+        &mut NoGround,
+    )?;
+    assert!(actor.floor.battle.contact);
+    assert_eq!(held.differ, [0.0; 3]);
+
+    // This is the native near-stationary gate, not general collision immunity:
+    // appreciable incoming motion still takes the ordinary push correction.
+    let moving = crate::movement::FloorInput {
+        differ: [1.0, 0.0, 0.0],
+        ..input
+    };
+    let corrected = character_run_battle(
+        &mut actor.floor,
+        &moving,
+        own,
+        &[other],
+        false,
+        false,
+        &[],
+        &mut NoGround,
+    )?;
+    assert_eq!(corrected.world_position, [-14.0, 0.0, 0.0]);
+
+    world.battle.character_mut(id).unwrap().action.super_armour = false;
+    world.battle_collision_run(&mut NoAssets, &mut interpreter, id)?;
+    let actor = world.actors.get_mut(id).unwrap();
+    assert!(!actor.floor.battle.no_hit_back);
+    let released = character_run_battle(
+        &mut actor.floor,
+        &input,
+        own,
+        &[other],
+        false,
+        false,
+        &[],
+        &mut NoGround,
+    )?;
+    assert_eq!(released.world_position, [-14.0, 0.0, 0.0]);
+    Ok(())
+}
+
+#[test]
+fn collision_no_hit_back_follows_ready_standard_and_selected_action_only() -> io::Result<()> {
+    for (collision, status, action, class_present, previous, expected) in [
+        (0x601, 2, 0x301, true, false, false),
+        (0x601, 4, 0x300, true, true, false),
+        (0x602, 4, 0x301, true, false, false),
+        (0x602, 4, 0x301, true, true, true),
+        (0x601, 4, 0x301, false, false, false),
+    ] {
+        let (mut world, id) = collision_lifecycle_fixture()?;
+        world.battle_activate_plugin(&mut NoAssets, None, id, collision, 0)?;
+        world.battle_attach_character(&mut NoAssets, None, id)?;
+        let plugin = world.battle.plugins.get_mut(&id).unwrap();
+        plugin.collision_status = status;
+        plugin.ids[2] = action;
+        world.battle.character_mut(id).unwrap().action.super_armour = true;
+        let actor = world.actors.get_mut(id).unwrap();
+        actor.collision_present = class_present;
+        actor.floor.attribute = 0x003f_018f;
+        actor.floor.battle.no_hit_back = previous;
+        world.battle_sync_actor_facts(id)?;
+        let mut interpreter = Interpreter::new(
+            crate::flags::EventFlags::from_words([0; 256]),
+            EngineRandom::from_seed(91),
+        );
+        world.battle_collision_run(&mut NoAssets, &mut interpreter, id)?;
+        assert_eq!(
+            world.actors.get(id).unwrap().floor.battle.no_hit_back,
+            expected,
+            "collision={collision:#x} status={status} action={action:#x} present={class_present}"
+        );
+    }
+    Ok(())
+}
+
+fn item_target_fixture() -> io::Result<(World, ActorId, ActorId)> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let owner = shell(&mut world, 1)?;
+    let enemy = shell(&mut world, 1009)?;
+    world.battle.tables = Some(std::sync::Arc::new(
+        crate::combat::assets::BattleSourceTables {
+            item_parameters: std::sync::Arc::from(vec![0u8; 28]),
+            ..Default::default()
+        },
+    ));
+    let character = world.battle.character_mut(owner).unwrap();
+    character.target = Some(enemy);
+    character.action.kind = 1;
+    character.action.base_status = 1;
+    character.action.animation_type = 2;
+    Ok((world, owner, enemy))
+}
+
+#[test]
+fn item_recipient_does_not_replace_the_users_combat_target() -> io::Result<()> {
+    use crate::combat::action::ItemUse;
+    for target_type in [1, 3, 4] {
+        let (mut world, owner, enemy) = item_target_fixture()?;
+        let recipient = (target_type == 3).then_some(owner);
+        let request = ItemUse {
+            number: 0,
+            target_type,
+            motion_variant: 0,
+            target: recipient,
+            revive_identity: (target_type == 4).then_some((2, 0)),
+        };
+        let mut random = EngineRandom::from_seed(17);
+        assert_eq!(
+            world.battle_use_item(&mut NoAssets, owner, request, &mut random)?,
+            0
+        );
+        let character = world.battle.character(owner).unwrap();
+        assert_eq!(
+            character.target,
+            Some(enemy),
+            "item target type{target_type}"
+        );
+        assert_eq!(character.action.attack_target, recipient);
+        assert_eq!(character.action.item.unwrap().target, recipient);
+        assert_eq!(character.action.item_state, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn refused_self_item_preserves_combat_and_retained_action_targets() -> io::Result<()> {
+    use crate::combat::action::ItemUse;
+    let (mut world, owner, enemy) = item_target_fixture()?;
+    let character = world.battle.character_mut(owner).unwrap();
+    character.action.base_status = 9;
+    character.action.attack_target = Some(enemy);
+    let mut random = EngineRandom::from_seed(17);
+    assert_eq!(
+        world.battle_use_item(
+            &mut NoAssets,
+            owner,
+            ItemUse {
+                number: 0,
+                target_type: 3,
+                motion_variant: 0,
+                target: Some(owner),
+                revive_identity: None,
+            },
+            &mut random
+        )?,
+        -1
+    );
+    let character = world.battle.character(owner).unwrap();
+    assert_eq!(character.target, Some(enemy));
+    assert_eq!(character.action.attack_target, Some(enemy));
+    assert!(character.action.item.is_none());
+    assert_eq!(character.action.item_state, 0);
+    Ok(())
+}
+
+#[test]
+fn fresh_base_parameter_uses_constant_native_damage_getters() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let actor = shell(&mut world, 4256)?;
+    assert_eq!(world.battle.plugins[&actor].ids[3], 0x400);
+    let character = world.battle.character(actor).unwrap();
+    // Raw USA base virtuals return1 for all six numeric stats; the two
+    // element getters return0. This is independent of source model data.
+    assert_eq!(
+        character.damage_stats,
+        DamageStats {
+            level: 1,
+            luck: 1,
+            avoidance: 1,
+            attack: 1,
+            defence: 1,
+            dexterous: 1,
+            equipment_element: 0,
+            defence_element: 0,
+        }
+    );
+    assert_eq!((character.hp, character.hp_max), (1, 1));
+    assert!(!character.hp_writable);
+    assert!(!character.volty_enabled);
     Ok(())
 }

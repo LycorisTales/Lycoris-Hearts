@@ -8141,7 +8141,10 @@ fn prepare_package_content_inner(
     // that only moves geometry or changes vertex-colour values keeps it: no
     // `build_package_posed`, `join_items` or material resolution. The vertex
     // writer below still evaluates every live colour value.
-    let paint = placement.map_or(0, |placement| placement.pose.paint_identity());
+    let paint = placement
+        .map(|placement| placement.pose.paint_identity_with_visibility(&segments))
+        .transpose()?
+        .unwrap_or(0);
     let planned = std::time::Instant::now();
 
     let replanned = !build.plan.as_ref().is_some_and(|plan| {

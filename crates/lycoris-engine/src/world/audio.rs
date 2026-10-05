@@ -886,8 +886,59 @@ pub struct AudioState {
     /// None is the explicit compatibility path for providers without native
     /// source qualification. Only this retained owner may answer wait13.
     pub native_bgm: Option<crate::bgm_control::BgmController>,
+    /// Read-only native title host input; never receives or executes commands.
+    pub title_sound_observation: Option<TitleSoundObservation>,
     pub native_sound_error: Option<String>,
     pub spatial: super::spatial_audio::State,
+}
+
+/// Script-visible EE manager fields read from the authoritative retained title
+/// sound service. This is a per-Run observation, never a command/controller owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TitleSoundObservation {
+    pub sound_loading: bool,
+    pub music_transition: bool,
+    pub music_playing: bool,
+}
+
+impl TitleSoundObservation {
+    pub fn from_control(control: &crate::bgm_control::BgmControlSnapshot) -> Option<Self> {
+        let sound = control.sound.as_ref()?;
+        let music_transition = control.phase != crate::bgm_control::BgmPhase::Idle;
+        Some(Self {
+            sound_loading: sound.pending_room != -1 || music_transition,
+            music_transition,
+            music_playing: control.active_bank >= 0,
+        })
+    }
+
+    pub fn trigger_holds(self, flags: u16) -> bool {
+        self.music_transition || (flags == 0 && self.music_playing)
+    }
+
+    pub fn words(self) -> [bool; 3] {
+        [
+            self.sound_loading,
+            self.music_transition,
+            self.music_playing,
+        ]
+    }
+}
+
+impl From<[bool; 3]> for TitleSoundObservation {
+    fn from(words: [bool; 3]) -> Self {
+        Self {
+            sound_loading: words[0],
+            music_transition: words[1],
+            music_playing: words[2],
+        }
+    }
+}
+
+impl From<TitleSoundObservation> for [bool; 3] {
+    fn from(value: TitleSoundObservation) -> Self {
+        value.words()
+    }
 }
 
 impl AudioState {
@@ -1087,6 +1138,12 @@ impl AudioState {
             word((value >> 32) as u32);
         }
         self.spatial.fold_digest(word);
+        if let Some(observation) = self.title_sound_observation {
+            word(0x5453_4f42);
+            for value in observation.words() {
+                word(u32::from(value));
+            }
+        }
         if let Some(controller) = &self.native_bgm {
             word(0x4247_4d43);
             controller.fold_digest(word);

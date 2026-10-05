@@ -1870,6 +1870,13 @@ impl CameraSystem {
     pub fn set_suspended(&mut self, suspended: bool) {
         self.suspend = u8::from(suspended);
     }
+    pub fn halt_byte(&self) -> u8 {
+        self.suspend
+    }
+    /// USA PushCameraHalt2C1F98..1FAC updates the selected bits only.
+    pub fn set_halt(&mut self, bits: u8, mask: u8) {
+        self.suspend = (self.suspend & !mask) | (bits & mask);
+    }
 
     // -- script entry points -------------------------------------------------
 

@@ -3,10 +3,10 @@ use lycoris_formats::bcb::BcbInstruction;
 
 const TACTICS_CONVERSION: [i8; 31] = [
     0, 3, 1, 2, 4, 5, 6, 0, 7, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    -1, -1, -1, -1, 0,
+    -1, -1, -1, -1, -1,
 ];
 const ACTION_CLASSES: [i32; 22] = [
-    6, 1, 1, 1, 7, 2, 3, 5, 4, 4, 0, 0, 9, 6, 7, 6, 7, 6, 9, 9, 8, 1,
+    1, 1, 1, 6, 7, 2, 3, 5, 4, 4, 0, 0, 9, 6, 7, 6, 7, 6, 9, 9, 8, 1,
 ];
 
 /// Every retail table entry is deliberately enumerated. DEBUG/F000 entries

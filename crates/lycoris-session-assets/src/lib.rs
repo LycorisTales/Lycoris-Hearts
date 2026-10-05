@@ -5342,6 +5342,28 @@ impl EventAssets for SourceAssets {
         }))
     }
 
+    fn prepared_background_environment(
+        &mut self,
+        map: u32,
+    ) -> io::Result<Option<lycoris_engine::world::background_environment::PreparedEnvironment>>
+    {
+        Ok(self
+            .map_phase_consumers
+            .get(&map)
+            .map(|prepared| prepared.environment()))
+    }
+
+    fn sample_background_ambient_quad(
+        &mut self,
+        map: u32,
+        frame: f32,
+    ) -> io::Result<Option<[u32; 4]>> {
+        Ok(self
+            .map_phase_consumers
+            .get(&map)
+            .and_then(|prepared| prepared.ambient_quad(frame)))
+    }
+
     fn map_environment_colour(&mut self, map: u32) -> io::Result<Option<u32>> {
         self.scene_cameras.get(&map).map(|table| table.environment_colour).ok_or_else(|| {
             io::Error::new(io::ErrorKind::WouldBlock,

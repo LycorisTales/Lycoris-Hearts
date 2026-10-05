@@ -89,6 +89,7 @@ pub struct WorldState {
     pub background_auto_rate: crate::auto_rate::CharaAutoRate,
 
     pub environment_colour: Option<u32>,
+    pub background_environment: crate::world::background_environment::BackgroundEnvironment,
 
     pub world_clock: crate::world::clock::WorldClock,
 
@@ -184,6 +185,7 @@ pub struct WorldState {
     pub persons: crate::person::PersonManager,
     pub talk_action_running: bool,
     pub clock_environment: crate::world::clock::TimeTransitionEnvironment,
+    pub script_environment: crate::world::script_environment::ScriptEnvironment,
     pub battle_transition: crate::world::battle_transition::BattleTransition,
     pub battle: crate::world::battle_runtime::BattleWorld,
     pub experience: crate::experience::State,
@@ -240,6 +242,7 @@ impl WorldState {
             background_globals: world.map.background_globals.clone(),
             background_auto_rate: world.map.auto_rate.clone(),
             environment_colour: world.map.environment_colour,
+            background_environment: world.map.environment.clone(),
             world_clock: world.map.world_clock,
             packing_files: world.packing_files.clone(),
             character_files: world.character_files.clone(),
@@ -308,6 +311,7 @@ impl WorldState {
             persons: world.persons.clone(),
             talk_action_running: world.talk_action_running,
             clock_environment: world.clock_environment.clone(),
+            script_environment: world.script_environment.clone(),
             battle_transition: world.battle_transition.clone(),
             battle: world.battle.clone(),
             experience: world.experience.clone(),
@@ -363,6 +367,7 @@ impl WorldState {
         world.map.background_globals = self.background_globals.clone();
         world.map.auto_rate = self.background_auto_rate.clone();
         world.map.environment_colour = self.environment_colour;
+        world.map.environment = self.background_environment.clone();
         world.map.world_clock = self.world_clock;
         world.packing_files = self.packing_files.clone();
         world.character_files = self.character_files.clone();
@@ -435,6 +440,7 @@ impl WorldState {
         world.persons = self.persons.clone();
         world.talk_action_running = self.talk_action_running;
         world.clock_environment = self.clock_environment.clone();
+        world.script_environment = self.script_environment.clone();
         world.battle_transition = self.battle_transition.clone();
         world.battle = self.battle.clone();
         world.experience = self.experience.clone();
@@ -519,6 +525,7 @@ impl WorldState {
             + self.battle_transition.retained_bytes()
             + self.battle.retained_bytes()
             + self.clock_environment.retained_bytes()
+            + self.script_environment.retained_bytes()
             + self.background_auto_rate.retained_bytes()
             + self.map_object_display.retained_bytes()
             + self.chara_put.capacity() * std::mem::size_of::<CharaPutRecord>()

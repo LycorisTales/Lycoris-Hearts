@@ -247,6 +247,7 @@ fn snapshot(tick: u64) -> TickSnapshot {
             object_display: Vec::new(),
 
             environment_colour: None,
+            ambient: None,
             environment_colour_animation_active: false,
             colour_rate: [1.0; 4],
             focus: lycoris_engine::depth_of_field::FocusDepthState::off(),
@@ -487,6 +488,7 @@ fn snapshot_on_map(tick: u64, map: u32) -> TickSnapshot {
             object_display: Vec::new(),
 
             environment_colour: None,
+            ambient: None,
             environment_colour_animation_active: false,
             colour_rate: [1.0; 4],
             focus: lycoris_engine::depth_of_field::FocusDepthState::off(),
@@ -2005,6 +2007,111 @@ fn real_command_cursor_publication_hides_and_restores_ring_and_icon() -> io::Res
             hidden_paint, shown_paint,
             "visibility changes must invalidate retained paint"
         );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires original USA LYCORIS_GAME_PATH; attack cursor entry inheritance publication consumer"]
+fn real_attack_cursor_entry_publication_honours_hidden_ancestors() -> io::Result<()> {
+    use lycoris_engine::{
+        actors::ActorId,
+        session::{ActorPosePresentation, NodeVisibilityPresentation, PosePage},
+    };
+    use lycoris_render::{published::PublishedPoses, scene};
+
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH required"))?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut vfs = lycoris_formats::vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    let bytes = vfs.read(&"2161#0.1/1~0".parse()?)?;
+    assert_eq!(
+        lycoris_core::sha256::Sha256::digest_hex(&bytes),
+        "9961fbcaddce875a8c75b7135ec13c929c0a599abc4e08cbe360735b4f155b3f"
+    );
+    let segments = lycoris_formats::chain::segments(&bytes, 65_536)?;
+    let publication = ActorPosePresentation {
+        actor: ActorId {
+            index: 0,
+            generation: 1,
+        },
+        clip: None,
+        frame: 0.0,
+        blend: 0.0,
+        refusals: 0,
+        blended_channels: 0,
+        unbound_channels: 0,
+        cut_channels: 0,
+        tracks: PosePage::shared(Vec::new()),
+        billboards: Vec::new(),
+        object_colours: None,
+        link_parents: Vec::new(),
+        target_rolls: Vec::new(),
+        dynamics: Vec::new(),
+        truncated: 0,
+    };
+
+    let mut poses = PublishedPoses::default();
+    let mesh_nodes = std::collections::BTreeSet::from([2, 4, 5, 6, 7, 8, 9, 10]);
+    // Exact S2 mark1 publication at1398..1408: Root and both dummies are0;
+    // source motion1 has raised every mesh back to1 after the owner's hide.
+    let entry = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+    for published in [None, Some(&publication)] {
+        let mut previous = None;
+        for (visible, values) in [
+            (false, entry),
+            (true, [1.0; 11]),
+            (false, entry),
+            (true, [1.0; 11]),
+        ] {
+            let visibility = values
+                .into_iter()
+                .enumerate()
+                .map(|(node, value)| NodeVisibilityPresentation {
+                    node: node as u32,
+                    value,
+                })
+                .collect::<Vec<_>>();
+            poses.begin();
+            let posed = apply_pose(
+                &bytes,
+                published,
+                &Default::default(),
+                None,
+                None,
+                None,
+                1.0,
+                &[],
+                &[],
+                &visibility,
+                &[],
+                &mut poses,
+            )?;
+            let scene = scene::build_package_posed(
+                &bytes,
+                &segments,
+                &scene::BuildOptions::default(),
+                poses.get(posed.pose).unwrap(),
+            )?;
+            let nodes = scene
+                .list
+                .items
+                .iter()
+                .map(|item| item.node_index)
+                .collect::<std::collections::BTreeSet<_>>();
+            if visible {
+                assert_eq!(nodes, mesh_nodes);
+            } else {
+                assert!(
+                    nodes.is_empty(),
+                    "entry publication must suppress animated child meshes: {nodes:?}"
+                );
+            }
+            if let Some(previous) = previous {
+                assert_ne!(previous, posed.paint);
+            }
+            previous = Some(posed.paint);
+        }
     }
     Ok(())
 }

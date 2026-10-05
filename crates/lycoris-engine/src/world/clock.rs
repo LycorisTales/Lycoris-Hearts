@@ -183,7 +183,9 @@ impl WorldClock {
             enabled: self.enabled,
         });
         if select != 0 {
-            self.selected = ((select - 1) & 1) as u8;
+            // USA2C2CCC..2CF4 writes cfg+3 bit4 (enable), not bit5
+            // (counter selector). The selected clock is only saved here.
+            self.enabled = (select - 1) & 1 != 0;
         }
     }
 
@@ -325,6 +327,8 @@ pub struct Command13 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Command11 {
+    pub mask: u32,
+    pub control: u32,
     pub pop: bool,
 
     pub time: bool,
@@ -487,6 +491,8 @@ pub fn command_11(command: &DecodedCommand) -> io::Result<Command11> {
     let word0 = command.word(0)?;
     let word1 = command.operands.get(1).copied().unwrap_or(0);
     Ok(Command11 {
+        mask: word0,
+        control: word1,
         pop: command.argument & 1 != 0,
         time: word0 & 1 != 0,
         select: word1 & 3,
@@ -652,10 +658,10 @@ impl super::World {
         &mut self,
         request: ClockCommand,
         event_value: Option<i32>,
-    ) -> Option<(i32, u32)> {
-        match request {
+    ) -> io::Result<Option<(i32, u32)>> {
+        Ok(match request {
             ClockCommand::Environment(command) => {
-                self.clock_environment(command);
+                self.script_environment_command(command)?;
                 None
             }
             ClockCommand::Enable(command) => {
@@ -667,44 +673,7 @@ impl super::World {
                 self.clock_transition(command);
                 None
             }
-        }
-    }
-
-    fn clock_environment(&mut self, command: Command11) {
-        if command.map_animation {
-            if command.pop {
-                if let Some(saved) = self.map.animation_halt_saved.take() {
-                    self.map.animation.set_halt(saved, 0xff);
-                }
-            } else if command.map_animation_select != 0 && self.map.animation_halt_saved.is_none() {
-                self.map.animation_halt_saved = Some(self.map.animation.halt_byte());
-
-                let mask = (((command.map_animation_select - 1) << 4) & 0xff) as u8;
-                self.map
-                    .animation
-                    .set_halt(mask, super::map_animation::HALT_SCRIPT);
-            }
-        }
-        if !command.time {
-            self.note_once(
-                "session.clock.save_environment_partial",
-                "Environment opcode 0x11 saves or restores time enable and map-animation pause state. Other environment mask bits are decoded but are not applied."
-                    .to_owned(),
-                Some(0x11),
-            );
-            if command.map_animation {
-                self.executed();
-            } else {
-                self.diagnosed();
-            }
-            return;
-        }
-        if command.pop {
-            self.map.world_clock.pop_environment();
-        } else {
-            self.map.world_clock.push_environment(command.select);
-        }
-        self.executed();
+        })
     }
 
     fn clock_enable(&mut self, command: Command13) {

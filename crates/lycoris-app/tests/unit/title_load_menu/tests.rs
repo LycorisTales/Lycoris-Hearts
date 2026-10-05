@@ -239,3 +239,18 @@ fn source_title_load_opens_and_accepts_slot_navigation() -> io::Result<()> {
     std::fs::remove_dir(directory)?;
     Ok(())
 }
+
+// Append within tests/unit/title_load_menu/tests.rs (only compiled for tests).
+// These acknowledge observed native menu state; they do not advance or bypass it.
+impl TitleLoadMenu {
+    pub(crate) fn test_select_settled(&self) -> bool {
+        self.model.state() == &State::Select && self.visual.settled()
+    }
+
+    pub(crate) fn test_acknowledge_rendered_close(&mut self) {
+        assert!(self.awaiting_close_paint());
+        assert_eq!(self.fade_corners, Some([0x80000000; 4]));
+        self.closing.as_mut().unwrap().1.rendered();
+        self.acknowledge_painted();
+    }
+}

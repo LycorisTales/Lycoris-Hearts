@@ -1266,3 +1266,73 @@ fn quit_closes_child_and_releases_the_owned_pause_once() {
     assert!(manager.menu.is_none());
     assert!(manager.info.is_none());
 }
+
+#[test]
+fn item_target_name_captures_object13_colour_and_retains_native_priority() {
+    let mut facts = facts();
+    facts.party[0] = Some(TacticsCharacterRow {
+        character: 1,
+        enabled: true,
+        ..Default::default()
+    });
+    facts.hero_target = Some(TacticsCharacterRow {
+        character: 500,
+        enabled: false,
+        ..Default::default()
+    });
+    let (mut manager, mut host) = start(&facts);
+    let mut source = list_layout().evaluate(0.0, [0; 2]);
+    // Source layout3E object13 is the target colour carrier, not the selected row.
+    source.primitives[12].colours = Some([0x8028_416e; 4]);
+    host.sources.insert(0x3e, Arc::new(source.snapshot()));
+    manager.selected = i32::from(facts.items[0].number);
+    manager
+        .build_sub(TacticsSubMode::ItemMarker, &facts, 1.0, &mut host)
+        .unwrap();
+    let frame = manager
+        .menu_frames()
+        .into_iter()
+        .find(|frame| frame.panel == TacticsPanel::Characters)
+        .unwrap();
+    assert_eq!(frame.character_target, Some((1, 0x8028_416e)));
+    assert_eq!(frame.character_row_colour(0), None);
+    assert_eq!(
+        frame.character_row_colour(1),
+        Some(0x8028_416e),
+        "target overrides disabled grey"
+    );
+    assert_eq!(frame.selected_row, 0);
+    let mut moved = frame.clone();
+    moved.selected_row = 1;
+    assert_eq!(moved.character_row_colour(0), None);
+    assert_eq!(moved.character_row_colour(1), Some(0x8028_416e));
+    // Cached native +1D8 survives primitive writes and checkpoint cloning.
+    manager
+        .menu
+        .as_mut()
+        .unwrap()
+        .window
+        .primitive_mut(12)
+        .unwrap()
+        .colours = Some([0x8080_8080; 4]);
+    let cloned = manager.clone();
+    let captured = cloned
+        .menu_frames()
+        .into_iter()
+        .find(|frame| frame.panel == TacticsPanel::Characters)
+        .unwrap();
+    assert_eq!(captured.character_target, frame.character_target);
+    moved.character_mode = 2;
+    assert_eq!(
+        moved.character_row_colour(1),
+        None,
+        "revive mode has no target tint"
+    );
+    moved.character_mode = 3;
+    assert_eq!(moved.character_row_colour(1), Some(0x8028_2828));
+    facts.hero_target = None;
+    manager
+        .build_sub(TacticsSubMode::ItemMarker, &facts, 1.0, &mut host)
+        .unwrap();
+    assert_eq!(manager.menu.as_ref().unwrap().character_target, None);
+}

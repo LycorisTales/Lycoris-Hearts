@@ -660,6 +660,7 @@ fn transition_tick_origin(last: Option<u64>, first_local: u64) -> io::Result<u64
 
 /// The attached audio service, or a stated reason there is none.
 pub struct AudioLane {
+    retained_title_sound: Option<crate::bgm_bridge::RetainedTitleSound>,
     tick_origin: u64,
     service: Option<AudioPlaybackService>,
     sender: Option<SessionPublicationSender>,
@@ -687,6 +688,7 @@ impl AudioLane {
     #[must_use]
     pub fn detached(reason: String) -> Self {
         Self {
+            retained_title_sound: None,
             tick_origin: 0,
             service: None,
             sender: None,
@@ -938,6 +940,7 @@ impl AudioLane {
         };
         let clock = service.as_ref().map(AudioPlaybackService::clock);
         Self {
+            retained_title_sound: None,
             tick_origin: 0,
             service,
             sender: Some(sender),
@@ -1033,8 +1036,67 @@ impl AudioLane {
             Ok(None)
         }
     }
+    pub(crate) fn retained_title_sound(&self) -> Option<crate::bgm_bridge::RetainedTitleSound> {
+        self.retained_title_sound.clone()
+    }
+
+    pub(crate) fn retain_title_sound(
+        &mut self,
+        owner: Option<crate::bgm_bridge::RetainedTitleSound>,
+    ) {
+        self.retained_title_sound = owner;
+    }
+
+    /// Title/menu records use the native owner when this lane came from Reset.
+    pub(crate) fn publish_title_sound(
+        &self,
+        publication: &lycoris_engine::world::audio::AudioPublication,
+    ) -> io::Result<()> {
+        if let Some(owner) = &self.retained_title_sound {
+            owner.publish(publication, None, Vec::new(), None)
+        } else if let Some(sender) = self.sender() {
+            sender.publish_with_map(publication, None)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn set_title_sound_paused(&self, paused: bool) -> io::Result<()> {
+        if let Some(owner) = &self.retained_title_sound {
+            owner.set_paused(paused)?;
+        }
+        if let Some(control) = self.seeker() {
+            if paused {
+                control.pause();
+            } else {
+                control.resume();
+            }
+        }
+        Ok(())
+    }
+
+    fn stop_retained_title_sound(&mut self) {
+        if let Some(owner) = self.retained_title_sound.take()
+            && let Err(error) = owner.stop()
+        {
+            self.notes
+                .push(format!("retained native sound stop failed: {error}"));
+        }
+    }
+
     /// An actual application-owned title Run after script EOF still runs sound.
     pub fn publish_host_tick(&mut self) -> io::Result<()> {
+        if let Some(owner) = &self.retained_title_sound {
+            return owner.publish(
+                &lycoris_engine::world::audio::AudioPublication {
+                    sync: 1.0,
+                    ..Default::default()
+                },
+                None,
+                Vec::new(),
+                None,
+            );
+        }
         let (Some(sender), Some(link)) = (&self.sender, &self.link) else {
             return Ok(());
         };
@@ -1131,6 +1193,7 @@ impl AudioLane {
     /// Close this run's publication stream without interrupting queued PCM.
     /// Idempotent; a replacement run owns a different sender and service.
     pub fn complete(&mut self) {
+        self.stop_retained_title_sound();
         if let Some(sender) = self.sender.take() {
             sender.close();
         }
@@ -1175,6 +1238,15 @@ impl AudioLane {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_host_audio_progress(
+        &self,
+    ) -> Option<lycoris_audio::playback_service::HostAudioProgress> {
+        self.service
+            .as_ref()
+            .map(|service| service.control().host_audio_progress())
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_service_report(&self) -> Option<&ServiceReport> {
         self.report.as_ref()
     }
@@ -1194,6 +1266,7 @@ impl AudioLane {
     /// Stop immediately, stop the loader, and collect both reports. Natural
     /// completion calls this only after `is_drained` became true.
     pub fn finish(&mut self) {
+        self.stop_retained_title_sound();
         if let Some(sender) = self.sender.take() {
             sender.close();
         }
@@ -1579,6 +1652,12 @@ impl AudioSeek {
     pub fn unsupported(&self) -> Option<lycoris_audio::timeline::UnsupportedAudioEffect> {
         self.control.unsupported()
     }
+    pub(crate) fn retain_host_work(
+        &self,
+    ) -> io::Result<lycoris_audio::playback_service::RetainedHostWork> {
+        self.control.retain_realtime_host_work()
+    }
+
     pub fn host_work(&self) -> AudioHostWork {
         self.control.set_realtime_host_hold();
         AudioHostWork {

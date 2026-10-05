@@ -1560,3 +1560,53 @@ fn original_jack_model_consumes_replaced_and_restored_clone_chain() -> io::Resul
     }
     Ok(())
 }
+
+#[test]
+fn retained_rgba_reaches_a_fresh_picture_with_no_sampled_channel() -> io::Result<()> {
+    use lycoris_engine::{
+        animation_colour::ColourObjectId,
+        session::{PosePage, PublishedRgbaModifier},
+    };
+    let mut package = tree_package(&["Logo", "Logo", "RGBA"])?;
+    let modifier_at = 32 + 2 * NODE_SIZE;
+    package[modifier_at + 0x0f] = lycoris_formats::physique::NODE_RGBA;
+    put_u32(&mut package, modifier_at + 4, 1)?;
+    let mut value = publication(Vec::new());
+    let row = PublishedRgbaModifier {
+        mesh: ColourObjectId {
+            tree_offset: 0,
+            node: 1,
+        },
+        modifier: ColourObjectId {
+            tree_offset: 0,
+            node: 2,
+        },
+        value: [0.25, 0.5, 0.75, 1.0],
+    };
+    value.tracks = PosePage::shared_with_rgba_modifiers(Vec::new(), vec![row]);
+    let (pose, _) = bridge(&package, &value)?;
+    assert_eq!(pose.node(1).rgba_scale([1.0, 1.0, 1.0, 0.0]), row.value);
+    assert_eq!(
+        pose.node(0).rgba_scale([1.0, 1.0, 1.0, 0.0]),
+        [1.0, 1.0, 1.0, 0.0]
+    );
+    assert_eq!(pose.node(1).effective_colour_rate(), [1.0; 4]);
+    let first_parts = lycoris_render::map_pose::pose_digest_parts(&pose);
+    let mut faded = row;
+    faded.value[3] = 0.5;
+    value.tracks = PosePage::shared_with_rgba_modifiers(Vec::new(), vec![faded]);
+    let (faded_pose, _) = bridge(&package, &value)?;
+    let faded_parts = lycoris_render::map_pose::pose_digest_parts(&faded_pose);
+    assert_eq!(first_parts.geometry, faded_parts.geometry);
+    assert_ne!(first_parts.colour, faded_parts.colour);
+    assert_eq!(pose.node(1).visibility, faded_pose.node(1).visibility);
+    assert_eq!(
+        pose.node(1).extends_transparent(),
+        faded_pose.node(1).extends_transparent()
+    );
+    let mut wrong = row;
+    wrong.mesh.node = 0;
+    value.tracks = PosePage::shared_with_rgba_modifiers(Vec::new(), vec![wrong]);
+    assert!(bridge(&package, &value).is_err());
+    Ok(())
+}

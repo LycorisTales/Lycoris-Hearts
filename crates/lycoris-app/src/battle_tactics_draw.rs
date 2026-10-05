@@ -81,7 +81,7 @@ impl Draw<'_, '_> {
         &mut self,
         menu: &TacticsMenuFrame,
         object: usize,
-        mut laid: LaidPage,
+        laid: LaidPage,
         local: Option<&lycoris_formats::font::TilePage>,
         colour: Option<u32>,
         centre: bool,
@@ -89,15 +89,20 @@ impl Draw<'_, '_> {
         if !self.visible(menu, object)? {
             return Ok(());
         }
-        if centre {
-            for line in &mut laid.lines {
-                let delta = line.centre_x() - line.x;
-                line.x += delta;
-                for glyph in &mut line.glyphs {
-                    glyph.x += delta;
-                }
-            }
-        }
+        // CBtlAnnounceDataDisp::Update3EABFC calls ChangeCenter3249C0
+        // after ReflectObject has anchored the first sprite. Center inside
+        // the PAF object's scaled width, after that anchoring and before
+        // the primitive's wide-screen transform.
+        let centre_shift = if centre {
+            let primitive = item_window_draw::primitives(&menu.pose)[object - 1];
+            lycoris_engine::message::camp_windows::change_center_shift(
+                &laid,
+                lycoris_engine::message::camp_windows::MSG_ALIGN_OFFSET_X,
+                f32::from(primitive.size[0]) * primitive.scale[0],
+            )
+        } else {
+            0
+        };
         let start = self.items.len();
         camp_dynamic_draw::draw_laid_with_local(
             self.items,
@@ -115,6 +120,9 @@ impl Draw<'_, '_> {
             &mut self.sequence,
             self.diagnostics,
         )?;
+        for glyph in &mut self.items[start..] {
+            glyph.rect[0] += f64::from(centre_shift);
+        }
         camp_dynamic_draw::widen_native_primitive(
             &mut self.items[start..],
             self.display,
@@ -419,21 +427,16 @@ impl Draw<'_, '_> {
                             9 + slot,
                             5,
                             12,
-                            (!menu.can_tactics).then_some(0x8028_2828),
+                            menu.character_row_colour(slot),
                             None,
                             false,
                         )?,
                         TacticsRow::Character(row) => {
-                            let disabled = if menu.character_mode == 2 {
-                                row.actor.is_some()
-                            } else {
-                                !row.enabled || menu.character_mode >= 3 && !menu.can_tactics
-                            };
                             self.words(
                                 menu,
                                 9 + slot,
                                 &row.name,
-                                disabled.then_some(0x8028_2828),
+                                menu.character_row_colour(slot),
                                 false,
                             )?;
                         }
@@ -761,5 +764,140 @@ mod tests {
         assert!(native_string(&source, 0x3f3bc0, 40).is_err());
         put(&mut source, 0x3f2d10, &0xffffffffu32.to_le_bytes());
         assert!(analysis_effect_lines(&source, 1).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires original USA LYCORIS_GAME_PATH; character list text consumer"]
+    fn real_item_target_name_uses_captured_template_colour_through_glyph_draw() -> io::Result<()> {
+        use lycoris_engine::combat::tactics_presentation::TacticsCharacterRow;
+        use std::{collections::BTreeMap, sync::Arc};
+        let path = std::env::var_os("LYCORIS_GAME_PATH")
+            .ok_or_else(|| invalid("LYCORIS_GAME_PATH required"))?;
+        let source = lycoris_formats::source::open_source(
+            std::path::Path::new(&path),
+            lycoris_formats::source::DEFAULT_READ_LIMIT,
+        )?;
+        let archive = paf::read_archive(source.as_ref(), 4, 32 * 1024 * 1024)?
+            .ok_or_else(|| invalid("battle PAF4 missing"))?;
+        let layout = archive
+            .member(0x3e, &Default::default())?
+            .ok_or_else(|| invalid("list layout3E missing"))?;
+        let mut pool = layout.evaluate(0.0, [0; 2]);
+        let target_colour = pool.primitives[12].colours.unwrap()[0];
+        assert_eq!(target_colour, 0x8028_416e);
+        assert_eq!(pool.primitives[8].colours.unwrap()[0], 0x8064_7373);
+        assert_eq!(pool.primitives[9].colours.unwrap()[0], 0x8064_7373);
+        // Isolate the two published names: helper templates show after native
+        // Update; the unrelated prompt remains hidden in this consumer fixture.
+        pool.primitives[1].masked_word |= 0x8000_0000;
+        pool.primitives[1].attribute_mask |= 0x8000_0000;
+        for index in [8, 9] {
+            pool.primitives[index].masked_word &= !0x8000_0000;
+            pool.primitives[index].attribute_mask |= 0x8000_0000;
+        }
+        let font = Font::load(source.as_ref(), GameBuild::Usa, &Default::default())?;
+        let assets = TacticsDrawPage::load(source.as_ref(), GameBuild::Usa)?;
+        // Production rows copy these native glyph words from parameter
+        // names at +2C. USA's font maps English letters to fullwidth SJIS;
+        // ASCII bytes are not valid inputs to its native SJIS lookup.
+        let names = lycoris_session_assets::item_window::CharaNameWords::load(
+            source.as_ref(),
+            GameBuild::Usa,
+        )?;
+        let jack = names.words(1);
+        let queen = names.words(241);
+        assert_eq!(jack, [108, 125, 127, 135]);
+        assert_eq!(
+            queen,
+            [
+                103, 144, 132, 129, 142, 129, 125, 136, 1, 115, 145, 129, 129, 138
+            ]
+        );
+        assert_eq!(font.shift_jis_code(jack[0]), Some(0x6982));
+        let row = |character, words: &[u16], enabled| -> io::Result<TacticsRow> {
+            if words.is_empty() || words.len() > 16 {
+                return Err(invalid("source character name exceeds native fixture row"));
+            }
+            let mut name = [0; 16];
+            name[..words.len()].copy_from_slice(&words);
+            Ok(TacticsRow::Character(TacticsCharacterRow {
+                character,
+                enabled,
+                name,
+                ..Default::default()
+            }))
+        };
+        let menu = TacticsMenuFrame {
+            panel: TacticsPanel::Characters,
+            pose: Arc::new(pool.snapshot()),
+            rows: vec![row(1, &jack, true)?, row(241, &queen, false)?],
+            first_row: 0,
+            incoming_row: None,
+            selected_row: 0,
+            cursor_position: None,
+            cursor_cost: 0,
+            hit_count: 0,
+            party_gauge_widths: [None; 6],
+            character_mode: 1,
+            character_target: Some((1, target_colour)),
+            shortcuts: [-1; 4],
+            descriptors: Arc::from([]),
+            native: Arc::from([]),
+            announce_id: 0,
+            announce_kind: 0,
+            selected_item: None,
+            selected_tactic: None,
+            text: BTreeMap::new(),
+            can_item: true,
+            can_tactics: true,
+            restricted_item: 0,
+            affordable_tactics: std::array::from_fn(|_| false),
+            learned_formations: [false; 15],
+            active_formation: 0,
+            can_formations: [false; 15],
+            prompt_packet: 0,
+            analysis: None,
+        };
+        let mut frame = BattleWindowFrame {
+            huds: vec![],
+            fence: None,
+            primitives: vec![],
+            menus: vec![menu],
+            results: vec![],
+            textures: vec![],
+        };
+        for selected in [0, 1] {
+            frame.menus[0].selected_row = selected;
+            let mut items = Vec::new();
+            let mut diagnostics = Vec::new();
+            draw(
+                &mut items,
+                &mut Vec::new(),
+                &frame,
+                &assets,
+                DisplayMode::FourThree,
+                &font,
+                None,
+                &mut diagnostics,
+            )?;
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            // Jack emits four glyphs; Ethereal Queen emits thirteen. Its
+            // native word1 is spacing, not a rendered glyph.
+            assert_eq!(items.len(), 17, "both original names must draw completely");
+            assert!(items.iter().all(|item| item.texture.is_some()));
+            assert!(
+                items[..4]
+                    .iter()
+                    .all(|item| item.corners == [0x8064_7373; 4]),
+                "party name keeps source template colour"
+            );
+            assert!(
+                items[4..]
+                    .iter()
+                    .all(|item| item.corners == [target_colour; 4]),
+                "target colour must reach every glyph even when disabled/selected elsewhere"
+            );
+        }
+        Ok(())
     }
 }

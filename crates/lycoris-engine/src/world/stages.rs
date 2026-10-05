@@ -896,9 +896,17 @@ impl World {
                         let character = self.battle.character(actor.id);
                         crate::movement::battle_floor::BattleBody {
                             slot: usize::from(actor.id.index),
-                            position: actor.placement.position.as_array(),
+                            // AvrNormal2A798C and CheckTouch2A7CDC use
+                            // zero when the peer's independent model is null.
+                            position: if actor.data_attached {
+                                actor.local_position().as_array()
+                            } else {
+                                [0.0; 3]
+                            },
                             radius: actor.animation.collision_fields.move_collision_radius(),
-                            eligible: actor.data_attached
+                            // Min2800B0 requires CCharacter+60 (the RTA
+                            // handler), independently of model attachment.
+                            eligible: actor.animation.collision_fields.layout().handler_present
                                 && actor.collision_present
                                 && actor.attachment.is_none()
                                 && actor.floor.attribute & 1 != 0,
@@ -930,7 +938,9 @@ impl World {
 
                 world_position: actor.placement.position.as_array(),
 
-                differ: if self.field_active {
+                // Battle2 2A00EC..2A01D0 transforms local differ before
+                // adding it to the world root, independently of Field state.
+                differ: if self.field_active || battle {
                     actor
                         .animation
                         .world_root_delta_in_frame(&actor.placement.matrix())
@@ -1037,7 +1047,11 @@ impl World {
                 ]);
             }
 
-            if self.field_active {
+            // Battle2 2A0E48 calls SetCharaDifferFromWorldPos(...,1).
+            // Preserve that world correction through Reflect even when the
+            // field application is inactive; a second yaw rotation feeds the
+            // saved landscape recovery point back away from its anchor.
+            if self.field_active || battle {
                 actor.animation.root_delta_world_space = true;
             }
 

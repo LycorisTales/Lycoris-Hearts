@@ -4487,9 +4487,9 @@ pub(crate) fn compose_scene<'a>(
                 .unwrap_or(&STORED_POSE),
 
             page: placement.pose_word,
-            // An actor's pose identity is that one address and cannot be split
-            // by lane, so its colour half is empty and a colour-only change
-            // moves the page and rewrites the placement whole.
+            // Actor content uses the picture worker's full pose hash, including
+            // RGBA and colour-rate lanes. A colour-only change updates this
+            // page and rewrites the placement while preserving its paint plan.
             colour_page: 0,
             node_colour_rates: &placement.node_colour_rates,
             shadow_colour_rate: placement.shadow_colour_rate,

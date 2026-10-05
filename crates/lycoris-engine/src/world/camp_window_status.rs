@@ -8,13 +8,28 @@ pub struct CampWindowStatus {
 
 impl CampWindowStatus {
     pub fn push(world: &mut World) -> std::io::Result<Self> {
+        Self::push_with_flags(world, true, true)
+    }
+
+    /// USA2C1BF8..2C1C40: false keep_show hides, true halt suspends.
+    /// Camp keeps visibility; Command11 mode1 hides and suspends.
+    pub fn push_with_flags(
+        world: &mut World,
+        keep_show: bool,
+        halt: bool,
+    ) -> std::io::Result<Self> {
         world.window_list_changed();
         let ids = world.messages.open_windows.clone();
         let mut statuses = Vec::with_capacity(ids.len());
         for id in ids {
             send(world, id, message::WINDOW_STATUS)?;
             statuses.push((id, world.messages.obi_window_result as u8));
-            send(world, id, message::SUSPEND)?;
+            if !keep_show {
+                send(world, id, message::HIDE)?;
+            }
+            if halt {
+                send(world, id, message::SUSPEND)?;
+            }
         }
         Ok(Self { statuses })
     }

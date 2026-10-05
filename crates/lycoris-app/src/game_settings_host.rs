@@ -535,7 +535,7 @@ impl Game {
         }
         if let Some(source) = self.source.as_deref() {
             self.settings_audio = if let Some(audio) = title_audio {
-                match crate::settings_audio::SettingsAudio::from_title_audio(audio) {
+                match crate::settings_audio::SettingsAudio::from_title_audio(audio, source) {
                     Ok(audio) => Some(audio),
                     Err(error) => {
                         self.settings_session.as_mut().unwrap().error =
