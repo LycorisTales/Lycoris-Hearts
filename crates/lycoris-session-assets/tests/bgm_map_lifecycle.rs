@@ -20,6 +20,15 @@ fn jarvis_tutorial_entry_keeps_authored_battle_music() -> io::Result<()> {
 }
 
 fn jarvis_tutorial_entry_session() -> io::Result<PlaybackSession> {
+    tutorial_entry_session(506, 14, 490, [1, 20, 0, 0, 0])
+}
+
+fn tutorial_entry_session(
+    file: i32,
+    script: u32,
+    battle_map: u32,
+    party: [u16; 5],
+) -> io::Result<PlaybackSession> {
     use lycoris_engine::session::DiscoveryLimits;
     use lycoris_formats::evd::Script;
 
@@ -29,15 +38,19 @@ fn jarvis_tutorial_entry_session() -> io::Result<PlaybackSession> {
     let (mut seed, report) = assets.session_initializer_assets()?.fresh_r1_executed()?;
     assert!(report.finished);
     let ready = seed.ready_mut().unwrap();
-    // 506/14 starts in field508, then enters battle map490.
+    // Use a settled field owner before the original battle-entry tail.
+    // Jarvis506/14 itself starts in field508.
     ready.entry.active_map = Some(508);
     ready.state.config.set_field_map_and_stand(508, 1);
     ready.state.config.set_current_character(1);
-    ready.state.config.set_party([1, 20, 0, 0, 0]);
-    ready.state.config.set_startup_script(506, 14);
+    ready.state.config.set_party(party);
+    ready
+        .state
+        .config
+        .set_startup_script(file as u16, script as u16);
     // Keep the original battle setup/order/entry bytes. Only skip the long
     // preceding story dialogue; this checks entry and music, not the lesson.
-    let original = assets.event_script(506, 14)?.unwrap();
+    let original = assets.event_script(file, script)?.unwrap();
     let parsed = Script::parse_slice(&original, original.len(), 65535)?;
     let mut offset = 12;
     while parsed.script.instruction(offset)?.opcode() != 0x16 {
@@ -61,8 +74,8 @@ fn jarvis_tutorial_entry_session() -> io::Result<PlaybackSession> {
             layout_version: LAYOUT_VERSION,
         },
         EventEntry {
-            file: 506,
-            script: 14,
+            file,
+            script,
             mode: 1,
             schedule_percent: 0.0,
         },
@@ -70,11 +83,11 @@ fn jarvis_tutorial_entry_session() -> io::Result<PlaybackSession> {
         DiscoveryLimits::default(),
         |entry| match (entry.map, entry.mode) {
             (Some(map), 3) => assets.map_script(map, entry.script),
-            (_, 1) => assets.event_script(entry.file.unwrap_or(506), entry.script),
+            (_, 1) => assets.event_script(entry.file.unwrap_or(file), entry.script),
             _ => Ok(None),
         },
     )?;
-    prepared.add_map_dependency(490);
+    prepared.add_map_dependency(battle_map);
     prepared.add_map_dependency(508);
     assets.prepare_script_resource_metadata()?;
     assets.prewarm(&prepared.dependencies, || false)?;
@@ -121,7 +134,7 @@ fn jarvis_tutorial_entry_session() -> io::Result<PlaybackSession> {
                     | AudioRequestKind::BgmPlay { .. }
                     | AudioRequestKind::BgmStop { .. }
             ) {
-                eprintln!("Jarvis BGM tick{} {:?}", request.tick, request.kind);
+                eprintln!("Tutorial BGM tick{} {:?}", request.tick, request.kind);
                 requests.push((request.tick, request.kind.clone()));
             }
             if let AudioRequestKind::BgmSet {
@@ -159,7 +172,7 @@ fn jarvis_tutorial_entry_session() -> io::Result<PlaybackSession> {
     );
     assert_eq!(
         session.world().map.displayed,
-        Some(490),
+        Some(battle_map),
         "battle={:?}; map={:?}; scripts={:?}; diagnostics={:?}",
         session
             .world()
@@ -192,6 +205,178 @@ fn jarvis_tutorial_entry_session() -> io::Result<PlaybackSession> {
     assert_eq!(session.world().audio.bgm_playing_bank, Some(1));
     assert_eq!(session.world().audio.bgm[1].staged_music, Some(39));
     Ok(session)
+}
+
+#[test]
+#[ignore = "requires original USA source through LYCORIS_GAME_PATH"]
+fn ganz_square_lesson_restores_battle_motion_after_scripted_walk() -> io::Result<()> {
+    use lycoris_engine::{interpreter::ScriptHost, pad::Ps2PadState, world::WorldHost};
+    use lycoris_formats::evd::Script;
+    let session = tutorial_entry_session(500, 7, 388, [1, 2, 0, 0, 0])?;
+    let path = std::env::var("LYCORIS_GAME_PATH").map_err(io::Error::other)?;
+    let (mut assets, _, _) = SourceAssets::open(Path::new(&path))?;
+    assets.prepare_script_resource_metadata()?;
+    assets.prepare_map_for_script(388, || false)?;
+    let mut world = session.world().clone();
+    let mut interpreter = session.interpreter().clone();
+    interpreter.stop_mode(
+        &mut WorldHost {
+            world: &mut world,
+            assets: &mut assets,
+        },
+        1,
+    )?;
+    let jack = world.actors.find(1, 0).unwrap();
+    // Original commands, in lesson order. Omit dialogue and scoring; exercise
+    // the loaded controller/animation handoff, not an automated battle.
+    let phases: &[(u32, &[usize], usize)] = &[
+        (1, &[0x5c], 60),
+        (2, &[0x264, 0x284], 60),
+        (2, &[0x3ec, 0x408, 0x418], 60),
+        (6, &[], 150),
+        (2, &[0x570], 30),
+        (2, &[0x604, 0x63c, 0x64c, 0x65c], 12),
+    ];
+    for (phase, &(script, offsets, runs)) in phases.iter().enumerate() {
+        let original = assets.event_script(0x8005, script)?.unwrap();
+        let parsed = Script::parse_slice(&original, original.len(), 65535)?;
+        let bytes = if offsets.is_empty() {
+            original.to_vec()
+        } else {
+            let mut bytes = original[..12].to_vec();
+            for &offset in offsets {
+                let instruction = parsed.script.instruction(offset)?;
+                bytes.extend_from_slice(&original[offset..instruction.next_offset()]);
+            }
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes
+        };
+        interpreter.set_prepared_script_number(
+            &mut WorldHost {
+                world: &mut world,
+                assets: &mut assets,
+            },
+            bytes.into(),
+            1,
+            9999,
+            1,
+            0,
+            0.0,
+        )?;
+        for _ in 0..runs {
+            world.set_tick(world.tick() + 1);
+            interpreter.run(&mut WorldHost {
+                world: &mut world,
+                assets: &mut assets,
+            })?;
+            world.prepare_pending_model_reads(&mut assets)?;
+            world.run_actors_with_scripts(&mut assets, 1.0, Some(&mut interpreter))?;
+        }
+        let actor = world.actors.get(jack).unwrap();
+        let plugin = &world.battle.plugins[&jack];
+        let action = &world.battle.character(jack).unwrap().action;
+        eprintln!(
+            "Ganz phase{phase}: slot{} motion{:?} loader_type{} action_type{} kind{} status{} interrupt4{}",
+            actor.animation.motion_active_slot,
+            actor.anim.running().map(|r| (r.slot, r.index)),
+            plugin.loader_animation_type,
+            action.animation_type,
+            action.kind,
+            action.public_status(),
+            action.can_interrupt(4)
+        );
+        assert!(
+            WorldHost {
+                world: &mut world,
+                assets: &mut assets
+            }
+            .accuracy_fault()
+            .is_none()
+        );
+    }
+    for _ in 0..20 {
+        world.battle.pad = Ps2PadState {
+            connected: true,
+            sticks: [255, 128, 128, 128],
+            ..Default::default()
+        };
+        world.set_tick(world.tick() + 1);
+        interpreter.run(&mut WorldHost {
+            world: &mut world,
+            assets: &mut assets,
+        })?;
+        world.run_actors_with_scripts(&mut assets, 1.0, Some(&mut interpreter))?;
+    }
+    let running = world.actors.get(jack).unwrap().anim.running().unwrap();
+    eprintln!(
+        "Ganz full stick: slot{} motion{}",
+        running.slot, running.index
+    );
+    assert_eq!(
+        running.slot, 0,
+        "full stick must use the battle locomotion package"
+    );
+    assert!(
+        matches!(running.index, 3 | 4),
+        "full stick must reach battle running: {running:?}"
+    );
+    let mut volty_motion = false;
+    // Attack id10 is native motion25 in battle variant1, encoded as75.
+    // Allow the ordinary approach to finish before the attack starts.
+    for run in 0..120 {
+        world.battle.pad = Ps2PadState {
+            connected: true,
+            pressed: if run == 0 {
+                lycoris_engine::pad::SQUARE
+            } else {
+                0
+            },
+            held: lycoris_engine::pad::SQUARE,
+            ..Default::default()
+        };
+        world.set_tick(world.tick() + 1);
+        interpreter.run(&mut WorldHost {
+            world: &mut world,
+            assets: &mut assets,
+        })?;
+        world.run_actors_with_scripts(&mut assets, 1.0, Some(&mut interpreter))?;
+        volty_motion |= world
+            .actors
+            .get(jack)
+            .unwrap()
+            .anim
+            .running()
+            .is_some_and(|r| r.slot == 0 && r.index == 75);
+        if volty_motion {
+            eprintln!(
+                "Ganz Square: battle motion75 started after {} Runs",
+                run + 1
+            );
+            break;
+        }
+    }
+    assert!(
+        volty_motion,
+        "Square must play the battle Volty attack clip"
+    );
+    assert!(
+        world.battle.character(jack).unwrap().volty.percent() < 10.0,
+        "Square must execute the original lesson's Volty attack"
+    );
+    assert_eq!(
+        world.actors.get(jack).unwrap().animation.motion_active_slot,
+        0,
+        "ActionStandard must reclaim its battle animation slot"
+    );
+    assert!(
+        WorldHost {
+            world: &mut world,
+            assets: &mut assets
+        }
+        .accuracy_fault()
+        .is_none()
+    );
+    Ok(())
 }
 
 #[test]

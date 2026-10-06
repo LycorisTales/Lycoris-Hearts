@@ -289,6 +289,94 @@ fn motion_fixture(world: &mut World) -> io::Result<ActorId> {
 }
 
 #[test]
+fn combat_motion_process_reclaims_slot_after_scripted_field_animation() -> io::Result<()> {
+    for slot in [0, 1] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        let id = motion_fixture(&mut world)?;
+        world.battle.plugins.get_mut(&id).unwrap().motion_slot = slot;
+        let actor = world.actors.get_mut(id).unwrap();
+        actor.animation_sets[usize::from(slot)] = Some((3 << 10) | 1);
+        actor.animation_sets[4] = Some((1 << 10) | 3);
+        // Scripted Ez idle selects a separately loaded field-animation package.
+        actor.animation.motion_active_slot = 4;
+        let mut interpreter = Interpreter::new(
+            crate::flags::EventFlags::from_words([0; 256]),
+            EngineRandom::from_seed(9),
+        );
+        world.battle_process_motion_state(&mut NoAssets, id, &mut interpreter)?;
+        let actor = world.actors.get(id).unwrap();
+        assert_eq!(actor.animation.motion_active_slot, slot);
+        let (_, idle) = actor.animation.field_immediate.unwrap();
+        assert_eq!(idle.resolution.slot, slot);
+        assert_eq!(
+            idle.resolution.processor,
+            crate::animation_driver::EzProcessor::Battle
+        );
+        // Control may request an attack before the next Action Process. It must
+        // still address its own package if a script just selected field idle.
+        world
+            .actors
+            .get_mut(id)
+            .unwrap()
+            .animation
+            .motion_active_slot = 4;
+        world.battle_motion_request(id, 8, 4, -1.0, false)?;
+        assert_eq!(
+            world
+                .actors
+                .get(id)
+                .unwrap()
+                .anim
+                .next_parked()
+                .unwrap()
+                .slot,
+            slot
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn combat_field_motion_exception_requires_admission_and_field_package() -> io::Result<()> {
+    for (field_package, blocked) in [(false, false), (true, false), (true, true)] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        let id = motion_fixture(&mut world)?;
+        if field_package {
+            world.actors.get_mut(id).unwrap().animation_sets[4] = Some((1 << 10) | 3);
+        }
+        world
+            .battle
+            .character_mut(id)
+            .unwrap()
+            .action
+            .use_fb_request = true;
+        if blocked {
+            assert!(world.animation.queue_motion_group(
+                &mut world.actors,
+                id,
+                MotionGroupRequest {
+                    motion: 1,
+                    group: 0,
+                    priority: 4,
+                    speed: 1.0,
+                    flags: 6
+                }
+            )?);
+        }
+        let mut interpreter = Interpreter::new(
+            crate::flags::EventFlags::from_words([0; 256]),
+            EngineRandom::from_seed(9),
+        );
+        world.battle_process_motion_state(&mut NoAssets, id, &mut interpreter)?;
+        assert_eq!(
+            world.actors.get(id).unwrap().animation.motion_active_slot,
+            if field_package && !blocked { 4 } else { 0 }
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn tutorial_action_recreation_keeps_loaded_motion_capability() -> io::Result<()> {
     use crate::combat::control::{PadAction, PadFacts};
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());

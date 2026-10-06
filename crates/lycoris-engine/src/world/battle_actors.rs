@@ -146,6 +146,8 @@ pub struct BattlePlugins {
     pub motion_kinds: BTreeMap<u8, u8>,
     /// Motion-controller+08 defaults to root position and rotation reflection.
     pub motion_flags: u16,
+    /// MotionController+0C, independent of the slot selected by script Ez calls.
+    pub motion_slot: u8,
     /// MotionController+2C/+2D/+30/+34. SetMotionRequest only stores this
     /// request; Process consumes it before publishing the ordinary idle row.
     pub pending_motion_group: Option<MotionGroupRequest>,
@@ -225,6 +227,7 @@ impl Default for BattlePlugins {
             battle_start_hooked: false,
             motion_kinds: BTreeMap::new(),
             motion_flags: 6,
+            motion_slot: 0,
             pending_motion_group: None,
             observed_motion_serial: 0,
             observed_direct_count: 0,
@@ -348,6 +351,7 @@ impl BattlePlugins {
         fold(self.bend_replay_time.to_bits());
         fold(self.freeze_saved_frame.to_bits());
         fold(u32::from(self.motion_flags));
+        fold(u32::from(self.motion_slot));
         fold(u32::from(self.pending_motion_group.is_some()));
         if let Some(request) = self.pending_motion_group {
             fold(u32::from(request.motion));
@@ -807,6 +811,7 @@ impl World {
                 .ok_or_else(|| absent("battle plugin actor absent"))?;
             destination.action_status = 2;
             destination.native_motion_kind = 0;
+            destination.motion_slot = 0;
         } else if plugin == 0x201 {
             let destination = self
                 .battle
@@ -1976,7 +1981,9 @@ impl World {
             .actors
             .get(id)
             .ok_or_else(|| absent("motion source actor absent"))?;
-        let slot = usize::from(actor.animation.motion_active_slot);
+        // IsAnimExist39131C and SetMotionDirect2391480 use Controller+0C,
+        // even while a scripted Ez request temporarily selects a field slot.
+        let slot = usize::from(self.battle.plugins[&id].motion_slot);
         let source = actor
             .animation
             .loaded_sources
@@ -2426,7 +2433,7 @@ impl World {
             .plugins
             .get(&id)
             .ok_or_else(|| absent("direct motion plugin absent"))?;
-        let slot = request.slot.unwrap_or(actor.animation.motion_active_slot);
+        let slot = request.slot.unwrap_or(plugin.motion_slot);
         let catalog = self.battle_action_catalog_snapshot(id)?;
         let present = if request.slot == Some(3) {
             catalog.pose_motions.contains(&motion)
@@ -3126,12 +3133,34 @@ impl World {
         if self
             .animation
             .queue_motion_group(&mut self.actors, id, request)?
-            && let Some((_, row)) = self
-                .actors
-                .get_mut(id)
-                .and_then(|actor| actor.animation.field_immediate.as_mut())
         {
+            self.battle_finish_motion_group(id, blend)?;
+        }
+        Ok(())
+    }
+
+    fn battle_finish_motion_group(&mut self, id: ActorId, blend: f32) -> io::Result<()> {
+        let use_field = self
+            .battle
+            .character(id)
+            .ok_or_else(|| absent("motion request character absent"))?
+            .action
+            .use_fb_request;
+        let actor = self
+            .actors
+            .get_mut(id)
+            .ok_or_else(|| absent("motion request actor absent"))?;
+        if let Some((_, row)) = actor.animation.field_immediate.as_mut() {
             row.pending_blend = Some(if blend == 0.0 { f32::MAX } else { blend });
+        }
+        // USA391C7C/391D8C: only an admitted group request with UseFbRequest
+        // selects type1. A missing field package leaves the slot unchanged
+        // (SetMSActiveSlotByType2BB938..2BB958).
+        if use_field
+            && let Some((slot, _)) =
+                crate::animation_request_scheduler::ez_active_slot(&actor.animation_sets, 1)
+        {
+            actor.animation.motion_active_slot = slot;
         }
         Ok(())
     }
@@ -3142,6 +3171,14 @@ impl World {
         id: ActorId,
         interpreter: &mut Interpreter,
     ) -> io::Result<()> {
+        // USA391AD8..391AE0 restores Controller+0C to MotionSwitch+370 on
+        // every Process. Scripted Ez idle/walk may have selected a field
+        // package while ActionBase owned the character between lessons.
+        self.actors
+            .get_mut(id)
+            .ok_or_else(|| absent("motion actor absent"))?
+            .animation
+            .motion_active_slot = self.battle.plugins[&id].motion_slot;
         // Process391AE4 clears the one-frame interrupt lock (+29), while
         // OnFreeze's independent +13 mask remains owned by its release path.
         self.battle
@@ -3280,13 +3317,8 @@ impl World {
                     flags: plugin.motion_flags as u8 | u8::from(force),
                 },
             )?;
-            if admitted
-                && let Some((_, row)) = self
-                    .actors
-                    .get_mut(id)
-                    .and_then(|actor| actor.animation.field_immediate.as_mut())
-            {
-                row.pending_blend = Some(if blend == 0.0 { f32::MAX } else { blend });
+            if admitted {
+                self.battle_finish_motion_group(id, blend)?;
             }
             self.battle
                 .plugins
