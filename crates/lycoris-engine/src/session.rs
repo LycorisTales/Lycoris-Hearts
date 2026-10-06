@@ -2809,7 +2809,7 @@ pub enum SessionState {
 // script retirement and polar hit launch. These change simulation/replay
 // behavior, not ordinary game-save bytes or the BGS2 runtime fingerprint.
 // Older transcripts are rejected by the ordinary exact-version guard.
-pub const REPLAY_TRANSCRIPT_VERSION: u32 = 81;
+pub const REPLAY_TRANSCRIPT_VERSION: u32 = 82;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapReadiness {

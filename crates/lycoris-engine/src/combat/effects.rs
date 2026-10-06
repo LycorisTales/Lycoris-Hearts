@@ -1370,7 +1370,7 @@ fn all_bonus(output: &mut EffectOutput, actor: ActorId, amount: i32, hp: bool) {
 fn runtime_for(
     id: u32,
     value: u32,
-    subject: &EffectSubject,
+    base_stats: Option<[i16; 4]>,
     frame: EffectFrame,
 ) -> io::Result<EffectRuntime> {
     let effect = id & 0xfff;
@@ -1385,9 +1385,9 @@ fn runtime_for(
             0x1d => Some(2),
             _ => None,
         }
-        .filter(|_| subject.life_data_available)
+        .filter(|_| base_stats.is_some())
         {
-            amount = amount.wrapping_mul(i32::from(subject.base_stats[index])) / 100;
+            amount = amount.wrapping_mul(i32::from(base_stats.unwrap()[index])) / 100;
         }
         return Ok(EffectRuntime::ParamUp {
             stat,
@@ -1697,7 +1697,12 @@ impl EffectManager {
             }
         }
         output.result_flags[0] |= 8;
-        let runtime = runtime_for(u32::from(ailment), rate.to_bits(), target, frame)?;
+        let runtime = runtime_for(
+            u32::from(ailment),
+            rate.to_bits(),
+            target.life_data_available.then_some(target.base_stats),
+            frame,
+        )?;
         for category in [0, 0x1000, 0x9000, 0xb000] {
             self.append_abort(target, category | u32::from(ailment), &mut output);
         }
@@ -2332,7 +2337,12 @@ impl EffectManager {
             return Ok(output);
         }
         // Construct/validate the runtime before aborting an existing effect.
-        let runtime = runtime_for(request.id, request.value, target, frame)?;
+        let runtime = runtime_for(
+            request.id,
+            request.value,
+            target.life_data_available.then_some(target.base_stats),
+            frame,
+        )?;
         if !(2..8).contains(&group) {
             for category in [0, 0x1000, 0x9000, 0xb000] {
                 self.append_abort(target, category | effect, &mut output);
@@ -2421,15 +2431,41 @@ impl EffectManager {
             return Err(invalid("field effect owner differs from battle actor"));
         }
         self.set_revision_reference(subject.identity, subject.revision_owner, subject.revisions);
+        let imported = Self::restore_field_elements(field, frame, self.next_serial)?;
+        let mut retained = *subject;
+        retained.identity.instance = field.variant;
+        if retained.identity.instance != subject.identity.instance {
+            // The importing actor need not be the retained first variant.
+            retained.revision_owner = None;
+            retained.revisions = EffectRevisions::default();
+        }
+        let index = self.ensure_owner(&retained);
+        if !self.owners[index].elements.is_empty() {
+            return Err(invalid(
+                "field effects were already imported for this actor",
+            ));
+        }
+        self.next_serial = self.next_serial.wrapping_add(imported.len() as u64);
+        self.owners[index].elements = imported;
+        self.battle_start(subject, frame)
+    }
+
+    /// Decode initialized class fields without executing Init or BtlStart.
+    /// Finish can be called on a field-retained owner during an active battle.
+    fn restore_field_elements(
+        field: &crate::world::special_effects::CharacterEffects,
+        frame: EffectFrame,
+        serial_base: u64,
+    ) -> io::Result<Vec<EffectElement>> {
         let mut imported = Vec::new();
-        let serial_base = self.next_serial;
         for element in field.elements.iter().filter(|element| element.id != 0) {
             if !admitted(element.id, frame) && !matches!(element.id >> 12, 3..=7) {
                 return Err(invalid(
                     "field effect has no owned retail battle representation",
                 ));
             }
-            let mut runtime = runtime_for(element.id, element.value, subject, frame)?;
+            // The stored amounts, not today's base stats, own the inverse.
+            let mut runtime = runtime_for(element.id, element.value, None, frame)?;
             match &mut runtime {
                 EffectRuntime::ParamUp { amount, end, .. } => {
                     *amount = element.runtime[0] as i32;
@@ -2440,6 +2476,7 @@ impl EffectManager {
                     *amount = element.runtime[0] as i32;
                     *active = element.runtime[1] != 0;
                 }
+                EffectRuntime::AllParamUp { amount } => *amount = element.runtime[0] as i32,
                 EffectRuntime::Ailment { myopia_penalty, .. } => {
                     *myopia_penalty = element.runtime[0] != 0
                 }
@@ -2475,32 +2512,40 @@ impl EffectManager {
                 }
                 _ => {}
             }
-            imported.push((element.id, element.value, runtime));
-        }
-        let mut retained = *subject;
-        retained.identity.instance = field.variant;
-        if retained.identity.instance != subject.identity.instance {
-            // The importing actor need not be the retained first variant.
-            retained.revision_owner = None;
-            retained.revisions = EffectRevisions::default();
-        }
-        let index = self.ensure_owner(&retained);
-        if !self.owners[index].elements.is_empty() {
-            return Err(invalid(
-                "field effects were already imported for this actor",
-            ));
-        }
-        for (id, value, runtime) in imported {
-            self.owners[index].elements.push(EffectElement {
-                serial: self.next_serial,
-                id,
-                value,
+            imported.push(EffectElement {
+                serial: serial_base.wrapping_add(imported.len() as u64),
+                id: element.id,
+                value: element.value,
                 runtime,
                 buff_blinked: false,
             });
-            self.next_serial = self.next_serial.wrapping_add(1);
         }
-        self.battle_start(subject, frame)
+        Ok(imported)
+    }
+
+    /// USA AbortSpecialEffect(ID0) also visits owners that never received
+    /// BtlStart. Use their retained fields and the same Finish implementation;
+    /// callbacks resolve number/instance later, including native NULL results.
+    pub(crate) fn abort_field_owner(
+        field: &crate::world::special_effects::CharacterEffects,
+        frame: EffectFrame,
+    ) -> io::Result<EffectOutput> {
+        let identity = EffectActor {
+            actor: ActorId {
+                index: u16::MAX,
+                generation: 0,
+            },
+            character: field.character,
+            instance: field.variant,
+        };
+        let mut manager = Self::default();
+        manager.owners.push(EffectOwner {
+            identity,
+            revision_owner: None,
+            revisions: EffectRevisions::default(),
+            elements: Self::restore_field_elements(field, frame, 1)?,
+        });
+        Ok(manager.abort(identity, 0, 0, None, false))
     }
 
     /// USA38A770 guards each actor's first attachment, not the shared owner.

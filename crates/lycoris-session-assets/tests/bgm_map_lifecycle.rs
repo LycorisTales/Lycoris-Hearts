@@ -15,6 +15,11 @@ use std::{io, path::Path};
 #[test]
 #[ignore = "requires original USA source through LYCORIS_GAME_PATH"]
 fn jarvis_tutorial_entry_keeps_authored_battle_music() -> io::Result<()> {
+    jarvis_tutorial_entry_session()?;
+    Ok(())
+}
+
+fn jarvis_tutorial_entry_session() -> io::Result<PlaybackSession> {
     use lycoris_engine::session::DiscoveryLimits;
     use lycoris_formats::evd::Script;
 
@@ -186,6 +191,70 @@ fn jarvis_tutorial_entry_keeps_authored_battle_music() -> io::Result<()> {
     );
     assert_eq!(session.world().audio.bgm_playing_bank, Some(1));
     assert_eq!(session.world().audio.bgm[1].staged_music, Some(39));
+    Ok(session)
+}
+
+#[test]
+#[ignore = "requires original USA source through LYCORIS_GAME_PATH"]
+fn jarvis_tutorial_original_exit_party_cleanup_succeeds_in_loaded_battle() -> io::Result<()> {
+    use lycoris_engine::{
+        interpreter::Interpreter,
+        world::{NoAssets, WorldHost},
+    };
+    use lycoris_formats::evd::Script;
+    let session = jarvis_tutorial_entry_session()?;
+    let path = std::env::var("LYCORIS_GAME_PATH").map_err(io::Error::other)?;
+    let (mut assets, _, _) = SourceAssets::open(Path::new(&path))?;
+    let original = assets.event_script(0x8006, 1)?.unwrap();
+    let parsed = Script::parse_slice(&original, original.len(), 65535)?;
+    assert_eq!(parsed.script.instruction(0x510)?.opcode(), 0x18);
+    // Execute the source's contiguous Release/Add/Current/Active sequence.
+    // This isolates exit ownership; it is not a full lesson playthrough.
+    let mut bytes = original[..12].to_vec();
+    bytes.extend_from_slice(&original[0x4f8..0x530]);
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    let mut world = session.world().clone();
+    assert_eq!(world.application.task_readiness(4), 4);
+    assert_eq!(
+        world.session_seed.as_ref().unwrap().state.config.party(),
+        [1, 20, 0, 0, 0]
+    );
+    let mut interpreter = Interpreter::new(
+        session.interpreter().flags.clone(),
+        session.interpreter().random.clone(),
+    );
+    interpreter.values = session.interpreter().values.clone();
+    interpreter.context.build = GameBuild::Usa;
+    interpreter.set_prepared_script_number(
+        &mut WorldHost {
+            world: &mut world,
+            assets: &mut NoAssets,
+        },
+        bytes.into(),
+        1,
+        1,
+        1,
+        0,
+        0.0,
+    )?;
+    interpreter.run(&mut WorldHost {
+        world: &mut world,
+        assets: &mut NoAssets,
+    })?;
+    assert_eq!(
+        world.session_seed.as_ref().unwrap().state.config.party(),
+        [1, 0, 0, 0, 0]
+    );
+    assert_eq!(world.application.task_readiness(4), 4);
+    assert!(
+        world
+            .battle
+            .effects
+            .owners
+            .iter()
+            .filter(|owner| owner.identity.character == 20)
+            .all(|owner| owner.elements.is_empty())
+    );
     Ok(())
 }
 

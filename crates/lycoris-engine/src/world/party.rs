@@ -86,7 +86,32 @@ impl World {
             )
             .into_error());
         }
-        if has_effect_call && let Some(mut effects) = self.special_effects.clone() {
+        let battle_context = self.application.task_readiness(4) == 4 || seed.state.flags.get(220);
+        if has_effect_call && battle_context {
+            let before = seed.state.config.party();
+            let after = config.party();
+            // Installation remains a distinct native operation. Preflight it
+            // before removing anything in a mixed replacement transaction.
+            if after.into_iter().any(|c| c != 0 && !before.contains(&c)) {
+                self.require_field_effect_context()?;
+            }
+            // Finish updates live parameters, revisions and deferred controls
+            // as well as personal data. Roll all of those back on refusal.
+            let state_before = seed.state.clone();
+            let effects_before = self.special_effects.clone();
+            let battle_before = self.battle.clone();
+            for character in before.into_iter().filter(|c| *c != 0 && !after.contains(c)) {
+                if let Err(error) = self.battle_finish_party_effects(u32::from(character)) {
+                    self.session_seed.as_mut().unwrap().state = state_before;
+                    self.special_effects = effects_before;
+                    self.battle = battle_before;
+                    return Err(error);
+                }
+            }
+            let state = &self.session_seed.as_ref().unwrap().state;
+            config.set_hero_speed_setting(state.config.hero_speed_setting());
+            config.set_event_flag(914, state.flags.get(914));
+        } else if has_effect_call && let Some(mut effects) = self.special_effects.clone() {
             self.require_field_effect_context()?;
             let mut state = seed.state.clone();
             state.config.set_world_clock(self.map.world_clock);
@@ -142,6 +167,7 @@ impl World {
         };
         let before_state = seed.state.clone();
         let before_effects = self.special_effects.clone();
+        let before_battle = self.battle.clone();
         let before = before_state.config.clone();
         let current = before.current_character();
         let outcome = (|| {
@@ -195,6 +221,7 @@ impl World {
         if outcome.is_err() {
             self.session_seed.as_mut().unwrap().state = before_state;
             self.special_effects = before_effects;
+            self.battle = before_battle;
             self.policy.current_character = current;
         }
         outcome

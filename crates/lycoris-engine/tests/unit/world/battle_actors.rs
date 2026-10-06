@@ -2731,3 +2731,40 @@ fn fresh_base_parameter_uses_constant_native_damage_getters() -> io::Result<()> 
     assert!(!character.volty_enabled);
     Ok(())
 }
+
+#[test]
+fn scripted_action_blocks_banter_and_standard_retains_command_only_mode() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let actor = shell(&mut world, 1)?;
+    world.battle.character_mut(actor).unwrap().team = 0;
+    world.battle.plugins.get_mut(&actor).unwrap().attached = true;
+    // A Base action blocks even an explicit attempt to enable chatter.
+    world.battle_action_message(&mut NoAssets, None, actor, 2, 0)?;
+    world.battle_request_conversation(&mut NoAssets, None, actor, 0xc8)?;
+    assert!(world.battle.conversation.requests().is_empty());
+    world.battle_action_message(&mut NoAssets, None, actor, 2, 2)?;
+    assert_eq!(
+        world
+            .battle
+            .character(actor)
+            .unwrap()
+            .action
+            .prohibit_conversation,
+        0
+    );
+
+    world.battle_activate_plugin(&mut NoAssets, None, actor, 0x301, 0)?;
+    world.battle_action_message(&mut NoAssets, None, actor, 2, 2)?;
+    world.battle_request_conversation(&mut NoAssets, None, actor, 0xc8)?;
+    assert!(world.battle.conversation.requests().is_empty());
+    world.battle_request_conversation(&mut NoAssets, None, actor, 1)?;
+    assert_eq!(world.battle.conversation.requests().len(), 1);
+
+    // The real lesson switches Standard back to Base for closing dialogue.
+    // Existing requests are retained; no new ordinary quote may be inserted.
+    world.battle_activate_plugin(&mut NoAssets, None, actor, 0x300, 0)?;
+    world.battle_request_conversation(&mut NoAssets, None, actor, 0xc8)?;
+    assert_eq!(world.battle.conversation.requests().len(), 1);
+    assert_eq!(world.battle.conversation.requests()[0].id, 1);
+    Ok(())
+}

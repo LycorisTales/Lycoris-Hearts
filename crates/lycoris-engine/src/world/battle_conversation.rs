@@ -42,7 +42,13 @@ impl ConversationHost for ConversationBridge<'_> {
                 .plugins
                 .get(&actor)
                 .is_some_and(|plugin| plugin.attached),
-            prohibit_mode: character.action.prohibit_conversation,
+            // Base Action300.GetProhibitConversationMode (USA39F290)
+            // always returns1; only Standard301 reads its private byte2CF.
+            prohibit_mode: if self.world.battle.plugins.get(&actor)?.ids[2] == 0x301 {
+                character.action.prohibit_conversation
+            } else {
+                1
+            },
             action_status: character.action.public_status(),
             ailment: character.ailment,
             hp_percent: character.hp_percent(),

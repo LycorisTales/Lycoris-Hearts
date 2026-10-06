@@ -2770,11 +2770,19 @@ impl World {
         message: u16,
         payload: u32,
     ) -> io::Result<i32> {
+        let standard = self
+            .battle
+            .plugins
+            .get(&id)
+            .is_some_and(|plugin| plugin.ids[2] == 0x301);
         let Some(character) = self.battle.character_mut(id) else {
             return Ok(-1);
         };
         match message {
-            2 => character.action.prohibit_conversation = payload as u8,
+            // SendMessage calls the selected action's virtual74. Base300's
+            // setter39E360 is empty; Standard301's39EAA0 owns byte2CF.
+            2 if standard => character.action.prohibit_conversation = payload as u8,
+            2 => {}
             3 => character.action.use_fb_request = payload != 0,
             _ => return Ok(-1),
         }

@@ -33,6 +33,109 @@ fn timer_world() -> (World, Interpreter) {
     (world, interpreter)
 }
 
+#[test]
+fn party_release_finishes_live_effects_before_battle_teardown() -> io::Result<()> {
+    use crate::world::party::PartyMutation;
+    for attached in [true, false] {
+        let (mut world, mut interpreter) = timer_world();
+        let actor = id(2);
+        let original_life = world.battle.parameters[&actor].life.clone();
+        let original_revisions = world.battle.character(actor).unwrap().revisions;
+        install(&mut world, &mut interpreter, actor, 0x201a, 30)?;
+        install(&mut world, &mut interpreter, actor, 0x203e, 3)?;
+        world.battle.plugins.get_mut(&actor).unwrap().attached = attached;
+        assert_ne!(world.battle.parameters[&actor].life, original_life);
+        assert_ne!(world.battle.character(actor).unwrap().revisions, original_revisions);
+        let identity = world.battle_effect_identity(actor)?;
+        assert_eq!(world.apply_party_mutation(PartyMutation::Release {
+            character: 2, compact: true, force: true,
+        })?, 0);
+        assert_eq!(world.session_seed.as_ref().unwrap().state.config.party(), [1, 3, 0, 0, 0]);
+        assert_eq!(world.application.task_readiness(4), 4);
+        assert_eq!(world.battle.parameters[&actor].life, original_life);
+        assert_eq!(world.battle.character(actor).unwrap().revisions, original_revisions);
+        assert!(world.battle.effects.owner(identity).unwrap().elements.is_empty());
+        // Removal does not delete the actor or start scene teardown, and a
+        // repeated ReleaseParty is a native no-op, not a second inverse.
+        assert!(world.battle.character(actor).is_some());
+        assert!(world.apply_party_mutation(PartyMutation::Release {
+            character: 2, compact: true, force: true,
+        })? < 0);
+        assert_eq!(world.battle.parameters[&actor].life, original_life);
+    }
+    Ok(())
+}
+
+#[test]
+fn tutorial_party_cleanup_operands_run_while_battle_task_is_ready() -> io::Result<()> {
+    let (mut world, mut interpreter) = timer_world();
+    for actor in [id(2), id(3)] {
+        install(&mut world, &mut interpreter, actor, 0x201a, 30)?;
+    }
+    // Original event8006/1 bytes4F8..530; Ganz and Gerald use this sequence.
+    // Party abstractions must be resolved anew after each compaction.
+    let bytes = [
+        0x0144_5645u32, 0, 0,
+        0x8080_0118, 0x26b1, 0x8080_0118, 0x26b0,
+        0x8080_0118, 0x26af, 0x8080_0118, 0x26ae,
+        0x8001_0118, 1, 0x8002_0118, 1, 0x8003_0118, 1, 0,
+    ].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+    interpreter.set_prepared_script_number(
+        &mut WorldHost { world: &mut world, assets: &mut NoAssets },
+        bytes.into(), 1, 1, 1, 0, 0.0,
+    )?;
+    interpreter.run(&mut WorldHost { world: &mut world, assets: &mut NoAssets })?;
+    assert_eq!(world.session_seed.as_ref().unwrap().state.config.party(), [1, 0, 0, 0, 0]);
+    assert_eq!(world.application.task_readiness(4), 4);
+    for actor in [id(2), id(3)] {
+        let identity = world.battle_effect_identity(actor)?;
+        assert!(world.battle.effects.owner(identity).unwrap().elements.is_empty());
+    }
+    assert!(world.accuracy_fault.is_none());
+    Ok(())
+}
+
+#[test]
+fn party_release_finishes_retained_field_owner_with_native_null_life_lookup() -> io::Result<()> {
+    use crate::world::{party::PartyMutation, special_effects::SpecialEffectElement as E};
+    let (mut world, _) = timer_world();
+    world.special_effects = Some(field_timer_owner(20, vec![
+        E { id: 8, value: (-2.0f32).to_bits(), runtime: [1, 0] },
+        E { id: 0x2023, value: 17, runtime: [17, 1] },
+    ]));
+    let state = &mut world.session_seed.as_mut().unwrap().state;
+    state.config.set_party([1, 20, 0, 0, 0]);
+    let person = state.people.get_mut(20).unwrap();
+    person.prefix_mut()[0x54] = 8;
+    person.prefix_mut()[0x1e..0x20].copy_from_slice(&(-9990i16).to_le_bytes());
+    let life = person.prefix()[0..0x54].to_vec();
+    world.apply_party_mutation(PartyMutation::Release {
+        character: 20, compact: true, force: true,
+    })?;
+    let person = world.session_seed.as_ref().unwrap().state.people.get(20).unwrap();
+    assert_eq!(person.prefix()[0x54], 0, "QueerState Finish clears personal status directly");
+    assert_eq!(&person.prefix()[0..0x54], life, "ready4 + no actor yields NULL life data");
+    assert!(world.special_effects.as_ref().unwrap().owners[0].elements.iter().all(|e| e.id == 0));
+    assert!(!world.battle.effects.owner_identities().iter().any(|owner| owner.character == 20));
+    Ok(())
+}
+
+#[test]
+fn party_release_all_rolls_back_earlier_finishes_if_later_owner_is_unqualified() -> io::Result<()> {
+    use crate::world::{party::PartyMutation, special_effects::SpecialEffectElement as E};
+    let (mut world, mut interpreter) = timer_world();
+    install(&mut world, &mut interpreter, id(2), 0x201a, 30)?;
+    world.session_seed.as_mut().unwrap().state.config.set_current_character(1);
+    world.session_seed.as_mut().unwrap().state.config.set_party([1, 2, 20, 0, 0]);
+    world.special_effects = Some(field_timer_owner(20, vec![
+        E { id: 0xffff, value: 0, runtime: [0, 0] },
+    ]));
+    let before = world.seeded_digest("party Finish transaction".into());
+    assert!(world.apply_party_mutation(PartyMutation::ReleaseAll { keep_current: true }).is_err());
+    assert_eq!(world.seeded_digest("party Finish transaction".into()), before);
+    Ok(())
+}
+
 fn install(
     world: &mut World,
     interpreter: &mut Interpreter,

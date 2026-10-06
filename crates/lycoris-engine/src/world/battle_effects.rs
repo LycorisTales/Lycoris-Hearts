@@ -5225,6 +5225,52 @@ impl World {
             actor,
         )?))
     }
+
+    /// ReleaseParty277338 calls the shared AbortSpecialEffect(ID0), even
+    /// before battle teardown. Storage location and model attachment do not
+    /// change the native owner; each Finish resolves its retained identity.
+    pub(super) fn battle_finish_party_effects(&mut self, character: u32) -> io::Result<()> {
+        self.battle_sync_effect_owner_order()?;
+        self.battle_sync_effect_attached();
+        self.battle_stage_effect_revisions()?;
+        let identity = self
+            .battle
+            .effects
+            .owner_identities()
+            .into_iter()
+            .find(|owner| owner.character == character);
+        let output = if let Some(identity) = identity {
+            self.battle.effects.abort(identity, 0, 0, None, false)
+        } else {
+            let Some(field) = self
+                .special_effects
+                .as_ref()
+                .and_then(|manager| manager.for_character(character, 0))
+                .cloned()
+            else {
+                return Ok(());
+            };
+            let output = EffectManager::abort_field_owner(&field, self.battle_effect_frame(false))?;
+            // Keep native tombstones/list identity until the ordinary SE Run.
+            for element in &mut self
+                .special_effects
+                .as_mut()
+                .unwrap()
+                .owners
+                .iter_mut()
+                .find(|owner| owner.character == character)
+                .unwrap()
+                .elements
+            {
+                element.id = 0;
+            }
+            output
+        };
+        if !output.commands.is_empty() {
+            self.battle_apply_effect_output_with_random(output, None)?;
+        }
+        Ok(())
+    }
     pub(super) fn battle_abort_special_effect(
         &mut self,
         actor: ActorId,
