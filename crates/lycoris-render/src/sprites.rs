@@ -460,8 +460,15 @@ pub fn paf_item(
     let placed = plane_sprite(position, origin, size, scale);
     let angle = primitive.angle.unwrap_or(0.0);
     let rotated = angle != 0.0;
+    // A GS-scaled sprite with TEX1 MMAG linear is filtered by the GS itself;
+    // carry it as a script sprite so the overlay honours that bit.
+    // SetSprite3108CC emits TEX1 only after slot12 SetTextureParam; without
+    // it the sprite inherits the GS filter, linear for the camp watermark
+    // (PAF5/514, x8, no slot12) on console. [inferred default]
+    let filtered = primitive.bit_pair.map_or(true, |p| p[0] & 1 != 0) && scale != [1.0, 1.0];
+    let script = rotated || filtered;
     let native_corners = primitive.colours.unwrap_or([0x8080_8080; 4]);
-    let corners = if rotated {
+    let corners = if script {
         native_corners
     } else {
         mirror_corners(native_corners, placed.mirrored)
@@ -479,14 +486,18 @@ pub fn paf_item(
         BlendMode::Opaque
     };
     let texture = primitive.textured(seed).then_some(texture).flatten();
-    let texture = if rotated {
+    let texture = if script {
         texture
     } else {
         mirror_texture(texture, placed.mirrored)
     };
     let mut item = crate::overlay::plane_quad(placed.rect, corners, texture, priority, sequence);
-    if rotated {
-        let [cos, sin] = lycoris_engine::head_look::precious_sincos(angle)?;
+    if script {
+        let [cos, sin] = if rotated {
+            lycoris_engine::head_look::precious_sincos(angle)?
+        } else {
+            [1.0, 0.0]
+        };
         let extent = [
             scaled_extent(size[0], scale[0]) as f32,
             scaled_extent(size[1], scale[1]) as f32,
@@ -511,7 +522,7 @@ pub fn paf_item(
             points,
             tfx: page.map_or(0, |p| p.tfx),
             tcc: page.map_or(1, |p| p.tcc),
-            filter: primitive.bit_pair.map_or(0, |p| p[0] & 3),
+            filter: primitive.bit_pair.map_or(u8::from(filtered), |p| p[0] & 3),
             alpha_fix: None,
         };
     }

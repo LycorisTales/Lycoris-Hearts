@@ -167,6 +167,13 @@ pub fn draw_clock_window(
 
         if mode == DisplayMode::SixteenNine {
             item.rect[0] += f64::from(page.wide_alias);
+            if let lycoris_render::overlay::OverlayKind::ScriptSprite { points, .. } =
+                &mut item.kind
+            {
+                for point in points {
+                    point[0] = (f64::from_bits(point[0]) + f64::from(page.wide_alias)).to_bits();
+                }
+            }
         }
         if primitive.attribute(seed) & paf::ATTRIBUTE_WIDE_SCALE != 0 {
             crate::camp_dynamic_draw::widen_plane_items(std::slice::from_mut(&mut item), mode);
@@ -251,6 +258,8 @@ fn rotate_hand(
             sdf: None,
         });
     }
+    // The hand is pre-rotated into its own image, so it is always a plain quad.
+    item.kind = lycoris_render::overlay::OverlayKind::Quad;
     item.rect = [
         f64::from(position[0]) + f64::from(low[0]),
         f64::from(position[1]) + f64::from(low[1]),

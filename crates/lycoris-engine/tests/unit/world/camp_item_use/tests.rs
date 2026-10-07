@@ -106,6 +106,10 @@ fn kernel_child(world: &World, flags: &EventFlags, index: u8) -> io::Result<Camp
         return_timer_bits: 0,
         result: 0,
         input_release: false,
+        order_get: None,
+        order_get_deleted: false,
+        warning: None,
+        warning_exit: None,
         geometry: CampUseGeometry {
             digest: [1; 32],
             tracks: [94, 258, 458].map(|id| (id, empty_track())).into(),

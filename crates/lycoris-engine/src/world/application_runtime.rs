@@ -325,32 +325,40 @@ impl World {
                 }
             }
             CampItemsFocus::Action => {
+                // ActWindow OnPush407BF0: Circle plays Cancel (+0xD0 vtC); Use
+                // and Discard play OK once their child opens, else Warning.
                 if pad.pressed & crate::pad::CIRCLE != 0 {
-                    self.game_mode.menu.cancel_items_action();
-                } else if directions & crate::pad::UP != 0 {
-                    self.game_mode
-                        .menu
-                        .items_action
-                        .as_mut()
-                        .unwrap()
-                        .select_action(false);
-                } else if directions & crate::pad::DOWN != 0 {
-                    self.game_mode
-                        .menu
-                        .items_action
-                        .as_mut()
-                        .unwrap()
-                        .select_action(true);
+                    if self.game_mode.menu.cancel_items_action() {
+                        self.play_camp_sound(CampSound::Cancel);
+                    }
+                } else if directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
+                    let action = self.game_mode.menu.items_action.as_mut().unwrap();
+                    let before = action.selected;
+                    action.select_action(directions & crate::pad::DOWN != 0);
+                    if action.selected != before {
+                        self.play_camp_sound(CampSound::Cursor);
+                    }
                 } else if pad.pressed & crate::pad::CROSS != 0 {
                     let action = self.game_mode.menu.items_action.unwrap();
                     if action.selected == 2 {
-                        self.game_mode.menu.start_items_count();
+                        let sound = if self.game_mode.menu.start_items_count() {
+                            CampSound::Ok
+                        } else {
+                            CampSound::Warning
+                        };
+                        self.play_camp_sound(sound);
                     } else if action.facts.can_use {
-                        if let Err(error) = self.start_camp_item_use(flags, sync) {
-                            self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new(
-                                "FL02", format!("Camp Use admission item={} effect={:04x}: {error}", action.facts.item, action.facts.effect), self.tick),
-                                "decline item Use before target/effect admission; retain the Action menu and inventory unchanged")?;
+                        match self.start_camp_item_use(flags, sync) {
+                            Ok(true) => self.play_camp_sound(CampSound::Ok),
+                            Ok(false) => {}
+                            Err(error) => {
+                                self.accuracy_limitation(crate::accuracy::UnsupportedBehavior::new(
+                                    "FL02", format!("Camp Use admission item={} effect={:04x}: {error}", action.facts.item, action.facts.effect), self.tick),
+                                    "decline item Use before target/effect admission; retain the Action menu and inventory unchanged")?;
+                            }
                         }
+                    } else {
+                        self.play_camp_sound(CampSound::Warning);
                     }
                 }
             }

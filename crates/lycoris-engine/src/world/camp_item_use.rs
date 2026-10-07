@@ -94,8 +94,25 @@ impl CampUseSelection {
     pub fn consumes(&self) -> bool {
         self.parameter[0x15] & 0x40 != 0
     }
+    /// Kind6 tactics book: IsCharaValid40B130/SetGetTacticsBook40D120 read
+    /// its tactic from parameter+0x18.
+    pub fn book_tactic(&self) -> Option<u8> {
+        (self.parameter[0x14] >> 4 == 6).then_some(self.parameter[0x18])
+    }
     pub fn admitted(&self) -> bool {
         let usage = (self.parameter[0x15] >> 1) & 3;
+        if !self.battle && self.book_tactic().is_some() {
+            // ActWindow Use407BF0 opens Target for any field-usable non-kind4
+            // row. Only SE0x56 (learn tactic) has an owned field writer here.
+            return self.inventory_owner > 0
+                && self.inventory_owner < 305
+                && self.row.raw.item() != 0
+                && self.row.raw.quantity() != 0
+                && !self.row.raw.equipped()
+                && self.effect() == 0x9056
+                && matches!(usage, 1 | 3)
+                && (self.restriction == 0 || self.restriction == u32::from(self.row.raw.item()));
+        }
         if self.battle {
             return self.inventory_owner > 0
                 && self.inventory_owner < 305
@@ -311,10 +328,15 @@ struct CampUseGeometry {
     enemy_alias: i16,
 }
 impl CampUseGeometry {
-    fn load(layout: &CampCursorLayout) -> io::Result<Self> {
-        Self::load_context(layout, false)
+    fn load(layout: &CampCursorLayout, book: bool, warning: bool) -> io::Result<Self> {
+        Self::load_context(layout, false, book, warning)
     }
-    fn load_context(layout: &CampCursorLayout, battle: bool) -> io::Result<Self> {
+    fn load_context(
+        layout: &CampCursorLayout,
+        battle: bool,
+        book: bool,
+        warning: bool,
+    ) -> io::Result<Self> {
         let mut tracks = Vec::new();
         for id in [250, 252, 254, 256, 258, 260, 262, 136, 92, 94, 458]
             .into_iter()
@@ -324,6 +346,9 @@ impl CampUseGeometry {
                     .into_iter()
                     .flatten(),
             )
+            // CCampOrderGetWindow: Setup0x1CC, entry0x1CE, exit0x1D0.
+            .chain(book.then_some([460, 462, 464]).into_iter().flatten())
+            .chain(warning.then_some([758, 760]).into_iter().flatten())
         {
             let source = layout
                 .use_member(id)
@@ -440,8 +465,29 @@ pub struct CampItemUse {
     pub return_timer_bits: u32,
     pub result: u8,
     pub input_release: bool,
+    /// Kind6 PlayUseEffect40CFE0's CCampOrderGetWindow (tactic acquired).
+    pub order_get: Option<CampPafWindow>,
+    /// DeleteEffect cleared the card's pointer; the window only exits now.
+    pub order_get_deleted: bool,
+    /// CreateWarningWindow409770's CCampItemWarningWindow and its camp
+    /// message; None once DeleteWarningWindow409730 starts its exit.
+    pub warning: Option<(u16, CampPafWindow)>,
+    pub warning_exit: Option<CampPafWindow>,
     geometry: CampUseGeometry,
 }
+/// CreateWarningWindow409770's camp message for an invalid target.
+fn warning_message(selection: &CampUseSelection) -> Option<u16> {
+    if selection.battle {
+        None
+    } else if selection.book_tactic().is_some() {
+        Some(0x36)
+    } else if selection.mode() == 1 {
+        Some(0x37)
+    } else {
+        None
+    }
+}
+
 impl CampItemUse {
     fn new_battle(
         selection: CampUseSelection,
@@ -454,7 +500,7 @@ impl CampItemUse {
         if !selection.battle || !selection.admitted() || token == 0 {
             return Err(unsupported("battle Camp Use source selection is invalid"));
         }
-        let geometry = CampUseGeometry::load_context(layout, true)?;
+        let geometry = CampUseGeometry::load_context(layout, true, false, false)?;
         let all = matches!(selection.mode(), 4 | 5);
         let direct_ask = selection.effect() & 0xfff == 0x7a;
         if direct_ask {
@@ -542,6 +588,10 @@ impl CampItemUse {
             return_timer_bits: 0,
             result: 0,
             input_release: true,
+            order_get: None,
+            order_get_deleted: false,
+            warning: None,
+            warning_exit: None,
             geometry,
         })
     }
@@ -551,6 +601,7 @@ impl CampItemUse {
         provider: CampUseProvider,
         people: &PersonalStore,
         layout: &CampCursorLayout,
+        book_valid: bool,
         sync: f32,
     ) -> io::Result<Self> {
         if !selection.admitted() || token == 0 || provider.count == 0 {
@@ -558,9 +609,17 @@ impl CampItemUse {
                 "Camp Use source kind/effect/mode/provider is outside ordinary field9016",
             ));
         }
-        let geometry = CampUseGeometry::load(layout)?;
+        let book = selection.book_tactic().is_some();
+        let geometry = CampUseGeometry::load(layout, book, warning_message(&selection).is_some())?;
+        // Init40BB60: kind6 builds one card for the current character at
+        // object1 (anchor slot0), valid per IsCharaValid's tactic flag.
+        let targets = if book {
+            vec![selection.inventory_owner]
+        } else {
+            provider.entries().to_vec()
+        };
         let mut cards = Vec::new();
-        for (slot, &character) in provider.entries().iter().enumerate() {
+        for (slot, &character) in targets.iter().enumerate() {
             let life = CampUseLife::from_prefix(
                 people
                     .get(character)
@@ -569,7 +628,7 @@ impl CampItemUse {
             );
             let mut window = CampPafWindow::with_setup(252, geometry.member(252), sync)
                 .ok_or_else(|| unsupported("Camp Use card Setup lifecycle is absent"))?;
-            let eligible = life.eligible();
+            let eligible = if book { book_valid } else { life.eligible() };
             let entry = if eligible { 254 } else { 256 };
             if !window.play(entry, geometry.member(entry), true, sync) {
                 return Err(unsupported("Camp Use card entry lifecycle is absent"));
@@ -628,6 +687,10 @@ impl CampItemUse {
             return_timer_bits: 0,
             result: 0,
             input_release: true,
+            order_get: None,
+            order_get_deleted: false,
+            warning: None,
+            warning_exit: None,
             geometry,
         })
     }
@@ -647,6 +710,27 @@ impl CampItemUse {
     fn windows_idle(&self) -> bool {
         self.cards.iter().all(|card| card.window.idle())
             && self.ask.as_ref().is_none_or(|ask| ask.window.idle())
+            && self.order_get.as_ref().is_none_or(CampPafWindow::idle)
+            && self.warning.is_none()
+            && self.warning_exit.as_ref().is_none_or(CampPafWindow::idle)
+    }
+    /// DeleteWarningWindow409730: the window's DeleteThis409390 replays0x2F8
+    /// as its exit; the owner forgets it immediately.
+    fn delete_warning(&mut self, sync: f32) {
+        if let Some((_, mut window)) = self.warning.take() {
+            window.play_exit(760, self.geometry.member(760), sync);
+            self.warning_exit = Some(window);
+        }
+    }
+    /// OrderGet DeleteThis40DF90: PlayExitAnim(0x1D0). Card DeleteEffect
+    /// 40CE70 issues it once and forgets the child.
+    fn delete_order_get(&mut self, sync: f32) {
+        if !self.order_get_deleted
+            && let Some(window) = self.order_get.as_mut()
+        {
+            self.order_get_deleted = true;
+            window.play_exit(464, self.geometry.member(464), sync);
+        }
     }
     pub fn card_anchor(&self, slot: usize, wide: bool) -> Option<[i16; 2]> {
         if self
@@ -683,12 +767,15 @@ impl CampItemUse {
         if wide { self.geometry.ask_alias } else { 0 }
     }
     pub fn fx_pose(&self) -> Option<Paf> {
-        (self.phase == CampUsePhase::EffectVisible).then(|| {
-            self.geometry
-                .member(458)
-                .evaluate(self.effect_timer(), [0, 0])
-                .snapshot()
-        })
+        // Kind6 PlayUseEffect creates OrderGet instead of the recovery FX.
+        (self.phase == CampUsePhase::EffectVisible && self.selection.book_tactic().is_none()).then(
+            || {
+                self.geometry
+                    .member(458)
+                    .evaluate(self.effect_timer(), [0, 0])
+                    .snapshot()
+            },
+        )
     }
     pub fn fx_anchor(&self, slot: usize, wide: bool) -> Option<[i16; 2]> {
         let anchor = self.card_anchor(slot, wide)?;
@@ -764,6 +851,17 @@ impl CampItemUse {
         for card in &mut self.cards {
             card.window.run_primitives(sync);
         }
+        if let Some(window) = &mut self.order_get {
+            window.run_primitives(sync);
+        }
+        for window in self
+            .warning
+            .iter_mut()
+            .map(|(_, window)| window)
+            .chain(self.warning_exit.iter_mut())
+        {
+            window.run_primitives(sync);
+        }
         if let Some(ask) = &mut self.ask {
             ask.window.run_primitives(sync);
         }
@@ -771,6 +869,20 @@ impl CampItemUse {
     pub fn run_windows(&mut self, sync: f32) {
         for card in &mut self.cards {
             card.window.run_window(sync);
+        }
+        if let Some(window) = &mut self.order_get {
+            window.run_window(sync);
+        }
+        for window in self
+            .warning
+            .iter_mut()
+            .map(|(_, window)| window)
+            .chain(self.warning_exit.iter_mut())
+        {
+            window.run_window(sync);
+        }
+        if self.warning_exit.as_ref().is_some_and(CampPafWindow::idle) {
+            self.warning_exit = None;
         }
         if let Some(ask) = &mut self.ask {
             ask.window.run_window(sync);
@@ -795,6 +907,14 @@ impl CampItemUse {
         }
         match self.phase {
             CampUsePhase::Selecting => {
+                // Card OnPush40D620: a shown warning takes Cross/Circle and is
+                // dismissed without a sound.
+                if self.warning.is_some() {
+                    if pressed & (crate::pad::CROSS | crate::pad::CIRCLE) != 0 {
+                        self.delete_warning(sync);
+                    }
+                    return None;
+                }
                 if pressed & crate::pad::CIRCLE != 0 {
                     self.result = 1;
                     self.phase = CampUsePhase::Cancelled;
@@ -814,6 +934,14 @@ impl CampItemUse {
                         self.cards[usize::from(self.selected)].eligible
                     };
                     if !valid {
+                        // CreateWarningWindow409770: kind6 shows0x36 (already
+                        // learned), mode1 shows0x37; other rows only warn.
+                        if let Some(message) = warning_message(&self.selection) {
+                            let mut window =
+                                CampPafWindow::with_setup(758, self.geometry.member(758), sync)?;
+                            window.play(760, self.geometry.member(760), true, sync);
+                            self.warning = Some((message, window));
+                        }
                         return Some(CampSound::Warning);
                     }
                     let mut window =
@@ -916,7 +1044,12 @@ impl CampItemUse {
                 }
             }
             CampUsePhase::EffectVisible | CampUsePhase::ReturnVisible => {
-                if pressed & crate::pad::CROSS != 0 {
+                if pressed & crate::pad::CROSS != 0 && self.selection.book_tactic().is_some() {
+                    // Work409EAC/409F88: kind6 calls DeleteEffect, then ends.
+                    self.delete_order_get(sync);
+                    self.phase = CampUsePhase::TargetDone;
+                    self.result = 2;
+                } else if pressed & crate::pad::CROSS != 0 {
                     // Native Work's skip clears presentation and starts return;
                     // it never calls ItemConsumeEffect a second time.
                     if self.phase == CampUsePhase::EffectVisible {
@@ -944,7 +1077,17 @@ impl CampItemUse {
                 self.end_effect();
             }
         }
-        if self.phase == CampUsePhase::ReturnVisible {
+        if self.phase == CampUsePhase::ReturnVisible && self.selection.book_tactic().is_some() {
+            // Work40A128: kind6 holds OrderGet until600, DeleteEffect, then
+            // finishes after610.
+            self.return_timer_bits = (self.return_timer() + sync.max(0.0)).to_bits();
+            if self.return_timer() > 610.0 {
+                self.phase = CampUsePhase::TargetDone;
+                self.result = 2;
+            } else if self.return_timer() > 600.0 {
+                self.delete_order_get(sync);
+            }
+        } else if self.phase == CampUsePhase::ReturnVisible {
             self.return_timer_bits = (self.return_timer() + sync.max(0.0)).to_bits();
             if self.return_timer() > 30.0 {
                 self.phase = CampUsePhase::TargetDone;
@@ -967,6 +1110,17 @@ impl CampItemUse {
             + self.applied.as_ref().map_or(0, |applied| {
                 applied.patches.capacity() * std::mem::size_of::<CampUseHpPatch>()
             })
+            + self
+                .order_get
+                .as_ref()
+                .map_or(0, CampPafWindow::retained_bytes)
+            + self
+                .warning
+                .iter()
+                .map(|(_, window)| window)
+                .chain(self.warning_exit.iter())
+                .map(CampPafWindow::retained_bytes)
+                .sum::<usize>()
             + self.geometry.retained_bytes()
     }
     pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
@@ -1039,6 +1193,24 @@ impl CampItemUse {
         fold(u32::from(self.applied.is_some()));
         if let Some(applied) = &self.applied {
             applied.fold_digest(fold);
+        }
+        fold(u32::from(self.order_get_deleted));
+        fold(
+            self.warning
+                .as_ref()
+                .map_or(0, |(message, _)| u32::from(*message)),
+        );
+        for window in self
+            .warning
+            .iter()
+            .map(|(_, window)| window)
+            .chain(self.warning_exit.iter())
+        {
+            window.fold_digest(fold);
+        }
+        fold(u32::from(self.order_get.is_some()));
+        if let Some(window) = &self.order_get {
+            window.fold_digest(fold);
         }
     }
 }
@@ -1146,12 +1318,17 @@ impl World {
             .items_use_sequence
             .checked_add(1)
             .ok_or_else(|| unsupported("Camp Use transaction sequence exhausted"))?;
+        // IsCharaValid40B130: a tactic below0x32 that is not yet learned.
+        let book_valid = selection
+            .book_tactic()
+            .is_some_and(|id| id < 0x32 && !flags.get(0x3b6 + u32::from(id)));
         let mut child = CampItemUse::new(
             selection,
             token,
             provider,
             &self.session_seed.as_ref().unwrap().state.people,
             layout,
+            book_valid,
             sync,
         )?;
         for card in &mut child.cards {
@@ -1458,6 +1635,59 @@ impl World {
         self.play_camp_sound(CampSound::UseItem);
         Ok(())
     }
+    /// Work409CE0 kind6: SetGetTacticsBook, ItemConsumeEffect, then
+    /// PlayUseEffect40D090 opens CCampOrderGetWindow (Setup0x1CC, entry0x1CE).
+    /// SE0x56's flag write is committed with consumption, so a refused
+    /// consumption leaves no tactic learned and needs no flag rollback.
+    fn apply_camp_use_book(
+        &mut self,
+        child: &mut CampItemUse,
+        flags: &EventFlags,
+        sync: f32,
+    ) -> io::Result<()> {
+        if child.applied.is_some() {
+            return Ok(());
+        }
+        if !self.camp_use_selection_live(child.selection, flags) {
+            return Err(unsupported("Camp Use book source/context changed"));
+        }
+        self.require_field_effect_context()?;
+        if self.game_mode.menu.items_use_provider != Some(child.provider) {
+            return Err(unsupported("Camp Use retained provider owner changed"));
+        }
+        let seed = self.session_seed.as_ref().unwrap();
+        let first_stack = if child.selection.consumes() {
+            let inventory = &seed
+                .state
+                .people
+                .get(child.selection.inventory_owner)
+                .ok_or_else(|| unsupported("Camp Use inventory owner disappeared"))?
+                .inventory;
+            let (index, _) = inventory
+                .search(u32::from(child.selection.row.raw.item()), 0)
+                .ok_or_else(|| unsupported("Camp Use first native matching stack is absent"))?;
+            CampUseInventoryRow::capture(inventory, index as u8)
+        } else {
+            None
+        };
+        let mut window = CampPafWindow::with_setup(460, child.geometry.member(460), sync)
+            .ok_or_else(|| unsupported("Camp Use OrderGet Setup lifecycle is absent"))?;
+        if !window.play(462, child.geometry.member(462), true, sync) {
+            return Err(unsupported("Camp Use OrderGet entry lifecycle is absent"));
+        }
+        child.order_get = Some(window);
+        child.order_get_deleted = false;
+        child.applied = Some(CampUseApplied {
+            token: child.token,
+            patches: Vec::new(),
+            first_stack,
+        });
+        child.phase = CampUsePhase::EffectVisible;
+        child.effect_timer_bits = 0;
+        child.return_timer_bits = 0;
+        self.play_camp_sound(CampSound::UseItem);
+        Ok(())
+    }
     fn rollback_camp_use(&mut self, child: &mut CampItemUse) -> io::Result<()> {
         if !child.has_hp_lease() {
             return Ok(());
@@ -1553,6 +1783,15 @@ impl World {
             .get_mut(child.selection.inventory_owner)
             .unwrap()
             .inventory = current_inventory;
+        // ItemConsumeEffect409A30 -> ExecuteSpecialEffect_Main SE0x56: group9,
+        // field only, value(+8)<0x32 sets config flag0x3B6+value.
+        if child.selection.book_tactic().is_some() {
+            let value = child.selection.amount();
+            if child.selection.effect() >> 12 == 9 && !flags.get(220) && (0..0x32).contains(&value)
+            {
+                flags.set(0x3b6 + value as u32, true);
+            }
+        }
         flags.set(437, false);
         seed.state
             .update_script_domains(flags, seed.state.global_values);
@@ -1634,6 +1873,8 @@ impl World {
                             child.phase = CampUsePhase::TargetDone;
                             child.result = 2;
                             child.exit_cards(sync);
+                        } else if child.selection.book_tactic().is_some() {
+                            self.apply_camp_use_book(&mut child, flags, sync)?;
                         } else {
                             self.apply_camp_use_recovery(&mut child, flags)?;
                         }

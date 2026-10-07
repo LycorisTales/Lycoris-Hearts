@@ -486,7 +486,8 @@ impl World {
             5 => self.messages.obi_window_result = manager.result,
             8 => manager.stopped = true,
             9 => manager.stopped = false,
-            10 | 11 => {
+            10 => manager.restart(),
+            11 => {
                 manager.pending_frame = true;
                 manager.framing = true;
             }

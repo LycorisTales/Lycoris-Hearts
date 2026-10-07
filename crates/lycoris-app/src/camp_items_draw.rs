@@ -31,6 +31,8 @@ pub struct CampItemsPage {
     descriptions: ItemDescriptions,
 
     details: ItemDescriptions,
+    /// SetTacticsNameMsg326FC0's tactics names (camp message member 1/3).
+    tactics_names: ItemDescriptions,
 
     pictures: BTreeMap<u16, u16>,
     picture_pages: BTreeMap<u16, paf::TexturePageImage>,
@@ -80,7 +82,9 @@ impl CampItemsPage {
         let mut labels = BTreeMap::new();
         let mut label_tiles = None;
 
-        for packet in (19..=26u16).chain(28..=31).chain(44..=45) {
+        // Packet 32 is OrderGetWindow Update40E01C's SetCampMsg(0x20).
+        // 0x36/0x37 are ItemWarningWindow Update4093E4's SetCampMsg ids.
+        for packet in (19..=26u16).chain(28..=32).chain(44..=45).chain(54..=55) {
             let asset = lycoris_session_assets::message_asset_from_rmf(&generic, packet, build)?
                 .ok_or_else(|| {
                     io::Error::other(format!("camp Items message 5 packet {packet} absent"))
@@ -126,6 +130,7 @@ impl CampItemsPage {
             chara_names: CharaNameWords::load(source, build)?,
             descriptions: ItemDescriptions::load(source, build)?,
             details: ItemDescriptions::load_member(source, build, 1, 10)?,
+            tactics_names: ItemDescriptions::load_member(source, build, 1, 3)?,
             pictures,
             picture_pages,
             icons: ItemIcons::load(source)?,
@@ -1289,6 +1294,41 @@ fn draw_item_use(
             )?;
         }
     }
+    if let Some(window) = &child.order_get {
+        draw_order_get(
+            items,
+            images,
+            source,
+            textures,
+            window.pose(),
+            child.selection.book_tactic().unwrap_or(0),
+            mode,
+            font,
+            raster,
+            sequence,
+            diagnostics,
+        )?;
+    }
+    for (message, window) in child
+        .warning
+        .iter()
+        .map(|(message, window)| (Some(*message), window))
+        .chain(child.warning_exit.iter().map(|window| (None, window)))
+    {
+        draw_item_warning(
+            items,
+            images,
+            source,
+            textures,
+            window.pose(),
+            message,
+            mode,
+            font,
+            raster,
+            sequence,
+            diagnostics,
+        )?;
+    }
     if let Some(ask) = &child.ask {
         let plate = ask.window.pose();
         camp_menu_draw::emit_source_member(
@@ -1327,6 +1367,178 @@ fn draw_item_use(
     diagnostics.push(format!("[overlay.camp-use-source] item={} effect={:04x} amount={} phase={:?} token={} provider={:?} selected={} effect_timer={} return_timer={} feedback={:?}",
         child.selection.row.raw.item(),child.selection.effect(),child.selection.amount(),child.phase,child.token,
         child.provider.entries(),child.selected,child.effect_timer(),child.return_timer(),child.cards.iter().map(|c|c.feedback).collect::<Vec<_>>()));
+    Ok(())
+}
+
+/// CCampOrderGetWindow (PAF460): Update40DFB0 sets object4 to camp message
+/// 0x20 and object3 to the tactic's name, then centres the pair on object2:
+/// x4 = x2 + (w2 - (w3 + w4)) / 2, x3 = x4 + 8 + w4 (f32, cvt.w.s).
+#[allow(clippy::too_many_arguments)]
+fn draw_order_get(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    pose: &paf::Paf,
+    tactic: u8,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    let name = source.tactics_names.packet(u16::from(tactic));
+    let label = source.label(0x20);
+    let width = |object: usize, bytes: Option<&[u8]>| -> io::Result<f32> {
+        let (Some(bytes), Some(primitive)) = (
+            bytes,
+            item_window_draw::primitives(pose).get(object - 1).copied(),
+        ) else {
+            return Ok(0.0);
+        };
+        let style = item_window_draw::camp_text_style(primitive.scale);
+        let packet = MessagePacket::parse(0, bytes, style, MAX_TOKENS)?;
+        Ok(packet
+            .simple_page_with_style([0, 0], style, &SpacingTable::new(font))
+            .extent[0] as f32)
+    };
+    let w3 = width(3, name)?;
+    let w4 = width(4, label)?;
+    let mut evaluated = pose.evaluate(0.0, [0, 0]);
+    if let Some(frame) = item_window_draw::primitives(pose).get(1).copied() {
+        let w2 = f32::from(frame.size[0]) * frame.scale[0];
+        let x4 = (w2 - (w3 + w4)) / 2.0 + f32::from(frame.position[0]);
+        let x3 = x4 + (8.0 + w4);
+        for (object, x) in [(4usize, x4), (3, x3)] {
+            if let Some(p) = evaluated
+                .primitives
+                .get_mut(object - 1)
+                .and_then(|primitive| primitive.position.as_mut())
+            {
+                p[0] = x as i32 as i16;
+            }
+        }
+    }
+    let plate = evaluated.snapshot();
+    camp_menu_draw::emit_source_member(
+        items,
+        images,
+        textures,
+        &plate,
+        460,
+        sequence,
+        900,
+        [0, 0],
+        mode,
+        &[],
+        &[3, 4],
+        diagnostics,
+    )?;
+    let text_start = items.len();
+    for (object, bytes, tiles, key) in [
+        (4usize, label, source.label_tiles(), 0xC51A_7020u64),
+        (
+            3,
+            name,
+            source.tactics_names.local_tiles(),
+            0xC51A_7100 + u64::from(tactic),
+        ),
+    ] {
+        draw_packet(
+            items,
+            images,
+            font,
+            raster,
+            &plate,
+            object,
+            bytes,
+            tiles,
+            [textures.alias(460, mode), 0],
+            key,
+            mode,
+            None,
+            sequence,
+            diagnostics,
+        )?;
+    }
+    camp_dynamic_draw::widen_plane_items(&mut items[text_start..], mode);
+    Ok(())
+}
+
+/// CCampItemWarningWindow (PAF758): Update4093B0 writes the camp message to
+/// object3 and centres it (ChangeCenter3249C0). An exiting window keeps its
+/// art only; its owner already dropped the message.
+#[allow(clippy::too_many_arguments)]
+fn draw_item_warning(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    pose: &paf::Paf,
+    message: Option<u16>,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    camp_menu_draw::emit_source_member(
+        items,
+        images,
+        textures,
+        pose,
+        758,
+        sequence,
+        900,
+        [0, 0],
+        mode,
+        &[],
+        &[3],
+        diagnostics,
+    )?;
+    let Some(message) = message else {
+        return Ok(());
+    };
+    let bytes = source.label(message);
+    let Some(primitive) = item_window_draw::primitives(pose).get(2).copied() else {
+        return Ok(());
+    };
+    let shift = match bytes {
+        Some(bytes) => {
+            let style = item_window_draw::camp_text_style(primitive.scale);
+            let packet = MessagePacket::parse(0, bytes, style, MAX_TOKENS)?;
+            let laid = packet.simple_page_with_style([0, 0], style, &SpacingTable::new(font));
+            lycoris_engine::message::camp_windows::change_center_shift(
+                &laid,
+                lycoris_engine::message::camp_windows::MSG_ALIGN_OFFSET_X,
+                f32::from(primitive.size[0]) * primitive.scale[0],
+            )
+        }
+        None => 0,
+    };
+    let start = items.len();
+    draw_packet(
+        items,
+        images,
+        font,
+        raster,
+        pose,
+        3,
+        bytes,
+        source.label_tiles(),
+        [textures.alias(758, mode), 0],
+        0xC51A_7300 + u64::from(message),
+        mode,
+        None,
+        sequence,
+        diagnostics,
+    )?;
+    if shift != 0 {
+        for glyph in &mut items[start..] {
+            glyph.rect[0] += f64::from(shift);
+        }
+    }
+    camp_dynamic_draw::widen_plane_items(&mut items[start..], mode);
     Ok(())
 }
 

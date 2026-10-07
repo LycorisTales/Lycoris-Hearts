@@ -1067,6 +1067,17 @@ impl TacticsWindowManager {
         self.update_hit_counter(facts, sync, host)?;
         Ok(())
     }
+    /// winRestart3E95D0 (message10, sent by CampStart): only the party window
+    /// and announce leave. Party DeleteThis3ED6F0 deletes its three icons and
+    /// plays exit0x48; announce FrameOut3EA990 plays0x22 and clears its time.
+    /// FrameIn (message11, CampEnd) recreates the party window.
+    pub fn restart(&mut self) {
+        self.party_icons = std::array::from_fn(|_| None);
+        self.party_entry_pending = false;
+        self.retire(MenuSlot::Party);
+        self.retire(MenuSlot::Announce);
+        self.announce_time = f32::MAX;
+    }
     pub fn frame_out(&mut self) {
         self.retire_menu();
         self.retire(MenuSlot::Comment);

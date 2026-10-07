@@ -513,6 +513,10 @@ struct Shared {
     core: Mutex<Core>,
     selector: AtomicU64,
     next_event_token: AtomicU64,
+    /// The host menu's own output, retained across Settings sessions. Opening
+    /// a fresh physical stream per visit stalled the caller's live stream on
+    /// some endpoints (virtual cables) until its fixed-EE delivery overflowed.
+    menu: Mutex<Option<Arc<Shared>>>,
 }
 
 impl Default for Shared {
@@ -521,6 +525,7 @@ impl Default for Shared {
             core: Mutex::new(Core::default()),
             selector: AtomicU64::new(SELECTOR_NONE),
             next_event_token: AtomicU64::new(1),
+            menu: Mutex::new(None),
         }
     }
 }
@@ -626,15 +631,26 @@ impl MediaOutputClient {
         let core = lock_core(shared)?;
         let mut config = core.config.clone().unwrap_or(fallback);
         config.device_name = core.physical_device_name.as_deref().map(Arc::from);
-        let listener = core.listener.fork_pcm_stage(false);
+        let mut menu = shared
+            .menu
+            .lock()
+            .map_err(|_| io::Error::other("menu media output state poisoned"))?;
+        let child = if let Some(child) = menu.as_ref() {
+            Arc::clone(child)
+        } else {
+            let listener = core.listener.fork_pcm_stage(false);
+            let child = Arc::new(Shared {
+                core: Mutex::new(Core {
+                    listener,
+                    ..Core::default()
+                }),
+                ..Shared::default()
+            });
+            *menu = Some(Arc::clone(&child));
+            child
+        };
+        drop(menu);
         drop(core);
-        let child = Arc::new(Shared {
-            core: Mutex::new(Core {
-                listener,
-                ..Core::default()
-            }),
-            ..Shared::default()
-        });
         Ok((
             MediaOutputClient {
                 shared: Some(child),

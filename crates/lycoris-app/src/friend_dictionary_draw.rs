@@ -474,7 +474,9 @@ pub fn draw_friend_dictionary(
 ) -> io::Result<usize> {
     if matches!(
         state.phase,
-        DictionaryPhase::WaitingFrame | DictionaryPhase::Loading | DictionaryPhase::Finished
+        // Finished keeps its base until Camp's post-fade close/stop deletes
+        // the window; the views have already played their exits.
+        DictionaryPhase::WaitingFrame | DictionaryPhase::Loading
     ) {
         return Ok(0);
     }
@@ -729,7 +731,9 @@ pub fn draw_friend_dictionary(
                 page,
                 &detail,
                 11,
-                state.cursor + 1,
+                // GetSelectPage3AAFF0: cursor+1, less one when the
+                // completion entry (+0x1140) occupies a list row.
+                (state.cursor + 1).saturating_sub(usize::from(total != state.rows.len())),
                 total,
                 offset,
                 &mut seq,

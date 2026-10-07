@@ -1645,6 +1645,22 @@ impl Worker {
         });
     }
 
+    /// Play skips the audio resume while a picture handshake or Camp settings
+    /// is pending. The clearing side must then resume, or a service paused by
+    /// a released settings music hold stays paused while the EE keeps
+    /// committing sound, until its bounded delivery overflows.
+    fn resume_audio_if_ready(&self) {
+        if self.playing
+            && self.awaiting_preparation.is_none()
+            && !self.settings_pending()
+            && self.awaiting_first_picture.is_none()
+            && self.awaiting_capture.is_none()
+            && let Some(seek) = self.audio.seek.as_ref()
+        {
+            seek.resume();
+        }
+    }
+
     fn settings_pending(&self) -> bool {
         self.session
             .as_ref()
@@ -1698,15 +1714,7 @@ impl Worker {
         }
         self.update(|status| status.settings_request = None);
         self.resync = true;
-        if self.playing
-            && self.awaiting_preparation.is_none()
-            && self.awaiting_first_picture.is_none()
-            && self.awaiting_capture.is_none()
-            && self.awaiting_transition_picture.is_none()
-            && let Some(audio) = self.audio.seek.as_ref()
-        {
-            audio.resume();
-        }
+        self.resume_audio_if_ready();
         Ok(())
     }
 
@@ -2895,8 +2903,14 @@ impl Worker {
         if settings_request.is_some() {
             self.step_budget = 0;
             self.resync = true;
-            if let Some(audio) = self.audio.seek.as_ref() {
-                audio.pause();
+            // The IOP keeps sounding into Camp's settings music hold; BGM is
+            // held below. Pausing the device here clipped the confirm cue
+            // (hitch) and starved ordinary publication while held BGM batches
+            // filled the bounded reorder stage until delivery overflowed.
+            // Retain this Run's host scope (as a transition picture does): a
+            // plain hold would be cleared when the scope drops at Run return.
+            if let Some(work) = audio_work.as_mut() {
+                work.retain_for_presentation();
             }
             if let Some(bgm) = &self.bgm {
                 bgm.set_held(true);
@@ -3045,15 +3059,10 @@ impl Worker {
                     // The audio worker is paused with the transport, so a
                     // paused session's device stops consuming rather than
                     // draining its queue into an underrun.
-                    if self.awaiting_preparation.is_none()
-                        && !self.settings_pending()
-                        && self.awaiting_first_picture.is_none()
-                        && self.awaiting_capture.is_none()
-                        && self.awaiting_transition_picture.is_none()
-                        && let Some(seek) = self.audio.seek.as_ref()
-                    {
-                        seek.resume();
-                    }
+                    // A transition picture holds the EE, not the device: its
+                    // realtime host hold keeps consuming. Leaving the service
+                    // paused there while BGM resumed overflowed delivery.
+                    self.resume_audio_if_ready();
                     self.set_phase(if self.awaiting_preparation.is_some() {
                         PlaybackPhase::Preparing
                     } else {
@@ -3110,7 +3119,12 @@ impl Worker {
                     }
                 }
                 if let Some(seek) = self.audio.seek.as_ref() {
-                    seek.pause();
+                    if self.settings_pending() {
+                        // Camp ConfigLoop: the music hold follows this Pause.
+                        seek.hold_for_host();
+                    } else {
+                        seek.pause();
+                    }
                 }
                 self.capture_session_result();
                 self.set_phase(PlaybackPhase::Paused);
@@ -4537,6 +4551,7 @@ impl Worker {
         }
         self.awaiting_capture = None;
         self.capture_hold_started = None;
+        self.resume_audio_if_ready();
         if self.window_capture_holds.front().copied() == Some(tick.0) {
             self.window_capture_holds.pop_front();
         }
@@ -4588,6 +4603,7 @@ impl Worker {
         self.resync = true;
         match result {
             Ok(()) => {
+                self.resume_audio_if_ready();
                 crate::picture_worker::admission_trace::record(
                     "simulation",
                     &format!("epoch {epoch} tick {} admitted {boundary:?}", tick.0),

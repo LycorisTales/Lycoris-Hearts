@@ -389,7 +389,9 @@ fn emit_source_member_rotated(
         translate[1],
     ];
     let seed = paf::SEED_ATTRIBUTE
-        | if (20..=30).contains(&id) || id == 2 || id == 350 {
+        // Item Use's OrderGet (460) and Warning (758) windows take the camp
+        // window wide seed too (console 16:9 shows both squeezed).
+        | if (20..=30).contains(&id) || id == 2 || id == 350 || id == 460 || id == 758 {
             paf::ATTRIBUTE_WIDE_SCALE
         } else {
             0
@@ -590,7 +592,8 @@ fn party_list_clocks(menu: &CampMenu) -> Option<(f32, Option<f32>)> {
     const EXIT_FRAMES: f32 = 4.0;
     let exiting = |clock: f32| (clock < EXIT_FRAMES).then_some((f32::MAX, Some(clock)));
     match menu.page {
-        CampPage::Top => Some((menu.party_back_clock(), None)),
+        // Dictionary keeps Top's windows until its post-fade Clear(true).
+        CampPage::Top | CampPage::Dictionary => Some((menu.party_back_clock(), None)),
         CampPage::Status => Some((
             menu.status_party
                 .map_or(menu.party_back_clock(), |cursor| cursor.entry_clock()),
@@ -970,9 +973,10 @@ fn draw_pages(
             }
         }
     }
-    if menu.page == CampPage::Top {
+    if matches!(menu.page, CampPage::Top | CampPage::Dictionary) {
         // The controller's PAF514 watermark (Init: Setup(514), PAF284) is
-        // live on Top whichever tag the cursor is on.
+        // live on Top whichever tag the cursor is on, and through the
+        // Dictionary fade until the wrapper's post-fade Clear(true).
         let mut controller = page.status_ctrl.clone();
         replay_paf_animation(&mut controller, &page.status_enter, menu.party_back_clock());
         emit_source_member(

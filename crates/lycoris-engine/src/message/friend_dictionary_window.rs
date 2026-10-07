@@ -493,11 +493,8 @@ impl FriendDictionaryWindow {
 
     #[must_use]
     pub fn has_drawable(&self) -> bool {
-        self.shown
-            && !matches!(
-                self.phase,
-                DictionaryPhase::WaitingFrame | DictionaryPhase::Finished
-            )
+        // Finished still draws its base under Camp's outgoing fade.
+        self.shown && self.phase != DictionaryPhase::WaitingFrame
     }
 
     #[must_use]

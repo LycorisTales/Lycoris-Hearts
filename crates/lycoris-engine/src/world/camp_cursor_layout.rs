@@ -61,7 +61,9 @@ impl CampCursorLayout {
         for id in ids.into_iter().chain([
             86, 88, 92, 94, 128, 129, 134, 135, 136, 256, 458, 370, 374, 376, 378, 380, 556, 558,
             562, 564, 568, 569, 570, 714, 715, 716, 717, 530, 532, 296, 298, 316, 490, 492, 494,
-            496, 498,
+            496, 498, // Kind6 tactics book CCampOrderGetWindow: Setup, entry, exit.
+            460, 462, 464, // CCampItemWarningWindow: Setup0x2F6, entry/exit0x2F8.
+            758, 760,
         ]) {
             if let Some(member) = archive.member(usize::from(id), &paf::Limits::default())? {
                 members.insert(id, Arc::new(member));

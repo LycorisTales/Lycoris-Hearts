@@ -1513,8 +1513,8 @@ pub struct AudioHostWork {
 }
 
 /// Camp retains its global music decoder and output while the EE stays paused.
-/// Releasing this scope pauses that service before the caller's Play command,
-/// so an already debug-paused caller also keeps its original transport state.
+/// Releasing this scope leaves the IOP sounding; the caller's next Run returns
+/// the service to EE pacing.
 pub(crate) struct SettingsMusicHold {
     control: lycoris_audio::playback_service::ServiceControl,
     baseline: lycoris_audio::playback_service::HostAudioProgress,
@@ -1544,8 +1544,11 @@ impl SettingsMusicHold {
 
 impl Drop for SettingsMusicHold {
     fn drop(&mut self) {
-        let _ = self.control.pause();
-        self.control.set_host_hold(false);
+        // The IOP keeps sounding until the caller's next Run: the held BGM
+        // bridge is still producing until then. Pausing the device here left
+        // that production undrained across the close/completion round trip
+        // and overflowed bounded delivery. The next Run's host-work scope
+        // returns the hold to EE pacing.
         let progress = self.progress();
         eprintln!(
             "settings.audio stage=caller-music-return held_frames={} music_frames={} music_energy={}",
@@ -1664,6 +1667,11 @@ impl AudioSeek {
             control: self.control.clone(),
             retained: false,
         }
+    }
+    /// Camp's settings Pause: keep the IOP sounding into the music hold
+    /// instead of pausing the device between the two (audible hitch).
+    pub(crate) fn hold_for_host(&self) {
+        self.control.set_host_hold(true);
     }
     pub fn finish_host_work(&self) {
         self.control.set_host_hold(false);

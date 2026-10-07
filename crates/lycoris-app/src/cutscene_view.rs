@@ -106,6 +106,8 @@ pub struct PlaybackRuntime {
     preloaded_epoch: Option<u64>,
     admitted_epoch: Option<u64>,
     painted_epoch: Option<u64>,
+    /// Last (epoch, tick) whose picture was actually painted.
+    presented: Option<(u64, u64)>,
     preparation_pressure_sample: Instant,
     preparation_audio_faults: u64,
 }
@@ -352,6 +354,7 @@ impl PlaybackRuntime {
             preloaded_epoch: None,
             admitted_epoch: None,
             painted_epoch: None,
+            presented: None,
             preparation_pressure_sample: Instant::now(),
             preparation_audio_faults: 0,
         }
@@ -514,8 +517,14 @@ impl PlaybackRuntime {
         // Camp's native fade can finish in the same Run that admits its
         // child. Let the existing presenter handshake paint that black
         // endpoint before an opaque host menu replaces the caller picture.
-        status.settings_request.filter(|_| {
-            status.transition_picture_pending.is_none()
+        // The simulation runs ahead of the screen: also wait until the
+        // admitting Run's picture is painted, so the fade's tail is not left
+        // queued behind the host menu and replayed on return.
+        let epoch = self.simulation.epoch();
+        status.settings_request.filter(|request| {
+            self.presented
+                .is_some_and(|(shown, tick)| shown == epoch && tick >= request.opened_tick)
+                && status.transition_picture_pending.is_none()
                 && status.first_picture_pending.is_none()
                 && status.capture_hold_pending.is_none()
         })
@@ -782,6 +791,7 @@ impl PlaybackRuntime {
     /// Window acknowledgement pairs the painted texture's epoch with its tick.
     /// A transport action during UI construction cannot admit an older image.
     pub fn poll_presented(&mut self, epoch: u64, tick: u64) {
+        self.presented = Some((epoch, tick));
         self.poll_inner(Some((epoch, tick)));
     }
 
