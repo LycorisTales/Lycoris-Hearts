@@ -16,6 +16,7 @@ pub(super) fn status_facts() -> CampPersonalPresentation {
         commands_available: true,
         current_hero: true,
         volty_second_row: None,
+        ailment: 0,
         weapon_level: 0,
         technique_requirements: None,
         name_words: [108, 125, 127, 135, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],

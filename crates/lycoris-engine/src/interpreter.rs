@@ -2183,6 +2183,22 @@ impl Interpreter {
         )
     }
 
+    /// Start commands read the character word (arg bit4) or the slot's raw
+    /// default, then resolve either through the abstraction table.
+    fn start_character(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        index: usize,
+        character_word: Option<u32>,
+    ) -> (u16, u16) {
+        let word = character_word.or_else(|| {
+            self.slots.get(index).map(|slot| {
+                u32::from(slot.defaults.character) | (u32::from(slot.defaults.variant) << 16)
+            })
+        });
+        word.map_or((0, 0), |word| self.resolve_character(host, index, word))
+    }
+
     fn resolve_character(
         &mut self,
         host: &mut dyn ScriptHost,
@@ -2256,6 +2272,16 @@ impl Interpreter {
             command_14::Operand::CharacterParameter {
                 character, variant, ..
             } => {
+                // USA Command_14 2CC324/2CC650 substitutes SCR_DATA+10/+12 for a
+                // zero number before GetAbstractionCharacterNumber 2C7840, so a
+                // default such as 9953 is itself resolved through the locals.
+                let (character, variant) = match (character, self.slots.get(index)) {
+                    (0, Some(slot)) => (
+                        u32::from(slot.defaults.character),
+                        u32::from(slot.defaults.variant),
+                    ),
+                    _ => (character, variant),
+                };
                 let (character, variant) =
                     self.resolve_character(host, index, character | (variant << 16));
                 operand.with_character(u32::from(character), u32::from(variant))
@@ -2435,12 +2461,11 @@ impl Interpreter {
                 return Ok(0);
             }
         }
-        let (character, variant) = match decoded.character_word {
-            Some(word) => self.resolve_character(host, index, word),
-            None => self.slots.get(index).map_or((0, 0), |slot| {
-                (slot.defaults.character, slot.defaults.variant)
-            }),
-        };
+        // USA Command_04 2CD6C8..2CD6E4: without arg bit4 the SCR_DATA
+        // default (+0x10/+0x12) is read, and either source then passes
+        // through GetAbstractionCharacterNumber 2C7840 before SetScriptNumber,
+        // so a default such as 9953 selects the actor packed in local1000.
+        let (character, variant) = self.start_character(host, index, decoded.character_word);
         let outcome = self.set_script_number(
             host,
             decoded.mode,
@@ -2571,12 +2596,8 @@ impl Interpreter {
                 return Ok(0);
             }
         }
-        let (character, variant) = match decoded.character_word {
-            Some(word) => self.resolve_character(host, index, word),
-            None => self.slots.get(index).map_or((0, 0), |slot| {
-                (slot.defaults.character, slot.defaults.variant)
-            }),
-        };
+        // USA Command_01 2CDDF0..2CDE0C resolves its character as Command_04.
+        let (character, variant) = self.start_character(host, index, decoded.character_word);
 
         let Some(snapshot) = self.slots.get(index).cloned() else {
             return Ok(1);
@@ -3061,3 +3082,7 @@ impl ScriptDefaults {
 #[cfg(test)]
 #[path = "../tests/unit/interpreter/am06_context_transfer_tests.rs"]
 mod am06_context_transfer_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/interpreter/start_character_tests.rs"]
+mod start_character_tests;

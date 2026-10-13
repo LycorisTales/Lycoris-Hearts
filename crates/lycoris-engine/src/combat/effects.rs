@@ -198,6 +198,34 @@ mod tests {
         assert_eq!(EffectRevisions::default().futile_attack, -1);
     }
     #[test]
+    fn steal_rate_is_the_parameter_float_word() {
+        let target = subject();
+        let mut owner = subject();
+        owner.identity.actor.index = 4;
+        let mut manager = EffectManager::default();
+        let mut random = EngineRandom::from_seed(10);
+        let mut expected = random.clone();
+        expected.draw_modulo(100);
+        let roll = expected.draw_modulo(90) as i32;
+        let output = manager
+            .execute(
+                request(0x1015, 9.0f32.to_bits(), &target),
+                &target,
+                Some(&owner),
+                frame(0.0),
+                &mut random,
+            )
+            .unwrap();
+        assert_eq!(random, expected);
+        assert_eq!(
+            output
+                .commands
+                .iter()
+                .any(|c| matches!(c, EffectCommand::Steal { .. })),
+            90 + roll >= 100
+        );
+    }
+    #[test]
     fn cure_requests_keep_unsigned_amounts_before_the_native_9999_cap() {
         let s = subject();
         let output = EffectManager::default()
@@ -2234,7 +2262,10 @@ impl EffectManager {
                 if random.draw_modulo(100) < target.revisions.disable_steal as i32 as u32 {
                     return Ok(output);
                 }
-                let chance = truncate(10.0 * (request.value as f32 + owner.revisions.steal_up))?
+                // USA 2E0ACC passes the parameter word as LWC1 f12 to
+                // CheckStealEffective 387B60: the rate is float bits.
+                let rate = f32::from_bits(request.value);
+                let chance = truncate(10.0 * (rate + owner.revisions.steal_up))?
                     + random.draw_modulo(90) as i32
                     + i32::from(owner.status2_luck)
                     - i32::from(target.status2_queer_resist);

@@ -139,6 +139,7 @@ fn actual_usa_top_menu_gpu_capture_changes_with_native_tag() -> io::Result<()> {
                     .and_then(|byte| u8::from_str_radix(byte, 16).ok())
                     .unwrap_or(0),
                 leader: slot == 0,
+                ailment: 0,
             });
         }
         let first_prefix = rows[0]["prefix_hex"]
@@ -170,6 +171,7 @@ fn actual_usa_top_menu_gpu_capture_changes_with_native_tag() -> io::Result<()> {
                     current_hero: true,
                     // `Camp - Status Volty` shows Jack's second row named.
                     volty_second_row: volty.then_some(true),
+                    ailment: 0,
                     weapon_level,
                     technique_requirements: Some(requirements),
                     name_words: jack.name_words,

@@ -254,6 +254,8 @@ fn processing_packet_retains_rmf_start_identity_across_packet_jumps() {
             .talk_packet,
         None
     );
+    world.debug_menu_enabled = false;
+    assert!(world.debug_menu_frame().is_none());
 }
 
 #[test]

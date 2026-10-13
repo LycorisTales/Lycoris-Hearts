@@ -1174,7 +1174,7 @@ pub enum CampSound {
     WinMove,
 
     BookOpen,
-    /// USA3F5B14, LastAsk Yes calls CampSound vtable+1C.
+    /// CCampSound::PlayGrowItemSound3F5B00 (vtable+1C).
     GrowItem,
     UseItem,
 }
@@ -2991,10 +2991,13 @@ impl GameMode {
         match self.stage {
             1 => {
                 effects.push(ModeEffect::BeginCamp);
+                // GameModeChangeProc_Camp 2C3214..2C33BC: the hero save and
+                // map-name stop need the field task live; the stage always
+                // advances, so a battle Camp keeps the field return pose.
                 if input.task_2_ready == 4 {
                     effects.push(ModeEffect::StopMapNameAndLoadCampAssets);
-                    self.stage = 2;
                 }
+                self.stage = 2;
             }
             2 if !input.fade_running => {
                 effects.push(ModeEffect::RunCampTask);

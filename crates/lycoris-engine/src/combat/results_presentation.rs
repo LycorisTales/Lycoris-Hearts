@@ -49,6 +49,8 @@ pub enum ResultsPanel {
     Growth(u8, u8),
     Ailment(u8),
     SkillLevel(u8),
+    /// CSkillLevelUpWindow+D8: the new star's CCampPlayPafAnim 0xD2.
+    SkillStar(u8),
     Link,
     Skill,
     Technique,
@@ -98,6 +100,7 @@ impl ResultsPanel {
             Self::Growth(n, lane) => 0x400 + u32::from(n) * 8 + u32::from(lane),
             Self::Ailment(n) => 0x500 + u32::from(n),
             Self::SkillLevel(n) => 0x300 + u32::from(n),
+            Self::SkillStar(n) => 0x380 + u32::from(n),
             Self::Link => 4,
             Self::Skill => 5,
             Self::Technique => 6,
@@ -545,6 +548,8 @@ pub struct ResultsWindowManager {
     cards: Vec<Card>,
     levels: BTreeMap<u8, LevelPanel>,
     skill_timers: BTreeMap<u8, f32>,
+    /// CSkillLevelUpWindow+E4: star object 3's colour captured by Init.
+    skill_colours: BTreeMap<u8, u32>,
     learn_timer: f32,
     learn_id: u8,
     facts: ResultsWindowFacts,
@@ -593,6 +598,7 @@ impl Default for ResultsWindowManager {
             cards: Vec::new(),
             levels: BTreeMap::new(),
             skill_timers: BTreeMap::new(),
+            skill_colours: BTreeMap::new(),
             learn_timer: f32::MAX,
             learn_id: 0,
             facts: ResultsWindowFacts::default(),
@@ -801,6 +807,7 @@ impl ResultsWindowManager {
         self.cards.clear();
         self.levels.clear();
         self.skill_timers.clear();
+        self.skill_colours.clear();
         self.learn_timer = f32::MAX;
         self.index = 0;
         self.elapsed_exp = 0;
@@ -1000,7 +1007,10 @@ impl ResultsWindowManager {
         // CCampPlayPafAnim's single track retains the stat anchor copied by
         // PlayPafSequence30A12C..38 into sequence+54/+56. Later absolute
         // records (growth PAF D2 frame33) still use that per-sequence offset.
-        if !matches!(panel, ResultsPanel::Growth(_, _)) {
+        if !matches!(
+            panel,
+            ResultsPanel::Growth(_, _) | ResultsPanel::SkillStar(_)
+        ) {
             window.set_source_offset([offset, 0]);
         }
         if let Some(entry) = entry {
@@ -1051,6 +1061,51 @@ impl ResultsWindowManager {
             closing.window.run(sync);
         }
     }
+    /// CSkillLevelUpWindow::Run 3FC8B4..3FCA1C: once the 30-unit wait ends,
+    /// stars below the new level take 0x80006480 (0x80053264 at level 5),
+    /// the rest keep the original colour, and a 0xD2 effect plays at the
+    /// newly gained star (object level+2).
+    fn gain_skill_star(
+        &mut self,
+        slot: u8,
+        sync: f32,
+        host: &mut impl ResultsPresentationHost,
+    ) -> io::Result<()> {
+        let character = self.cards[usize::from(slot)].source.character;
+        let Some(level) = self
+            .facts
+            .skill_levels
+            .iter()
+            .rev()
+            .find(|row| row.character == character)
+            .map(|row| usize::from(row.level))
+        else {
+            return Ok(());
+        };
+        let window = self
+            .windows
+            .get_mut(&ResultsPanel::SkillLevel(slot))
+            .ok_or_else(|| invalid("skill level-up window absent"))?;
+        let original = self
+            .skill_colours
+            .get(&slot)
+            .copied()
+            .ok_or_else(|| invalid("skill level-up star colour absent"))?;
+        let gained = if level == 5 { 0x8005_3264 } else { 0x8000_6480 };
+        for star in 0..5 {
+            if let Some(p) = window.primitive_mut(star + 2) {
+                p.colours = Some([if star < level { gained } else { original }; 4]);
+            }
+        }
+        if level == 0 {
+            return Ok(());
+        }
+        let at = position(window.primitives(), level + 2)?;
+        if self.windows.contains_key(&ResultsPanel::SkillStar(slot)) {
+            return Ok(());
+        }
+        self.open(ResultsPanel::SkillStar(slot), 0xd2, None, at, sync, host)
+    }
     fn recover(&self, slot: u8, host: &mut impl ResultsPresentationHost) -> io::Result<()> {
         let card = &self.cards[usize::from(slot)];
         host.execute(ResultsCommand::Recover {
@@ -1093,7 +1148,8 @@ impl ResultsWindowManager {
                 if *timer != f32::MAX {
                     *timer -= sync;
                     if *timer < 0.0 {
-                        *timer = f32::MAX
+                        *timer = f32::MAX;
+                        self.gain_skill_star(slot, sync, host)?;
                     }
                 }
             }
@@ -1721,6 +1777,7 @@ impl ResultsWindowManager {
                                     .get(2)
                                     .and_then(|p| p.colours)
                                     .map_or(0x8080_8080, |c| c[0]);
+                                self.skill_colours.insert(slot as u8, original);
                                 for star in 0..5 {
                                     if let Some(p) = window.primitive_mut(star + 2) {
                                         p.colours = Some(
@@ -1744,6 +1801,8 @@ impl ResultsWindowManager {
                 } else if cross && self.skill_timers.values().all(|timer| *timer == f32::MAX) {
                     for slot in self.skill_timers.keys().copied().collect::<Vec<_>>() {
                         self.close(ResultsPanel::SkillLevel(slot), sync, host)?;
+                        // DeleteThis3FCA50 deletes the star effect at +D8.
+                        self.close(ResultsPanel::SkillStar(slot), sync, host)?;
                     }
                     self.skill_timers.clear();
                     self.next(ResultsState::Link)
@@ -2759,6 +2818,10 @@ impl ResultsWindowManager {
         for (slot, timer) in &self.skill_timers {
             fold(u32::from(*slot));
             fold(timer.to_bits())
+        }
+        for (slot, colour) in &self.skill_colours {
+            fold(u32::from(*slot));
+            fold(*colour)
         }
         for row in &self.facts.inventory {
             fold(u32::from_le_bytes(row.item.0));

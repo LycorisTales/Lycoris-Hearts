@@ -2066,6 +2066,9 @@ pub struct ActorAnimation {
     pub sub_overlay: Overlay,
 
     pub(crate) sub_attached_for: Option<Option<u8>>,
+    /// CPolygonObject+0x7D0 UV-shift lanes keep their last written value
+    /// after the writing controller stops; keyed by track name/occurrence.
+    pub(crate) retained_uv_shift: Vec<([u8; TRACK_NAME_BYTES], usize, [Option<f32>; 4])>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2524,6 +2527,11 @@ impl AnimationDriver {
             }
             *count = count.wrapping_add(1);
             actor.animation.motion_status = 2;
+            // SwitchMotionDirect bypasses the processor. Native keeps no
+            // held next across clips (only SetAnimationToMotionSwitch2BCBC0
+            // touches +4, clearing it); each StartingProcess re-plans from
+            // the running clip, so a stop held for the replaced clip is void.
+            actor.animation.battle_pending_transition = None;
         }
         true
     }
@@ -3776,7 +3784,18 @@ impl AnimationDriver {
                 else {
                     return Ok(());
                 };
-                (plan, running.behaviour)
+                // FinishedNextProcess2BD300 calls SetAnimationToMotionSwitch
+                // with no request: SetAnimation's flags are m_next+7|1
+                // (2BCCE4..2BCCF0), last written by StartingProcess2BD4C4
+                // from this Run's selected request (GetNext before Main),
+                // not the finished clip's own behaviour.
+                let current = actor
+                    .animation
+                    .field_immediate
+                    .map(|(_, state)| state)
+                    .or(actor.animation.field_lasting)
+                    .map(|state| u16::from(state.request.flags));
+                (plan, current.unwrap_or(running.behaviour))
             };
             let block = AnimationRequest {
                 index: u32::from(plan.row.start_motion)
@@ -3823,11 +3842,58 @@ impl AnimationDriver {
         self.publish_root_delta(actors, id, action);
 
         self.sub_animation_tick(actors, assets, id, sync)?;
+        Self::retain_uv_shift(actors, id);
 
         if sync != 0.0 {
             self.animation_proc_clone(actors, assets, id)?;
         }
         Ok(())
+    }
+
+    /// A two-frame sub-animation picks the link cut-in's name row and stops;
+    /// the object's lanes still hold it, so unwritten lanes reuse the last write.
+    fn retain_uv_shift(actors: &mut ActorStore, id: ActorId) {
+        let Some(actor) = actors.get_mut(id) else {
+            return;
+        };
+        let ActorAnimation {
+            pose,
+            retained_uv_shift,
+            ..
+        } = &mut actor.animation;
+        let written = (0..pose.len()).any(|track| {
+            pose.row(track)
+                .is_some_and(|row| row.uv_shift.iter().any(Option::is_some))
+        });
+        if !written && retained_uv_shift.is_empty() {
+            return;
+        }
+        for track in 0..pose.len() {
+            let name = pose.raw_name(track);
+            let occurrence = (0..track)
+                .filter(|earlier| pose.raw_name(*earlier) == name)
+                .count();
+            let Some(row) = pose.row_mut(track) else {
+                continue;
+            };
+            let entry = retained_uv_shift
+                .iter()
+                .position(|(held, count, _)| *held == name && *count == occurrence);
+            let lanes = match entry {
+                Some(index) => &mut retained_uv_shift[index].2,
+                None if row.uv_shift.iter().any(Option::is_some) => {
+                    retained_uv_shift.push((name, occurrence, [None; 4]));
+                    &mut retained_uv_shift.last_mut().unwrap().2
+                }
+                None => continue,
+            };
+            for (held, value) in lanes.iter_mut().zip(row.uv_shift.iter_mut()) {
+                match value {
+                    Some(value) => *held = Some(*value),
+                    None => *value = *held,
+                }
+            }
+        }
     }
 
     pub(crate) fn attach_shared_model_sub_animation(
@@ -4191,8 +4257,11 @@ impl AnimationDriver {
         } else {
             30
         };
+        // StartingProcess2BD38C..2BD3A8 takes m_now from the running clip
+        // whatever its slot; SetAnimationToMotionSwitch2BCC78..2BCCBC keeps
+        // it only when both its real index and slot match the next request.
+        let same_slot = running.is_some_and(|block| block.slot == resolution.slot);
         let (now, now_group) = running
-            .filter(|block| block.slot == resolution.slot)
             .map(|block| ((block.index % stride) as u8, (block.index / stride) as u8))
             .unwrap_or((0, 0));
         let Some(file) = file else {
@@ -4261,6 +4330,7 @@ impl AnimationDriver {
             });
             if hold
                 || (!finished
+                    && same_slot
                     && plan.row.start_motion == now
                     && plan.group == now_group
                     && plan.row.blend_flags & 8 == 0)
@@ -4299,7 +4369,7 @@ impl AnimationDriver {
             };
             value
         };
-        let plan = crate::complement::field_locomotion_plan(
+        let plan = crate::complement::field_locomotion_plan_on_slot(
             now,
             now_group,
             resolution.motion,
@@ -4308,6 +4378,7 @@ impl AnimationDriver {
             presence,
             next_presence,
             finished,
+            same_slot,
         );
         // MakeNext2BD200..2BD28C permits the crossing between walking group
         // families3/4 for one check. Missing start2BC890..2BC95C owns two checks.

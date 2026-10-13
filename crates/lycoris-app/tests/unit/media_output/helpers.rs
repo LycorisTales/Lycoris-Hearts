@@ -19,6 +19,7 @@ impl MediaOutput {
                 core: Mutex::new(core),
                 selector: AtomicU64::new(SELECTOR_NONE),
                 next_event_token: AtomicU64::new(1),
+                menu: Mutex::new(None),
             }),
         }
     }

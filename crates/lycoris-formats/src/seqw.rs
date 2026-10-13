@@ -417,6 +417,11 @@ impl SequenceRecord {
     pub fn gate_is_delta(&self) -> bool {
         self.gate_mode == 1
     }
+    /// A zero relative offset names no stream: `Csd_` PlaySe 0x004DC4 leaves
+    /// the track pointer null, so the interpreter never reads it.
+    pub fn track_absent(&self, index: usize) -> bool {
+        self.track_offsets.get(index) == Some(&(self.offset + 0x0c))
+    }
 }
 
 /// One decoded event of one track. `offset`/`size` bound the exact stored bytes

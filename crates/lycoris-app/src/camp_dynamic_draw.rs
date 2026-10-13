@@ -71,6 +71,7 @@ pub struct CampDynamicPage {
     faces: FaceIcons,
     skills: CampSkillMessages,
     thresholds: Vec<i32>,
+    queer_icons: QueerIcons,
 }
 
 impl CampDynamicPage {
@@ -79,6 +80,7 @@ impl CampDynamicPage {
             faces: FaceIcons::load(source)?,
             skills: CampSkillMessages::load(source, build)?,
             thresholds: load_experience_thresholds(source)?,
+            queer_icons: QueerIcons::load(source)?,
         })
     }
 
@@ -95,6 +97,124 @@ impl CampDynamicPage {
         };
         i64::from(threshold.wrapping_sub(card.total_experience))
     }
+}
+
+/// `ICampInformation::GetQueerIconInfo` 0x326070 copies the 0x84-byte
+/// QUEERICONINFO table at resident step0_00 0x351510: rows of
+/// `{u32 state, u16 u, u16 v, u32 rgb}` ended by state -1. The camp step2_00
+/// windows keep this base table (only Results step2_01 overrides it).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct QueerIcons(Vec<(u32, [u16; 2], u32)>);
+
+impl QueerIcons {
+    pub(crate) fn load(source: &dyn AssetSource) -> io::Result<Self> {
+        const LIMIT: usize = 16 * 1024 * 1024;
+        const BASE: u32 = 0x1a2380;
+        const TABLE: u32 = 0x351510;
+        let invalid =
+            |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_owned());
+        let size = source.size(DiskIndex(2))?;
+        if size > LIMIT as u64 {
+            return Err(invalid("camp resident overlay read budget exceeded"));
+        }
+        let bytes = source.read_range(DiskIndex(2), 0, size)?;
+        let decoded;
+        let overlay = if matches!(bytes.get(..3), Some(b"SLZ" | b"SLE")) {
+            let mut blocks = lycoris_formats::slz::decode_chain(&bytes, LIMIT, 1)?;
+            if blocks.len() != 1 {
+                return Err(invalid("camp resident overlay is not a single block"));
+            }
+            decoded = blocks.remove(0);
+            &decoded[..]
+        } else {
+            &bytes[..]
+        };
+        let word = |offset: usize| -> io::Result<u32> {
+            overlay
+                .get(offset..offset + 4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .ok_or_else(|| invalid("camp resident overlay header truncated"))
+        };
+        if word(0)? != 0 || word(4)? != 1 || word(8)? != BASE {
+            return Err(invalid(
+                "camp resident overlay is not the qualified USA layout",
+            ));
+        }
+        let text_end = 0x40usize.saturating_add(word(12)? as usize);
+        let data_end = text_end.saturating_add(word(16)? as usize);
+        let start = (TABLE - BASE) as usize;
+        if start < text_end || start + 0x84 > data_end || data_end > overlay.len() {
+            return Err(invalid(
+                "camp QUEERICONINFO lies outside native data segment",
+            ));
+        }
+        let mut rows = Vec::new();
+        for record in overlay[start..start + 0x84].chunks_exact(12) {
+            let state = u32::from_le_bytes([record[0], record[1], record[2], record[3]]);
+            if state == u32::MAX {
+                break;
+            }
+            rows.push((
+                state,
+                [
+                    u16::from_le_bytes([record[4], record[5]]),
+                    u16::from_le_bytes([record[6], record[7]]),
+                ],
+                u32::from_le_bytes([record[8], record[9], record[10], record[11]]),
+            ));
+        }
+        Ok(Self(rows))
+    }
+
+    fn find(&self, state: u8) -> Option<([u16; 2], u32)> {
+        self.0
+            .iter()
+            .find(|(id, _, _)| *id == u32::from(state))
+            .map(|(_, uv, rgb)| (*uv, *rgb))
+    }
+}
+
+/// `CCampObject::SetQueerIcon` 0x3256C0: state 0 or an unlisted state keeps
+/// the object hidden; a listed state shows it with the row's source U/V and
+/// `(authored alpha) | rgb`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_queer_icon(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page11: &paf::TexturePageImage,
+    icons: &QueerIcons,
+    plate: &paf::Paf,
+    index: usize,
+    anchor: [i16; 2],
+    state: u8,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    if state == 0 {
+        return Ok(0);
+    }
+    let Some((uv, rgb)) = icons.find(state) else {
+        return Ok(0);
+    };
+    let alpha = plate
+        .evaluate(0.0, [0, 0])
+        .primitives
+        .get(index)
+        .and_then(|primitive| primitive.colours)
+        .map_or(0, |colours| colours[0] & 0xff00_0000);
+    draw_source_object_with_uv(
+        items,
+        images,
+        page11,
+        plate,
+        index,
+        anchor,
+        None,
+        Some(alpha | rgb),
+        Some(uv),
+        sequence,
+        diagnostics,
+    )
 }
 
 pub(crate) struct CampSkillMessages {
@@ -301,6 +421,35 @@ pub(crate) fn draw_source_object(
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<usize> {
+    draw_source_object_with_uv(
+        items,
+        images,
+        page11,
+        plate,
+        index,
+        anchor,
+        scale_x,
+        colour,
+        None,
+        sequence,
+        diagnostics,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_source_object_with_uv(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page11: &paf::TexturePageImage,
+    plate: &paf::Paf,
+    index: usize,
+    anchor: [i16; 2],
+    scale_x: Option<f32>,
+    colour: Option<u32>,
+    source_uv: Option<[u16; 2]>,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
     let evaluated = plate.evaluate(0.0, [0, 0]);
     let Some(primitive) = evaluated.primitives.get(index) else {
         return Ok(0);
@@ -357,6 +506,7 @@ pub(crate) fn draw_source_object(
             })
         }),
         corner_colours: colour.map(|c| [c; 4]),
+        source_uv,
         ..Default::default()
     };
     let draw = paf_draw::SequenceDraw {
@@ -696,6 +846,22 @@ pub fn draw_card(
         diagnostics,
     )?;
     widen_native_primitive(&mut items[start..], mode, plate, 3);
+    // CCampCharaStatusWindow::Update 0x40D8D4..E4: object 6 (index 5)
+    // shows CPersonalData+0x54 through SetQueerIcon.
+    let start = items.len();
+    draw_queer_icon(
+        items,
+        images,
+        page11,
+        &assets.queer_icons,
+        plate,
+        5,
+        anchor,
+        card.ailment,
+        sequence,
+        diagnostics,
+    )?;
+    widen_native_primitive(&mut items[start..], mode, plate, 5);
     let prims = primitives(plate);
     if let Some(level) = prims.get(8) {
         let start = items.len();

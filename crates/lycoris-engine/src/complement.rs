@@ -1197,6 +1197,33 @@ pub fn field_locomotion_plan(
     next_presence: u8,
     finished: bool,
 ) -> Option<FieldMotionPlan> {
+    field_locomotion_plan_on_slot(
+        now,
+        now_group,
+        wanted,
+        group,
+        flags,
+        current_presence,
+        next_presence,
+        finished,
+        true,
+    )
+}
+
+/// `same_slot`: the running clip plays from the request's slot. Only then
+/// does an unchanged real index keep it (SetAnimationToMotionSwitch2BCC78).
+#[allow(clippy::too_many_arguments)]
+pub fn field_locomotion_plan_on_slot(
+    now: u8,
+    now_group: u8,
+    wanted: u8,
+    group: u8,
+    flags: u8,
+    current_presence: u8,
+    next_presence: u8,
+    finished: bool,
+    same_slot: bool,
+) -> Option<FieldMotionPlan> {
     if finished {
         return field_finished_plan(now, now_group, next_presence);
     }
@@ -1228,7 +1255,12 @@ pub fn field_locomotion_plan(
     }
     let FieldMotionPlan { row, group } =
         field_stop_presence_plan(FieldMotionPlan { row, group }, now_group, current_presence);
-    if row.start_motion == now && group == now_group && flags & 1 == 0 && row.blend_flags & 8 == 0 {
+    if same_slot
+        && row.start_motion == now
+        && group == now_group
+        && flags & 1 == 0
+        && row.blend_flags & 8 == 0
+    {
         return None;
     }
     Some(FieldMotionPlan { row, group })

@@ -115,26 +115,36 @@ fn camp_idle_listener_shows_ctrl_info_after_300_frames_and_hides_on_input() {
 }
 
 #[test]
-fn camp_waits_for_real_task_and_fade_status_then_restores() {
+fn camp_saves_hero_only_with_live_field_task_then_restores() {
+    // A battle Camp has no live field task: no hero save, same progression.
+    let mut app = ApplicationTasks::default();
+    let mut battle = GameMode::default();
+    assert_eq!(battle.request(3, &mut app, Some(0)), ModeRequest::Accepted);
+    let battle_input = ModeInputs {
+        task_2_ready: 0,
+        task_3_ready: 0,
+        fade_running: true,
+    };
+    assert_eq!(
+        battle.advance(battle_input),
+        vec![ModeEffect::SaveAndHalt, ModeEffect::BeginCamp]
+    );
+    assert_eq!(battle.stage, 2);
+
     let mut app = ApplicationTasks::default();
     app.flags_176 = 0x20;
     let mut mode = GameMode::default();
     assert_eq!(mode.request(3, &mut app, Some(0)), ModeRequest::Accepted);
     assert_eq!(app.flags_176 & 0x20, 0);
     let mut input = ModeInputs {
-        task_2_ready: 2,
+        task_2_ready: 4,
         task_3_ready: 0,
         fade_running: true,
     };
     assert_eq!(
         mode.advance(input),
-        vec![ModeEffect::SaveAndHalt, ModeEffect::BeginCamp]
-    );
-    assert_eq!(mode.stage, 1);
-    input.task_2_ready = 4;
-    assert_eq!(
-        mode.advance(input),
         vec![
+            ModeEffect::SaveAndHalt,
             ModeEffect::BeginCamp,
             ModeEffect::StopMapNameAndLoadCampAssets
         ]

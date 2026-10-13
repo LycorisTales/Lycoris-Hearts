@@ -96,6 +96,9 @@ pub struct PrimitiveOverride {
     /// Added to `prim+0x18`, the source `U0` — which slides the sampling
     /// window along the 2-D page without changing its size.
     pub source_u_shift: i16,
+    /// Owner-written source `U0`/`V0` (`prim+0x18`/`+0x1A`), e.g.
+    /// `CCampObject::SetQueerIcon` 0x3256C0. Applied before the U shift.
+    pub source_uv: Option<[u16; 2]>,
 
     pub page: Option<PageRef>,
 
@@ -149,6 +152,9 @@ pub fn sequence_items_with(
                 position[0].wrapping_add(over.translate[0]),
                 position[1].wrapping_add(over.translate[1]),
             ]);
+        }
+        if let Some(uv) = over.source_uv {
+            primitive.source_uv = Some(uv);
         }
         if over.source_u_shift != 0
             && let Some(uv) = primitive.source_uv

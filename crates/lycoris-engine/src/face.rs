@@ -459,6 +459,11 @@ impl FaceControl {
         }
     }
 
+    /// USA `CTalk::Process` 2EB438: the unvoiced-speaker lip bit.
+    pub fn set_lip_active(&mut self) {
+        self.flags |= FLAG_LIP_ACTIVE;
+    }
+
     pub fn attach_voice(&mut self, handle: u32) {
         self.flags = (self.flags & !FLAG_VOICE_DRIVEN) | FLAG_VOICE_DRIVEN;
         self.voice_handle = handle;
@@ -986,6 +991,25 @@ pub struct FacePublication {
 }
 
 impl FacePublication {
+    /// The face row an actor's morph objects render with. A clone owns no
+    /// morph modifier of its own: `CPolygonObject::Clone` (0x0020A380) hooks
+    /// the clone's polygon object onto the source's `CModifierManager`
+    /// (`NewHook(src+0x5A4, clone)` at 0x0020A53C, `clone+0x818 = src`) after
+    /// `CCharacter::CreateClone` (0x0028A500) put the source handler's
+    /// modifiers in status 2 (`SetModifierStatus` 0x00311E50). The
+    /// `CMorphModifier` values the source's `CFaceMorphChannel::Process`
+    /// (0x002B07F4) writes are therefore what the clone, e.g. a talk
+    /// bust-up, draws.
+    #[must_use]
+    pub fn for_actor(
+        &self,
+        actor: ActorId,
+        clone_of: Option<ActorId>,
+    ) -> Option<&FacePresentation> {
+        let owner = clone_of.unwrap_or(actor);
+        self.actors.iter().find(|row| row.actor == owner)
+    }
+
     pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
         word(self.actors.len() as u32);
         for actor in &self.actors {

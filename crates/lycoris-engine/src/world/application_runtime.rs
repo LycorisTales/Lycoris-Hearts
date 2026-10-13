@@ -1034,6 +1034,20 @@ impl World {
         if self.map.displayed.is_some() {
             self.application.flags_176 |= 0x08;
         }
+        // USA step1_01 CGame::Step1 state2 (384D18..384D28) sets cfg+3 bit4,
+        // the world-clock enable, on every field start. A normal save made
+        // under PushRadiTimeEnable(1) (Camp/script environment) stores it
+        // clear; the load path must reopen it exactly as the battle return.
+        if let Some(seed) = self.session_seed.as_mut()
+            && seed
+                .state
+                .config
+                .update_application_flag_byte(3, 0x10, 0x10)
+                .is_err()
+        {
+            return false;
+        }
+        self.map.world_clock.enabled = true;
         self.application.request_talk_primitive();
         self.messages
             .windows
@@ -1216,10 +1230,8 @@ impl World {
             }
         }
         let mut effects = self.game_mode.advance(ModeInputs {
-            // GMCP_Battle owns process4 while field owns process2.
-            task_2_ready: self
-                .application
-                .task_readiness(if self.battle.active() { 4 } else { 2 }),
+            // ProcessTaskReady(2) is the field task even from a battle Camp.
+            task_2_ready: self.application.task_readiness(2),
             task_3_ready: self.application.task_readiness(3),
             fade_running,
         });

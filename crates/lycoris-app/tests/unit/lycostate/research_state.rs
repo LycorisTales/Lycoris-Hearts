@@ -30,6 +30,9 @@ pub(crate) fn open_source_state(
     if let Some(path) = std::env::var_os("LYCORIS_RESEARCH_VOICE_SOURCE") {
         request.primary_voice_source = Some(PathBuf::from(path));
     }
+    if let Some(path) = std::env::var_os("LYCORIS_RESEARCH_VOICE_SOURCE_2") {
+        request.voice_source_2 = Some(PathBuf::from(path));
+    }
     request.accuracy_preview = true;
     let (mut session, _) = start_session(&request, || false)?;
     session.install_replay_transcript(state.transcript()?)?;

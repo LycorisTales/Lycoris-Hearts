@@ -100,20 +100,25 @@ pub fn reflect_sprite_shift(
 
 #[must_use]
 pub fn change_center_shift(page: &super::layout::LaidPage, align_x: i32, object_width: f32) -> i32 {
-    let Some([first_x, _]) = first_glyph_sprite(page) else {
-        return 0;
-    };
-    let Some(last) = page
+    object_slack(page, align_x, object_width).map_or(0, |slack| slack >> 1)
+}
+
+/// ChangeRight324BB0: ChangeCenter's measurement without the halving.
+#[must_use]
+pub fn change_right_shift(page: &super::layout::LaidPage, align_x: i32, object_width: f32) -> i32 {
+    object_slack(page, align_x, object_width).unwrap_or(0)
+}
+
+fn object_slack(page: &super::layout::LaidPage, align_x: i32, object_width: f32) -> Option<i32> {
+    let [first_x, _] = first_glyph_sprite(page)?;
+    let last = page
         .lines
         .iter()
         .flat_map(|line| line.glyphs.iter())
         .filter(|glyph| glyph.kind == super::layout::DrawKind::Glyph)
-        .max_by_key(|glyph| glyph.x)
-    else {
-        return 0;
-    };
+        .max_by_key(|glyph| glyph.x)?;
     let right = align_x + (last.x - first_x) + super::layout::glyph_box(last.dimensions)[0];
-    (object_width as i32 - right) >> 1
+    Some(object_width as i32 - right)
 }
 
 pub fn change_lines_pitch(page: &mut super::layout::LaidPage, pitch: i32) {

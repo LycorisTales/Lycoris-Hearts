@@ -137,10 +137,19 @@ impl SoundLane {
         secondary: bool,
         deferred: &[DeferredPlay],
     ) -> io::Result<()> {
-        let secondary_bytes = secondary.then_some(admission.alternate.as_ref()).flatten();
-        // A missing secondary-only line remains silent. It never falls back
-        // to the primary spoken language. Ordinary SE shares original banks.
-        if secondary && admission.kind == 3 && secondary_bytes.is_none() {
+        let alternate = secondary.then_some(admission.alternate.as_ref()).flatten();
+        // A whole spoken container (battle voice, file vocal, dialogue) or the
+        // classified vocal programs of an event bank (non-empty `programs`).
+        let secondary_bytes = alternate.filter(|value| value.programs.is_empty());
+        let secondary_vocal = alternate.filter(|value| !value.programs.is_empty());
+        // A missing secondary-only file vocal or line remains silent. It never
+        // falls back to the primary spoken language. Ordinary SE shares
+        // original banks.
+        if secondary
+            && admission.slot < 0
+            && matches!(admission.kind, 1..=3)
+            && secondary_bytes.is_none()
+        {
             return Ok(());
         }
         let bytes =
@@ -172,7 +181,12 @@ impl SoundLane {
             format!("native:{}/{}", admission.kind, admission.alias),
             bytes,
         )?;
-        if let Some(vocal) = &admission.vocal {
+        let vocal = if secondary_bytes.is_some() {
+            None
+        } else {
+            secondary_vocal.or(admission.vocal.as_ref())
+        };
+        if let Some(vocal) = vocal {
             let other = SeBank::load_shared(
                 admission.slot,
                 "selected native vocals",

@@ -426,17 +426,39 @@ impl World {
                     value,
                     immediate,
                 } => {
+                    // SetPaletteMorph3B5190: PlayPaletteMorphAnimWithChild(0,
+                    // index, 0|30, current, value, NULL). A model whose
+                    // texture modifiers own its palettes takes the same
+                    // per-node rates as a script's unnamed palette play.
+                    let duration = if immediate { 0.0 } else { 30.0 };
+                    let mut owned = Vec::new();
                     for id in self.battle_ailment_children(actor) {
-                        if let Some(child) = self.actors.get_mut(id) {
-                            child.auto_rate.play_palette_morph(
-                                0,
-                                index,
-                                if immediate { 0.0 } else { 30.0 },
-                                None,
-                                value,
-                            );
+                        crate::animation_driver::AnimationDriver::prepare_colour_model(
+                            &mut self.actors,
+                            assets,
+                            id,
+                        )?;
+                        let Some(child) = self.actors.get_mut(id) else {
+                            continue;
+                        };
+                        if child.animation.texture_modifiers.installed() {
+                            owned.push(id);
+                        } else {
+                            child
+                                .auto_rate
+                                .play_palette_morph(0, index, duration, None, value);
                         }
                     }
+                    self.play_palette_morph_targets(
+                        assets,
+                        &owned,
+                        &crate::commands::actor_semantics::NodeName::None,
+                        0,
+                        index,
+                        duration,
+                        None,
+                        value,
+                    )?;
                 }
                 AilmentOp::OwnerFreeze {
                     enabled,

@@ -1444,15 +1444,14 @@ pub struct VoiceChannel<'a> {
 impl VoiceChannel<'_> {
     fn publish(&mut self, kind: AudioRequestKind) {
         let order = self.requests.len();
-        if let AudioRequestKind::Voice {
-            alias, key, params, ..
-        } = kind
-            && let Some(owner) = self
-                .state
-                .native_bgm
-                .as_mut()
-                .filter(|owner| owner.has_native_sound())
-        {
+        if let AudioRequestKind::SeStop { key, mask, fade } = kind {
+            self.state.spatial.stop(key, mask, fade, self.tick);
+        }
+        // Every dialogue request reaches the native sound owner, exactly as
+        // `World::push_audio_request` routes script requests. In particular
+        // `_CbSentence` / `RmfExit` StopTypeSe(2, 6) must cut the previous
+        // page's voice row (USA 2F1C8C, 2DE1F0); the record alone does not.
+        if let Some(owner) = self.state.native_bgm.as_mut() {
             let result = u32::try_from(order)
                 .ok()
                 .filter(|order| *order < u32::MAX)
@@ -1465,16 +1464,8 @@ impl VoiceChannel<'_> {
                 .ok_or_else(|| "native voice producer identity overflow".to_owned())
                 .and_then(|(order, serial)| {
                     owner
-                        .request_se(
-                            crate::native_sound::NativeSePlay {
-                                bank: -1,
-                                id: alias,
-                                packed: key,
-                                positional: false,
-                                spatial: None,
-                                params,
-                                reverb: 0,
-                            },
+                        .request_audio(
+                            &kind,
                             crate::bgm_control::BgmOrigin {
                                 session: 1,
                                 tick: self.tick,
@@ -1482,7 +1473,6 @@ impl VoiceChannel<'_> {
                                 serial,
                             },
                         )
-                        .map(|_| ())
                         .map_err(|error| error.to_string())
                 });
             if let Err(error) = result {

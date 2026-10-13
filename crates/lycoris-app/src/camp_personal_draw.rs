@@ -92,6 +92,7 @@ pub struct CampPersonalPage {
     command_detail: [paf::Paf; 3],
     command_detail_alias: i16,
     thresholds: Vec<i32>,
+    queer_icons: camp_dynamic_draw::QueerIcons,
     technique_archive: TechniqueArchive,
     build: GameBuild,
 }
@@ -264,6 +265,7 @@ impl CampPersonalPage {
             },
             command_drop: member(298)?,
             thresholds: camp_dynamic_draw::load_experience_thresholds(source)?,
+            queer_icons: camp_dynamic_draw::QueerIcons::load(source)?,
             technique_archive: TechniqueArchive::load(source)?,
             build,
         })
@@ -1518,6 +1520,22 @@ pub fn draw(
         diagnostics,
     )?;
     camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &plate, 12);
+    // CCampPersonalStatus::Update 0x40239C..4023AC: object 4 (index 3)
+    // shows CPersonalData+0x54 through SetQueerIcon.
+    let start = items.len();
+    camp_dynamic_draw::draw_queer_icon(
+        items,
+        images,
+        page11,
+        &page.queer_icons,
+        &plate,
+        3,
+        [0, 0],
+        facts.ailment,
+        &mut sequence,
+        diagnostics,
+    )?;
+    camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &plate, 3);
     let hp_start = items.len();
     draw_personal_number(
         items,

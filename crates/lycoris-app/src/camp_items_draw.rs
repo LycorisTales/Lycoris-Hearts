@@ -1194,6 +1194,33 @@ fn draw_item_use(
                 diagnostics,
             )?;
             let name_anchor = [anchor[0].wrapping_add(child.enemy_alias(wide)), anchor[1]];
+            // EnemyStatus Update40CCC4..40CD54 writes object4 (SetCharaName,
+            // or camp message for all) and then calls its ChangeRight.
+            let Some(name_object) = item_window_draw::primitives(&plate).get(3).copied() else {
+                continue;
+            };
+            let style = item_window_draw::camp_text_style(name_object.scale);
+            let metrics = SpacingTable::new(font);
+            let words = source.chara_names.words(target.character as u16);
+            let laid = if child.all {
+                source
+                    .label(19)
+                    .map(|bytes| MessagePacket::parse(0, bytes, style, MAX_TOKENS))
+                    .transpose()?
+                    .map(|packet| packet.simple_page_with_style([0, 0], style, &metrics))
+            } else if words.is_empty() {
+                None
+            } else {
+                Some(item_window_draw::lay_words(&words, style, &metrics)?)
+            };
+            let shift = laid.as_ref().map_or(0, |laid| {
+                lycoris_engine::message::camp_windows::change_right_shift(
+                    laid,
+                    lycoris_engine::message::camp_windows::MSG_ALIGN_OFFSET_X,
+                    f32::from(name_object.size[0]) * name_object.scale[0],
+                )
+            });
+            let start = items.len();
             if child.all {
                 draw_packet(
                     items,
@@ -1201,12 +1228,13 @@ fn draw_item_use(
                     font,
                     raster,
                     &plate,
-                    3,
+                    4,
                     source.label(19),
                     source.label_tiles(),
                     name_anchor,
                     0xC51A_E019,
-                    mode,
+                    // Widened below, after the native ChangeRight shift.
+                    DisplayMode::FourThree,
                     None,
                     sequence,
                     diagnostics,
@@ -1220,12 +1248,16 @@ fn draw_item_use(
                     &plate,
                     3,
                     name_anchor,
-                    &source.chara_names.words(target.character as u16),
+                    &words,
                     0xC51A_E000 + u64::from(target.character),
                     sequence,
                     diagnostics,
                 )?;
             }
+            for glyph in &mut items[start..] {
+                glyph.rect[0] += f64::from(shift);
+            }
+            camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &plate, 3);
             continue;
         }
         let facts = card

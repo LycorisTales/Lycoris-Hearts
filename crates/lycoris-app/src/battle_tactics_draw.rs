@@ -203,8 +203,32 @@ impl Draw<'_, '_> {
         )
     }
     fn raw(&mut self, menu: &TacticsMenuFrame, object: usize, bytes: &[u8]) -> io::Result<()> {
+        self.raw_aligned(menu, object, bytes, false)
+    }
+    fn raw_aligned(
+        &mut self,
+        menu: &TacticsMenuFrame,
+        object: usize,
+        bytes: &[u8],
+        centre: bool,
+    ) -> io::Result<()> {
         let words = sjis_words(self.font, bytes)?;
-        self.words(menu, object, &words, None, false)
+        self.words(menu, object, &words, None, centre)
+    }
+    /// CCampMsgObject::SetLinkNameMsg3234F0: links 1..=10 show packet id-1;
+    /// any other id clears the object.
+    fn link_name(
+        &mut self,
+        menu: &TacticsMenuFrame,
+        object: usize,
+        member: u16,
+        id: i32,
+        colour: Option<u32>,
+    ) -> io::Result<()> {
+        let Some(packet) = u16::try_from(id).ok().filter(|id| (1..=10).contains(id)) else {
+            return Ok(());
+        };
+        self.packet(menu, object, member, packet - 1, colour, None, true)
     }
     fn number(
         &mut self,
@@ -454,8 +478,14 @@ impl Draw<'_, '_> {
                 for slot in 0..4 {
                     let object = native_word(&menu.native, 0x3f2ed0 + 4 * slot as u32)? as usize;
                     let id = menu.shortcuts[slot];
+                    // QuickMenu Update3EA620 ends every slot with ChangeCenter.
                     if id == -1 {
-                        self.raw(menu, object, native_string(&menu.native, 0x3f3d60, 8)?)?;
+                        self.raw_aligned(
+                            menu,
+                            object,
+                            native_string(&menu.native, 0x3f3d60, 8)?,
+                            true,
+                        )?;
                     } else {
                         let wanted = if id == menu.active_formation { 0 } else { id };
                         let allowed = usize::try_from(wanted)
@@ -465,19 +495,9 @@ impl Draw<'_, '_> {
                             .unwrap_or(false);
                         let colour = (!allowed).then_some(0x8046_4646);
                         if id == menu.active_formation {
-                            self.packet(menu, object, 5, 13, colour, None, false)?;
+                            self.packet(menu, object, 5, 13, colour, None, true)?;
                         } else {
-                            self.packet(
-                                menu,
-                                object,
-                                6,
-                                u16::try_from(id).map_err(|_| {
-                                    invalid("battle shortcut id exceeds native halfword")
-                                })?,
-                                colour,
-                                None,
-                                false,
-                            )?;
+                            self.link_name(menu, object, 6, id, colour)?;
                         }
                     }
                 }
@@ -527,16 +547,18 @@ impl Draw<'_, '_> {
                     );
                     self.words(menu, 2, &words, None, true)?;
                 }
-                2 | 3 => self.packet(
+                2 => self.packet(
                     menu,
                     2,
-                    if menu.announce_kind == 2 { 2 } else { 6 },
+                    2,
                     u16::try_from(menu.announce_id)
                         .map_err(|_| invalid("battle announcement index invalid"))?,
                     None,
                     None,
                     true,
                 )?,
+                // AnnounceDataDisp Update3EABB8 names a link via SetLinkNameMsg.
+                3 => self.link_name(menu, 2, 6, menu.announce_id, None)?,
                 _ => {}
             },
             TacticsPanel::ItemInfo => {

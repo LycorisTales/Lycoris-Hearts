@@ -3487,11 +3487,7 @@ impl Picture {
                         });
                     }
 
-                    let face = snapshot
-                        .face
-                        .actors
-                        .iter()
-                        .find(|row| row.actor == actor.id);
+                    let face = snapshot.face.for_actor(actor.id, actor.clone_of);
                     let posed = match apply_pose(
                         &bytes,
                         published,

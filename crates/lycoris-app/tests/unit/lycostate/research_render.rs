@@ -724,7 +724,34 @@ fn source_scene_captures(fresh: bool) -> io::Result<()> {
     } else {
         Value::Null
     };
-    if ticks.last().copied().unwrap() > target {
+    // Research-only continuation past the saved tick: "tick:mask,..." pad
+    // rows (held mask from that tick on), sticks centred.
+    let extend: Option<Vec<(u64, u16)>> = std::env::var("LYCORIS_RESEARCH_EXTEND_PAD")
+        .ok()
+        .map(|value| {
+            value
+                .split(',')
+                .map(|row| {
+                    let (tick, mask) = row
+                        .split_once(':')
+                        .ok_or_else(|| invalid("extend pad row needs tick:mask"))?;
+                    let mask = mask.trim();
+                    let mask = match mask.strip_prefix("0x") {
+                        Some(hex) => u16::from_str_radix(hex, 16),
+                        None => mask.parse(),
+                    }
+                    .map_err(|_| invalid("invalid extend pad mask"))?;
+                    Ok((
+                        tick.trim()
+                            .parse()
+                            .map_err(|_| invalid("invalid extend pad tick"))?,
+                        mask,
+                    ))
+                })
+                .collect::<io::Result<_>>()
+        })
+        .transpose()?;
+    if extend.is_none() && ticks.last().copied().unwrap() > target {
         return Err(invalid(
             "requested capture exceeds the original saved input target",
         ));
@@ -818,6 +845,16 @@ fn source_scene_captures(fresh: bool) -> io::Result<()> {
                 .copied()
                 .unwrap_or((0, 0, [128; 4]));
             pad.sample(true, mask, sticks, [0; 12]);
+            session.set_pad_state(pad);
+            session.run().map(|_| ())
+        } else if let Some(rows) = extend.as_ref().filter(|_| session.tick().0 >= target) {
+            let next = session.tick().0 + 1;
+            let mask = rows
+                .iter()
+                .rev()
+                .find(|row| row.0 <= next)
+                .map_or(0, |row| row.1);
+            pad.sample(true, mask, [128; 4], [0; 12]);
             session.set_pad_state(pad);
             session.run().map(|_| ())
         } else {

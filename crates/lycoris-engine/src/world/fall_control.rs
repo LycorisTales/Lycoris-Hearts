@@ -198,6 +198,62 @@ fn apply_move_outcome(actor: &mut Actor, outcome: &crate::movement::TickOutcome)
     }
 }
 impl World {
+    /// USA MoveFly::Process3A7D40..3A7F1C, after the request state runs:
+    /// touching ground (Move+1C) or a falling section 2..6 sets Collision
+    /// attribute bit1 (landscape follow); otherwise the bit is cleared and a
+    /// grounded Fall (section0) changes to hovering section11.
+    pub(super) fn battle_fly_ground_follow(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        touch_ground: bool,
+    ) -> io::Result<()> {
+        let Some(mut candidate) = self.actors.get(id).cloned() else {
+            return Ok(());
+        };
+        let falling = candidate
+            .fall
+            .as_ref()
+            .is_some_and(|fall| (2..=6).contains(&fall.section));
+        let result = (|| -> io::Result<Option<PreparedFallGround>> {
+            let mut context = actor_context(&candidate);
+            let mut queries = QueryLease::new(self, assets, id);
+            if touch_ground || falling {
+                if let Some(c) = &mut context.collision {
+                    c.attribute |= 2;
+                }
+            } else {
+                if let Some(c) = &mut context.collision {
+                    c.attribute &= !2;
+                }
+                if let Some(mut fall) = candidate.fall.take() {
+                    let changed = if fall.section == 0 {
+                        fall.change_section(11, &mut context, &mut queries)
+                    } else {
+                        Ok(())
+                    };
+                    candidate.fall = Some(fall);
+                    changed?;
+                }
+            }
+            apply_context(&mut candidate, &context);
+            Ok(queries.shadow)
+        })();
+        let shadow = match result {
+            Ok(shadow) => shadow,
+            Err(error) => return self.fall_refusal(error),
+        };
+        if let Some(shadow) = shadow {
+            if let Err(error) = shadow.commit(self, id) {
+                return self.fall_refusal(error);
+            }
+        }
+        *self
+            .actors
+            .get_mut(id)
+            .ok_or_else(|| gap("Fly actor incarnation changed before commit"))? = candidate;
+        Ok(())
+    }
     pub fn apply_fall_control(
         &mut self,
         assets: &mut dyn EventAssets,

@@ -45,7 +45,9 @@ pub fn nearest_landscape_point(
         if length == 0.0 {
             continue;
         }
-        let normal = [dz / length, 0.0, -dx / length];
+        // 3CE29C..3CE2FC: (end - start) x (0,1,0), then normalized. The
+        // plane at 3CE3D0 is measured from the iterator's first vertex.
+        let normal = [-dz / length, 0.0, dx / length];
         let from_start = [point[0] - line.start[0], point[2] - line.start[1]];
         let signed = normal[0] * from_start[0] + normal[2] * from_start[1];
         if signed < 0.0 || nearest.is_some_and(|old| signed > old.distance) {

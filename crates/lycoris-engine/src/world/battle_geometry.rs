@@ -900,13 +900,19 @@ impl World {
     ) -> io::Result<[[f32; 4]; 4]> {
         let mut name = [0; crate::animation_driver::TRACK_NAME_BYTES];
         name[..7].copy_from_slice(b"MoveBox");
-        self.actor_node_matrix(assets, leader, &name)?
+        let world = self
+            .actor_node_matrix(assets, leader, &name)?
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
                     "formation leader has no prepared MoveBox hierarchy node",
                 )
-            })
+            })?;
+        // FormationGeometry reads native CMatrix rows (axes in rows 0..2,
+        // translation in row 3); render_world keeps translation in column 3.
+        Ok(std::array::from_fn(|row| {
+            std::array::from_fn(|column| world[column][row])
+        }))
     }
 
     /// Snapshots prepared live collision fields. The existing node-tree cache

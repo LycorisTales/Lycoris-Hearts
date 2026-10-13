@@ -525,7 +525,7 @@ impl World {
                     }
                 }
                 if row.number == 2 {
-                    self.battle_retire_field_task();
+                    self.battle_retire_field_task(assets, interpreter)?;
                 }
                 if row.number == 3 {
                     self.retire_camp_application_task()?;

@@ -745,10 +745,10 @@ impl World {
                     } else {
                         0
                     };
-                self.battle
-                    .progression
-                    .pending_tactics_announcements
-                    .insert(actor, line);
+                // StartTactics3969A0 clears the team's waiting order lines and
+                // calls AddRequest396C30 at once, under the sender's current
+                // prohibit mode (a script may restore prohibition next).
+                self.battle_tactics_announcement(assets, runtime.interpreter(), actor, line)?;
             }
             ActionEffect::CancelTactics => {
                 if let Some(line) = self

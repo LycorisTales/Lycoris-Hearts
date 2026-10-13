@@ -335,6 +335,7 @@ fn actual_usa_link_gpu_capture_from_main_camp_flags() -> io::Result<()> {
                 .and_then(|byte| u8::from_str_radix(byte, 16).ok())
                 .unwrap_or(0),
             leader: slot == 0,
+            ailment: 0,
         });
     }
     let presentation = lycoris_engine::world::camp_presentation::CampPresentation {

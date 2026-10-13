@@ -169,6 +169,7 @@ fn source_personal_status_uses_source_panels_and_live_facts() -> io::Result<()> 
         commands_available: true,
         current_hero: true,
         volty_second_row: None,
+        ailment: 0,
         weapon_level: 0,
         technique_requirements: None,
         name_words: [108, 125, 127, 135, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],

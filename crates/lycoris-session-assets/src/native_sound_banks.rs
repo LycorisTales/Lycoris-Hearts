@@ -102,13 +102,39 @@ impl Cache {
         } else {
             None
         };
-        let alternate = if kind == 3
-            && let Some(path) = secondary
-        {
-            self.read_selected(path, 3, alias)?
-                .map(|body| vocal_bank(body, &[]))
-        } else {
-            None
+        // The recording lane takes the other release for every spoken family
+        // the primary-language route also selects: battle voice banks
+        // (kinds 0/4, LoadBattleVoiceFile slots), PlaySe -2/-3 file vocals
+        // (kinds 1/2), page dialogue (kind 3) and the classified crowd-vocal
+        // programs of the five event banks. Ordinary SE and music stay shared.
+        let alternate = match secondary {
+            Some(path) if spoken => match self.read_selected(path, kind, alias)? {
+                Some(body) => {
+                    if kind != 3 {
+                        let _ = SeBank::load_shared(
+                            slot,
+                            "native secondary vocal validation",
+                            body.clone(),
+                        )?;
+                    }
+                    Some(vocal_bank(body, &[]))
+                }
+                None => None,
+            },
+            Some(path) if kind == 5 && VOCAL_BANKS.contains(&alias) => {
+                match self.read_selected(path, kind, alias)? {
+                    Some(body) => {
+                        let _ = SeBank::load_shared(
+                            slot,
+                            "native secondary event vocal validation",
+                            body.clone(),
+                        )?;
+                        Some(vocal_bank(body, VOCAL_PROGRAMS.as_slice()))
+                    }
+                    None => None,
+                }
+            }
+            _ => None,
         };
         let admission = NativeSoundBankAdmission {
             slot,

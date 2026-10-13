@@ -791,6 +791,9 @@ impl World {
     }
 
     pub fn debug_menu_frame(&self) -> Option<DebugMenuFrame> {
+        if !self.debug_menu_enabled {
+            return None;
+        }
         let live = self.debug_runtime_snapshot();
         let show_processing = self.field_active
             && live.show_processing_status

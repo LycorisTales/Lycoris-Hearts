@@ -1875,3 +1875,32 @@ fn camp_task_only_starts_after_source_artifact_and_run_stage() -> io::Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn field_start_reopens_world_clock_saved_under_pushed_time_enable() -> io::Result<()> {
+    use crate::game_state::{ITEM_PARAMETER_BYTES, SessionSeed};
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    let seed = SessionSeed::blank(
+        GameBuild::Usa,
+        "saved clock enable".into(),
+        vec![0; ITEM_PARAMETER_BYTES].into(),
+    )?;
+    world.install_session_seed(seed.ready().unwrap().clone());
+    let seed = world.session_seed.as_mut().unwrap();
+    seed.state.config.update_application_flag_byte(3, 0x10, 0)?;
+    world.map.world_clock = seed.state.config.world_clock();
+    assert!(!world.map.world_clock.enabled);
+    world.field_active = true;
+    assert!(world.install_field_application_task(TaskArtifact {
+        number: 2,
+        disk: 28,
+        overlay_index: 3,
+        sha256: "field".into(),
+        decoded: vec![1, 2, 3].into()
+    }));
+    // USA CGame::Step1 384D18..28 sets cfg+3 bit4 on every field start.
+    assert!(world.map.world_clock.enabled);
+    let config = &world.session_seed.as_ref().unwrap().state.config;
+    assert!(config.world_clock().enabled);
+    Ok(())
+}

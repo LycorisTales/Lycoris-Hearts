@@ -153,6 +153,9 @@ pub struct CampPersonalPresentation {
     pub technique_requirements: Option<[u16; 11]>,
 
     pub volty_second_row: Option<bool>,
+    /// CPersonalData+0x54; CCampPersonalStatus::Update 0x4023AC shows it
+    /// through SetQueerIcon on object 4.
+    pub ailment: u8,
 }
 
 pub fn admitted_attack_slots(
@@ -295,6 +298,7 @@ impl CampPersonalPresentation {
         fold(u32::from(self.commands_available));
         fold(u32::from(self.current_hero));
         fold(self.volty_second_row.map_or(u32::MAX, u32::from));
+        fold(u32::from(self.ailment));
         fold(u32::from(self.weapon_level));
         match self.technique_requirements {
             Some(row) => row.iter().for_each(|value| fold(u32::from(*value))),
@@ -543,6 +547,7 @@ impl World {
             name_words,
             experience_group: (bytes[0x11] >> 1) & 3,
             total_experience: super::party_i32(bytes, 0x50),
+            ailment: bytes[0x54],
 
             equipment,
             stats,

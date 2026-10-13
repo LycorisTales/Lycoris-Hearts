@@ -1240,6 +1240,7 @@ impl World {
                     battle_halting: halting,
                     pause_timer,
                     ground_height,
+                    leader_target: self.battle.character(leader).and_then(|c| c.target),
                 },
                 runtime.random(),
             )?;

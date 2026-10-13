@@ -10,7 +10,7 @@ use crate::combat::{
     collision::{CollisionKind, RuntimeAttack},
     control::{BattleCameraControl, BattleRotationControl, EscapeControl, PadControl},
     damage::DamageStats,
-    movement::{MovementResult, MovementState},
+    movement::{MovementKind, MovementResult, MovementState},
     parameters::BattleParameters,
     runtime::{BattleEffect, BattleId, BattleReply},
     setup::BattleOrder,
@@ -822,6 +822,11 @@ impl World {
             destination.loader_reload_pending = false;
             destination.loader_status = 1;
         } else if plugin == 0x101 {
+            // Pad Initialize3A44D0 clears its own lock and calls
+            // AttackTarget SetLock(false, true).
+            if fresh {
+                self.battle_release_attack_lock(assets, true)?;
+            }
             self.battle
                 .plugins
                 .get_mut(&id)
@@ -861,6 +866,24 @@ impl World {
             let destination = self.battle.plugins.get_mut(&id).unwrap();
             destination.collision_status = 2;
             destination.collision_model_changed = false;
+        } else if matches!(plugin, 0x501 | 0x502) {
+            // MoveStandard3AA440 / MoveFly3A8800 construct distinct objects:
+            // Fly owns avert350, flying speed10, height200, height speed10.
+            // The port retains one Move slot, so a selection whose class
+            // differs from the retained state is a fresh construction.
+            let kind = if plugin == 0x502 {
+                MovementKind::Flying
+            } else {
+                MovementKind::Ground
+            };
+            let destination = self
+                .battle
+                .plugins
+                .get_mut(&id)
+                .ok_or_else(|| absent("battle plugin actor absent"))?;
+            if fresh || destination.movement.kind != kind {
+                destination.movement = MovementState::new(kind);
+            }
         }
         let destination = self
             .battle
@@ -944,6 +967,29 @@ impl World {
         }
         if matches!(plugin, 0x401 | 0x402) {
             self.battle_retain_parameter(id, plugin)?;
+        }
+        if plugin == 0x101 {
+            // Pad Deactivate3A4410: AttackTarget SetLock(false, false), ease
+            // an active hit-camera scale (+5C) back over 24 frames, then
+            // retire the tactics announce (window 0x15, message 0x3ED).
+            let hit_camera = self
+                .battle
+                .plugins
+                .get(&id)
+                .and_then(|state| state.pad.as_ref())
+                .is_some_and(PadControl::hit_camera_active);
+            self.battle_release_attack_lock(assets, false)?;
+            if hit_camera {
+                use crate::camera_runtime::{MoveFlags, MoveKind};
+                self.camera_system.system.move_camera_etc2(
+                    MoveKind::Scale254,
+                    MoveFlags(2),
+                    -1.0,
+                    1.0,
+                    24.0,
+                );
+            }
+            self.battle_window_message(0x15, 0x3ED)?;
         }
         if plugin == 0x103 {
             // USA Escape::Deactivate3A10A4..3A10C8 clears only this bit;
@@ -4291,6 +4337,12 @@ impl World {
         };
         let candidates = collect_candidates(&self.battle.characters, source, &mut geometry)?;
         for candidate in candidates {
+            // DoProcess3A0638..3A0658 calls the victim Action's vtC0
+            // SetIntersectedPoint and vt190 DoDamage. Base Action's are
+            // no-ops (39F360, 39F5B0 returns -1): only Standard is damaged.
+            if !self.battle_victim_takes_damage(candidate.victim) {
+                continue;
+            }
             self.battle_resolve_hit(
                 assets,
                 interpreter,
@@ -4443,6 +4495,13 @@ impl World {
         Ok(outcome)
     }
 
+    fn battle_victim_takes_damage(&self, victim: ActorId) -> bool {
+        self.battle
+            .plugins
+            .get(&victim)
+            .is_some_and(|plugin| plugin.ids[2] == 0x301)
+    }
+
     /// USA39F040: the selected victim's action owns the direct damage call.
     /// _DoDamage selects attacker APC set12 and the supplied parameter index.
     pub(crate) fn battle_do_damage_for_volty(
@@ -4453,9 +4512,11 @@ impl World {
         victim: ActorId,
         parameter: u8,
     ) -> io::Result<i32> {
+        // Base Action's DoDamageForVolty39F5C0 returns -1 without effect.
         if attacker == victim
             || self.battle.character(attacker).is_none()
             || self.battle.character(victim).is_none()
+            || !self.battle_victim_takes_damage(victim)
         {
             return Ok(-1);
         }
@@ -4586,7 +4647,7 @@ impl World {
                     ..
                 } => {
                     if party_credit {
-                        self.battle.progression.last_party_killer = Some(owner);
+                        self.battle_record_party_killer(owner);
                         self.battle_add_kill_skill_points(owner)?;
                     }
                 }

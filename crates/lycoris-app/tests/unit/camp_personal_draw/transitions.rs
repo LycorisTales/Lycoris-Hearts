@@ -440,6 +440,7 @@ fn source_attack_weapon_armor_and_skill_entry_frames_gpu() -> io::Result<()> {
         skill_known: facts.stats.skill_known,
         face_variant: 0,
         leader: true,
+        ailment: 0,
     };
     let presentation = lycoris_engine::world::camp_presentation::CampPresentation {
         party: [Some(party), None, None, None, None],

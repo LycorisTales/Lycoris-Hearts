@@ -199,3 +199,54 @@ fn character_capture_resolves_current_parent_world_and_rejects_a_missing_model()
     assert_eq!(world.camera_system.system.target(), target);
     Ok(())
 }
+
+#[test]
+fn camera_fade_skips_actors_the_display_manager_does_not_run() -> std::io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let crate::actors::CreateOutcome::Created(id) = world.actors.create(
+        96,
+        0,
+        crate::placement::character_file(96, GameBuild::Usa),
+        0,
+    )?
+    else {
+        panic!("actor");
+    };
+    let eye = [177.0, -150.0, 494.0];
+    {
+        let actor = world.actors.get_mut(id).unwrap();
+        actor.data_attached = true;
+        actor.render.no_render = true;
+        actor.placement.position = crate::placement::Vector3::new(177.0, 0.0, 494.0);
+        actor.camera_walk = Some(crate::character_display::CharacterWalk {
+            height: 191.0,
+            radius: 27.5,
+            half_x: 27.5,
+            half_z: 27.5,
+            kind: 1,
+            centre_x: 0.0,
+            centre_z: 0.0,
+        });
+    }
+    let mut frame = world.camera_system.system.frame(&TickInput::default())?;
+    frame.eye = eye;
+    world.camera_system.frame = Some(frame);
+    // GetPriority291B50 requires +0x0A bit 0 clear: a hidden actor inside the
+    // camera starts no fade that would replay once it is shown again.
+    world.camera_fade_stage(1.0);
+    let actor = world.actors.get(id).unwrap();
+    assert!(!actor.auto_rate.transparency_is_working(2));
+    assert_eq!(actor.camera_fade.value, 1.0);
+
+    world.actors.get_mut(id).unwrap().render.no_render = false;
+    world.camera_fade_stage(1.0);
+    assert!(
+        world
+            .actors
+            .get(id)
+            .unwrap()
+            .auto_rate
+            .transparency_is_working(2)
+    );
+    Ok(())
+}

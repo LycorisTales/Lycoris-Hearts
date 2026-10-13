@@ -101,7 +101,9 @@ fn field_task_retirement_drops_live_return_event_owner() {
     world.field_active = true;
     world.chara_put_manager.prepare(Some(&[0; 12])).unwrap();
     world.chara_put_manager.register();
-    world.battle_retire_field_task();
+    world
+        .battle_retire_field_task(&mut NoSources, &mut interpreter())
+        .unwrap();
     assert!(world.battle.field_boot.is_none());
     assert!(!world.field_active);
     assert!(!world.chara_put_manager.registered());
@@ -141,7 +143,7 @@ fn field_group_manager_registers_at_step0_state1_before_map_and_hero_admission()
     assert!(world.chara_put_manager.registered());
     assert!(world.map.transition.is_none());
     let saved = WorldState::capture(&world);
-    world.battle_retire_field_task();
+    world.battle_retire_field_task(&mut NoSources, &mut interpreter())?;
     saved.restore(&mut world)?;
     assert!(world.chara_put_manager.registered());
     assert_eq!(world.battle.field_boot.unwrap().stage, 2);
@@ -292,5 +294,27 @@ fn field_return_waits_for_animation_reads_but_accepts_ready_four_after_checkpoin
         world.run_battle_field_return(&mut NoSources, &mut interpreter)?;
         assert_eq!(world.battle.field_boot.unwrap().stage, 4);
     }
+    Ok(())
+}
+
+#[test]
+fn field_task_end_clears_person_character_slots_for_reentry() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.field_active = true;
+    let person = world.persons.get_mut(304).unwrap();
+    person.phase = 16;
+    person.reaction = 3;
+    person.percent_bounds = [100, 9000];
+    person.through_state = 130;
+    person.through_ticks = 5;
+    person.includes = [0x0105_0201, 0];
+    world.battle_retire_field_task(&mut NoSources, &mut interpreter())?;
+    // USA EnablePersonManager(false) 283270 -> DeleteCharacterSlot 29C1F0.
+    let person = world.persons.get(304).unwrap();
+    assert_eq!(person.phase, 0);
+    assert_eq!(person.reaction, 0);
+    assert_eq!(person.percent_bounds, [0; 2]);
+    assert_eq!((person.through_state, person.through_ticks), (0, 0));
+    assert_eq!(person.includes, [0x0100_0201, 0]);
     Ok(())
 }

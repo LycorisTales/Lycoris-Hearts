@@ -626,7 +626,7 @@ fn native_binding_image_and_task_lifetime_survive_checkpoint_without_retaining_s
     saved.restore(&mut world)?;
     assert_eq!(world.seeded_digest("native-binding-owner".into()), digest);
     world.battle_transition.preparation.decoded.set_locked(true);
-    world.battle_retire_field_task();
+    world.battle_retire_field_task(&mut crate::world::NoAssets, &mut interpreter())?;
     assert!(world.chara_put.is_empty());
     assert!(!world.chara_put_manager.registered());
     assert!(WorldState::capture(&world).retained_bytes() < retained);

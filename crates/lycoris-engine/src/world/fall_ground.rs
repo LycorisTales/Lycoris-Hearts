@@ -463,12 +463,26 @@ impl PreparedFallGround {
         if segment.is_none() && first != destination.selector() {
             segment = self.source.cross_line(destination.selector(), from, to)?;
         }
-        if segment.is_some() && high & 4 != 0 {
-            // USA272AD8..272E1C uses native atan2/modulo/VU length/sin/cos.
-            // The existing floor helper labels that path SlideUnverified.
-            return Err(gap(
-                "Fall native edge-slide libm/VU precision is unqualified",
-            ));
+        if let Some(segment) = segment.filter(|_| high & 4 != 0) {
+            if let Some(slid) = edge_slide(from, to, &segment)? {
+                // USA272E10..272E5C: GetHeight(slid) owns the 1430 payload.
+                let slid_y = self.get_height(slid)?;
+                let answer = self
+                    .query
+                    .payload
+                    .ok_or_else(|| gap("Fall edge-slide query omitted background1433"))?;
+                if answer.accepted()
+                    && crate::movement::take_height(answer.words_1430_145f[0], high)
+                {
+                    let mut out = slid;
+                    out.0[1] = slid_y.to_bits();
+                    return Ok(FallCross {
+                        out,
+                        accepted: true,
+                        selector: self.query.selector()?,
+                    });
+                }
+            }
         }
         let floor = self.get_height(from)?;
         let mut out = from;
@@ -498,6 +512,79 @@ impl FallQueries for PreparedFallGround {
         self.failed |= result.is_err();
         result
     }
+}
+
+/// CBackGround::GetCrossVector edge slide, USA272AD8..272E0C: rotate the
+/// clipped remainder along the crossed landscape line. `None` is the native
+/// near-perpendicular rejection (branch to the blocked tail at 272E68).
+fn edge_slide(
+    from: NativeQuad,
+    to: NativeQuad,
+    segment: &crate::movement::CrossSegment,
+) -> io::Result<Option<NativeQuad>> {
+    use crate::camera_runtime::r5900::{add, mul, sub};
+    const PI: f32 = f32::from_bits(0x4049_0fdb);
+    const TAU: f32 = f32::from_bits(0x40c9_0fdb);
+    const HALF_PI: f32 = f32::from_bits(0x3fc9_0fdb);
+    const REJECT_LOW: f32 = f32::from_bits(0x3f9c_61aa);
+    const REJECT_HIGH: f32 = f32::from_bits(0x3ff5_be0b);
+    const BIAS: f32 = f32::from_bits(0x3e19_999a);
+    // fmodf(angle, 2pi), then add.s 2pi when negative.
+    let wrap = |angle: f32| {
+        let wrapped = angle % TAU;
+        if wrapped < 0.0 {
+            add(wrapped, TAU)
+        } else {
+            wrapped
+        }
+    };
+    // USA272B10..272BE8 (repeated at 272C58..272D38).
+    let arc = |motion: f32, line: f32| {
+        let (motion, line) = (wrap(motion), wrap(line));
+        let mut delta = sub(line, motion);
+        let mut positive = true;
+        if delta < 0.0 {
+            delta = sub(motion, line);
+            positive = false;
+        }
+        if PI < delta {
+            positive = !positive;
+            delta = sub(TAU, delta);
+        }
+        if positive { delta } else { -delta }
+    };
+    let (from_f, to_f) = (from.to_f32(), to.to_f32());
+    // 2729BC..2729FC: direction operands are FPU sub.s with Y cleared.
+    // atan2f(z, x) is the SDK libm wrapper121678, evaluated in host f32.
+    let motion = sub(to_f[2], from_f[2]).atan2(sub(to_f[0], from_f[0]));
+    let mut line = sub(segment.b[2], segment.a[2]).atan2(sub(segment.b[0], segment.a[0]));
+    let mut turn = arc(motion, line);
+    let magnitude = turn.abs();
+    if REJECT_LOW < magnitude && magnitude < REJECT_HIGH {
+        return Ok(None);
+    }
+    if !(magnitude <= HALF_PI) {
+        line = add(line, PI);
+        turn = arc(motion, line);
+    }
+    line = if turn <= 0.0 {
+        sub(line, BIAS)
+    } else {
+        add(line, BIAS)
+    };
+    // 272D78..272DC8: VU length of (cross - to) with the cross point's Y.
+    let dx = sub(segment.cross[0], to_f[0]);
+    let dy = segment.cross[1];
+    let dz = sub(segment.cross[2], to_f[2]);
+    let distance = add(add(mul(dx, dx), mul(dy, dy)), mul(dz, dz)).sqrt();
+    // precious_cosf1E8F70 / precious_sinf1E9140.
+    let [cosine, sine] = crate::head_look::precious_sincos(line)?;
+    let mut out = from;
+    out.0[0] = add(segment.cross[0], mul(distance, cosine)).to_bits();
+    out.0[2] = add(segment.cross[2], mul(distance, sine)).to_bits();
+    // Y is from.y (272DE8); only XYZ of the result escapes the Fall caller.
+    finite_xyz(out)?;
+    Ok(Some(out))
 }
 
 fn finite_xyz(point: NativeQuad) -> io::Result<()> {

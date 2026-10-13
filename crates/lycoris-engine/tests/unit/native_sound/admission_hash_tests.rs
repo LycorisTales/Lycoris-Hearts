@@ -162,3 +162,22 @@ fn cache_pins_allocations_and_enforces_entry_and_capacity_limits() {
         "eviction releases the proof's Arc"
     );
 }
+
+#[test]
+fn secondary_source_selects_every_spoken_family_and_no_ordinary_se() {
+    for kind in 0..=4 {
+        let mut whole = bank(vec![1, 2, 3, 4]);
+        whole.kind = kind;
+        whole.alternate = Some(vocal(vec![8, 9], &[]));
+        whole.validate().unwrap();
+    }
+    let mut event = bank(vec![1, 2, 3, 4]);
+    event.kind = 5;
+    event.alternate = Some(vocal(vec![8, 9], &[4133]));
+    event.validate().unwrap();
+    event.alternate = Some(vocal(vec![8, 9], &[]));
+    assert!(event.validate().is_err());
+    let mut programs = bank(vec![1, 2, 3, 4]);
+    programs.alternate = Some(vocal(vec![8, 9], &[4133]));
+    assert!(programs.validate().is_err());
+}

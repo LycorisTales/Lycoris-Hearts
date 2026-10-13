@@ -227,6 +227,19 @@ pub type SessionSource = lycoris_session_assets::SourceAssets;
 
 pub const HEADLESS_WINDOW_AUTO_CONFIRM_RUNS: u32 = 0;
 
+/// Launch-wide development menu choice. Library callers and tests keep the
+/// engine's menu; `lycoris-game` clears it unless `--debug-menu` is given.
+static DEBUG_MENU_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_debug_menu_enabled(enabled: bool) {
+    DEBUG_MENU_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[must_use]
+pub fn debug_menu_enabled() -> bool {
+    DEBUG_MENU_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// [`PlaybackPolicy::window_auto_confirm`] for one request.
 ///
 /// `None` — wait for a real button, forever if need be — whenever a player is
@@ -651,6 +664,7 @@ pub fn start_session_with_preparation(
         }
     };
     mark_phase("session-install");
+    session.set_debug_menu_enabled(debug_menu_enabled());
     session.configure_entry_dialogue_mode(request.dialogue_mode)?;
     session.configure_entry_sound_output(request.sound_output)?;
     if let Some(flags) = request.title_resume_flags {

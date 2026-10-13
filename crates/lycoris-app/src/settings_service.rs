@@ -1760,7 +1760,7 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::PreloadTriggerMap => "Viewer event launch only; no game-map effect",
         SettingId::Vibration => "Unavailable in all contexts",
         SettingId::BattleCamera => {
-            "Available from Camp and F1 in an active game with native configuration"
+            "Available from Camp and F1 in an active game, and from New Game for the new configuration"
         }
         _ => "Game and viewer presentation/playback; all native menu callers",
     };

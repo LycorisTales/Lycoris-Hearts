@@ -35,6 +35,7 @@ fn original_usa_camp_next_experience_matches_four_frozen_personal_records() -> i
             skill_known: false,
             face_variant: 0,
             leader: false,
+            ailment: 0,
             name_words: [0; 16],
             experience_group: group,
             total_experience: total,
@@ -126,6 +127,7 @@ fn original_usa_jack_card_uses_live_personal_facts() -> io::Result<()> {
         skill_known: false,
         face_variant: 0,
         leader: false,
+        ailment: 0,
         name_words: [108, 125, 127, 135, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         experience_group: 1,
         total_experience: 548444,
@@ -167,6 +169,14 @@ fn original_usa_jack_card_uses_live_personal_facts() -> io::Result<()> {
         original, changed,
         "HP number and gauge must reflect live HP"
     );
+    // CCampCharaStatusWindow object 6: SetQueerIcon(CPersonalData+0x54).
+    card.ailment = 5;
+    let (poisoned, notes) = render(&card)?;
+    assert!(
+        !notes.iter().any(|note| note.contains("camp-dynamic-slot")),
+        "queer icon must sample the card's own source page: {notes:?}"
+    );
+    assert_eq!(poisoned.len(), changed.len() + 1, "one queer icon quad");
     Ok(())
 }
 

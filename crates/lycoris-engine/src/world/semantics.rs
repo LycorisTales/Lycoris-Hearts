@@ -3686,6 +3686,69 @@ impl World {
         Ok(selected)
     }
 
+    /// PlayPaletteMorphAnim on each target. A colour model publishes per-node
+    /// rates through its texture modifiers; other models keep one whole rate.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn play_palette_morph_targets(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        targets: &[ActorId],
+        name: &actor_semantics::NodeName,
+        flags: u32,
+        index: u32,
+        duration: f32,
+        from: Option<f32>,
+        to: f32,
+    ) -> io::Result<bool> {
+        let selected = self.auto_rate_object_targets(
+            assets,
+            targets,
+            name,
+            flags,
+            crate::commands::actor_requests::AutoRateChannel::PaletteMorph,
+        )?;
+        let mut applied = false;
+        for (target, nodes) in selected {
+            if let Some(actor) = self.actors.get_mut(target) {
+                applied |= nodes.is_some();
+                applied |= match nodes {
+                    Some(nodes) => {
+                        let mut changed = false;
+                        for node in nodes {
+                            let current = super::auto_rate_colour::palette_value(
+                                actor, node, index, self.tick,
+                            )?;
+                            actor
+                                .auto_rate
+                                .sync_node_palette_value(node, index, current);
+                            let wrote = actor.auto_rate.play_palette_morph_nodes(
+                                &[node],
+                                flags,
+                                index,
+                                duration,
+                                from,
+                                to,
+                            );
+                            if wrote && duration <= 0.0 {
+                                let value = actor.auto_rate.named_rate(node).unwrap().value(index);
+                                super::auto_rate_colour::publish_palette(
+                                    actor, node, index, value, self.tick,
+                                )?;
+                            }
+                            changed |= wrote;
+                        }
+                        changed
+                    }
+                    None if matches!(name, actor_semantics::NodeName::None) => actor
+                        .auto_rate
+                        .play_palette_morph(flags, index, duration, from, to),
+                    None => false,
+                };
+            }
+        }
+        Ok(applied)
+    }
+
     /// Reports a qualified native consumer, including its unchanged-value and
     /// empty-selection early-outs. It does not report whether a value changed.
     pub(super) fn apply_auto_rate(
@@ -3716,61 +3779,16 @@ impl World {
                         Some(AutoRateValue::Scalar(value)) => Some(value),
                         _ => None,
                     };
-                    let selected = self.auto_rate_object_targets(
+                    applied |= self.play_palette_morph_targets(
                         assets,
                         &targets,
                         &play.name,
                         play.flags,
-                        play.channel,
+                        index,
+                        play.duration,
+                        from,
+                        to,
                     )?;
-                    for (target, nodes) in selected {
-                        if let Some(actor) = self.actors.get_mut(target) {
-                            applied |= nodes.is_some();
-                            applied |= match nodes {
-                                Some(nodes) => {
-                                    let mut changed = false;
-                                    for node in nodes {
-                                        let current = super::auto_rate_colour::palette_value(
-                                            actor, node, index, self.tick,
-                                        )?;
-                                        actor
-                                            .auto_rate
-                                            .sync_node_palette_value(node, index, current);
-                                        let wrote = actor.auto_rate.play_palette_morph_nodes(
-                                            &[node],
-                                            play.flags,
-                                            index,
-                                            play.duration,
-                                            from,
-                                            to,
-                                        );
-                                        if wrote && play.duration <= 0.0 {
-                                            let value = actor
-                                                .auto_rate
-                                                .named_rate(node)
-                                                .unwrap()
-                                                .value(index);
-                                            super::auto_rate_colour::publish_palette(
-                                                actor, node, index, value, self.tick,
-                                            )?;
-                                        }
-                                        changed |= wrote;
-                                    }
-                                    changed
-                                }
-                                None if matches!(play.name, actor_semantics::NodeName::None) => {
-                                    actor.auto_rate.play_palette_morph(
-                                        play.flags,
-                                        index,
-                                        play.duration,
-                                        from,
-                                        to,
-                                    )
-                                }
-                                None => false,
-                            };
-                        }
-                    }
                 }
                 AutoRateAction::Stop(stop) if stop.channel == AutoRateChannel::PaletteMorph => {
                     let index = stop.mode.filter(|mode| *mode >= 0).map(|mode| mode as u32);

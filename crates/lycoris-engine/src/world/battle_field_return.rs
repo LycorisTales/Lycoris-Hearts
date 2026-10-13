@@ -83,9 +83,15 @@ impl World {
     }
 
     /// TaskEnd removes the field managers while leaving person records alive.
-    pub(crate) fn battle_retire_field_task(&mut self) {
+    pub(crate) fn battle_retire_field_task(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: &mut Interpreter,
+    ) -> io::Result<()> {
         self.retire_field_chara_put_manager();
         self.exit_field_effect_resources();
+        // USA385550 EnablePersonManager(false) follows CFieldEffectManager::Exit.
+        self.release_person_character_slots(assets, interpreter)?;
         self.field_active = false;
         self.battle.field_boot = None;
         self.field_transition = None;
@@ -95,6 +101,7 @@ impl World {
             .set_overlay_running(Overlay::Field, false);
         self.talk_resources.release(1);
         self.talk_resources.release(2);
+        Ok(())
     }
 
     pub(crate) fn run_battle_field_return(

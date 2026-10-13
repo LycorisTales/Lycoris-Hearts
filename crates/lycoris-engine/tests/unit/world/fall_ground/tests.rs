@@ -274,15 +274,59 @@ fn refused_slide_or_late_query_discards_private_groups_and_query_writes() -> io:
                 NativeQuad::from_f32([2.0, 9.0, 8.0, 1.0]),
             )
             .unwrap_err();
-        assert!(error.to_string().contains(if slide {
-            "edge-slide"
-        } else {
-            "refused height"
-        }));
+        // The slide branch reaches its slid-point GetHeight before refusing.
+        assert!(error.to_string().contains("refused height"));
         assert!(query.commit(&mut world, actor).is_err());
         assert_eq!(world.seeded_digest("fixture".into()), before);
         assert_eq!(assets.0.runtime.groups[0].origin[1], 0.0);
     }
+    Ok(())
+}
+
+#[test]
+fn edge_slide_rotates_remainder_along_crossed_line_and_takes_slid_height() -> io::Result<()> {
+    let (mut world, actor) = world()?;
+    let slid_row = row(5, true, 0x0bad_f00d);
+    let mut source = Source::new(&[(17.0, row(3, false, 1)), (-6.0, slid_row)]);
+    source.edge = true;
+    let trace = source.trace.clone();
+    let mut assets = Assets(source);
+    let mut query = PreparedFallGround::new(&world, &mut assets)?;
+    let from = NativeQuad::from_f32([1.0, 3.0, 4.0, 1.0]);
+    let to = NativeQuad::from_f32([2.0, 9.0, 8.0, 1.0]);
+    let answer = query.cross(0x409, from, to)?;
+    assert!(answer.accepted);
+    assert_eq!(answer.selector, 5);
+    let [x, y, z, _] = answer.out.to_f32();
+    // Line +Z (pi/2) biased by 0.15 toward the motion; remainder |cross-to|.
+    let distance = 68.0f32.sqrt();
+    let line = std::f32::consts::FRAC_PI_2 + 0.15;
+    assert!((x - distance * line.cos()).abs() < 1e-3, "{x}");
+    assert!((z - distance * line.sin()).abs() < 1e-3, "{z}");
+    assert_eq!(y, -6.0);
+    let trace = trace.lock().unwrap().clone();
+    assert_eq!(trace[..2], ["height:2", "line:9"]);
+    assert_eq!(trace.len(), 3, "slid GetHeight replaces the blocked tail");
+    query.commit(&mut world, actor)?;
+    assert_eq!(world.background_query.payload, Some(slid_row));
+    Ok(())
+}
+
+#[test]
+fn near_perpendicular_edge_slide_takes_blocked_tail() -> io::Result<()> {
+    let (world, _) = world()?;
+    let mut source = Source::new(&[(17.0, row(3, false, 1)), (-4.0, row(7, true, 2))]);
+    source.edge = true;
+    let trace = source.trace.clone();
+    let mut assets = Assets(source);
+    let mut query = PreparedFallGround::new(&world, &mut assets)?;
+    // Motion along +X against a +Z line: |arc| = pi/2 is in the reject band.
+    let from = NativeQuad::from_f32([1.0, 3.0, 4.0, 1.0]);
+    let to = NativeQuad::from_f32([2.0, 9.0, 4.0, 1.0]);
+    let answer = query.cross(0x409, from, to)?;
+    assert!(!answer.accepted);
+    assert_eq!(answer.out, NativeQuad::from_f32([1.0, -4.0, 4.0, 1.0]));
+    assert_eq!(*trace.lock().unwrap(), ["height:2", "line:9", "height:1"]);
     Ok(())
 }
 

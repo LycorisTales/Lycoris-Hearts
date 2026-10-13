@@ -21,6 +21,25 @@ fn idle_dialogue_cleanup_does_not_lower_an_event_obi_or_stop_its_voice() {
 }
 
 #[test]
+fn unvoiced_characters_raise_the_speaker_lip_once_per_process() {
+    let mut talk = TalkRuntime::default();
+    talk.style.font_page = 1;
+    talk.speaker_index = Some(2);
+    // Code 0x10 on a nonzero font page is in the 2F13F8 exclusion.
+    talk.character_lip(0x0020);
+    talk.speaker_lip();
+    assert!(talk.events().is_empty());
+    talk.character_lip(0x0060);
+    talk.character_lip(0x0061);
+    talk.speaker_lip();
+    talk.speaker_lip();
+    assert_eq!(talk.events(), [MessageEvent::SpeakerLip { speaker: 2 }]);
+    talk.voice_state = 1;
+    talk.character_lip(0x0060);
+    assert!(!talk.lip_request);
+}
+
+#[test]
 fn japanese_choice_lines_use_square_glyphs_and_independent_centers() -> io::Result<()> {
     let mut raw = Vec::new();
     raw.extend_from_slice(&1_u32.to_le_bytes());

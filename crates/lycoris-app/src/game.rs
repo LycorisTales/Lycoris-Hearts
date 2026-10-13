@@ -188,6 +188,9 @@ struct Args {
     cross_tick: Option<u64>,
     #[arg(long, requires = "cross_tick")]
     cross_release_tick: Option<u64>,
+    /// Enable the development Select debug menu and its processing-status overlay.
+    #[arg(long)]
+    debug_menu: bool,
 }
 fn parse_field_event(value: &str) -> Result<(u16, u16), String> {
     let (file, script) = value
@@ -503,6 +506,9 @@ struct Game {
     focused: bool,
     paused: bool,
     endpoint: Option<TitleEndpoint>,
+    /// Battle Camera chosen in New Game's initial settings. Native writes the
+    /// live config byte0 bits6..7 there; ResetAllConfig 0x2B47A0 keeps it.
+    new_game_battle_camera_homing: Option<bool>,
     title_load_menu: Option<crate::title_load_menu::TitleLoadMenu>,
     retained_title_audio: Option<(audio_lane::AudioLane, Option<i32>)>,
     field_save_menu: Option<crate::field_save_menu::FieldSaveMenu>,
@@ -790,6 +796,7 @@ impl Game {
             focused: true,
             paused: false,
             endpoint: None,
+            new_game_battle_camera_homing: None,
             title_load_menu: None,
             retained_title_audio: None,
             field_save_menu: None,
@@ -1153,6 +1160,35 @@ impl Game {
                 _ => None,
             }
         };
+        // CTitle::InitialSetting edits the live config, then the New Game
+        // reset keeps byte0 (ResetAllConfig 0x2B47A0). The fresh seed's
+        // cleared config already holds Manual (boot memset 0x2B61E4).
+        let new_game_homing = self.new_game_battle_camera_homing.take();
+        if field == Some(lycoris_engine::game_state::SeedSource::NewGame)
+            && session_seed.is_none()
+            && new_game_homing == Some(true)
+        {
+            let seeded = assets
+                .session_initializer_assets()
+                .and_then(|initializer| initializer.new_game_executed())
+                .and_then(|(mut seed, report)| {
+                    let ready = seed
+                        .ready_mut()
+                        .filter(|_| report.finished)
+                        .ok_or_else(|| {
+                            std::io::Error::other("New Game initializer did not finish")
+                        })?;
+                    ready.state.config.set_battle_camera_homing(true);
+                    Ok(seed)
+                });
+            match seeded {
+                Ok(seed) => session_seed = Some(seed),
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    return;
+                }
+            }
+        }
         if let (Some(source), Some(minutes)) = (field, self.smoke_field_clock) {
             let result = (|| -> std::io::Result<()> {
                 if session_seed.is_none() {
@@ -3938,6 +3974,7 @@ pub(crate) fn run() -> ExitCode {
         eprintln!("game: {error}");
         return ExitCode::FAILURE;
     }
+    crate::playback::set_debug_menu_enabled(args.debug_menu);
     let mut game = Game::new(args);
     if game.scripted_cross.is_some_and(|(start, end)| end <= start) {
         eprintln!("game: --cross-release-tick must exceed --cross-tick");

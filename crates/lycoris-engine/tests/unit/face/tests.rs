@@ -315,3 +315,39 @@ fn an_unbound_channel_publishes_nothing() {
     assert_eq!(channel.speed, 0.0);
     assert_eq!(channel.process(1.0), None);
 }
+
+#[test]
+fn clone_renders_its_source_face_row() {
+    let source = ActorId {
+        index: 0,
+        generation: 1,
+    };
+    let clone = ActorId {
+        index: 1,
+        generation: 1,
+    };
+    let row = FacePresentation {
+        actor: source,
+        face_number: 0,
+        pending_face: 0xFF,
+        flags: 0,
+        blink_channel: 0,
+        speak_mask: 0,
+        blink_timer: 0.0,
+        speak_timer: 0.0,
+        weights: Vec::new(),
+        texture_frames: Vec::new(),
+    };
+    let publication = FacePublication { actors: vec![row] };
+    assert_eq!(
+        publication
+            .for_actor(clone, Some(source))
+            .map(|row| row.actor),
+        Some(source)
+    );
+    assert!(publication.for_actor(clone, None).is_none());
+    assert_eq!(
+        publication.for_actor(source, None).map(|row| row.actor),
+        Some(source)
+    );
+}

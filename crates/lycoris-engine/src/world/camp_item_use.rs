@@ -1028,11 +1028,17 @@ impl CampItemUse {
                     ask.result = if yes { 2 } else { 1 };
                     self.phase = CampUsePhase::AskResult;
                     self.input_release = true;
-                    return Some(if yes {
-                        CampSound::GrowItem
+                    // LastAsk OnPush408390: Cross on Yes calls the camp
+                    // listener's vt1C, CRadiCampBasic::SetNoExitShortCat
+                    // (true), not a sound; Cross on No plays OK and Circle
+                    // Cancel. The use effect owns the field recovery sound.
+                    return if yes {
+                        None
+                    } else if pressed & crate::pad::CIRCLE != 0 {
+                        Some(CampSound::Cancel)
                     } else {
-                        CampSound::Cancel
-                    });
+                        Some(CampSound::Ok)
+                    };
                 }
                 if directions & crate::pad::UP != 0 {
                     ask.yes = true;
@@ -1981,6 +1987,7 @@ impl World {
             leader: seed.state.config.party_words()[..4]
                 .iter()
                 .any(|word| *word & 0x10000 != 0 && *word as u16 == character as u16),
+            ailment: bytes[0x54],
         })
     }
 }

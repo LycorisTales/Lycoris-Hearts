@@ -2285,7 +2285,6 @@ pub struct BattleProgression {
     pub tactics_attacks: BTreeMap<u16, Vec<RuntimeAttack>>,
     /// Ordered identities survive battle-character deletion while EXP is reflected.
     pub reward_participants: Vec<RewardParticipant>,
-    pub last_party_killer: Option<ActorId>,
 }
 
 impl BattleProgression {
@@ -2359,7 +2358,6 @@ impl BattleProgression {
             fold(*character);
             fold(*instance);
         }
-        fold_optional_actor(self.last_party_killer, fold);
         for set in [
             &self.initialized,
             &self.attached,
@@ -4542,7 +4540,7 @@ impl World {
                     )?,
                 }
                 if team == 0 {
-                    self.battle.progression.last_party_killer = Some(id);
+                    self.battle_record_party_killer(id);
                 }
             }
             self.battle_add_kill_skill_points(id)?;
@@ -4553,6 +4551,17 @@ impl World {
             .clear();
         self.battle_publish_effect_parameters();
         Ok(())
+    }
+    /// `CBattleMain+0x50`: the team-0 character credited with the latest
+    /// enemy KO (`_DoDamage` / `SuddenDeathCheck`). State_BattlePreEnd
+    /// 0x3D0340 and `AddBtlWinMessage` 0x3BDB60 speak through it.
+    pub(super) fn battle_record_party_killer(&mut self, killer: ActorId) {
+        let Some(order) = self.battle.character(killer).map(|c| c.order) else {
+            return;
+        };
+        if let Some(runtime) = self.battle.runtime.as_mut() {
+            runtime.record_killer(order.into());
+        }
     }
     pub(super) fn battle_add_kill_skill_points(&mut self, killer: ActorId) -> io::Result<()> {
         let hero = self.battle_hero();

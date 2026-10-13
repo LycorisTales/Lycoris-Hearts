@@ -134,6 +134,7 @@ fn live_party_projection_and_checkpoint_restore_preserve_cards_money_clock_and_d
             skill_known: true,
             face_variant: 0,
             leader: false,
+            ailment: 0,
         })
     );
     assert_eq!(

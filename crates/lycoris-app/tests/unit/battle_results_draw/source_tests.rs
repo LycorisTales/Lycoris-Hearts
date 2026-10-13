@@ -885,6 +885,17 @@ fn actual_usa_results_rewards_learning_overflow_gpu_capture() -> io::Result<()> 
         ] {
             reach_panel(&mut manager, &mut host, panel)?;
             idle(&mut manager, &mut host, 60)?;
+            if panel == ResultsPanel::SkillLevel(0) {
+                // CSkillLevelUpWindow::Run3FC8B4: the 30-unit wait ends with
+                // the gained star's 0xD2 effect.
+                assert!(
+                    manager
+                        .frames()
+                        .iter()
+                        .any(|frame| frame.panel == ResultsPanel::SkillStar(0)),
+                    "skill level-up star effect did not publish"
+                );
+            }
             capture.render(
                 &format!("{:?}", panel)
                     .to_lowercase()

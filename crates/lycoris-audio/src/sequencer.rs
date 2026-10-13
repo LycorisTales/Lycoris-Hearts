@@ -861,6 +861,22 @@ impl Synth {
         let mut cursors = Vec::new();
         cursors.try_reserve(usize::from(record.track_count))?;
         for index in 0..record.track_offsets.len() {
+            // Csd_ 0x000890 skips a null stream and 0x0010B4 counts it as ended.
+            if record.track_absent(index) {
+                cursors.push(TrackCursor {
+                    commands: Vec::new(),
+                    record: 0,
+                    pc: 0,
+                    wait: 0,
+                    stack: [LoopFrame::default(); LOOP_DEPTH],
+                    depth: 0,
+                    counter: 0,
+                    gate_probability: 0,
+                    gate_drift: 0,
+                    ended: true,
+                });
+                continue;
+            }
             let track = container.track(&record, index)?;
             if track.truncated {
                 self.report(

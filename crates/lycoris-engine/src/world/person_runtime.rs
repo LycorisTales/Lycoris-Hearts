@@ -31,6 +31,55 @@ impl World {
         }
         self.persons.initialized = true;
     }
+
+    /// USA CGame::TaskEnd 385550 calls EnablePersonManager(false) 283270,
+    /// which removes the person submanager and runs DeleteCharacterSlot
+    /// 29C1F0 on persons 1..=0x130. Records stay alive; their actor phase is
+    /// cleared so the next field start's CheckMapInOut recreates the actor.
+    pub(crate) fn release_person_character_slots(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: &mut crate::interpreter::Interpreter,
+    ) -> io::Result<()> {
+        use crate::commands::actor_semantics::{ActorRef, Call};
+        for number in 1..305u16 {
+            let Some(p) = self.persons.get_mut(number) else {
+                continue;
+            };
+            // +2, +335, +344/+346, +35C and +334.
+            p.phase = 0;
+            p.reaction = 0;
+            p.percent_bounds = [0; 2];
+            p.through_ticks = 0;
+            p.through_state = 0;
+            // ReleaseIncludeCharacter 29C230 deletes each live include and
+            // clears its resolved variant byte.
+            for index in 0..2 {
+                let packed = self.persons.get(number).unwrap().includes[index];
+                if packed == 0 {
+                    continue;
+                }
+                let (character, variant) = (packed & 0xffff, (packed >> 16) & 255);
+                if let Some(id) = self.actors.find(character, variant) {
+                    self.person_actor_calls_with_scripts(
+                        assets,
+                        Some(interpreter),
+                        vec![Call::DeleteCharacter {
+                            actor: ActorRef {
+                                index: id.index,
+                                number: character,
+                                variant,
+                            },
+                            flags: 0,
+                        }],
+                    )?;
+                }
+                self.persons.get_mut(number).unwrap().includes[index] = packed & 0xff00_ffff;
+            }
+            self.sync_person_record(number);
+        }
+        Ok(())
+    }
     pub(crate) fn detach_person_actor_for_refresh(
         &mut self,
         assets: &mut dyn EventAssets,

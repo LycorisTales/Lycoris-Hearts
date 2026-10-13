@@ -637,9 +637,7 @@ impl ActorSession {
         let face = self
             .world
             .face_publication()
-            .actors
-            .iter()
-            .find(|row| row.actor == id)
+            .for_actor(id, actor.clone_of)
             .cloned();
         Some(ActorFrame {
             actor: id,

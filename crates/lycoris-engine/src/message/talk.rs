@@ -276,6 +276,12 @@ pub enum MessageEvent {
         mouth_mode: u8,
     },
 
+    /// USA `CTalk::Process` 2EB3D0: a character typed for an unvoiced
+    /// speaker raises the speaker's face lip bit (`+0x2C8 |= 0x10`).
+    SpeakerLip {
+        speaker: usize,
+    },
+
     SpeakingCycle {
         speaker: Option<usize>,
         low: u8,
@@ -378,6 +384,8 @@ pub struct TalkRuntime {
     speaker_index: Option<usize>,
     speaker_entry: Option<SpeakerEntry>,
     speaker_mode: u16,
+    /// `+0x1BA`: a character was typed for an unvoiced speaker.
+    lip_request: bool,
     // --- _MES_DATA
     speed: u32,
     cost: u32,
@@ -462,6 +470,7 @@ impl TalkRuntime {
             speaker_index: None,
             speaker_entry: None,
             speaker_mode: 0,
+            lip_request: false,
             speed: config.initial_style.speed,
             cost: config.initial_style.speed,
             budget: 0,
@@ -876,6 +885,7 @@ impl TalkRuntime {
         let held = input.confirm_held();
 
         if self.window_open() {
+            self.speaker_lip();
             match self.end_flag {
                 0 => {
                     if trigger && self.skip_lock == 0 {
@@ -895,6 +905,33 @@ impl TalkRuntime {
             self.put_text(packet, metrics, trigger, held, voice)?;
         }
         Ok(())
+    }
+
+    /// USA `CTalk::Process` 2EB3D0..2EB460: consume `+0x1BA` for the
+    /// current speaker unless its `_CbSpeaker` mode carries bit 2.
+    fn speaker_lip(&mut self) {
+        if std::mem::take(&mut self.lip_request)
+            && let Some(speaker) = self.speaker_index
+            && self.speaker_mode & 4 == 0
+        {
+            self.events.push(MessageEvent::SpeakerLip { speaker });
+        }
+    }
+
+    /// USA `CTalk::TextCallBackCharacter` 2F1350, its lip tail 2F13E0: no
+    /// request while a balloon is live (`+0x140`), for a voiced page
+    /// (`+0x2B`), or for codes below 0x49 on a nonzero font page with no
+    /// high bits (PutText 2B92B0 packs page<<16 | (hi&0xC0)<<8 | code).
+    fn character_lip(&mut self, word: u16) {
+        if self.balloon.is_live() || self.speaker_index.is_none() || self.voice_state != 0 {
+            return;
+        }
+        let [low, high] = word.to_le_bytes();
+        let code = u16::from(low.wrapping_sub(0x10)) + u16::from(high & 0x3F) * 0xF0;
+        if self.style.font_page != 0 && high & 0xC0 == 0 && code < 0x49 {
+            return;
+        }
+        self.lip_request = true;
     }
 
     pub(crate) fn rmf_exit(&mut self, voice: &mut dyn VoiceSink) {
@@ -1215,7 +1252,8 @@ impl TalkRuntime {
         held: bool,
         voice: &mut dyn VoiceSink,
     ) -> io::Result<(u32, bool)> {
-        if token.glyph().is_some() {
+        if let Some(word) = token.glyph() {
+            self.character_lip(word);
             if self.character_callback_consumes_without_drawing() {
                 return Ok((0, true));
             }
@@ -1502,6 +1540,14 @@ impl TalkRuntime {
                     self.proper_active = None;
                     return Ok((0, false));
                 }
+                // The redirected stream's characters reach the same callback.
+                let word = words[*index];
+                if word.to_le_bytes()[0] >= super::tokens::RECORD_LOW_BYTE_MAX {
+                    self.character_lip(word);
+                }
+                let Some((_, index, words)) = self.proper_active.as_mut() else {
+                    return Ok((0, false));
+                };
                 if !hide_glyph || words[*index] == 1 {
                     self.revealed += 1;
                 }

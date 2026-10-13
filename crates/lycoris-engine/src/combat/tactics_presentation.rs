@@ -2072,7 +2072,16 @@ impl TacticsWindowManager {
         }
         self.last_sync = sync;
         self.closing.retain(|closing| !closing.window.window.idle());
-        if self.stopped || !self.framing {
+        if self.stopped {
+            return Ok(());
+        }
+        if !self.framing {
+            // winRun3E9630 dispatches its mode without any FrameIn, so
+            // Mode_Normal3E8F00 publishes result0 after Start's loading and
+            // again on the Run after winFrameOut3E9570 stored -1.
+            if self.mode == TacticsMode::Normal {
+                self.result = 0;
+            }
             return Ok(());
         }
         if facts.quit {

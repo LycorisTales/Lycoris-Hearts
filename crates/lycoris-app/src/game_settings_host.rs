@@ -397,9 +397,15 @@ impl Game {
     }
 
     pub(super) fn native_battle_camera_available(&self) -> bool {
-        self.runtime
+        // CTitle::InitialSetting runs the same CConfigTopMenuWindow; its
+        // Battle Camera row (step2_00 0x418ED0/0x418F00) is never gated.
+        self.settings_session
             .as_ref()
-            .is_some_and(|runtime| runtime.game_status().native_battle_camera_mode.is_some())
+            .is_some_and(|session| session.caller() == SettingsCaller::NewGame)
+            || self
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.game_status().native_battle_camera_mode.is_some())
     }
 
     pub(super) fn open_settings(&mut self, caller: SettingsCaller) {
@@ -413,11 +419,15 @@ impl Game {
             .as_ref()
             .and_then(|runtime| runtime.game_status().native_vibration);
         let vibration_available = self.native_vibration_available();
+        let new_game = caller == SettingsCaller::NewGame;
+        // New Game edits the title's live config: a retained one after a
+        // native reset, otherwise the boot allocation memset at 0x2B61E4.
         let native_battle_camera_mode = self
             .runtime
             .as_ref()
-            .and_then(|runtime| runtime.game_status().native_battle_camera_mode);
-        let battle_camera_available = self.native_battle_camera_available();
+            .and_then(|runtime| runtime.game_status().native_battle_camera_mode)
+            .or(new_game.then_some(0));
+        let battle_camera_available = native_battle_camera_mode.is_some();
         if let Some(service) = &mut self.settings_service {
             service.set_capability(SettingId::BattleCamera, if battle_camera_available {
                 crate::settings_service::SettingCapability::live()
@@ -437,7 +447,7 @@ impl Game {
         let mut session = service.begin_session(caller);
         if let Some(mode) = native_battle_camera_mode {
             session.bind_native_battle_camera(mode);
-            if let Some(runtime) = &self.runtime {
+            if !new_game && let Some(runtime) = &self.runtime {
                 session.bind_native_battle_camera_epoch(runtime.epoch());
             }
         }
@@ -866,6 +876,7 @@ impl Game {
         if let Some(homing) = self
             .settings_session
             .as_ref()
+            .filter(|session| session.caller() != SettingsCaller::NewGame)
             .filter(|session| session.native_battle_camera_changed())
             .map(|session| session.draft.game.battle_camera_homing)
         {
@@ -945,6 +956,7 @@ impl Game {
         match outcome {
             SettingsOutcome::StartNewGame => {
                 self.endpoint = None;
+                self.new_game_battle_camera_homing = Some(session.draft.game.battle_camera_homing);
                 self.enter_field(lycoris_engine::game_state::SeedSource::NewGame);
             }
             SettingsOutcome::ReturnToTitle => {
@@ -1934,6 +1946,17 @@ mod tests {
         game.poll_settings();
         assert!(game.settings_service.is_some());
         assert!(game.settings_session.is_none());
+    }
+
+    #[test]
+    fn new_game_settings_offer_battle_camera_without_a_field_runtime() {
+        let mut game = isolated_game();
+        assert!(!game.native_battle_camera_available());
+        game.open_settings(SettingsCaller::NewGame);
+        assert!(game.native_battle_camera_available());
+        let session = game.settings_session.as_ref().unwrap();
+        assert!(!session.draft.game.battle_camera_homing);
+        assert_eq!(session.native_battle_camera_epoch(), None);
     }
 
     #[test]

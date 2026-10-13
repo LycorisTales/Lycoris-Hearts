@@ -299,6 +299,13 @@ impl Unpacked {
                         {
                             target.copy_from_slice(source);
                         }
+                        // UV modifiers (CUVShiftModifier) write the held UVs;
+                        // reuse must restore the stored ones like a fresh unpack.
+                        if let (Some(target), Some(source)) =
+                            (held.uvs.as_mut(), mesh.geometry.uvs.as_ref())
+                        {
+                            target.copy_from_slice(source);
+                        }
                     } else {
                         refill_geometry(&mut held, &mesh.geometry)?;
                     }

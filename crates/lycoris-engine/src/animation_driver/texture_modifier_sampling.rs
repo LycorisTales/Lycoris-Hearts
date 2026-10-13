@@ -15,6 +15,7 @@ impl AnimationDriver {
         let state = TextureModifierRuntimeState::from_layout(layout)?;
         if let Some(actor) = actors.get_mut(id) {
             actor.animation.texture_modifiers = state;
+            actor.animation.retained_uv_shift.clear();
         }
         Ok(())
     }

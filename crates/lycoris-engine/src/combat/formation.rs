@@ -301,10 +301,24 @@ pub struct FormationFrame {
     /// Timer of the native pause task; None means no pause owner exists.
     pub pause_timer: Option<f32>,
     pub ground_height: Option<f32>,
+    /// The leader's current attack target (Surround IsTargetBesiege3C3D10).
+    pub leader_target: Option<ActorId>,
 }
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// GetPointLineSide3C3CA0: the sign of the XZ cross product (b-a)x(c-a).
+fn point_line_side(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> i8 {
+    let cross = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
+    if cross > 0.0 {
+        1
+    } else if cross < 0.0 {
+        -1
+    } else {
+        0
+    }
 }
 
 pub fn formation_slot(id: i32, party_index: i16, flags: &EventFlags) -> io::Result<Option<u8>> {
@@ -774,6 +788,38 @@ impl FormationManager {
         Ok(output)
     }
 
+    /// IsTargetBesiege3C3D10: the target stands on no member edge's positive
+    /// side (p0-p1-p3-p2 for four members, p0-p1-p2 otherwise). An absent
+    /// member's point is zero, the root-less default.
+    fn target_besieged(
+        &self,
+        actors: &[FormationActor],
+        target: Option<ActorId>,
+    ) -> io::Result<bool> {
+        let Some(point) = target.and_then(|target| {
+            actors
+                .iter()
+                .find(|actor| actor.identity.actor == target)
+                .map(|actor| actor.position)
+        }) else {
+            return Ok(false);
+        };
+        let mut points = [[0.0f32; 3]; 4];
+        for (slot, member) in self.members.iter().enumerate() {
+            if let Some(member) = member {
+                points[slot] = fact(actors, member.actor)?.position;
+            }
+        }
+        let edges: &[(usize, usize)] = if self.member_count() == 4 {
+            &[(0, 1), (1, 3), (3, 2), (2, 0)]
+        } else {
+            &[(0, 1), (1, 2), (2, 0)]
+        };
+        Ok(edges
+            .iter()
+            .all(|&(from, to)| point_line_side(points[from], points[to], point) <= 0))
+    }
+
     fn tick_special(
         &mut self,
         actors: &[FormationActor],
@@ -784,6 +830,9 @@ impl FormationManager {
         let leader = fact(actors, self.leader.actor)?;
         match self.id {
             2 => {
+                // Surround Process3C4040 stores IsTargetBesiege at +0x90 every
+                // active Run; followers keep attacking only while it holds.
+                self.surround_besiege = self.target_besieged(actors, frame.leader_target)?;
                 let mut show = self.surround_besiege;
                 for member in self.members.iter().flatten() {
                     if matches!(
@@ -1457,6 +1506,7 @@ mod tests {
             battle_halting: false,
             pause_timer: Some(0.0),
             ground_height: Some(0.0),
+            leader_target: None,
         }
     }
     #[test]

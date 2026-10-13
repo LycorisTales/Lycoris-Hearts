@@ -6906,6 +6906,10 @@ struct PackageBuild {
     items: Vec<SceneItem>,
     shadows: Vec<RetainedShadow>,
     sphere_centers: Vec<[f32; 3]>,
+    /// One world sphere per paint item: ViewFrustumCulling1F4170 scores the
+    /// sorted-bucket depth from the object's placed sphere, not the authored
+    /// FPS one, so each frame's node matrix moves it with the model.
+    sort_spheres: Vec<Option<lycoris_render::paint::BoundingSphere>>,
     stats: SceneStats,
     bounds: Option<Bounds>,
     wave_filters: Vec<crate::wave_filter_pass::PreparedFilter>,
@@ -7045,6 +7049,7 @@ impl PackageBuild {
             items: Vec::new(),
             shadows: Vec::new(),
             sphere_centers: Vec::new(),
+            sort_spheres: Vec::new(),
             stats: SceneStats::default(),
             bounds: None,
             wave_filters: Vec::new(),
@@ -7453,6 +7458,7 @@ fn apply_prepared_package(
         target.positions.clone_from(&source.positions);
         target.shadows.clone_from(&source.shadows);
         target.sphere_centers.clone_from(&source.sphere_centers);
+        target.sort_spheres.clone_from(&source.sort_spheres);
         target.bounds = source.bounds;
         target.wave_filters.clone_from(&source.wave_filters);
         target.block_filters.clone_from(&source.block_filters);
@@ -7708,6 +7714,9 @@ fn assemble(
         let paint = build.paint();
         list.items.try_reserve(paint.len()).map_err(other)?;
         list.items.extend(paint.iter().cloned());
+        if let Some(items) = list.items.get_mut(offset.item_base..) {
+            place_sort_spheres(build, items);
+        }
         shadows.try_reserve(build.shadows.len()).map_err(other)?;
         for object in &build.shadows {
             let mut object = object.clone();
@@ -7841,6 +7850,14 @@ struct SceneBuffers<'a> {
     centers: &'a mut [[f32; 3]],
 }
 
+fn place_sort_spheres(build: &PackageBuild, items: &mut [DrawItem]) {
+    for (item, sphere) in items.iter_mut().zip(&build.sort_spheres) {
+        if sphere.is_some() {
+            item.sphere = *sphere;
+        }
+    }
+}
+
 /// Write one re-prepared package back over the range it already occupies.
 ///
 /// Every length is checked against the retained range rather than assumed: a
@@ -7889,6 +7906,10 @@ fn splice_package(
                     .ok_or_else(|| other("rewritten package has no paint item for a submission"))?
                     .clone();
         }
+    }
+    if let Some(items) = list.items.get_mut(offset.item_base..) {
+        let count = build.items.len().min(items.len());
+        place_sort_spheres(build, &mut items[..count]);
     }
     for (index, shadow) in build.shadows.iter().enumerate() {
         let mut shadow = shadow.clone();
@@ -8375,6 +8396,7 @@ fn prepare_package_content_inner(
     build.camera_scroll_records.clear();
     build.shadows.clear();
     build.sphere_centers.clear();
+    build.sort_spheres.clear();
     // A full write reproduces every one of these; until it has, the build
     // cannot serve a colour-lane-only rewrite and says so. Whether the scene
     // has a light manager at all is recorded here rather than in the vertex
@@ -9578,6 +9600,26 @@ fn write_item_rows<const PROBE: bool>(
             .meshes
             .get(record_index)
             .ok_or_else(|| other("paint item names no prepared mesh"))?;
+        // A transient nonfinite node matrix (an effect billboard) keeps the
+        // authored sphere, as the fog test does, instead of failing the picture.
+        let sort_sphere = item.sphere.and_then(|sphere| {
+            let world = instance
+                .attachment
+                .and_then(|source| node_matrix.get(&(source.tree_segment, source.node)))
+                .unwrap_or(&root);
+            let center: [f32; 3] = std::array::from_fn(|axis| {
+                let row = world[axis];
+                ((row[0] * sphere.center[0] + row[1] * sphere.center[1])
+                    + row[2] * sphere.center[2])
+                    + row[3]
+            });
+            let radius =
+                sphere.radius * lycoris_assets::transform::bounding_radius_scale(world).ok()?;
+            (center.iter().all(|value| value.is_finite()) && radius.is_finite())
+                .then_some(lycoris_render::paint::BoundingSphere { center, radius })
+        });
+        build.sort_spheres.try_reserve(1).map_err(other)?;
+        build.sort_spheres.push(sort_sphere);
         let tree_fog_enabled = instance.attachment.is_none_or(|source| {
             node_tree_fog
                 .get(&(source.tree_segment, source.node))

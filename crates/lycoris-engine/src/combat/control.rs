@@ -175,6 +175,11 @@ impl PadControl {
         self.hit_feedback = true;
     }
 
+    /// Pad+5C: Deactivate3A4460 restores the camera scale only when set.
+    pub fn hit_camera_active(&self) -> bool {
+        self.hit_camera_level != 0
+    }
+
     /// USA3A2B70's source camera scale/capture-offset request.
     pub fn hit_camera_tick(&mut self, chain: u8, sync: f32) -> io::Result<Option<HitCameraEffect>> {
         valid_sync(sync)?;

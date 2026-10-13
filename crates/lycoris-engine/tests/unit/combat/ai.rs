@@ -437,22 +437,22 @@ fn usa_3ce180_directed_landscape_preserves_height_endpoints_masks_and_first_tie(
         end: [10.0, 0.0],
         attribute: None,
     };
-    let nearest = nearest_landscape_point(&[edge, edge], [5.0, 123.0, -2.0])
+    let nearest = nearest_landscape_point(&[edge, edge], [5.0, 123.0, 2.0])
         .unwrap()
         .unwrap();
     assert_eq!(nearest.point, [5.0, 123.0, 0.0]);
-    assert_eq!(nearest.normal, [0.0, 0.0, -1.0]);
+    assert_eq!(nearest.normal, [0.0, 0.0, 1.0]);
     assert_eq!(nearest.distance, 2.0);
     assert_eq!(nearest.line_index, 0);
     assert_eq!(
-        nearest_landscape_point(&[edge], [-3.0, 12.0, -4.0])
+        nearest_landscape_point(&[edge], [-3.0, 12.0, 4.0])
             .unwrap()
             .unwrap()
             .point,
         [0.0, 12.0, 0.0]
     );
     assert!(
-        nearest_landscape_point(&[edge], [5.0, 0.0, 2.0])
+        nearest_landscape_point(&[edge], [5.0, 0.0, -2.0])
             .unwrap()
             .is_none()
     );
@@ -462,7 +462,7 @@ fn usa_3ce180_directed_landscape_preserves_height_endpoints_masks_and_first_tie(
             ..edge
         };
         assert!(
-            nearest_landscape_point(&[excluded], [5.0, 0.0, -2.0])
+            nearest_landscape_point(&[excluded], [5.0, 0.0, 2.0])
                 .unwrap()
                 .is_none()
         );

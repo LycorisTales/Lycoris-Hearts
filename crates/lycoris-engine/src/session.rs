@@ -4288,6 +4288,17 @@ impl PlaybackSession {
         self.pending_wide_display = Some(on);
     }
 
+    /// Host launch choice: the development Select menu and its processing
+    /// overlay. Without the debug feature there is no menu to enable.
+    pub fn set_debug_menu_enabled(&mut self, enabled: bool) {
+        #[cfg(feature = "step2-debug")]
+        {
+            self.world.debug_menu_enabled = enabled;
+        }
+        #[cfg(not(feature = "step2-debug"))]
+        let _ = enabled;
+    }
+
     /// A native configuration choice, applied and retained in the ordinary
     /// host-boundary journal so changing preferences cannot alter a replay.
     pub fn set_dialogue_mode(&mut self, mode: crate::game_state::DialogueMode) {
@@ -5335,7 +5346,8 @@ impl PlaybackSession {
                     let debug_clears_input_pulses = self.world.debug_menu.clears_input_pulses();
                     #[cfg(feature = "step2-debug")]
                     let debug_held = {
-                        let can_open = self.world.application.flags_176 & 0x10 != 0
+                        let can_open = self.world.debug_menu_enabled
+                            && self.world.application.flags_176 & 0x10 != 0
                             && self.world.native_pause_gate().admission()
                                 == crate::world::script_pause::PauseAdmission::Allowed
                             && self.world.system_parameters.app_flags_177() & 0x80 == 0;

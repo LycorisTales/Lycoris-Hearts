@@ -19,6 +19,9 @@ pub struct CampPartyCard {
     pub face_variant: u8,
 
     pub leader: bool,
+    /// CPersonalData+0x54, the persistent ailment that
+    /// CCampCharaStatusWindow::Update 0x40D8E4 passes to SetQueerIcon.
+    pub ailment: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +59,7 @@ impl CampPresentation {
                 word(u32::from(card.skill_known));
                 word(u32::from(card.face_variant));
                 word(u32::from(card.leader));
+                word(u32::from(card.ailment));
             }
         }
     }
@@ -103,6 +107,7 @@ impl super::World {
                     && (0..3).any(|flag| seed.state.flags.get(1800 + 3 * (skill - 1) + flag)),
                 face_variant: bytes[0x77],
                 leader: character == leader_character,
+                ailment: bytes[0x54],
             })
         });
         Some(CampPresentation {

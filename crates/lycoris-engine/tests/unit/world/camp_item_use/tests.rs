@@ -451,7 +451,13 @@ fn target_circle_and_lastask_circle_or_no_preserve_all_persistent_domains() -> i
         } else {
             crate::pad::CIRCLE
         };
-        assert_eq!(child.input(button, button, 0, 1.0), Some(CampSound::Cancel));
+        // LastAsk OnPush408450: Cross on No plays CampSound+8 (OK).
+        let expected = if matches!(control, CancelControl::LastAskNo) {
+            CampSound::Ok
+        } else {
+            CampSound::Cancel
+        };
+        assert_eq!(child.input(button, button, 0, 1.0), Some(expected));
         assert!(!child.has_hp_lease());
         assert!(child.applied.is_none());
         assert!(child.fx_pose().is_none());
@@ -684,7 +690,13 @@ fn actual_usa_target_circle_lastask_circle_and_no_never_publish_recovery_or_cons
         } else {
             crate::pad::CIRCLE
         };
-        assert_eq!(child.input(button, button, 0, 1.0), Some(CampSound::Cancel));
+        // LastAsk OnPush408450: Cross on No plays CampSound+8 (OK).
+        let expected = if matches!(control, CancelControl::LastAskNo) {
+            CampSound::Ok
+        } else {
+            CampSound::Cancel
+        };
+        assert_eq!(child.input(button, button, 0, 1.0), Some(expected));
         assert!(child.applied.is_none());
         assert!(child.fx_pose().is_none());
         assert_eq!(world.session_seed.as_ref().unwrap().state, before);

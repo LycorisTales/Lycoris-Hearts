@@ -962,6 +962,21 @@ impl World {
         Ok(())
     }
 
+    /// CbtlAttackTarget::SetLock(false, sound) keeps the current target.
+    pub(crate) fn battle_release_attack_lock(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sound: bool,
+    ) -> io::Result<()> {
+        let target = self
+            .battle
+            .presentation
+            .cursors
+            .as_ref()
+            .and_then(|cursors| cursors[1].target);
+        self.battle_set_attack_lock(assets, None, target, false, sound)
+    }
+
     pub(crate) fn battle_colour_controller_run(
         &mut self,
         assets: &mut dyn EventAssets,

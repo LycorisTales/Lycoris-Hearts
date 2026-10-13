@@ -282,8 +282,18 @@ impl NativeSoundBankAdmission {
                 ));
             }
         }
-        if self.alternate.is_some() && self.kind != 3 {
-            return Err(invalid("secondary sound source selects dialogue only"));
+        // The recording lane replaces whole spoken containers (battle voice
+        // kinds 0/4, file vocals 1/2, dialogue 3) or only the classified
+        // vocal programs of an event bank (kind 5). Ordinary SE never moves.
+        if let Some(alternate) = &self.alternate {
+            let spoken = if alternate.programs.is_empty() {
+                self.kind <= 4
+            } else {
+                self.kind == 5
+            };
+            if !spoken {
+                return Err(invalid("secondary sound source selects spoken audio only"));
+            }
         }
         Ok(())
     }

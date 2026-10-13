@@ -526,6 +526,28 @@ fn authored_command14_selector17_commits_companions_through_interpreter() -> io:
 }
 
 #[test]
+fn selector15_16_first_nonzero_store_into_unset_byte_adds_one() {
+    // USA CharaParaCode_015/016: an authored kick counter's first +1 lands
+    // on 2, so its >=3 battle branch is reached on the second kick.
+    let (mut world, _) = setup();
+    let mut host = WorldHost {
+        world: &mut world,
+        assets: &mut NoAssets,
+    };
+    for code in [15, 16] {
+        let mut stored = Vec::new();
+        for request in [0, 1, 3, 300, u32::MAX] {
+            assert_eq!(host.character_parameter(6, 0, code, Some(request)), Some(0));
+            stored.push(host.character_parameter(6, 0, code, None).unwrap());
+        }
+        assert_eq!(stored, [0, 2, 3, 255, 255], "code {code}");
+        host.character_parameter(6, 0, code, Some(0));
+        host.character_parameter(6, 0, code, Some(u32::MAX));
+        assert_eq!(host.character_parameter(6, 0, code, None), Some(0));
+    }
+}
+
+#[test]
 fn native_person_map_getter_keeps_matching_land_script_prologue_alive() -> io::Result<()> {
     for (person_map, current_map, admitted) in [(328, 328, true), (327, 328, false)] {
         let (mut world, mut interpreter) = setup();

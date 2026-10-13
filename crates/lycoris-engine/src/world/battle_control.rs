@@ -825,12 +825,16 @@ impl World {
             .plugins
             .get_mut(&id)
             .ok_or_else(|| invalid("movement plugin changed during preparation"))?;
+        let fly_touch_ground = movement.is_flying().then_some(movement.frozen);
         plugin.movement = movement;
         plugin.approach_result = match frame.result {
             MovementResult::Moving => ApproachStatus::Moving,
             MovementResult::Arrived => ApproachStatus::Arrived,
             _ => ApproachStatus::Failed,
         };
+        if let Some(touch_ground) = fly_touch_ground {
+            self.battle_fly_ground_follow(assets, id, touch_ground)?;
+        }
         if let Some(direction) = frame.desired_move {
             self.battle_move_direction(assets, id, direction, random)?;
         }

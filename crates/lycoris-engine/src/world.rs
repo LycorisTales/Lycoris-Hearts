@@ -2902,6 +2902,11 @@ pub struct World {
     pub debug_menu: crate::debug_menu::DebugMenuState,
     #[cfg(feature = "step2-debug")]
     pub debug_editors: crate::debug_editors::DebugEditorState,
+    /// Host launch choice, not game state: whether the development Select
+    /// menu may open and its processing-status overlay may be published.
+    /// Checkpoints leave it with the live host session.
+    #[cfg(feature = "step2-debug")]
+    pub debug_menu_enabled: bool,
     pub application: application::ApplicationTasks,
     pub game_mode: game_mode::GameMode,
     pub(crate) camp_cursor_layout: Option<Arc<camp_cursor_layout::CampCursorLayout>>,
@@ -3309,6 +3314,8 @@ impl World {
             debug_menu: Default::default(),
             #[cfg(feature = "step2-debug")]
             debug_editors: Default::default(),
+            #[cfg(feature = "step2-debug")]
+            debug_menu_enabled: true,
             application: application::ApplicationTasks::default(),
             game_mode: game_mode::GameMode::default(),
             camp_technique_costs: std::collections::BTreeMap::new(),
@@ -9162,7 +9169,12 @@ impl World {
                 continue;
             }
             actor.camera_fade.value = actor.auto_rate.transparency(2);
-            if !actor.data_attached
+            // CCharacterManager::Run283500 dispatches CharacterRun292160 only
+            // when the character satisfies GetPriority291B50's 0x7000_0000 mask:
+            // data attached and drawn (+0x0A bit 0 clear) and not halted
+            // (+0x09 zero). A no-render actor is never tested against the
+            // camera, so a camera passing through it starts no fade.
+            if !actor.display_manager_runs()
                 || matches!(
                     actor.attachment,
                     Some(crate::placement::Attachment::CharacterBone { .. })
@@ -12224,6 +12236,13 @@ impl World {
                 self.faces
                     .with(target, |face| face.mouth_control(mode, 0xFF, 0xFF));
             }
+            Event::SpeakerLip { speaker: index } => {
+                let target = speaker(Some(*index), &self.talk).and_then(|(character, variant)| {
+                    self.actors.find(u32::from(character), u32::from(variant))
+                });
+                self.faces
+                    .with(target, crate::face::FaceControl::set_lip_active);
+            }
             Event::SpeakingCycle {
                 speaker: index,
                 low,
@@ -15016,6 +15035,26 @@ impl ScriptHost for WorldHost<'_> {
                 0
             });
         }
+        if code == 32 {
+            // USA 2880D0: the same main motion's slot byte +C3 (<8) selects
+            // the animation-set halfword at +18+slot*16; the getter returns
+            // its kind (>>10). Missing anim/slot and stores return zero.
+            return Some(if store.is_none() {
+                self.world
+                    .actors
+                    .find(character, variant)
+                    .and_then(|id| self.world.actors.get(id))
+                    .and_then(|actor| {
+                        let motion = actor.anim.running()?;
+                        (motion.slot < 8).then(|| actor.animation_slot(motion.slot))?
+                    })
+                    .map_or(0, |set| {
+                        (set & 0xffff) >> crate::animation_driver::ANIM_KIND_SHIFT
+                    })
+            } else {
+                0
+            });
+        }
         if code == 61 && self.world.build == GameBuild::Usa {
             // Startup32DED0 ->37F73C binds USA286E10. Getter mode calls
             // GetCharacterClass2(maskFF), GetCharacterMoveClass282FD0,
@@ -15228,6 +15267,32 @@ impl ScriptHost for WorldHost<'_> {
             } else {
                 255
             };
+            self.world.stats.character_parameter_writes = self
+                .world
+                .stats
+                .character_parameter_writes
+                .saturating_add(1);
+            return Some(0);
+        }
+        if let (15 | 16, Some(value)) = (code, store) {
+            // USA CharaParaCode_015/016 (288F80/288E60): a nonzero request
+            // into an unset byte stores one more (0 means never set, so the
+            // first count lands on 2), then takes the signed <256 low-byte
+            // store or saturates at 255. The store arm returns zero.
+            let Some(record) = self
+                .world
+                .session_seed
+                .as_mut()
+                .and_then(|seed| seed.state.people.get_mut(character))
+            else {
+                return Some(0);
+            };
+            let byte = &mut record.prefix_mut()[spec.offset];
+            let mut value = value as i32;
+            if value != 0 && *byte == 0 {
+                value += 1;
+            }
+            *byte = if value < 256 { value as u8 } else { 255 };
             self.world.stats.character_parameter_writes = self
                 .world
                 .stats

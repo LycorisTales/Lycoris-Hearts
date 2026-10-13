@@ -10,7 +10,7 @@ use lycoris_formats::paf::PafArchive;
 
 fn archive(id: u32, x: i16, records: u16) -> PafArchive {
     // Real Kods and PAF1 structure, with source-authored position operands.
-    const COUNT: usize = 720;
+    const COUNT: usize = 800;
     let mut bytes = vec![0; 8 + COUNT * 8];
     bytes[..4].copy_from_slice(b"Kods");
     bytes[4..8].copy_from_slice(&(0x2000_0000 | COUNT as u32).to_le_bytes());
