@@ -3,6 +3,9 @@ use crate::{game_state::SessionSeed, inventory::ItemInfo};
 use lycoris_core::GameBuild;
 use std::sync::Arc;
 
+#[path = "skill_tests.rs"]
+mod skills;
+
 fn battle_fixture() -> io::Result<(World, crate::actors::ActorId)> {
     use crate::combat::{
         action::ActionState,
@@ -223,23 +226,69 @@ fn status_square_opens_equipped_item_detail_and_consumes_its_closing_input() -> 
 }
 
 #[test]
-fn status_detail_uses_each_equipment_slot_and_rejects_empty_or_other_members() -> io::Result<()> {
-    for (focus, expected) in [(3, 1), (4, 2), (5, 3), (6, 3)] {
-        let mut world = fixture()?;
-        world.game_mode.menu.status_personal.as_mut().unwrap().focus = focus;
-        assert!(world.run_camp_personal_detail(crate::pad::SQUARE));
-        assert_eq!(
-            world
-                .game_mode
-                .menu
-                .status_personal
-                .unwrap()
-                .info
-                .detail
-                .unwrap()
-                .item,
-            expected
-        );
+fn status_detail_uses_each_members_equipment_slots_and_rejects_empty_slots() -> io::Result<()> {
+    for in_battle in [false, true] {
+        for hero in [true, false] {
+            for (focus, expected) in [(3, 1), (4, 2), (5, 3), (6, 3)] {
+                let mut world = if in_battle {
+                    battle_fixture()?.0
+                } else {
+                    fixture()?
+                };
+                if !hero {
+                    // Jack is the inspected companion; the active hero is another
+                    // party member. Even the equip lock must not prevent inspection.
+                    let state = &mut world.session_seed.as_mut().unwrap().state;
+                    state.config.set_party([1, 2, 0, 0, 0]);
+                    state.config.set_current_character(2);
+                    state.flags.set(530, true);
+                    world.refresh_camp_presentations(None)?;
+                }
+                assert_eq!(
+                    world.game_mode.menu.personal_facts.unwrap().current_hero,
+                    hero
+                );
+                let state = world.session_seed.as_ref().unwrap().state.clone();
+                world.game_mode.menu.status_personal.as_mut().unwrap().focus = focus;
+                assert!(world.run_camp_personal_detail(crate::pad::SQUARE));
+                assert_eq!(
+                    world
+                        .game_mode
+                        .menu
+                        .status_personal
+                        .unwrap()
+                        .info
+                        .detail
+                        .unwrap()
+                        .item,
+                    expected
+                );
+                world.game_mode.menu.tick_animation(9.0);
+                assert!(world.run_camp_personal_detail(crate::pad::CIRCLE));
+                world.game_mode.menu.tick_animation(9.0);
+                assert!(
+                    world
+                        .game_mode
+                        .menu
+                        .status_personal
+                        .unwrap()
+                        .info
+                        .detail
+                        .is_none()
+                );
+                assert!(!world.game_mode.menu.status_personal.unwrap().returning);
+                assert!(
+                    world
+                        .game_mode
+                        .menu
+                        .status_personal
+                        .unwrap()
+                        .equipment
+                        .is_none()
+                );
+                assert_eq!(world.session_seed.as_ref().unwrap().state, state);
+            }
+        }
     }
     let mut world = fixture()?;
     world.game_mode.menu.status_personal.as_mut().unwrap().focus = 3;
@@ -250,31 +299,6 @@ fn status_detail_uses_each_equipment_slot_and_rejects_empty_or_other_members() -
         .as_mut()
         .unwrap()
         .equipment[0] = None;
-    assert!(world.run_camp_personal_detail(crate::pad::SQUARE));
-    assert!(
-        world
-            .game_mode
-            .menu
-            .status_personal
-            .unwrap()
-            .info
-            .detail
-            .is_none()
-    );
-    world
-        .game_mode
-        .menu
-        .personal_facts
-        .as_mut()
-        .unwrap()
-        .equipment[0] = Some(1);
-    world
-        .game_mode
-        .menu
-        .personal_facts
-        .as_mut()
-        .unwrap()
-        .current_hero = false;
     assert!(world.run_camp_personal_detail(crate::pad::SQUARE));
     assert!(
         world

@@ -721,7 +721,8 @@ impl World {
         let item = menu
             .personal_facts
             .as_ref()
-            .filter(|facts| facts.current_hero)
+            // USA400448..400554: Square inspects the selected member's gear.
+            // The hero/flag530 restrictions only guard Cross's equip branch.
             .and_then(|facts| facts.equipment[usize::from(personal.focus - 3)])
             .unwrap_or(0);
         let opened = personal.info.open_detail(item);

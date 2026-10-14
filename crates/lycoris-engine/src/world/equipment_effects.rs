@@ -220,6 +220,18 @@ impl SpecialEffectCollection {
         };
         let skill = person.prefix()[0x58];
         let rank = person.prefix()[0x59];
+        self.execute_character_skill(state, character, skill, rank)
+    }
+
+    /// DisplaySkillSpEffect also applies a candidate without changing the
+    /// equipped skill/progress bytes (USA319B70, GetSkillStatusDiff319C80).
+    pub(super) fn execute_character_skill(
+        &mut self,
+        state: &mut PersistentGameState,
+        character: u32,
+        skill: u8,
+        rank: u8,
+    ) -> io::Result<()> {
         if skill != 0 && rank != 0 {
             let row = self
                 .skill_parameters
@@ -230,6 +242,25 @@ impl SpecialEffectCollection {
                 .ok_or_else(|| io::Error::other("P24 skill rank outside native table"))?;
             let id = (row[0] & 0xfff) | 0xc000;
             self.execute_equipment_effect(state, character, id, value)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn disarm_character_skill(
+        &mut self,
+        state: &mut PersistentGameState,
+        character: u32,
+    ) -> io::Result<()> {
+        // DisarmSkillSpEffect319B20 and SwapSkillData3FA330 use the
+        // manager's first masked match, not a character-wide group abort.
+        let old = self
+            .for_character(character, 0)
+            .into_iter()
+            .flat_map(|owner| owner.elements.iter())
+            .find(|e| e.id & 0xff000 == 0xc000)
+            .map(|e| e.id);
+        if let Some(id) = old {
+            self.abort_field_id(state, character, id)?;
         }
         Ok(())
     }

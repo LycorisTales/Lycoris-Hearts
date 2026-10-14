@@ -610,3 +610,6 @@ mod tekton_performance;
 
 #[path = "transitions.rs"]
 mod transitions;
+
+#[path = "skill_preview.rs"]
+mod skill_preview;

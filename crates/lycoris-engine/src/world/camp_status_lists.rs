@@ -1,6 +1,6 @@
 //! Personal Skills and Commands, USA camp overlay 3FA1A0..3FBF08.
 use super::{World, game_mode::CampSound};
-use crate::{flags::EventFlags, interpreter::Interpreter, pad};
+use crate::{actors::ActorId, flags::EventFlags, interpreter::Interpreter, pad, rng::EngineRandom};
 use std::io;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8,6 +8,9 @@ pub struct PersonalList {
     pub skills: bool,
     pub ids: [u8; 40],
     pub ranks: [u8; 40],
+    /// Selected skill's max HP, strength, defense, evasion and luck differences.
+    /// Recomputed on cursor changes, never by mutating the live equipped skill.
+    pub stat_delta: Option<[i32; 5]>,
     pub count: u8,
     pub selected: u8,
     pub top: u8,
@@ -43,6 +46,7 @@ impl PersonalList {
             skills,
             ids: [0; 40],
             ranks: [0; 40],
+            stat_delta: None,
             count: 0,
             selected: 0,
             top: 0,
@@ -142,6 +146,10 @@ impl PersonalList {
     }
     pub fn fold_digest(self, fold: &mut impl FnMut(u32)) {
         self.hand.fold_digest(fold);
+        fold(u32::from(self.stat_delta.is_some()));
+        if let Some(delta) = self.stat_delta {
+            delta.into_iter().for_each(|value| fold(value as u32));
+        }
         for value in [
             u32::from(self.skills),
             u32::from(self.count),
@@ -190,7 +198,7 @@ impl World {
             self.play_camp_sound(CampSound::Warning);
             return Ok(());
         }
-        let list = PersonalList::new(skills, personal.command_page, &interpreter.flags);
+        let mut list = PersonalList::new(skills, personal.command_page, &interpreter.flags);
         if skills && let Some(seed) = self.session_seed.as_mut() {
             let person = seed
                 .state
@@ -205,6 +213,7 @@ impl World {
             );
             seed.state.flags = interpreter.flags.clone();
         }
+        self.refresh_camp_skill_preview(interpreter, &mut list)?;
         personal.open_list(list);
         self.game_mode.menu.status_personal = Some(personal);
         self.play_camp_sound(CampSound::Ok);
@@ -228,12 +237,16 @@ impl World {
                 .ok_or_else(|| io::Error::other("Personal skill window absent"))?
                 .character,
         );
-        let mut state = self
+        // Skill callbacks mutate live battle parameters as well as PersonalData.
+        // Publish them together, so a refused selection preserves the old skill,
+        // its effects, saved progress, and the shared RNG.
+        let mut staged = self.clone();
+        let mut random = interpreter.random.clone();
+        let state = &mut staged
             .session_seed
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| io::Error::other("Personal skill seed absent"))?
-            .state
-            .clone();
+            .state;
         state.flags = interpreter.flags.clone();
         let person = state
             .people
@@ -245,36 +258,210 @@ impl World {
             person.prefix()[0x59],
             person.prefix()[0x5a],
         );
-        let mut effects = self
-            .special_effects
-            .clone()
-            .ok_or_else(|| io::Error::other("Personal skill effects absent"))?;
-        let old: Vec<_> = effects
-            .for_character(character, 0)
-            .into_iter()
-            .flat_map(|owner| owner.elements.iter())
-            .filter(|e| e.id & 0xf000 == 0xc000)
-            .map(|e| e.id)
-            .collect();
-        for id in old {
-            effects.abort_field_id(&mut state, character, id)?;
-        }
         let rank = bits(&state.flags, 1800 + 3 * u32::from(skill - 1), 3).min(5);
         let progress = bits(&state.flags, 4000 + 8 * u32::from(skill - 1), 8).min(160);
-        state
+        let in_battle = state.flags.get(220);
+        let battle_actor = if in_battle {
+            Some(
+                staged
+                    .battle_action_parameter_character(character, 0)
+                    .ok_or_else(|| io::Error::other("Personal skill battle actor absent"))?,
+            )
+        } else {
+            None
+        };
+
+        staged.disarm_camp_skill_effect(character, battle_actor, &mut random)?;
+        staged
+            .session_seed
+            .as_mut()
+            .ok_or_else(|| io::Error::other("Personal skill seed absent"))?
+            .state
             .people
             .get_mut(character)
             .ok_or_else(|| io::Error::other("Personal skill character absent"))?
             .prefix_mut()[0x58..0x5b]
             .copy_from_slice(&[skill, rank, progress]);
-        effects.install_character_skill(&mut state, character)?;
+        // Instance-zero StatusParameter borrows these same bytes on console.
+        // Mirror the portable cache before any new skill callback observes it.
+        staged.battle_mirror_personal_life_lane(character, 0x58, 3)?;
+        staged.display_camp_skill_effect(character, battle_actor, skill, rank, &mut random)?;
+        let seed = staged
+            .session_seed
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Personal skill seed absent"))?;
+        interpreter.flags = seed.state.flags.clone();
+        interpreter.random = random;
+        *self = staged;
+        Ok(())
+    }
+
+    fn disarm_camp_skill_effect(
+        &mut self,
+        character: u32,
+        battle_actor: Option<ActorId>,
+        random: &mut EngineRandom,
+    ) -> io::Result<()> {
+        // SwapSkillData3FA330 and DisarmSkillSpEffect319B20 remove the first
+        // C000/FF000 match, preserving any additional Link/reward effects.
+        if let Some(actor) = battle_actor {
+            let attached = self
+                .battle
+                .plugins
+                .get(&actor)
+                .is_some_and(|plugin| plugin.attached);
+            let output =
+                self.battle_abort_special_effect(actor, 0xc000, 0xff000, None, attached)?;
+            self.battle_apply_effect_output_with_random(output, Some(random))?;
+        } else {
+            let effects = self
+                .special_effects
+                .as_mut()
+                .ok_or_else(|| io::Error::other("Personal skill effects absent"))?;
+            effects.disarm_character_skill(
+                &mut self
+                    .session_seed
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("Personal skill seed absent"))?
+                    .state,
+                character,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn display_camp_skill_effect(
+        &mut self,
+        character: u32,
+        battle_actor: Option<ActorId>,
+        skill: u8,
+        rank: u8,
+        random: &mut EngineRandom,
+    ) -> io::Result<()> {
+        if let Some(actor) = battle_actor {
+            let tables = self.battle_effect_tables()?;
+            let subject = super::battle_effects::effect_subject(
+                &self.battle.characters,
+                &self.battle.parameters,
+                &self.battle.progression,
+                actor,
+            )?;
+            let output = self.battle.effects.execute_skill(
+                &subject,
+                skill,
+                rank,
+                &tables.skill_effects,
+                self.battle_effect_frame(false),
+                random,
+            )?;
+            self.battle_apply_effect_output_with_random(output, Some(random))?;
+        } else {
+            self.special_effects
+                .as_mut()
+                .ok_or_else(|| io::Error::other("Personal skill effects absent"))?
+                .execute_character_skill(
+                    &mut self
+                        .session_seed
+                        .as_mut()
+                        .ok_or_else(|| io::Error::other("Personal skill seed absent"))?
+                        .state,
+                    character,
+                    skill,
+                    rank,
+                )?;
+        }
+        Ok(())
+    }
+
+    fn camp_skill_stat_delta(&self, interpreter: &Interpreter, skill: u8) -> io::Result<[i32; 5]> {
+        let character = self
+            .game_mode
+            .menu
+            .status_personal
+            .ok_or_else(|| io::Error::other("Personal skill window absent"))?
+            .character;
         let seed = self
             .session_seed
-            .as_mut()
+            .as_ref()
             .ok_or_else(|| io::Error::other("Personal skill seed absent"))?;
-        interpreter.flags = state.flags.clone();
-        seed.state = state;
-        self.special_effects = Some(effects);
+        let bytes = &seed.resources.item_parameters;
+        let table =
+            lycoris_formats::item_parameters::ItemParameters::parse(bytes, bytes.len() / 28)?;
+        let stats = |state: &crate::game_state::PersistentGameState| -> io::Result<[i32; 5]> {
+            let person = state
+                .people
+                .get(u32::from(character))
+                .ok_or_else(|| io::Error::other("Personal skill character absent"))?;
+            let value =
+                super::party_roster_entry(character, person, &table, None, None, true, false)?.info;
+            Ok([
+                value.max_hp as i32,
+                value.strength as i32,
+                value.defense as i32,
+                value.evasion as i32,
+                value.luck as i32,
+            ])
+        };
+        let before = stats(&seed.state)?;
+        let rank = bits(&interpreter.flags, 1800 + 3 * u32::from(skill - 1), 3).min(5);
+        // USA319C80 computes after-before with only the old/candidate effects
+        // exchanged, then restores HP. Keep all callbacks in an isolated copy
+        // so browsing cannot clamp live HP, replace skill bytes or advance RNG.
+        let after = if interpreter.flags.get(220) {
+            let mut preview = self.clone();
+            let mut random = interpreter.random.clone();
+            let actor = preview
+                .battle_action_parameter_character(u32::from(character), 0)
+                .ok_or_else(|| io::Error::other("Personal skill battle actor absent"))?;
+            preview.disarm_camp_skill_effect(u32::from(character), Some(actor), &mut random)?;
+            preview.display_camp_skill_effect(
+                u32::from(character),
+                Some(actor),
+                skill,
+                rank,
+                &mut random,
+            )?;
+            stats(
+                &preview
+                    .session_seed
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("Personal skill preview seed absent"))?
+                    .state,
+            )?
+        } else {
+            let mut state = seed.state.clone();
+            state.flags = interpreter.flags.clone();
+            state.config.set_world_clock(self.map.world_clock);
+            let mut effects = self
+                .special_effects
+                .clone()
+                .ok_or_else(|| io::Error::other("Personal skill effects absent"))?;
+            effects.disarm_character_skill(&mut state, u32::from(character))?;
+            effects.execute_character_skill(&mut state, u32::from(character), skill, rank)?;
+            stats(&state)?
+        };
+        Ok(std::array::from_fn(|i| after[i] - before[i]))
+    }
+
+    fn refresh_camp_skill_preview(
+        &mut self,
+        interpreter: &Interpreter,
+        list: &mut PersonalList,
+    ) -> io::Result<()> {
+        list.stat_delta = None;
+        if list.skills
+            && let Some(skill) = list.id()
+        {
+            match self.camp_skill_stat_delta(interpreter, skill) {
+                Ok(delta) => list.stat_delta = Some(delta),
+                Err(error) => {
+                    self.accuracy_limitation(
+                        crate::accuracy::UnsupportedBehavior::new("FL02", format!("Camp skill preview: {error}"), self.tick),
+                        "discard the isolated skill preview; retain current stats, effects and HP and allow menu navigation",
+                    )?;
+                }
+            }
+        }
         Ok(())
     }
     pub(super) fn run_camp_status_list(
@@ -302,9 +489,23 @@ impl World {
             sound = Some(CampSound::Cancel);
         } else if list.skills && pressed & pad::CROSS != 0 {
             if let Some(id) = list.id() {
-                self.equip_camp_skill(interpreter, id)?;
-                list.exit_bits = Some(0);
-                sound = Some(CampSound::Ok);
+                match self.equip_camp_skill(interpreter, id) {
+                    Ok(()) => {
+                        list.exit_bits = Some(0);
+                        sound = Some(CampSound::Ok);
+                    }
+                    Err(error) => {
+                        self.accuracy_limitation(
+                            crate::accuracy::UnsupportedBehavior::new(
+                                "FL02",
+                                format!("Camp skill change: {error}"),
+                                self.tick,
+                            ),
+                            "retain the previous skill, effects and progress; leave the skill menu open",
+                        )?;
+                        sound = Some(CampSound::Warning);
+                    }
+                }
             } else {
                 sound = Some(CampSound::Warning);
             }
@@ -340,6 +541,7 @@ impl World {
                 list.top = cursor.top;
                 list.scroll = cursor.scroll;
                 list.move_bits = 6f32.to_bits();
+                self.refresh_camp_skill_preview(interpreter, &mut list)?;
                 sound = Some(CampSound::Cursor);
             }
         }

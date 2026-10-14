@@ -1394,12 +1394,21 @@ pub fn draw(
     let before = items.len();
     let mut sequence = 0x1A000;
     let mut stats = facts.stats;
-    let preview = child
+    let equipment_preview = child
         .equipment
         .filter(|list| list.working)
         .and_then(|list| list.selected());
-    let delta = preview.and_then(|row| row.delta).unwrap_or([0; 5]);
-    if preview.is_some_and(|row| row.delta.is_none()) {
+    let skill_preview = child
+        .list
+        .filter(|list| list.skills && list.exit_bits.is_none() && list.id().is_some());
+    // SetSelectItemIndex3FAAD0 calls the same DispEquipHiLow401790 path as
+    // equipment. Drop the preview on close so a committed bonus is not added
+    // to the newly equipped stats a second time during the exit animation.
+    let preview = equipment_preview
+        .map(|row| row.delta)
+        .or_else(|| skill_preview.map(|list| list.stat_delta));
+    let delta = preview.flatten().unwrap_or([0; 5]);
+    if equipment_preview.is_some_and(|row| row.delta.is_none()) {
         diagnostics.push("[overlay.equipment-preview-unowned] P24 effect preview unavailable; showing current stats".into());
     }
     stats.max_hp = (i64::from(stats.max_hp) + i64::from(delta[0])).max(0) as u32;
