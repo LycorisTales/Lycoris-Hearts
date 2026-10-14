@@ -34,6 +34,7 @@ inputs-*.json
 *.bat
 
 # Local editor state and credentials.
+/AGENTS.md
 /.codex/
 /.agents/
 /.github-local/
