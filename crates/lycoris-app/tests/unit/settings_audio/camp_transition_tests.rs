@@ -181,6 +181,10 @@ fn assert_camp_handoff_preserves_pcm(
     assert!(restored_pcm.lock().unwrap().is_empty());
     let return_start = pcm.lock().unwrap().len();
     for tick in HOLD_TICK..HOLD_TICK + CAMP_FADE_IN_TICKS {
+        // Ordinary caller Runs release their host-work scope before audio
+        // publication. Settings intentionally retains the hold until then so
+        // the native sound producer keeps draining across the return gap.
+        drop(control.host_work());
         let publication = menu_audio_publication(tick, false, false, Vec::new());
         sender.publish_with_map(&publication, None)?;
         restored_sender.publish_with_map(&publication, None)?;

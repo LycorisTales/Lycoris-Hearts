@@ -76,6 +76,28 @@ fn field_motion_presence_selects_authored_start_cycle_and_stop_branches() {
     );
 }
 
+#[test]
+fn forced_field_return_accepts_a_direct_clip_outside_the_transition_table() {
+    use lycoris_engine::complement::field_locomotion_plan_on_slot as plan;
+    for now in [12, 24, 29] {
+        for same_slot in [false, true] {
+            let forced = plan(now, 0, 1, 0, 1, 0, 0, false, same_slot).unwrap();
+            assert_eq!(
+                (
+                    forced.row.start_motion,
+                    forced.row.blend_flags,
+                    forced.row.blend_frames,
+                    forced.group
+                ),
+                (1, 0, 0, 0)
+            );
+            assert!(plan(now, 0, 1, 0, 0, 0, 0, false, same_slot).is_none());
+            assert!(plan(now, 0, 0, 0, 1, 0, 0, false, same_slot).is_none());
+            assert!(plan(now, 0, 1, 0, 1, 0, 0, true, same_slot).is_none());
+        }
+    }
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::other(message.to_string())
 }

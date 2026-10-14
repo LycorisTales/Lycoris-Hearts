@@ -411,7 +411,7 @@ fn the_sprite_alpha_register_is_clear_s_own_unless_slot_11_rewrote_it() -> io::R
 #[test]
 fn a_paf_primitive_becomes_one_overlay_quad() -> io::Result<()> {
     use lycoris_formats::paf;
-    use lycoris_render::overlay::{TextureKey, TextureRef};
+    use lycoris_render::overlay::{OverlayKind, TextureKey, TextureRef};
     let key = TextureKey {
         id: 0x0200,
         revision: 1,
@@ -454,13 +454,35 @@ fn a_paf_primitive_becomes_one_overlay_quad() -> io::Result<()> {
     assert!(
         sprites::paf_item(&bare, paf::CURSOR_SEED_ATTRIBUTE, Some(reference), 50, 7)?.is_none()
     );
-    // Native camp parchment uses a negative PAF scale. The texture and
-    // vertex colours follow the swapped GS edges, not an upright copy.
+    // The filtered path mirrors the geometry, keeping UVs and colours
+    // attached to their authored corners.
     let mut flipped = primitive();
     flipped.scale = Some([-1.0, 1.0]);
     flipped.colours = Some([1, 2, 3, 4]);
     let mirrored = sprites::paf_item(&flipped, paf::CURSOR_SEED_ATTRIBUTE, Some(reference), 50, 7)?
         .ok_or_else(|| io::Error::other("mirrored primitive produced no item"))?;
+    assert_eq!(mirrored.rect, [288.0, 200.0, 24.0, 24.0]);
+    let OverlayKind::ScriptSprite { points, filter, .. } = mirrored.kind else {
+        return Err(io::Error::other("filtered mirror lost its corner geometry"));
+    };
+    assert_eq!(filter, 1);
+    assert_eq!(
+        points.map(|point| point.map(f64::from_bits)),
+        [
+            [312.0, 200.0],
+            [288.0, 200.0],
+            [312.0, 224.0],
+            [288.0, 224.0]
+        ]
+    );
+    assert_eq!(mirrored.texture.unwrap().uv, uv);
+    assert_eq!(mirrored.corners, [1, 2, 3, 4]);
+
+    // Point sampling uses an upright rectangle with swapped UVs/colours,
+    // which must produce the same corner correspondence.
+    flipped.bit_pair = Some([0, 0]);
+    let mirrored = sprites::paf_item(&flipped, paf::CURSOR_SEED_ATTRIBUTE, Some(reference), 50, 7)?
+        .ok_or_else(|| io::Error::other("point-sampled mirror produced no item"))?;
     assert_eq!(mirrored.rect, [288.0, 200.0, 24.0, 24.0]);
     assert_eq!(mirrored.texture.unwrap().uv, [uv[2], uv[1], uv[0], uv[3]]);
     assert_eq!(mirrored.corners, [2, 1, 4, 3]);

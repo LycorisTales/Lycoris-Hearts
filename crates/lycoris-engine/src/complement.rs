@@ -1227,7 +1227,11 @@ pub fn field_locomotion_plan_on_slot(
     if finished {
         return field_finished_plan(now, now_group, next_presence);
     }
-    if now > 11 || wanted == 0 || wanted > 7 || now_group > 6 || group > 6 {
+    // MakeNext2BD290..2BD2D8 selects row zero for a forced request before
+    // indexing the field table. A completed direct clip can have a motion
+    // number outside that table while still returning to a valid field idle.
+    let table_now = if flags & 1 != 0 { 0 } else { now };
+    if table_now > 11 || wanted == 0 || wanted > 7 || now_group > 6 || group > 6 {
         return None;
     }
 
@@ -1239,7 +1243,7 @@ pub fn field_locomotion_plan_on_slot(
 
     let keep_cycle = (2..=6).contains(&now) && now_group == group && wanted == 2 && flags & 1 == 0;
     let row = (!keep_cycle)
-        .then(|| transition_row(if flags & 1 != 0 { 0 } else { now }, wanted))
+        .then(|| transition_row(table_now, wanted))
         .flatten();
     let (mut row, group) = (row?, group);
 
