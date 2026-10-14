@@ -489,8 +489,9 @@ impl MenuWindow {
             TacticsPanel::Tactics => (0x32, Some(0x34)),
             TacticsPanel::Characters => (0x3e, Some(0x40)),
             TacticsPanel::Announce => (0x1e, Some(0x20)),
-            TacticsPanel::ItemInfo => (0xbe, None),
-            TacticsPanel::TacticsInfo => (0xbe, Some(0xc0)),
+            // Item Run3EE1C4..3EE1E8 plays C0 after attaching its message
+            // data. The prepared page has already admitted that data here.
+            TacticsPanel::ItemInfo | TacticsPanel::TacticsInfo => (0xbe, Some(0xc0)),
             TacticsPanel::Analysis => (0xd6, Some(0xd8)),
             TacticsPanel::Cursor => (2, None),
             TacticsPanel::Ailment => (0xfa, Some(0xfc)),
@@ -613,6 +614,9 @@ impl MenuWindow {
         } else {
             0x38
         };
+        // PlayPafAnim32070C..94 selects each motion's own alias. These
+        // absolute row resets need the layout's wide offset, not entry's0.
+        self.window.set_source_offset([host.paf_offset(member)?, 0]);
         if !self.window.play(member, host.paf(member)?, sync) {
             return Err(invalid("tactics scroll settle PAF handle pool exhausted"));
         }
@@ -747,6 +751,7 @@ impl MenuWindow {
                 } else {
                     0x3a
                 };
+                self.window.set_source_offset([host.paf_offset(member)?, 0]);
                 self.window.play(member, host.paf(member)?, sync);
             } else if self.count() <= 8 {
                 self.point = 0;
@@ -769,6 +774,7 @@ impl MenuWindow {
             } else {
                 0x3c
             };
+            self.window.set_source_offset([host.paf_offset(member)?, 0]);
             self.window.play(member, host.paf(member)?, sync);
         } else if self.count() <= 8 {
             self.point = visible - 1;
@@ -781,6 +787,45 @@ impl MenuWindow {
             return Ok(false);
         }
         Ok(previous != (self.first, self.point))
+    }
+
+    fn move_page(&mut self, next: bool, edge: bool) -> bool {
+        let visible = self.visible_count();
+        if visible == 0 {
+            return false;
+        }
+        let previous = (self.first, self.point);
+        let last_first = self.count().saturating_sub(8);
+        // CCampItemScrollWindow::OnScrollPageNext31D0B0 / Prev31D3A0:
+        // preserve the cursor row when changing pages; at the end page,
+        // reach its endpoint before allowing a fresh shoulder press to wrap.
+        if next {
+            if self.first < last_first {
+                self.first = (self.first + 8).min(last_first);
+            } else if self.point + 1 < visible {
+                self.point = visible - 1;
+            } else if edge {
+                self.first = 0;
+                self.point = 0;
+            }
+        } else if self.first > 0 {
+            self.first = self.first.saturating_sub(8);
+        } else if self.point > 0 {
+            self.point = 0;
+        } else if edge {
+            self.first = last_first;
+            self.point = visible - 1;
+        }
+        if previous == (self.first, self.point) {
+            return false;
+        }
+        // Paging redraws the whole page immediately, without a spare row or
+        // up/down PAF. Long lists then complete through cursor OnScrollEnd;
+        // short lists use OnPush directly and have no scroll owner.
+        self.display_first = self.first;
+        self.incoming = None;
+        self.scrolling = self.count() > 8;
+        true
     }
 }
 
@@ -1978,7 +2023,9 @@ impl TacticsWindowManager {
         let Some(mut menu) = self.menu.take() else {
             return Ok(());
         };
-        if menu.panel == TacticsPanel::Formation {
+        // CCampCursor::Run31EDD8..31EED4 advances a moving cursor and skips
+        // input, even on the Run that finishes its six-frame movement.
+        if menu.panel == TacticsPanel::Formation || self.cursor.moving() {
             self.menu = Some(menu);
             return Ok(());
         }
@@ -1994,17 +2041,6 @@ impl TacticsWindowManager {
             repeated & 0xf0
         };
         if menu.working && !menu.busy() {
-            if directions & (pad::UP | pad::DOWN) != 0 {
-                let down = directions & pad::DOWN != 0;
-                if menu.move_direction(
-                    down,
-                    pressed & (if down { pad::DOWN } else { pad::UP }) != 0,
-                    sync,
-                    host,
-                )? {
-                    Self::sound(host, TacticsSound::Cursor)?;
-                }
-            }
             if pressed & pad::CROSS != 0 {
                 let row = menu.selected().cloned();
                 let allowed = match row {
@@ -2053,8 +2089,37 @@ impl TacticsWindowManager {
                 if menu.panel != TacticsPanel::Items {
                     Self::sound(host, TacticsSound::Cancel)?;
                 }
+            } else {
+                // OnPush3EAE08/3EB964 handles fresh shoulders for short
+                // lists. For >8 rows, CCampCursor31F1A0..31F2C4 dispatches
+                // repeated shoulders through the bound ICampScroll owner.
+                let pages = if matches!(menu.panel, TacticsPanel::Items | TacticsPanel::Tactics) {
+                    (if menu.count() > 8 { repeated } else { pressed }) & (pad::L2 | pad::R2)
+                } else {
+                    0
+                };
+                let vertical = directions & (pad::UP | pad::DOWN);
+                let down = vertical & pad::UP == 0;
+                let at_scroll_edge = menu.count() > 8
+                    && ((vertical & pad::UP != 0 && menu.point == 0)
+                        || (vertical & pad::DOWN != 0 && menu.point + 1 == menu.visible_count()));
+                let moved = if pages != 0 && !at_scroll_edge {
+                    let next = pages & pad::L2 == 0;
+                    menu.move_page(next, pressed & (if next { pad::R2 } else { pad::L2 }) != 0)
+                } else if vertical != 0 {
+                    menu.move_direction(
+                        down,
+                        pressed & (if down { pad::DOWN } else { pad::UP }) != 0,
+                        sync,
+                        host,
+                    )?
+                } else {
+                    false
+                };
+                if moved {
+                    Self::sound(host, TacticsSound::Cursor)?;
+                }
             }
-            // Retail3EAE08/3EB964 skips shoulder paging for >8 records.
         }
         self.menu = Some(menu);
         Ok(())
@@ -2156,12 +2221,18 @@ impl TacticsWindowManager {
                     .map(|p| ((menu.panel, menu.cursor_object_number()), p.float_target()))
             });
         let scrolling = self.menu.as_ref().is_some_and(|menu| menu.scrolling);
+        // A one-row scroll holds the cursor still while its row objects move.
+        // Page jumps can instead move it to an endpoint before settling.
+        let moving_rows = self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.incoming.is_some());
         let previous = self.cursor_target;
         self.cursor_target = target.map(|(key, _)| key);
         self.cursor.run_scrolling(
             target.map(|((panel, object), point)| (((panel as u32) << 16) | object as u32, point)),
             sync,
-            scrolling,
+            moving_rows,
         );
         if let Some(menu) = self.menu.as_mut() {
             menu.update_cursor_line(

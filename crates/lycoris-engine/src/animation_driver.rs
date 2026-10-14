@@ -1113,6 +1113,9 @@ impl Default for StampedTransform {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PoseSnapshot {
     names: Vec<[u8; TRACK_NAME_BYTES]>,
+    /// The live character root replaces its category3 FSS record. Its PRS
+    /// starts at the object constructor's identity, not the authored block.
+    runtime_root: Option<usize>,
 
     link_candidates: Vec<Vec<[u8; TRACK_NAME_BYTES]>>,
     entries: Vec<StampedTransform>,
@@ -1124,6 +1127,7 @@ pub struct PoseSnapshot {
 impl PoseSnapshot {
     pub fn prepare(&mut self, tracks: usize) -> io::Result<()> {
         if self.entries.len() != tracks {
+            self.runtime_root = None;
             self.capture_bindings = None;
             self.capture_stamps = None;
             self.entries
@@ -1164,16 +1168,22 @@ impl PoseSnapshot {
         self.capture_stamps = None;
         self.names.clear();
         self.names.extend_from_slice(names);
+        self.runtime_root = authored.iter().position(|node| node.runtime_root);
         self.link_candidates.clear();
         self.link_candidates.resize_with(names.len(), Vec::new);
         self.entries.clear();
-        self.entries
-            .extend(authored.iter().map(|node| StampedTransform {
-                position: node.position,
-                rotation: node.rotation,
-                scale: node.scale,
-                stamped: false,
-            }));
+        self.entries.extend(authored.iter().map(|node| {
+            if node.runtime_root {
+                StampedTransform::default()
+            } else {
+                StampedTransform {
+                    position: node.position,
+                    rotation: node.rotation,
+                    scale: node.scale,
+                    stamped: false,
+                }
+            }
+        }));
         self.object_fields.clear();
         self.object_fields
             .resize(names.len(), object_capture::ObjectFieldValues::default());
@@ -1217,6 +1227,7 @@ impl PoseSnapshot {
     }
 
     pub fn invalidate_nodes(&mut self) {
+        self.runtime_root = None;
         self.capture_bindings = None;
         self.capture_stamps = None;
         self.names.clear();
@@ -1233,7 +1244,10 @@ impl PoseSnapshot {
     }
     /// Freeze `applied` into this snapshot without allocating.
     pub fn copy_from(&mut self, applied: &PoseSnapshot) -> io::Result<()> {
-        if applied.names != self.names || applied.entries.len() != self.entries.len() {
+        if applied.names != self.names
+            || applied.runtime_root != self.runtime_root
+            || applied.entries.len() != self.entries.len()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "complement snapshot was prepared for a different track count",
@@ -1313,6 +1327,7 @@ impl PoseSnapshot {
     /// Persistent hierarchy values affect later per-axis writes independently
     /// of the most recent controller sample (notably on clone destinations).
     pub(crate) fn fold_state_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(self.runtime_root.map_or(u32::MAX, |node| node as u32));
         fold(self.names.len() as u32);
         for name in &self.names {
             for byte in name {
@@ -4608,6 +4623,18 @@ impl AnimationDriver {
             actor.animation.apply_outgoing_raw(root_switch);
         }
         let Some(address) = self.address_of(actors, id, parked) else {
+            // An empty animation slot is a completed failed lookup, not an
+            // asynchronous load. USA GetSafController28C880 returns null;
+            // ChangeAnimation_sub28C2EC..28C32C consumes that queued request.
+            // Retrying it forever holds character waits (including Life) even
+            // when the outgoing animation is an otherwise settled loop.
+            if let Some(actor) = actors.get_mut(id)
+                && actor.file.is_some()
+                && actor.animation_slot(parked.slot).is_none()
+            {
+                actor.anim.refuse_parked();
+                self.stats.clips_unresolved = self.stats.clips_unresolved.saturating_add(1);
+            }
             return Ok(());
         };
 

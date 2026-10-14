@@ -455,7 +455,11 @@ impl Actor {
     #[must_use]
     pub fn hierarchy_root(&self) -> crate::dynamics::Matrix {
         self.display_world
-            .map_or(crate::dynamics::IDENTITY, Placement::matrix)
+            .map_or(crate::dynamics::IDENTITY, |placement| {
+                self.animation
+                    .applied
+                    .scale_runtime_root(placement.matrix())
+            })
     }
 
     pub fn run_display_matrix(&mut self) {

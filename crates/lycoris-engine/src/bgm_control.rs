@@ -1696,7 +1696,11 @@ impl BgmController {
         if let BgmReceiptKind::Sound(sound_receipt) = &receipt.kind {
             if receipt.boundary.ee_tick < self.state.last_boundary.ee_tick
                 || receipt.boundary.service_serial < self.state.last_boundary.service_serial
-                || receipt.command_serial.is_none()
+                || (receipt.command_serial.is_none()
+                    && !matches!(
+                        sound_receipt,
+                        crate::native_sound::NativeSoundReceipt::Unsupported { .. }
+                    ))
             {
                 return Err(receipt_error(
                     "native sound callback boundary or producer is invalid",

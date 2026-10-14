@@ -84,6 +84,7 @@ fn overlay_item_for_display(
         BlendMode::Opaque
     };
     Ok(Some(OverlayItem {
+        helper_priority: None,
         kind: OverlayKind::ScriptSprite {
             points,
             filter: sprite.texture_param & 3,

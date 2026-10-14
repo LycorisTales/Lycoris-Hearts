@@ -315,7 +315,12 @@ impl World {
                         _ => CaptureTarget::Map,
                     };
                     let name = native_name(name);
-                    let capture = RotateCapture::ConnectedNode { target, name };
+                    let capture = RotateCapture::Node {
+                        target,
+                        name,
+                        offset: [0.0; 3],
+                        flags: 0,
+                    };
                     let sample = self.movement_connect_target(assets, Some(target), &name)?;
                     if let Some(sample) = sample {
                         let current = candidate.local_posture();
@@ -351,8 +356,9 @@ impl World {
         Ok(true)
     }
 
-    /// Prepared node capture before the existing Rotate owner; capture failure stops it.
-    pub(super) fn movement_connect_rotation_stage(
+    /// Both SC2A's connected look-at and SC2D's named position/posture captures
+    /// sample the current hierarchy immediately before the Rotate owner.
+    pub(super) fn rotation_capture_stage(
         &mut self,
         assets: &mut dyn EventAssets,
         only: Option<ActorId>,
@@ -361,47 +367,110 @@ impl World {
         let ids = std::mem::take(&mut self.stage_ids);
         let result = (|| {
             for id in &ids {
-                let Some(actor) = self.actors.get(*id) else {
-                    continue;
-                };
-                let Some(RotateCapture::ConnectedNode { target, name }) = actor
-                    .rotate
-                    .capture
-                    .clone()
-                    .filter(|_| actor.rotate.capture_running())
-                else {
-                    continue;
-                };
-                let from = if actor.data_attached {
-                    actor.placement.position.as_array()
-                } else {
-                    [0.0; 3]
-                };
-                let sample = self.movement_connect_target(assets, Some(target), &name)?;
-                let actor = self
-                    .actors
-                    .get_mut(*id)
-                    .ok_or_else(|| gap("connect rotation actor changed"))?;
-                if let Some(sample) = sample {
-                    let (pitch, yaw) = crate::movement::look_at(
-                        from,
-                        std::array::from_fn(|lane| sample.matrix[lane][3]),
-                    );
-                    actor.rotate.set_resolved_target(Posture {
-                        pitch,
-                        yaw,
-                        roll: 0.0,
-                    });
-                    actor.rotate_target = Some(actor.rotate.target);
-                } else {
-                    actor.rotate.reset();
-                    actor.rotate_target = None;
-                }
+                self.refresh_rotation_capture(assets, *id)?;
             }
             Ok(())
         })();
         self.stage_ids = ids;
         result
+    }
+
+    /// SetTargetCharacter29E40C retains the name; Capture_sub291420 resolves
+    /// it afresh and291588 composes its render matrix, including the pivot.
+    pub(super) fn refresh_rotation_capture(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+    ) -> io::Result<()> {
+        let Some(actor) = self.actors.get(id) else {
+            return Ok(());
+        };
+        let Some(RotateCapture::Node {
+            target,
+            name,
+            offset,
+            flags,
+        }) = actor
+            .rotate
+            .capture
+            .clone()
+            .filter(|_| actor.rotate.capture_running())
+        else {
+            return Ok(());
+        };
+        let from = if actor.data_attached {
+            actor.placement.position.as_array()
+        } else {
+            [0.0; 3]
+        };
+        let matrix = match target {
+            CaptureTarget::Character { number, variant } => {
+                if let Some(target) = self.actors.find(u32::from(number), u32::from(variant)) {
+                    let node = if name[0] == 0 {
+                        NodeName::None
+                    } else {
+                        NodeName::Inline(name)
+                    };
+                    let matrix =
+                        self.position_character_matrix(assets, target, node, &mut Vec::new())?;
+                    // Rotate.SetTargetCharacter29E414..434 enables the native
+                    // missing-name root fallback (Capture_sub291430..44C).
+                    match matrix {
+                        None if name[0] != 0 => self.position_character_matrix(
+                            assets,
+                            target,
+                            NodeName::None,
+                            &mut Vec::new(),
+                        )?,
+                        other => other,
+                    }
+                } else {
+                    None
+                }
+            }
+            _ => {
+                let mut sample = self.movement_connect_target(assets, Some(target), &name)?;
+                if sample.is_none() && target == CaptureTarget::Map {
+                    sample = self.movement_connect_target(
+                        assets,
+                        Some(target),
+                        b"Root\0\0\0\0\0\0\0\0\0\0\0\0",
+                    )?;
+                }
+                sample.map(|sample| sample.matrix)
+            }
+        };
+        let actor = self
+            .actors
+            .get_mut(id)
+            .ok_or_else(|| gap("rotation capture actor changed"))?;
+        if let Some(matrix) = matrix {
+            if flags & 8 != 0 {
+                actor.rotate.set_captured_posture(
+                    crate::dynamics::quaternion_from_matrix(&matrix),
+                    flags & 32 != 0,
+                );
+            } else {
+                let offset = if flags & 16 != 0 {
+                    crate::dynamics::transform_direction(&matrix, offset)
+                } else {
+                    offset
+                };
+                let point = std::array::from_fn(|lane| matrix[lane][3] + offset[lane]);
+                let (pitch, yaw) = crate::movement::look_at(from, point);
+                actor.rotate.set_resolved_target(Posture {
+                    pitch,
+                    yaw,
+                    roll: 0.0,
+                });
+            }
+            actor.rotate_target = Some(actor.rotate.target);
+        } else {
+            // BodyRotateProcess29EAA0 stops capture when its source is absent.
+            actor.rotate.reset();
+            actor.rotate_target = None;
+        }
+        Ok(())
     }
 }
 

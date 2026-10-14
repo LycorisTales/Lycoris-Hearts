@@ -165,6 +165,79 @@ fn tick(manager: &mut ResultsWindowManager, host: &mut Host, pad: u16) {
     manager.run_primitives(1.0);
     manager.run(pad, pad, 1.0, host).unwrap();
 }
+
+#[test]
+fn results_ailment_waits_for_card_motion_and_uses_the_settled_portrait_anchor() {
+    let mut manager = ResultsWindowManager::default();
+    manager
+        .admit(Arc::from(vec![0; 0x200]), BTreeMap::new())
+        .unwrap();
+    let mut native = vec![0; 0x10a8];
+    let table = 0x3f3140 - 0x3f2cc0;
+    for (index, (state, uv)) in [(3u32, [112u16, 176u16]), (5, [96, 160])]
+        .into_iter()
+        .enumerate()
+    {
+        let at = table + index * 12;
+        native[at..at + 4].copy_from_slice(&state.to_le_bytes());
+        native[at + 4..at + 6].copy_from_slice(&uv[0].to_le_bytes());
+        native[at + 6..at + 8].copy_from_slice(&uv[1].to_le_bytes());
+        native[at + 8..at + 12].copy_from_slice(&0x0020_4080u32.to_le_bytes());
+    }
+    native[table + 24..table + 28].copy_from_slice(&u32::MAX.to_le_bytes());
+    manager.admit_ailment_icons(Arc::from(native)).unwrap();
+    let mut host = Host {
+        status: BTreeMap::from([(1, (true, 80, 3))]),
+        ..Default::default()
+    };
+    let mut settled = layout().evaluate(0.0, [0; 2]);
+    settled.primitives[13].position = Some([-210, -80]);
+    let mut entry = settled.snapshot();
+    entry.blocks[0].timestamp = 2;
+    entry.duration = 3;
+    host.sources.insert(0x74, Arc::new(entry));
+    manager
+        .frame_in(
+            ResultsWindowFacts {
+                characters: vec![character()],
+                ..Default::default()
+            },
+            0,
+            1.0,
+            &mut host,
+        )
+        .unwrap();
+    manager.shown = true;
+    assert!(
+        !manager.windows.contains_key(&ResultsPanel::Ailment(0)),
+        "native Init must not capture the entry pose for a persistent child"
+    );
+    for _ in 0..6 {
+        tick(&mut manager, &mut host, 0);
+    }
+    let anchor = manager.windows[&ResultsPanel::Party(0)].primitives()[13];
+    assert_eq!(anchor.position, Some([-210, -80]));
+    let icon = &manager.windows[&ResultsPanel::Ailment(0)];
+    assert_eq!(icon.primitives()[0].position, anchor.position);
+    assert_eq!(icon.primitives()[1].position, Some([-202, -84]));
+    assert_eq!(icon.primitives()[0].depth, anchor.depth);
+    assert_eq!(
+        icon.primitives()[1].depth,
+        anchor.depth.map(|depth| depth - 1)
+    );
+    assert_eq!(icon.primitives()[1].source_uv, Some([112, 176]));
+    host.status.insert(1, (true, 80, 5));
+    tick(&mut manager, &mut host, 0);
+    assert_eq!(
+        manager.windows[&ResultsPanel::Ailment(0)].primitives()[1].source_uv,
+        Some([96, 160])
+    );
+    assert_eq!(host.requested.iter().filter(|&&id| id == 0xfa).count(), 1);
+    host.status.insert(1, (true, 80, 0));
+    tick(&mut manager, &mut host, 0);
+    assert!(!manager.windows.contains_key(&ResultsPanel::Ailment(0)));
+}
+
 #[test]
 fn experience_confirm_jumps_then_waits_for_source_level_reveal_and_recovery() {
     let (mut manager, mut host) = start(ResultsWindowFacts {

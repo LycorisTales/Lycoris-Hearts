@@ -4106,7 +4106,7 @@ impl Presenter {
             // owns the clock, rather than on the first active camera after
             // audio has started. The environment switch is process-wide; the
             // interactive toggle is deliberately not a construction gate, so
-            // turning the console filter on later cannot introduce a live
+            // turning the filter on later cannot introduce a live
             // presentation stall.
             if crate::dof_pass::enabled_by_environment() {
                 view.prepare_depth_of_field(&render.device)

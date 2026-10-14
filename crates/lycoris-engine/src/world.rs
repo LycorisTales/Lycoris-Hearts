@@ -2488,8 +2488,14 @@ impl MapState {
 
     pub(crate) fn data_resource(&self) -> Option<MapResource> {
         let map = self.data_map()?;
-        self.slots.slots()[0]
+        let primary = &self.slots.slots()[0];
+        // A repeated map number does not make a new raw load the retained
+        // scene. SwapBgData (USA274D20) can install status4 before the event
+        // calls SettingMap/AttachData_Main; only attached/decoded data owns
+        // landscape and RBAD state. Keep the displayed picture independent.
+        primary
             .resource
+            .filter(|_| primary.status & 0x2040 != 0)
             .filter(|resource| resource.map == map)
     }
 }
@@ -5786,7 +5792,7 @@ impl World {
 
                 AnimationStage::Rotate => {
                     if !native_character_walk {
-                        self.movement_connect_rotation_stage(assets, None)?;
+                        self.rotation_capture_stage(assets, None)?;
                         self.rotate_stage(sync);
                     }
                 }
@@ -5974,7 +5980,7 @@ impl World {
                     continue;
                 }
                 self.move_stage_selected(assets, sync, Some(id))?;
-                self.movement_connect_rotation_stage(assets, Some(id))?;
+                self.rotation_capture_stage(assets, Some(id))?;
                 self.rotate_stage_selected(sync, Some(id));
                 // Native priorities: Rotate6000, GroundEffect6800,
                 // Option7000, Collision8000, SpeedFromDiffer8800, Reflect9000.
@@ -6967,8 +6973,8 @@ impl World {
         self.note(Severity::Warning, code, message, Some(opcode));
     }
 
-    /// The primary DetachData boundary owns rail Init; empty/unattached and
-    /// secondary deletion do not. Use the actual teardown stage, not events.
+    /// Primary DetachData releases scene camera movement and initializes the
+    /// rail owner; empty/unattached and secondary deletion do neither.
     pub(crate) fn delete_background_data(&mut self, index: usize) -> io::Result<bool> {
         let existed = self
             .map
@@ -6984,7 +6990,7 @@ impl World {
                 crate::background::TeardownStage::Detach { primary: true }
             ) {
                 vibration.stop_source_kind(2)?;
-                camera.native_rail_init();
+                camera.native_primary_detach();
             }
             entry.resource = None;
             Ok(())
@@ -7025,7 +7031,7 @@ impl World {
             self.map.animation.set_halt(incoming, 0xff);
         }
         if changed && attached {
-            self.camera_system.native_rail_init();
+            self.camera_system.native_primary_detach();
         }
         self.reconcile_background_globals()?;
         Ok(changed)
@@ -7073,9 +7079,7 @@ impl World {
                 replaced = true;
                 if index == 0 && slot.status & 0x40 != 0 {
                     vibration.stop_source_kind(2)?;
-                }
-                if index == 0 && slot.status & 0x40 != 0 {
-                    camera.native_rail_init();
+                    camera.native_primary_detach();
                 }
                 if slot.status != 0 {
                     released = true;
@@ -13607,7 +13611,12 @@ impl World {
         actor: ActorId,
         name: &[u8; crate::animation_driver::TRACK_NAME_BYTES],
     ) -> io::Result<Option<(usize, usize, crate::dynamics::Matrix)>> {
-        let Some(root) = self.actors.get(actor).map(|entry| entry.placement.matrix()) else {
+        let Some(root) = self.actors.get(actor).map(|entry| {
+            entry
+                .animation
+                .applied
+                .scale_runtime_root(entry.placement.matrix())
+        }) else {
             return Ok(None);
         };
         let Some(index) = self.attach_graph(assets, actor)? else {
@@ -13692,14 +13701,10 @@ impl World {
         let Some(entry) = self.actors.get(actor) else {
             return;
         };
-        let root = crate::dynamics::root_matrix(
-            [
-                entry.placement.posture.pitch,
-                entry.placement.posture.yaw,
-                entry.placement.posture.roll,
-            ],
-            entry.placement.position.as_array(),
-        );
+        let root = entry
+            .animation
+            .applied
+            .scale_runtime_root(entry.placement.matrix());
         let clip = entry.animation.clip;
         let pose_len = entry.animation.pose.len();
         // The track binding, rebuilt only when the running clip changes, which

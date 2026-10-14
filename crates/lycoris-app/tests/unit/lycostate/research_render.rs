@@ -428,12 +428,22 @@ fn render_state(backend: &str) -> io::Result<RenderState> {
     };
     crate::apply_dynamic_dxc_override(&mut setup.instance_descriptor, dynamic_dxc_path.as_deref());
     setup.power_preference = wgpu::PowerPreference::HighPerformance;
+    crate::geometry_view::gpu_timing::configure(&mut setup);
+    crate::scene_pass::ordered_alpha_admission::configure(&mut setup);
+    let compiler_policy = format!(
+        "{:?}",
+        setup
+            .instance_descriptor
+            .backend_options
+            .dx12
+            .shader_compiler
+    );
     let config = WgpuConfiguration {
         wgpu_setup: setup.into(),
         ..Default::default()
     };
     let instance = pollster::block_on(config.wgpu_setup.new_instance());
-    pollster::block_on(RenderState::create(
+    let render = pollster::block_on(RenderState::create(
         &config,
         &instance,
         None,
@@ -443,7 +453,11 @@ fn render_state(backend: &str) -> io::Result<RenderState> {
             ..Default::default()
         },
     ))
-    .map_err(|error| invalid(error.to_string()))
+    .map_err(|error| invalid(error.to_string()))?;
+    // Use the same one-time device qualification as FrameSurface so source
+    // captures also exercise the production ordered-Alpha path.
+    crate::scene_pass::ordered_alpha_admission::install(&render, compiler_policy);
+    Ok(render)
 }
 
 fn live_page(session: &PlaybackSession, epoch: u64) -> Option<LivePage> {

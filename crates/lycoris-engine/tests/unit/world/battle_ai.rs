@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "battle_ai/leader_tactics.rs"]
+mod leader_tactics;
+
 fn digest(aux: &BattleAiAux) -> Vec<u32> {
     let mut words = Vec::new();
     aux.fold_digest(&mut |word| words.push(word));
@@ -428,8 +431,8 @@ fn usa_ai_radius_reads_collision_cache_without_moveatr_walk_record() -> io::Resu
     field.data_attached = true;
     assert!(world.battle_move_collision_radius(actor).is_err());
     let field = world.actors.get_mut(actor).unwrap();
-    // Flee4136's admitted RTA has Root -> AtrDummy01, first sphere radius
-    //30000 and second75; there is no MoveAtr / CharacterWalk record.
+    // Flee4136's Root -> AtrDummy01 list has spheres30000/75 but only hit
+    // bit4. SetupCollisionData skips that list because it lacks movement bit0x20.
     field.animation.collision_fields =
         CollisionRuntimeState::from_layout(CollisionControllerLayout {
             handler_present: true,
@@ -452,9 +455,9 @@ fn usa_ai_radius_reads_collision_cache_without_moveatr_walk_record() -> io::Resu
             ],
         })?;
     assert!(field.camera_walk.is_none());
-    assert_eq!(world.battle_move_collision_radius(actor)?, 30000.0);
+    assert_eq!(world.battle_move_collision_radius(actor)?, 0.0);
     world.with_battle_ai(&mut NoAssets, actor, &mut interpreter, |_, host, _| {
-        assert_eq!(ComThinkHost::character(host, 1008).unwrap().radius, 30000.0);
+        assert_eq!(ComThinkHost::character(host, 1008).unwrap().radius, 0.0);
         Ok(())
     })?;
     world.battle_set_move_collision_radius(actor, 220.0)?;

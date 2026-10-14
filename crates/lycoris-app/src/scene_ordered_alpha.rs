@@ -517,33 +517,46 @@ fn plan(
 /// FBA is flat per primitive. Certify only identical final retained flag bytes
 /// across all three actual submitted indices, using exact package ownership.
 /// Late Fresnel/UV uploads clone these bytes and change only UV/alpha, not flags
-/// or positions. Particle expansion has another owner and stays legacy here.
+/// or positions. Particles use the expanded bytes uploaded for this camera,
+/// with their own package-local item and vertex ranges.
 fn uniform_fba(
     scene: &ScenePass,
     state: &ClipState,
     item_index: usize,
     triangle: u32,
 ) -> Option<bool> {
-    if item_index >= scene.particle_offset.item_base {
-        return None;
-    }
     let item = scene.items.get(item_index)?;
-    let package = scene
-        .offsets
-        .partition_point(|o| o.item_base <= item_index)
-        .checked_sub(1)?;
-    let offset = scene.offsets.get(package)?;
-    let build = scene.builds.get(package)?;
-    let local_item = build.items.get(item_index.checked_sub(offset.item_base)?)?;
+    let particle_bytes =
+        (item_index >= scene.particle_offset.item_base).then(|| scene.particle_scratch.borrow());
+    let (vertices, vertex_base, local_item) = if let Some(bytes) = &particle_bytes {
+        (
+            bytes.as_slice(),
+            scene.particle_offset.vertex_base,
+            scene
+                .particles
+                .items
+                .get(item_index - scene.particle_offset.item_base)?,
+        )
+    } else {
+        let package = scene
+            .offsets
+            .partition_point(|o| o.item_base <= item_index)
+            .checked_sub(1)?;
+        let offset = scene.offsets.get(package)?;
+        let build = scene.builds.get(package)?;
+        (
+            build.vertex_bytes.as_slice(),
+            offset.vertex_base,
+            build.items.get(item_index.checked_sub(offset.item_base)?)?,
+        )
+    };
     let begin = usize::try_from(triangle)
         .ok()?
         .checked_sub(state.index_base)?;
     let indices = state.output.get(begin..begin.checked_add(3)?)?;
     let mut same = None;
     for &index in indices {
-        let local = usize::try_from(index)
-            .ok()?
-            .checked_sub(offset.vertex_base)?;
+        let local = usize::try_from(index).ok()?.checked_sub(vertex_base)?;
         if local
             .checked_sub(local_item.vertex_base)
             .is_none_or(|relative| relative >= local_item.vertex_count)
@@ -551,9 +564,7 @@ fn uniform_fba(
             return None;
         }
         let start = local.checked_mul(VERTEX_STRIDE_BYTES)?;
-        let vertex = build
-            .vertex_bytes
-            .get(start..start.checked_add(VERTEX_STRIDE_BYTES)?)?;
+        let vertex = vertices.get(start..start.checked_add(VERTEX_STRIDE_BYTES)?)?;
         let flags = u32::from_le_bytes(vertex[24..28].try_into().ok()?);
         // Unknown flags may acquire geometry semantics. Admit only today's
         // known non-point flags, exactly like the zero-alpha proof boundary.

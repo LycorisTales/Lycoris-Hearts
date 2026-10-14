@@ -846,8 +846,8 @@ impl OverlayPass {
     }
 }
 
-/// The submission order must already hold: descending priority, ties by
-/// sequence. Refused rather than re-sorted, because a caller that built the
+/// The submission order must already hold: helper priority, local depth, then
+/// creation sequence. Refused rather than re-sorted, because a caller that built the
 /// list in the wrong order has a bug this pass must not paper over.
 fn verify_order(items: &[OverlayItem]) -> io::Result<()> {
     for pair in items.windows(2) {
@@ -855,15 +855,16 @@ fn verify_order(items: &[OverlayItem]) -> io::Result<()> {
             (Some(a), Some(b)) => (a, b),
             _ => continue,
         };
-        let ordered =
-            a.priority > b.priority || (a.priority == b.priority && a.sequence < b.sequence);
+        let ordered = a.submission_key() < b.submission_key();
         if !ordered {
             return Err(other(format!(
-                "overlay_order_violation: {} (priority {}, sequence {}) precedes {} (priority {}, sequence {}); primitive group run emits descending priority, ties by creation",
+                "overlay_order_violation: {} (helper {:?}, priority {}, sequence {}) precedes {} (helper {:?}, priority {}, sequence {}); primitive group run emits descending helper priority and local depth, ties by creation",
                 a.kind.name(),
+                a.helper_priority,
                 a.priority,
                 a.sequence,
                 b.kind.name(),
+                b.helper_priority,
                 b.priority,
                 b.sequence
             )));
@@ -1009,6 +1010,7 @@ pub fn check_overlay_arithmetic(
     // A full-canvas screen-space quad, so no placement question enters a colour
     // measurement.
     let full = |corners: [u32; 4], blend: BlendMode, sequence: u32| OverlayItem {
+        helper_priority: None,
         kind: OverlayKind::Quad,
         priority: 100,
         sequence,
@@ -1145,6 +1147,7 @@ pub fn check_overlay_textures(
     // A drawable item per published image, so the sync happens through the same
     // `composite` path the capture uses rather than a private back door.
     let item = |key: TextureKey, sequence: u32| OverlayItem {
+        helper_priority: None,
         kind: OverlayKind::Quad,
         priority: 50,
         sequence,

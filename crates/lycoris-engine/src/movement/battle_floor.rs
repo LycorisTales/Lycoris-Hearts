@@ -83,7 +83,7 @@ pub trait BattleGroundQuery {
 pub struct BattleBody {
     pub slot: usize,
     pub position: [f32; 3],
-    /// Collision+104 (prepared RTA MoveBox radius), not the RCAD walk box.
+    /// Collision+104 (prepared RTA movement-volume radius), not the RCAD walk box.
     pub radius: f32,
     pub eligible: bool,
     pub team: Option<u8>,

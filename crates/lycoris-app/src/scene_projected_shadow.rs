@@ -3,6 +3,126 @@
 use super::*;
 use wgpu::util::DeviceExt;
 
+/// Propagate the first shader dot product's uncertainty through the second.
+/// Multiplying the two matrices on the CPU would lose the intermediate f32
+/// rounding and, for point lights, treating the flattened position as XYZ
+/// would also discard its homogeneous W.
+fn projected_clip_interval(row: &[f32; 4], point: &[(f64, f64); 4]) -> Option<(f64, f64)> {
+    let mut minimum = 0.0;
+    let mut maximum = 0.0;
+    let mut magnitude = 0.0;
+    for (&coefficient, &(low, high)) in row.iter().zip(point) {
+        if !coefficient.is_finite() || low.abs().max(high.abs()) > f64::from(f32::MAX) {
+            return None;
+        }
+        let a = f64::from(coefficient) * low;
+        let b = f64::from(coefficient) * high;
+        minimum += a.min(b);
+        maximum += a.max(b);
+        magnitude += a.abs().max(b.abs());
+    }
+    let error = magnitude * f64::from(f32::EPSILON) * 8.0 + f64::from(f32::MIN_POSITIVE);
+    let bounds = (minimum - error, maximum + error);
+    (bounds.0.is_finite()
+        && bounds.1.is_finite()
+        && bounds.0.abs().max(bounds.1.abs()) <= f64::from(f32::MAX))
+    .then_some(bounds)
+}
+
+fn projected_triangle_coverage(
+    triangle: &[u32; 3],
+    vertex_base: usize,
+    vertices: &[u8],
+    flatten: &[[f32; 4]; 4],
+    camera: &[[f32; 4]; 4],
+    frame: PassViewport,
+) -> Option<TriangleCoverage> {
+    let mut clips = [[(0.0, 0.0); 4]; 3];
+    let mut corners = [RasterCorner {
+        world_bits: [0; 3],
+        screen: [(0.0, 0.0); 2],
+    }; 3];
+    for ((clip, corner), &index) in clips.iter_mut().zip(&mut corners).zip(triangle) {
+        let start = (index as usize)
+            .checked_sub(vertex_base)?
+            .checked_mul(VERTEX_STRIDE_BYTES)?;
+        let vertex = vertices.get(start..start.checked_add(VERTEX_STRIDE_BYTES)?)?;
+        if u32::from_le_bytes(vertex[24..28].try_into().ok()?) & 128 != 0 {
+            // POINT geometry is expanded in clip space by a separate shader
+            // branch; its stored position cannot certify the raster bounds.
+            return None;
+        }
+        let point = std::array::from_fn(|axis| {
+            f32::from_le_bytes(vertex[axis * 4..axis * 4 + 4].try_into().unwrap())
+        });
+        corner.world_bits = point.map(f32::to_bits);
+        let mut flattened = [(0.0, 0.0); 4];
+        for (value, row) in flattened.iter_mut().zip(flatten) {
+            *value = clip_interval(row, &point)?;
+        }
+        for (value, row) in clip.iter_mut().zip(camera) {
+            *value = projected_clip_interval(row, &flattened)?;
+        }
+    }
+    let corners = (|| {
+        for (corner, clip) in corners.iter_mut().zip(clips) {
+            let z = quotient_interval(clip[2], clip[3])?;
+            if z.0 <= 0.0 || z.1 >= 1.0 {
+                return None;
+            }
+            for axis in 0..2 {
+                let ndc = quotient_interval(clip[axis], clip[3])?;
+                if ndc.0 <= -1.0 || ndc.1 >= 1.0 {
+                    return None;
+                }
+                let (low, high) = if axis == 0 { ndc } else { (-ndc.1, -ndc.0) };
+                let origin = f64::from(frame.viewport[axis]);
+                let extent = f64::from(frame.viewport[axis + 2]);
+                corner.screen[axis] = (
+                    (low * 0.5 + 0.5) * extent + origin - 1.0,
+                    (high * 0.5 + 0.5) * extent + origin + 1.0,
+                );
+            }
+        }
+        Some(corners)
+    })();
+    Some(TriangleCoverage {
+        bounds: clip_triangle_pixel_bounds(&clips, frame)?,
+        // Layering is scoped to one SPF record and one flatten matrix. Within
+        // that scope identical source positions have identical shader inputs,
+        // so the established shared-edge/separating-edge proofs also apply.
+        // These footprints must not be pooled across different light matrices.
+        corners,
+        projection_rows: camera.map(|row| row.map(f32::to_bits)),
+        projection_viewport: frame.viewport,
+    })
+}
+
+fn projected_capture_scissor(
+    footprints: &[Option<TriangleCoverage>],
+    ranges: &[std::ops::Range<u32>],
+    target: &SceneColourTarget<'_>,
+) -> Option<[u32; 4]> {
+    let mut minimum = [f64::INFINITY; 2];
+    let mut maximum = [f64::NEG_INFINITY; 2];
+    for triangle in ranges.iter().cloned().flat_map(|range| range.step_by(3)) {
+        let Some(coverage) = footprints[(triangle / 3) as usize] else {
+            return target.scissor;
+        };
+        for axis in 0..2 {
+            minimum[axis] = minimum[axis].min(coverage.bounds.minimum[axis]);
+            maximum[axis] = maximum[axis].max(coverage.bounds.maximum[axis]);
+        }
+    }
+    let size = target.colour.texture().size();
+    let [x, y, width, height] = target.scissor.unwrap_or([0, 0, size.width, size.height]);
+    let x0 = (minimum[0] as u32).max(x);
+    let y0 = (minimum[1] as u32).max(y);
+    let x1 = (maximum[0] as u32).min(x.saturating_add(width));
+    let y1 = (maximum[1] as u32).min(y.saturating_add(height));
+    Some([x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)])
+}
+
 pub(super) struct ProjectedPass {
     transform_layout: wgpu::BindGroupLayout,
     layout: wgpu::PipelineLayout,
@@ -175,6 +295,16 @@ impl ScenePass {
         if draws.is_empty() {
             return Ok(());
         }
+        #[cfg(test)]
+        let reference = self.feedback_reference_per_triangle;
+        #[cfg(not(test))]
+        let reference = false;
+        let camera = self.clip.borrow().clip_rows;
+        let size = target.colour.texture().size();
+        let frame = PassViewport {
+            target: [size.width, size.height],
+            viewport: target.viewport.unwrap_or([0, 0, size.width, size.height]),
+        };
         let mut retained = self.projected_pass.borrow_mut();
         if retained.is_none() {
             *retained = Some(ProjectedPass::new(device, self));
@@ -271,16 +401,53 @@ impl ScenePass {
                         .ok_or_else(|| other("projected index count overflow"))?,
                 )
                 .map_err(other)?;
-                for triangle in (0..count).step_by(3) {
+                let footprints: Vec<_> = if key.blend == BlendMode::Alpha && !reference {
+                    item.triangles
+                        .iter()
+                        .map(|triangle| {
+                            projected_triangle_coverage(
+                                triangle,
+                                item.vertex_base,
+                                &vertex_bytes,
+                                &draw.flatten,
+                                &camera?,
+                                frame,
+                            )
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let groups = if reference {
+                    // Independent oracle: original full-target feedback and
+                    // resolve after every triangle, without geometric proofs.
+                    (0..count).step_by(3).map(|i| vec![i..i + 3]).collect()
+                } else if key.blend == BlendMode::Alpha {
+                    layer_spatial_feedback_footprints(0, count, |triangle| {
+                        footprints[(triangle / 3) as usize]
+                    })?
+                    .0
+                } else {
+                    vec![vec![0..count]]
+                };
+                for ranges in groups {
                     if key.blend == BlendMode::Alpha {
-                        snapshot.capture(encoder, source, target.scissor)?;
+                        let scissor = if reference {
+                            target.scissor
+                        } else {
+                            projected_capture_scissor(&footprints, &ranges, target)
+                        };
+                        if scissor.is_some_and(|rect| rect[2] == 0 || rect[3] == 0) {
+                            continue;
+                        }
+                        snapshot.capture(encoder, source, scissor)?;
                     }
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("native projected shadow SPF"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: target.colour,
                             depth_slice: None,
-                            resolve_target: target.resolve,
+                            resolve_target: if reference { target.resolve } else { None },
                             ops: wgpu::Operations {
                                 load: wgpu::LoadOp::Load,
                                 store: wgpu::StoreOp::Store,
@@ -315,9 +482,30 @@ impl ScenePass {
                     pass.set_bind_group(3, &bind, &[]);
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(triangle..triangle + 3, 0, 0..1);
+                    // Keep each original triangle's draw shape (and thus the
+                    // driver's interpolation rounding) inside the shared pass.
+                    for triangle in ranges.into_iter().flat_map(|range| range.step_by(3)) {
+                        pass.draw_indexed(triangle..triangle + 3, 0, 0..1);
+                    }
                 }
             }
+        }
+        if !reference && target.resolve.is_some() {
+            // Feedback reads stored MSAA samples. No intermediate consumer
+            // needs the resolved image, so resolve once after all SPF shadows.
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("projected shadow final resolve"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target.colour,
+                    depth_slice: None,
+                    resolve_target: target.resolve,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
         }
         Ok(())
     }

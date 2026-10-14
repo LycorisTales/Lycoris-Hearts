@@ -9,6 +9,7 @@ mod common;
 mod depth_of_field;
 mod floor_morph;
 mod fog;
+mod kamikaze_sources;
 mod lighting;
 mod link_parent;
 mod map_material;

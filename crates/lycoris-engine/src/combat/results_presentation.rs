@@ -1581,9 +1581,18 @@ impl ResultsWindowManager {
             hide(p, card.source.actor.is_some() && (alive || hero));
         }
         let anchor = window.primitives().get(13).copied();
+        let moving = !window.idle();
         if matches!(ailment, 0 | 10) {
             self.windows.remove(&ResultsPanel::Ailment(slot));
-        } else if !self.windows.contains_key(&ResultsPanel::Ailment(slot)) {
+            return Ok(());
+        }
+        // Update3FAB4C..3FAB88 defers the child while the card moves. Object
+        // 14's entry pose is still beside the experience row; only its final
+        // pose is the portrait's lower-left anchor.
+        if moving {
+            return Ok(());
+        }
+        if !self.windows.contains_key(&ResultsPanel::Ailment(slot)) {
             let anchor = anchor.ok_or_else(|| invalid("results ailment anchor absent"))?;
             let at = anchor
                 .position
@@ -1603,17 +1612,22 @@ impl ResultsWindowManager {
                 .windows
                 .get_mut(&ResultsPanel::Ailment(slot))
                 .ok_or_else(|| invalid("results ailment window absent"))?;
-            for primitive in 0..2 {
-                if let Some(p) = window.primitive_mut(primitive) {
-                    p.depth = Some(depth);
+            // CBtlQueerIcon::Init3F0A4C..3F0A88 puts object2 one priority
+            // ahead of object1, as in the tactics party display.
+            for (object, priority) in [(0, depth), (1, depth.wrapping_sub(1))] {
+                if let Some(p) = window.primitive_mut(object) {
+                    p.depth = Some(priority);
                 }
             }
-            super::tactics_presentation::TacticsWindowManager::set_ailment_icon(
-                &self.ailment_native,
-                window,
-                ailment,
-            )?;
         }
+        // Update3FAC40 also refreshes an existing child if the state changes.
+        super::tactics_presentation::TacticsWindowManager::set_ailment_icon(
+            &self.ailment_native,
+            self.windows
+                .get_mut(&ResultsPanel::Ailment(slot))
+                .ok_or_else(|| invalid("results ailment window absent"))?,
+            ailment,
+        )?;
         Ok(())
     }
     fn learning_panel(&self) -> Option<ResultsPanel> {

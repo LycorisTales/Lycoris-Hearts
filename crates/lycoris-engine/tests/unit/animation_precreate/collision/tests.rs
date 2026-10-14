@@ -5,7 +5,7 @@ fn radius_layout(tag: u8, extent_x: f32, radius: f32) -> CollisionControllerLayo
         handler_present: true,
         nodes: vec![CollisionNode {
             volume_index: 0,
-            broad_channel: 4,
+            broad_channel: 0x20,
             last_sibling: true,
             ..CollisionNode::default()
         }],
@@ -48,11 +48,18 @@ fn usa_2a2160_move_radius_is_first_getscale_x_independent_of_shape_disable() -> 
         CollisionRuntimeState::from_layout(null)?.move_collision_radius(),
         0.0
     );
+    let mut unmarked = radius_layout(0x21, 7.0, 30000.0);
+    unmarked.nodes[0].broad_channel = 4;
+    assert_eq!(
+        CollisionRuntimeState::from_layout(unmarked)?.move_collision_radius(),
+        0.0,
+        "a hit volume without movement bit0x20 supplies no movement radius"
+    );
     Ok(())
 }
 
 #[test]
-fn usa_move_radius_skips_broad20_lists_and_visits_children_before_siblings() -> io::Result<()> {
+fn usa_move_radius_selects_broad20_and_visits_children_before_siblings() -> io::Result<()> {
     // Native DFS is Root0 -> child1 -> grandchild3 -> sibling2. A flat array
     // walk would incorrectly choose sibling2's99, while filtering volumes by
     // their disable/channel bits would incorrectly reject grandchild3's box.
@@ -61,25 +68,25 @@ fn usa_move_radius_skips_broad20_lists_and_visits_children_before_siblings() -> 
         nodes: vec![
             CollisionNode {
                 volume_index: 0,
-                broad_channel: 0x20,
+                broad_channel: 4,
                 child_index: Some(1),
                 ..Default::default()
             },
             CollisionNode {
                 volume_index: 1,
-                broad_channel: 0x20,
+                broad_channel: 4,
                 child_index: Some(3),
                 ..Default::default()
             },
             CollisionNode {
                 volume_index: 3,
-                broad_channel: 4,
+                broad_channel: 0x24,
                 last_sibling: true,
                 ..Default::default()
             },
             CollisionNode {
                 volume_index: 2,
-                broad_channel: 0x80,
+                broad_channel: 0xa0,
                 volume_channel: 0xff,
                 last_sibling: true,
                 ..Default::default()
@@ -104,6 +111,7 @@ fn usa_move_radius_iterator_keeps_32_ancestor_cutoff_and_checked_source_bounds()
             .map(|index| CollisionNode {
                 child_index: (index < depth).then_some(index + 1),
                 volume_index: if index == depth { 0 } else { -1 },
+                broad_channel: 0x20,
                 last_sibling: true,
                 ..Default::default()
             })
@@ -174,6 +182,36 @@ fn usa_move_radius_retains_live_cache_until_class_admission_and_clone_starts_zer
             .move_collision_radius(),
         0.0
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires LYCORIS_GAME_PATH pointing to the original USA ISO"]
+fn usa_original_model_move_radius_matches_marked_volumes() -> io::Result<()> {
+    use lycoris_formats::{source::open_source, vfs::Vfs};
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH is required for USA model data"))?;
+    let source = open_source(std::path::Path::new(&path), 256 * 1024 * 1024)?;
+    assert!(
+        source
+            .boot_names()
+            .iter()
+            .any(|name| name.starts_with("SLUS_212.62")),
+        "movement-radius fixture must be original USA Radiata"
+    );
+    let mut vfs = Vfs::new(source.as_ref(), 256 * 1024 * 1024);
+    for (address, expected) in [
+        ("1207#0.1/2~0", 50.0),
+        ("1207#0.3/2~0", 50.0),
+        ("1519#0.1/2~0", 16.5),
+        ("1519#0.3/2~0", 21.0),
+    ] {
+        let address = address.parse().map_err(io::Error::other)?;
+        let bytes = vfs.read(&address)?;
+        let collision =
+            CollisionRuntimeState::from_layout(CollisionControllerLayout::from_rta_bytes(&bytes)?)?;
+        assert_eq!(collision.move_collision_radius(), expected);
+    }
     Ok(())
 }
 

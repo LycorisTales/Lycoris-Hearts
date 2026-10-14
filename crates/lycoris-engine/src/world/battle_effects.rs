@@ -156,6 +156,13 @@ mod status_reference_tests {
             "/tests/unit/world/battle_effects/se_scheduling.rs"
         ));
     }
+    mod weapon_learning {
+        use super::*;
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/unit/world/battle_effects/weapon_learning.rs"
+        ));
+    }
     #[test]
     fn reward_search_uses_attachment_and_retained_party_slots_and_prunes_removed_actors() {
         let mut world = world();
@@ -4850,12 +4857,21 @@ impl World {
                         .set_money(value);
                 }
                 RewardUpdate::WeaponSkillPoints { weapon_type, value } => {
-                    self.session_seed
+                    let state = &mut self
+                        .session_seed
                         .as_mut()
                         .ok_or_else(|| error("weapon skill config absent"))?
-                        .state
-                        .config
-                        .set_weapon_skill_points(weapon_type, value);
+                        .state;
+                    state.set_weapon_skill_points(weapon_type, value);
+                    // USA381AF4..381B14 uses the same cfg+410 global array
+                    // as scripts. Publish before RunPhase::Publish copies
+                    // interpreter values back over the persistent config.
+                    if (1..=4).contains(&weapon_type)
+                        && let Some(interpreter) = interpreter.as_mut()
+                    {
+                        let index = 21 + usize::from(weapon_type);
+                        interpreter.values.global[index] = state.global_values[index];
+                    }
                 }
                 RewardUpdate::Experience {
                     character,
@@ -5016,9 +5032,9 @@ impl World {
                 result_word: u32::from(result),
                 hero,
                 party_money: person.money(),
-                weapon_skill_points: std::array::from_fn(|i| {
-                    seed.state.config.weapon_skill_points(i as u8 + 1)
-                }),
+                // USA3817EC..381808 reads globals22..25. A script may have
+                // changed these earlier in this frame, before seed sync.
+                weapon_skill_points: std::array::from_fn(|i| interpreter.values.global[22 + i]),
                 party_inventory: &person.inventory,
                 participants: &participants,
                 declared_personal_luck: &declared_personal_luck,

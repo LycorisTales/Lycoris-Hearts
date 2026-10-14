@@ -487,7 +487,7 @@ impl NativeSettings {
                     Row::setting(
                         "Depth of Field",
                         on_off(app.depth_of_field.enabled()),
-                        "Use the game's depth-of-field presentation. Turning this off removes only that blur effect.",
+                        "Soften out-of-focus areas using enhanced depth of field. Off disables the blur.",
                         "Rendering",
                         SettingId::DepthOfField,
                     ),

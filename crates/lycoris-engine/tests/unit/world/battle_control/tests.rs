@@ -85,6 +85,7 @@ fn walk_and_steering_use_collision_cache_without_requiring_character_walk() -> i
                 handler_present: true,
                 nodes: vec![CollisionNode {
                     volume_index: 0,
+                    broad_channel: 0x20,
                     last_sibling: true,
                     ..CollisionNode::default()
                 }],

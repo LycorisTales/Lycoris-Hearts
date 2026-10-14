@@ -631,6 +631,16 @@ impl PersistentGameState {
         self.global_values[52] = value as u32;
     }
 
+    /// Liquidate381AF4..381B14 writes globals21+class at cfg+0x468..0x474.
+    /// Keep both persistent views coherent; settlement publishes the same
+    /// value to the live interpreter before the next session synchronization.
+    pub fn set_weapon_skill_points(&mut self, class: u8, value: u32) {
+        if (1..=4).contains(&class) {
+            self.config.set_weapon_skill_points(class, value);
+            self.global_values[21 + usize::from(class)] = self.config.weapon_skill_points(class);
+        }
+    }
+
     /// Keep the persistent config bytes and flag view coherent at native
     /// effect boundaries; the caller publishes to the live interpreter.
     pub fn set_config_event_flag(&mut self, id: u32, value: bool) {

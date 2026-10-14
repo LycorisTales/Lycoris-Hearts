@@ -174,6 +174,7 @@ fn install(
         camera[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
     }
     queue.write_buffer(&scene.camera_buffer, 0, &camera);
+    scene.clip.get_mut().clip_rows = Some(IDENTITY);
     Ok(())
 }
 
@@ -433,6 +434,271 @@ fn projected_spf_texture_alpha_depth_and_msaa_match_gs_bytes_on_gpu() -> TestRes
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn install_layered_shadows(
+    scene: &mut ScenePass,
+    queue: &wgpu::Queue,
+    textured: bool,
+    depth_write: bool,
+    camera: [[f32; 4]; 4],
+) -> TestResult {
+    install(scene, queue, textured, 0.75, false)?;
+    let build = &mut scene.builds[0];
+    build.vertex_bytes.clear();
+    build.colours[0].clear();
+    build.items[0].triangles.clear();
+    scene.items[0].triangles.clear();
+    let mut triangles = Vec::new();
+    for layer in 0..3 {
+        for cell in 0..16 {
+            let x = (cell % 4) as f32 * 0.5 - 0.8 + layer as f32 * 0.025;
+            let y = (cell / 4) as f32 * 0.5 - 0.8 + layer as f32 * 0.02;
+            let z = 0.25 - layer as f32 * 0.03;
+            triangles.push([[x, y, z], [x + 0.2, y, z], [x + 0.04, y + 0.2, z]]);
+        }
+    }
+    // Offscreen and clipped triangles exercise rejection and the conservative
+    // singleton fallback, including W crossings in the projective case below.
+    triangles.extend([
+        [[4., 4., 0.2], [5., 4., 0.2], [4., 5., 0.2]],
+        [[-0.9, -0.7, -0.2], [0.7, -0.6, 0.5], [-0.4, 0.7, 0.3]],
+        [[-0.3, 0.3, 0.6], [0.3, 0.3, 0.6], [-0.3, -0.3, 0.6]],
+        [[-0.8, -0.4, 0.2], [-0.2, -0.4, 0.2], [-0.2, 0.2, 0.2]],
+        [[-0.8, -0.4, 0.2], [-0.2, 0.2, 0.2], [-0.8, 0.2, 0.2]],
+    ]);
+    for (number, triangle) in triangles.iter().enumerate() {
+        for (corner, point) in triangle.iter().enumerate() {
+            let colour = [
+                30 + (number * 7 % 190) as u8,
+                180 - (number * 3 % 150) as u8,
+                80 + (corner * 20) as u8,
+                [0, 32, 64, 127, 128, 192][number % 6],
+            ];
+            for value in point
+                .iter()
+                .copied()
+                .chain([0.25 + corner as f32 * 0.25, 0.5])
+            {
+                build.vertex_bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            build.vertex_bytes.extend_from_slice(&colour);
+            let flags = build.items[0]
+                .key
+                .shader_flags(AlphaTestPolicy::DominantGreaterZero)
+                | FLAG_FRAMEBUFFER_ALPHA;
+            build.vertex_bytes.extend_from_slice(&flags.to_le_bytes());
+            for value in [0f32, 0., 1.] {
+                build.vertex_bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            build.colours[0].push(colour);
+        }
+        let base = number as u32 * 3;
+        build.items[0].triangles.push([base, base + 1, base + 2]);
+        scene.items[0]
+            .triangles
+            .push([base + 7, base + 8, base + 9]);
+    }
+    build.items[0].vertex_count = triangles.len() * 3;
+    scene.items[0].vertex_count = triangles.len() * 3;
+    build.items[0].key.depth_write = depth_write;
+    scene.items[0].key.depth_write = depth_write;
+    scene.clip.get_mut().clip_rows = Some(camera);
+    let bytes: Vec<_> = camera
+        .iter()
+        .flatten()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    queue.write_buffer(&scene.camera_buffer, 0, &bytes);
+    Ok(())
+}
+
+fn layered_output(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    scene: &ScenePass,
+    samples: u32,
+    flatten: [[f32; 4]; 4],
+) -> TestResult<(Vec<[u8; 4]>, Vec<[u8; 4]>)> {
+    let texture = |format, samples, usage| {
+        device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("projected shadow ordering fixture"),
+                size: wgpu::Extent3d {
+                    width: SIZE,
+                    height: SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+            .create_view(&Default::default())
+    };
+    let colour = texture(
+        COLOUR_FORMAT,
+        samples,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let resolved = texture(
+        COLOUR_FORMAT,
+        1,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let depth = texture(
+        DEPTH_FORMAT,
+        samples,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let snapshot = GsBlendSnapshot::new(device, scene.feedback_layout(), [SIZE, SIZE], samples)?;
+    let source = snapshot.source_bind(device, &colour)?;
+    let resolve = (samples > 1).then_some(&resolved);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &colour,
+                depth_slice: None,
+                resolve_target: resolve,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.23,
+                        g: 0.43,
+                        b: 0.7,
+                        a: 0.5,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.65),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+    }
+    scene.encode_projected_shadows(
+        device,
+        &mut encoder,
+        &snapshot,
+        &source,
+        &SceneColourTarget {
+            colour: &colour,
+            resolve,
+            depth: &depth,
+            clear_colour: None,
+            clear_depth: false,
+            viewport: Some([3, 4, 58, 56]),
+            scissor: Some([8, 7, 48, 49]),
+        },
+        &[ProjectedShadowDraw {
+            force_alpha: true,
+            caster: 0,
+            light_index: 0,
+            light_rank: 0,
+            records: vec![0],
+            flatten,
+            colour_rate: 0.65,
+        }],
+    )?;
+    queue.submit([encoder.finish()]);
+    let stored = gs_blend_tests::read_samples(device, queue, &colour, samples)?;
+    let output = if samples == 1 {
+        stored.clone()
+    } else {
+        gs_blend_tests::read_samples(device, queue, &resolved, 1)?
+    };
+    Ok((stored, output))
+}
+
+#[test]
+#[ignore = "requires selected Vulkan/DX12 GPU; compares every projected shadow sample with the original encoder"]
+fn projected_shadow_bounded_feedback_preserves_overlap_depth_and_homogeneous_w() -> TestResult {
+    let (device, queue) = gpu()?;
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let camera = [
+        [0.95, 0.03, 0.01, 0.02],
+        [-0.02, 0.91, 0.01, -0.03],
+        [0.01, -0.02, 0.9, 0.04],
+        [0.03, -0.02, 0.05, 1.],
+    ];
+    let point_light = lycoris_assets::shadow::flatten_matrix(
+        lycoris_assets::shadow::Light::Omni([-0.7, 1.1, 2., 1.]),
+        [0.17, -0.11, 1., -0.4],
+    )?;
+    let mut crossing = IDENTITY;
+    crossing[3] = [0.6, 0., 0., 0.25];
+    for samples in [1, 4] {
+        let mut scene = scene_fixture(&device, &queue, samples)?;
+        for textured in [false, true] {
+            for depth_write in [false, true] {
+                install_layered_shadows(&mut scene, &queue, textured, depth_write, camera)?;
+                // The fixture must actually exercise batching, not merely its
+                // safe unknown-bounds fallback with two identical encoders.
+                let item = &scene.items[0];
+                let vertices = &scene.builds[0].vertex_bytes;
+                let frame = PassViewport {
+                    target: [SIZE, SIZE],
+                    viewport: [3, 4, 58, 56],
+                };
+                let (_, stats) = layer_spatial_feedback_footprints(
+                    0,
+                    item.triangles.len() as u32 * 3,
+                    |index| {
+                        projected_triangle_coverage(
+                            &item.triangles[index as usize / 3],
+                            7,
+                            vertices,
+                            &IDENTITY,
+                            &camera,
+                            frame,
+                        )
+                    },
+                )?;
+                assert!(
+                    stats.saved_passes > 20,
+                    "fixture must share disjoint captures: {stats:?}"
+                );
+                assert!(stats.offscreen_triangles > 0);
+                let adjacent: Vec<_> = item.triangles[item.triangles.len() - 2..]
+                    .iter()
+                    .map(|triangle| {
+                        projected_triangle_coverage(
+                            triangle, 7, vertices, &IDENTITY, &camera, frame,
+                        )
+                        .unwrap()
+                    })
+                    .collect();
+                assert!(adjacent[0].bounds.overlaps(adjacent[1].bounds));
+                assert!(adjacent[0].has_disjoint_shared_edge(adjacent[1]));
+                for flatten in [IDENTITY, point_light, crossing] {
+                    scene.feedback_reference_per_triangle = true;
+                    let expected = layered_output(&device, &queue, &scene, samples, flatten)?;
+                    scene.feedback_reference_per_triangle = false;
+                    let actual = layered_output(&device, &queue, &scene, samples, flatten)?;
+                    assert_eq!(
+                        actual, expected,
+                        "{samples}x textured={textured} depth_write={depth_write} flatten={flatten:?}"
+                    );
+                    assert!(
+                        actual.0.windows(2).any(|pair| pair[0] != pair[1]),
+                        "fixture draws visible shadow edges"
+                    );
+                }
+            }
+        }
+    }
+    if let Some(error) = pollster::block_on(validation.pop()) {
+        return Err(format!("projected shadow validation: {error}").into());
     }
     Ok(())
 }

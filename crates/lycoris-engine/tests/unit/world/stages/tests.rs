@@ -1046,6 +1046,77 @@ fn battle_floor_body_eligibility_uses_the_rta_handler_independently_of_model_att
 }
 
 #[test]
+fn battle_floor_source_radius_blocks_walk_and_attack_displacement() -> io::Result<()> {
+    use crate::animation_precreate::collision::{
+        CollisionControllerLayout, CollisionNode, CollisionRuntimeState,
+    };
+    // USA1207#0.1/2~0 (Jack) and1519#0.1/2~0 (enemy1008), in tree order.
+    // Field MoveAtr and hit volumes precede or follow the movement volume.
+    let source_volumes = [
+        [(0x13, 25.0f32), (4, 25.0), (0x20, 50.0)],
+        [
+            (0x13, f32::from_bits(0x4170_000a)),
+            (0x20, 16.5),
+            (4, 9.383722),
+        ],
+    ];
+    for displacement in [6.0, 24.0] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        let hero = native_collision_actor(&mut world, 1, 0.0, 0)?;
+        let peer = native_collision_actor(&mut world, 1008, 70.0, 0)?;
+        for (id, volumes) in [hero, peer].into_iter().zip(source_volumes) {
+            let mut nodes = vec![CollisionNode {
+                child_index: Some(1),
+                ..Default::default()
+            }];
+            nodes.extend(
+                volumes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (channel, _))| CollisionNode {
+                        volume_index: index as i16,
+                        broad_channel: *channel,
+                        volume_channel: *channel,
+                        last_sibling: index == 2,
+                        ..Default::default()
+                    }),
+            );
+            world.actors.get_mut(id).unwrap().animation.collision_fields =
+                CollisionRuntimeState::from_layout(CollisionControllerLayout {
+                    handler_present: true,
+                    nodes,
+                    volume_count: 3,
+                    volume_words: volumes
+                        .map(|(_, radius)| [0, 0, 0, 0x21, 0, 0, 0, radius.to_bits()])
+                        .to_vec(),
+                })?;
+        }
+        let actor = world.actors.get_mut(hero).unwrap();
+        actor.floor.attribute = 0x101;
+        actor.animation.root_delta = [displacement, 0.0, 0.0];
+        actor.animation.root_delta_world_space = true;
+
+        world.floor_stage_selected_mode(
+            &mut NoAssets,
+            1.0,
+            Some(hero),
+            &mut CollisionFrame::default(),
+            true,
+        )?;
+        assert!(world.actors.get(hero).unwrap().floor.battle.contact);
+        world
+            .animation
+            .reflect_actor_differ(&mut world.actors, hero);
+        let separation = world.actors.get(peer).unwrap().placement.position.x
+            - world.actors.get(hero).unwrap().placement.position.x;
+        // Native radii50+16.5 and the first-pass one-unit margin. The old
+        //25+15 radii allowed both requested movements through this boundary.
+        assert_eq!(separation, 67.5, "incoming displacement{displacement}");
+    }
+    Ok(())
+}
+
+#[test]
 fn battle_floor_rotated_contact_uses_world_differ_without_field_application() -> io::Result<()> {
     use crate::animation_precreate::collision::{CollisionControllerLayout, CollisionRuntimeState};
     // Native Battle2 selects this coordinate contract using flag220, even

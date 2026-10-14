@@ -250,6 +250,90 @@ fn fall_set_and_add_differ_keep_section_specific_vertical_ownership() -> io::Res
 }
 
 #[test]
+fn parented_animation_does_not_refuse_a_zero_fall_addition() -> io::Result<()> {
+    use crate::placement::{AttachedTransform, Placement, Posture, Vector3};
+    for background in [false, true] {
+        for sync in [0.25, 0.5] {
+            let (mut world, id) = setup()?;
+            world.actors.create(2, 0, None, 0)?;
+            let parent = world.actors.find(2, 0).unwrap();
+            let actor = world.actors.get_mut(id).unwrap();
+            let transform = AttachedTransform {
+                local: Placement {
+                    position: Vector3::new(5.0, 6.0, 7.0),
+                    posture: Posture::from_yaw(0.25),
+                },
+                resolved: true,
+                ..Default::default()
+            };
+            actor.attachment = Some(if background {
+                Attachment::BackgroundRoot {
+                    name: [0; 16],
+                    transform,
+                }
+            } else {
+                Attachment::CharacterBone {
+                    parent,
+                    bone: [0; 16],
+                    transform,
+                }
+            });
+            actor.placement.posture = Posture::from_yaw(0.75);
+            actor.animation.root_delta = [2.0, 3.0, 4.0];
+            actor.animation.root_delta_world_space = false;
+            let before = actor.clone();
+            // A normal Move/Fall transaction must commit even when its sole
+            // movement belongs to animation on a parented actor. Previously
+            // AM02 rolled back Move and Fall on every such frame.
+            world.fall_move_actor(&mut Empty, id, sync)?;
+            let actor = world.actors.get(id).unwrap();
+            assert_eq!(actor.fall.as_ref().unwrap().clock(), sync);
+            assert_eq!(actor.animation.root_delta, before.animation.root_delta);
+            assert_eq!(actor.attachment, before.attachment);
+            assert!(actor.animation.root_delta_native_frame);
+            assert_eq!(actor.local_position(), before.local_position());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ordinary_fall_discards_vertical_output_before_admitting_parent_transforms() -> io::Result<()> {
+    let (mut world, id) = setup()?;
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.attachment = Some(Attachment::BackgroundRoot {
+        name: [0; 16],
+        transform: Default::default(),
+    });
+    actor.animation.root_delta = [2.0, 3.0, 4.0];
+    let mut fall = FallController::fresh();
+    fall.output = NativeQuad::from_f32([0.0, 12.0, 0.0, 1.0]);
+    let context = actor_context(actor);
+    publish_fall_differ(actor, &fall, &context)?;
+    assert_eq!(actor.animation.root_delta, [2.0, 3.0, 4.0]);
+    Ok(())
+}
+
+#[test]
+fn zero_fall_addition_still_normalizes_an_incoming_world_space_move() -> io::Result<()> {
+    let (mut world, id) = setup()?;
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.placement.posture = crate::placement::Posture::from_yaw(std::f32::consts::FRAC_PI_2);
+    actor.animation.root_delta = [2.0, 3.0, 4.0];
+    actor.animation.root_delta_world_space = true;
+    let context = actor_context(actor);
+    publish_fall_differ(actor, &FallController::fresh(), &context)?;
+    assert!(!actor.animation.root_delta_world_space);
+    for (actual, expected) in actor.animation.root_delta.into_iter().zip([-4.0, 3.0, 2.0]) {
+        assert!(
+            (actual - expected).abs() < 0.00001,
+            "{actual} != {expected}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn collision_publishes_reciprocal_velocity_and_full_quaternion_for_next_option() -> io::Result<()> {
     let (mut world, id) = setup()?;
     for (sync, expected) in [

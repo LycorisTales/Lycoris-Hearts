@@ -1498,6 +1498,8 @@ impl FormationNavigation {
         }
         if self.torpedo == Some(actor) {
             self.torpedo = None;
+            // Kamikaze CharacterDeleted3CCE3C..40 resets both +80 and +A4.
+            self.contacts = 0;
         }
         for effect in &mut self.explosions {
             if *effect == Some(actor) {

@@ -110,6 +110,89 @@ fn source_path() -> Option<std::path::PathBuf> {
 }
 
 #[test]
+fn source_personal_status_draws_ailment_names_at_native_message_object() -> io::Result<()> {
+    let Some(path) = source_path() else {
+        return Ok(());
+    };
+    let source =
+        lycoris_formats::source::open_source(&path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
+    let build = lycoris_formats::build::identify(source.as_ref())?.build;
+    let page = CampPersonalPage::load(source.as_ref(), build)?;
+    let font = Font::load(source.as_ref(), build, &Default::default())?;
+    let mut menu = CampMenu::default();
+    assert!(menu.start(3));
+    assert!(menu.select_tag(1));
+    assert!(menu.confirm());
+    assert!(menu.start_status_party(4, 0));
+    assert!(menu.start_status_personal(1));
+    menu.tick_animation(9.0);
+    let mut facts = tekton_performance::status_facts();
+    let mut plate = page.shell.clone();
+    replay_paf_animation(&mut plate, &page.entry, 9.0);
+    // USA3732D0's packet order, independently of the runtime selection helper.
+    let packets = [9u16, 8, 7, 6, 5, 11, 13, 10, 12];
+    for mode in [DisplayMode::FourThree, DisplayMode::SixteenNine] {
+        for ailment in 0..=10u8 {
+            facts.ailment = ailment;
+            let (mut items, mut images, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+            draw(
+                &mut items,
+                &mut images,
+                &page,
+                &menu,
+                &facts,
+                mode,
+                &font,
+                None,
+                &mut notes,
+            )?;
+            assert!(notes.iter().all(|note| !note.contains("glyph-missing")));
+            let label_base = FIRST_KEY + 0x0400_0000;
+            let names: Vec<_> = items
+                .iter()
+                .filter(|item| {
+                    item.texture.as_ref().is_some_and(|texture| {
+                        (label_base + (5 << 4)..label_base + (14 << 4)).contains(&texture.key.id)
+                    })
+                })
+                .collect();
+            if matches!(ailment, 0 | 10) {
+                assert!(names.is_empty(), "no name for healthy or down state");
+                continue;
+            }
+            let packet = packets[usize::from(ailment - 1)];
+            let (mut expected, mut expected_images) = (Vec::new(), Vec::new());
+            draw_label(
+                &mut expected,
+                &mut expected_images,
+                &page,
+                &plate,
+                &font,
+                None,
+                mode,
+                &mut 0,
+                &mut notes,
+                4,
+                packet,
+            )?;
+            shift_member(&mut expected, page.aliases[0], mode);
+            assert!(
+                !expected.is_empty(),
+                "ailment {ailment} source name is empty"
+            );
+            assert_eq!(names.len(), expected.len(), "ailment {ailment} name absent");
+            for (actual, expected) in names.into_iter().zip(expected) {
+                assert_eq!(actual.rect, expected.rect, "native object5 position");
+                assert_eq!(actual.texture, expected.texture, "native name packet");
+                assert_eq!(actual.corners, expected.corners, "native text colour");
+                assert!(actual.corners.iter().all(|colour| colour >> 24 != 0));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn technique_rows_preserve_native_holes_and_running_capacity_clip() -> io::Result<()> {
     let costs = [1, 1, 2, 2, 3, 3, 3, 4, 4, 4, 0, 0];
     let (holes, total) = admitted_attack_slots(Some([0, 15, 3, 15, 0]), &costs, 9)?;

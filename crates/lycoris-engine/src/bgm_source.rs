@@ -702,11 +702,66 @@ impl BgmWorkState {
                 "native sound preparation exceeds its bounded admission list",
             ));
         }
+        let mut sound_recoveries = Vec::new();
+        let map_load = self
+            .sound
+            .as_ref()
+            .and_then(|sound| {
+                sound
+                    .pending_bank_load_demands()
+                    .into_iter()
+                    .find(|load| load.slot == 8)
+            })
+            .or_else(|| {
+                commands.iter().find_map(|stamped| match &stamped.command {
+                    BgmSourceCommand::Sound(
+                        crate::native_sound::NativeSoundCommand::LoadBank {
+                            slot: 8,
+                            kind,
+                            alias,
+                            content_sha256,
+                            request,
+                        },
+                    ) => Some(crate::native_sound::NativeBankLoad {
+                        slot: 8,
+                        kind: *kind,
+                        alias: *alias,
+                        content_sha256: *content_sha256,
+                        request: *request,
+                    }),
+                    _ => None,
+                })
+            });
         for admission in sound_banks {
+            admission.validate()?;
+            if admission.slot == 8
+                && map_load.is_some_and(|load| {
+                    (load.kind, load.alias, load.content_sha256)
+                        != (admission.kind, admission.alias, admission.content_sha256)
+                })
+            {
+                sound_recoveries.push(format!(
+                    "native sound bank {}/{}/{} conflicts with the queued ReadyData source; recovery: discard stale preparation and preserve the requested source",
+                    admission.slot, admission.kind, admission.alias,
+                ));
+                continue;
+            }
             let sound = step.next.sound.as_ref().ok_or_else(|| {
                 unsupported("native sound admission has no qualified source driver")
             })?;
-            step.next.sound = Some(sound.bind_bank(admission)?);
+            step.next.sound = Some(match sound.bind_bank(admission) {
+                Ok(next) => next,
+                Err(error) => match sound.recover_bank_preparation(admission)? {
+                    Some(recovery) => {
+                        sound_recoveries.push(format!(
+                            "native sound bank {}/{}/{}: {error}; recovery: {}",
+                            admission.slot, admission.kind, admission.alias, recovery.action
+                        ));
+                        recovery.next
+                    }
+                    None => return Err(error),
+                },
+            });
         }
         // Optional host-only timing: separate immutable bank binding from
         // music work and the exact native 800-sample sound advancement.
@@ -1281,6 +1336,17 @@ impl BgmWorkState {
         } else if !sound_commands.is_empty() {
             return Err(unsupported("native sound command has no qualified driver"));
         }
+        for detail in sound_recoveries {
+            step.next.emit(
+                &mut step.receipts,
+                BgmToken::default(),
+                None,
+                BgmReceiptKind::Sound(crate::native_sound::NativeSoundReceipt::Unsupported {
+                    finding: "SC17".into(),
+                    detail,
+                }),
+            )?;
+        }
         step.next.last_credit_serial = credit.serial;
         if let Some(cost) = &mut cost {
             cost.mark();
@@ -1400,6 +1466,14 @@ impl BgmWorkState {
                 {
                     return Err(invalid("BGM receipt command/token lineage is invalid"));
                 }
+            } else if matches!(
+                &receipt.kind,
+                BgmReceiptKind::Sound(crate::native_sound::NativeSoundReceipt::Unsupported { .. })
+            ) && receipt.token == BgmToken::default()
+                && self.sound.is_some()
+            {
+                // Preparation recovery is a source diagnostic, not an RPC
+                // completion. Never invent a command serial to log it.
             } else if !matches!(
                 receipt.kind,
                 BgmReceiptKind::SourceRetired | BgmReceiptKind::Unsupported { .. }

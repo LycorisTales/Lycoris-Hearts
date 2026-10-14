@@ -30,6 +30,8 @@ fn facts(_index: u16) -> NavigatorActorFacts {
 }
 struct Host {
     actors: BTreeMap<ActorId, NavigatorActorFacts>,
+    effects: BTreeMap<ActorId, NavigatorExplosionFacts>,
+    next_effect: u16,
     point: [f32; 3],
     direction: f32,
     manager: NavigatorManagerFacts,
@@ -43,6 +45,8 @@ impl Host {
     fn new() -> Self {
         Self {
             actors: BTreeMap::from([(id(0), facts(0)), (id(1), facts(1))]),
+            effects: BTreeMap::new(),
+            next_effect: 2,
             point: [100.0, 0.0, 0.0],
             direction: 0.0,
             manager: NavigatorManagerFacts {
@@ -167,12 +171,11 @@ impl FormationNavigationHost for Host {
     fn first_formation_attack(&mut self, _: ActorId) -> io::Result<Option<i16>> {
         Ok(Some(0))
     }
-    fn explosion(&self, _: ActorId) -> io::Result<NavigatorExplosionFacts> {
-        Ok(NavigatorExplosionFacts {
-            contacts: 0,
-            point: [0.0; 3],
-            damage: -1,
-        })
+    fn explosion(&self, effect: ActorId) -> io::Result<NavigatorExplosionFacts> {
+        self.effects
+            .get(&effect)
+            .copied()
+            .ok_or_else(|| invalid("navigator effect character is absent"))
     }
     fn execute_navigation(&mut self, command: NavigationCommand) -> io::Result<NavigationReply> {
         self.commands.push(command.clone());
@@ -187,7 +190,21 @@ impl FormationNavigationHost for Host {
             }
             NavigationCommand::EffectCreate { .. } => NavigationReply::Effect(None),
             NavigationCommand::TorpedoCreate { .. } | NavigationCommand::ExplosionCreate { .. } => {
-                NavigationReply::Actor(None)
+                let effect = id(self.next_effect);
+                self.next_effect += 1;
+                self.effects.insert(
+                    effect,
+                    NavigatorExplosionFacts {
+                        contacts: 0,
+                        point: [0.0; 3],
+                        damage: -1,
+                    },
+                );
+                NavigationReply::Actor(Some(effect))
+            }
+            NavigationCommand::TorpedoDelete { effect } => {
+                self.effects.remove(&effect);
+                NavigationReply::None
             }
             _ => NavigationReply::None,
         })
@@ -298,4 +315,62 @@ fn hold_keeps_relative_xz_and_own_y_after_leader_moves() {
     host.actors.get_mut(&id(0)).unwrap().position = [100.0, 200.0, 300.0];
     host.actors.get_mut(&id(1)).unwrap().position[1] = 5.0;
     assert_eq!(nav.regulation(&host).unwrap(), ([110.0, 5.0, 280.0], 1.2));
+}
+
+#[test]
+fn kamikaze_torpedo_deletion_resets_only_its_contact_counter() {
+    let mut nav = FormationNavigation::new(id(1), id(0), 1, 8).unwrap();
+    nav.torpedo = Some(id(2));
+    nav.contacts = 7;
+    nav.explosions[0] = Some(id(3));
+    nav.explosions[7] = Some(id(4));
+    nav.exploded = true;
+
+    nav.character_deleted(ActorId {
+        generation: 2,
+        ..id(2)
+    });
+    assert_eq!(nav.torpedo, Some(id(2)));
+    assert_eq!(nav.contacts, 7);
+    nav.character_deleted(id(3));
+    assert_eq!(nav.explosions[0], None);
+    assert_eq!(nav.explosions[7], Some(id(4)));
+    assert_eq!(nav.contacts, 7);
+
+    nav.character_deleted(id(2));
+    assert_eq!(nav.torpedo, None);
+    assert_eq!(nav.contacts, 0);
+    assert_eq!(nav.explosions[7], Some(id(4)));
+    assert!(nav.exploded);
+    assert!(!nav.removed);
+}
+
+#[test]
+fn kamikaze_expired_explosions_release_all_slots_for_later_attacks() -> io::Result<()> {
+    let mut host = Host::new();
+    let mut nav = FormationNavigation::new(id(1), id(0), 1, 8)?;
+    for round in 0..3 {
+        for slot in 0..8 {
+            nav.make_explosion(&mut host, Some([10.0, 20.0, 30.0]))?;
+            assert_eq!(nav.explosions[slot], Some(id(2 + round * 8 + slot as u16)));
+        }
+        nav.process_specialized(&mut host, 1.0)?;
+        for effect in nav.explosions.into_iter().flatten() {
+            host.effects.remove(&effect);
+            nav.character_deleted(effect);
+            // The next Process must not query an effect whose script ended.
+            nav.process_specialized(&mut host, 1.0)?;
+        }
+        assert_eq!(nav.explosions, [None; 8]);
+    }
+    assert_eq!(host.next_effect, 26);
+
+    nav.torpedo = actor_reply(&mut host, NavigationCommand::TorpedoCreate { actor: id(1) })?;
+    nav.contacts = 7;
+    // The active navigator is temporarily outside the World's map, so its
+    // explicit deletion path must also release its own reference.
+    nav.delete_torpedo(&mut host, false)?;
+    assert_eq!(nav.contacts, 0);
+    assert!(host.effects.is_empty());
+    nav.process_specialized(&mut host, 1.0)
 }

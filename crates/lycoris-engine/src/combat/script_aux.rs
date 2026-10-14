@@ -247,11 +247,13 @@ impl MotionCommand {
     pub fn decode(command: &DecodedCommand) -> io::Result<Self> {
         let set = command.argument >> 7 != 0;
         Ok(match command.argument & 0x3f {
+            // USA FallStart 0x2B2B1C..30 copies four endpoints from input+4;
+            // operand0 is replaced with the live animation counter.
             1 => Self::FallStart([
-                f32::from_bits(command.word(0)?),
                 f32::from_bits(command.word(1)?),
                 f32::from_bits(command.word(2)?),
                 f32::from_bits(command.word(3)?),
+                f32::from_bits(command.word(4)?),
             ]),
             3 => Self::ComboBranch(command.word(0)? as u8),
             4 => Self::Land,
@@ -401,21 +403,28 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn a0_fall_uses_four_words_at_operand_zero() -> io::Result<()> {
+    fn a0_fall_skips_source_start_and_keeps_four_endpoints() -> io::Result<()> {
+        // Original USA Jack damage motions 16/66 carry five timing words.
         assert_eq!(
             MotionCommand::decode(&command(
                 0xa0,
                 1,
                 &[
-                    1.0f32.to_bits(),
-                    2.0f32.to_bits(),
-                    3.0f32.to_bits(),
-                    4.0f32.to_bits()
+                    (-999.0f32).to_bits(),
+                    10.0f32.to_bits(),
+                    20.0f32.to_bits(),
+                    30.0f32.to_bits(),
+                    40.0f32.to_bits()
                 ]
             ))?,
-            MotionCommand::FallStart([1.0, 2.0, 3.0, 4.0])
+            MotionCommand::FallStart([10.0, 20.0, 30.0, 40.0])
         );
         Ok(())
+    }
+    #[test]
+    fn a0_fall_requires_the_fifth_source_word() {
+        let operands = [-999.0f32, 10.0, 20.0, 30.0].map(f32::to_bits);
+        assert!(MotionCommand::decode(&command(0xa0, 1, &operands)).is_err());
     }
     #[test]
     fn a0_attack_flags_are_high_byte_and_default_victim_is_distinct() -> io::Result<()> {

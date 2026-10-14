@@ -1,5 +1,79 @@
 use super::*;
 
+#[test]
+fn kamikaze_line_runtime_root_reaches_the_other_character() -> io::Result<()> {
+    use crate::{
+        actors::CreateOutcome,
+        dynamics::{IDENTITY, NodeChannels},
+    };
+    let (mut world, other) = native_action_visual_owner()?;
+    let mut assets = NativeActionVisualAssets::new();
+    let mut endpoint = [0; 16];
+    endpoint[..3].copy_from_slice(b"End");
+    assets.tree = Arc::new((
+        vec![[0; 16], endpoint],
+        vec![
+            // USA4233's category3 record has zero scale. The live object is
+            // constructed at identity, then Line.Run38FA64 writes its length.
+            NodeChannels {
+                position: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [0.0; 3],
+                pivot: IDENTITY,
+                runtime_root: true,
+            },
+            NodeChannels {
+                position: [0.0, 0.0, 1.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+                pivot: IDENTITY,
+                runtime_root: false,
+            },
+        ],
+        vec![None, Some(0)],
+        vec![0; 2],
+    ));
+    let CreateOutcome::Created(line) =
+        world
+            .actors
+            .create(4233, 0, placement::character_file(4233, GameBuild::Usa), 0)?
+    else {
+        panic!("line fixture absent")
+    };
+    let actor = world.actors.get_mut(line).unwrap();
+    actor.data_attached = true;
+    actor.set_local_position(Vector3::new(100.0, 20.0, 50.0));
+    for point in [
+        [400.0, 99.0, 450.0],
+        [-200.0, 99.0, -350.0],
+        [100.0, 99.0, 50.0],
+    ] {
+        world
+            .actors
+            .get_mut(other)
+            .unwrap()
+            .set_local_position(Vector3::new(point[0], point[1], point[2]));
+        world.battle_formation_line_run(&mut assets, line, other)?;
+        let matrix = world
+            .actor_node_matrix(&mut assets, line, &endpoint)?
+            .unwrap();
+        for (actual, expected) in [matrix[0][3], matrix[1][3], matrix[2][3]]
+            .into_iter()
+            .zip([point[0], 20.0, point[2]])
+        {
+            assert!(
+                (actual - expected).abs() < 0.01,
+                "line endpoint {actual} != {expected}"
+            );
+        }
+        let root = world.actors.get(line).unwrap().hierarchy_root();
+        let tip = crate::dynamics::transform_point(&root, [0.0, 0.0, 1.0]);
+        assert!((tip[0] - point[0]).abs() < 0.01);
+        assert!((tip[2] - point[2]).abs() < 0.01);
+    }
+    Ok(())
+}
+
 /// Prepared model/animation ownership is real, while the tiny model hierarchy
 /// is a fixture. Rules below are from retail399C40/38E1D0, not capture offsets.
 struct NativeActionVisualAssets {

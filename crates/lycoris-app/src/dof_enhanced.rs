@@ -1,0 +1,581 @@
+//! Per-pixel depth of field driven by the game's camera optics.
+//!
+//! Full-resolution depth determines each pixel's circle of confusion. The
+//! half-resolution disc gather separates foreground coverage from background
+//! colour, then composites in linear light. Camera focus, aperture and
+//! per-side blur limits remain authoritative.
+//!
+//! Resources are built at scene admission and reused for every filtered frame.
+use crate::dof_pass::FrameFocus;
+use egui_wgpu::wgpu;
+
+/// `Lens`'s size in bytes: seven `vec4<f32>`.
+const UNIFORM_BYTES: usize = 7 * 16;
+
+/// Half-resolution texels per tile side; `TILE` in the shader.
+const TILE: u32 = 16;
+
+const WORK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// The console Gaussian `exp(-1.625 i^2 / r^2)` has sigma ≈ 0.555 r; a disc of
+/// radius R has per-axis sigma R/2. This is the disc that blurs as much.
+pub(crate) const DISC_PER_GAUSSIAN_RADIUS: f32 = 1.11;
+
+/// The optics express a radius in 128ths of the frame's width.
+const OPTICS_UNITS_PER_WIDTH: f32 = 128.0;
+
+/// Defocus below this many of the console's own pixels is treated as in
+/// focus. On a 576-wide CRT such a blur was barely visible, and the console
+/// filter renders it as a faint overlay that keeps detail; a true disc of
+/// that size visibly softens a subject the shot treats as in focus.
+/// `LYCORIS_DOF_FOCUS_TOLERANCE` overrides it, in the same units.
+pub(crate) const FOCUS_TOLERANCE_CONSOLE_PIXELS: f32 = 1.5;
+
+/// How much stronger than the bare optics the blur is drawn. The console
+/// filter blurs every pixel of a band at that layer's full radius and fades
+/// it in by opacity, so its visible blur runs well past the optics' own
+/// circle: on Jack's back in a Ridley dialogue shot it fits a ≈ 16 px disc
+/// where the optics give ≈ 6 px past the tolerance. The result is still
+/// capped at the plan's widest radius. `LYCORIS_DOF_STRENGTH` overrides it.
+pub(crate) const STRENGTH: f32 = 2.5;
+
+fn strength() -> f32 {
+    std::env::var("LYCORIS_DOF_STRENGTH")
+        .ok()
+        .and_then(|value| value.trim().parse::<f32>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(STRENGTH)
+}
+
+fn focus_tolerance() -> f32 {
+    std::env::var("LYCORIS_DOF_FOCUS_TOLERANCE")
+        .ok()
+        .and_then(|value| value.trim().parse::<f32>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .unwrap_or(FOCUS_TOLERANCE_CONSOLE_PIXELS)
+}
+
+/// The tolerance in full-resolution pixels for a scene `rect_width` wide.
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "console widths are small whole pixels"
+)]
+pub(crate) fn tolerance_pixels(focus: &FrameFocus, rect_width: f32, console_pixels: f32) -> f32 {
+    console_pixels * rect_width / focus.console_frame.0.max(1) as f32
+}
+
+/// Whether the blur mixes linear light. On by default;
+/// `LYCORIS_DOF_LINEAR=0` restores gamma-space mixing for A/B comparison.
+fn linear_light() -> bool {
+    !matches!(
+        std::env::var("LYCORIS_DOF_LINEAR").ok().as_deref(),
+        Some("0" | "off" | "false")
+    )
+}
+
+/// The per-frame uniform `dof_enhanced.wgsl` reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Lens {
+    pub rect: [f32; 4],
+    pub half: [f32; 4],
+    pub law: [f32; 4],
+    pub screen: [f32; 4],
+    pub optics: [f32; 4],
+    pub coc: [f32; 4],
+    pub misc: [f32; 4],
+}
+
+impl Lens {
+    fn to_bytes(self) -> [u8; UNIFORM_BYTES] {
+        let mut out = [0u8; UNIFORM_BYTES];
+        for (lane, values) in [
+            self.rect,
+            self.half,
+            self.law,
+            self.screen,
+            self.optics,
+            self.coc,
+            self.misc,
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (index, value) in values.iter().enumerate() {
+                let at = (lane * 4 + index) * 4;
+                out[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        out
+    }
+}
+
+/// Full-resolution pixels per optics unit for a scene `rect_width` wide.
+#[must_use]
+pub(crate) fn pixels_per_unit(rect_width: f32) -> f32 {
+    DISC_PER_GAUSSIAN_RADIUS * rect_width / OPTICS_UNITS_PER_WIDTH
+}
+
+/// The per-side caps, in optics units. The far side stops at the behind
+/// layer's own radius and the near side at the radius the console's palette
+/// saturates to past the far knot; a side the camera leaves off is zero.
+#[must_use]
+pub(crate) fn side_caps(focus: &FrameFocus) -> (f32, f32) {
+    let far = focus.plan.behind.as_ref().map_or(0.0, |layer| layer.radius);
+    let near = if focus.plan.front_inner.is_some() || focus.plan.front_outer.is_some() {
+        focus.plan.near_radius
+    } else {
+        0.0
+    };
+    (far.max(0.0), near.max(0.0))
+}
+
+/// The signed circle of confusion the shader computes, in full-resolution
+/// pixels, for a point `distance` away. Positive behind the focus plane.
+#[cfg(test)]
+#[must_use]
+fn coc_pixels(focus: &FrameFocus, rect_width: f32, distance: f32) -> f32 {
+    let (far_cap, near_cap) = side_caps(focus);
+    let image = distance * focus.focal / (distance - focus.focal).max(1e-6);
+    let raw = (image - focus.focused).abs() * focus.gain;
+    let (cap, side) = if distance >= focus.focus_distance {
+        (far_cap, 1.0)
+    } else {
+        (near_cap, -1.0)
+    };
+    let scale = pixels_per_unit(rect_width);
+    let tolerance = tolerance_pixels(focus, rect_width, FOCUS_TOLERANCE_CONSOLE_PIXELS);
+    let pixels = ((raw.min(cap) * scale - tolerance).max(0.0) * STRENGTH).min(cap * scale);
+    if pixels < 0.5 { 0.0 } else { side * pixels }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "target axes and sample counts this path never brings near 2^24"
+)]
+fn lens(
+    focus: &FrameFocus,
+    rect: [u32; 4],
+    half: (u32, u32),
+    tiles: (u32, u32),
+    samples: u32,
+) -> Lens {
+    let [x, y, width, height] = rect;
+    let scale = pixels_per_unit(width as f32);
+    let (far_cap, near_cap) = side_caps(focus);
+    // Largest CoC on either side, in half-resolution pixels.
+    let widest = far_cap.max(near_cap) * scale * 0.5;
+    let reach = (widest / TILE as f32).ceil() + 1.0;
+    Lens {
+        rect: [x as f32, y as f32, width as f32, height as f32],
+        half: [half.0 as f32, half.1 as f32, tiles.0 as f32, tiles.1 as f32],
+        law: [
+            f32::from(u8::from(focus.native_gs_depth)),
+            focus.console_offset,
+            focus.console_scale,
+            samples as f32,
+        ],
+        screen: [
+            focus.screen_offset,
+            focus.screen_scale,
+            focus.near_z,
+            focus.far_z,
+        ],
+        optics: [focus.focal, focus.focused, focus.gain, focus.focus_distance],
+        coc: [scale, far_cap, near_cap, reach],
+        misc: [
+            f32::from(u8::from(linear_light())),
+            widest,
+            tolerance_pixels(focus, width as f32, focus_tolerance()),
+            strength(),
+        ],
+    }
+}
+
+/// Textures, bind groups and pipelines for one target size.
+pub(crate) struct EnhancedPass {
+    uniform: wgpu::Buffer,
+    prefiltered: wgpu::TextureView,
+    tiles: wgpu::TextureView,
+    tile_ping: wgpu::TextureView,
+    dilated: wgpu::TextureView,
+    background: wgpu::TextureView,
+    foreground: wgpu::TextureView,
+    groups: Groups,
+    prefilter_pipeline: wgpu::RenderPipeline,
+    tile_pipeline: wgpu::RenderPipeline,
+    dilate_h_pipeline: wgpu::RenderPipeline,
+    dilate_v_pipeline: wgpu::RenderPipeline,
+    gather_pipeline: wgpu::RenderPipeline,
+    composite_pipeline: wgpu::RenderPipeline,
+    composite_msaa_pipeline: Option<wgpu::RenderPipeline>,
+    /// Allocated half-resolution size, for the whole target.
+    half: (u32, u32),
+    samples: u32,
+}
+
+struct Groups {
+    prefilter: wgpu::BindGroup,
+    tile: wgpu::BindGroup,
+    dilate_h: wgpu::BindGroup,
+    dilate_v: wgpu::BindGroup,
+    gather: wgpu::BindGroup,
+    composite: wgpu::BindGroup,
+}
+
+impl EnhancedPass {
+    /// Build for one target. `source` is the resolved colour view and `depth`
+    /// the scene's depth-only attachment view.
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        samples: u32,
+        source: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) -> Self {
+        let depth_kind = if samples > 1 {
+            "texture_depth_multisampled_2d"
+        } else {
+            "texture_depth_2d"
+        };
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("enhanced depth of field"),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("dof_enhanced.wgsl")
+                    .replace("DEPTH_TEXTURE_TYPE", depth_kind)
+                    .into(),
+            ),
+        });
+        let half = (width.div_ceil(2).max(1), height.div_ceil(2).max(1));
+        let tile_grid = (half.0.div_ceil(TILE).max(1), half.1.div_ceil(TILE).max(1));
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let make = |label, (w, h): (u32, u32)| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: WORK_FORMAT,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let prefiltered = make("enhanced dof prefilter", half);
+        let background = make("enhanced dof background", half);
+        let foreground = make("enhanced dof foreground", half);
+        let tiles = make("enhanced dof tiles", tile_grid);
+        let tile_ping = make("enhanced dof tile ping", tile_grid);
+        let dilated = make("enhanced dof dilated tiles", tile_grid);
+        let placeholder = make("enhanced dof placeholder", (1, 1));
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("enhanced dof lens"),
+            size: UNIFORM_BYTES as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("enhanced dof linear"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let float_texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("enhanced dof"),
+            entries: &[
+                float_texture(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(UNIFORM_BYTES as u64),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                float_texture(3),
+                float_texture(4),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: samples > 1,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        // No group names the texture its own draw writes.
+        let group = |label, first: &wgpu::TextureView, second: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(source),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(first),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(second),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(depth),
+                    },
+                ],
+            })
+        };
+        let groups = Groups {
+            prefilter: group("enhanced dof prefilter", &placeholder, &placeholder),
+            tile: group("enhanced dof tile max", &prefiltered, &placeholder),
+            dilate_h: group("enhanced dof dilate h", &tiles, &placeholder),
+            dilate_v: group("enhanced dof dilate v", &tile_ping, &placeholder),
+            gather: group("enhanced dof gather", &prefiltered, &dilated),
+            composite: group("enhanced dof composite", &background, &foreground),
+        };
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("enhanced dof"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |label, entry, targets: &[Option<wgpu::ColorTargetState>], count| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("fullscreen"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let work = [Some(wgpu::ColorTargetState {
+            format: WORK_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let output = [Some(wgpu::ColorTargetState {
+            format,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        Self {
+            prefilter_pipeline: pipeline("enhanced dof prefilter", "prefilter", &work, 1),
+            tile_pipeline: pipeline("enhanced dof tile max", "tile_max", &work, 1),
+            dilate_h_pipeline: pipeline("enhanced dof dilate h", "dilate_h", &work, 1),
+            dilate_v_pipeline: pipeline("enhanced dof dilate v", "dilate_v", &work, 1),
+            gather_pipeline: pipeline(
+                "enhanced dof gather",
+                "gather",
+                &[work[0].clone(), work[0].clone()],
+                1,
+            ),
+            composite_pipeline: pipeline("enhanced dof composite", "composite", &output, 1),
+            composite_msaa_pipeline: (samples > 1).then(|| {
+                pipeline(
+                    "enhanced dof multisampled composite",
+                    "composite",
+                    &output,
+                    samples,
+                )
+            }),
+            uniform,
+            prefiltered,
+            tiles,
+            tile_ping,
+            dilated,
+            background,
+            foreground,
+            groups,
+            half,
+            samples,
+        }
+    }
+
+    /// Encode the whole filter for `rect`. The composite writes `output`,
+    /// resolving into `resolve` when `output` is a multisampled continuation.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit queue, encoder, frame and composite targets"
+    )]
+    pub(crate) fn encode(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        rect: [u32; 4],
+        focus: &FrameFocus,
+        output: &wgpu::TextureView,
+        resolve: Option<&wgpu::TextureView>,
+    ) {
+        let [x, y, width, height] = rect;
+        let half = (
+            width.div_ceil(2).clamp(1, self.half.0),
+            height.div_ceil(2).clamp(1, self.half.1),
+        );
+        let tiles = (half.0.div_ceil(TILE).max(1), half.1.div_ceil(TILE).max(1));
+        queue.write_buffer(
+            &self.uniform,
+            0,
+            &lens(focus, rect, half, tiles, self.samples).to_bytes(),
+        );
+        let mut draw = |label,
+                        targets: &[&wgpu::TextureView],
+                        pipeline: &wgpu::RenderPipeline,
+                        group: &wgpu::BindGroup,
+                        (w, h): (u32, u32)| {
+            let attachments: Vec<_> = targets
+                .iter()
+                .map(|view| {
+                    Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })
+                })
+                .collect();
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &attachments,
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            #[expect(clippy::cast_precision_loss, reason = "small whole pixel axes")]
+            pass.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);
+            pass.set_scissor_rect(0, 0, w, h);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..3, 0..1);
+        };
+        draw(
+            "enhanced dof prefilter",
+            &[&self.prefiltered],
+            &self.prefilter_pipeline,
+            &self.groups.prefilter,
+            half,
+        );
+        draw(
+            "enhanced dof tile max",
+            &[&self.tiles],
+            &self.tile_pipeline,
+            &self.groups.tile,
+            tiles,
+        );
+        draw(
+            "enhanced dof dilate h",
+            &[&self.tile_ping],
+            &self.dilate_h_pipeline,
+            &self.groups.dilate_h,
+            tiles,
+        );
+        draw(
+            "enhanced dof dilate v",
+            &[&self.dilated],
+            &self.dilate_v_pipeline,
+            &self.groups.dilate_v,
+            tiles,
+        );
+        draw(
+            "enhanced dof gather",
+            &[&self.background, &self.foreground],
+            &self.gather_pipeline,
+            &self.groups.gather,
+            half,
+        );
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("enhanced dof composite"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: output,
+                depth_slice: None,
+                resolve_target: resolve,
+                ops: wgpu::Operations {
+                    load: if resolve.is_some() {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                    },
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            ..Default::default()
+        });
+        #[expect(clippy::cast_precision_loss, reason = "small whole pixel axes")]
+        pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+        pass.set_scissor_rect(x, y, width, height);
+        pass.set_pipeline(if resolve.is_some() {
+            self.composite_msaa_pipeline
+                .as_ref()
+                .unwrap_or(&self.composite_pipeline)
+        } else {
+            &self.composite_pipeline
+        });
+        pass.set_bind_group(0, &self.groups.composite, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/dof_enhanced/tests.rs"]
+mod tests;

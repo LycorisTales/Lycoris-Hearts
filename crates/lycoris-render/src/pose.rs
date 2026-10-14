@@ -300,8 +300,8 @@ impl NodePose {
 #[derive(Debug, Default, Clone)]
 pub struct ScenePose {
     shadow_publication: Option<lycoris_engine::animation_shadow::ShadowPublication>,
-    /// SC4A writes the category3 map root's real hierarchy object. Other
-    /// published actor roots continue to use their supplied placement matrix.
+    /// SC4A writes the category3 map root's complete hierarchy transform.
+    /// Character roots use supplied placement plus their retained local scale.
     background_runtime_root: Option<usize>,
     /// Package offset of the `FSS\0` segment this pose was resolved against, so
     /// it cannot be applied to a different tree of the same package by
@@ -339,9 +339,6 @@ impl ScenePose {
         node: usize,
         supplied: lycoris_assets::transform::NodeMatrices,
     ) -> io::Result<lycoris_assets::transform::NodeMatrices> {
-        if self.background_runtime_root != Some(node) {
-            return Ok(supplied);
-        }
         // CBaseObject ctor1B3D60 sets quaternion W/scale XYZ=1; the replacement
         // map Root is a constructed CHierarchicalObject, not authored FSS PRS.
         let identity = TransformChannels {
@@ -349,6 +346,21 @@ impl ScenePose {
             position: [0.0; 3],
             scale: [1.0; 3],
         };
+        if self.background_runtime_root != Some(node) {
+            // Character placement already owns position/posture. Its runtime
+            // hierarchy object's +40 scale is independent of that placement:
+            // Line.Run38FA64 stretches a unit model between formation members.
+            let scale = self.node(node).local_transform(identity).scale;
+            let mut result = supplied;
+            for matrix in [&mut result.base, &mut result.world] {
+                for row in matrix.iter_mut().take(3) {
+                    for (value, scale) in row.iter_mut().take(3).zip(scale) {
+                        *value *= scale;
+                    }
+                }
+            }
+            return Ok(result);
+        }
         lycoris_assets::transform::compose_node(
             self.node(node).local_transform(identity),
             identity,

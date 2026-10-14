@@ -13,9 +13,9 @@ use lycoris_engine::{
     bgm_service::BgmClockCredit,
     native_sound::{
         NativeBankLoad, NativeReverbWrite, NativeSePlay, NativeSoundBankAdmission,
-        NativeSoundCommand, NativeSoundPcm, NativeSoundProfile, NativeSoundReceipt,
-        NativeSoundStep, NativeSoundWork, RoomParameters, SE_ADMIN_ROWS, SOUND_WORK_LIMIT,
-        StampedNativeReverbWrite,
+        NativeSoundBankRecovery, NativeSoundCommand, NativeSoundPcm, NativeSoundProfile,
+        NativeSoundReceipt, NativeSoundStep, NativeSoundWork, RoomParameters, SE_ADMIN_ROWS,
+        SOUND_WORK_LIMIT, StampedNativeReverbWrite,
     },
 };
 use std::{collections::BTreeMap, io, mem, sync::Arc};
@@ -97,6 +97,22 @@ struct SoundLane {
 }
 
 impl SoundLane {
+    fn selected_admission(&self, admission: &NativeSoundBankAdmission, secondary: bool) -> bool {
+        let bytes = secondary
+            .then_some(admission.alternate.as_ref())
+            .flatten()
+            .filter(|value| value.programs.is_empty())
+            .map_or(&admission.bytes, |value| &value.bytes);
+        let hash = effective_bank_identity(bytes, admission);
+        self.bindings.iter().any(|binding| {
+            binding.slot == admission.slot
+                && binding.kind == admission.kind
+                && binding.alias == admission.alias
+                && binding.hash == hash
+                && binding.selected(&self.banks)
+        })
+    }
+
     fn new(profile: Arc<QualifiedReverbProfile>) -> io::Result<Self> {
         let mut synth = Synth::new();
         synth.set_qualified_reverb(true);
@@ -1001,6 +1017,19 @@ impl NativeSoundWork for NativeSoundDriver {
                     "map ReadyData admission differs from its pending request",
                 ));
             }
+            // A held credit can complete ReadyData after the host snapshots
+            // its preparation demands. Re-admitting that completed selection
+            // must not create another pending load with no RPC to retire it.
+            if next.pending_map_bank.is_none()
+                && next.primary.selected_admission(admission, false)
+                && next
+                    .secondary
+                    .as_ref()
+                    .is_none_or(|lane| lane.selected_admission(admission, true))
+            {
+                next.validate()?;
+                return Ok(Arc::new(next));
+            }
             // Native map row+D8/task4 owns one ReadyData source at a time.
             // Keep the current bank and all keyed tails until the actual
             // joined source credit selects this replacement.
@@ -1021,6 +1050,43 @@ impl NativeSoundWork for NativeSoundDriver {
         }
         next.validate()?;
         Ok(Arc::new(next))
+    }
+    fn recover_bank_preparation(
+        &self,
+        admission: &NativeSoundBankAdmission,
+    ) -> io::Result<Option<NativeSoundBankRecovery>> {
+        // This fallback owns only the immutable preparation cache. Malformed
+        // bytes, source identities, and actual ReadyData RPCs are not ignored.
+        admission.validate()?;
+        self.validate()?;
+        if admission.slot != 8 {
+            return Ok(None);
+        }
+        let identity = (admission.kind, admission.alias, admission.content_sha256);
+        if self.deferred_bank_load.is_some_and(|load| {
+            load.request.slot == 8
+                && (
+                    load.request.kind,
+                    load.request.alias,
+                    load.request.content_sha256,
+                ) != identity
+        }) {
+            return Ok(Some(NativeSoundBankRecovery {
+                next: Arc::new(self.clone()),
+                action: "discard stale map bank preparation; preserve the in-flight ReadyData source for the next joined preparation",
+            }));
+        }
+        if self.pending_map_bank.as_ref().is_some_and(|pending| {
+            (pending.kind, pending.alias, pending.content_sha256) != identity
+        }) {
+            let mut next = self.clone();
+            next.pending_map_bank = None;
+            return Ok(Some(NativeSoundBankRecovery {
+                next: next.bind_bank(admission)?,
+                action: "replace stale unselected map preparation; preserve live voices and complete the requested ReadyData on its source credit",
+            }));
+        }
+        Ok(None)
     }
     fn advance(
         &self,

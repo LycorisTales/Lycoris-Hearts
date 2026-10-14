@@ -1261,5 +1261,65 @@ fn actual_usa_map_member_nine_loads_bank_eight_at_the_joined_source_credit() -> 
             .iter()
             .all(|pair| *pair == [0, 0])
     );
+    // Host preparation can finish after an independent credit selected the
+    // same actual USA body. Joining it again must leave bank8 usable and must
+    // not manufacture a second ReadyData callback or block the next map.
+    let base = port.freeze(BgmBarrierKind::Run)?;
+    port.bind_sound_bank(admission(&mut assets, 8, 5, 121)?)?;
+    let (repeated, callbacks) = joined(&mut assets, &port, &mut controller)?;
+    assert!(callbacks.is_empty());
+    assert!(
+        repeated
+            .frozen
+            .work
+            .sound
+            .as_ref()
+            .unwrap()
+            .bank_prepared(request)
+    );
+    assert!(port.failure().is_none());
+    assert_eq!(
+        repeated.frozen.cut.accepted_credit,
+        base.cut.accepted_credit + 1
+    );
+    repeated.frozen.validate()?;
+
+    assets.prepare_map_load(248)?;
+    let next_bank = admission(&mut assets, 8, 5, 248)?;
+    let next_load = NativeBankLoad {
+        request: 2,
+        slot: 8,
+        kind: 5,
+        alias: 248,
+        content_sha256: next_bank.content_sha256,
+    };
+    assert!(
+        controller
+            .stage_sound_bank_load(next_load)
+            .map_err(io::Error::other)?
+    );
+    joined(&mut assets, &port, &mut controller)?;
+    // Inject the old map's late host preparation alongside the real pending
+    // request. Recovery must complete 248, report the discarded admission,
+    // and keep accepting subsequent credits without an orphaned task4 wait.
+    port.freeze(BgmBarrierKind::Run)?;
+    port.bind_sound_bank(admission(&mut assets, 8, 5, 121)?)?;
+    let (recovered, callbacks) = joined(&mut assets, &port, &mut controller)?;
+    assert!(callbacks.iter().any(|row| row.command_serial.is_none() && matches!(
+        &row.kind,
+        lycoris_engine::bgm_control::BgmReceiptKind::Sound(NativeSoundReceipt::Unsupported { finding, detail })
+            if finding == "SC17" && detail.contains("discard stale preparation")
+    )));
+    assert_eq!(controller.take_completed_sound_bank_load(), Some(next_load));
+    assert_eq!(recovered.frozen.control.manager.task, 0);
+    assert!(port.failure().is_none());
+    recovered.frozen.validate()?;
+    let (continued, callbacks) = joined(&mut assets, &port, &mut controller)?;
+    assert!(callbacks.is_empty());
+    assert_eq!(
+        continued.frozen.cut.accepted_credit,
+        recovered.frozen.cut.accepted_credit + 1
+    );
+    continued.frozen.validate()?;
     Ok(())
 }

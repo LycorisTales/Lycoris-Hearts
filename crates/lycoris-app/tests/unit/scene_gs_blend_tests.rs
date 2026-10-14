@@ -477,7 +477,7 @@ impl Fixture {
 }
 
 /// Read each stored sample directly; the hardware resolve is never the oracle.
-fn read_samples(
+pub(super) fn read_samples(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     view: &wgpu::TextureView,

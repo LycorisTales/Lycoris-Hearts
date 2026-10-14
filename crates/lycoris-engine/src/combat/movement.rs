@@ -205,7 +205,8 @@ pub struct MovementFacts {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MovementFrame {
     pub desired_move: Option<[f32; 3]>,
-    /// Native flying AdjustHeight uses AddPosition, independently of root motion.
+    /// Native flying AdjustHeight adds to the pending character-local differ.
+    /// Move/Fall and Collision still process it before ReflectCharaDiffer.
     pub position_delta: [f32; 3],
     pub set_position: Option<[f32; 3]>,
     pub result: MovementResult,
@@ -495,10 +496,11 @@ impl MovementState {
             detour_count: self.detour_count,
         };
         if self.kind == MovementKind::Flying
-            && !self.frozen
             && (1..=4).contains(&facts.public_status)
             && !facts.holding_target
         {
+            // USA3A7F30..84 gates only on status and IsSucking. Move+1C
+            // selects landscape follow earlier in Process, not AdjustHeight.
             let floor = query.floor_height(facts.owner, facts.position)?;
             finite(floor)?;
             let desired_y = floor - self.flying_height;

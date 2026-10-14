@@ -132,12 +132,21 @@ pub(crate) fn observation(session: &PlaybackSession) -> Value {
         "specified_camera": actor.specified_camera,
         "animation_sets": format!("{:?}", actor.animation_sets),
         "animation_running": format!("{:?}", actor.anim.running()),
+        "animation_pending": format!("{:?}", actor.anim.next_parked()),
+        "script_parameters": actor.script_parameters,
+        "animation_script": actor.animation.script.current_slot().map(|slot| serde_json::json!({
+            "cursor": slot.cursor.0, "status": slot.defaults.status,
+            "character": slot.defaults.character, "locals": slot.values.local,
+            "next_frame": actor.animation.script.next_frame(),
+        })),
         "attributes": format!("{:?}", actor.attributes),
         "node_visibility": (0..actor.animation.applied.len()).filter_map(|node| {
             let visibility = actor.animation.applied.object_fields(node)?.visibility_200?;
             (visibility < 0.5).then(|| (node, actor.animation.applied.raw_name(node), visibility))
         }).collect::<Vec<_>>(),
         "movement": format!("{:?}", actor.movement),
+        "attachment": format!("{:?}", actor.attachment),
+        "fall": format!("{:?}", actor.fall),
     })).collect::<Vec<_>>();
     let mut value = serde_json::json!({
         "tick": session.tick().0,
@@ -351,6 +360,14 @@ fn real_source_state_diagnostics() -> io::Result<()> {
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(0);
+    let transitions_only = std::env::var_os("LYCORIS_RESEARCH_TRANSITIONS_ONLY").is_some();
+    let observe = |session: &PlaybackSession| {
+        if transitions_only {
+            transition_observation(session)
+        } else {
+            observation(session)
+        }
+    };
     fs::create_dir_all(&output)?;
     let mut observations =
         std::io::BufWriter::new(File::create(output.join("observations.jsonl"))?);
@@ -401,7 +418,7 @@ fn real_source_state_diagnostics() -> io::Result<()> {
         }
         let trace = session.interpreter().trace();
         if session.tick().0 >= trace_from {
-            serde_json::to_writer(&mut observations, &observation(&session))
+            serde_json::to_writer(&mut observations, &observe(&session))
                 .map_err(io::Error::other)?;
             writeln!(observations)?;
             for row in trace.iter().skip(trace_len) {
@@ -423,7 +440,7 @@ fn real_source_state_diagnostics() -> io::Result<()> {
             )?;
         }
     }
-    eprintln!("SOURCE_STATE final={}", observation(&session));
+    eprintln!("SOURCE_STATE final={}", observe(&session));
     Ok(())
 }
 
@@ -439,7 +456,10 @@ fn real_source_event_diagnostics() -> io::Result<()> {
     let output = path("LYCORIS_RESEARCH_OUT")?;
     fs::create_dir_all(&output)?;
     let (_, mut request, _) = open_source_state(&path("LYCORIS_RESEARCH_STATE")?, &source)?;
-    request.file = 515;
+    request.file = std::env::var("LYCORIS_RESEARCH_FILE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(515);
     request.script = std::env::var("LYCORIS_RESEARCH_SCRIPT")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -455,9 +475,11 @@ fn real_source_event_diagnostics() -> io::Result<()> {
     ready
         .state
         .config
-        .set_startup_script(515, request.script as u16);
+        .set_startup_script(request.file as u16, request.script as u16);
     if let Ok(map) = std::env::var("LYCORIS_RESEARCH_MAP") {
-        ready.entry.active_map = Some(map.parse().map_err(io::Error::other)?);
+        let map = map.parse::<u16>().map_err(io::Error::other)?;
+        ready.entry.active_map = Some(u32::from(map));
+        ready.state.config.set_field_map_and_stand(map, 0);
     }
     request.field_entry = Some(ready.provenance.source);
     request.starting_map = None;
@@ -473,6 +495,21 @@ fn real_source_event_diagnostics() -> io::Result<()> {
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(20_000);
+    let sample_every = std::env::var("LYCORIS_RESEARCH_SAMPLE_EVERY")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(1)
+        .max(1);
+    let stop_at_battle = std::env::var_os("LYCORIS_RESEARCH_STOP_AT_BATTLE").is_some();
+    let transitions_only = std::env::var_os("LYCORIS_RESEARCH_TRANSITIONS_ONLY").is_some();
+    let observe = |session: &PlaybackSession| {
+        if transitions_only {
+            transition_observation(session)
+        } else {
+            observation(session)
+        }
+    };
+    let mut accuracy_seen = std::collections::BTreeSet::new();
     for _ in 0..until {
         let held =
             if session.world().messages.windows.accepting_input() && session.tick().0 % 60 == 30 {
@@ -484,28 +521,71 @@ fn real_source_event_diagnostics() -> io::Result<()> {
         session.set_pad_state(pad);
         if let Some(frame) = session
             .world()
+            .battle
+            .presentation
+            .battle_in_frame()
+            .filter(|frame| frame.capture_pending)
+        {
+            session.set_battle_capture_ready(frame.id);
+        }
+        if let Some(frame) = session
+            .world()
             .dissolve_frame
             .filter(|frame| frame.capture_pending)
         {
             session.set_dissolve_capture_ready(frame.id);
         }
         let outcome = session.run()?;
+        for diagnostic in session
+            .diagnostics()
+            .iter()
+            .filter(|row| row.code.starts_with("accuracy"))
+        {
+            if accuracy_seen.insert(diagnostic.message.clone()) {
+                eprintln!(
+                    "NATIVE_EVENT accuracy tick={} {diagnostic:?}",
+                    session.tick().0
+                );
+            }
+        }
         for request in &outcome.audio.requests {
             writeln!(audio, "tick={} {request:?}", outcome.tick.0)?;
         }
-        serde_json::to_writer(&mut observations, &observation(&session))
-            .map_err(io::Error::other)?;
-        writeln!(observations)?;
+        if session.tick().0 % sample_every == 0 {
+            serde_json::to_writer(&mut observations, &observe(&session))
+                .map_err(io::Error::other)?;
+            writeln!(observations)?;
+        }
         let trace = session.interpreter().trace();
         for row in trace.iter().skip(trace_len) {
             writeln!(commands, "{row:?}")?;
         }
         trace_len = trace.len();
+        if stop_at_battle
+            && session
+                .world()
+                .battle
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| {
+                    runtime.phase() == lycoris_engine::combat::runtime::BattlePhase::BattleLoop
+                })
+        {
+            serde_json::to_writer(&mut observations, &observe(&session))
+                .map_err(io::Error::other)?;
+            writeln!(observations)?;
+            eprintln!(
+                "NATIVE_EVENT battle running at {} map={:?}",
+                session.tick().0,
+                session.world().map.displayed
+            );
+            return Ok(());
+        }
         if session.world().movie.state().state_4c {
             eprintln!("NATIVE_EVENT movie starts at {}", session.tick().0);
             return Ok(());
         }
-        if session.tick().0 % 30 == 0 {
+        if session.tick().0 % 30 == 0 && std::env::var_os("LYCORIS_RESEARCH_NO_SAVE").is_none() {
             let media = serde_json::json!({
                 "field_mode": true, "boot": "TitleScript", "logo_frames": 121,
                 "logo_visible": false, "fade": null, "black": 0.0, "endpoint": null,
@@ -521,4 +601,50 @@ fn real_source_event_diagnostics() -> io::Result<()> {
     } else {
         Err(invalid("native event did not reach a movie"))
     }
+}
+
+/// A small per-Run trace for repeated field/battle transitions. The full pose
+/// and colour diagnostic is useful for effects, but can write gigabytes here.
+fn transition_observation(session: &PlaybackSession) -> Value {
+    let world = session.world();
+    serde_json::json!({
+        "tick": session.tick().0,
+        "map": world.map.displayed,
+        "map_slots": world.map.slots.slots().iter().map(|slot| serde_json::json!({
+            "map": slot.map, "status": slot.status,
+            "resource": format!("{:?}", slot.resource),
+        })).collect::<Vec<_>>(),
+        "camera": {
+            "frame": format!("{:?}", world.camera_system.frame),
+            "mode": world.camera_system.system.mode().as_byte(),
+            "capture_character": world.camera_system.capture_character,
+            "capture": format!("{:?}", world.camera_system.system.capture()),
+            "moving": world.camera_system.system.moving(),
+            "target_rate": format!("{:?}", world.camera_system.system.slot(lycoris_engine::camera_runtime::MoveKind::TargetPosition)),
+        },
+        "battle_phase": world.battle.runtime.as_ref().map(|runtime| format!("{:?}", runtime.phase())),
+        "scripts": session.interpreter().slots().iter().filter(|slot| slot.live() && slot.mode() == 1).map(|slot| {
+            serde_json::json!({"slot": slot.index, "script": slot.script_number,
+                "cursor": slot.cursor.0, "character": slot.defaults.character,
+                "subject": slot.values.local[0]})
+        }).collect::<Vec<_>>(),
+        "actors": world.actors.iter().filter(|actor| actor.number < 0x1000).map(|actor| {
+            serde_json::json!({"number": actor.number, "variant": actor.packed,
+                "id": format!("{:?}", actor.id), "data_attached": actor.data_attached,
+                "position": actor.placement.position.as_array(),
+                "posture": format!("{:?}", actor.placement.posture),
+                "attachment": format!("{:?}", actor.attachment),
+                "specified_camera": actor.specified_camera})
+        }).collect::<Vec<_>>(),
+        "snapshot": session.history().newest_tick().and_then(|tick| session.history().peek(tick)).map(|snapshot| {
+            serde_json::json!({"tick": snapshot.tick.0, "fade": snapshot.fade,
+                "background_owner": format!("{:?}", snapshot.map.background_owner),
+                "actors": snapshot.actors.iter().filter(|actor| actor.character < 0x1000).map(|actor| {
+                    serde_json::json!({"number": actor.character, "variant": actor.variant,
+                        "visible": actor.visible, "data_attached": actor.data_attached,
+                        "placement": format!("{:?}", actor.placement),
+                        "model_camera_binding": format!("{:?}", actor.model_camera_binding())})
+                }).collect::<Vec<_>>()})
+        }),
+    })
 }

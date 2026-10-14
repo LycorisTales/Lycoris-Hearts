@@ -47,6 +47,10 @@ struct BattleNavigationHost<'a> {
     move_box: Option<[[f32; 4]; 4]>,
 }
 
+#[cfg(test)]
+#[path = "../../tests/unit/world/battle_formation_navigation.rs"]
+mod tests;
+
 impl FormationActionHost for BattleNavigationHost<'_> {
     fn actor(
         &self,
@@ -456,11 +460,10 @@ impl FormationNavigationHost for BattleNavigationHost<'_> {
                     1,
                 )?;
                 if let Some(effect) = effect {
-                    world
-                        .battle
-                        .character_mut(effect)
-                        .ok_or_else(|| invalid("new Kamikaze explosion character is absent"))?
-                        .damage_count_mode = 1;
+                    // MakeExplode3C7B5C..6C calls Param vt13C, i.e.
+                    // SetAttackParamID3AD1B0. APT5 parameter0 only detects
+                    // contact; parameter1 is the damaging explosion.
+                    world.battle_set_attack_parameter(effect, 1)?;
                     if let Some(point) = point {
                         world
                             .battle

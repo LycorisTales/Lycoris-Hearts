@@ -271,6 +271,16 @@ impl SessionCamera {
         self.rail_switch_duration = 0.0;
     }
 
+    /// USA DetachData275434..54B0 detaches the selected scene objects and
+    /// releases both point-to-point controllers before rail Init. SettingMap
+    /// calls only rail Init; sharing that narrower reset left a cutscene's
+    /// target animation running over the next battle's one-frame capture.
+    pub(crate) fn native_primary_detach(&mut self) {
+        self.system.clear_mode();
+        self.reset_scene_objects();
+        self.native_rail_init();
+    }
+
     pub(crate) fn fold_rail_digest(&self, word: &mut dyn FnMut(u32)) {
         self.system.fold_capture_offset_digest(word);
         self.system.fold_scene_parent_digest(word);
@@ -846,6 +856,10 @@ mod sc12_rail_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/world/camera/scene_parent_tests.rs"]
 mod scene_parent_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/camera/background_detach_tests.rs"]
+mod background_detach_tests;
 
 #[cfg(test)]
 #[path = "../../tests/unit/world/camera/vibration_tests.rs"]

@@ -3758,11 +3758,13 @@ pub fn command_a0(
     match mode {
         1 => {
             if move_class {
+                // USA FallStart 0x2B2B1C..30 skips operand0 and prepends the
+                // live animation counter to these four source endpoints.
                 let mut params = [0.0f32; 4];
                 for (lane, slot) in params.iter_mut().enumerate() {
-                    *slot = f32::from_bits(args.word(lane).map_err(|_| unimplemented)?);
+                    *slot = f32::from_bits(args.word(lane + 1).map_err(|_| unimplemented)?);
                 }
-                mutation.words_consumed = 4;
+                mutation.words_consumed = 5;
                 mutation.fall_call(actor, FallControl::FallStart { params });
             }
         }

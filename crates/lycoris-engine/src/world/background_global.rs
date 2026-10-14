@@ -1123,6 +1123,53 @@ mod tests {
         );
     }
     #[test]
+    fn returning_to_the_same_map_does_not_publish_a_raw_replacement_as_the_old_scene()
+    -> io::Result<()> {
+        struct Assets;
+        impl super::super::EventAssets for Assets {
+            empty_controller_fixture!();
+        }
+        let mut world = super::super::World::new(
+            lycoris_core::GameBuild::Usa,
+            super::super::PlaybackPolicy::default(),
+        );
+        world.map.displayed = Some(754);
+        world.map.slots = slots([Some(resource(1)), Some(resource(2)), None, None]);
+        attach_owner(&mut world.map.background_globals, resource(1), &prepared(0))?;
+        world
+            .map
+            .background_globals
+            .get_mut(&1)
+            .unwrap()
+            .phase_offset = -120.0;
+        world.delete_background_data(0)?;
+        // Field Step1 (USA384DF4) swaps its preloaded raw file into slot0
+        // before starting the return event. Both resources name map754.
+        let mut pending = world.map.slots.slots().clone();
+        pending[1].status = 4;
+        world.map.slots = BackgroundSlots::from_slots(pending);
+        assert!(world.swap_background_data(1, true)?);
+        assert_eq!(world.map.displayed, Some(754));
+        assert_eq!(world.map.slots.slots()[0].resource, Some(resource(2)));
+        assert_eq!(world.map.data_resource(), None);
+        assert_eq!(world.map.environment_phases()?, None);
+        world.validate_background_environment(&mut Assets)?;
+        assert!(world.map.background_globals.is_empty());
+
+        assert!(world.map.slots.attach_main(0));
+        // An attached scene still requires its real metadata owner; the raw
+        // load exemption must not hide an actual attachment failure.
+        assert!(world.validate_background_environment(&mut Assets).is_err());
+        world.attach_background_global_primary(&mut Assets, true)?;
+        assert_eq!(world.map.data_resource(), Some(resource(2)));
+        assert_eq!(
+            world.map.primary_background_owner()?.unwrap().phase_offset,
+            0.0
+        );
+        world.validate_background_environment(&mut Assets)?;
+        Ok(())
+    }
+    #[test]
     fn inexact_signed_conversion_remains_a_named_unqualified_form() {
         let mut owner = BackgroundGlobalOwner::new(resource(1), &prepared(0)).unwrap();
         let before = owner.clone();

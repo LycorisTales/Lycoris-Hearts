@@ -34,6 +34,78 @@ fn create(world: &mut World, number: u32, instance: u32) -> io::Result<ActorId> 
 }
 
 #[test]
+fn consecutive_battle_map_selection_observes_primary_deletion_before_display_retirement()
+-> io::Result<()> {
+    use crate::background::{BackgroundSlot, BackgroundSlots};
+    struct NoSources;
+    impl EventAssets for NoSources {}
+    let mut world = field_world()?;
+    let mut sound = crate::bgm_control::BgmController::new(
+        crate::bgm_control::QualifiedBgmInit::usa_small_ring(false),
+    )
+    .unwrap();
+    sound
+        .install_sound(crate::native_sound::NativeSoundProfile {
+            libsd_sha256: [0; 32],
+            driver_sha256: [[0; 32]; 3],
+            room_table_sha256: [0; 32],
+            rooms: [crate::native_sound::RoomParameters {
+                mode: 5,
+                depth: 0x1fff,
+                delay: 0,
+                feedback: 0,
+                distance_curve: [1, 126, 5000, -31072],
+            }; 8],
+        })
+        .unwrap();
+    world.audio.native_bgm = Some(sound);
+    world.map.displayed = Some(282);
+    world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|index| BackgroundSlot {
+        map: if index == 0 { 282 } else { 0 },
+        status: if index == 0 { 0x40 } else { 0 },
+        flags: 0,
+        resource: (index == 0).then_some(MapResource {
+            map: 282,
+            serial: 1,
+            disk: None,
+        }),
+    }));
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(17),
+    );
+    let mut host = BattleHost {
+        world: &mut world,
+        assets: &mut NoSources,
+        interpreter: &mut interpreter,
+        sync: 1.0,
+    };
+    assert_eq!(
+        host.observe(BattlePhase::EntryLoadOverlay)?
+            .entry
+            .unwrap()
+            .current_map,
+        282
+    );
+    host.execute_scene(&BattleEffect::DeleteBackgroundData(0))?;
+    assert_eq!(
+        host.world.map.displayed,
+        Some(282),
+        "last presentation can survive teardown"
+    );
+    assert_eq!(host.world.map.slots.slots()[0].map, 0);
+    assert_eq!(
+        host.observe(BattlePhase::LoadMapStart)?
+            .entry
+            .unwrap()
+            .current_map,
+        0,
+        "same-arena entry must reload the deleted primary instead of taking SettingMap(empty)"
+    );
+    Ok(())
+}
+
+#[test]
 fn battle_map_detach_retires_tutorial_launcher_before_scripts_resume() -> io::Result<()> {
     struct NoSources;
     impl EventAssets for NoSources {}

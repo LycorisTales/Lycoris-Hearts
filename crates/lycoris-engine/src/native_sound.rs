@@ -543,6 +543,13 @@ pub struct NativeSoundStep {
     pub output: NativeSoundPcm,
 }
 
+/// An explicitly repaired preparation transaction. No clock or RPC has been
+/// advanced; the caller must publish the original error and this action.
+pub struct NativeSoundBankRecovery {
+    pub next: Arc<dyn NativeSoundWork>,
+    pub action: &'static str,
+}
+
 /// Immutable checkpoint of the audio crate's genuine Csd/Csm/voice driver.
 /// Advancing clones its numeric state and consumes an existing clock credit;
 /// mutable provider caches and devices cannot influence this result.
@@ -564,6 +571,12 @@ pub trait NativeSoundWork: fmt::Debug + Send + Sync {
         &self,
         admission: &NativeSoundBankAdmission,
     ) -> io::Result<Arc<dyn NativeSoundWork>>;
+    fn recover_bank_preparation(
+        &self,
+        _admission: &NativeSoundBankAdmission,
+    ) -> io::Result<Option<NativeSoundBankRecovery>> {
+        Ok(None)
+    }
     fn advance(
         &self,
         credit: &BgmClockCredit,

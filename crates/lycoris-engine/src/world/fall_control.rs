@@ -145,6 +145,22 @@ fn publish_fall_differ(
         return Ok(());
     };
     let mut output = fall.output.xyz();
+    if !(2..=6).contains(&fall.section) && fall.section != 12 {
+        // USA2982B0 clears Fall's vertical lane before AddCharaDiffer(...,1).
+        // Adding a zero vector does not transform or replace the incoming
+        // animation differ. In particular, a parented actor's ordinary motion
+        // does not require a Fall-owned parent transform just to advance Move.
+        output[1] = 0.0;
+        if output == [0.0; 3] && !actor.animation.root_delta_world_space {
+            if actor.animation.root_delta.iter().any(|v| !v.is_finite()) {
+                return Err(gap(
+                    "Fall handler transform produced exceptional arithmetic",
+                ));
+            }
+            actor.animation.root_delta_native_frame = true;
+            return Ok(());
+        }
+    }
     // Parent frames/scales require a separately qualified handler matrix.
     if actor.attachment.is_some() && (output != [0.0; 3] || actor.animation.root_delta != [0.0; 3])
     {

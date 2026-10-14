@@ -630,6 +630,7 @@ impl ObiPackage {
             .into_iter()
             .enumerate()
             .map(|(index, quad)| crate::overlay::OverlayItem {
+                helper_priority: None,
                 kind: crate::overlay::OverlayKind::ObiBand,
                 priority: crate::overlay::priority::OBI_BAND,
                 sequence: first_sequence + u32::try_from(index).unwrap_or(u32::MAX),

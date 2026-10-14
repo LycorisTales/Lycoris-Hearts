@@ -23,6 +23,149 @@ fn shell(world: &mut World, number: u32) -> io::Result<ActorId> {
 }
 
 #[test]
+fn stand_placement_uses_only_the_attached_primary_landscape_and_native_missing_default()
+-> io::Result<()> {
+    use crate::{
+        background::{BackgroundSlot, BackgroundSlots},
+        trigger_entry::StandPose,
+        world::MapResource,
+    };
+    struct Stands(Vec<(u32, u32)>);
+    impl EventAssets for Stands {
+        fn map_stand_position(&mut self, map: u32, stand: u32) -> io::Result<Option<StandPose>> {
+            self.0.push((map, stand));
+            Ok(Some(StandPose {
+                authored: [20.0, -10.0, 40.0],
+                rotation: [0.0, 0.5, 0.0],
+                empty: false,
+            }))
+        }
+    }
+    // Empty, loading, raw-ready, detached, and attached states can occur
+    // while a retained battle loader receives its next callback. The staged
+    // secondary and old displayed map must never answer a primary query.
+    for status in [0, 2, 4, 0x2000, 0x40] {
+        for displayed in [None, Some(262)] {
+            for stand in [0, 150, u16::MAX] {
+                let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+                let id = shell(&mut world, 1)?;
+                world.battle.character_mut(id).unwrap().order.stand = stand;
+                world.map.displayed = displayed;
+                world.map.slots =
+                    BackgroundSlots::from_slots(std::array::from_fn(|index| BackgroundSlot {
+                        map: if index == 0 { 282 } else { 262 },
+                        status: if index == 0 { status } else { 0x40 },
+                        flags: 0,
+                        resource: Some(MapResource {
+                            map: if index == 0 { 282 } else { 262 },
+                            serial: index as u64 + 1,
+                            disk: None,
+                        }),
+                    }));
+                let actor = world.actors.get_mut(id).unwrap();
+                actor.attach_move_collision_classes().unwrap();
+                actor.placement.position = Vector3::new(7.0, 8.0, 9.0);
+                actor.fall.as_mut().unwrap().section = 3;
+                let mut assets = Stands(Vec::new());
+                world.battle_set_stand_position(&mut assets, id, -1)?;
+                let actor = world.actors.get(id).unwrap();
+                let expected = if stand == 0 {
+                    [7.0, 8.0, 9.0]
+                } else if status == 0x40 {
+                    [20.0, -10.0, 40.0]
+                } else {
+                    [0.0; 3]
+                };
+                assert_eq!(actor.local_position().as_array(), expected);
+                assert_eq!(world.battle.character(id).unwrap().position, expected);
+                assert_eq!(actor.fall.as_ref().unwrap().section, 0);
+                assert!(actor.floor.unlimited_once);
+                if status == 0x40 && stand != 0 {
+                    assert_eq!(assets.0, [(282, 150)]);
+                    assert_eq!(actor.local_posture().yaw, 0.5);
+                } else {
+                    assert!(assets.0.is_empty());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn kamikaze_effect_deletion_notifies_running_and_paused_members_without_rng() -> io::Result<()> {
+    use crate::combat::formation_navigation::{FormationControlStage, FormationNavigation};
+
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.battle.tables = Some(std::sync::Arc::new(
+        crate::combat::assets::BattleSourceTables {
+            item_parameters: std::sync::Arc::from(vec![0; crate::game_state::ITEM_PARAMETER_BYTES]),
+            ..Default::default()
+        },
+    ));
+    let leader = shell(&mut world, 1)?;
+    let members = [shell(&mut world, 2)?, shell(&mut world, 3)?];
+    let torpedoes = [shell(&mut world, 4136)?, shell(&mut world, 4137)?];
+    let explosions = (4050..4058)
+        .map(|number| shell(&mut world, number))
+        .collect::<io::Result<Vec<_>>>()?;
+    for (index, member) in members.into_iter().enumerate() {
+        let plugin = world.battle.plugins.get_mut(&member).unwrap();
+        plugin.ids[0] = 0x104;
+        plugin.control_halt_masks.insert(0x104, index as u8);
+        let mut navigation = FormationNavigation::new(member, leader, index as u8 + 1, 8)?;
+        navigation.stage = FormationControlStage::Running;
+        navigation.pause_mask = index as u8;
+        navigation.torpedo = Some(torpedoes[index]);
+        navigation.contacts = 7;
+        for slot in 0..8 {
+            if slot % 2 == index {
+                navigation.explosions[slot] = Some(explosions[slot]);
+            }
+        }
+        world
+            .battle
+            .progression
+            .navigators
+            .insert(member, navigation);
+    }
+
+    // Manager390DA0 broadcasts deletion even for a lightweight effect with
+    // no parameter/AI/RNG owner, and even when a receiving control is paused.
+    for (deleted_slot, effect) in explosions.iter().copied().enumerate() {
+        world.battle_delete_character(&mut NoAssets, None, effect, true)?;
+        assert!(world.battle.character(effect).is_none());
+        for (index, member) in members.into_iter().enumerate() {
+            let navigation = &world.battle.progression.navigators[&member];
+            for slot in 0..8 {
+                let expected =
+                    (slot > deleted_slot && slot % 2 == index).then_some(explosions[slot]);
+                assert_eq!(navigation.explosions[slot], expected);
+            }
+            assert_eq!(navigation.torpedo, Some(torpedoes[index]));
+            assert_eq!(navigation.contacts, 7);
+            assert!(!navigation.removed);
+            assert_eq!(world.battle.plugins[&member].ids[0], 0x104);
+        }
+    }
+    for (index, effect) in torpedoes.into_iter().enumerate() {
+        world.battle_delete_character(&mut NoAssets, None, effect, true)?;
+        for (member_index, member) in members.into_iter().enumerate() {
+            let navigation = &world.battle.progression.navigators[&member];
+            assert_eq!(
+                navigation.torpedo,
+                (member_index > index).then_some(torpedoes[member_index])
+            );
+            assert_eq!(
+                navigation.contacts,
+                if member_index > index { 7 } else { 0 }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn native_battle_manager_runs_unattached_and_hidden_actors_but_respects_character_halt()
 -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
@@ -2340,7 +2483,7 @@ fn collision_lifecycle_fixture() -> io::Result<(World, ActorId)> {
             nodes: vec![CollisionNode {
                 volume_index: 0,
                 volume_channel: 4,
-                broad_channel: 4,
+                broad_channel: 0x24,
                 last_sibling: true,
                 sphere_words: [0, 0, 0, 8.0f32.to_bits()],
                 ..Default::default()

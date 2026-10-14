@@ -321,3 +321,76 @@ fn formation_start_does_not_write_the_base_action_noop_virtual() -> io::Result<(
     );
     Ok(())
 }
+
+struct NoAssets;
+impl EventAssets for NoAssets {}
+
+fn make_query_actor(scene: &mut World, number: u32) -> io::Result<ActorId> {
+    scene.battle.managers_present = true;
+    scene
+        .battle_make_character(
+            &mut NoAssets,
+            None,
+            BattleOrder {
+                character: number,
+                instance: 0,
+                stand: 0,
+                placement_a: -2,
+                placement_b: 0,
+                placement_c: 0,
+                flags: OrderFlags(0x11),
+            },
+            None,
+        )?
+        .ok_or_else(|| io::Error::other("formation query actor creation failed"))
+}
+
+#[test]
+fn formation_roster_accepts_reinforcement_before_parameter_activation() -> io::Result<()> {
+    let mut scene = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    // Hunterwolf1534#3.1/53 creates a base shell;1534#7.20/2/3 waits for
+    // its entrance animation before activating Standard parameters.
+    let actor = make_query_actor(&mut scene, 1023)?;
+    assert!(!scene.battle.parameters.contains_key(&actor));
+    let actors = scene.battle_formation_actors()?;
+    assert_eq!(actors.len(), 1);
+    assert_eq!(actors[0].identity.actor, actor);
+    assert_eq!((actors[0].skill, actors[0].skill_level), (0, 0));
+    assert!(!actors[0].native_order);
+    // The native searcher excludes unadmitted characters before eligibility;
+    // taking a roster snapshot must not demand Standard-only life storage.
+    assert!(
+        eligible_members(
+            1,
+            &actors[0],
+            &actors,
+            &crate::flags::EventFlags::from_words([0; 256]),
+            true
+        )?
+        .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn formation_skill_queries_follow_selected_parameter_virtuals() -> io::Result<()> {
+    let mut scene = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let actor = make_query_actor(&mut scene, 1)?;
+    let mut parameter = world().battle.parameters[&id(1)].clone();
+    parameter.persistent_person = None;
+    parameter.life[0x58] = 17;
+    parameter.life[0x59] = 3;
+    scene.battle.parameters.insert(actor, parameter);
+    for (plugin, expected) in [(0x400, (0, 0)), (0x402, (0, 0)), (0x401, (17, 3))] {
+        scene.battle.plugins.get_mut(&actor).unwrap().ids[3] = plugin;
+        let facts = scene.battle_formation_actor(actor)?;
+        assert_eq!((facts.skill, facts.skill_level), expected);
+    }
+    // An enemy's bytes at these offsets are not personal skill fields.
+    scene.battle.parameters.get_mut(&actor).unwrap().is_enemy = true;
+    let facts = scene.battle_formation_actor(actor)?;
+    assert_eq!((facts.skill, facts.skill_level), (0, 0));
+    scene.battle.parameters.remove(&actor);
+    assert!(scene.battle_formation_actor(actor).is_err());
+    Ok(())
+}

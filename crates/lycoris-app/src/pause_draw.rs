@@ -50,6 +50,7 @@ impl PauseArtwork {
         .map(|point| point.map(f64::to_bits));
         Ok((
             OverlayItem {
+                helper_priority: None,
                 kind: OverlayKind::ScriptSprite {
                     points,
                     tfx: 1,

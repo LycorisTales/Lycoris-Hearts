@@ -1393,6 +1393,13 @@ impl World {
         let Some(root) = root else {
             return Ok(None);
         };
+        let root = self
+            .actors
+            .get(actor)
+            .unwrap()
+            .animation
+            .applied
+            .scale_runtime_root(root);
         let name = match name {
             NodeName::None => return Ok(Some(root)),
             NodeName::Inline(name) | NodeName::Default(name) => name,
@@ -2762,13 +2769,26 @@ impl World {
                         Some(movement::RotateCapture::Vector(point.as_array()))
                     }
                     actor_semantics::RotateTarget::Character {
-                        character, offset, ..
-                    } => Some(movement::RotateCapture::Character {
-                        character: character.0,
-                        variant: character.1,
+                        character,
+                        name,
+                        offset,
+                    } => Some(movement::RotateCapture::Node {
+                        target: movement::connect::CaptureTarget::Character {
+                            number: character.0 as u16,
+                            variant: character.1 as u16,
+                        },
+                        name: movement::connect::native_name(node_bytes(name)),
                         offset: offset.map_or([0.0; 3], |value| value.as_array()),
-                        copy_posture: request.flags & 8 != 0,
+                        flags: request.flags as u8,
                     }),
+                    actor_semantics::RotateTarget::MapObject { name, offset } => {
+                        Some(movement::RotateCapture::Node {
+                            target: movement::connect::CaptureTarget::Map,
+                            name: movement::connect::native_name(node_bytes(name)),
+                            offset: offset.map_or([0.0; 3], |value| value.as_array()),
+                            flags: request.flags as u8,
+                        })
+                    }
                     actor_semantics::RotateTarget::Posture(lanes) => Some(
                         movement::RotateCapture::Posture(crate::placement::Posture {
                             pitch: lanes[0],
@@ -2848,8 +2868,7 @@ impl World {
                             None => return Ok(false),
                         }
                     }
-                    actor_semantics::RotateTarget::MapObject { .. }
-                    | actor_semantics::RotateTarget::CharacterDiffer { .. } => None,
+                    actor_semantics::RotateTarget::CharacterDiffer { .. } => None,
                 };
                 let Some(capture) = capture else {
                     self.note_once_dynamic(
@@ -2888,15 +2907,28 @@ impl World {
                     entry.rotate_target = Some(entry.rotate.target);
                 }
 
+                self.refresh_rotation_capture(assets, id)?;
                 if let Some(target) = self.resolve_rotate_target(id)
                     && let Some(entry) = self.actors.get_mut(id)
                 {
                     entry.rotate.set_resolved_target(target);
                     entry.rotate_target = Some(entry.rotate.target);
-                    if request.postprocess == 0 {
-                        entry.rotate.snap();
-                        entry.set_local_posture(entry.rotate.current);
-                    }
+                }
+                // Every SetTarget setter immediately calls BodyRotateProcess.
+                // Capture2919FC..291A08 consumes gfSyncCount on this sample,
+                // including the one-frame snap form; indefinite capture has
+                // its native no-decrement bit and therefore no timer here.
+                let sync = self.game_speed * self.policy.frame_scale;
+                if let Some(entry) = self.actors.get_mut(id)
+                    && let Some(remaining) = entry.rotate.duration.as_mut()
+                {
+                    *remaining -= sync;
+                }
+                if request.postprocess == 0
+                    && let Some(entry) = self.actors.get_mut(id)
+                {
+                    entry.rotate.snap();
+                    entry.set_local_posture(entry.rotate.current);
                 }
                 self.apply_rotate_speed_limit(id, request.speed_limit);
                 Ok(true)

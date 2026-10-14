@@ -315,10 +315,17 @@ impl PlaybackSession {
                     ));
                 }
             }
-            for source in port.sound_bank_load_demands()? {
+            let bank_loads = port.sound_bank_load_demands()?;
+            for source in &bank_loads {
                 sound_keys.insert((source.slot, source.kind, source.alias));
             }
             for request in port.sound_demands()? {
+                // ReadyData owns the next physical selection. A waiting Play
+                // can still refer to the previous map's published source while
+                // that replacement is loading; do not prepare both for slot8.
+                if request.bank == 8 && bank_loads.iter().any(|load| load.slot == 8) {
+                    continue;
+                }
                 let key = match request.bank {
                     0 => continue, // KEEP0 was admitted with the source driver.
                     -1 => (-1, 3, request.id),

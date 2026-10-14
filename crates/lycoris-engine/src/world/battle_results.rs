@@ -243,7 +243,10 @@ impl World {
                         character: order.character,
                         actor,
                         name: person.proper_name_words(),
-                        variant: 0,
+                        // USA3FA970 passes selector 0 to SetFaceIcon325830,
+                        // which resolves it from personal+0x77 at 32596C.
+                        // The renderer needs that resolved appearance selector.
+                        variant: person.armor_model(),
                         level: bytes[0x25],
                         stats: [
                             info.max_hp as i32,

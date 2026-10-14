@@ -116,6 +116,95 @@ fn end_validation(validation: wgpu::ErrorScopeGuard) -> TestResult {
 }
 
 #[test]
+#[ignore = "requires qualified GPU and LYCORIS_ORDERED_ALPHA=1; expanded particle bytes at 1x/4x"]
+fn ordered_alpha_expanded_particles_preserve_samples_fba_and_rebased_indices() -> TestResult {
+    let (device, queue, admission) = gpu()?;
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    for samples in [1, 4] {
+        let mut fixture = Fixture::new(&admission, samples)?;
+        let primitives: Vec<_> = (0..96)
+            .map(|index| Primitive {
+                colour: [
+                    31 + (index % 11) as u8,
+                    83,
+                    111,
+                    ALPHAS[index % ALPHAS.len()],
+                ],
+                depth: 0.5,
+                points: [[-0.81, -0.74], [0.78, -0.74], [-0.51, 0.83]],
+            })
+            .collect();
+        fixture.install_at(
+            &device,
+            &queue,
+            &[
+                draw(
+                    BlendMode::Opaque,
+                    true,
+                    AlphaTestPolicy::Off,
+                    &[Primitive {
+                        colour: [13, 97, 71, 33],
+                        depth: 0.9,
+                        points: [[-3.0, -3.0], [-2.0, -3.0], [-3.0, -2.0]],
+                    }],
+                ),
+                draw(BlendMode::Alpha, false, AlphaTestPolicy::Off, &primitives),
+            ],
+            18,
+            IDENTITY,
+        )?;
+        let scene = &mut fixture.scene;
+        let vertex_base = scene.items[1].vertex_base;
+        let mut bytes = scene.builds[0].vertex_bytes.clone();
+        for (index, vertex) in bytes[vertex_base * VERTEX_STRIDE_BYTES..]
+            .chunks_exact_mut(VERTEX_STRIDE_BYTES)
+            .enumerate()
+        {
+            let flags = if index / 3 % 2 == 0 {
+                FLAG_FRAMEBUFFER_ALPHA
+            } else {
+                0u32
+            };
+            vertex[24..28].copy_from_slice(&flags.to_le_bytes());
+        }
+        queue.write_buffer(&scene.vertices, 0, &bytes);
+        scene.particle_offset = PackageOffsets {
+            item_base: 1,
+            vertex_base,
+            ..Default::default()
+        };
+        scene.particles.items = scene.items[1..].to_vec();
+        for item in &mut scene.particles.items {
+            item.vertex_base -= vertex_base;
+            for triangle in &mut item.triangles {
+                for index in triangle {
+                    *index -= vertex_base as u32;
+                }
+            }
+        }
+        *scene.particle_scratch.get_mut() = bytes[vertex_base * VERTEX_STRIDE_BYTES..].to_vec();
+        // Sorting centres cannot certify the expanded particle footprint or
+        // flags. The planner must read the actual uploaded particle storage.
+        scene.positions[vertex_base..].fill([1000.0; 3]);
+        scene.builds[0]
+            .vertex_bytes
+            .truncate(vertex_base * VERTEX_STRIDE_BYTES);
+        scene.builds[0].items.truncate(1);
+        let actual = compare_reference(
+            &mut fixture,
+            &device,
+            &queue,
+            None,
+            Some([2, 3, 58, 57]),
+            [1, 3, 96],
+            "expanded particles with model prefix and index rebase",
+        )?;
+        assert_touched_and_untouched(&actual.0, samples);
+    }
+    end_validation(validation)
+}
+
+#[test]
 #[ignore = "requires qualified GPU and LYCORIS_ORDERED_ALPHA=1; real three-batch span at 1x/4x"]
 fn ordered_alpha_three_batches_commit_once_preserves_untouched_samples() -> TestResult {
     let (device, queue, _admission) = gpu()?;

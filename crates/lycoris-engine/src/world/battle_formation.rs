@@ -789,21 +789,36 @@ impl World {
             .plugins
             .get(&id)
             .ok_or_else(|| invalid("formation member has no plugin owner"))?;
-        let parameters = self
-            .battle
-            .parameters
-            .get(&id)
-            .ok_or_else(|| invalid("formation member has no parameter owner"))?;
-        let skill = parameters
-            .life
-            .get(0x58)
-            .copied()
-            .ok_or_else(|| invalid("formation member life skill absent"))?;
-        let skill_level = parameters
-            .life
-            .get(0x59)
-            .copied()
-            .ok_or_else(|| invalid("formation member skill level absent"))?;
+        // FormationManager calls the selected Param virtuals +DC/+E0
+        // (USA3C58B4/3C58E0). Base and Shot return zero (3AC880/3AC890),
+        // including a freshly created actor awaiting its parameter plugin.
+        // Only Standard reads personal life+58/+59; enemies return zero.
+        let (skill, skill_level) = match plugin.ids[3] {
+            0x400 | 0x402 => (0, 0),
+            0x401 => {
+                let parameters = self
+                    .battle
+                    .parameters
+                    .get(&id)
+                    .ok_or_else(|| invalid("formation member has no parameter owner"))?;
+                if parameters.is_enemy {
+                    (0, 0)
+                } else {
+                    let skill = parameters
+                        .life
+                        .get(0x58)
+                        .copied()
+                        .ok_or_else(|| invalid("formation member life skill absent"))?;
+                    let level = parameters
+                        .life
+                        .get(0x59)
+                        .copied()
+                        .ok_or_else(|| invalid("formation member skill level absent"))?;
+                    (skill, level)
+                }
+            }
+            _ => return Err(invalid("formation member has an unknown parameter plugin")),
+        };
         let radius = self.battle_move_collision_radius(id)?;
         Ok(FormationActor {
             identity: super::battle_effects::effect_identity(character),

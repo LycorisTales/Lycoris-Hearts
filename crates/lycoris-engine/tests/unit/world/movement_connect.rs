@@ -58,6 +58,314 @@ fn setup() -> io::Result<(World, ActorId, ActorId)> {
     world.actors.get_mut(target).unwrap().placement.position = Vector3::new(10.0, 20.0, 30.0);
     Ok((world, subject, target))
 }
+
+// Original USA Jack Limit Break auxiliary script 1207#4.1/3, byte208.
+// Only abstract actor ids are substituted with this fixture's concrete ids.
+fn sword_aura_rotate(named: bool, duration: u16) -> DecodedCommand {
+    let mut operands = vec![
+        4001,
+        (u32::from(duration) << 16) | 0x31c9,
+        0,
+        0,
+        0,
+        0x4049_0fdb,
+        0,
+    ];
+    if named {
+        operands.extend([0x7061_6557, 0x3031_6e6f, 0, 0]); // Weapon10
+    }
+    operands.push(1);
+    let argument = if named { 7 } else { 3 };
+    DecodedCommand {
+        offset: 0x208,
+        header: 0x8000_002d | (argument << 16) | ((operands.len() as u32) << 8),
+        opcode: 0x2d,
+        argument: argument as u8,
+        operand_count: operands.len() as u8,
+        keep_going: true,
+        operands,
+    }
+}
+
+fn run_aura_command(
+    world: &mut World,
+    assets: &mut Assets,
+    named: bool,
+    duration: u16,
+) -> io::Result<()> {
+    world.actor_semantics_command_with_values(
+        assets,
+        RequestOrigin {
+            tick: 0,
+            slot: 0,
+            mode: 2,
+            script: 15,
+        },
+        &sword_aura_rotate(named, duration),
+        None,
+    )
+}
+
+fn aura_assets() -> Assets {
+    Assets {
+        tree: Some(Arc::new((
+            vec![name("Root"), name("Weapon10")],
+            vec![
+                NodeChannels {
+                    position: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0; 3],
+                    pivot: crate::dynamics::IDENTITY,
+                    runtime_root: true,
+                },
+                NodeChannels {
+                    position: [35.0, -50.0, 10.0],
+                    rotation: crate::dynamics::root_quaternion([0.4, -0.7, 0.9]),
+                    scale: [1.0; 3],
+                    pivot: crate::dynamics::IDENTITY,
+                    runtime_root: false,
+                },
+            ],
+            vec![None, Some(0)],
+            vec![0; 2],
+        ))),
+        asks: 0,
+    }
+}
+
+fn assert_aura_basis(world: &World, subject: ActorId, expected: crate::dynamics::Matrix) {
+    let actual = world.actors.get(subject).unwrap().placement.matrix();
+    for row in 0..3 {
+        for column in 0..3 {
+            assert!(
+                (actual[row][column] - expected[row][column]).abs() < 2e-5,
+                "aura basis [{row}][{column}]: {} != {}",
+                actual[row][column],
+                expected[row][column]
+            );
+        }
+    }
+}
+
+#[test]
+fn sword_aura_copies_the_animated_weapon_bone_not_jacks_root() -> io::Result<()> {
+    let (mut world, subject, target) = setup()?;
+    let mut assets = aura_assets();
+    run_aura_command(&mut world, &mut assets, true, 1)?;
+    let weapon = world
+        .actor_node_matrix(&mut assets, target, &name("Weapon10"))?
+        .unwrap();
+    assert_aura_basis(&world, subject, weapon);
+    Ok(())
+}
+
+#[test]
+fn sword_aura_immediate_postprocess_preserves_indefinite_tracking() -> io::Result<()> {
+    let (mut world, subject, target) = setup()?;
+    let mut assets = Assets::default();
+    run_aura_command(&mut world, &mut assets, false, u16::MAX)?;
+    assert!(
+        world.actors.get(subject).unwrap().rotate.capture_running(),
+        "SC2D postprocess0 publishes the current pose without expiring the capture"
+    );
+    for yaw in [0.4, -0.7, 1.2] {
+        world.actors.get_mut(target).unwrap().placement.posture = Posture::from_yaw(yaw);
+        world.rotation_capture_stage(&mut assets, Some(subject))?;
+        world.rotate_stage_selected(1.0, Some(subject));
+        assert_aura_basis(
+            &world,
+            subject,
+            world.actors.get(target).unwrap().placement.matrix(),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn sword_aura_tracks_changing_weapon_pose_and_retains_capture_on_restore() -> io::Result<()> {
+    let (mut world, subject, target) = setup()?;
+    let mut assets = aura_assets();
+    run_aura_command(&mut world, &mut assets, true, u16::MAX)?;
+    let saved = WorldState::capture(&world);
+    let mut future = None;
+    for _ in 0..2 {
+        for angles in [[-0.5, 1.2, -0.8], [0.3, -0.9, 1.5], [1.5, 0.6, -0.2]] {
+            assert!(world.battle_set_visual_node_transform(
+                &mut assets,
+                target,
+                &name("Weapon10"),
+                None,
+                Some(crate::dynamics::root_quaternion(angles)),
+                None,
+            )?);
+            world.rotation_capture_stage(&mut assets, Some(subject))?;
+            world.rotate_stage_selected(1.0, Some(subject));
+            let weapon = world
+                .actor_node_matrix(&mut assets, target, &name("Weapon10"))?
+                .unwrap();
+            assert_aura_basis(&world, subject, weapon);
+        }
+        let digest = world.seeded_digest("sword aura".into());
+        if let Some(expected) = &future {
+            assert_eq!(&digest, expected);
+        }
+        future = Some(digest);
+        saved.restore(&mut world)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn sword_aura_timed_capture_expires_and_missing_source_stops_tracking() -> io::Result<()> {
+    let (mut world, subject, target) = setup()?;
+    let mut assets = aura_assets();
+    run_aura_command(&mut world, &mut assets, true, 2)?;
+    for _ in 0..3 {
+        world.rotation_capture_stage(&mut assets, Some(subject))?;
+        world.rotate_stage_selected(1.0, Some(subject));
+    }
+    assert!(!world.actors.get(subject).unwrap().rotate.capture_running());
+    let frozen = world.actors.get(subject).unwrap().placement.matrix();
+    world.battle_set_visual_node_transform(
+        &mut assets,
+        target,
+        &name("Weapon10"),
+        None,
+        Some(crate::dynamics::root_quaternion([0.5, 0.6, -0.4])),
+        None,
+    )?;
+    world.rotation_capture_stage(&mut assets, Some(subject))?;
+    world.rotate_stage_selected(1.0, Some(subject));
+    assert_aura_basis(&world, subject, frozen);
+
+    run_aura_command(&mut world, &mut assets, true, u16::MAX)?;
+    world.actors.get_mut(target).unwrap().data_attached = false;
+    world.rotation_capture_stage(&mut assets, Some(subject))?;
+    assert!(!world.actors.get(subject).unwrap().rotate.active);
+    assert!(world.actors.get(subject).unwrap().rotate.capture.is_none());
+    Ok(())
+}
+
+#[test]
+fn sword_aura_one_frame_snap_consumes_the_native_setup_capture() -> io::Result<()> {
+    for sync in [0.5, 1.0, 2.0] {
+        let (mut world, subject, target) = setup()?;
+        let mut assets = aura_assets();
+        world.game_speed = sync;
+        run_aura_command(&mut world, &mut assets, true, 1)?;
+        assert_eq!(
+            world.actors.get(subject).unwrap().rotate.duration,
+            Some(1.0 - sync)
+        );
+        let initial = world.actors.get(subject).unwrap().placement.matrix();
+        world.battle_set_visual_node_transform(
+            &mut assets,
+            target,
+            &name("Weapon10"),
+            None,
+            Some(crate::dynamics::root_quaternion([0.2, -0.4, 0.7])),
+            None,
+        )?;
+        world.rotation_capture_stage(&mut assets, Some(subject))?;
+        world.rotate_stage_selected(sync, Some(subject));
+        let expected = if sync < 1.0 {
+            world
+                .actor_node_matrix(&mut assets, target, &name("Weapon10"))?
+                .unwrap()
+        } else {
+            initial
+        };
+        assert_aura_basis(&world, subject, expected);
+        assert!(!world.actors.get(subject).unwrap().rotate.capture_running());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires original USA source through LYCORIS_GAME_PATH"]
+fn sword_aura_usa_limit_break_animation_stays_aligned_across_the_sequence() -> io::Result<()> {
+    use lycoris_assets::animation::{self, Pose, Scratch};
+    use lycoris_formats::{
+        fas,
+        source::{DEFAULT_READ_LIMIT, open_source},
+        vfs,
+    };
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH required"))?;
+    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
+    let mut files = vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
+    let package = files.read(&"1207#0.1/1~0".parse()?)?;
+    let clip = files.read(&"1207#4.1/2".parse()?)?;
+    let aux = files.read(&"1207#4.1/3".parse()?)?;
+    let animation = fas::parse(&clip, 65_536, fas::Limits::default())?.unwrap();
+    let mut assets = Assets {
+        tree: Some(Arc::new(crate::particles::tree::hierarchy(&package)?)),
+        asks: 0,
+    };
+    let tree = assets.tree.clone().unwrap();
+    assert!(tree.0.contains(&name("Weapon10")));
+    let expected = sword_aura_rotate(true, u16::MAX);
+    let mut words = aux[0x208..0x23c]
+        .chunks_exact(4)
+        .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()));
+    assert_eq!(words.next(), Some(expected.header));
+    let mut operands: Vec<_> = words.collect();
+    assert_eq!((operands[0], operands[11]), (9962, 9953));
+    operands[0] = 4001;
+    operands[11] = 1;
+    assert_eq!(operands, expected.operands);
+
+    let (mut world, subject, target) = setup()?;
+    let mut pose = Pose::prepare(&animation)?;
+    let mut scratch = Scratch::default();
+    scratch.prepare(&animation)?;
+    for (step, frame) in [
+        0.0, 80.0, 150.0, 219.0, 244.0, 310.0, 400.0, 500.0, 600.0, 677.0, 700.0, 752.0,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        animation::sample_into(&animation, frame, false, &mut pose, &mut scratch)?;
+        let actor = world.actors.get_mut(target).unwrap();
+        actor.animation.applied.prepare_nodes(&tree.0, &tree.1)?;
+        for (track, source) in animation.tracks.iter().enumerate() {
+            let mut node_name = [0; 16];
+            for (byte, source) in node_name.iter_mut().zip(source.name_bytes()) {
+                *byte = *source;
+            }
+            if let Some(node) = tree.0.iter().position(|name| *name == node_name) {
+                actor.animation.applied.set_node_transform(
+                    node as u32,
+                    pose.position(track),
+                    pose.rotation(track),
+                    pose.scale(track),
+                );
+            }
+        }
+        for graph in &mut world.attach_graphs {
+            graph.posed_this_run = false;
+        }
+        if step == 0 {
+            run_aura_command(&mut world, &mut assets, true, u16::MAX)?;
+        }
+        world.rotation_capture_stage(&mut assets, Some(subject))?;
+        world.rotate_stage_selected(1.0, Some(subject));
+        let weapon = world
+            .actor_node_matrix(&mut assets, target, &name("Weapon10"))?
+            .unwrap();
+        // Native Capture.Calculate uses FromMatrix then Normalize, not a
+        // scale-stripping Euler decomposition of the source matrix.
+        let q = crate::dynamics::quaternion_from_matrix(&weapon);
+        let length = q.iter().map(|lane| lane * lane).sum::<f32>().sqrt();
+        assert_aura_basis(
+            &world,
+            subject,
+            crate::dynamics::quaternion_rows(q.map(|lane| lane / length), [0.0; 3]),
+        );
+        assert!(world.actors.get(subject).unwrap().rotate.capture_running());
+    }
+    Ok(())
+}
 fn request(world: &World, id: ActorId, kind: u8, target: Option<ConnectTarget>) -> MoveConnect {
     let actor = world.actors.get(id).unwrap();
     MoveConnect {

@@ -855,7 +855,20 @@ impl<'a> BattleAiHost<'a> {
             }
             AiStatusParam::Volty => i32::from(character.volty.value),
             AiStatusParam::CanTactics => {
-                i32::from(character.order.flags.role() != 0 && capabilities.can_tactics)
+                // USA3DB2D0 reads the live Character+10 leader nibble, which
+                // ChangeLeader389F60 updates independently of the spawn order.
+                // IsCanStartTactics3968F0 also excludes any pending issuer,
+                // including another team's leader, before entering the sender.
+                i32::from(
+                    character.leader
+                        && capabilities.can_tactics
+                        && self
+                            .world
+                            .battle
+                            .characters
+                            .iter()
+                            .all(|other| other.action.tactic.is_none()),
+                )
             }
             AiStatusParam::CanFormation => i32::from(
                 !character.action.formation_active

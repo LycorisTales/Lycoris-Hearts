@@ -3069,24 +3069,31 @@ impl World {
             number as u32
         };
         if stand != 0 {
-            let map = self
-                .map
-                .displayed
-                .ok_or_else(|| absent("battle stand position has no live map"))?;
+            // USA2735C8..2735EC reads the primary landscape, returning -1
+            // while it is absent or detached (status2000). A staged raw map
+            // is not a stand owner, and displayed may still name the old map.
+            // SetToStandPos3A5894..58B0 uses zero position/posture on failure.
+            let primary = &self.map.slots.slots()[0];
+            let map = primary
+                .resource
+                .filter(|_| primary.status & 0x40 != 0)
+                .map(|resource| resource.map);
             let mut pose = None;
-            if stand == u32::from(u16::MAX) {
-                for number in (150..249).chain(1..149) {
-                    if let Some(candidate) = assets.map_stand_position(map, number)?
-                        && !candidate.empty
-                    {
-                        pose = Some(candidate);
-                        break;
+            if let Some(map) = map {
+                if stand == u32::from(u16::MAX) {
+                    for number in (150..249).chain(1..149) {
+                        if let Some(candidate) = assets.map_stand_position(map, number)?
+                            && !candidate.empty
+                        {
+                            pose = Some(candidate);
+                            break;
+                        }
                     }
+                } else {
+                    pose = assets
+                        .map_stand_position(map, stand)?
+                        .filter(|pose| !pose.empty);
                 }
-            } else {
-                pose = assets
-                    .map_stand_position(map, stand)?
-                    .filter(|pose| !pose.empty);
             }
             let (position, rotation) =
                 pose.map_or(([0.0; 3], [0.0; 3]), |pose| (pose.authored, pose.rotation));
@@ -4866,6 +4873,18 @@ impl World {
             .iter_mut()
             .filter(|other| other.actor != id)
         {
+            // CharacterDeleted38A320 calls each selected plugin, including
+            // Formation104's navigator callback3A21A0. Effect retirement
+            // needs this notification even without a parameter/RNG owner.
+            if self
+                .battle
+                .plugins
+                .get(&other.actor)
+                .is_some_and(|plugin| plugin.ids[0] == 0x104)
+                && let Some(navigation) = self.battle.progression.navigators.get_mut(&other.actor)
+            {
+                navigation.character_deleted(id);
+            }
             other.character_deleted(id, character.owner);
         }
         for plugin in self.battle.plugins.values_mut() {

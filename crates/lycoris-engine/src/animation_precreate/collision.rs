@@ -432,9 +432,10 @@ impl CollisionRuntimeState {
 }
 
 /// USA SetupCollisionData 0x2A20B4..0x2A2160 caches the first admitted
-/// iterator volume's GetScale().x. The first volume of a node with +8 bit0x20
-/// skips that entire list, but not its children. Shape-disable bit0x10 and
-/// the node's volume channel do not gate this query. Iterator 0x30F3E0 uses
+/// iterator volume's GetScale().x from a node with +8 bit0x20 set. A node
+/// without that bit skips its entire list, but not its children (2A2108..28).
+/// Shape-disable bit0x10 and the node's volume channel do not gate this query.
+/// Iterator 0x30F3E0 uses
 /// DFS child/sibling order and stops the entire iteration at 32 ancestors.
 fn setup_move_collision_radius(
     layout: &CollisionControllerLayout,
@@ -462,7 +463,7 @@ fn setup_move_collision_radius(
                 "RTA move-radius has a negative volume index",
             ));
         }
-        if node.volume_index >= 0 && node.broad_channel & 0x20 == 0 {
+        if node.volume_index >= 0 && node.broad_channel & 0x20 != 0 {
             let volume = volumes
                 .get(node.volume_index as usize)
                 .ok_or_else(|| io::Error::other("RTA move-radius volume outside prepared array"))?;

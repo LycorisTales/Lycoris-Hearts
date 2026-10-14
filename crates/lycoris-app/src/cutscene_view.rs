@@ -3182,7 +3182,7 @@ impl CutsceneState {
             if ui
                 .toggle_value(&mut self.presenter.depth_of_field_enabled, "Depth of field")
                 .on_hover_text(
-                    "hdr frame filter's depth of field, the one the console runs (make painting list sub, prepare for rendering). It is on for any camera carrying camera+0x3E0, which script opcode 0x5A sets and every event savestate holds; off leaves the frame as the colour pass resolved it.",
+                    "Soften out-of-focus areas using enhanced depth of field. Off disables the blur.",
                 )
                 .changed()
             {

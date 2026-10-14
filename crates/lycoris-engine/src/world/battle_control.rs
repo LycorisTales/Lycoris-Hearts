@@ -32,6 +32,7 @@ struct BattleMovementQuery {
     team: u8,
     lines: Vec<LandscapeLine>,
     approach: Option<ApproachGeometry>,
+    cached_floor_height: Option<f32>,
     ground: Option<RefCell<PreparedFallGround>>,
 }
 
@@ -76,6 +77,11 @@ impl MovementQuery for BattleMovementQuery {
         special_stop_2d(own.position, target.position, self.collision, &self.lines)
     }
     fn floor_height(&self, _owner: ActorId, position: [f32; 3]) -> io::Result<f32> {
+        // Command_GetGroundHeight38CA30..54 reads Collision+64 first.
+        // Only a missing class or its -10,000,000 sentinel queries terrain.
+        if let Some(height) = self.cached_floor_height {
+            return Ok(height);
+        }
         self.ground
             .as_ref()
             .ok_or_else(|| invalid("flying height source was not prepared"))?
@@ -728,7 +734,13 @@ impl World {
                 flags & 3 != 0 || collision_has_special_stop(self, id)
             }
         });
-        let need_ground = need_lines || movement.kind == MovementKind::Flying;
+        let cached_floor_height = self.actors.get(id).and_then(|actor| {
+            (actor.collision_present
+                && actor.floor.last_height != crate::movement::FOLLOW_OFF_HEIGHT)
+                .then_some(actor.floor.last_height)
+        });
+        let need_ground =
+            need_lines || (movement.kind == MovementKind::Flying && cached_floor_height.is_none());
         let collision = self.battle_walk_collision(id)?;
         let ground = if need_ground {
             Some(PreparedFallGround::new(self, assets)?)
@@ -769,6 +781,7 @@ impl World {
             team: character.team,
             lines: Vec::new(),
             approach: None,
+            cached_floor_height,
             ground: ground.map(RefCell::new),
         };
         if need_lines && let Some(ground) = &query.ground {
@@ -838,11 +851,30 @@ impl World {
         if let Some(direction) = frame.desired_move {
             self.battle_move_direction(assets, id, direction, random)?;
         }
-        if let Some(actor) = self.actors.get_mut(id) {
+        if let Some(actor) = self.actors.get_mut(id).filter(|actor| actor.data_attached) {
             if let Some([x, y, z]) = frame.set_position {
                 actor.set_local_position(crate::placement::Vector3::new(x, y, z));
             } else if frame.position_delta != [0.0; 3] {
-                actor.add_local_position(frame.position_delta);
+                // AdjustHeight3A7CD4 calls AddCharaDiffer(delta,0), whose
+                // 28B1A8..D8 branch adds to Character+10 in the model frame.
+                // Applying position here bypasses the later Fall/Collision
+                // owners, and incorrectly survives their differ replacement.
+                if actor.animation.root_delta_world_space {
+                    actor.animation.root_delta = crate::dynamics::transform_direction(
+                        &crate::dynamics::inverse_rotate(&actor.placement.matrix()),
+                        actor.animation.root_delta,
+                    );
+                }
+                for (lane, delta) in actor
+                    .animation
+                    .root_delta
+                    .iter_mut()
+                    .zip(frame.position_delta)
+                {
+                    *lane += delta;
+                }
+                actor.animation.root_delta_world_space = false;
+                actor.animation.root_delta_native_frame = true;
             }
         }
         Ok(())
@@ -1482,3 +1514,7 @@ fn unsupported(message: &str) -> io::Error {
 #[cfg(test)]
 #[path = "../../tests/unit/world/battle_control/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/battle_control/flight.rs"]
+mod flight_tests;

@@ -3222,17 +3222,17 @@ fn command_3a_index_four_and_up_does_nothing() -> io::Result<()> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn command_a0_mode_one_reads_four_fall_parameters() -> io::Result<()> {
+fn command_a0_mode_one_skips_source_start_and_reads_four_endpoints() -> io::Result<()> {
     let live = one();
-    let operands = [bits(1.0), bits(2.0), bits(3.0), bits(4.0)];
+    let operands = [-999.0f32, 10.0, 20.0, 30.0, 40.0].map(f32::to_bits);
     let mutation = run(0xa0, 0x01, &operands, &live)?;
-    assert_eq!(mutation.words_consumed, 4);
+    assert_eq!(mutation.words_consumed, 5);
     assert_eq!(
         first_request(&mutation)?,
         ActorRequest::FallControl {
             actor: target(3, 7, 0),
             request: FallControl::FallStart {
-                params: [1.0, 2.0, 3.0, 4.0],
+                params: [10.0, 20.0, 30.0, 40.0],
             },
         }
     );
@@ -3241,11 +3241,12 @@ fn command_a0_mode_one_reads_four_fall_parameters() -> io::Result<()> {
         Call::FallControl {
             actor: target(3, 7, 0),
             request: FallControl::FallStart {
-                params: [1.0, 2.0, 3.0, 4.0]
+                params: [10.0, 20.0, 30.0, 40.0]
             },
         }
     );
     assert_eq!(mutation.unimplemented().count(), 0);
+    assert!(run(0xa0, 0x01, &operands[..4], &live).is_err());
 
     let mut without = one();
     without[0].move_class = false;

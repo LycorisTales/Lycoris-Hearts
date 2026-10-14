@@ -178,6 +178,23 @@ fn the_order_check_accepts_the_engine_order_and_names_a_violation() {
 }
 
 #[test]
+fn the_order_check_uses_helper_submission_before_local_sprite_depth() {
+    let mut fence = item(32, 2);
+    fence.helper_priority = Some(0x000f_effe);
+    let text = item(50, 1);
+    let fade = item(10, 3);
+    assert!(verify_order(&[fence.clone(), text.clone(), fade.clone()]).is_ok());
+    assert!(verify_order(&[text.clone(), fence.clone(), fade.clone()]).is_err());
+    let mut items = vec![fade, text, fence];
+    overlay::submission_order(&mut items);
+    assert!(verify_order(&items).is_ok());
+    assert_eq!(
+        items.iter().map(|item| item.priority).collect::<Vec<_>>(),
+        [32, 50, 10]
+    );
+}
+
+#[test]
 fn a_placement_is_derived_from_the_capture_target_it_will_draw_into() {
     let placement = match capture_placement(CaptureTarget::default(), Aspect::WIDE) {
         Ok(placement) => placement,

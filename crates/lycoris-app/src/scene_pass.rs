@@ -1983,19 +1983,34 @@ fn triangle_pixel_bounds(
     clip_rows: &[[f32; 4]; 4],
     frame: PassViewport,
 ) -> Option<PixelBounds> {
-    if triangle.len() != 3 || frame.viewport[2] == 0 || frame.viewport[3] == 0 {
+    if triangle.len() != 3 {
+        return None;
+    }
+    let mut clips = [[(0.0, 0.0); 4]; 3];
+    for (clip, &index) in clips.iter_mut().zip(triangle) {
+        let point = positions.get(index as usize)?;
+        for (value, row) in clip.iter_mut().zip(clip_rows) {
+            *value = clip_interval(row, point)?;
+        }
+    }
+    clip_triangle_pixel_bounds(&clips, frame)
+}
+
+/// Bounds after the shader's complete homogeneous transform. Projected SPF
+/// shadows have an additional transform, including a nonconstant W for point
+/// lights, so they supply intervals for both dot-product stages here.
+fn clip_triangle_pixel_bounds(
+    clips: &[[(f64, f64); 4]; 3],
+    frame: PassViewport,
+) -> Option<PixelBounds> {
+    if frame.viewport[2] == 0 || frame.viewport[3] == 0 {
         return None;
     }
     // Test homogeneous clip planes before dividing by W. In particular, a
     // particle wholly behind the camera has no fragments, rather than an
     // unknown footprint requiring a full-target feedback copy per triangle.
     let mut outside = [true; 6];
-    for &index in triangle {
-        let point = positions.get(index as usize)?;
-        let x = clip_interval(&clip_rows[0], point)?;
-        let y = clip_interval(&clip_rows[1], point)?;
-        let z = clip_interval(&clip_rows[2], point)?;
-        let w = clip_interval(&clip_rows[3], point)?;
+    for &[x, y, z, w] in clips {
         for (outside, rejected) in outside.iter_mut().zip([
             x.1 < -w.1,
             x.0 > w.1,
@@ -2015,11 +2030,9 @@ fn triangle_pixel_bounds(
     }
     let mut ndc_minimum = [f64::INFINITY; 2];
     let mut ndc_maximum = [f64::NEG_INFINITY; 2];
-    for &index in triangle {
-        let point = positions.get(index as usize)?;
-        let w = clip_interval(&clip_rows[3], point)?;
+    for clip in clips {
         for axis in 0..2 {
-            let coordinate = quotient_interval(clip_interval(&clip_rows[axis], point)?, w)?;
+            let coordinate = quotient_interval(clip[axis], clip[3])?;
             ndc_minimum[axis] = ndc_minimum[axis].min(coordinate.0);
             ndc_maximum[axis] = ndc_maximum[axis].max(coordinate.1);
         }

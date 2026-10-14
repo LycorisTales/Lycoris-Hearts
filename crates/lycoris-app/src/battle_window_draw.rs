@@ -34,7 +34,14 @@ pub(crate) fn draw(
     }
     if let Some(fence) = &frame.fence {
         // FenceIn2ED0E8 seeds its helper's page with zero (system art).
+        let start = items.len();
         draw_pose(items, images, frame, fence, None, 0, display, &mut sequence)?;
+        // FenceIn2ED0DC..F8 submits this helper at gnDefaultZ-0xF01001.
+        // Its PAF sprites use local depth32, but sorting that against text50
+        // reverses the native helper order and paints the border over text.
+        for item in &mut items[start..] {
+            item.helper_priority = Some(overlay::PRIM_DEPTH_BASE - 0x00f0_1001);
+        }
     }
     for primitive in &frame.primitives {
         if primitive.visible {
@@ -437,6 +444,64 @@ mod tests {
         assert_eq!(gauge_width(280, 0, 0).unwrap(), None);
         assert_eq!(gauge_width(280, u32::MAX, u32::MAX).unwrap(), Some(280));
         assert!(gauge_width(280, 1, 0).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires original USA LYCORIS_GAME_PATH; source talk fence ordering"]
+    fn real_talk_fence_draws_below_dialogue_in_both_display_modes() -> io::Result<()> {
+        let path = std::env::var_os("LYCORIS_GAME_PATH")
+            .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH required"))?;
+        let source = lycoris_formats::source::open_source(
+            std::path::Path::new(&path),
+            lycoris_formats::source::DEFAULT_READ_LIMIT,
+        )?;
+        let archive = paf::read_archive(source.as_ref(), 2, 32 * 1024 * 1024)?
+            .ok_or_else(|| io::Error::other("system PAF2 missing"))?;
+        // FenceIn (USA2ED000) selects these members of resident PAF slot3.
+        for (member, display) in [(5, DisplayMode::FourThree), (6, DisplayMode::SixteenNine)] {
+            let fence = archive
+                .member(member, &Default::default())?
+                .ok_or_else(|| io::Error::other("talk fence member missing"))?;
+            let pool = fence.evaluate(f32::from(fence.duration) / 2.0, [0; 2]);
+            let binding = pool
+                .primitives
+                .iter()
+                .find_map(|primitive| primitive.page())
+                .ok_or_else(|| io::Error::other("talk fence page missing"))?
+                .binding(paf::PSMT8H);
+            let (mut frame, mut images) = page_fixture(0, binding)?;
+            frame.fence = Some(Arc::new(pool.snapshot()));
+            let mut items = Vec::new();
+            draw(&mut items, &mut images, &frame, display)?;
+            let fence_count = items.len();
+            assert_eq!(fence_count, 4, "member {member}");
+            assert!(items.iter().all(|item| item.priority == 32));
+            let rect = overlay::PlaneRect {
+                x: -200,
+                y: 120,
+                width: 400,
+                height: 80,
+            };
+            items.push(overlay::glyph_quad(
+                rect,
+                0x8080_8080,
+                TextureRef {
+                    key: images[0].key,
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                },
+                100,
+            ));
+            items.push(overlay::fade_quad([0x8000_0000; 4], 101));
+            overlay::submission_order(&mut items);
+            assert!(
+                items[..fence_count]
+                    .iter()
+                    .all(|item| item.helper_priority == Some(0x000f_effe))
+            );
+            assert_eq!(items[fence_count].kind, overlay::OverlayKind::Glyph);
+            assert_eq!(items[fence_count + 1].kind, overlay::OverlayKind::FadeQuad);
+        }
+        Ok(())
     }
 
     #[test]

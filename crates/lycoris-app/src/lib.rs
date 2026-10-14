@@ -64,6 +64,7 @@ mod debug_menu;
 mod debug_text_draw;
 mod display_alpha;
 mod dissolve_pass;
+mod dof_enhanced;
 mod dof_pass;
 mod effects_report;
 #[cfg(test)]
@@ -2450,7 +2451,10 @@ impl Application {
         }
         frame_probe("picture", self.frames);
         let input = state.input.take_egui_input(&state.window);
-        let mut output = self.ctx.run_ui(input, |ui| self.shell.show(ui));
+        let mut output = self.ctx.run_ui(input, |ui| {
+            self.shell.show(ui);
+            crate::accuracy_log::show_notices(ui.ctx(), 48.0);
+        });
         frame_probe("ui", self.frames);
         // Scene replacement, camera re-rendering and static-volume submission
         // all happen here, outside the UI closure, because the shell never

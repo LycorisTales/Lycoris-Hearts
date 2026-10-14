@@ -52,9 +52,13 @@ pub enum RotateCapture {
         copy_posture: bool,
     },
     Posture(crate::placement::Posture),
-    ConnectedNode {
+    Node {
         target: connect::CaptureTarget,
         name: [u8; 16],
+        offset: [f32; 3],
+        /// SetTargetCharacter/MapObject flags:8 copies posture,16 rotates
+        /// the position offset,32 premultiplies the posture offset.
+        flags: u8,
     },
 }
 
@@ -176,7 +180,12 @@ impl CharacterRotate {
                 sink(3);
                 posture(*value, sink);
             }
-            Some(RotateCapture::ConnectedNode { target, name }) => {
+            Some(RotateCapture::Node {
+                target,
+                name,
+                offset,
+                flags,
+            }) => {
                 sink(4);
                 match target {
                     connect::CaptureTarget::Character { number, variant } => {
@@ -190,6 +199,10 @@ impl CharacterRotate {
                 for bytes in name.as_chunks::<4>().0 {
                     sink(u32::from_le_bytes(*bytes));
                 }
+                for value in offset {
+                    sink(value.to_bits());
+                }
+                sink(u32::from(*flags));
             }
         }
         sink(u32::from(self.timed.is_some()));
@@ -343,7 +356,8 @@ impl CharacterRotate {
         self.current = self.target;
         self.current_quaternion = self.target_quaternion;
         self.rate = 1.0;
-        self.duration = Some(0.0);
+        // Command2D2D1D34..2D1E70 publishes the posture and rate without
+        // changing the capture's authored duration, including indefinite -1.
     }
 
     pub fn timed_linear(&mut self, frames: f32) {
@@ -372,6 +386,25 @@ impl CharacterRotate {
     pub fn set_resolved_target(&mut self, posture: crate::placement::Posture) {
         self.target = mask_posture(posture, self.axis_mask, self.offset);
         self.target_quaternion = posture_quaternion(self.target);
+    }
+
+    /// Capture.Calculate29178C..2918BC composes and normalizes the node
+    /// quaternion before BodyRotateProcess29EBA8 masks any disabled axes.
+    pub(crate) fn set_captured_posture(&mut self, quaternion: [f32; 4], offset_first: bool) {
+        let offset = posture_quaternion(self.offset);
+        let quaternion = if offset_first {
+            quaternion_with_differ(offset, quaternion)
+        } else {
+            quaternion_with_differ(quaternion, offset)
+        };
+        let posture = quaternion_posture(quaternion);
+        if self.axis_mask & 7 == 7 {
+            self.target_quaternion = quaternion;
+            self.target = posture;
+        } else {
+            self.target = mask_posture(posture, self.axis_mask, Default::default());
+            self.target_quaternion = posture_quaternion(self.target);
+        }
     }
 
     pub fn capture_running(&self) -> bool {

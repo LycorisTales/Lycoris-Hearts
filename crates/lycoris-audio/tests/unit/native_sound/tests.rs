@@ -1002,6 +1002,157 @@ fn load_bank(request: u64, bank: &NativeSoundBankAdmission) -> NativeSoundComman
 }
 
 #[test]
+fn map_preparation_recovery_preserves_an_actual_pending_rpc() -> io::Result<()> {
+    let wanted = bank(8, 248, [0x77, 0x25, 0xb3]);
+    let stale = bank(8, 241, [0x13, 0x57, 0x79]);
+    let waiting = driver(false)?.advance(&credit(1), &[(1, load_bank(17, &wanted))])?;
+    let before = digest(waiting.next.as_ref());
+    assert!(waiting.next.bind_bank(&stale).is_err());
+    let recovered = waiting.next.recover_bank_preparation(&stale)?.unwrap();
+    assert_eq!(digest(recovered.next.as_ref()), before);
+    assert_eq!(
+        recovered.next.pending_bank_load_demands(),
+        waiting.next.pending_bank_load_demands()
+    );
+    let done = recovered
+        .next
+        .bind_bank(&wanted)?
+        .advance(&credit(2), &[])?;
+    assert_eq!(
+        done.receipts,
+        [(
+            1,
+            NativeSoundReceipt::LoadBank {
+                request: 17,
+                slot: 8,
+                kind: wanted.kind,
+                alias: wanted.alias,
+                content_sha256: wanted.content_sha256,
+            }
+        )]
+    );
+    assert!(done.next.bank_prepared(play(8, 0)));
+    same_step(
+        &done,
+        &waiting.next.bind_bank(&wanted)?.advance(&credit(2), &[])?,
+    );
+    let mut invalid = stale;
+    invalid.content_sha256[0] ^= 1;
+    assert!(waiting.next.recover_bank_preparation(&invalid).is_err());
+    Ok(())
+}
+
+#[test]
+fn stale_unselected_map_preparation_recovers_with_diagnostic_and_exact_load() -> io::Result<()> {
+    use lycoris_engine::{
+        bgm_control::{
+            BgmOrigin, BgmReceiptKind, BgmSourceCommand, QualifiedBgmInit, StampedBgmSourceCommand,
+        },
+        bgm_source::{BgmBoundary, BgmWorkBudget, BgmWorkState},
+    };
+    let stale = bank(8, 241, [0x77, 0x25, 0xb3]);
+    let wanted = bank(8, 248, [0x13, 0x57, 0x79]);
+    let mut work = BgmWorkState::new(QualifiedBgmInit::usa_small_ring(false))?;
+    work.sound = Some(driver(true)?.bind_bank(&stale)?);
+    let before = work.digest();
+    let commands = [StampedBgmSourceCommand {
+        serial: 1,
+        origin: BgmOrigin::default(),
+        boundary: BgmBoundary::default(),
+        command: BgmSourceCommand::Sound(load_bank(23, &wanted)),
+    }];
+    let step = work.execute_with_sound(
+        &[],
+        &[wanted.clone()],
+        &credit(1),
+        &commands,
+        BgmWorkBudget::default(),
+    )?;
+    assert_eq!(work.digest(), before);
+    assert_eq!(step.receipts.len(), 2);
+    assert_eq!(
+        step.receipts[0].kind,
+        BgmReceiptKind::Sound(NativeSoundReceipt::LoadBank {
+            request: 23,
+            slot: 8,
+            kind: wanted.kind,
+            alias: wanted.alias,
+            content_sha256: wanted.content_sha256,
+        })
+    );
+    assert!(
+        matches!(&step.receipts[1].kind, BgmReceiptKind::Sound(NativeSoundReceipt::Unsupported { finding, detail })
+        if finding == "SC17" && detail.contains("map bank preparation replaced an unfinished") && detail.contains("replace stale unselected"))
+    );
+    assert!(step.next.sound.as_ref().unwrap().bank_prepared(play(8, 0)));
+    let replay = work.execute_with_sound(
+        &[],
+        &[wanted],
+        &credit(1),
+        &commands,
+        BgmWorkBudget::default(),
+    )?;
+    assert_eq!(step.next.digest(), replay.next.digest());
+    assert_eq!(step.receipts, replay.receipts);
+    let next = step
+        .next
+        .execute(&[], &credit(2), &[], BgmWorkBudget::default())?;
+    assert!(
+        next.receipts.is_empty(),
+        "recovery is reported once, without a retry loop"
+    );
+    assert_eq!(next.next.last_credit_serial, 2);
+    Ok(())
+}
+
+#[test]
+fn completed_map_readydata_readmission_does_not_create_a_phantom_load() -> io::Result<()> {
+    let first = bank(8, 241, [0x77, 0x25, 0xb3]);
+    let other = bank(8, 248, [0x13, 0x57, 0x79]);
+    let loaded = driver(true)?.bind_bank(&first)?.advance(
+        &credit(1),
+        &[
+            (1, load_bank(1, &first)),
+            (
+                2,
+                NativeSoundCommand::Play {
+                    admin: 1,
+                    request: play(8, 0),
+                },
+            ),
+        ],
+    )?;
+    // Preparation took its demand snapshot before a held credit completed
+    // ReadyData. Its late admission must not recreate a task without an RPC.
+    let repeated = loaded.next.bind_bank(&first)?;
+    assert!(repeated.bank_prepared(play(8, 0)));
+    assert_eq!(digest(repeated.as_ref()), digest(loaded.next.as_ref()));
+    same_step(
+        &repeated.advance(&credit(2), &[])?,
+        &loaded.next.advance(&credit(2), &[])?,
+    );
+    let replacement = repeated.bind_bank(&other)?;
+    assert!(!replacement.bank_prepared(play(8, 0)));
+    let next = replacement.advance(&credit(2), &[(3, load_bank(2, &other))])?;
+    assert!(next.next.bank_prepared(play(8, 0)));
+    assert_eq!(
+        next.receipts,
+        [(
+            3,
+            NativeSoundReceipt::LoadBank {
+                request: 2,
+                slot: 8,
+                kind: other.kind,
+                alias: other.alias,
+                content_sha256: other.content_sha256,
+            }
+        )]
+    );
+    assert_eq!(next.output.sounding_se, 1);
+    Ok(())
+}
+
+#[test]
 fn map_readydata_preparation_does_not_select_before_credited_load() -> io::Result<()> {
     let initial = driver(true)?;
     let admission = bank(8, 241, [0x77, 0x25, 0xb3]);

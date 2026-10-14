@@ -34,7 +34,7 @@ fn attach(world: &mut World, resource: MapResource) {
     world.map.displayed = Some(resource.map);
     world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|slot| BackgroundSlot {
         map: if slot == 0 { resource.map as u16 } else { 0 },
-        status: if slot == 0 { 4 } else { 0 },
+        status: if slot == 0 { 0x40 } else { 0 },
         flags: 0,
         resource: (slot == 0).then_some(resource),
     }));
@@ -56,6 +56,17 @@ fn terrain_restore_is_exact_before_the_next_refresh_and_separates_same_map_owner
     world.capture_field_landscape(&mut terrain)?;
     let checkpoint = WorldState::capture(&world);
     let saved_digest = digest(&world.map.landscape_runtimes);
+    // A raw replacement of the same map is not attached terrain yet. It
+    // must neither bind an empty runtime nor borrow the old scene's state.
+    attach(&mut world, b);
+    let mut raw = world.map.slots.slots().clone();
+    raw[0].status = 4;
+    world.map.slots = BackgroundSlots::from_slots(raw);
+    world.bind_field_landscape(&mut terrain)?;
+    world.capture_field_landscape(&mut terrain)?;
+    assert_eq!(terrain.selected, Some(a));
+    assert_eq!(terrain.value, 37.0);
+    assert!(!world.map.landscape_runtimes.contains_key(&b.serial));
     // A different serial for the same bytes starts from authored state.
     attach(&mut world, b);
     world.bind_field_landscape(&mut terrain)?;

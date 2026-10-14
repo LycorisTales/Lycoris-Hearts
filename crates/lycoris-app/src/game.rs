@@ -2573,6 +2573,9 @@ impl Game {
                     .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 12.0))
                     .show(&ctx, |ui| { egui::Frame::popup(ui.style()).show(ui, |ui| { ui.label(message); }); });
             }
+            if self.error.is_none() {
+                crate::accuracy_log::show_notices(&ctx, if self.state_io.message.is_some() { 72.0 } else { 12.0 });
+            }
             if let Some(message) = self.playtest.status_text() {
                 egui::Area::new(egui::Id::new("playtest-status"))
                     .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))

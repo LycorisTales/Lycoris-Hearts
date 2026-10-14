@@ -209,7 +209,7 @@ impl World {
             }
             crate::movement::RotateCapture::Posture(posture) => Some(*posture),
             // The asset-bearing capture stage publishes its actual node first.
-            crate::movement::RotateCapture::ConnectedNode { .. } => None,
+            crate::movement::RotateCapture::Node { .. } => None,
         }
     }
 

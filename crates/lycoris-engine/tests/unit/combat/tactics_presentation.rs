@@ -810,6 +810,52 @@ fn open_items(manager: &mut TacticsWindowManager, facts: &TacticsWindowFacts, ho
     manager.run(facts, 0, 0, 1.0, host).unwrap();
     idle(manager);
 }
+
+#[test]
+fn item_description_moves_into_view_and_keeps_the_selected_item() {
+    let facts = facts();
+    let (mut manager, mut host) = start(&facts);
+    let mut layout = lycoris_formats::paf::Sequence {
+        clock: 0.0,
+        offset: [0; 2],
+        primitives: vec![
+            Primitive::default(),
+            Primitive {
+                position: Some([-600, 105]),
+                colours: Some([0x8007_0c14; 4]),
+                ..Default::default()
+            },
+        ],
+        scratch_records: 0,
+    };
+    host.sources.insert(0xbe, Arc::new(layout.snapshot()));
+    // Retail BE starts at x=-600; C0's nine relative moves end at -298.
+    layout.primitives[1].position = Some([-298, 105]);
+    let mut entry = layout.snapshot();
+    entry.blocks[0].timestamp = 8;
+    entry.duration = 9;
+    host.sources.insert(0xc0, Arc::new(entry));
+    open_items(&mut manager, &facts, &mut host);
+    let info = |manager: &TacticsWindowManager| {
+        manager
+            .menu_frames()
+            .into_iter()
+            .find(|frame| frame.panel == TacticsPanel::ItemInfo)
+            .unwrap()
+    };
+    assert_eq!(
+        info(&manager).pose.evaluate(0.0, [0; 2]).primitives[1].position,
+        Some([-600, 105])
+    );
+    list_wait(&mut manager, &facts, &mut host, 12);
+    let frame = info(&manager);
+    assert_eq!(frame.selected_item.unwrap().number, 30);
+    let text = frame.pose.evaluate(0.0, [0; 2]).primitives[1];
+    assert!(!text.hidden(0));
+    assert_eq!(text.position, Some([-298, 105]));
+    assert_eq!(text.colours, Some([0x8007_0c14; 4]));
+}
+
 #[test]
 fn source_direction_table_rejects_truncation_duplicates_and_non_directions() {
     let mut manager = TacticsWindowManager::default();
@@ -920,11 +966,13 @@ fn revive_marker_accepts_absence_and_rejects_dead_but_still_present_actor() {
     manager.run(&facts, 0, 0, 1.0, &mut host).unwrap();
     idle(&mut manager);
     assert_eq!(manager.menu.as_ref().unwrap().character_mode, 2);
+    list_wait(&mut manager, &facts, &mut host, 6);
     manager.run(&facts, pad::CROSS, 0, 1.0, &mut host).unwrap();
     assert!(manager.menu.as_ref().unwrap().working);
     manager
         .run(&facts, pad::DOWN, pad::DOWN, 1.0, &mut host)
         .unwrap();
+    list_wait(&mut manager, &facts, &mut host, 6);
     manager.run(&facts, pad::CROSS, 0, 1.0, &mut host).unwrap();
     assert_eq!(manager.marker.unwrap().character, 3);
 }
@@ -945,6 +993,8 @@ fn long_scroll_held_end_stays_and_fresh_edge_wraps() {
         menu.first = 2;
         menu.point = 7;
     }
+    // Let the cursor reach the row installed by this fixture.
+    list_wait(&mut manager, &facts, &mut host, 7);
     manager.run(&facts, 0, pad::DOWN, 1.0, &mut host).unwrap();
     assert_eq!(manager.menu.as_ref().unwrap().absolute(), 9);
     manager
@@ -971,6 +1021,187 @@ fn list_wait(
         list_tick(manager, facts, host, 0);
     }
 }
+
+fn navigation_list(
+    panel: TacticsPanel,
+    count: u16,
+    host: &mut Host,
+) -> (TacticsWindowManager, TacticsWindowFacts) {
+    let mut facts = facts();
+    facts.items = (1..=count)
+        .map(|number| TacticsItemRow {
+            number,
+            count: 1,
+            ..Default::default()
+        })
+        .collect();
+    for id in 9..9 + usize::from(count) {
+        facts.unlocked_tactics[id] = true;
+        facts.tactics[id] = Some(TacticsMetadata {
+            cost: 0,
+            value_11: 0,
+            value_12: 0,
+            value_13: 0,
+            lifetime_seconds: 1,
+            flags: 0,
+        });
+    }
+    let mut manager = TacticsWindowManager::default();
+    manager.admit_descriptors(descriptors()).unwrap();
+    manager.frame_in(&facts, 1.0, host).unwrap();
+    // Keep the real entry animation running; open_items' synthetic fixture
+    // shortcut cancels it before original PAFs reach their final positions.
+    manager.request(0x3ea);
+    manager.run(&facts, 0, 0, 1.0, host).unwrap();
+    manager.run(&facts, 0, 0, 1.0, host).unwrap();
+    if panel == TacticsPanel::Tactics {
+        manager.change_sub(TacticsSubMode::TacticsList);
+    }
+    list_wait(&mut manager, &facts, host, 20);
+    (manager, facts)
+}
+
+#[test]
+fn battle_list_navigation_held_repeat_waits_for_the_six_frame_cursor() {
+    let mut host = Host::default();
+    let (mut manager, facts) = navigation_list(TacticsPanel::Items, 8, &mut host);
+    let mut pad = crate::world::pad::PadState::default();
+    let mut moves = Vec::new();
+    for tick in 0..46 {
+        let pressed = if tick == 0 { pad::DOWN } else { 0 };
+        let repeated = pad.window_repeat_edges(pad::DOWN, pressed);
+        let before = manager.menu.as_ref().unwrap().absolute();
+        manager.run_primitives(1.0);
+        manager
+            .run(&facts, pressed, repeated, 1.0, &mut host)
+            .unwrap();
+        if manager.menu.as_ref().unwrap().absolute() != before {
+            moves.push(tick);
+        }
+    }
+    // Native repeat pulses are 0,13,17,21,...; pulses during cursor movement
+    // are discarded, not buffered or allowed to interrupt its controller.
+    assert_eq!(moves, [0, 13, 21, 29, 37, 45]);
+}
+
+#[test]
+fn battle_list_navigation_ignores_taps_and_decisions_until_cursor_arrives() {
+    for sync in [0.5, 1.0, 2.0] {
+        let mut host = Host::default();
+        let (mut manager, facts) = navigation_list(TacticsPanel::Items, 8, &mut host);
+        manager
+            .run(&facts, pad::DOWN, pad::DOWN, sync, &mut host)
+            .unwrap();
+        let mut restored = manager.clone();
+        for tick in 0..(6.0 / sync) as usize {
+            let pressed = if tick % 2 == 0 { pad::DOWN } else { pad::CROSS };
+            for owner in [&mut manager, &mut restored] {
+                owner
+                    .run(&facts, pressed, pressed, sync, &mut host)
+                    .unwrap();
+                let menu = owner.menu.as_ref().unwrap();
+                assert_eq!(menu.absolute(), 1);
+                assert!(menu.working);
+                assert_eq!(owner.selected, -1);
+            }
+            assert_eq!(manager, restored);
+        }
+        assert!(!manager.cursor.moving());
+        manager
+            .run(&facts, pad::DOWN, pad::DOWN, sync, &mut host)
+            .unwrap();
+        assert_eq!(manager.menu.as_ref().unwrap().absolute(), 2);
+    }
+}
+
+fn check_battle_list_paging(panel: TacticsPanel, host: &mut Host) {
+    let (mut manager, facts) = navigation_list(panel, 19, host);
+    for _ in 0..2 {
+        list_tick(&mut manager, &facts, host, pad::DOWN);
+        list_wait(&mut manager, &facts, host, 7);
+    }
+    let anchors: Vec<_> = manager.menu.as_ref().unwrap().window.primitives()[..18]
+        .iter()
+        .map(|primitive| primitive.position.unwrap()[0])
+        .collect();
+    for (pressed, repeated, first, point) in [
+        (pad::R2, pad::R2, 8, 2),
+        (0, pad::R2, 11, 2),
+        (0, pad::R2, 11, 7),
+        (0, pad::R2, 11, 7), // Holding at the endpoint must not wrap.
+        (pad::R2, pad::R2, 0, 0),
+        (0, pad::L2, 0, 0),
+        (pad::L2, pad::L2, 11, 7),
+        (0, pad::L2, 3, 7),
+        (0, pad::L2, 0, 7),
+        (0, pad::L2, 0, 0),
+        (0, pad::L2, 0, 0),
+    ] {
+        let previous_point = manager.menu.as_ref().unwrap().point;
+        manager.run(&facts, pressed, repeated, 1.0, host).unwrap();
+        let menu = manager.menu.as_ref().unwrap();
+        assert_eq!(
+            (menu.first, menu.display_first, menu.point),
+            (first, first, point)
+        );
+        assert_eq!(menu.incoming, None, "page jumps must not draw a spare row");
+        assert_eq!(manager.cursor.moving(), previous_point != point);
+        let frame = manager
+            .menu_frames()
+            .into_iter()
+            .find(|frame| frame.panel == panel)
+            .unwrap();
+        assert_eq!(frame.first_row, first);
+        let mut restored = manager.clone();
+        for _ in 0..30 {
+            for owner in [&mut manager, &mut restored] {
+                list_tick(owner, &facts, host, 0);
+                let xs: Vec<_> = owner.menu.as_ref().unwrap().window.primitives()[..18]
+                    .iter()
+                    .map(|primitive| primitive.position.unwrap()[0])
+                    .collect();
+                assert_eq!(
+                    xs, anchors,
+                    "paging must preserve the window's screen attachment"
+                );
+            }
+            assert_eq!(manager, restored);
+        }
+        assert!(!manager.cursor.moving());
+        assert!(!manager.menu.as_ref().unwrap().scrolling);
+    }
+}
+
+#[test]
+fn battle_list_navigation_pages_preserve_row_and_require_a_fresh_press_to_wrap() {
+    for panel in [TacticsPanel::Items, TacticsPanel::Tactics] {
+        check_battle_list_paging(panel, &mut Host::default());
+    }
+}
+
+#[test]
+fn battle_list_navigation_short_pages_jump_between_endpoints_on_fresh_shoulders() {
+    for count in [3, 8] {
+        let mut host = Host::default();
+        let (mut manager, facts) = navigation_list(TacticsPanel::Items, count, &mut host);
+        for (pressed, repeated, point) in [
+            (pad::R2, 0, count - 1),
+            (0, pad::L2, count - 1),
+            (pad::L2, 0, 0),
+            (pad::L2, 0, count - 1),
+            (pad::R2, 0, 0),
+        ] {
+            manager
+                .run(&facts, pressed, repeated, 1.0, &mut host)
+                .unwrap();
+            let menu = manager.menu.as_ref().unwrap();
+            assert_eq!((menu.first, menu.point), (0, usize::from(point)));
+            assert!(!menu.scrolling);
+            list_wait(&mut manager, &facts, &mut host, 7);
+        }
+    }
+}
+
 #[test]
 fn item_scroll_retains_old_rows_and_spare_row_freezes_cursor_and_replays_checkpoint() {
     let mut facts = facts();
@@ -1040,6 +1271,125 @@ fn item_scroll_retains_old_rows_and_spare_row_freezes_cursor_and_replays_checkpo
         "battle lists do not create the Results ScrollMan"
     );
 }
+
+fn check_list_scroll_screen_attachment(panel: TacticsPanel, host: &mut Host) -> io::Result<()> {
+    let rows = (1..=12)
+        .map(|number| {
+            if panel == TacticsPanel::Items {
+                TacticsRow::Item(TacticsItemRow {
+                    number,
+                    count: 1,
+                    ..Default::default()
+                })
+            } else {
+                TacticsRow::Tactic(number as u8)
+            }
+        })
+        .collect();
+    let mut menu = MenuWindow::new(panel, rows, 0, 1.0, host)?;
+    for _ in 0..24 {
+        menu.run_primitives(1.0);
+    }
+    assert!(!menu.busy());
+    // Border, eight visible names, and their cursor anchors must remain
+    // horizontally aligned throughout scrolling and the final row reset.
+    let objects: Vec<_> = (0..9).chain(10..18).collect();
+    let baseline: Vec<_> = objects
+        .iter()
+        .map(|&object| menu.window.primitives()[object].position.unwrap()[0])
+        .collect();
+    for down in [true, true, false, false, true, false] {
+        menu.point = if down { 7 } else { 0 };
+        let first = menu.first;
+        assert!(menu.move_direction(down, true, 1.0, host)?);
+        assert!(menu.scrolling);
+        for tick in 0..24 {
+            menu.run_primitives(1.0);
+            menu.finish_scroll(1.0, host)?;
+            for (&object, &x) in objects.iter().zip(&baseline) {
+                assert_eq!(
+                    menu.window.primitives()[object].position.unwrap()[0],
+                    x,
+                    "{panel:?} wide={} down={down} first={first} tick={tick} object={}",
+                    host.wide,
+                    object + 1,
+                );
+            }
+        }
+        assert!(!menu.scrolling && !menu.busy());
+        assert_eq!(menu.first, if down { first + 1 } else { first - 1 });
+        assert_eq!(menu.display_first, menu.first);
+    }
+    Ok(())
+}
+
+#[test]
+fn list_scroll_keeps_screen_attachment_when_settle_replaces_the_entry_alias() -> io::Result<()> {
+    for wide in [false, true] {
+        for (panel, layout, settle) in [
+            (TacticsPanel::Items, 0x24, 0x2a),
+            (TacticsPanel::Tactics, 0x32, 0x38),
+        ] {
+            let mut host = Host {
+                wide,
+                ..Default::default()
+            };
+            // Original PAF4: layout/settle alias107, entry/up/down alias0.
+            for member in [layout, settle] {
+                host.sources.insert(member, list_layout());
+                host.offsets.insert(member, if wide { 107 } else { 0 });
+            }
+            check_list_scroll_screen_attachment(panel, &mut host)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires original USA LYCORIS_GAME_PATH; battle item/tactics scroll PAFs"]
+fn original_list_scroll_keeps_screen_attachment_in_both_aspect_ratios() -> io::Result<()> {
+    let path = std::env::var_os("LYCORIS_GAME_PATH")
+        .ok_or_else(|| invalid("LYCORIS_GAME_PATH required"))?;
+    let source = lycoris_formats::source::open_source(
+        std::path::Path::new(&path),
+        lycoris_formats::source::DEFAULT_READ_LIMIT,
+    )?;
+    let archive = lycoris_formats::paf::read_archive(source.as_ref(), 4, 32 * 1024 * 1024)?
+        .ok_or_else(|| invalid("battle PAF4 missing"))?;
+    for wide in [false, true] {
+        let mut host = Host {
+            wide,
+            ..Default::default()
+        };
+        for handle in [
+            4, 0x24, 0x26, 0x28, 0x2a, 0x2c, 0x2e, 0x32, 0x34, 0x36, 0x38, 0x3a, 0x3c,
+        ] {
+            let selected = if wide && archive.member(handle + 1, &Default::default())?.is_some() {
+                handle + 1
+            } else {
+                handle
+            };
+            let paf = archive
+                .member(selected, &Default::default())?
+                .ok_or_else(|| invalid("native list PAF missing"))?;
+            host.sources.insert(handle as u16, Arc::new(paf));
+            host.offsets.insert(
+                handle as u16,
+                if wide {
+                    archive.kods()?.raw(selected, true)? as i16
+                } else {
+                    0
+                },
+            );
+        }
+        for panel in [TacticsPanel::Items, TacticsPanel::Tactics] {
+            check_list_scroll_screen_attachment(panel, &mut host)?;
+            check_battle_list_paging(panel, &mut host);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn tactics_arrows_use_native_anchors_and_cursor_line_uses_the_selected_marker_extent() {
     let mut facts = facts();

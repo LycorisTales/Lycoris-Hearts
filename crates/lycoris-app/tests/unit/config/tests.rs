@@ -263,7 +263,7 @@ fn depth_of_field_defaults_to_on_and_round_trips() {
         parse_app_settings("depth_of_field = on").depth_of_field,
         DepthOfFieldSetting::On
     );
-    // An unreadable value leaves the console's own behaviour in place.
+    // An unreadable value keeps enhanced depth of field enabled by default.
     assert_eq!(
         parse_app_settings("depth_of_field = maybe").depth_of_field,
         DepthOfFieldSetting::On

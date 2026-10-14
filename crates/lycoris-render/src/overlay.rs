@@ -88,6 +88,7 @@ pub fn obi_fallback_bars(ramp: f32, colour: u32, first_sequence: u32) -> Vec<Ove
         .into_iter()
         .enumerate()
         .map(|(index, top)| OverlayItem {
+            helper_priority: None,
             kind: OverlayKind::ObiBand,
             priority: priority::OBI_BAND,
             sequence: first_sequence + index as u32,
@@ -541,6 +542,10 @@ pub struct OverlayItem {
     pub kind: OverlayKind,
 
     pub priority: u16,
+    /// Native helper submission priority, when distinct from the sprite's
+    /// depth. Helpers are submitted before their local primitive Z values
+    /// matter; this key is a full word (FenceIn uses 0x000f_effe).
+    pub helper_priority: Option<u32>,
     /// Creation index, the stable tie-break within one priority. Two producers
     /// share priority 50 (`dialogue_text` and `talk_cursor`), so a tie-break is
     /// required and must not be a hash order.
@@ -562,6 +567,16 @@ pub struct OverlayItem {
 }
 
 impl OverlayItem {
+    /// Helper submission first, then local primitive depth and creation order.
+    /// Lower priorities land on top because the overlay uses painter order.
+    pub fn submission_key(&self) -> (std::cmp::Reverse<u32>, std::cmp::Reverse<u16>, u32) {
+        (
+            std::cmp::Reverse(self.helper_priority.unwrap_or(u32::from(self.priority))),
+            std::cmp::Reverse(self.priority),
+            self.sequence,
+        )
+    }
+
     pub fn pixel_corners(&self, placement: &Placement) -> [[f64; 2]; 4] {
         if let OverlayKind::ScriptSprite { points, .. } = self.kind {
             return points.map(|p| {
@@ -694,6 +709,7 @@ pub fn fade_alpha() -> GsAlpha {
 #[must_use]
 pub fn fade_quad(corners: [u32; 4], sequence: u32) -> OverlayItem {
     OverlayItem {
+        helper_priority: None,
         kind: OverlayKind::FadeQuad,
         priority: priority::COLOUR_FADE,
         sequence,
@@ -725,6 +741,7 @@ pub fn presentation_bars(
         .into_iter()
         .enumerate()
         .map(|(index, bar)| OverlayItem {
+            helper_priority: None,
             kind: OverlayKind::LetterboxBar,
             // Above every engine producer: a bar is outside the picture, so it
             // must not be painted over. The number is the viewer's, and is
@@ -840,6 +857,7 @@ fn plane_item(
 ) -> OverlayItem {
     let gouraud = corners.iter().any(|word| *word != corners[0]);
     OverlayItem {
+        helper_priority: None,
         kind,
         priority,
         sequence,
@@ -865,11 +883,7 @@ fn plane_item(
 }
 
 pub fn submission_order(items: &mut [OverlayItem]) {
-    items.sort_by(|a, b| {
-        b.priority
-            .cmp(&a.priority)
-            .then(a.sequence.cmp(&b.sequence))
-    });
+    items.sort_by_key(OverlayItem::submission_key);
 }
 
 /// UVs for tile `index` of a `columns x rows` atlas of equal cells.

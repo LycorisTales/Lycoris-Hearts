@@ -756,7 +756,11 @@ impl BattleLifecycleHost for BattleHost<'_> {
             tactics_window_doing: world.battle_tactics_window_doing(),
             formation_pause_running: world.battle_formation_pause_running(),
             entry: Some(EntryEvidence {
-                current_map: world.map.data_map().unwrap_or(0) as u16,
+                // USA3D2BE8 reads Background+04, the primary slot's map ID.
+                // DeleteData clears it even while the last displayed scene
+                // is retained. Reading that scene here skips reloading an
+                // arena when an event starts another battle on the same map.
+                current_map: world.map.slots.slots()[0].map,
                 fallback_map: world.application.battle_fallback_map,
                 secondary_map: world
                     .map

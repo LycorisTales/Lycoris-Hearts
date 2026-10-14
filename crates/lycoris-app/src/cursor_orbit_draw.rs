@@ -45,6 +45,7 @@ pub(crate) fn draw(
         let a = u32::from(segment.from_alpha) << 24;
         let b = u32::from(segment.to_alpha) << 24;
         items.push(OverlayItem {
+            helper_priority: None,
             kind: OverlayKind::ScriptSprite {
                 points,
                 tfx: 0,

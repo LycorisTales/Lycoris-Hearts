@@ -1023,6 +1023,23 @@ fn draw_personal_number(
     Ok(())
 }
 
+/// SetQueerName323E60 searches the (state, Camp message packet) shorts at
+/// USA3732D0. State zero clears the message; unlisted states have no label.
+fn ailment_name_packet(ailment: u8) -> Option<u16> {
+    match ailment {
+        1 => Some(9),
+        2 => Some(8),
+        3 => Some(7),
+        4 => Some(6),
+        5 => Some(5),
+        6 => Some(11),
+        7 => Some(13),
+        8 => Some(10),
+        9 => Some(12),
+        _ => None,
+    }
+}
+
 fn draw_label(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -1436,6 +1453,23 @@ pub fn draw(
             &mut sequence,
             diagnostics,
             index,
+            packet,
+        )?;
+    }
+    // Update40232C..402360 fills object5 with SetQueerName, independently
+    // of the neighbouring object4 icon.
+    if let Some(packet) = ailment_name_packet(facts.ailment) {
+        draw_label(
+            items,
+            images,
+            page,
+            &plate,
+            font,
+            raster,
+            mode,
+            &mut sequence,
+            diagnostics,
+            4,
             packet,
         )?;
     }

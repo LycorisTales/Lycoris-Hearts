@@ -543,6 +543,38 @@ const EVENT_SET_WORD: u32 = 0x0001_0000 | EVENT_SET;
 /// A field set, kind 1 — the one whose motion 1 the type-6 trigger special-cases.
 const FIELD_SET_WORD: u32 = 0x0001_0000 | (1 << ANIM_KIND_SHIFT) | 19;
 
+#[test]
+fn empty_animation_slot_is_consumed_and_releases_scripted_effect_life() -> io::Result<()> {
+    let mut words = vec![0, 0];
+    words.extend(command(0x20, 0x41, &[1141, 0x11, 0x10001, EVENT_SET_WORD]));
+    words.extend(command(0x22, 1, &[1141]));
+    words.extend(command(0x23, 0x21, &[1141, 7, 0x0300_0001, u32::MAX]));
+    for _ in 0..12 {
+        words.extend(command(0x0f, 0, &[]));
+    }
+    // Retail spell scripts end a slot-2 charge with a slot-0 request and an
+    // either-animation-or-particle Life condition. An absent slot must not
+    // keep that request pending forever.
+    words.extend(command(0x23, 1, &[1141, 7, 0x0100_0002]));
+    words.extend(command(0x35, 1, &[1141, 0x12, 0, 0]));
+    for _ in 0..12 {
+        words.extend(command(0x0f, 0, &[]));
+    }
+    words.extend(command(0, 0, &[]));
+    let mut session = session_with(evd(&words), TestAssets::with_lengths(&[(1, 27.0)]))?;
+    session.advance(8)?;
+    let actor = session.world().actors.iter().next().expect("charge effect");
+    assert_eq!(actor.animation_slot(0), None);
+    assert_eq!(actor.anim.running().unwrap().slot, 2);
+    assert!(actor.anim.running().unwrap().loops_forever());
+    session.advance(24)?;
+    assert!(
+        session.world().actors.iter().next().is_none(),
+        "native Life must release the effect after the absent ending motion is consumed"
+    );
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // The stage order
 // ---------------------------------------------------------------------------
