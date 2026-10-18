@@ -37,7 +37,7 @@ fn source_field_actor_diagnostics() -> io::Result<()> {
                 "movement": format!("{:?}", a.movement), "motion": format!("{:?}", a.anim.running()),
                 "field_motion": format!("{:?}", a.animation.field_lasting),
                 "parameters": a.script_parameters, "action": a.action,
-                "attached": a.data_attached, "hold": a.event_leave_hold,
+                "attached": a.data_attached, "hold": a.event_leave_hold, "collision_present": a.collision_present,
                 "root": format!("{:?}", a.animation.root_delta),
             })).collect::<Vec<_>>());
             row["script_vectors"] = serde_json::json!(session.interpreter().slots().iter().filter(|slot| slot.live()).map(|slot| serde_json::json!({"slot": slot.index, "float": slot.float_slot.map(f32::from_bits), "angle": slot.angle_slot.map(f32::from_bits)})).collect::<Vec<_>>());

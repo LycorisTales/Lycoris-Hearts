@@ -3698,6 +3698,21 @@ impl Presenter {
                             error,
                         ));
                     }
+                    if region == 2
+                        && let Err(error) = crate::warp_window_draw::draw_castle_floor(
+                            &mut composed.items,
+                            &mut composed.images,
+                            page,
+                            map.floor,
+                            &mut composed.diagnostics,
+                        )
+                    {
+                        return Err(self.refuse_overlay(
+                            "overlay.map-camp-castle-floor-failed",
+                            packet.tick.0,
+                            error,
+                        ));
+                    }
                     if let Err(error) = crate::warp_window_draw::draw_map_camp_marks(
                         &mut composed.items,
                         &mut composed.images,
@@ -4067,6 +4082,19 @@ impl Presenter {
             .as_ref()
             .and_then(crate::playback::MapPlacement::lights);
         let fog = packet.map.as_ref().and_then(|map| map.fog);
+        // The in-place replacement keeps the retained multipass targets, so a
+        // layout that adds or drops one is built as a new view instead.
+        if let Some(view) = self.view.as_ref()
+            && !view
+                .multipass_layout_matches(&packages)
+                .map_err(|error| error.to_string())?
+        {
+            if let Some(texture) = self.texture.take() {
+                render.renderer.write().free_texture(&texture);
+            }
+            self.view = None;
+            self.retired_layouts = self.retired_layouts.saturating_add(1);
+        }
         if let Some(view) = self.view.as_mut() {
             view.set_fog(fog);
             view.replace_scene_content(
@@ -4320,6 +4348,25 @@ pub(crate) fn map_hidden_nodes(packet: &FramePacket) -> &[(usize, u32)] {
                         ),
                     };
                     for node in culled {
+                        hidden.push((placement.tree_index, node));
+                    }
+                    for node in lycoris_render::object_cull::lod_hidden_nodes(
+                        Some(camera.view()),
+                        &placement.lod_groups,
+                        &placement.visibility_nodes,
+                        live,
+                    ) {
+                        hidden.push((placement.tree_index, node));
+                    }
+                }
+            } else {
+                for placement in &map.scene.prepared.placements {
+                    for node in lycoris_render::object_cull::lod_hidden_nodes(
+                        None,
+                        &placement.lod_groups,
+                        &placement.visibility_nodes,
+                        Default::default(),
+                    ) {
                         hidden.push((placement.tree_index, node));
                     }
                 }

@@ -251,6 +251,30 @@ impl PlaybackSession {
         Ok(attachment)
     }
 
+    /// After a physical delivery overrun, move the music owner to the next
+    /// delivery epoch at its produced cut. Nothing logical changes: no credit,
+    /// Run, journal row or digest. None while the service is busy, or while a
+    /// seek already reserved the next epoch.
+    pub fn rebind_bgm_delivery(
+        &mut self,
+    ) -> io::Result<Option<(u64, crate::bgm_service::BgmDeliveryRebind)>> {
+        let Some(port) = &self.bgm_service else {
+            return Ok(None);
+        };
+        if self.bgm_reserved_attachment.is_some() {
+            return Ok(None);
+        }
+        let attachment = self
+            .bgm_attachment
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("BGM attachment epoch overflow"))?;
+        let Some(cut) = port.rebind_delivery(attachment)? else {
+            return Ok(None);
+        };
+        self.bgm_attachment = attachment;
+        Ok(Some((attachment, cut)))
+    }
+
     fn has_pending_host_inputs(&self) -> bool {
         self.pending_movie_input != MovieInput::default()
             || self.pending_movie_feedback.is_some()

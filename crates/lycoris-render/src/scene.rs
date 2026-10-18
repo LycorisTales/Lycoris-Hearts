@@ -273,7 +273,7 @@ fn append_node(
         .ok_or_else(|| invalid("FSS node index out of range"))?;
     let posed = pose.node(index);
     let node_index = u32::try_from(index).map_err(io::Error::other)?;
-    if !matches!(node.category(), 0 | 2) || node.node_type() != 1 {
+    if !node.is_mesh() {
         return Ok(());
     }
     // A non-zero node +0x18 skips attaching the cursor in this node's +0x08,
@@ -530,15 +530,9 @@ fn append_second_pass(
         .textured
         .then(|| local_binding(slot_b.texture, entries));
     item.zmsk = Some(slot_b.zmsk);
-    // Slot B has an independent ALPHA A+D quad and therefore its own q8.y
-    // shader selector; it does not inherit slot A's kernel choice.
-    let second_shading_model = read_u32(material.raw, 0, 0x94)
-        .ok_or_else(|| invalid("draw record shorter than slot B's ALPHA"))?;
-    item.lit = segment
-        .data
-        .get(LIGHT_ENABLE)
-        .is_some_and(|value| *value != 0)
-        && second_shading_model != 0;
+    // `lit` stays pass A's: the second kick re-sends pass A's RGBAQ bit for bit
+    // (docs/wing_second_pass.md), so slot B's ALPHA FIX lane (always 0) selects
+    // no kernel. Jarvis's blush (1226 MorphObject) was drawn unlit, full bright.
     item.second_pass = true;
     item.sphere_map = sphere_map;
     // Slot B's state is programmed for this draw and superseded by the next

@@ -62,13 +62,11 @@ pub fn empty_variant(
     while occupied[..count].contains(&candidate) {
         candidate = candidate.wrapping_add(1);
     }
+    // USA2810A8..2810B4 masks an overflowing candidate without a report
+    // (only debug raises error0580). Mask0 thus returns `initial` exactly,
+    // and a wrapped collision reaches CreateCharacter's duplicate fallback.
     if candidate & !mask != 0 {
-        // Native reports error0580 before masking its fallback result. A host
-        // session cannot silently continue with a potentially colliding ID.
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "character variant exceeds mask",
-        ));
+        candidate &= mask;
     }
     Ok((initial & !mask) | candidate)
 }

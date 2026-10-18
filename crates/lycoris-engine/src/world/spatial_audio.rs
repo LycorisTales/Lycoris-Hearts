@@ -243,7 +243,8 @@ impl World {
         if let Some(name) = name {
             return self.actor_node_index(assets, actor, name);
         }
-        let Some(root) = self.actors.get(actor).map(|owner| owner.placement.matrix()) else {
+        // The shared attach graph poses under the handler's +0x90 (slope too).
+        let Some(root) = self.actors.get(actor).map(|owner| owner.world_matrix()) else {
             return Ok(None);
         };
         let Some(graph) = self.attach_graph(assets, actor)? else {

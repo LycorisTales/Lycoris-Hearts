@@ -22,6 +22,8 @@ mod settings_host;
 mod states;
 #[path = "game_vibration.rs"]
 mod vibration;
+#[path = "game_window_icon.rs"]
+mod window_icon;
 use clap::Parser;
 use egui_wgpu::{RendererOptions, WgpuConfiguration, WgpuSetupCreateNew};
 use egui_winit::winit::{
@@ -479,6 +481,7 @@ struct Game {
     media: media_output::MediaOutput,
     movies: movie_view::MovieWorkspace,
     runtime: Option<cutscene_view::PlaybackRuntime>,
+    window_icon: window_icon::WindowIcon,
     /// Installation identity survives transport tick resets and runtime replacement.
     runtime_generation: u64,
     state_io: states::StateIo,
@@ -707,6 +710,7 @@ impl Game {
             },
             ctx: egui::Context::default(),
             window: None,
+            window_icon: Default::default(),
             source,
             pending_source_setup: None,
             picker: None,
@@ -871,6 +875,8 @@ impl Game {
     }
     fn reset_source_session(&mut self) {
         self.stop_motor_output(true);
+        self.window_icon
+            .detach(self.window.as_ref().map(|state| state.window.as_ref()));
         if let Some(service) = &mut self.settings_service {
             service.detach_source();
             self.playback_settings.message_font.mode = service.effective().app.message_font.mode;
@@ -998,6 +1004,7 @@ impl Game {
         }
 
         self.movies.attach_source(path.clone());
+        self.window_icon.attach(&path);
         self.next_tick = Instant::now();
         if self.error.is_none() && self.persist_boot_source && self.settings.remember_boot_source {
             self.settings.boot_source = Some(path);
@@ -3210,6 +3217,13 @@ impl ApplicationHandler for Game {
         }
         if let Some((path, _)) = self.pending_source_setup.take() {
             self.finish_source_setup(path);
+        }
+        if let Some(state) = &self.window {
+            let face = self
+                .runtime
+                .as_ref()
+                .and_then(cutscene_view::PlaybackRuntime::controlled_face);
+            self.window_icon.sync(&state.window, face);
         }
         self.poll_state_io();
         self.poll_normal_save();

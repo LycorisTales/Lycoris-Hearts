@@ -6,13 +6,16 @@ use super::{
     camp_paf_window::CampPafWindow,
     camp_presentation::CampPartyCard,
     game_mode::{CampCursorPoint, CampItemsFocus, CampSound},
+    special_effects::SpecialEffectCollection,
 };
 use crate::{
     actors::ActorId,
     combat::action::ItemUse,
     flags::EventFlags,
+    game_state::PersistentGameState,
     inventory::{ItemInfo, PersonalInventory},
     personal::PersonalStore,
+    rng::EngineRandom,
 };
 use lycoris_core::sha256::Sha256;
 use lycoris_formats::{item_parameters::ItemParameters, paf::Paf};
@@ -27,6 +30,249 @@ fn source_digest(bytes: &[u8]) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(bytes);
     hash.finish()
+}
+
+/// PartyStatus+158 (GetEffectCheck413F90) bits read by PlayUseEffect40CFE0:
+/// 0x10/0x20 SetEffect(object22), byte1 0x04 SetEffect(object6).
+pub const FEEDBACK_HP: u16 = 0x10;
+pub const FEEDBACK_MAX_HP: u16 = 0x20;
+pub const FEEDBACK_CURE: u16 = 0x400;
+
+/// Item words whose field ExecuteSpecialEffect_Main2E02F0 writer is owned.
+/// Word0 is skipped by ItemConsumeEffect409A3C; low0 dispatches to 2E43E0,
+/// which returns before any write or Abort tail.
+fn field_effect_owned(word: u16) -> bool {
+    word == 0
+        || (word >> 12 == 9
+            && matches!(
+                word & 0xfff,
+                0 | 0x0a..=0x13 | 0x16 | 0x17 | 0x2c | 0x2e..=0x31 | 0x33 | 0x34 | 0x5c
+            ))
+}
+
+fn stat16(prefix: &[u8; 0x84], offset: usize) -> i32 {
+    i32::from(i16::from_le_bytes([prefix[offset], prefix[offset + 1]]))
+}
+
+/// IsItemUsed's 41A8C0 rows after 40B028..40B048 patch in the signed
+/// +14/+18/+1C/+20 halfwords and the cap/base words.
+fn grow_rows(prefix: &[u8; 0x84]) -> [(u16, i32, i32); 5] {
+    let life = CampUseLife::from_prefix(prefix);
+    [
+        (0x2c, 999, stat16(prefix, 0x14)),
+        (0x2e, 999, stat16(prefix, 0x18)),
+        (0x2f, 999, stat16(prefix, 0x1c)),
+        (0x30, 999, stat16(prefix, 0x20)),
+        (0x31, life.cap, life.base),
+    ]
+}
+
+/// USA IsItemUsed40ABD0, field branch (flag220 clear). `current` is the
+/// config+830 character's life (40AE30); either record absent refuses.
+pub fn field_item_used(
+    target: Option<&[u8; 0x84]>,
+    current: Option<&[u8; 0x84]>,
+    effect: u16,
+) -> bool {
+    let (Some(target), Some(current)) = (target, current) else {
+        return false;
+    };
+    let life = CampUseLife::from_prefix(target);
+    let effect = effect & 0xfff;
+    if life.state == 10 {
+        return effect == 0x7c;
+    }
+    if effect == 0x7c {
+        return false;
+    }
+    let full = life.hp == life.ceiling();
+    if !full && matches!(effect, 0x16 | 0x17) {
+        return true;
+    }
+    // 40AF28: the current character's life+24 is the Volty gauge.
+    if effect == 0x5c && !(full && current[0x24] == 100) {
+        return true;
+    }
+    // 41A860 pairs ailment1..9 with cure0A..12; 0x13 cures any ailment.
+    if (1..=9).contains(&life.state) && u16::from(life.state) + 9 == effect {
+        return true;
+    }
+    if life.state != 0 && effect == 0x13 {
+        return true;
+    }
+    let grow = grow_rows(target);
+    if let Some(&(_, limit, value)) = grow.iter().find(|row| row.0 == effect) {
+        return limit != value;
+    }
+    matches!(effect, 0x33 | 0x34)
+        && grow
+            .iter()
+            .any(|&(id, limit, value)| id != 0x31 && limit != value)
+}
+
+/// Work409DC0: GetEffectType1 plays CampSound vt+1C (grow), else vt+18.
+fn use_sound(selection: &CampUseSelection) -> CampSound {
+    if selection.grow() {
+        CampSound::GrowItem
+    } else {
+        CampSound::UseItem
+    }
+}
+
+/// 2E1860..2E19B8: signed halfword add, >=1000 stores 999, <0 stores 0.
+fn raise_stat(prefix: &mut [u8; 0x84], offset: usize, amount: i32) {
+    let value = stat16(prefix, offset).wrapping_add(amount);
+    let value = if value >= 1000 { 999 } else { value.max(0) };
+    prefix[offset..offset + 2].copy_from_slice(&(value as i16).to_le_bytes());
+}
+
+impl SpecialEffectCollection {
+    /// ExecuteSpecialEffect_Main2E02F0 for one ItemConsumeEffect409A50
+    /// parameter (group9, instance0, flag220 clear). Callers stage state and
+    /// manager; 0x16 stays with its HP lease owner. Returns the +158 bits.
+    fn execute_field_item(
+        &mut self,
+        state: &mut PersistentGameState,
+        target: u32,
+        word: u16,
+        amount: i32,
+        random: &mut EngineRandom,
+    ) -> io::Result<u16> {
+        let fail = |message: &str| unsupported(format!("Camp Use field SE{word:#06x}: {message}"));
+        if word == 0 || word & 0xfff == 0 {
+            return Ok(0);
+        }
+        if word >> 12 != 9 || state.flags.get(220) {
+            return Err(fail("outside the field group9 dispatch"));
+        }
+        if !self.equipment_owned {
+            return Err(fail("field manager is unowned"));
+        }
+        if !(1..305).contains(&target) {
+            return Err(fail("target has no ordinary personal owner"));
+        }
+        let mut feedback = 0;
+        let mut low = word & 0xfff;
+        match low {
+            0x0a..=0x13 => {
+                // 2E06D0/2E07D0: Abort ailment(s) in 0/9/B/E, set byte1 0x04,
+                // and byte0 0x01 when GetTgetQueer(+54) changed.
+                let queer = |state: &PersistentGameState| {
+                    state.people.get(target).map(|p| p.prefix()[0x54])
+                };
+                let before = queer(state);
+                let ailments = if low == 0x13 { 1..10 } else { low - 9..low - 8 };
+                for ailment in ailments {
+                    for category in [0, 0x9000, 0xb000, 0xe000] {
+                        self.abort_field_id(state, target, category | u32::from(ailment))?;
+                    }
+                }
+                feedback |= FEEDBACK_CURE;
+                if queer(state) != before {
+                    feedback |= 1;
+                }
+            }
+            0x17 => {
+                // 2E0FA0..2E11FC: percent of the clamped ceiling, signed /100.
+                feedback |= FEEDBACK_HP;
+                if let Some(person) = state.people.get_mut(target) {
+                    let life = CampUseLife::from_prefix(person.prefix());
+                    let hp = life.recover(amount.wrapping_mul(life.ceiling()) / 100);
+                    person.prefix_mut()[..4].copy_from_slice(&hp.to_le_bytes());
+                }
+            }
+            0x5c => {
+                // 2E2A70: nested group|0x17, then Volty(+24) of hero1 when the
+                // target joins the party (IsJoinParty277070), else the target.
+                feedback |=
+                    self.execute_field_item(state, target, (word & 0xf000) | 0x17, amount, random)?;
+                let owner = if state
+                    .config
+                    .party()
+                    .iter()
+                    .any(|&member| u32::from(member) == target)
+                {
+                    1
+                } else {
+                    target
+                };
+                if let Some(person) = state.people.get_mut(owner) {
+                    let gauge = i32::from(person.prefix()[0x24])
+                        .wrapping_add(amount.wrapping_mul(100) / 100);
+                    person.prefix_mut()[0x24] = gauge.clamp(0, 100) as u8;
+                }
+            }
+            0x2c..=0x34 => {
+                // 2E16A0: grow family. 0x34 draws Random(open stats), or
+                // Random(5)+0x2C when none is below 999; 0x2D/0x32 write nothing.
+                if let Some(person) = state.people.get_mut(target) {
+                    let prefix = person.prefix_mut();
+                    if low == 0x34 {
+                        let open: Vec<u16> =
+                            [(0x2c, 0x14), (0x2e, 0x18), (0x2f, 0x1c), (0x30, 0x20)]
+                                .into_iter()
+                                .filter(|&(_, offset)| stat16(prefix, offset) < 999)
+                                .map(|(id, _)| id)
+                                .collect();
+                        low = if open.is_empty() {
+                            0x2c + random.draw_modulo(5) as u16
+                        } else {
+                            open[random.draw_modulo(open.len() as u32) as usize]
+                        };
+                    }
+                    match low {
+                        0x2c => {
+                            raise_stat(prefix, 0x14, amount);
+                            feedback |= 0x40;
+                        }
+                        0x2e => {
+                            raise_stat(prefix, 0x18, amount);
+                            feedback |= 0x80;
+                        }
+                        0x2f => {
+                            raise_stat(prefix, 0x1c, amount);
+                            feedback |= 0x100;
+                        }
+                        0x30 => {
+                            raise_stat(prefix, 0x20, amount);
+                            feedback |= 0x200;
+                        }
+                        0x31 => {
+                            // 2E19E0..2E1AB4: base+amount capped by +C, then HP
+                            // lowered to the new ceiling or raised from negative.
+                            let mut life = CampUseLife::from_prefix(prefix);
+                            let base = life.base.wrapping_add(amount);
+                            life.base = if life.cap < base {
+                                life.cap
+                            } else {
+                                base.max(0)
+                            };
+                            let ceiling = life.ceiling();
+                            let hp = if ceiling < life.hp {
+                                ceiling
+                            } else {
+                                life.hp.max(0)
+                            };
+                            prefix[4..8].copy_from_slice(&life.base.to_le_bytes());
+                            prefix[..4].copy_from_slice(&hp.to_le_bytes());
+                            feedback |= FEEDBACK_MAX_HP;
+                        }
+                        0x33 => {
+                            for offset in [0x14, 0x18, 0x1c, 0x20] {
+                                raise_stat(prefix, offset, amount);
+                            }
+                            feedback |= 0x3c0;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => return Err(fail("writer is unowned here")),
+        }
+        // 2E43E8..2E4474: group9 aborts the dispatched low in 0/1/9/B.
+        self.replace_field_categories(state, target, 0x9000 | u32::from(low))?;
+        Ok(feedback)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +340,14 @@ impl CampUseSelection {
     pub fn consumes(&self) -> bool {
         self.parameter[0x15] & 0x40 != 0
     }
+    pub fn kind(&self) -> u8 {
+        self.parameter[0x14] >> 4
+    }
+    /// PartyStatus Init40B4C4 retains this mode as +118 (GetEffectType):
+    /// mode1 is the grow family (Work409DC0 sound, GetEffectID40CF90 FX).
+    pub fn grow(&self) -> bool {
+        self.mode() == 1
+    }
     /// Kind6 tactics book: IsCharaValid40B130/SetGetTacticsBook40D120 read
     /// its tactic from parameter+0x18.
     pub fn book_tactic(&self) -> Option<u8> {
@@ -123,15 +377,18 @@ impl CampUseSelection {
                 && matches!(usage, 2 | 3)
                 && (self.restriction == 0 || self.restriction == u32::from(self.row.raw.item()));
         }
+        // ActWindow OnPush407D40: any field-usable row except kind4 (read,
+        // 407E60 fade) opens PartyStatus. Its Init/Work are effect-generic;
+        // only effects whose field SE writer is owned here are admitted.
         self.inventory_owner > 0
             && self.inventory_owner < 305
             && !self.battle
             && self.row.raw.item() != 0
             && self.row.raw.quantity() != 0
             && !self.row.raw.equipped()
-            && self.parameter[0x14] >> 4 == 7
-            && self.effect() == 0x9016
-            && matches!(self.mode(), 2 | 4)
+            && !matches!(self.kind(), 4 | 6)
+            && field_effect_owned(self.effect())
+            && matches!(self.mode(), 1 | 2 | 4)
             && matches!(usage, 1 | 3)
             && self.parameter[0x16] & 0x10 == 0
             && (self.restriction == 0 || self.restriction == u32::from(self.row.raw.item()))
@@ -251,17 +508,35 @@ pub struct CampUseHpPatch {
     pub after: i32,
 }
 
+/// Non-0x16 field writers lease each whole personal prefix they changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CampUsePersonPatch {
+    pub character: u32,
+    pub before: [u8; 0x84],
+    pub after: [u8; 0x84],
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CampUseApplied {
     pub token: u64,
     pub patches: Vec<CampUseHpPatch>,
+    pub people: Vec<CampUsePersonPatch>,
+    /// Field manager [before, after] when an Abort/Finish changed it.
+    pub manager: Option<Box<[SpecialEffectCollection; 2]>>,
     pub first_stack: Option<CampUseInventoryRow>,
 }
 impl CampUseApplied {
     fn owns(&self, character: Option<u32>) -> bool {
-        character.is_none_or(|id| self.patches.iter().any(|p| p.character == id))
+        character.is_none_or(|id| {
+            self.patches.iter().any(|p| p.character == id)
+                || self.people.iter().any(|p| p.character == id)
+        })
     }
-    fn validate_hp(&self, people: &PersonalStore) -> io::Result<()> {
+    fn validate(
+        &self,
+        people: &PersonalStore,
+        manager: Option<&SpecialEffectCollection>,
+    ) -> io::Result<()> {
         // Preflight every target before restoring even the first target.
         for p in &self.patches {
             let live = people
@@ -274,15 +549,57 @@ impl CampUseApplied {
                 )));
             }
         }
+        for p in &self.people {
+            let live = people
+                .get(p.character)
+                .ok_or_else(|| unsupported("Camp Use personal lease owner disappeared"))?;
+            if live.prefix() != &p.after {
+                return Err(unsupported(format!(
+                    "Camp Use personal lease {} was bypassed for personal {}",
+                    self.token, p.character
+                )));
+            }
+        }
+        if let Some(pair) = &self.manager
+            && manager != Some(&pair[1])
+        {
+            return Err(unsupported(format!(
+                "Camp Use field manager lease {} was bypassed",
+                self.token
+            )));
+        }
         Ok(())
     }
-    fn rollback(&self, people: &mut PersonalStore) -> io::Result<()> {
-        self.validate_hp(people)?;
+    fn rollback(
+        &self,
+        people: &mut PersonalStore,
+        manager: &mut Option<SpecialEffectCollection>,
+    ) -> io::Result<()> {
+        self.validate(people, manager.as_ref())?;
         for p in &self.patches {
             people.get_mut(p.character).unwrap().prefix_mut()[..4]
                 .copy_from_slice(&p.before.to_le_bytes());
         }
+        for p in &self.people {
+            people
+                .get_mut(p.character)
+                .unwrap()
+                .prefix_mut()
+                .copy_from_slice(&p.before);
+        }
+        if let Some(pair) = &self.manager {
+            *manager = Some(pair[0].clone());
+        }
         Ok(())
+    }
+    fn retained_bytes(&self) -> usize {
+        self.patches.capacity() * std::mem::size_of::<CampUseHpPatch>()
+            + self.people.capacity() * std::mem::size_of::<CampUsePersonPatch>()
+            + self.manager.as_ref().map_or(0, |pair| {
+                std::mem::size_of::<[SpecialEffectCollection; 2]>()
+                    + pair[0].retained_bytes()
+                    + pair[1].retained_bytes()
+            })
     }
     fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
         fold(self.token as u32);
@@ -292,6 +609,23 @@ impl CampUseApplied {
             fold(p.character);
             fold(p.before as u32);
             fold(p.after as u32);
+        }
+        fold(self.people.len() as u32);
+        for p in &self.people {
+            fold(p.character);
+            for word in p.before.chunks_exact(4).chain(p.after.chunks_exact(4)) {
+                fold(u32::from_le_bytes(word.try_into().unwrap()));
+            }
+        }
+        fold(u32::from(self.manager.is_some()));
+        if let Some(pair) = &self.manager {
+            for manager in pair.iter() {
+                let mut hash = Sha256::new();
+                manager.fold_digest(&mut hash);
+                for word in hash.finish().chunks_exact(4) {
+                    fold(u32::from_le_bytes(word.try_into().unwrap()));
+                }
+            }
         }
         fold(u32::from(self.first_stack.is_some()));
         if let Some(row) = self.first_stack {
@@ -328,13 +662,14 @@ struct CampUseGeometry {
     enemy_alias: i16,
 }
 impl CampUseGeometry {
-    fn load(layout: &CampCursorLayout, book: bool, warning: bool) -> io::Result<Self> {
-        Self::load_context(layout, false, book, warning)
+    fn load(layout: &CampCursorLayout, book: bool, grow: bool, warning: bool) -> io::Result<Self> {
+        Self::load_context(layout, false, book, grow, warning)
     }
     fn load_context(
         layout: &CampCursorLayout,
         battle: bool,
         book: bool,
+        grow: bool,
         warning: bool,
     ) -> io::Result<Self> {
         let mut tracks = Vec::new();
@@ -346,6 +681,10 @@ impl CampUseGeometry {
                     .into_iter()
                     .flatten(),
             )
+            // GetEffectID40CF90: GetEffectType1 plays PAF0x1C8, not 0x1CA.
+            // Init40BA40 adds CCampChrAbilityWindow: Setup0x1C2, entry0x1C4,
+            // exit0x1C6 (DeleteThis40C610).
+            .chain(grow.then_some([456, 450, 452, 454]).into_iter().flatten())
             // CCampOrderGetWindow: Setup0x1CC, entry0x1CE, exit0x1D0.
             .chain(book.then_some([460, 462, 464]).into_iter().flatten())
             .chain(warning.then_some([758, 760]).into_iter().flatten())
@@ -366,17 +705,19 @@ impl CampUseGeometry {
             anchor_alias: layout.use_alias(250, true),
             card_alias: layout.use_alias(252, true),
             ask_alias: layout.use_alias(136, true),
-            fx_alias: layout.use_alias(458, true),
+            // The alias of the GetEffectID member this child plays.
+            fx_alias: layout.use_alias(if grow { 456 } else { 458 }, true),
             enemy_alias: layout.use_alias(490, true),
         })
     }
     fn member(&self, id: u16) -> Arc<Paf> {
+        self.member_opt(id).unwrap()
+    }
+    fn member_opt(&self, id: u16) -> Option<Arc<Paf>> {
         self.tracks
             .iter()
             .find(|(n, _)| *n == id)
-            .unwrap()
-            .1
-            .clone()
+            .map(|(_, paf)| paf.clone())
     }
     fn anchor(&self, slot: usize, wide: bool) -> Option<[i16; 2]> {
         self.member(250)
@@ -425,9 +766,148 @@ pub struct CampUseTargetCard {
     pub before_life: Option<CampUseLife>,
     pub after_life: Option<CampUseLife>,
     pub presentation: Option<CampPartyCard>,
-    /// Only the recovery output bit0x10 is admitted, distinct from life+0x54.
-    pub feedback: u8,
+    /// PartyStatus+158 bits for a card PlayUseEffect40CFE0 ran on (all
+    /// cards in mode4, else the selected one), distinct from life+0x54.
+    pub feedback: u16,
     pub window: CampPafWindow,
+    /// SetBeforeStatus40D1B0: card +140 HP and +144 ceiling. Enemy cards
+    /// (a different class) have none.
+    pub before_status: Option<[i32; 2]>,
+    /// Object13 as the last Update40D380 left it in grow mode; None keeps
+    /// the base Update's live SetNumber2(hp, ceiling, 4, -1).
+    pub hp_number: Option<CampUseHpNumber>,
+}
+
+/// Update40D380 (GetEffectType+118 == 1): 0x80050F69 when the live ceiling
+/// exceeds +144 (which it then raises), else 0x80000000.
+pub const HP_RAISED_COLOUR: u32 = 0x8005_0F69;
+pub const HP_GROW_COLOUR: u32 = 0x8000_0000;
+
+/// Grow-mode object13 (HP "cur/max", 4 digits): SetNumber2(+140, +144, 4,
+/// colour) after the base Update. CCampNumberObject::ReflectSpriteState
+/// 322330 keeps the template alpha and takes RGB from `colour`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CampUseHpNumber {
+    pub hp: i32,
+    pub max: i32,
+    pub colour: u32,
+}
+
+impl CampUseTargetCard {
+    /// SetBeforeStatus40D1B0: +140 = life+0, +144 = clamped ceiling.
+    fn set_before_status(&mut self, life: CampUseLife) {
+        self.before_status = Some([life.hp, life.ceiling()]);
+    }
+    /// Update40D3BC..40D4BC. A missing life returns before SetNumber2, so
+    /// the previous colour stays (it persists until the next Update).
+    fn update_hp_number(&mut self, life: Option<CampUseLife>, grow: bool) {
+        let (true, Some(life), Some([hp, ceiling])) = (grow, life, self.before_status.as_mut())
+        else {
+            return;
+        };
+        let mut colour = HP_GROW_COLOUR;
+        if *ceiling < life.ceiling() {
+            *ceiling = life.ceiling();
+            colour = HP_RAISED_COLOUR;
+        }
+        self.hp_number = Some(CampUseHpNumber {
+            hp: *hp,
+            max: *ceiling,
+            colour,
+        });
+    }
+}
+
+/// CCampChrAbilityWindow::DispStatusHiLow 40C650: an unchanged row keeps the
+/// template (SetNumber colour -1), a rise draws 0x80050F69, a fall 0x80500A00.
+pub const STAT_LOWERED_COLOUR: u32 = 0x8050_0A00;
+
+/// One of objects 6..9 (3 digits) as SetNumber left it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CampUseStatNumber {
+    pub value: i32,
+    pub colour: u32,
+}
+
+/// The four rows: GetStrAttack 31AB00 and GetDefense 31A9F0 (status
+/// halfwords +14/+16 and +18/+1A plus GetItemParam 31A320's first equipped
+/// weapon/armour value), then Update40C7FC..40C864's +1C/+1E and +20/+22
+/// sums, each clamped to 0..999.
+pub fn ability_stats(
+    person: &crate::personal::PersonalData,
+    items: &ItemParameters<'_>,
+) -> io::Result<[i32; 4]> {
+    let prefix = person.prefix();
+    let pair = |offset| stat16(prefix, offset) + stat16(prefix, offset + 2);
+    Ok([
+        pair(0x14) + super::party_equipped_stat(person, items, 1)?,
+        pair(0x18) + super::party_equipped_stat(person, items, 2)?,
+        pair(0x1c),
+        pair(0x20),
+    ]
+    .map(|value| value.clamp(0, 999)))
+}
+
+/// CCampChrAbilityWindow (PartyStatus+150): grow mode's strength, defense,
+/// evasion and luck rows for the selected card's character. Init40C9F0 runs
+/// SetBeforeStatus, Setup 0x1C2, entry 0x1C4 and Update; a card move or the
+/// PartyStatus DeleteThis deletes it (DeleteThis40C610: exit 0x1C6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CampUseAbility {
+    pub character: u32,
+    /// The card whose PartyStatus object (slot + 5) placed the window.
+    pub slot: u8,
+    /// SetBeforeStatus40C390: +144, +14C, +150, +154. Only Init writes it,
+    /// so repeated uses keep comparing against the opening stats.
+    pub before: Option<[i32; 4]>,
+    /// Objects 2..9 as the last Update40C720 left them; it returns before
+    /// any SetCampMsg/SetNumber without a life.
+    pub numbers: Option<[CampUseStatNumber; 4]>,
+    /// PlayUseEffect40C520: PartyStatus+158 bits 0x40/0x80/0x100/0x200 play
+    /// GetEffectID 0x1C8 at objects 10..13. DeleteThis' DeleteEffect clears it.
+    pub effects: u16,
+    pub window: CampPafWindow,
+}
+
+impl CampUseAbility {
+    /// Update40C720..40C9C4 through DispStatusHiLow40C650.
+    fn update(&mut self, now: Option<[i32; 4]>) {
+        let (Some(now), Some(before)) = (now, self.before) else {
+            return;
+        };
+        self.numbers = Some(std::array::from_fn(|row| CampUseStatNumber {
+            value: now[row],
+            colour: match before[row].cmp(&now[row]) {
+                std::cmp::Ordering::Equal => u32::MAX,
+                std::cmp::Ordering::Less => HP_RAISED_COLOUR,
+                std::cmp::Ordering::Greater => STAT_LOWERED_COLOUR,
+            },
+        }));
+    }
+    /// The primitives (objects 10..13) whose SetEffect PlayUseEffect enabled.
+    pub fn effect_objects(&self) -> Vec<usize> {
+        [0x40u16, 0x80, 0x100, 0x200]
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, bit)| self.effects & bit != 0)
+            .map(|(row, _)| 9 + row)
+            .collect()
+    }
+    fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(self.character);
+        fold(u32::from(self.slot));
+        fold(u32::from(self.before.is_some()));
+        for value in self.before.unwrap_or_default() {
+            fold(value as u32);
+        }
+        fold(u32::from(self.numbers.is_some()));
+        for number in self.numbers.iter().flatten() {
+            fold(number.value as u32);
+            fold(number.colour);
+        }
+        fold(u32::from(self.effects));
+        self.window.fold_digest(fold);
+    }
 }
 
 /// Native battle target rows are retained independently of persistent cards.
@@ -473,6 +953,10 @@ pub struct CampItemUse {
     /// message; None once DeleteWarningWindow409730 starts its exit.
     pub warning: Option<(u16, CampPafWindow)>,
     pub warning_exit: Option<CampPafWindow>,
+    /// Grow mode's CCampChrAbilityWindow for the selected card, and deleted
+    /// ones still playing their exit with their last numbers.
+    pub ability: Option<CampUseAbility>,
+    pub ability_exits: Vec<CampUseAbility>,
     geometry: CampUseGeometry,
 }
 /// CreateWarningWindow409770's camp message for an invalid target.
@@ -500,7 +984,7 @@ impl CampItemUse {
         if !selection.battle || !selection.admitted() || token == 0 {
             return Err(unsupported("battle Camp Use source selection is invalid"));
         }
-        let geometry = CampUseGeometry::load_context(layout, true, false, false)?;
+        let geometry = CampUseGeometry::load_context(layout, true, false, false, false)?;
         let all = matches!(selection.mode(), 4 | 5);
         let direct_ask = selection.effect() & 0xfff == 0x7a;
         if direct_ask {
@@ -538,7 +1022,15 @@ impl CampItemUse {
                 presentation,
                 feedback: 0,
                 window,
+                before_status: None,
+                hp_number: None,
             });
+            if !target.enemy {
+                // Init40D4E0: SetBeforeStatus, then the base Init's Update.
+                let card = cards.last_mut().unwrap();
+                card.set_before_status(life);
+                card.update_hp_number(Some(life), selection.grow());
+            }
             battle_targets.push(target);
         }
         let selected = if matches!(selection.mode(), 3 | 5)
@@ -592,6 +1084,8 @@ impl CampItemUse {
             order_get_deleted: false,
             warning: None,
             warning_exit: None,
+            ability: None,
+            ability_exits: Vec::new(),
             geometry,
         })
     }
@@ -601,16 +1095,21 @@ impl CampItemUse {
         provider: CampUseProvider,
         people: &PersonalStore,
         layout: &CampCursorLayout,
-        book_valid: bool,
+        valid: &[bool],
         sync: f32,
     ) -> io::Result<Self> {
         if !selection.admitted() || token == 0 || provider.count == 0 {
             return Err(unsupported(
-                "Camp Use source kind/effect/mode/provider is outside ordinary field9016",
+                "Camp Use source kind/effect/mode/provider is outside the owned field writers",
             ));
         }
         let book = selection.book_tactic().is_some();
-        let geometry = CampUseGeometry::load(layout, book, warning_message(&selection).is_some())?;
+        let geometry = CampUseGeometry::load(
+            layout,
+            book,
+            selection.grow() && !book,
+            warning_message(&selection).is_some(),
+        )?;
         // Init40BB60: kind6 builds one card for the current character at
         // object1 (anchor slot0), valid per IsCharaValid's tactic flag.
         let targets = if book {
@@ -618,6 +1117,11 @@ impl CampItemUse {
         } else {
             provider.entries().to_vec()
         };
+        if valid.len() != targets.len() {
+            return Err(unsupported(
+                "Camp Use IsCharaValid rows do not match its cards",
+            ));
+        }
         let mut cards = Vec::new();
         for (slot, &character) in targets.iter().enumerate() {
             let life = CampUseLife::from_prefix(
@@ -628,7 +1132,8 @@ impl CampItemUse {
             );
             let mut window = CampPafWindow::with_setup(252, geometry.member(252), sync)
                 .ok_or_else(|| unsupported("Camp Use card Setup lifecycle is absent"))?;
-            let eligible = if book { book_valid } else { life.eligible() };
+            // Init40B824: the card's +114 byte is IsCharaValid40B130.
+            let eligible = valid[slot];
             let entry = if eligible { 254 } else { 256 };
             if !window.play(entry, geometry.member(entry), true, sync) {
                 return Err(unsupported("Camp Use card entry lifecycle is absent"));
@@ -664,7 +1169,13 @@ impl CampItemUse {
                 presentation: None,
                 feedback: 0,
                 window,
+                before_status: None,
+                hp_number: None,
             });
+            // Init40D4E0: SetBeforeStatus, then the base Init's Update.
+            let card = cards.last_mut().unwrap();
+            card.set_before_status(life);
+            card.update_hp_number(Some(life), selection.grow());
         }
         let all = selection.mode() == 4;
         for (slot, card) in cards.iter_mut().enumerate() {
@@ -691,6 +1202,8 @@ impl CampItemUse {
             order_get_deleted: false,
             warning: None,
             warning_exit: None,
+            ability: None,
+            ability_exits: Vec::new(),
             geometry,
         })
     }
@@ -713,6 +1226,14 @@ impl CampItemUse {
             && self.order_get.as_ref().is_none_or(CampPafWindow::idle)
             && self.warning.is_none()
             && self.warning_exit.as_ref().is_none_or(CampPafWindow::idle)
+            && self
+                .ability
+                .as_ref()
+                .is_none_or(|ability| ability.window.idle())
+            && self
+                .ability_exits
+                .iter()
+                .all(|ability| ability.window.idle())
     }
     /// DeleteWarningWindow409730: the window's DeleteThis409390 replays0x2F8
     /// as its exit; the owner forgets it immediately.
@@ -746,7 +1267,77 @@ impl CampItemUse {
     pub fn enemy_alias(&self, wide: bool) -> i16 {
         if wide { self.geometry.enemy_alias } else { 0 }
     }
+    /// Init40BA40 (PartyStatus+118 == 1 outside kind6): the window exists only
+    /// in grow mode. Battle Use never builds it.
+    pub fn ability_owned(&self) -> bool {
+        !self.selection.battle && self.selection.grow() && self.selection.book_tactic().is_none()
+    }
+    /// Init40BA40 / OnCursorMoveStart40A6FC..40A824: delete the previous
+    /// window (DeleteThis40C610 plays exit 0x1C6 after DeleteEffect), then
+    /// build one for the selected card. `stats` is the character's rows now,
+    /// None without a life (SetBeforeStatus and Update both return early).
+    fn open_ability(&mut self, stats: Option<[i32; 4]>, sync: f32) -> io::Result<()> {
+        self.delete_ability(sync);
+        let slot = self.selected;
+        let character = self.cards[usize::from(slot)].character;
+        if self.geometry.anchor(usize::from(slot) + 4, false).is_none() {
+            return Err(unsupported("Camp Use ability window anchor is absent"));
+        }
+        let mut window = CampPafWindow::with_setup(450, self.geometry.member(450), sync)
+            .ok_or_else(|| unsupported("Camp Use ability window Setup lifecycle is absent"))?;
+        if !window.play(452, self.geometry.member(452), true, sync) {
+            return Err(unsupported(
+                "Camp Use ability window entry lifecycle is absent",
+            ));
+        }
+        let mut ability = CampUseAbility {
+            character,
+            slot,
+            before: stats,
+            numbers: None,
+            effects: 0,
+            window,
+        };
+        ability.update(stats);
+        self.ability = Some(ability);
+        Ok(())
+    }
+    fn delete_ability(&mut self, sync: f32) {
+        if let Some(mut ability) = self.ability.take() {
+            ability.effects = 0;
+            ability
+                .window
+                .play_exit(454, self.geometry.member(454), sync);
+            self.ability_exits.push(ability);
+        }
+    }
+    /// PartyStatus object (slot + 5): member 250 primitive slot + 4.
+    pub fn ability_anchor(&self, slot: u8, wide: bool) -> Option<[i16; 2]> {
+        self.geometry.anchor(usize::from(slot) + 4, wide)
+    }
+    /// SetEffect40D520 plays at the object's sprite, as `fx_anchor_at` does.
+    pub fn ability_fx_anchor(&self, object: usize, wide: bool) -> Option<[i16; 2]> {
+        let ability = self.ability.as_ref()?;
+        let anchor = self.ability_anchor(ability.slot, wide)?;
+        let local = ability
+            .window
+            .pose()
+            .evaluate(0.0, [0, 0])
+            .primitives
+            .get(object)?
+            .position?;
+        Some([
+            anchor[0].wrapping_add(local[0]).wrapping_add(if wide {
+                self.geometry.fx_alias
+            } else {
+                0
+            }),
+            anchor[1].wrapping_add(local[1]),
+        ])
+    }
     fn exit_cards(&mut self, sync: f32) {
+        // PartyStatus DeleteThis409870 deletes the ability window first.
+        self.delete_ability(sync);
         for (slot, card) in self.cards.iter_mut().enumerate() {
             let id = if self
                 .battle_targets
@@ -766,18 +1357,82 @@ impl CampItemUse {
     pub fn ask_alias(&self, wide: bool) -> i16 {
         if wide { self.geometry.ask_alias } else { 0 }
     }
+    /// GetEffectID40CF90: GetEffectType(+118)==1 plays PAF0x1C8, else 0x1CA.
+    pub fn fx_member(&self) -> u16 {
+        if self.selection.grow() { 456 } else { 458 }
+    }
     pub fn fx_pose(&self) -> Option<Paf> {
         // Kind6 PlayUseEffect creates OrderGet instead of the recovery FX.
-        (self.phase == CampUsePhase::EffectVisible && self.selection.book_tactic().is_none()).then(
-            || {
-                self.geometry
-                    .member(458)
-                    .evaluate(self.effect_timer(), [0, 0])
-                    .snapshot()
-            },
+        if self.phase != CampUsePhase::EffectVisible || self.selection.book_tactic().is_some() {
+            return None;
+        }
+        Some(
+            self.geometry
+                .member_opt(self.fx_member())?
+                .evaluate(self.effect_timer(), [0, 0])
+                .snapshot(),
         )
     }
+    /// PlayUseEffect40D024..40D07C: SetEffect(object22) for +158 bits 0x10
+    /// and 0x20, SetEffect(object6) for byte1 0x04. Returns primitive slots.
+    pub fn fx_objects(&self, slot: usize) -> Vec<usize> {
+        let Some(card) = self.cards.get(slot) else {
+            return Vec::new();
+        };
+        [(FEEDBACK_HP, 21), (FEEDBACK_MAX_HP, 21), (FEEDBACK_CURE, 5)]
+            .into_iter()
+            .filter(|&(bit, _)| card.feedback & bit != 0)
+            .map(|(_, object)| object)
+            .collect()
+    }
+    /// Work409D28: all-target rows run PlayUseEffect on every card, other
+    /// rows only on the selected one; all read the shared +158 word.
+    fn set_feedback(&mut self, feedback: u16) {
+        let selected = usize::from(self.selected);
+        for (slot, card) in self.cards.iter_mut().enumerate() {
+            if self.all || slot == selected {
+                card.feedback = feedback;
+            }
+        }
+        // Work409DA4: then the ability window's PlayUseEffect40C520.
+        if let Some(ability) = self.ability.as_mut() {
+            ability.effects = feedback & 0x3c0;
+        }
+    }
+    /// Work409C44..409CDC, before ItemConsumeEffect: SetBeforeStatus on
+    /// every card when +110 (all) is set, else on the selected card; kind6
+    /// calls SetGetTacticsBook there instead.
+    fn set_before_status(&mut self, people: &PersonalStore) {
+        let selected = usize::from(self.selected);
+        let book = self.selection.book_tactic().is_some();
+        for (slot, card) in self.cards.iter_mut().enumerate() {
+            if (self.all || (slot == selected && !book))
+                && let Some(person) = people.get(card.character)
+            {
+                card.set_before_status(CampUseLife::from_prefix(person.prefix()));
+            }
+        }
+    }
+    /// Cards whose Update40D380 Work calls: every card when +110 is set,
+    /// else the selected one (409EF0/409F6C skip, 40A028/40A058 timer).
+    fn updated_slots(&self) -> Vec<usize> {
+        (0..self.cards.len())
+            .filter(|&slot| self.all || slot == usize::from(self.selected))
+            .collect()
+    }
+    /// ItemConsumeEffect409AB8/409B30: mode4/5 visit every provider id,
+    /// other rows the selected card's character.
+    fn consume_targets(&self) -> Vec<u32> {
+        if self.all {
+            self.provider.entries().to_vec()
+        } else {
+            vec![self.cards[usize::from(self.selected)].character]
+        }
+    }
     pub fn fx_anchor(&self, slot: usize, wide: bool) -> Option<[i16; 2]> {
+        self.fx_anchor_at(slot, 21, wide)
+    }
+    pub fn fx_anchor_at(&self, slot: usize, object: usize, wide: bool) -> Option<[i16; 2]> {
         let anchor = self.card_anchor(slot, wide)?;
         let local = self
             .cards
@@ -786,7 +1441,7 @@ impl CampItemUse {
             .pose()
             .evaluate(0.0, [0, 0])
             .primitives
-            .get(21)?
+            .get(object)?
             .position?;
         Some([
             anchor[0].wrapping_add(local[0]).wrapping_add(if wide {
@@ -851,6 +1506,9 @@ impl CampItemUse {
         for card in &mut self.cards {
             card.window.run_primitives(sync);
         }
+        for ability in self.ability.iter_mut().chain(&mut self.ability_exits) {
+            ability.window.run_primitives(sync);
+        }
         if let Some(window) = &mut self.order_get {
             window.run_primitives(sync);
         }
@@ -870,6 +1528,11 @@ impl CampItemUse {
         for card in &mut self.cards {
             card.window.run_window(sync);
         }
+        for ability in self.ability.iter_mut().chain(&mut self.ability_exits) {
+            ability.window.run_window(sync);
+        }
+        // A finished exit is the deleted window's last frame.
+        self.ability_exits.retain(|ability| !ability.window.idle());
         if let Some(window) = &mut self.order_get {
             window.run_window(sync);
         }
@@ -1056,8 +1719,9 @@ impl CampItemUse {
                     self.phase = CampUsePhase::TargetDone;
                     self.result = 2;
                 } else if pressed & crate::pad::CROSS != 0 {
-                    // Native Work's skip clears presentation and starts return;
-                    // it never calls ItemConsumeEffect a second time.
+                    // Work409EAC: with +144 stopped, the skip Updates the
+                    // cards (World::run_camp_use_input) and starts +144; +148
+                    // keeps running. It never calls ItemConsumeEffect again.
                     if self.phase == CampUsePhase::EffectVisible {
                         self.end_effect();
                     } else {
@@ -1076,11 +1740,22 @@ impl CampItemUse {
             self.return_timer_bits = 0;
         }
     }
-    fn advance_effect(&mut self, sync: f32) {
-        if self.phase == CampUsePhase::EffectVisible {
+    /// Work409FC8..40A0A4: +148 runs from PlayUseEffect until it passes 16,
+    /// also after a skip (409EAC only starts +144). Expiry Updates the cards
+    /// (the return value), stops +148 (7F7FFFFF) and restarts +144 at 0.
+    fn advance_effect(&mut self, sync: f32) -> bool {
+        let mut update = false;
+        if matches!(
+            self.phase,
+            CampUsePhase::EffectVisible | CampUsePhase::ReturnVisible
+        ) && self.effect_timer_bits != f32::MAX.to_bits()
+        {
             self.effect_timer_bits = (self.effect_timer() + sync.max(0.0)).to_bits();
             if self.effect_timer() > 16.0 {
-                self.end_effect();
+                update = true;
+                self.effect_timer_bits = f32::MAX.to_bits();
+                self.phase = CampUsePhase::ReturnVisible;
+                self.return_timer_bits = 0;
             }
         }
         if self.phase == CampUsePhase::ReturnVisible && self.selection.book_tactic().is_some() {
@@ -1100,6 +1775,7 @@ impl CampItemUse {
                 self.result = 2;
             }
         }
+        update
     }
     pub fn retained_bytes(&self) -> usize {
         self.cards.capacity() * std::mem::size_of::<CampUseTargetCard>()
@@ -1113,9 +1789,10 @@ impl CampItemUse {
                 .ask
                 .as_ref()
                 .map_or(0, |ask| ask.window.retained_bytes())
-            + self.applied.as_ref().map_or(0, |applied| {
-                applied.patches.capacity() * std::mem::size_of::<CampUseHpPatch>()
-            })
+            + self
+                .applied
+                .as_ref()
+                .map_or(0, CampUseApplied::retained_bytes)
             + self
                 .order_get
                 .as_ref()
@@ -1126,6 +1803,13 @@ impl CampItemUse {
                 .map(|(_, window)| window)
                 .chain(self.warning_exit.iter())
                 .map(CampPafWindow::retained_bytes)
+                .sum::<usize>()
+            + self.ability_exits.capacity() * std::mem::size_of::<CampUseAbility>()
+            + self
+                .ability
+                .iter()
+                .chain(&self.ability_exits)
+                .map(|ability| ability.window.retained_bytes())
                 .sum::<usize>()
             + self.geometry.retained_bytes()
     }
@@ -1167,6 +1851,16 @@ impl CampItemUse {
             }
             fold(u32::from(card.feedback));
             card.window.fold_digest(fold);
+            fold(u32::from(card.before_status.is_some()));
+            for word in card.before_status.unwrap_or_default() {
+                fold(word as u32);
+            }
+            fold(u32::from(card.hp_number.is_some()));
+            if let Some(number) = card.hp_number {
+                fold(number.hp as u32);
+                fold(number.max as u32);
+                fold(number.colour);
+            }
             fold(u32::from(card.presentation.is_some()));
             if let Some(p) = card.presentation {
                 for v in [
@@ -1217,6 +1911,14 @@ impl CampItemUse {
         fold(u32::from(self.order_get.is_some()));
         if let Some(window) = &self.order_get {
             window.fold_digest(fold);
+        }
+        fold(u32::from(self.ability.is_some()));
+        if let Some(ability) = &self.ability {
+            ability.fold_digest(fold);
+        }
+        fold(self.ability_exits.len() as u32);
+        for ability in &self.ability_exits {
+            ability.fold_digest(fold);
         }
     }
 }
@@ -1324,21 +2026,40 @@ impl World {
             .items_use_sequence
             .checked_add(1)
             .ok_or_else(|| unsupported("Camp Use transaction sequence exhausted"))?;
-        // IsCharaValid40B130: a tactic below0x32 that is not yet learned.
-        let book_valid = selection
-            .book_tactic()
-            .is_some_and(|id| id < 0x32 && !flags.get(0x3b6 + u32::from(id)));
-        let mut child = CampItemUse::new(
-            selection,
-            token,
-            provider,
-            &self.session_seed.as_ref().unwrap().state.people,
-            layout,
-            book_valid,
-            sync,
-        )?;
+        let people = &self.session_seed.as_ref().unwrap().state.people;
+        let valid = if let Some(id) = selection.book_tactic() {
+            // IsCharaValid40B130: a tactic below0x32 that is not yet learned.
+            vec![id < 0x32 && !flags.get(0x3b6 + u32::from(id))]
+        } else {
+            // IsCharaValid40B210..40B3F0 field rows: mode1/2 ask IsItemUsed
+            // for the card; mode4 accepts every card when any provider id
+            // passes; other modes are valid. Current = config+830 owner.
+            let current = people.get(selection.inventory_owner).map(|p| p.prefix());
+            let used = |character: u32| {
+                field_item_used(
+                    people.get(character).map(|p| p.prefix()),
+                    current,
+                    selection.effect(),
+                )
+            };
+            let any = provider.entries().iter().any(|&id| used(id));
+            provider
+                .entries()
+                .iter()
+                .map(|&id| match selection.mode() {
+                    1 | 2 => used(id),
+                    4 => any,
+                    _ => true,
+                })
+                .collect()
+        };
+        let mut child = CampItemUse::new(selection, token, provider, people, layout, &valid, sync)?;
         for card in &mut child.cards {
             card.presentation = self.camp_use_card_presentation(card.character);
+        }
+        if child.ability_owned() {
+            let stats = self.camp_use_ability_stats(child.cards[0].character)?;
+            child.open_ability(stats, sync)?;
         }
         self.game_mode.menu.items_use_sequence = token;
         self.game_mode.menu.items_use = Some(child);
@@ -1584,37 +2305,18 @@ impl World {
             &targets,
             child.selection.amount(),
         )?;
-        let bytes = &seed.resources.item_parameters;
-        let table = ItemParameters::parse(bytes, bytes.len() / 28)?;
-        let inventory = &seed
-            .state
-            .people
-            .get(child.selection.inventory_owner)
-            .unwrap()
-            .inventory;
-        let first_stack = if child.selection.consumes() {
-            let (index, _) = inventory
-                .search(u32::from(child.selection.row.raw.item()), 0)
-                .ok_or_else(|| unsupported("Camp Use first native matching stack is absent"))?;
-            let row = CampUseInventoryRow::capture(inventory, index as u8).unwrap();
-            let mut staged = inventory.clone();
-            if staged.set_possession_item(&table, u32::from(child.selection.row.raw.item()), -1)?
-                != 0
-            {
-                return Err(unsupported("Camp Use native count1 removal cannot commit"));
-            }
-            Some(row)
-        } else {
-            None
-        };
+        let first_stack = self.stage_camp_use_first_stack(child)?;
         let applied = CampUseApplied {
             token: child.token,
             patches,
+            people: Vec::new(),
+            manager: None,
             first_stack,
         };
         // All personal, inventory and cleanup validation is complete. Publish
         // only HP, preserving status+54 and every unrelated prefix/manager byte.
         let people = &mut self.session_seed.as_mut().unwrap().state.people;
+        child.set_before_status(people);
         for patch in &applied.patches {
             let card = child
                 .cards
@@ -1633,12 +2335,173 @@ impl World {
         }
         child.applied = Some(applied);
         child.phase = CampUsePhase::EffectVisible;
-        for card in &mut child.cards {
-            card.presentation = self.camp_use_card_presentation(card.character);
-        }
+        // The card facts stay until Work's Update (update_camp_use_cards).
         child.effect_timer_bits = 0;
         child.return_timer_bits = 0;
-        self.play_camp_sound(CampSound::UseItem);
+        self.play_camp_sound(use_sound(&child.selection));
+        Ok(())
+    }
+    /// SetBeforeStatus40C390 / Update40C720 rows for `character`; None when
+    /// the character has no life record (both return before writing).
+    fn camp_use_ability_stats(&self, character: u32) -> io::Result<Option<[i32; 4]>> {
+        let Some(seed) = self.session_seed.as_ref() else {
+            return Ok(None);
+        };
+        let Some(person) = seed.state.people.get(character) else {
+            return Ok(None);
+        };
+        let bytes = &seed.resources.item_parameters;
+        let items = ItemParameters::parse(bytes, bytes.len() / 28)?;
+        ability_stats(person, &items).map(Some)
+    }
+    /// Update40D380 on the cards Work selects: the base Update40D810 redraws
+    /// the live facts (it returns early without a life), then grow mode
+    /// overrides object13. Enemy cards are a different class.
+    fn update_camp_use_cards(&self, child: &mut CampItemUse) {
+        let grow = child.selection.grow();
+        for slot in child.updated_slots() {
+            if child.battle_targets.get(slot).is_some_and(|t| t.enemy) {
+                continue;
+            }
+            let card = &mut child.cards[slot];
+            if let Some(facts) = self.camp_use_card_presentation(card.character) {
+                card.presentation = Some(facts);
+            }
+            let life = self
+                .session_seed
+                .as_ref()
+                .and_then(|seed| seed.state.people.get(card.character))
+                .map(|person| CampUseLife::from_prefix(person.prefix()));
+            card.update_hp_number(life, grow);
+        }
+    }
+    /// The first native matching stack must accept SetPossessionItem(-1)
+    /// before any field writer publishes (the later count1 removal).
+    fn stage_camp_use_first_stack(
+        &self,
+        child: &CampItemUse,
+    ) -> io::Result<Option<CampUseInventoryRow>> {
+        if !child.selection.consumes() {
+            return Ok(None);
+        }
+        let seed = self.session_seed.as_ref().unwrap();
+        let bytes = &seed.resources.item_parameters;
+        let table = ItemParameters::parse(bytes, bytes.len() / 28)?;
+        let inventory = &seed
+            .state
+            .people
+            .get(child.selection.inventory_owner)
+            .ok_or_else(|| unsupported("Camp Use inventory owner disappeared"))?
+            .inventory;
+        let item = u32::from(child.selection.row.raw.item());
+        let (index, _) = inventory
+            .search(item, 0)
+            .ok_or_else(|| unsupported("Camp Use first native matching stack is absent"))?;
+        let row = CampUseInventoryRow::capture(inventory, index as u8).unwrap();
+        if inventory.clone().set_possession_item(&table, item, -1)? != 0 {
+            return Err(unsupported("Camp Use native count1 removal cannot commit"));
+        }
+        Ok(Some(row))
+    }
+    /// Work409CE4 ItemConsumeEffect for every field writer except 0x16:
+    /// staged state, manager and Random publish together, then the changed
+    /// prefixes and manager stay leased until count1 consumption.
+    fn apply_camp_use_field_effect(
+        &mut self,
+        child: &mut CampItemUse,
+        flags: &EventFlags,
+        random: &mut EngineRandom,
+    ) -> io::Result<()> {
+        if child.applied.is_some() {
+            return Ok(());
+        }
+        if !self.camp_use_selection_live(child.selection, flags) {
+            return Err(unsupported(
+                "Camp Use source/context changed before its field effect",
+            ));
+        }
+        self.require_field_effect_context()?;
+        if self.game_mode.menu.items_use_provider != Some(child.provider) {
+            return Err(unsupported("Camp Use retained provider owner changed"));
+        }
+        let manager_before = self
+            .special_effects
+            .clone()
+            .filter(|manager| manager.equipment_owned)
+            .ok_or_else(|| unsupported("Camp Use field manager disappeared"))?;
+        let first_stack = self.stage_camp_use_first_stack(child)?;
+        let seed = self.session_seed.as_ref().unwrap();
+        let mut state = seed.state.clone();
+        let mut manager = manager_before.clone();
+        let mut staged_random = random.clone();
+        let mut feedback = 0;
+        for target in child.consume_targets() {
+            feedback |= manager.execute_field_item(
+                &mut state,
+                target,
+                child.selection.effect(),
+                child.selection.amount(),
+                &mut staged_random,
+            )?;
+        }
+        let people: Vec<_> = (0..crate::personal::PERSONAL_COUNT as u32)
+            .filter_map(|character| {
+                let before = seed.state.people.get(character)?.prefix();
+                let after = state.people.get(character)?.prefix();
+                (before != after).then_some(CampUsePersonPatch {
+                    character,
+                    before: *before,
+                    after: *after,
+                })
+            })
+            .collect();
+        let mut residue = state;
+        for patch in &people {
+            residue
+                .people
+                .get_mut(patch.character)
+                .unwrap()
+                .prefix_mut()
+                .copy_from_slice(&patch.before);
+        }
+        if residue != seed.state {
+            return Err(unsupported(
+                "Camp Use field effect wrote a persistent domain outside its personal lease",
+            ));
+        }
+        let manager = (manager != manager_before).then(|| Box::new([manager_before, manager]));
+        // Validation is complete: publish prefixes, manager and Random.
+        let live = &mut self.session_seed.as_mut().unwrap().state.people;
+        child.set_before_status(live);
+        for patch in &people {
+            live.get_mut(patch.character)
+                .unwrap()
+                .prefix_mut()
+                .copy_from_slice(&patch.after);
+        }
+        if let Some(pair) = &manager {
+            self.special_effects = Some(pair[1].clone());
+        }
+        *random = staged_random;
+        for card in &mut child.cards {
+            if let Some(patch) = people.iter().find(|p| p.character == card.character) {
+                card.before_life = Some(CampUseLife::from_prefix(&patch.before));
+                card.after_life = Some(CampUseLife::from_prefix(&patch.after));
+            }
+        }
+        child.set_feedback(feedback);
+        child.applied = Some(CampUseApplied {
+            token: child.token,
+            patches: Vec::new(),
+            people,
+            manager,
+            first_stack,
+        });
+        child.phase = CampUsePhase::EffectVisible;
+        // The card facts stay until Work's Update (update_camp_use_cards).
+        child.effect_timer_bits = 0;
+        child.return_timer_bits = 0;
+        self.play_camp_sound(use_sound(&child.selection));
         Ok(())
     }
     /// Work409CE0 kind6: SetGetTacticsBook, ItemConsumeEffect, then
@@ -1686,12 +2549,15 @@ impl World {
         child.applied = Some(CampUseApplied {
             token: child.token,
             patches: Vec::new(),
+            people: Vec::new(),
+            manager: None,
             first_stack,
         });
         child.phase = CampUsePhase::EffectVisible;
         child.effect_timer_bits = 0;
         child.return_timer_bits = 0;
-        self.play_camp_sound(CampSound::UseItem);
+        // Books are mode1: Work409DC0 plays the grow sound for them too.
+        self.play_camp_sound(use_sound(&child.selection));
         Ok(())
     }
     fn rollback_camp_use(&mut self, child: &mut CampItemUse) -> io::Result<()> {
@@ -1705,14 +2571,33 @@ impl World {
                 .ok_or_else(|| unsupported("Camp Use persistent HP owner disappeared"))?
                 .state
                 .people,
+            &mut self.special_effects,
         )?;
         child.phase = CampUsePhase::RolledBack;
         child.result = 1;
         child.ask = None;
+        let grow = child.selection.grow();
         for card in &mut child.cards {
             card.feedback = 0;
             card.after_life = None;
             card.presentation = self.camp_use_card_presentation(card.character);
+            // Port-only undo: object13 returns to its Init state as well.
+            let life = self
+                .session_seed
+                .as_ref()
+                .and_then(|seed| seed.state.people.get(card.character))
+                .map(|person| CampUseLife::from_prefix(person.prefix()));
+            if let (Some(life), Some(_)) = (life, card.before_status) {
+                card.set_before_status(life);
+                card.update_hp_number(Some(life), grow);
+            }
+        }
+        // Port-only undo: the ability windows return to their Init state too.
+        for ability in child.ability.iter_mut().chain(&mut child.ability_exits) {
+            let stats = self.camp_use_ability_stats(ability.character)?;
+            ability.before = stats;
+            ability.effects = 0;
+            ability.update(stats);
         }
         Ok(())
     }
@@ -1728,13 +2613,14 @@ impl World {
             .applied
             .as_ref()
             .ok_or_else(|| unsupported("Camp Use list result4 has no applied transaction"))?;
-        applied.validate_hp(
+        applied.validate(
             &self
                 .session_seed
                 .as_ref()
                 .ok_or_else(|| unsupported("Camp Use persistent HP owner disappeared"))?
                 .state
                 .people,
+            self.special_effects.as_ref(),
         )?;
         let live = self.camp_use_selection_live(child.selection, flags)
             && self.require_field_effect_context().is_ok()
@@ -1848,20 +2734,41 @@ impl World {
         directions: u16,
         sync: f32,
     ) {
-        if let Some(sound) = self
-            .game_mode
-            .menu
-            .items_use
-            .as_mut()
-            .and_then(|child| child.input(pad.held, pad.pressed, directions, sync))
+        let Some(mut child) = self.game_mode.menu.items_use.take() else {
+            return;
+        };
+        let before = child.phase;
+        let sound = child.input(pad.held, pad.pressed, directions, sync);
+        // Work409EAC..409F80: the skip Updates the cards in the same Work
+        // (not the ability window, which only the +148 expiry updates).
+        if before == CampUsePhase::EffectVisible && child.phase == CampUsePhase::ReturnVisible {
+            self.update_camp_use_cards(&mut child);
+        }
+        // OnCursorMoveStart40A6FC: a card move rebuilds the ability window.
+        if child
+            .ability
+            .as_ref()
+            .is_some_and(|ability| ability.slot != child.selected)
         {
+            let character = child.cards[usize::from(child.selected)].character;
+            let opened = self
+                .camp_use_ability_stats(character)
+                .and_then(|stats| child.open_ability(stats, sync));
+            if let Err(error) = opened {
+                self.refuse_accuracy("CB10c", format!("Camp Use ability window: {error}"));
+            }
+        }
+        self.game_mode.menu.items_use = Some(child);
+        if let Some(sound) = sound {
             self.play_camp_sound(sound);
         }
     }
     /// At most one old child result crosses a Work boundary in one Run.
+    /// `random` is the native Random(unsigned) table (SE0x34's draw).
     pub(crate) fn advance_camp_item_use(
         &mut self,
         flags: &mut EventFlags,
+        random: &mut EngineRandom,
         sync: f32,
     ) -> io::Result<bool> {
         let Some(mut child) = self.game_mode.menu.items_use.take() else {
@@ -1881,8 +2788,10 @@ impl World {
                             child.exit_cards(sync);
                         } else if child.selection.book_tactic().is_some() {
                             self.apply_camp_use_book(&mut child, flags, sync)?;
-                        } else {
+                        } else if child.selection.effect() & 0xfff == 0x16 {
                             self.apply_camp_use_recovery(&mut child, flags)?;
+                        } else {
+                            self.apply_camp_use_field_effect(&mut child, flags, random)?;
                         }
                     } else {
                         if child.selection.battle && child.selection.effect() & 0xfff == 0x7a {
@@ -1902,7 +2811,14 @@ impl World {
                     Ok(true)
                 }
                 CampUsePhase::EffectVisible | CampUsePhase::ReturnVisible => {
-                    child.advance_effect(sync);
+                    if child.advance_effect(sync) {
+                        self.update_camp_use_cards(&mut child);
+                        // Work40A078: +150's Update follows the cards'.
+                        if let Some(character) = child.ability.as_ref().map(|a| a.character) {
+                            let stats = self.camp_use_ability_stats(character)?;
+                            child.ability.as_mut().unwrap().update(stats);
+                        }
+                    }
                     Ok(false)
                 }
                 CampUsePhase::TargetDone | CampUsePhase::ActionResultPending => {

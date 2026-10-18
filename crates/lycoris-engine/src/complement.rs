@@ -1224,6 +1224,39 @@ pub fn field_locomotion_plan_on_slot(
     finished: bool,
     same_slot: bool,
 ) -> Option<FieldMotionPlan> {
+    field_locomotion_plan_pending(
+        now,
+        now_group,
+        wanted,
+        group,
+        flags,
+        current_presence,
+        next_presence,
+        finished,
+        same_slot,
+        None,
+    )
+}
+
+/// [`field_locomotion_plan_on_slot`] with the script's pending blend
+/// (`msd+0x374`, as [`pending_blend_flags`] reads it). StartingProcess
+/// 2BD4C8..2BD5B0 ORs its sign bit into the row's flags and replaces the
+/// frames before SetAnimationToMotionSwitch 2BCBC8 runs CheckNoMotion_Move
+/// and CheckNoMotion_MoveStop, so it survives unless one of them rewrites
+/// the row's blend (a missing start or stop). Ignored for a finished clip.
+#[allow(clippy::too_many_arguments)]
+pub fn field_locomotion_plan_pending(
+    now: u8,
+    now_group: u8,
+    wanted: u8,
+    group: u8,
+    flags: u8,
+    current_presence: u8,
+    next_presence: u8,
+    finished: bool,
+    same_slot: bool,
+    pending: Option<(u8, u8)>,
+) -> Option<FieldMotionPlan> {
     if finished {
         return field_finished_plan(now, now_group, next_presence);
     }
@@ -1246,6 +1279,10 @@ pub fn field_locomotion_plan_on_slot(
         .then(|| transition_row(table_now, wanted))
         .flatten();
     let (mut row, group) = (row?, group);
+    if let Some((bits, frames)) = pending {
+        row.blend_flags |= bits;
+        row.blend_frames = frames;
+    }
 
     if row.start_motion == 2 && current_presence & 0xf0 == 0 {
         row = TransitionRow {
@@ -1297,10 +1334,11 @@ fn field_stop_presence_plan(
                 };
                 plan.group = 0;
             }
+            // 2BCA30..2BCA60 stores the 2 left in v1 by the case tests.
             1 => {
                 *row = TransitionRow {
                     start_motion: 5,
-                    blend_flags: 1,
+                    blend_flags: 2,
                     blend_frames: 10,
                 };
                 plan.group = now_group;

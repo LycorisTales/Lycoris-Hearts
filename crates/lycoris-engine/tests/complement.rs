@@ -98,6 +98,42 @@ fn forced_field_return_accepts_a_direct_clip_outside_the_transition_table() {
     }
 }
 
+/// Event 419/4 tick 1035: Jack plays direct clip 3 from slot 3, then the
+/// script asks for a forced stand (Command23 flags 7) with a 20-frame blend.
+/// The forced request reads row zero, so CheckNoMotion leaves StartingProcess's
+/// pending blend alone. A real stop request that finds no stop clip is
+/// rewritten to stand with flags 2 and 10 frames, pending or not.
+#[test]
+fn a_pending_blend_survives_unless_check_no_motion_rewrites_the_row() {
+    use lycoris_engine::complement::field_locomotion_plan_pending as plan;
+    let twenty = pending_blend_flags(20.0);
+    let forced = plan(3, 0, 1, 0, 7, 1, 1, false, false, twenty).unwrap();
+    assert_eq!(
+        (
+            forced.row.start_motion,
+            forced.row.blend_flags,
+            forced.row.blend_frames
+        ),
+        (1, 1, 20)
+    );
+    assert_eq!(
+        ez_blend_frames(7, forced.row.blend_flags, forced.row.blend_frames),
+        20.0
+    );
+
+    for (presence, start) in [(0, 1), (4, 5)] {
+        let stop = plan(3, 0, 1, 0, 0x40, presence, presence, false, false, twenty).unwrap();
+        assert_eq!(
+            (
+                stop.row.start_motion,
+                stop.row.blend_flags,
+                stop.row.blend_frames
+            ),
+            (start, 2, 10)
+        );
+    }
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::other(message.to_string())
 }

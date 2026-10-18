@@ -1015,23 +1015,25 @@ impl WindowRuntime {
     pub fn current_save_load_pad(&self) -> (u16, u16) {
         self.delivered_save_load_pad
     }
-    /// Actual physical shoulders, not semantic viewer input. Mission/Training
-    /// OnPush use a3's new-press word and masks100/200 (USA38EAB8/38EAF8,
-    /// 3A30C0/3A3100). Party sort instead uses400/800 (3A21CC/3A2218).
-    /// Selecting the family's masks here prevents L1/R1 from becoming pages.
+    /// Actual physical shoulders, not semantic viewer input. Party sort uses
+    /// 400/800 (3A21CC/3A2218). The Mission, Training, item-select/shop and
+    /// event-item lists test no L1 (and the shop's R1 SwitchParamWindow is
+    /// not ported); they page L2/R2 from the raw (new-press, repeat) words
+    /// (USA38EAB8, 3A30C0, 2F8CC8, 39A890, 396420 and CCampCursor::Run
+    /// 31F1A0), so no shoulder becomes a semantic input for them and a Cross
+    /// in the same Run still arrives.
     pub(crate) fn shoulder_input(&self, pressed: u16) -> Option<WindowInput> {
         let list = self.processes.iter().any(|process| match &process.state {
-            WindowProcessState::Mission(_) | WindowProcessState::Training(_) => true,
-
-            WindowProcessState::ItemSelect(window) => window.subtype <= 7,
+            WindowProcessState::Mission(_)
+            | WindowProcessState::Training(_)
+            | WindowProcessState::ItemSelect(_) => true,
             WindowProcessState::CampStyle(window) => window.event_item_replacement.is_some(),
             _ => false,
         });
-        let (previous, next) = if list {
-            (0x0100, 0x0200)
-        } else {
-            (window::pad::PREVIOUS_TAB, window::pad::NEXT_TAB)
-        };
+        if list {
+            return None;
+        }
+        let (previous, next) = (window::pad::PREVIOUS_TAB, window::pad::NEXT_TAB);
         if pressed & previous != 0 {
             Some(WindowInput::PreviousTab)
         } else if pressed & next != 0 {
@@ -1595,7 +1597,13 @@ impl WindowRuntime {
                 }
                 WindowProcessState::Mission(window) => {
                     let delivered = input.filter(|_| !cursor_moving && window.accepting_input());
-                    window.run(sync, delivered);
+                    // L2/R2 page from the cursor's raw (new-press, repeat) words.
+                    let pad = if !cursor_moving && window.accepting_input() {
+                        save_load_pad
+                    } else {
+                        (0, 0)
+                    };
+                    window.run_with_pad(sync, delivered, pad);
                     for id in window.take_sounds() {
                         se.push(WindowSe {
                             bank: 0,
@@ -1634,10 +1642,10 @@ impl WindowRuntime {
                     }
                 }
                 WindowProcessState::ItemSelect(window) => {
-                    let pressed = if !cursor_moving && window.accepting_input() {
-                        save_load_pad.0
+                    let (pressed, repeated) = if !cursor_moving && window.accepting_input() {
+                        save_load_pad
                     } else {
-                        0
+                        (0, 0)
                     };
                     let delivered = input.filter(|button| {
                         !cursor_moving
@@ -1652,7 +1660,7 @@ impl WindowRuntime {
                                     | WindowInput::Cancel
                             )
                     });
-                    let detail_consumed = window.run_with_pad(sync, delivered, pressed);
+                    let detail_consumed = window.run_with_pads(sync, delivered, pressed, repeated);
                     for sound in window.take_sounds() {
                         let (id, reason) = match sound {
                             item_select_window::ItemSelectSound::Cursor => {
@@ -1748,7 +1756,13 @@ impl WindowRuntime {
                                     | WindowInput::Cancel
                             )
                     });
-                    if let Some(sound) = window.run(sync, delivered) {
+                    // L2/R2 page from the cursor's raw (new-press, repeat) words.
+                    let pad = if !cursor_moving && window.accepting_input() {
+                        save_load_pad
+                    } else {
+                        (0, 0)
+                    };
+                    for sound in window.run_with_pad(sync, delivered, pad) {
                         let (id, reason) = match sound {
                             training_window::TrainingSound::Open => {
                                 (15, super::window::WindowSeReason::CampOpen)
@@ -1803,7 +1817,13 @@ impl WindowRuntime {
                                     | WindowInput::Cancel
                             )
                     });
-                    window.run(sync, delivered);
+                    // L2/R2 page from the raw words; the tab input is L1/R1.
+                    let pad = if window.accepting_input() {
+                        save_load_pad
+                    } else {
+                        (0, 0)
+                    };
+                    window.run_with_pad(sync, delivered, pad);
                     for sound in window.take_sounds() {
                         let (id, reason) = match sound {
                             friend_dictionary_window::FriendDictionarySound::Cursor => {
@@ -1849,7 +1869,13 @@ impl WindowRuntime {
                     let delivered = input.filter(|button| {
                         !cursor_moving && window.accepting_input() && window.accepts_input(*button)
                     });
-                    window.run_input_with_pad(sync, delivered, &mut se, save_load_pad.0);
+                    // The party friends list pages L2/R2 from the raw words.
+                    let list_pad = if !cursor_moving && window.accepting_input() {
+                        save_load_pad
+                    } else {
+                        (0, 0)
+                    };
+                    window.run_input_with_pads(sync, delivered, &mut se, save_load_pad.0, list_pad);
                     if process.id == 18 {
                         if let Some(base) = &mut window.warp_base {
                             if window.frame == window_camp::camp_state::ON

@@ -206,6 +206,7 @@ fn actual_usa_top_menu_gpu_capture_changes_with_native_tag() -> io::Result<()> {
                         skill: jack.skill,
                         skill_rank: jack.skill_rank,
                         skill_known: false,
+                        face_variant: 0,
                     },
                 },
             );

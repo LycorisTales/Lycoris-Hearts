@@ -481,22 +481,22 @@ fn voice_completion_restore_keeps_known_missing_distinct_from_later_readiness() 
     let ready = VoiceLibrary::prepare(crate::voice_schedule::tests::looping_container([
         0x77, 0x25, 0xb3,
     ]));
-    history.record(100, AssetKey::Voice(1001), VoiceCompletion::Unavailable)?;
+    history.record(100, AssetKey::Voice(1001), VoiceCompletion::Unavailable);
     history.record(
         100,
         AssetKey::VoiceSecondary(1001),
         VoiceCompletion::Pending,
-    )?;
+    );
     history.record(
         102,
         AssetKey::Voice(1001),
         VoiceCompletion::Ready(ready.clone()),
-    )?;
+    );
     history.record(
         102,
         AssetKey::VoiceSecondary(1001),
         VoiceCompletion::Ready(ready.clone()),
-    )?;
+    );
     history.apply_at(102, &mut timeline, &mut pending);
     assert_eq!(timeline.voice_library_mut().identity(1001), Some(ready.1));
     history.restore_at(101, &mut timeline, &mut pending);
@@ -522,8 +522,11 @@ fn voice_completion_restore_keeps_known_missing_distinct_from_later_readiness() 
     Ok(())
 }
 
+/// The former 4,096-receipt bound refused the next delivery and stopped the
+/// service. A full history now admits it on either lane, and folding at the
+/// floor keeps only the receipt the floor selects.
 #[test]
-fn completion_capacity_refusal_is_transactional_for_both_lanes() -> io::Result<()> {
+fn a_full_completion_history_still_admits_both_lanes_and_folds() -> io::Result<()> {
     for secondary in [false, true] {
         let (delivery, inbox) = asset_channel();
         let key = if secondary {
@@ -532,8 +535,8 @@ fn completion_capacity_refusal_is_transactional_for_both_lanes() -> io::Result<(
             AssetKey::Voice(1001)
         };
         let mut history = VoiceCompletionHistory::default();
-        for _ in 0..VOICE_COMPLETION_LIMIT {
-            history.record(0, key, VoiceCompletion::Pending)?;
+        for _ in 0..VOICE_COMPLETION_BUDGET {
+            history.record(0, key, VoiceCompletion::Pending);
         }
         let mut lazy = LazyAssets {
             inbox: Some(inbox),
@@ -546,8 +549,8 @@ fn completion_capacity_refusal_is_transactional_for_both_lanes() -> io::Result<(
         if !secondary {
             timeline.voice_library_mut().insert(1001, vec![1, 2, 3]);
         }
-        let original = timeline.voice_library_mut().identity(1001);
         let container = crate::voice_schedule::tests::looping_container([0x77, 0x25, 0xb3]);
+        let expected = VoiceLibrary::prepare(container.clone()).1;
         delivery.send(if secondary {
             AssetEvent::VoiceSecondary {
                 alias: 1001,
@@ -561,27 +564,40 @@ fn completion_capacity_refusal_is_transactional_for_both_lanes() -> io::Result<(
         })?;
         let mut banks = SeBankSet::new();
         let mut notes = Vec::new();
-        let result = drain_assets(
+        drain_assets(
             &mut lazy,
             &mut timeline,
             &mut banks,
             &voice_test_shared(),
             &mut notes,
             1,
-        );
-        assert!(result.is_err_and(|error| error.to_string().contains("4096-observation")));
-        assert_eq!(lazy.voices.bytes, 0);
-        assert_eq!(lazy.voices.receipts.len(), VOICE_COMPLETION_LIMIT);
-        assert_eq!(lazy.voices.by_key[&key].len(), VOICE_COMPLETION_LIMIT);
-        assert_eq!(lazy.pending, HashSet::from([key]));
-        assert_eq!(timeline.voice_library_mut().identity(1001), original);
-        assert!(!timeline.secondary_voice_lane());
+        )?;
+        lazy.voices.apply_at(0, &mut timeline, &mut lazy.pending);
+        let identity = |timeline: &mut AudioTimeline<'_>| {
+            if secondary {
+                timeline.arm_secondary_voice_lane().identity(1001)
+            } else {
+                timeline.voice_library_mut().identity(1001)
+            }
+        };
+        assert_eq!(identity(&mut timeline), Some(expected));
+        assert!(lazy.pending.is_empty());
+        assert_eq!(lazy.voices.receipts.len(), VOICE_COMPLETION_BUDGET + 1);
+        assert!(lazy.voices.over_budget());
+        // Every Pending arrived before the delivery the floor selects.
+        assert_eq!(lazy.voices.trim_before(0), VOICE_COMPLETION_BUDGET);
+        assert_eq!(lazy.voices.receipts.len(), 1);
+        assert!(!lazy.voices.over_budget());
+        assert!(lazy.voices.bytes > 0);
+        lazy.voices.restore_at(0, &mut timeline, &mut lazy.pending);
+        assert_eq!(identity(&mut timeline), Some(expected));
+        assert!(lazy.pending.is_empty());
     }
     Ok(())
 }
 
 #[test]
-fn worker_voice_future_covers_saved_dependencies_late_lane_sources_and_capacity() -> io::Result<()>
+fn worker_voice_future_covers_saved_dependencies_late_lane_sources_not_capacity() -> io::Result<()>
 {
     let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
     timeline.arm_secondary_voice_lane();
@@ -610,19 +626,19 @@ fn worker_voice_future_covers_saved_dependencies_late_lane_sources_and_capacity(
     ]);
     let make_history = |wave| -> io::Result<VoiceCompletionHistory> {
         let mut history = VoiceCompletionHistory::default();
-        history.record(0, AssetKey::Voice(voice.alias), VoiceCompletion::Pending)?;
+        history.record(0, AssetKey::Voice(voice.alias), VoiceCompletion::Pending);
         history.record(
             0,
             AssetKey::VoiceSecondary(voice.alias),
             VoiceCompletion::Pending,
-        )?;
+        );
         history.record(
             102,
             AssetKey::VoiceSecondary(voice.alias),
             VoiceCompletion::Ready(VoiceLibrary::prepare(
                 crate::voice_schedule::tests::looping_container(wave),
             )),
-        )?;
+        );
         Ok(history)
     };
     let first = make_history([0x77, 0x25, 0xb3])?;
@@ -646,11 +662,11 @@ fn worker_voice_future_covers_saved_dependencies_late_lane_sources_and_capacity(
         voice_service_future(&timeline, &held, &first, &changed_pending)
     );
     let mut occupied = make_history([0x77, 0x25, 0xb3])?;
-    occupied.record(0, AssetKey::Voice(9_999), VoiceCompletion::Pending)?;
-    assert_ne!(
+    occupied.record(0, AssetKey::Voice(9_999), VoiceCompletion::Pending);
+    assert_eq!(
         voice_service_future(&timeline, &held, &first, &pending),
         voice_service_future(&timeline, &held, &occupied, &pending),
-        "otherwise unrelated receipts still consume the bounded completion capacity"
+        "an unrelated receipt consumes no completion capacity: none is ever refused"
     );
     let mut bytes_occupied = make_history([0x77, 0x25, 0xb3])?;
     bytes_occupied.record(
@@ -659,12 +675,12 @@ fn worker_voice_future_covers_saved_dependencies_late_lane_sources_and_capacity(
         VoiceCompletion::Ready(VoiceLibrary::prepare(
             crate::voice_schedule::tests::looping_container([0x77; 3]),
         )),
-    )?;
+    );
     assert_eq!(occupied.receipts.len(), bytes_occupied.receipts.len());
-    assert_ne!(
+    assert_eq!(
         voice_service_future(&timeline, &held, &occupied, &pending),
         voice_service_future(&timeline, &held, &bytes_occupied, &pending),
-        "the retained source byte budget also changes future completion admission"
+        "nor does an unrelated body's size"
     );
     Ok(())
 }
@@ -801,12 +817,12 @@ fn partial_dual_completion_after_forward_then_backward_seek_reserves_the_true_bo
     ];
     let mut history = VoiceCompletionHistory::default();
     let mut pending = HashSet::new();
-    history.record(100, AssetKey::Voice(voice.alias), VoiceCompletion::Pending)?;
+    history.record(100, AssetKey::Voice(voice.alias), VoiceCompletion::Pending);
     history.record(
         100,
         AssetKey::VoiceSecondary(voice.alias),
         VoiceCompletion::Pending,
-    )?;
+    );
     let mut scratch = vec![0; 1600];
     let mut sink = SimulatedSink::try_new(48_000, 48_000, 8192)?;
     let mut ticks = Vec::new();
@@ -836,7 +852,7 @@ fn partial_dual_completion_after_forward_then_backward_seek_reserves_the_true_bo
         102,
         AssetKey::VoiceSecondary(voice.alias),
         VoiceCompletion::Ready(secondary.clone()),
-    )?;
+    );
     history.apply_at(102, &mut timeline, &mut pending);
     assert_eq!(pending, HashSet::from([AssetKey::Voice(voice.alias)]));
     perform_seek(
@@ -872,7 +888,7 @@ fn partial_dual_completion_after_forward_then_backward_seek_reserves_the_true_bo
         101,
         AssetKey::Voice(voice.alias),
         VoiceCompletion::Ready(primary.clone()),
-    )?;
+    );
     history.apply_at(101, &mut timeline, &mut pending);
     refresh_voice_hold_floors(&mut held, &history, 101);
     assert_eq!(
@@ -940,14 +956,14 @@ fn seek_between_producer_and_admission_preserves_play_and_fences_the_reemitted_s
         (AssetKey::Voice(1001), [0x77, 0x25, 0xb3]),
         (AssetKey::VoiceSecondary(1001), [0x31, 0x43, 0x65]),
     ] {
-        history.record(100, key, VoiceCompletion::Pending)?;
+        history.record(100, key, VoiceCompletion::Pending);
         history.record(
             102,
             key,
             VoiceCompletion::Ready(VoiceLibrary::prepare(
                 crate::voice_schedule::tests::looping_container(wave),
             )),
-        )?;
+        );
     }
     let mut voice = VoiceRequest::new(1, 1).unwrap();
     voice.key = 0x2123_4567;
@@ -1405,6 +1421,658 @@ fn bank_deliveries_from_before_a_seek_cannot_rearm_residency() -> io::Result<()>
     lazy.banks.apply(2, 2, &mut banks, Some(&mut timeline))?;
     assert_eq!(banks.slot(8).map(SeBank::label), Some("current"));
     assert_eq!(lazy.banks.changes.len(), 1);
+    Ok(())
+}
+
+// --- the replay floor -------------------------------------------------------
+
+fn selection_at(
+    history: &VoiceCompletionHistory,
+    key: AssetKey,
+    tick: u64,
+) -> Option<VoicePreparationState> {
+    let index = history
+        .by_key
+        .get(&key)?
+        .iter()
+        .rev()
+        .copied()
+        .find(|index| history.receipts[*index].tick <= tick)?;
+    Some(match &history.receipts[index].completion {
+        VoiceCompletion::Pending => VoicePreparationState::Pending,
+        VoiceCompletion::Ready(prepared) => VoicePreparationState::Ready {
+            identity: prepared.1,
+        },
+        VoiceCompletion::Unavailable => VoicePreparationState::Unavailable,
+    })
+}
+
+const FLOOR_KEYS: [AssetKey; 6] = [
+    AssetKey::Voice(1),
+    AssetKey::VoiceSecondary(1),
+    AssetKey::Voice(2),
+    AssetKey::Voice(3),
+    AssetKey::Voice(4),
+    AssetKey::Voice(5),
+];
+
+/// Receipts in arrival order. The second group arrives after a backward seek
+/// to tick 20, so it carries smaller ticks than the old future before it.
+fn forked_voice_history() -> VoiceCompletionHistory {
+    let body = |wave| {
+        VoiceCompletion::Ready(VoiceLibrary::prepare(
+            crate::voice_schedule::tests::looping_container(wave),
+        ))
+    };
+    let mut history = VoiceCompletionHistory::default();
+    for (tick, key, completion) in [
+        (10, AssetKey::Voice(1), VoiceCompletion::Pending),
+        (10, AssetKey::VoiceSecondary(1), VoiceCompletion::Pending),
+        (12, AssetKey::Voice(1), body([1, 2, 3])),
+        (15, AssetKey::VoiceSecondary(1), body([4, 5, 6])),
+        (30, AssetKey::Voice(2), VoiceCompletion::Pending),
+        (40, AssetKey::Voice(2), VoiceCompletion::Unavailable),
+        (50, AssetKey::Voice(3), VoiceCompletion::Pending),
+        (70, AssetKey::Voice(3), body([7, 8, 9])),
+        (80, AssetKey::Voice(4), VoiceCompletion::Pending),
+        (22, AssetKey::Voice(2), VoiceCompletion::Pending),
+        (26, AssetKey::Voice(2), body([1, 1, 1])),
+        (24, AssetKey::Voice(5), VoiceCompletion::Pending),
+        (90, AssetKey::Voice(5), body([2, 2, 2])),
+        (85, AssetKey::Voice(4), body([3, 3, 3])),
+    ] {
+        history.record(tick, key, completion);
+    }
+    history
+}
+
+fn voice_residency(
+    timeline: &mut AudioTimeline<'_>,
+    pending: &HashSet<AssetKey>,
+) -> Vec<(AssetKey, Option<[u8; 32]>, bool)> {
+    FLOOR_KEYS
+        .iter()
+        .map(|key| {
+            let identity = match *key {
+                AssetKey::Voice(alias) => timeline.voice_library_mut().identity(alias),
+                AssetKey::VoiceSecondary(alias) => {
+                    timeline.arm_secondary_voice_lane().identity(alias)
+                }
+                _ => unreachable!(),
+            };
+            (*key, identity, pending.contains(key))
+        })
+        .collect()
+}
+
+#[test]
+fn voice_receipts_fold_at_the_floor_without_changing_any_later_selection() -> io::Result<()> {
+    const FLOOR: u64 = 45;
+    let reference = forked_voice_history();
+    let mut folded = forked_voice_history();
+    assert_eq!(folded.trim_before(FLOOR), 5);
+    assert_eq!(folded.receipts.len(), reference.receipts.len() - 5);
+    for tick in FLOOR..=120 {
+        for key in FLOOR_KEYS {
+            assert_eq!(
+                selection_at(&reference, key, tick),
+                selection_at(&folded, key, tick),
+                "{key:?} at tick {tick}"
+            );
+            assert_eq!(
+                reference.completion_floor(key, tick),
+                folded.completion_floor(key, tick),
+                "{key:?} admission floor at tick {tick}"
+            );
+        }
+    }
+    // A restore from any checkpoint at or after the floor installs the same
+    // libraries and pending set, tick by tick, as the unfolded history.
+    let mut reference = reference;
+    for checkpoint in [FLOOR, 60, 75, 88, 100] {
+        let mut expected = AudioTimeline::engine_default().map_err(clock_error)?;
+        let mut actual = AudioTimeline::engine_default().map_err(clock_error)?;
+        let (mut expected_pending, mut actual_pending) = (HashSet::new(), HashSet::new());
+        reference.restore_at(checkpoint, &mut expected, &mut expected_pending);
+        folded.restore_at(checkpoint, &mut actual, &mut actual_pending);
+        for tick in checkpoint..=120 {
+            reference.apply_at(tick, &mut expected, &mut expected_pending);
+            folded.apply_at(tick, &mut actual, &mut actual_pending);
+            assert_eq!(
+                voice_residency(&mut expected, &expected_pending),
+                voice_residency(&mut actual, &actual_pending),
+                "restored at {checkpoint}, tick {tick}"
+            );
+        }
+    }
+    // Before the floor only the floor's own answer is left: the alias loaded
+    // by then is resident from the start instead of loading again.
+    let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
+    let mut pending = HashSet::new();
+    folded.restore_at(0, &mut timeline, &mut pending);
+    assert!(timeline.voice_library_mut().identity(1).is_some());
+    assert!(timeline.voice_library_mut().identity(2).is_some());
+    Ok(())
+}
+
+#[test]
+fn incremental_voice_application_matches_a_full_pass() -> io::Result<()> {
+    let mut incremental = forked_voice_history();
+    let mut full = forked_voice_history();
+    let mut stepped = AudioTimeline::engine_default().map_err(clock_error)?;
+    let mut restored = AudioTimeline::engine_default().map_err(clock_error)?;
+    let (mut stepped_pending, mut restored_pending) = (HashSet::new(), HashSet::new());
+    let late = VoiceLibrary::prepare(crate::voice_schedule::tests::looping_container([9, 9, 9]));
+    for (step, tick) in [
+        0, 5, 10, 11, 12, 15, 26, 30, 31, 45, 70, 50, 85, 90, 120, 20, 21, 121, 60,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if step == 9 {
+            // New observations between passes, one with an earlier tick.
+            for history in [&mut incremental, &mut full] {
+                history.record(45, AssetKey::Voice(3), VoiceCompletion::Unavailable);
+                history.record(44, AssetKey::Voice(5), VoiceCompletion::Ready(late.clone()));
+            }
+        }
+        if step == 14 {
+            assert!(incremental.trim_before(90) > 0);
+            full.trim_before(90);
+        }
+        incremental.apply_at(tick, &mut stepped, &mut stepped_pending);
+        full.restore_at(tick, &mut restored, &mut restored_pending);
+        assert_eq!(
+            voice_residency(&mut stepped, &stepped_pending),
+            voice_residency(&mut restored, &restored_pending),
+            "step {step}, tick {tick}"
+        );
+    }
+    Ok(())
+}
+
+fn bank_words(banks: &SeBankSet) -> Vec<u32> {
+    let mut words = Vec::new();
+    banks.fold_future(&mut |word| words.push(word));
+    words
+}
+
+fn bank_history_for_folding() -> io::Result<BankHistory> {
+    let mut base = SeBankSet::new();
+    base.insert(residency_bank(9, "event")?);
+    let mut history = BankHistory::new(base);
+    for (revision, tick, generation, slot, label) in [
+        (0, 1, 1, 8, Some("map:A")),
+        (1, 5, 1, 8, Some("map:B")),
+        (2, 7, 1, 3, Some("battle:x")),
+        (3, 9, 1, 8, Some("map:B")),
+        (4, 10, 1, 8, Some("map:A")),
+        (5, 12, 1, 3, None),
+        // The next generation's declaration, already delivered before the
+        // seek to tick 16 that it belongs to is taken.
+        (6, 16, 2, 8, Some("map:Z")),
+        (7, 20, 1, 8, Some("map:C")),
+    ] {
+        history.changes.push(BankChange {
+            stamp: BankStamp {
+                tick,
+                generation,
+                revision,
+                slot,
+            },
+            ready: Some(label.map(|label| residency_bank(slot, label)).transpose()?),
+        });
+    }
+    Ok(history)
+}
+
+#[test]
+fn bank_history_folds_applied_changes_without_changing_any_later_restore() -> io::Result<()> {
+    let mut reference = bank_history_for_folding()?;
+    let mut folded = bank_history_for_folding()?;
+    for history in [&mut reference, &mut folded] {
+        let mut live = history.base.clone();
+        history.apply(1, 15, &mut live, None)?;
+    }
+    // Revisions 0, 1, 2, 3 and 4 precede the floor; 6 is another generation.
+    assert_eq!(folded.fold_before(1, 11), 5);
+    assert_eq!(
+        folded
+            .changes
+            .iter()
+            .map(|change| change.stamp.revision)
+            .collect::<Vec<_>>(),
+        [5, 6, 7]
+    );
+    let compare = |reference: &mut BankHistory,
+                   folded: &mut BankHistory,
+                   generation: u64,
+                   ticks: &[u64]|
+     -> io::Result<()> {
+        for &tick in ticks {
+            let (mut expected, mut actual) = (SeBankSet::new(), SeBankSet::new());
+            reference.restore_before(generation, tick, &mut expected)?;
+            folded.restore_before(generation, tick, &mut actual)?;
+            assert_eq!(
+                bank_words(&expected),
+                bank_words(&actual),
+                "restore at {tick}"
+            );
+            for slot in [3, 8, 9] {
+                assert_eq!(
+                    expected.slot(slot).map(SeBank::label),
+                    actual.slot(slot).map(SeBank::label)
+                );
+                assert_eq!(expected.index_of_slot(slot), actual.index_of_slot(slot));
+            }
+        }
+        Ok(())
+    };
+    compare(
+        &mut reference,
+        &mut folded,
+        1,
+        &[11, 12, 13, 16, 20, 21, 30],
+    )?;
+    // A seek at or after the floor forks both the same way.
+    reference.fork(1, 2, 16);
+    folded.fork(1, 2, 16);
+    compare(&mut reference, &mut folded, 2, &[11, 16, 17, 30])?;
+    Ok(())
+}
+
+#[test]
+fn bank_folding_stops_at_a_change_not_yet_applied() -> io::Result<()> {
+    let mut history = BankHistory::new(SeBankSet::new());
+    for (revision, tick, ready) in [
+        (0, 1, Some(Some(residency_bank(8, "map:A")?))),
+        (1, 2, None),
+        (2, 3, Some(Some(residency_bank(8, "map:B")?))),
+    ] {
+        history.changes.push(BankChange {
+            stamp: BankStamp {
+                tick,
+                generation: 1,
+                revision,
+                slot: 8,
+            },
+            ready,
+        });
+    }
+    let mut live = SeBankSet::new();
+    history.apply(1, 1, &mut live, None)?;
+    assert_eq!(history.fold_before(1, 10), 1, "the pending change blocks");
+    assert_eq!(history.base.slot(8).map(SeBank::label), Some("map:A"));
+    history.changes[0].ready = Some(None);
+    // Delivered but not yet activated (a held tick): kept for the live apply.
+    assert_eq!(history.fold_before(1, 10), 0);
+    history.apply(1, 3, &mut live, None)?;
+    assert_eq!(live.slot(8).map(SeBank::label), Some("map:B"));
+    assert_eq!(history.fold_before(1, 10), 2);
+    assert!(history.changes.is_empty());
+    assert_eq!(history.base.slot(8).map(SeBank::label), Some("map:B"));
+    Ok(())
+}
+
+#[test]
+fn the_history_floor_folds_all_three_histories_and_pins_its_checkpoint() -> io::Result<()> {
+    let config = ServiceConfig {
+        checkpoint_every: 10,
+        max_checkpoints: 3,
+        request_log_limit: 25,
+        ..ServiceConfig::default()
+    };
+    let shared = voice_test_shared();
+    let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
+    let mut banks = SeBankSet::new();
+    let mut scratch = vec![0i16; 1600];
+    let mut retained = vec![Retained {
+        tick: 0,
+        log_serial: 0,
+        checkpoint: timeline.checkpoint(),
+    }];
+    let mut lazy = LazyAssets {
+        inbox: None,
+        slots: &[],
+        pending: HashSet::new(),
+        banks: BankHistory::new(SeBankSet::new()),
+        voices: VoiceCompletionHistory::default(),
+    };
+    let body = VoiceLibrary::prepare(crate::voice_schedule::tests::looping_container([1, 2, 3]));
+    let (mut log, mut notes, mut floor, mut serial) = (Vec::new(), Vec::new(), 0, 0);
+    let mut floors = Vec::new();
+    for tick in 0..200u64 {
+        log.push(LoggedRequest {
+            serial,
+            event: LoggedAudioEvent::TickState {
+                tick,
+                sync_count: 1.0,
+                pause: InGameAudioPause::default(),
+            },
+        });
+        serial += 1;
+        let alias = tick as u32 + 1;
+        lazy.voices
+            .record(tick, AssetKey::Voice(alias), VoiceCompletion::Pending);
+        lazy.voices.record(
+            tick,
+            AssetKey::Voice(alias),
+            VoiceCompletion::Ready(body.clone()),
+        );
+        lazy.voices.apply_at(tick, &mut timeline, &mut lazy.pending);
+        if tick % 5 == 0 {
+            lazy.banks.changes.push(BankChange {
+                stamp: BankStamp {
+                    tick,
+                    generation: 1,
+                    revision: tick,
+                    slot: 8,
+                },
+                ready: Some(Some(residency_bank(
+                    8,
+                    if tick % 10 == 0 { "map:A" } else { "map:B" },
+                )?)),
+            });
+        }
+        lazy.banks.apply(1, tick, &mut banks, Some(&mut timeline))?;
+        timeline.render_tick(&banks, &mut scratch)?;
+        capture_checkpoint(&config, &timeline, &mut retained, serial, floor);
+        advance_history_floor(
+            &config,
+            &mut floor,
+            &mut retained,
+            &mut log,
+            &mut lazy,
+            1,
+            &shared,
+            &mut notes,
+        );
+        if floors.last() != Some(&floor) {
+            floors.push(floor);
+        }
+        assert_eq!(retained[0].tick, 0, "the initial state is never evicted");
+        assert!(log.len() < 2 * config.request_log_limit);
+        if floor > 0 {
+            assert_eq!(retained[1].tick, floor, "the floor's checkpoint is pinned");
+            assert!(retained[1..].iter().all(|entry| entry.tick >= floor));
+            assert!(
+                log.iter()
+                    .all(|entry| entry.serial >= retained[1].log_serial)
+            );
+            assert!(
+                lazy.banks
+                    .changes
+                    .iter()
+                    .all(|change| change.stamp.tick >= floor)
+            );
+            assert!(
+                lazy.voices
+                    .receipts
+                    .iter()
+                    .all(|receipt| receipt.tick == 0 || receipt.tick >= floor)
+            );
+        }
+    }
+    assert!(floors.len() > 3, "the floor kept moving: {floors:?}");
+    assert!(floors.iter().all(|floor| floor % 10 == 0));
+    let diagnostics = shared.counters.snapshot();
+    assert_eq!(diagnostics.history_floor_tick, floor);
+    assert_eq!(diagnostics.history_trims, floors.len() as u64 - 1);
+    assert_eq!(diagnostics.request_log_retained, log.len() as u64);
+    assert_eq!(
+        diagnostics.voice_receipts_retained,
+        lazy.voices.receipts.len() as u64
+    );
+    assert!(
+        notes
+            .iter()
+            .all(|note| note.code == "audio.service.history_floor")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_seek_before_the_history_floor_is_approximate_not_refused() -> io::Result<()> {
+    let config = ServiceConfig::default();
+    let shared = voice_test_shared();
+    let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
+    let mut banks = SeBankSet::new();
+    let mut bank_history = BankHistory::new(banks.clone());
+    let mut history = VoiceCompletionHistory::default();
+    let mut pending = HashSet::new();
+    let retained = vec![Retained {
+        tick: 0,
+        log_serial: 0,
+        checkpoint: timeline.checkpoint(),
+    }];
+    let mut scratch = vec![0; 1600];
+    let body = VoiceLibrary::prepare(crate::voice_schedule::tests::looping_container([
+        0x77, 0x25, 0xb3,
+    ]));
+    for tick in 0..200u64 {
+        if tick == 40 {
+            history.record(40, AssetKey::Voice(7), VoiceCompletion::Pending);
+        }
+        if tick == 42 {
+            history.record(42, AssetKey::Voice(7), VoiceCompletion::Ready(body.clone()));
+        }
+        if tick == 50 {
+            bank_history.changes.push(BankChange {
+                stamp: BankStamp {
+                    tick: 50,
+                    generation: 1,
+                    revision: 0,
+                    slot: 8,
+                },
+                ready: Some(Some(residency_bank(8, "map:A")?)),
+            });
+        }
+        history.apply_at(tick, &mut timeline, &mut pending);
+        bank_history.apply(1, tick, &mut banks, Some(&mut timeline))?;
+        timeline.render_tick(&banks, &mut scratch)?;
+    }
+    // As the worker folds once a budget is exceeded, at a floor of 120.
+    assert_eq!(history.trim_before(120), 1);
+    assert_eq!(bank_history.fold_before(1, 120), 1);
+    let mut sink = SimulatedSink::try_new(48_000, 48_000, 8192)?;
+    let mut ticks = Vec::new();
+    let record = perform_seek(
+        SeekContext {
+            config: &config,
+            banks: &mut banks,
+            bank_history: &mut bank_history,
+            voice_history: &mut history,
+            voice_pending: &mut pending,
+            shared: &shared,
+            tick: 30,
+            generation: 2,
+            previous_generation: 1,
+        },
+        &mut timeline,
+        &mut sink,
+        &retained,
+        &[],
+        &mut scratch,
+        &mut ticks,
+    )?;
+    assert!(record.backwards);
+    assert_eq!(record.from_tick, 0);
+    assert_eq!(timeline.clock().tick(), 30);
+    // The destination starts from what the floor knew.
+    assert_eq!(timeline.voice_library_mut().identity(7), Some(body.1));
+    assert!(pending.is_empty());
+    assert_eq!(banks.slot(8).map(SeBank::label), Some("map:A"));
+    bank_history.fork(1, 2, 30);
+    for tick in 30..60 {
+        history.apply_at(tick, &mut timeline, &mut pending);
+        bank_history.apply(2, tick, &mut banks, Some(&mut timeline))?;
+        timeline.render_tick(&banks, &mut scratch)?;
+    }
+    assert_eq!(timeline.clock().tick(), 60);
+    Ok(())
+}
+
+/// A long lazy session: a fresh dialogue alias every Run, a map bank change
+/// every fourth Run and one logged request per Run. The former bounds (4,096
+/// receipts, 512 bank changes) stopped the service near Run 2,048. Now the
+/// replay histories fold at the floor, a seek on either side of it completes,
+/// and the service renders to the end.
+#[test]
+fn a_long_lazy_session_folds_its_replay_history_and_seeks_on_both_sides_of_the_floor()
+-> io::Result<()> {
+    struct LongSession {
+        delivery: AssetDelivery,
+        phases: Receiver<(u64, u64, u64, bool)>,
+        next: u64,
+        end: u64,
+        generation: u64,
+        last: bool,
+        revision: u64,
+        alias: u32,
+    }
+    impl AudioRequestSource for LongSession {
+        fn next_tick(&mut self) -> Option<TickAudioRequests> {
+            if self.next >= self.end
+                && let Ok((from, end, generation, last)) = self.phases.try_recv()
+            {
+                (self.next, self.end, self.generation, self.last) = (from, end, generation, last);
+            }
+            if self.next >= self.end {
+                return None;
+            }
+            let tick = self.next;
+            self.next += 1;
+            self.alias += 1;
+            let _ = self.delivery.pending(AssetKey::Voice(self.alias));
+            let _ = self.delivery.send(AssetEvent::Voice {
+                alias: self.alias,
+                container: crate::voice_schedule::tests::looping_container([0x77, 0x25, 0xb3]),
+            });
+            if tick.is_multiple_of(4) {
+                let stamp = BankStamp {
+                    tick,
+                    generation: self.generation,
+                    revision: self.revision,
+                    slot: 8,
+                };
+                self.revision += 1;
+                let label = if tick.is_multiple_of(8) {
+                    "map:A"
+                } else {
+                    "map:B"
+                };
+                let _ = self.delivery.send(AssetEvent::BankPending(stamp));
+                let _ = self.delivery.send(AssetEvent::BankReady {
+                    stamp,
+                    bank: residency_bank(8, label).ok(),
+                    reason: None,
+                });
+            }
+            let mut batch = TickAudioRequests::empty(tick, self.generation);
+            batch.requests.push(TickAudioRequest {
+                tick,
+                order: 0,
+                kind: AudioRequestKind::Se(AudioRequest::StopSe {
+                    key: 0x1000_0000,
+                    mask: 0x7000_0000,
+                    fade: 0,
+                }),
+            });
+            Some(batch)
+        }
+        fn finished(&self) -> bool {
+            self.last && self.next >= self.end
+        }
+    }
+    fn wait(what: &str, mut done: impl FnMut() -> bool) -> io::Result<()> {
+        let started = Instant::now();
+        while !done() {
+            if started.elapsed() > Duration::from_secs(60) {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, what.to_owned()));
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    }
+
+    let (delivery, inbox) = asset_channel();
+    let (phases, phase_source) = mpsc::channel();
+    let source = LongSession {
+        delivery,
+        phases: phase_source,
+        next: 0,
+        end: 3_000,
+        generation: 1,
+        last: false,
+        revision: 0,
+        alias: 0,
+    };
+    let config = ServiceConfig {
+        poll_interval: Duration::from_micros(200),
+        ..ServiceConfig::default()
+    };
+    let sink = SimulatedSink::try_new(48_000, 48_000, 8_192)?.with_consume_speed(40);
+    let service = AudioPlaybackService::start_with_inbox(
+        config,
+        AudioAssets::default(),
+        Some(inbox),
+        source,
+        sink,
+    )?;
+    let reached = |service: &AudioPlaybackService, generation: u64, tick: u64| {
+        let reading = service.clock().reading();
+        reading.generation == generation && reading.tick + 12 >= tick
+    };
+    wait("the first 3,000 Runs", || {
+        service.failure().is_some() || reached(&service, 1, 3_000)
+    })?;
+    assert_eq!(service.failure(), None);
+    // 6,000 receipts and 750 bank changes were observed.
+    let first = service.diagnostics();
+    assert!(first.history_trims >= 1, "{first:?}");
+    assert!(first.history_floor_tick >= 1_000, "{first:?}");
+    assert!(
+        first.bank_changes_retained < BANK_HISTORY_ENTRIES as u64,
+        "{first:?}"
+    );
+    assert!(first.voice_receipts_retained < 6_000, "{first:?}");
+    assert!(first.request_log_retained < 3_000, "{first:?}");
+
+    // At or after the floor: the floor's pinned checkpoint serves it exactly.
+    let exact = first.history_floor_tick + 10;
+    service.seek(exact, 2)?;
+    wait("the exact seek", || {
+        service.clock().reading().generation == 2
+    })?;
+    phases
+        .send((exact, exact + 400, 2, false))
+        .map_err(io::Error::other)?;
+    wait("the Runs after the exact seek", || {
+        service.failure().is_some() || reached(&service, 2, exact + 400)
+    })?;
+    assert_eq!(service.diagnostics().seeks_before_history_floor, 0);
+
+    // Before the floor: approximate from the initial state, never refused.
+    service.seek(100, 3)?;
+    wait("the approximate seek", || {
+        service.clock().reading().generation == 3
+    })?;
+    phases.send((100, 500, 3, true)).map_err(io::Error::other)?;
+    let report = service.join()?;
+    let diagnostics = report.diagnostics;
+    assert_eq!(report.final_positions.tick, 500);
+    assert_eq!(diagnostics.seeks, 2);
+    assert_eq!(diagnostics.seeks_refused, 0);
+    assert_eq!(diagnostics.seeks_before_history_floor, 1);
+    assert_eq!(diagnostics.request_log_dropped, 0);
+    assert_eq!(diagnostics.assets_refused, 0);
+    assert!(diagnostics.history_floor_tick <= 500);
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.code == "audio.service.seek_before_history_floor")
+    );
     Ok(())
 }
 

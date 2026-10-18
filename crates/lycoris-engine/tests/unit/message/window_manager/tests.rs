@@ -99,10 +99,8 @@ fn item_select_uses_list_shoulders_and_publishes_distinct_return_words() {
         field_09: 0,
     };
     assert!(manager.send(1, 7, message::SET_PARAMETER, Some(&param)));
-    assert_eq!(
-        manager.shoulder_input(0x0100),
-        Some(WindowInput::PreviousTab)
-    );
+    // L2/R2 page from the raw words; no shoulder replaces a same-Run Cross.
+    assert_eq!(manager.shoulder_input(0x0100), None);
     assert_eq!(manager.shoulder_input(0x0800), None);
     let WindowProcessState::ItemSelect(window) = &mut manager.processes[0].state else {
         panic!("Window7")
@@ -123,11 +121,9 @@ fn native_list_shoulders_do_not_replace_party_sort_buttons() {
         let mut manager = field_manager();
         assert!(manager.send(0, id, message::START, None));
         assert_eq!(manager.shoulder_input(0x0400 | 0x0800), None);
-        assert_eq!(
-            manager.shoulder_input(0x0100),
-            Some(WindowInput::PreviousTab)
-        );
-        assert_eq!(manager.shoulder_input(0x0200), Some(WindowInput::NextTab));
+        // The lists page L2/R2 from the raw words instead.
+        assert_eq!(manager.shoulder_input(0x0100), None);
+        assert_eq!(manager.shoulder_input(0x0200), None);
         assert_eq!(manager.shoulder_input(0), None);
         assert!(manager.send(1, id, message::STOP, None));
         assert_eq!(manager.shoulder_input(0x0100 | 0x0200), None);
@@ -662,6 +658,47 @@ fn party_selector_scroll_window_does_not_chase_the_cursor() {
     assert!(friends.is_some_and(|card| {
         card.friend_cursor == 9 && card.friend_first == 1 && card.cursor_row == 8
     }));
+}
+
+#[test]
+fn party_friends_list_pages_on_l2_r2() {
+    use super::super::camp_windows::PartyPanel;
+    use crate::pad::{L2, R2};
+
+    let mut manager = field_manager();
+    manager.set_session(&[1, 0, 0, 0, 0], 0, 994);
+    manager.set_party_roster(&(1..=20).collect::<Vec<_>>(), 1);
+    assert!(manager.send(0, 13, message::START, None));
+    assert!(manager.send(0, 13, message::OPEN, None));
+    for tick in 1..4 {
+        step(&mut manager, tick, 1.0, None);
+    }
+    for input in [WindowInput::Down, WindowInput::Confirm] {
+        manager.push_input(input);
+        step(&mut manager, 4, 1.0, None);
+    }
+    let page = |manager: &mut WindowRuntime, pad: (u16, u16)| {
+        manager.set_save_load_pad(pad.0, pad.1);
+        step(manager, 5, 1.0, None);
+        let card = manager
+            .publish()
+            .camp_cards
+            .into_iter()
+            .find(|card| card.party_panel == Some(PartyPanel::Friends))
+            .unwrap();
+        (card.friend_first, card.friend_cursor)
+    };
+    // Remove plus twenty friends: 21 rows, ten shown, end page first=11.
+    assert_eq!(page(&mut manager, (R2, R2)), (10, 10));
+    assert_eq!(page(&mut manager, (0, R2)), (11, 11), "held R2 repeats");
+    assert_eq!(page(&mut manager, (0, R2)), (11, 20));
+    assert_eq!(
+        page(&mut manager, (0, R2)),
+        (11, 20),
+        "only a fresh R2 wraps"
+    );
+    assert_eq!(page(&mut manager, (R2, R2)), (0, 0));
+    assert_eq!(page(&mut manager, (L2, L2)), (11, 20));
 }
 
 #[test]

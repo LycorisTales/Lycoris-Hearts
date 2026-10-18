@@ -823,8 +823,9 @@ fn selector_8_appends_sphere_map_with_native_slot_b_state() -> io::Result<()> {
     let reflection = &prepared.list.items[1];
     assert!(!base.second_pass && !base.sphere_map);
     assert!(reflection.second_pass && reflection.sphere_map);
+    // Pass B re-sends pass A's RGBAQ; slot B's ALPHA FIX lane (0) selects nothing.
     assert!(base.lit);
-    assert!(!reflection.lit);
+    assert!(reflection.lit);
     assert_eq!(reflection.blend, BlendMode::Add);
     assert_eq!(reflection.zmsk, Some(true));
     assert!(reflection.textured);

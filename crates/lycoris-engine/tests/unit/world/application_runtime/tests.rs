@@ -1324,6 +1324,86 @@ fn unsupported_camp_use_preview_retains_menu_and_inventory_strict_refuses() -> i
     Ok(())
 }
 #[test]
+fn camp_item_list_pages_on_the_held_repeat_word_and_after_a_warning_cross() -> io::Result<()> {
+    use super::super::game_mode::CampItemsFocus;
+    use crate::pad::{CROSS, L2, R2};
+    let mut seed = crate::game_state::SessionSeed::blank(
+        GameBuild::Usa,
+        "items-page".into(),
+        std::sync::Arc::from(vec![0u8; crate::game_state::ITEM_PARAMETER_BYTES]),
+    )?;
+    let ready = seed.ready_mut().unwrap();
+    ready.state.config.set_current_character(1);
+    let flags = ready.state.flags.clone();
+    let open = |count: u8| -> io::Result<World> {
+        let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+        world.install_session_seed(ready.clone());
+        assert!(world.game_mode.menu.start(3));
+        assert!(world.game_mode.menu.select_tag(2));
+        assert!(world.game_mode.menu.confirm());
+        let child = world.prepare_camp_items_child()?;
+        assert!(world.game_mode.menu.start_items_child(child));
+        world.game_mode.menu.items_focus = Some(CampItemsFocus::List);
+        world.game_mode.menu.items_rows = Some(
+            (0..count)
+                .map(|index| crate::message::window_items::CampItemRow {
+                    inventory_index: index,
+                    item: 100 + u16::from(index),
+                    quantity: 1,
+                    equipped: index == 2,
+                    kind: 7,
+                    can_discard: false,
+                    can_use: false,
+                })
+                .collect(),
+        );
+        for _ in 0..3 {
+            world.game_mode.menu.tick_animation(9.0);
+        }
+        assert!(!world.game_mode.menu.items_list_moving());
+        world.game_mode.menu.items.as_mut().unwrap().selected_row = 2;
+        Ok(world)
+    };
+    let run = |world: &mut World, pressed: u16, repeat: u16| -> io::Result<(usize, usize)> {
+        world.run_camp_items_browse(
+            Ps2PadState {
+                connected: true,
+                held: repeat,
+                pressed,
+                ..Default::default()
+            },
+            repeat,
+            pressed & 0x00f0,
+            &flags,
+            1.0,
+        )?;
+        let items = world.game_mode.menu.items.as_ref().unwrap();
+        Ok((items.first_visible_row, items.selected_row))
+    };
+    // Twenty rows bind the ICampScroll (USA407048): CCampCursor::Run pages on
+    // the repeat word (31F238), so a held R2 keeps paging; only a fresh press
+    // wraps (31D1D8).
+    let mut long = open(20)?;
+    assert_eq!(run(&mut long, R2, R2)?, (8, 10));
+    assert_eq!(run(&mut long, 0, R2)?, (12, 14));
+    assert_eq!(run(&mut long, 0, R2)?, (12, 19));
+    assert_eq!(run(&mut long, 0, R2)?, (12, 19), "held R2 does not wrap");
+    assert_eq!(run(&mut long, R2, R2)?, (0, 0));
+    // Six rows fit: only OnPush's fresh press pages (406C48).
+    let mut short = open(6)?;
+    assert_eq!(run(&mut short, 0, L2)?, (0, 2));
+    assert_eq!(run(&mut short, L2, L2)?, (0, 0));
+    // Same-Run Cross + R2 on the equipped row: OnPush warns (406A18) and
+    // keeps the cursor, so a bound list still pages; a fitting one does not.
+    let mut long = open(20)?;
+    assert_eq!(run(&mut long, CROSS | R2, CROSS | R2)?, (8, 10));
+    let mut short = open(6)?;
+    assert_eq!(run(&mut short, CROSS | R2, CROSS | R2)?, (0, 2));
+    assert_eq!(short.game_mode.menu.items_focus, Some(CampItemsFocus::List));
+    Ok(())
+}
+
+#[test]
 fn held_count_direction_uses_shared_native_repeat_and_checkpoint() -> io::Result<()> {
     use super::super::game_mode::CampItemsFocus;
     let mut seed = crate::game_state::SessionSeed::blank(

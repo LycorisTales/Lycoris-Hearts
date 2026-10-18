@@ -105,7 +105,18 @@ pub struct LateRequest {
     pub behind: u64,
 }
 
+/// Late reports [`SeSchedule::late`] keeps for inspection. Every late report is
+/// also returned by [`SeSchedule::submit`], which is what the timeline counts,
+/// so older ones are released once twice this many are held.
+pub const LATE_REPORTS_KEPT: usize = 256;
+
 /// Requests ordered by tick, drained as the mixer walks the timeline.
+///
+/// Requests [`Self::due`] has already handed out are released on the next
+/// [`Self::submit`], as [`crate::voice_schedule::VoiceSchedule`] does: nothing
+/// reads them again, and the timeline clones this schedule into every audio
+/// checkpoint, so keeping them made each checkpoint carry every SE request of
+/// the session.
 #[derive(Debug, Clone)]
 pub struct SeSchedule {
     sample_rate: u32,
@@ -159,6 +170,8 @@ impl SeSchedule {
     pub fn pending(&self) -> &[ScheduledRequest] {
         self.queue.get(self.cursor..).unwrap_or_default()
     }
+    /// The newest late reports, oldest first: at least the last
+    /// [`LATE_REPORTS_KEPT`] (all of them while fewer were made).
     pub fn late(&self) -> &[LateRequest] {
         &self.late
     }
@@ -171,6 +184,10 @@ impl SeSchedule {
     /// lose a stop the script relied on; the caller decides what to do with the
     /// report.
     pub fn submit(&mut self, mut request: ScheduledRequest) -> Option<LateRequest> {
+        if self.cursor != 0 {
+            self.queue.drain(..self.cursor);
+            self.cursor = 0;
+        }
         let mut late = None;
         if self.started && request.tick < self.reached {
             let behind = self.reached - request.tick;
@@ -179,6 +196,9 @@ impl SeSchedule {
                 reached: self.reached,
                 behind,
             };
+            if self.late.len() >= 2 * LATE_REPORTS_KEPT {
+                self.late.drain(..LATE_REPORTS_KEPT);
+            }
             self.late.push(record.clone());
             late = Some(record);
             request.tick = self.reached;

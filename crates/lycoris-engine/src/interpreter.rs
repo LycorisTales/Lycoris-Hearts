@@ -904,6 +904,22 @@ impl Interpreter {
         self.trace_dropped = 0;
     }
 
+    /// Lower (or raise) the retained-trace ceiling. Entries beyond a lowered
+    /// ceiling are released and counted as dropped. The trace is diagnostic
+    /// only: no command, digest or checkpoint reads it, so a host that never
+    /// inspects it may keep none instead of the default million-entry plateau.
+    pub fn set_trace_limit(&mut self, entries: usize) {
+        self.limits.trace_entries = entries;
+        if self.trace.len() > entries {
+            let released = self.trace.len() - entries;
+            self.trace_dropped = self.trace_dropped.saturating_add(released as u64);
+            self.trace.truncate(entries);
+        }
+        if self.trace.capacity() > entries.max(self.trace.len()) {
+            self.trace.shrink_to(entries);
+        }
+    }
+
     /// Reset the per-opcode execution counters, for the same reason.
     pub fn clear_opcode_counts(&mut self) {
         self.command_14 = Command14Counts::default();

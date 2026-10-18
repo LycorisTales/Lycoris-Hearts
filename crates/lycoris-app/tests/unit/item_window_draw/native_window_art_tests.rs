@@ -255,6 +255,54 @@ fn actual_native_window_money_and_item_select_assets() -> io::Result<()> {
                     .any(|item| item.priority < CARD_CONTENT_PRIORITY)
             );
         }
+        if expected == ItemSelectFocus::Quantity {
+            // PAF110 object 2 is the up/down arrow strip, 96x31 authored
+            // and turned a quarter, so it stands 31 wide and 96 tall.
+            let arrows = items
+                .iter()
+                .find(|item| item.rect[2] == 31.0 && item.rect[3] == 96.0)
+                .expect("the quantity card must draw its up/down arrows");
+            // A sprite draws from its corners, so they must be the upright
+            // rect of the pre-turned image, not the authored rotated quad.
+            let lycoris_render::overlay::OverlayKind::ScriptSprite { points, .. } = arrows.kind
+            else {
+                panic!("the arrow strip is a PAF sprite");
+            };
+            let [x, y, w, h] = arrows.rect;
+            assert_eq!(
+                points.map(|p| p.map(f64::from_bits)),
+                [[x, y], [x + w, y], [x, y + h], [x + w, y + h]]
+            );
+            // PAF122 carries the arrows 15 left over the tens digit and
+            // PAF124 brings them back; each lasts seven frames.
+            let arrow_x = |window: &ItemSelectWindow| -> io::Result<f64> {
+                let mut items = Vec::new();
+                let mut images = Vec::new();
+                draw_item_select(
+                    &mut items,
+                    &mut images,
+                    &page,
+                    &font,
+                    None,
+                    &window.publish(),
+                    false,
+                    &mut Vec::new(),
+                    None,
+                )?;
+                Ok(items
+                    .iter()
+                    .find(|item| item.rect[2] == 31.0 && item.rect[3] == 96.0)
+                    .expect("arrows")
+                    .rect[0])
+            };
+            let mut digits = window.clone();
+            digits.run_with_pad(7.0, None, lycoris_engine::pad::LEFT);
+            digits.run(7.0, None);
+            assert_eq!(arrow_x(&digits)?, x - 15.0);
+            digits.run_with_pad(7.0, None, lycoris_engine::pad::RIGHT);
+            digits.run(7.0, None);
+            assert_eq!(arrow_x(&digits)?, x);
+        }
         window.run(1.0, Some(WindowInput::Confirm));
     }
     assert_eq!(window.focus, ItemSelectFocus::Equip);

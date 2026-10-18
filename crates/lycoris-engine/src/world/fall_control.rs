@@ -47,7 +47,8 @@ impl FallQueries for QueryLease<'_> {
 }
 
 pub(crate) fn actor_context(actor: &Actor) -> FallContext {
-    let matrix = actor.placement.matrix();
+    // AddCharaDiffer 28B1E8..28B244 inverts the handler's +0x90 (slope too).
+    let matrix = actor.world_matrix();
     let handler = actor.data_attached.then_some(RigidHandlerFrame {
         position: NativeQuad::from_f32([
             actor.placement.position.x,
@@ -392,21 +393,24 @@ impl World {
         self.collect_stage_actors(only);
         let ids = std::mem::take(&mut self.stage_ids);
         for &id in &ids {
-            let Some(mut candidate) = self.actors.get(id).cloned() else {
+            // The gates read the stored actor in place; only an actor that
+            // enters the Option transaction needs its own working copy.
+            let Some(actor) = self.actors.get(id) else {
                 continue;
             };
-            if candidate.clone_of.is_some() || candidate.fall.is_none() {
+            if actor.clone_of.is_some() || actor.fall.is_none() {
                 continue;
             }
-            if !candidate.option_qualified {
+            if !actor.option_qualified {
                 self.fall_refusal::<()>(gap(
                     "native Option presence requires the reached RCAD SettingCharacter facts",
                 ))?;
                 continue;
             }
-            if !candidate.option_present {
+            if !actor.option_present {
                 continue;
             }
+            let mut candidate = actor.clone();
             let result = (|| -> io::Result<Option<PreparedFallGround>> {
                 let mut fall = candidate
                     .fall
@@ -555,15 +559,14 @@ impl World {
             }
             Ok(())
         })();
-        let candidate = self
-            .actors
-            .get(id)
-            .cloned()
-            .ok_or_else(|| gap("Fall movement owner replaced its actor"))?;
-        *self
-            .actors
-            .get_mut(id)
-            .ok_or_else(|| gap("Fall Move rollback actor changed"))? = original;
+        // Put the rollback image back and take the Run's actor out in one
+        // move rather than cloning a whole Actor per fall actor per Run.
+        let candidate = std::mem::replace(
+            self.actors
+                .get_mut(id)
+                .ok_or_else(|| gap("Fall movement owner replaced its actor"))?,
+            original,
+        );
         if let Err(error) = owner_result {
             self.animation = animation_before;
             return self.fall_refusal(error);

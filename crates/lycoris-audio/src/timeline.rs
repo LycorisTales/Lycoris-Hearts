@@ -742,6 +742,25 @@ impl<'a> AudioTimeline<'a> {
         }
     }
 
+    /// Resume physical delivery under a newer epoch at the producer's cut,
+    /// after a delivery overrun. Only an installed native consumer rebinds.
+    pub fn rebind_bgm_delivery(
+        &mut self,
+        attachment: u64,
+        cut: BgmConsumerCut,
+        iop_frame: u64,
+    ) -> io::Result<()> {
+        self.native_bgm
+            .as_mut()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "native BGM rebind has no physical consumer",
+                )
+            })?
+            .rebind(attachment, cut, iop_frame)
+    }
+
     pub fn detach_bgm_delivery(&mut self, attachment: u64, cut: BgmConsumerCut) -> io::Result<()> {
         if self.native_bgm.is_none() {
             self.native_bgm = Some(NativeBgmConsumer::new(

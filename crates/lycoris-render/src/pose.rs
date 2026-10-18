@@ -1689,7 +1689,7 @@ fn prepare_posed_staged<'a>(
             .collect();
         probe.add(1, &mut mark);
         for (index, node) in tree.nodes.iter().enumerate() {
-            if !matches!(node.category(), 0 | 2) || node.node_type() != 1 {
+            if !node.is_mesh() {
                 continue;
             }
             let source_index = tree.spf_attachment_source(index)?;
@@ -2581,7 +2581,7 @@ impl ScenePose {
         {
             let tree = ssf::parse(segment, 65536, 65536)?;
             for (node, visibility) in tree.nodes.iter().zip(self.inherited_visibilities(&tree)?) {
-                if matches!(node.category(), 0 | 2) && node.node_type() == 1 {
+                if node.is_mesh() {
                     hash ^= u64::from(visibility < VISIBILITY_THRESHOLD);
                     hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
                 }

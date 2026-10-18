@@ -37,6 +37,14 @@ use std::{
 const MAX_CAPTURES: usize = 64;
 const MAX_TICK: u64 = 100_000;
 const TOTAL_BUDGET: Duration = Duration::from_secs(600);
+
+/// Late-story states replay tens of thousands of ticks before their capture.
+fn total_budget() -> Duration {
+    std::env::var("LYCORIS_RESEARCH_BUDGET_SECONDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or(TOTAL_BUDGET, Duration::from_secs)
+}
 const LOAD_BUDGET: Duration = Duration::from_secs(45);
 const POLL: Duration = Duration::from_millis(5);
 
@@ -694,7 +702,8 @@ fn fresh_source_map_scene_captures() -> io::Result<()> {
 
 fn source_scene_captures(fresh: bool) -> io::Result<()> {
     let started = Instant::now();
-    let deadline = started + TOTAL_BUDGET;
+    let budget = total_budget();
+    let deadline = started + budget;
     let source = required_path("LYCORIS_GAME_PATH")?;
     let input = (!fresh)
         .then(|| required_path("LYCORIS_RESEARCH_STATE"))
@@ -766,9 +775,9 @@ fn source_scene_captures(fresh: bool) -> io::Result<()> {
         })
         .transpose()?;
     if extend.is_none() && ticks.last().copied().unwrap() > target {
-        return Err(invalid(
-            "requested capture exceeds the original saved input target",
-        ));
+        return Err(invalid(format!(
+            "requested capture exceeds the original saved input target {target}",
+        )));
     }
     let output = create_output(&required_path("LYCORIS_RESEARCH_RENDER_OUT")?)?;
     let assets = Arc::new(OverlayAssets::load_with_font(&source, &font)?);
@@ -830,7 +839,7 @@ fn source_scene_captures(fresh: bool) -> io::Result<()> {
             "fixture_kind": if fresh { "fresh-source-map" } else { "original-input-source-scene" },
             "fresh_map_entry": fresh_entry,
             "fresh_seed_clock": fresh_seed_clock,
-            "max_captures": MAX_CAPTURES, "max_tick": MAX_TICK, "budget_seconds": TOTAL_BUDGET.as_secs(),
+            "max_captures": MAX_CAPTURES, "max_tick": MAX_TICK, "budget_seconds": budget.as_secs(),
             "same_packet_repeats": repeats,
             "per_triangle_feedback_baseline": std::env::var_os("LYCORIS_RESEARCH_FEEDBACK_BASELINE").is_some_and(|value| value == "1"),
             "dissolve_prerequisites": "ordinary outgoing capture-pending source scenes are also rendered once per native identity",

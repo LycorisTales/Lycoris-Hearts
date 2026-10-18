@@ -287,6 +287,7 @@ fn source_personal_status_uses_source_panels_and_live_facts() -> io::Result<()> 
             skill: 39,
             skill_rank: 5,
             skill_known: true,
+            face_variant: 0,
         },
     };
     let name = lycoris_session_assets::item_window::CharaNameWords::load(source.as_ref(), build)?

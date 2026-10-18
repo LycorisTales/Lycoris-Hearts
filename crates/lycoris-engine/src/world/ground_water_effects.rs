@@ -6,8 +6,9 @@ const WATER_CHARACTER: u32 = 4014;
 
 impl World {
     /// The resident LoadAlwaysData row372638 owns MODEL2/animation1402.
-    /// Initial field entry admits it outside Run; live effects add ordinary
-    /// counted references through PlayCharacterEffect293550.
+    /// Initial field entry admits it outside Run with the other rows
+    /// (load_always_data); live effects add ordinary counted references
+    /// through PlayCharacterEffect293550.
     pub(super) fn initialize_ground_water_resources(
         &mut self,
         assets: &mut dyn EventAssets,

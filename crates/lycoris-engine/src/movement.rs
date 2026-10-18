@@ -60,6 +60,13 @@ pub enum RotateCapture {
         /// the position offset,32 premultiplies the posture offset.
         flags: u8,
     },
+    /// SetTargetCharacterDiffer29E220: face the character's own movement
+    /// (Character+0x10). `lanes` is rotate+0x10 bits 2..4 (pitch, yaw, roll).
+    Differ {
+        character: u32,
+        variant: u32,
+        lanes: u8,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +88,13 @@ pub struct CharacterRotate {
     speed_limited: bool,
     angular_speed: f32,
     speed_ramp: Option<RotateSpeedRamp>,
+    /// BodySlopeProcess29EF70: rotate+0x10 bits 5..6, +0x70 target, +0x80
+    /// current, +0x90 rate and +0x94 frame clock.
+    slope_mode: u8,
+    slope_target: [f32; 4],
+    slope_current: [f32; 4],
+    slope_rate: f32,
+    slope_clock: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -124,7 +138,49 @@ impl CharacterRotate {
 
             angular_speed: std::f32::consts::PI,
             speed_ramp: None,
+            // CCharacterRotate29F670 zeroes +0x10 and the quaternions; +0x90 0.2.
+            slope_mode: 0,
+            slope_target: [0.0, 0.0, 0.0, 1.0],
+            slope_current: [0.0, 0.0, 0.0, 1.0],
+            slope_rate: 0.2,
+            slope_clock: 0.0,
         }
+    }
+
+    /// SettingCharacter281A00..281A38: rotate+0x10 bits 5..6 from RCAD+09
+    /// bit 6. The same writes clear the bit-7 snap, which nothing here sets.
+    pub fn set_body_slope_mode(&mut self, mode: u8) {
+        self.slope_mode = mode & 3;
+    }
+
+    /// BodySlopeProcess29EF70. `land` is GetCharaLandAtari: the collision's
+    /// land word (+0x10) and normal (+0x30), `None` without a collision class.
+    /// Mode 2 always follows the normal, mode 1 only on land type 2.
+    pub fn body_slope(&mut self, land: Option<(u32, [f32; 3])>, sync: f32) {
+        let normal = match (self.slope_mode, land) {
+            (2, Some((_, normal))) => Some(normal),
+            (1, Some((word, normal))) if (word >> 8) & 0xFF == 2 => Some(normal),
+            _ => None,
+        };
+        self.slope_target = normal
+            .and_then(|normal| {
+                crate::particles::frame::euler_quaternion(look_at_y_axis([
+                    -normal[0], -normal[1], normal[2],
+                ]))
+                .ok()
+            })
+            .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        self.slope_clock += sync;
+        while self.slope_clock >= 1.0 {
+            self.slope_current =
+                crate::dynamics::fast_slerp(self.slope_current, self.slope_target, self.slope_rate);
+            self.slope_clock -= 1.0;
+        }
+    }
+
+    /// Rotate+0x80, which Run 29F3A8..29F488 multiplies after the facing.
+    pub fn body_slope_quaternion(&self) -> [f32; 4] {
+        self.slope_current
     }
 
     /// Fold the complete cross-frame controller state. Equal drawn postures
@@ -204,6 +260,16 @@ impl CharacterRotate {
                 }
                 sink(u32::from(*flags));
             }
+            Some(RotateCapture::Differ {
+                character,
+                variant,
+                lanes,
+            }) => {
+                sink(5);
+                sink(*character);
+                sink(*variant);
+                sink(u32::from(*lanes));
+            }
         }
         sink(u32::from(self.timed.is_some()));
         if let Some(timed) = self.timed {
@@ -219,6 +285,15 @@ impl CharacterRotate {
             for value in [ramp.from, ramp.to, ramp.frames, ramp.elapsed] {
                 sink(value.to_bits());
             }
+        }
+        sink(u32::from(self.slope_mode));
+        for value in self
+            .slope_target
+            .into_iter()
+            .chain(self.slope_current)
+            .chain([self.slope_rate, self.slope_clock])
+        {
+            sink(value.to_bits());
         }
     }
 
@@ -666,6 +741,21 @@ pub fn is_less(a: f32, b: f32) -> bool {
 
 pub fn length3(vector: [f32; 3]) -> f32 {
     ((vector[0] * vector[0] + vector[1] * vector[1]) + vector[2] * vector[2]).sqrt()
+}
+
+/// CVector::LookAtYAxis1EADF0 from the origin with angle 0: the Euler
+/// triple that turns +Y onto `direction`.
+fn look_at_y_axis(direction: [f32; 3]) -> [f32; 3] {
+    let [dx, dy, dz] = direction;
+    if dx * dx == 0.0 && dy * dy == 0.0 {
+        let pitch = if dz < 0.0 {
+            std::f32::consts::FRAC_PI_2
+        } else {
+            -std::f32::consts::FRAC_PI_2
+        };
+        return [pitch, 0.0, 0.0];
+    }
+    [(-dz).atan2((dx * dx + dy * dy).sqrt()), 0.0, dx.atan2(dy)]
 }
 
 pub fn look_at(from: [f32; 3], to: [f32; 3]) -> (f32, f32) {
@@ -2375,6 +2465,10 @@ pub struct CharacterCollision<'a> {
     pub candidates: &'a [CollisionCandidate],
 
     pub resolve: bool,
+    /// The walker owns this Run's `CHRCOL_CHECKDATA` row: FirstSetting
+    /// enrolled its slot (USA `0x002A2700..0x002A2710`). An unenrolled walker
+    /// skips every character check in `CharacterRun_Field` (`0x002A29F0`).
+    pub enrolled: bool,
 }
 
 #[must_use]
@@ -3110,11 +3204,17 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
     let centre = collision.volume.map_or(current, |walk| {
         move_collision_position(current, walk, input.yaw)
     });
-    let standing = collision_check_of_chara(collision, centre, [0.0; 3], false);
-    let mut character_contacts = [standing.hit, None];
-    diagnostics.extend(standing.diagnostics);
-
-    let clear = !standing.blocked;
+    // USA 0x002A271C branches to 0x002A29F0 without the walker's own row:
+    // `clear` stays false, so neither the moving check (0x002A28C4) nor the
+    // settle after GetCrossVector (0x002A2B98) runs. CharacterRun 0x002A2D98
+    // sends flag 0xDC to Battle2, so its 0x002A272C skip never applies here.
+    let mut character_contacts = [None, None];
+    let clear = collision.enrolled && {
+        let standing = collision_check_of_chara(collision, centre, [0.0; 3], false);
+        character_contacts[0] = standing.hit;
+        diagnostics.extend(standing.diagnostics);
+        !standing.blocked
+    };
     if clear {
         let moving = collision_check_of_chara(collision, centre, differ, collision.resolve);
         character_contacts[1] = moving.hit;

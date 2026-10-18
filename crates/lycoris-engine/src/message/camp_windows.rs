@@ -1169,6 +1169,9 @@ pub struct PartyCharacterInfo {
     pub skill_rank: u8,
     /// Any of the skill's three config flags at 1800 + 3 * (skill - 1).
     pub skill_known: bool,
+    /// CPartyChrParamWindow::Update39E01C passes selector 0 to SetFaceIcon,
+    /// which resolves personal+0x77 at 32596C; derived from the seed record.
+    pub face_variant: u8,
 }
 
 /// One roster entry, including the two comparison keys that are not drawn.

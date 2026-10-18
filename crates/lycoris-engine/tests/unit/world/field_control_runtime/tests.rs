@@ -287,3 +287,45 @@ fn successful_talk_replaces_running_lasting_motion_with_idle_one() {
         "successful CheckAround bypasses the later rate-reset block"
     );
 }
+
+#[test]
+fn feather_earring_rate_requests_ground_smoke_every_base_minus_speed_frames() -> io::Result<()> {
+    use crate::game_state::{ITEM_PARAMETER_BYTES, SessionSeed};
+    let (mut world, id, interpreter) = field_world()?;
+    let mut seed = SessionSeed::blank(
+        lycoris_core::GameBuild::Usa,
+        "hero-speed-smoke".into(),
+        std::sync::Arc::from(vec![0; ITEM_PARAMETER_BYTES]),
+    )
+    .unwrap();
+    let ready = seed.ready_mut().unwrap();
+    world.install_session_seed(ready.clone());
+    world.policy.current_character = 1;
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.data_attached = true;
+    actor.collision_present = true;
+    actor.attributes = Some(crate::actors::AttributeFacts {
+        ground_effect: true,
+        ..Default::default()
+    });
+    // |xz| = 10 against the <160 base 24: the request fires once +2C reaches 14.
+    actor.floor.previous_velocity = [6.0, -3.0, 8.0, 0.0];
+    for _ in 0..20 {
+        world.run_hero_speed_smoke(1.0, &interpreter)?;
+    }
+    assert!(!world.actors.get(id).unwrap().ground_navigator_pulse);
+    assert_eq!(world.hero_speed_smoke_timer, 0.0);
+
+    let ready = seed.ready_mut().unwrap();
+    ready.state.set_hero_speed_setting(150);
+    world.install_session_seed(ready.clone());
+    world.policy.current_character = 1;
+    let calls = (1..=30)
+        .find(|_| {
+            world.run_hero_speed_smoke(1.0, &interpreter).unwrap();
+            world.actors.get(id).unwrap().ground_navigator_pulse
+        })
+        .unwrap_or(0);
+    assert_eq!((calls, world.hero_speed_smoke_timer), (15, 0.0));
+    Ok(())
+}

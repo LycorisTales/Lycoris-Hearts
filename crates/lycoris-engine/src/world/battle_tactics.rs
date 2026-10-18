@@ -662,18 +662,19 @@ impl World {
         let live = actor.and_then(|id| self.battle.character(id));
         let hp = live.map_or(0, |c| c.hp);
         let hp_max = live.map_or_else(|| previous.map_or(0, |row| row.hp_max), |c| c.hp_max);
-        let mut name = self
+        let person = self
             .session_seed
             .as_ref()
-            .and_then(|seed| seed.state.people.get(u32::from(character)))
-            .map_or([0; 16], |person| {
-                std::array::from_fn(|index| {
-                    u16::from_le_bytes([
-                        person.prefix()[0x2c + index * 2],
-                        person.prefix()[0x2d + index * 2],
-                    ])
-                })
-            });
+            .and_then(|seed| seed.state.people.get(u32::from(character)));
+        let mut name = person.map_or([0; 16], |person| {
+            std::array::from_fn(|index| {
+                u16::from_le_bytes([
+                    person.prefix()[0x2c + index * 2],
+                    person.prefix()[0x2d + index * 2],
+                ])
+            })
+        });
+        let face_variant = person.map_or(0, |person| person.armor_model());
         if let Some(parameters) = actor.and_then(|id| self.battle.parameters.get(&id)) {
             let source = parameters.life.get(0x2c..0x4c).ok_or_else(|| {
                 invalid("battle window character name exceeds native parameter row")
@@ -701,6 +702,7 @@ impl World {
             enabled: hp != 0,
             name,
             name_variant: live.map_or(0, |c| c.order.flags.enemy_variant()),
+            face_variant,
         })
     }
 

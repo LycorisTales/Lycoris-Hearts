@@ -749,3 +749,36 @@ fn application_camera_setting_without_camp_commits_at_sync_and_survives_seek_rep
         Ok(())
     })
 }
+
+/// A long session keeps a bounded window of reported diagnostics, and a host
+/// that marks the running total before a Run still sees that Run's reports.
+#[test]
+fn reported_diagnostics_keep_a_bounded_newest_window() {
+    let event = |tick: u64| DiagnosticEvent {
+        severity: Severity::Warning,
+        code: "test.diagnostic".into(),
+        message: tick.to_string(),
+        build: GameBuild::Usa,
+        source: None,
+        event: None,
+        script: None,
+        opcode: None,
+        tick: Some(Tick(tick)),
+    };
+    let mut kept = Vec::new();
+    let mut trimmed = 0u64;
+    for tick in 0..(SESSION_DIAGNOSTICS_KEPT as u64 * 5) {
+        append_reported_diagnostics(&mut kept, &mut trimmed, vec![event(tick)]);
+        assert!(kept.len() <= 2 * SESSION_DIAGNOSTICS_KEPT);
+    }
+    let total = trimmed + kept.len() as u64;
+    assert_eq!(total, SESSION_DIAGNOSTICS_KEPT as u64 * 5);
+    assert_eq!(kept.last().and_then(|row| row.tick), Some(Tick(total - 1)));
+    // One oversized Run is retained whole even though it exceeds the window.
+    let burst = (0..(SESSION_DIAGNOSTICS_KEPT as u64 * 3))
+        .map(|offset| event(total + offset))
+        .collect::<Vec<_>>();
+    append_reported_diagnostics(&mut kept, &mut trimmed, burst);
+    assert_eq!(kept.len(), SESSION_DIAGNOSTICS_KEPT * 3);
+    assert_eq!(kept.first().and_then(|row| row.tick), Some(Tick(total)));
+}

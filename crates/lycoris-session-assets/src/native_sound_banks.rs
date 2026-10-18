@@ -60,15 +60,20 @@ impl Cache {
             primary: primary.map(Path::to_path_buf),
             secondary: secondary.map(Path::to_path_buf),
         };
+        // A retained admission was read between two revision checks when it
+        // was prepared, and returning it reads no source bytes. Every Run asks
+        // again for each bank the native sound owner holds (four in a battle),
+        // so checking the image here put two canonicalize + metadata round
+        // trips per bank on every battle Run. A miss still checks before and
+        // after its read.
+        if let Some(bank) = self.banks.get(&key) {
+            return Ok(Some(bank.clone()));
+        }
         let revision = source.revision()?;
         if self.revision.as_ref().is_some_and(|old| old != &revision) {
             return Err(invalid("native sound source changed after preparation"));
         }
         self.revision = Some(revision.clone());
-        if let Some(bank) = self.banks.get(&key) {
-            source.validate_revision(&revision)?;
-            return Ok(Some(bank.clone()));
-        }
         let original = match slot {
             0 => Some(read_disk(source, DiskIndex(seqw::KEEP_SE_DISK))?),
             8 => match seqw::map_bank(source, alias, SOUND_BANK_LIMIT)? {

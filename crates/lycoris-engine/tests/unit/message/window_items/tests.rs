@@ -48,3 +48,39 @@ fn original_usa_cursor_ring_and_scroll_boundaries() {
     assert_eq!(child.selected_row, 0);
     assert_eq!(child.visible_window(7), 0..7);
 }
+
+#[test]
+fn usa_l2_r2_page_keeps_row_then_ends_then_wraps_on_fresh_press() {
+    // OnScrollPageNext31D0B0 / OnScrollPagePrev31D3A0, page size 8.
+    let mut child = CampItemsChild {
+        tab: ItemTab::All,
+        selected_row: 2,
+        first_visible_row: 0,
+        special_bank: false,
+        phase: ItemsPhase::Active,
+    };
+    let at = |c: &CampItemsChild| (c.first_visible_row, c.selected_row);
+    assert!(child.page(true, 20, true));
+    assert_eq!(at(&child), (8, 10));
+    assert!(child.page(true, 20, true));
+    assert_eq!(at(&child), (12, 14), "the last top is count-8");
+    assert!(child.page(true, 20, true));
+    assert_eq!(at(&child), (12, 19), "last page first moves to the end");
+    assert!(!child.page(true, 20, false), "a held repeat never wraps");
+    assert!(child.page(true, 20, true));
+    assert_eq!(at(&child), (0, 0));
+    assert!(child.page(false, 20, true));
+    assert_eq!(at(&child), (12, 19), "PagePrev at row0 wraps to the end");
+    assert!(child.page(false, 20, true));
+    assert_eq!(at(&child), (4, 11));
+    assert!(child.page(false, 20, true));
+    assert_eq!(at(&child), (0, 7));
+    assert!(child.page(false, 20, true));
+    assert_eq!(at(&child), (0, 0));
+    // A single page only moves the cursor to its ends.
+    assert!(child.page(true, 5, true));
+    assert_eq!(at(&child), (0, 4));
+    assert!(!child.page(false, 0, true));
+    child.phase = ItemsPhase::Returning;
+    assert!(!child.page(false, 5, true));
+}

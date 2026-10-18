@@ -79,8 +79,7 @@ impl<'a, 'data> BoundRenderer<'a, 'data> {
         )?;
         let node = tree.nodes.get(source.node).ok_or_else(invalid)?;
         if node.data.len() < 0x90
-            || !matches!(node.category(), 0 | 2)
-            || node.node_type() != 1
+            || !node.is_mesh()
             || node.shadow_flags()? != 0
             || node.suppresses_spf_attach()?
         {
@@ -161,10 +160,7 @@ pub fn prepare<'a>(
             .map(|value| value.map(|matrix| matrix.world))
             .collect();
         for (index, node) in tree.nodes.iter().enumerate() {
-            if !matches!(node.category(), 0 | 2)
-                || node.node_type() != 1
-                || node.suppresses_spf_attach()?
-            {
+            if !node.is_mesh() || node.suppresses_spf_attach()? {
                 continue;
             }
             let segment_index = node

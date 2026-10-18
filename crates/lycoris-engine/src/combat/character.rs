@@ -411,11 +411,14 @@ impl BattleCharacter {
                     self.attack_started_at = self.clock;
                     self.attack_serial = self.attack_serial.saturating_add(1);
                     if let Some(i) = self.investigator.as_mut() {
-                        i.finish.used_attacks |= if special {
-                            1 << 4
+                        // ChangeStatus USA 0x396F70..0x396FAC: a special
+                        // (+0x29D != 0) sets byte0 0x10; only a normal
+                        // attack sets word+8 bit `+0x284`.
+                        if special {
+                            i.finish.flags |= 0x10;
                         } else {
-                            1u32.wrapping_shl(u32::from(index))
-                        };
+                            i.finish.used_attacks |= 1u32.wrapping_shl(u32::from(index));
+                        }
                     }
                 }
                 ActionEffect::AttackFinished { special } => {

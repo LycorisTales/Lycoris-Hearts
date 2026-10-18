@@ -197,6 +197,12 @@ impl FriendDictionaryWindow {
     }
 
     pub fn run(&mut self, sync: f32, input: Option<WindowInput>) {
+        self.run_with_pad(sync, input, (0, 0));
+    }
+
+    /// `pad` is the cursor's (new-press, repeat) pair; L2/R2 page from it
+    /// because the session's tab input is L1/R1 (ChangeSort) here.
+    pub fn run_with_pad(&mut self, sync: f32, input: Option<WindowInput>, pad: (u16, u16)) {
         if self.suspended {
             return;
         }
@@ -242,7 +248,7 @@ impl FriendDictionaryWindow {
             DictionaryPhase::List => {
                 self.idle_runs = self.idle_runs.saturating_add(1);
                 if self.accepting_input() {
-                    self.run_list(input);
+                    self.run_list(input, pad);
                 }
             }
             DictionaryPhase::Detail | DictionaryPhase::Complete => {
@@ -260,52 +266,83 @@ impl FriendDictionaryWindow {
         }
     }
 
-    fn run_list(&mut self, input: Option<WindowInput>) {
+    fn run_list(&mut self, input: Option<WindowInput>, (pressed, repeated): (u16, u16)) {
         if self.cursor_from.is_some() && f32::from_bits(self.cursor_move_bits) < CURSOR_MOVE_FRAMES
         {
             return;
         }
-        match input {
+        // CDictionaryListWindow::OnPush USA3A9390 is an else-if chain on the
+        // new press: Cross 3A9400, L1/R1 3A9578 (ChangeSort, WinMove) and
+        // Circle 3A95B8 return before the fits guard 3A95F8 and L2/R2
+        // 3A9608/3A9648. Past ten rows SetCursorPoints binds the ICampScroll
+        // (3A9810) and CCampCursor::Run pages on the repeat word after OnPush
+        // (31F1A0/31F238), unless Cross held the cursor (+470, the completion
+        // entry) or Cross/Circle stopped the window (SetWorking(false)). A
+        // warning Cross and the sort (ChangeSort 3AB010 keeps the cursor
+        // point) keep the page. A long list's Up/Down at a scroll edge come
+        // first (31F050..31F198).
+        use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
+        let bound = self.rows.len() > VISIBLE_ROWS;
+        let slot = self.cursor.saturating_sub(self.first);
+        let page = if scroll_edge(bound, input, slot, VISIBLE_ROWS) {
+            None
+        } else {
+            shoulder_page_bound(bound, pressed, repeated)
+        };
+        let (pushed, kept) = match input {
+            // A page takes the Run's directions (31EF78, 31F1C8).
+            Some(WindowInput::Up | WindowInput::Down) if page.is_some() => (false, true),
             Some(WindowInput::Up) => {
                 if self.move_cursor(false) {
                     self.pending_sounds.push(FriendDictionarySound::Cursor);
                 }
+                (false, true)
             }
             Some(WindowInput::Down) => {
                 if self.move_cursor(true) {
                     self.pending_sounds.push(FriendDictionarySound::Cursor);
                 }
+                (false, true)
             }
             Some(WindowInput::PreviousTab | WindowInput::NextTab) => {
                 self.sort_mode ^= 1;
                 self.rebuild_rows();
                 self.clock_bits = 0.0f32.to_bits();
                 self.pending_sounds.push(FriendDictionarySound::WindowMove);
+                (true, true)
             }
-            Some(WindowInput::Confirm) => {
-                let Some(row) = self.rows.get(self.cursor).copied() else {
-                    return;
-                };
-                match row.state {
-                    0 => self.pending_sounds.push(FriendDictionarySound::Warning),
-                    0xfe => {
-                        self.pending_sounds.push(FriendDictionarySound::Decide);
-                        self.selected_character = None;
-                        self.change_view(DictionaryPhase::Complete);
-                    }
-                    _ => {
-                        self.pending_sounds.push(FriendDictionarySound::Decide);
-                        self.selected_character = Some(row.character);
-
-                        self.change_view(DictionaryPhase::Detail);
-                    }
+            Some(WindowInput::Confirm) => match self.rows.get(self.cursor).copied() {
+                None => (true, true),
+                Some(row) if row.state == 0 => {
+                    self.pending_sounds.push(FriendDictionarySound::Warning);
+                    (true, true)
                 }
-            }
+                Some(row) if row.state == 0xfe => {
+                    self.pending_sounds.push(FriendDictionarySound::Decide);
+                    self.selected_character = None;
+                    self.change_view(DictionaryPhase::Complete);
+                    (true, false)
+                }
+                Some(row) => {
+                    self.pending_sounds.push(FriendDictionarySound::Decide);
+                    self.selected_character = Some(row.character);
+                    self.change_view(DictionaryPhase::Detail);
+                    (true, false)
+                }
+            },
             Some(WindowInput::Cancel) => {
                 self.pending_sounds.push(FriendDictionarySound::Cancel);
                 self.begin_exit();
+                (true, false)
             }
-            None => {}
+            None => (false, true),
+        };
+        // Pages answer with the list's cursor sound (+14, 3A9670).
+        if let Some((next, fresh)) = page
+            && page_survives(bound, pushed, kept)
+            && self.page(next, fresh)
+        {
+            self.pending_sounds.push(FriendDictionarySound::Cursor);
         }
     }
 
@@ -370,6 +407,30 @@ impl FriendDictionaryWindow {
         }
         self.keep_cursor_visible();
         self.cursor != origin
+    }
+
+    /// The list's L2/R2 (OnPush 3A9608/3A9648, or CCampCursor's ICampScroll
+    /// for more than ten rows): shared 31D3A0/31D0B0 paging. A changed slot
+    /// is a cursor MoveTo (6 frames); a kept slot only redraws the page.
+    fn page(&mut self, next: bool, fresh: bool) -> bool {
+        let Some((first, cursor)) = super::list_navigation::scroll_page(
+            self.first,
+            self.cursor,
+            self.rows.len(),
+            VISIBLE_ROWS,
+            next,
+            fresh,
+        ) else {
+            return false;
+        };
+        let slot = self.cursor.saturating_sub(self.first).min(VISIBLE_ROWS - 1);
+        self.first = first;
+        self.cursor = cursor;
+        if cursor - first != slot {
+            self.cursor_from = Some(slot as u8);
+            self.cursor_move_bits = 0.0f32.to_bits();
+        }
+        true
     }
 
     fn move_cursor(&mut self, forward: bool) -> bool {

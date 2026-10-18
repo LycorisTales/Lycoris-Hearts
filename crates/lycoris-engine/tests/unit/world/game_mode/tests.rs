@@ -444,3 +444,26 @@ fn refused_requests_leave_state_untouched() {
     );
     assert_eq!(mode, GameMode::default());
 }
+
+#[test]
+fn castle_floor_steps_skip_zero_wrap_on_press_and_stop_on_repeat() {
+    let mut map = MapCamp::new(0);
+    map.floor = 1;
+    assert!(map.step_floor(false, true));
+    assert_eq!(map.floor, -1, "floor 0 does not exist");
+    assert!(map.step_floor(false, false));
+    assert_eq!(map.floor, -2);
+    assert!(
+        !map.step_floor(false, false),
+        "a repeat stops at the bottom"
+    );
+    assert_eq!(map.floor, -2);
+    assert!(map.step_floor(false, true), "a fresh press wraps");
+    assert_eq!(map.floor, 6);
+    assert!(!map.step_floor(true, false), "a repeat stops at the top");
+    assert!(map.step_floor(true, true));
+    assert_eq!(map.floor, -2);
+    assert!(map.step_floor(true, true));
+    assert!(map.step_floor(true, true));
+    assert_eq!(map.floor, 1, "-1 steps past 0 to 1");
+}

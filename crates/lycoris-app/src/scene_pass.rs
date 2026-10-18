@@ -3230,6 +3230,14 @@ impl ScenePass {
         })
     }
 
+    /// Whether [`Self::replace_scene_content`] can keep this scene's multipass
+    /// targets. A layout that adds or drops one needs a freshly built scene.
+    pub fn multipass_layout_matches(&self, packages: &[ScenePackage<'_>]) -> io::Result<bool> {
+        let incoming = multipass_sources(packages)?.sources;
+        let retained: Vec<_> = self.multipass.iter().map(|target| target.source).collect();
+        Ok(incoming == retained)
+    }
+
     /// Replace a layout transactionally, retaining compatible GPU resources.
     /// The caller must pin package bytes until replacement succeeds.
     pub fn replace_scene_content(
@@ -6879,8 +6887,10 @@ struct PackageBuild {
     /// [`ScenePackage::bustup`] as this build last saw it: the second camera's
     /// whole parameter set for a portrait package, `None` for a scene one.
     bustup: Option<BustupDraw>,
-
-    bustup_node: Option<[f32; 3]>,
+    /// The clone's posed `BustupBase` world matrix (or its root's), whole:
+    /// the portrait camera hangs off this node (USA 002EEB64), so it inherits
+    /// the node's rotation as well as its translation.
+    bustup_node: Option<lycoris_assets::skin::MatrixRows>,
     /// The material-library identity this package's slots resolve under. It is
     /// minted once, at build: re-registering would mint a second identity and
     /// decode every image again.
@@ -9189,7 +9199,7 @@ fn write_posed_content(
                     name.split(|byte| *byte == 0).next()
                         == Some(lycoris_engine::message::bustup::CAMERA_NODE)
                 })
-                && let Some(world) = node_world.get(&(tree_segment, node_index))
+                && let Some(world) = node_matrix.get(&(tree_segment, node_index))
             {
                 build.bustup_node = Some(*world);
             }
@@ -9220,7 +9230,8 @@ fn write_posed_content(
         );
     }
     if package.bustup.is_some() && build.bustup_node.is_none() {
-        build.bustup_node = Some([root.world[0][3], root.world[1][3], root.world[2][3]]);
+        // SetDefaultCloneParam falls back to clone+0x5C (USA 002F0368).
+        build.bustup_node = Some(root.world);
     }
 
     let mut object_states: Vec<Option<materials::ObjectLightState>> = Vec::new();
@@ -10920,11 +10931,22 @@ fn bustup_camera(
     let Some(draw) = build.bustup else {
         return Ok(None);
     };
-    let node = build.bustup_node.unwrap_or([0.0; 3]);
-    Ok(Some((bustup_game_camera(&draw, node)?, draw)))
+    let node = build.bustup_node.unwrap_or([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    Ok(Some((bustup_game_camera(&draw, &node)?, draw)))
 }
 
-pub fn bustup_game_camera(draw: &BustupDraw, node: [f32; 3]) -> io::Result<GameCamera> {
+/// `node` is the anchor's whole world matrix: SetCameraPosition parents the
+/// slot's hierarchical object to it (`+0x208`, USA 002EEB64), so a posed
+/// anchor rotation turns the camera with it.
+pub fn bustup_game_camera(
+    draw: &BustupDraw,
+    node: &lycoris_assets::skin::MatrixRows,
+) -> io::Result<GameCamera> {
     let (width, height) = lycoris_engine::message::bustup::DISPLAY_BUFFER;
     let configured =
         lycoris_engine::message::bustup::BustupCamera::configure(width, height, draw.widescreen);
@@ -10951,12 +10973,39 @@ pub fn bustup_game_camera(draw: &BustupDraw, node: [f32; 3]) -> io::Result<GameC
         depth_3d0: configured.gs_z_max as f32,
     };
 
-    let world = [
-        [-1.0, 0.0, 0.0, node[0]],
-        [0.0, 1.0, 0.0, node[1] - draw.offset[1]],
-        [0.0, 0.0, -1.0, node[2] + draw.offset[2]],
-        [0.0, 0.0, 0.0, 1.0],
-    ];
+    // Hierarchical object at (0, -offset.y, 0) in the anchor's frame (USA
+    // 002EEB78), turned by the offset record's rotation (SetPosture 002EEB8C ->
+    // CQuaternion::Euler 1EA830); camera at (0, 0, offset.z) in that object's
+    // (002EEB44), with the constructor's yaw pi (002EF30C, camera+0x208 at
+    // 002EF318). GetCharaOffset 002EF5F8 zeroes the rotation unless +0x10 bit 4
+    // (variant bit 6) is set; slot 1 negates its y (002EEB00..002EEB14).
+    let [x, y, z] = draw.rotation;
+    let rotation = if draw.slot == 1 {
+        [x, -y, z]
+    } else {
+        [x, y, z]
+    };
+    let posture = if rotation == [0.0; 3] {
+        [0.0, 0.0, 0.0, 1.0]
+    } else {
+        lycoris_engine::particles::frame::euler_quaternion(rotation)?
+    };
+    let hierarchical = lycoris_assets::transform::multiply_rows(
+        node,
+        &lycoris_assets::transform::quaternion_translation_rows(
+            posture,
+            [0.0, -draw.offset[1], 0.0],
+        ),
+    );
+    let world = lycoris_assets::transform::multiply_rows(
+        &hierarchical,
+        &[
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0, draw.offset[2]],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+    );
     GameCamera::new(&state, placement, &world)
 }
 

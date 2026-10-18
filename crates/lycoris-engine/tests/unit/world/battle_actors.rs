@@ -346,6 +346,28 @@ fn cached_standard_parameter_restores_status_and_selected_inactive_messages() ->
     Ok(())
 }
 
+#[test]
+fn prayer_bypass_redirects_the_action_cast_script() {
+    use crate::combat::action::{ActionSource, AttackProperties};
+    // Flora (59): set14 Purified Rain runs script10; set34 Light of Life script11.
+    let props = |script| AttackProperties {
+        class: 7,
+        target_filter: 0,
+        script,
+    };
+    let cast = |plugin: &BattlePlugins| plugin.action_catalog().attack_properties(14);
+    let mut plugin = BattlePlugins::default();
+    plugin.catalog.attacks.insert(14, props(10));
+    plugin.catalog.attacks.insert(34, props(11));
+    plugin.attack_bypass = [14, 34];
+    assert_eq!(cast(&plugin), Some(props(10)));
+    plugin.ids[3] = 0x401;
+    assert_eq!(cast(&plugin), Some(props(11)));
+    // DoPray(14) stores (0, 14): motion 14 reads its own set again.
+    plugin.attack_bypass = [0, 14];
+    assert_eq!(cast(&plugin), Some(props(10)));
+}
+
 struct PendingBattleModel {
     available_model: u16,
     model_requests: Vec<u16>,
@@ -2997,5 +3019,32 @@ fn scripted_action_blocks_banter_and_standard_retains_command_only_mode() -> io:
     world.battle_request_conversation(&mut NoAssets, None, actor, 0xc8)?;
     assert_eq!(world.battle.conversation.requests().len(), 1);
     assert_eq!(world.battle.conversation.requests()[0].id, 1);
+    Ok(())
+}
+
+#[test]
+fn volty_break_investigator_flags_are_native_masks() -> io::Result<()> {
+    use crate::combat::runtime::{BattleEffect, BattleId};
+    // State_VoltyBreakStart: user byte0 |= 0x08 (USA 0x3CF63C), its target
+    // |= 0x20 (0x3CF678). Finish code 0x11 (training "Release Volty Blast")
+    // reads 0x08; the indices must not set took-damage/missed bits 0..2.
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let user = shell(&mut world, 1)?;
+    let target = shell(&mut world, 1139)?;
+    for (actor, bit, mask) in [(user, 3, 0x08), (target, 5, 0x20)] {
+        world
+            .battle
+            .character_mut(actor)
+            .unwrap()
+            .investigator_mut();
+        let character = BattleId::from(world.battle.character(actor).unwrap().order);
+        world.battle_character_lifecycle_effect(
+            &mut NoAssets,
+            None,
+            &BattleEffect::InvestigatorFlag { character, bit },
+        )?;
+        let investigator = world.battle.character(actor).unwrap().investigator;
+        assert_eq!(investigator.unwrap().finish.flags, mask);
+    }
     Ok(())
 }

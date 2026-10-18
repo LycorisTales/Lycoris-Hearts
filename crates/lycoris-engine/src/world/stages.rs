@@ -122,6 +122,14 @@ impl World {
         self.collect_stage_actors(only);
         let ids = std::mem::take(&mut self.stage_ids);
         for id in &ids {
+            // Rotate Run 29F27C: BodySlopeProcess precedes BodyRotateProcess.
+            if let Some(actor) = self.actors.get_mut(*id) {
+                let words = actor.floor.battle.payload;
+                let land = actor
+                    .collision_present
+                    .then(|| (words[0], [8, 9, 10].map(|word| f32::from_bits(words[word]))));
+                actor.rotate.body_slope(land, sync);
+            }
             let resolved = self.resolve_rotate_target(*id);
 
             let movement_angle_limit = self.actors.get(*id).and_then(|actor| {
@@ -210,6 +218,34 @@ impl World {
             crate::movement::RotateCapture::Posture(posture) => Some(*posture),
             // The asset-bearing capture stage publishes its actual node first.
             crate::movement::RotateCapture::Node { .. } => None,
+            // BodyRotateProcess 29EC60..29EDC0: Character+0x10, through the
+            // handler when it is local, without the disabled lanes; a differ
+            // under 0.1 squared keeps the previous target.
+            crate::movement::RotateCapture::Differ {
+                character,
+                variant,
+                lanes,
+            } => {
+                let target = self.actors.get(self.actors.find(*character, *variant)?)?;
+                let mut differ = super::movement_connect::connect_incoming_differ(target);
+                if lanes & 1 == 0 {
+                    differ[1] = 0.0;
+                }
+                if lanes & 2 == 0 {
+                    differ[0] = 0.0;
+                }
+                let square =
+                    (differ[0] * differ[0] + differ[1] * differ[1]) + differ[2] * differ[2];
+                if square < 0.1 {
+                    return None;
+                }
+                let (pitch, yaw) = crate::movement::look_at([0.0; 3], differ);
+                Some(Posture {
+                    pitch,
+                    yaw,
+                    roll: 0.0,
+                })
+            }
         }
     }
 
@@ -614,10 +650,8 @@ impl World {
                         Some(target) => match self.actor_node_matrix(assets, target, &name)? {
                             Some(matrix) => Some(matrix),
 
-                            None => self
-                                .actors
-                                .get(target)
-                                .map(|entry| entry.placement.matrix()),
+                            // Capture_sub 291588: the handler's +0x90.
+                            None => self.actors.get(target).map(|entry| entry.world_matrix()),
                         },
                     }
                 }
@@ -945,11 +979,12 @@ impl World {
                 world_position: actor.placement.position.as_array(),
 
                 // Battle2 2A00EC..2A01D0 transforms local differ before
-                // adding it to the world root, independently of Field state.
+                // adding it to the world root, independently of Field state,
+                // through the handler's +0x90 (2A0118), body slope included.
                 differ: if self.field_active || battle {
                     actor
                         .animation
-                        .world_root_delta_in_frame(&actor.placement.matrix())
+                        .world_root_delta_in_frame(&actor.world_matrix())
                 } else {
                     actor.animation.root_delta
                 },
@@ -964,6 +999,10 @@ impl World {
                 candidates: &frame.candidates,
 
                 resolve: actor.floor.attribute & 0x100 != 0,
+                enrolled: frame
+                    .candidates
+                    .iter()
+                    .any(|row| row.slot == usize::from(id.index)),
             };
             let follow = actor.floor.landscape_follow;
             let landscape_selector = (actor.floor.attribute >> 12) & 0xf;
@@ -1046,11 +1085,7 @@ impl World {
                     outcome.differ[2] * reciprocal,
                     0.0,
                 ];
-                actor.floor.previous_posture = crate::dynamics::root_quaternion([
-                    actor.placement.posture.pitch,
-                    actor.placement.posture.yaw,
-                    actor.placement.posture.roll,
-                ]);
+                actor.floor.previous_posture = actor.world_quaternion();
             }
 
             // Battle2 2A0E48 calls SetCharaDifferFromWorldPos(...,1).
@@ -1197,11 +1232,12 @@ impl World {
             let Some(actor) = self.actors.get_mut(id) else {
                 continue;
             };
+            // The rig hangs under the handler, whose +0x90 carries the slope.
+            let root = actor.world_matrix();
             let Actor {
                 dynamics,
                 animation,
                 auto_rate,
-                placement,
                 overrides,
                 dynamics_overrides,
                 dynamics_applied,
@@ -1240,14 +1276,6 @@ impl World {
 
             rig.apply_blend_controls(&animation.pose);
             rig.apply_friction_controls(&animation.pose);
-            let root = crate::dynamics::root_matrix(
-                [
-                    placement.posture.pitch,
-                    placement.posture.yaw,
-                    placement.posture.roll,
-                ],
-                placement.position.as_array(),
-            );
 
             let locked = rig.locked_root_for_track(animation.root_track());
             {

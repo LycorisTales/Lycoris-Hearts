@@ -477,72 +477,117 @@ impl World {
         if !list.accepts_input() {
             return Ok(());
         }
-        let mut sound = None;
+        let mut sounds = Vec::new();
         if list.detail_bits.is_some() {
-            if pressed & (pad::CIRCLE | pad::SQUARE) != 0 {
+            // CCampOrderListWindow::OnPush USA3FB908: any new press but R3
+            // closes the detail; it plays OK unless only directions or
+            // Triangle were pressed (& 0xEF0F, 3FB954).
+            if pressed & !pad::R3 != 0 {
                 list.detail_bits = None;
                 list.detail_exit_bits = Some(0);
-                sound = Some(CampSound::Cancel);
-            }
-        } else if pressed & pad::CIRCLE != 0 {
-            list.exit_bits = Some(0);
-            sound = Some(CampSound::Cancel);
-        } else if list.skills && pressed & pad::CROSS != 0 {
-            if let Some(id) = list.id() {
-                match self.equip_camp_skill(interpreter, id) {
-                    Ok(()) => {
-                        list.exit_bits = Some(0);
-                        sound = Some(CampSound::Ok);
-                    }
-                    Err(error) => {
-                        self.accuracy_limitation(
-                            crate::accuracy::UnsupportedBehavior::new(
-                                "FL02",
-                                format!("Camp skill change: {error}"),
-                                self.tick,
-                            ),
-                            "retain the previous skill, effects and progress; leave the skill menu open",
-                        )?;
-                        sound = Some(CampSound::Warning);
-                    }
+                if pressed & 0xef0f != 0 {
+                    sounds.push(CampSound::Ok);
                 }
-            } else {
-                sound = Some(CampSound::Warning);
             }
-        } else if !list.skills && pressed & pad::SQUARE != 0 && list.id().is_some() {
-            list.detail_bits = Some(0);
-            sound = Some(CampSound::Ok);
-        } else if !list.skills && pressed & (pad::L1 | pad::R1) != 0 {
-            let clock = list.clock_bits;
-            list = PersonalList::new(false, 1 - list.page, &interpreter.flags);
-            list.clock_bits = clock;
-            list.page_bits = Some(0);
-            sound = Some(CampSound::WinMove);
         } else {
+            // CCampSkillListWindow::OnPush USA3FA780 (Cross 3FA7A0, Circle
+            // 3FA810) and CCampOrderListWindow::OnPush 3FB4E0 (Circle 3FB634,
+            // Square 3FB6A8, L1/R1 3FB7E8) are else-if chains on the new
+            // press that return before their fits guards (3FA848, 3FB878)
+            // and L2/R2 (3FA858/3FA898, 3FB884/3FB8C8). SetCursorPoints binds
+            // the ICampScroll from eight skills (3FAA1C) or nine commands
+            // (3FBB7C), and CCampCursor::Run 31F1A0/31F238 then pages on the
+            // repeat word (`directions`) after OnPush unless it stopped the
+            // window or rebuilt the points. A warning Cross keeps the page.
+            let bound = list.count >= if list.skills { 8 } else { 9 };
+            let slot = list.selected.saturating_sub(list.top);
+            // 31F050/31F0F8: Up at the top point and Down at the bottom point
+            // scroll a row before L2/R2.
+            let edge = bound
+                && (directions & pad::UP != 0 && slot == 0
+                    || directions & pad::DOWN != 0 && slot == 7);
+            let page = if edge {
+                None
+            } else {
+                crate::message::list_navigation::shoulder_page_bound(bound, pressed, directions)
+            };
+            let (pushed, kept) = if list.skills && pressed & pad::CROSS != 0 {
+                if let Some(id) = list.id() {
+                    match self.equip_camp_skill(interpreter, id) {
+                        Ok(()) => {
+                            list.exit_bits = Some(0);
+                            sounds.push(CampSound::Ok);
+                            (true, false)
+                        }
+                        Err(error) => {
+                            self.accuracy_limitation(
+                                crate::accuracy::UnsupportedBehavior::new(
+                                    "FL02",
+                                    format!("Camp skill change: {error}"),
+                                    self.tick,
+                                ),
+                                "retain the previous skill, effects and progress; leave the skill menu open",
+                            )?;
+                            sounds.push(CampSound::Warning);
+                            (true, true)
+                        }
+                    }
+                } else {
+                    sounds.push(CampSound::Warning);
+                    (true, true)
+                }
+            } else if pressed & pad::CIRCLE != 0 {
+                list.exit_bits = Some(0);
+                sounds.push(CampSound::Cancel);
+                (true, false)
+            } else if !list.skills && pressed & pad::SQUARE != 0 {
+                // An empty entry returns silently (3FB6A8). The detail draws
+                // the selected command, so it stops the page here.
+                if list.id().is_some() {
+                    list.detail_bits = Some(0);
+                    sounds.push(CampSound::Ok);
+                    (true, false)
+                } else {
+                    (true, true)
+                }
+            } else if !list.skills && pressed & (pad::L1 | pad::R1) != 0 {
+                let clock = list.clock_bits;
+                list = PersonalList::new(false, 1 - list.page, &interpreter.flags);
+                list.clock_bits = clock;
+                list.page_bits = Some(0);
+                sounds.push(CampSound::WinMove);
+                (true, false)
+            } else {
+                (false, true)
+            };
             // The native cursor-stop navigation is shared with equipment.
             let mut cursor = super::camp_equipment::PersonalEquipment::navigation(
                 list.count,
                 list.selected,
                 list.top,
             );
-            let moved = if directions & pad::DOWN != 0 {
-                cursor.move_row(true, fresh & pad::DOWN != 0)
+            let moved = if let Some((next, new_press)) = page {
+                // A page takes the Run's directions (31EF78, 31F1C8).
+                crate::message::list_navigation::page_survives(bound, pushed, kept)
+                    && cursor.page(next, new_press)
+            } else if pushed {
+                false
             } else if directions & pad::UP != 0 {
                 cursor.move_row(false, fresh & pad::UP != 0)
-            } else if pressed & pad::R2 != 0 {
-                cursor.page(true, true)
-            } else if pressed & pad::L2 != 0 {
-                cursor.page(false, true)
+            } else if directions & pad::DOWN != 0 {
+                cursor.move_row(true, fresh & pad::DOWN != 0)
             } else {
                 false
             };
             if moved {
+                if (list.selected, list.top) != (cursor.selected, cursor.top) {
+                    list.move_bits = 6f32.to_bits();
+                }
                 list.selected = cursor.selected;
                 list.top = cursor.top;
                 list.scroll = cursor.scroll;
-                list.move_bits = 6f32.to_bits();
                 self.refresh_camp_skill_preview(interpreter, &mut list)?;
-                sound = Some(CampSound::Cursor);
+                sounds.push(CampSound::Cursor);
             }
         }
         let personal = self
@@ -559,7 +604,7 @@ impl World {
             personal.command_scroll = list.top;
         }
         personal.list = Some(list);
-        if let Some(sound) = sound {
+        for sound in sounds {
             self.play_camp_sound(sound);
         }
         Ok(())

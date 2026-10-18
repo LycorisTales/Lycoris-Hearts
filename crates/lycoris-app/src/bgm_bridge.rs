@@ -9,7 +9,8 @@ use lycoris_audio::playback_service::{
     BgmConsumerCut, BgmDeliveryDisposition, BgmDeliveryReceipt, SessionPublicationSender,
 };
 use lycoris_engine::bgm_service::{
-    BgmBarrierKind, BgmBatchAck, BgmBatchDisposition, BgmCommittedBatch, BgmServicePort,
+    BgmBarrierKind, BgmBatchAck, BgmBatchDisposition, BgmCommittedBatch, BgmDeliveryRebind,
+    BgmServicePort,
 };
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::{
@@ -393,8 +394,16 @@ struct DeliveryState {
     pending: Option<PendingDelivery>,
     detached: Option<String>,
     detach_completion: Option<Receiver<io::Result<()>>>,
+    /// The consumer's answer to a newer delivery epoch; until it arrives the
+    /// new epoch's batches stay in the engine outbox.
+    rebind_completion: Option<Receiver<io::Result<()>>>,
+    /// A refused rebind is retried after this instant.
+    rebind_after: Option<Instant>,
     reconstructing: bool,
 }
+
+/// Back-off after the consumer refused a rebind (for example a stopped worker).
+const REBIND_RETRY: Duration = Duration::from_secs(1);
 
 /// Shared by the host driver and the simulation's ordinary publication fence.
 /// This owns only delivery receipts; the port remains the native work authority.
@@ -491,6 +500,41 @@ impl BgmBridge {
             delivery.detach_completion = Some(audio.detach_bgm_delivery(attachment, cut)?);
         }
         Ok(())
+    }
+
+    /// The contract's explicit rebind after a physical delivery overrun. Once
+    /// the detach is acknowledged, `epoch` moves the engine's music owner to
+    /// its next delivery epoch (`PlaybackSession::rebind_bgm_delivery`) and the
+    /// consumer resumes at that cut. The delivery lock is held across the
+    /// switch, so no batch of the new epoch can be discarded as detached.
+    /// Returns whether a rebind was sent.
+    pub(crate) fn rebind_with(
+        &self,
+        epoch: impl FnOnce() -> io::Result<Option<(u64, BgmDeliveryRebind)>>,
+    ) -> io::Result<bool> {
+        let mut delivery = self
+            .delivery
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (Some(audio), Some(_)) = (&self.audio, &self.sender) else {
+            return Ok(false);
+        };
+        if delivery.detached.is_none()
+            || delivery.detach_completion.is_some()
+            || delivery.rebind_completion.is_some()
+            || delivery.reconstructing
+            || delivery
+                .rebind_after
+                .is_some_and(|after| Instant::now() < after)
+        {
+            return Ok(false);
+        }
+        let Some((attachment, cut)) = epoch()? else {
+            return Ok(false);
+        };
+        delivery.pending = None;
+        delivery.rebind_completion = Some(audio.rebind_bgm_delivery(attachment, cut)?);
+        Ok(true)
     }
 
     pub(crate) fn consumer_cut(&self) -> io::Result<BgmConsumerCut> {
@@ -644,6 +688,24 @@ impl BgmBridge {
                         eprintln!("native BGM physical detach was not acknowledged: {result:?}");
                     }
                     delivery.detach_completion = None;
+                }
+            }
+        }
+        if let Some(completion) = &delivery.rebind_completion {
+            match completion.try_recv() {
+                // The new epoch's batches wait in the engine outbox.
+                Err(TryRecvError::Empty) => return Ok(()),
+                Ok(Ok(())) => {
+                    delivery.rebind_completion = None;
+                    delivery.rebind_after = None;
+                    if let Some(reason) = delivery.detached.take() {
+                        eprintln!("native BGM physical delivery reattached after: {reason}");
+                    }
+                }
+                result => {
+                    delivery.rebind_completion = None;
+                    delivery.rebind_after = Some(Instant::now() + REBIND_RETRY);
+                    eprintln!("native BGM physical rebind was refused: {result:?}");
                 }
             }
         }

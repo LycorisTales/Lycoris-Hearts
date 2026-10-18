@@ -80,6 +80,45 @@ fn a_request_for_a_rendered_tick_is_reported_late_and_kept() -> io::Result<()> {
 }
 
 #[test]
+fn handed_out_requests_and_old_late_reports_are_released() -> io::Result<()> {
+    let mut schedule = SeSchedule::try_new(48_000, ENGINE_TICK_RATE, 1)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    // A long session: two requests per tick, submitted two ticks ahead.
+    for tick in 0..20_000u64 {
+        assert!(schedule.submit(play(tick + 2, 1, 0)).is_none());
+        assert!(schedule.submit(play(tick + 2, 2, 1)).is_none());
+        let due: Vec<(u64, usize)> = schedule
+            .due(tick)
+            .iter()
+            .map(|entry| (entry.tick, entry.order))
+            .collect();
+        let expected = if tick >= 2 {
+            vec![(tick, 0), (tick, 1)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(due, expected);
+    }
+    // Only what is still pending, plus the tick just handed out, is held.
+    assert_eq!(schedule.pending().len(), 4);
+    assert!(schedule.queue.len() <= 6, "{}", schedule.queue.len());
+    // Every late request is still reported and played; the inspection list
+    // keeps a bounded window of the newest reports.
+    for order in 0..5_000 {
+        let late = schedule.submit(play(10, 3, order));
+        assert_eq!(late.map(|late| late.behind), Some(19_989));
+    }
+    assert!(schedule.late().len() > LATE_REPORTS_KEPT);
+    assert!(schedule.late().len() <= 2 * LATE_REPORTS_KEPT);
+    assert_eq!(
+        schedule.late().last().map(|late| late.request.order),
+        Some(4_999)
+    );
+    assert_eq!(schedule.due(19_999).len(), 5_000);
+    Ok(())
+}
+
+#[test]
 fn only_play_and_stop_are_rendered_here() -> io::Result<()> {
     assert!(
         AudioRequest::StopSe {

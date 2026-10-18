@@ -3,6 +3,7 @@ use lycoris_formats::{chain::Segment, fis, fps, palette_morph, texture};
 use std::{
     collections::BTreeMap,
     io,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -526,7 +527,9 @@ type SlotKey = (
 #[derive(Clone)]
 struct CameraScrollSurface {
     texture: wgpu::Texture,
-    pristine: fis::RgbaImage,
+    /// Read-only once stored; shared so [`MaterialLibrary::transaction`]'s
+    /// staged copy does not duplicate the image.
+    pristine: Arc<fis::RgbaImage>,
     scrolls: Vec<lycoris_assets::material_animation::ScrollAnimation>,
     counters: Vec<[i32; 2]>,
 }
@@ -561,7 +564,12 @@ pub struct MaterialLibrary {
     cache: BTreeMap<SlotKey, usize>,
     animated: BTreeMap<AnimatedKey, (lycoris_render::map_material::AnimatedBinding, usize)>,
 
-    palette_pixels: BTreeMap<usize, Vec<[u8; 4]>>,
+    /// Decoded texels per bind, compared against a fresh decode to reuse the
+    /// bind. Entries are only ever inserted, removed or compared, never
+    /// written in place, so they are shared: [`Self::transaction`] clones the
+    /// whole library for every animated plan it stages, and owned images made
+    /// that clone copy every decoded texture of the scene each time.
+    palette_pixels: BTreeMap<usize, Arc<Vec<[u8; 4]>>>,
     /// Camera-mode SetTag writes this binding's texels again for each active view.
     camera_scroll: std::cell::RefCell<BTreeMap<usize, CameraScrollSurface>>,
     /// The upload routine returns a bind index; this is its matching GPU image.
@@ -1185,7 +1193,7 @@ impl MaterialLibrary {
         if counters == surface.counters {
             return Ok(false);
         }
-        let mut image = surface.pristine.clone();
+        let mut image = fis::RgbaImage::clone(&surface.pristine);
         for scroll in &scrolls {
             lycoris_render::map_material::scroll_image(&mut image, scroll)?;
         }
@@ -1361,7 +1369,7 @@ impl MaterialLibrary {
                     && self
                         .palette_pixels
                         .get(index)
-                        .is_some_and(|pixels| *pixels == image.pixels)
+                        .is_some_and(|pixels| **pixels == image.pixels)
             })
         {
             let existing = *existing;
@@ -1398,7 +1406,8 @@ impl MaterialLibrary {
             self.palette_pixels.remove(retired);
             self.camera_scroll.borrow_mut().remove(retired);
         }
-        self.palette_pixels.insert(index, image.pixels.clone());
+        self.palette_pixels
+            .insert(index, Arc::new(image.pixels.clone()));
         if let Some(pristine) = pristine {
             let texture = self
                 .last_uploaded_texture
@@ -1409,7 +1418,7 @@ impl MaterialLibrary {
                 index,
                 CameraScrollSurface {
                     texture,
-                    pristine,
+                    pristine: Arc::new(pristine),
                     scrolls: animation.scrolls.clone(),
                     counters: animation
                         .scrolls
@@ -1575,7 +1584,7 @@ impl MaterialLibrary {
                     && self
                         .palette_pixels
                         .get(old_index)
-                        .is_some_and(|pixels| *pixels == image.pixels)
+                        .is_some_and(|pixels| **pixels == image.pixels)
                 {
                     self.remaining_pixels = before_remaining;
                     self.cache.remove(old_key);
@@ -1584,7 +1593,8 @@ impl MaterialLibrary {
                 }
                 let started = self.timing.map(|_| Instant::now());
                 let index = self.upload(device, queue, image, address)?;
-                self.palette_pixels.insert(index, image.pixels.clone());
+                self.palette_pixels
+                    .insert(index, Arc::new(image.pixels.clone()));
                 probe_cloud_material_upload(
                     owner,
                     segment_index,

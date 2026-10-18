@@ -51,6 +51,7 @@ pub(super) fn status_facts() -> CampPersonalPresentation {
             skill: 39,
             skill_rank: 5,
             skill_known: true,
+            face_variant: 0,
         },
     }
 }

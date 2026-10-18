@@ -422,3 +422,54 @@ fn an_unanswered_base_reports_the_operand_it_could_not_decide() -> std::io::Resu
     assert_eq!(outcome.result, outcome.invert);
     Ok(())
 }
+
+/// The census finds every condition carrier with the interpreter's decoders
+/// and keys each operand by the handler arm it selects.
+#[test]
+fn the_census_walks_every_condition_carrier() -> std::io::Result<()> {
+    use crate::common::{command, evd};
+    use lycoris_engine::condition_census::{
+        Carrier, ConditionForm, character_references, ownership, script_conditions,
+    };
+    let words = [
+        vec![0, 0],
+        // Command02 branch on inverted base 0x09, selector 1 orientation.
+        command(0x02, 0, &[0x8900_0000, 0x0500_0001, 0x9000_0002]),
+        // Command05 end-if on base 0x10 with an item from caller local 3.
+        command(0x05, 0x10, &[(9903 << 14) | 1, 0]),
+        // Command04 start with a base 0x06 stand-target condition, stand 1012.
+        command(0x04, 3, &[0x0600_0007, 0xf400_0001, 0x4000_0003]),
+        // Command0B stop without a condition.
+        command(0x0b, 3, &[7]),
+        command(0x00, 0, &[]),
+    ]
+    .concat();
+    let scan = script_conditions(&evd(&words))?;
+    assert_eq!(scan.stopped, None);
+    let carriers: Vec<_> = scan
+        .sites
+        .iter()
+        .map(|site| (site.carrier, site.id))
+        .collect();
+    assert_eq!(
+        carriers,
+        [
+            (Carrier::Command(0x02), 0x89),
+            (Carrier::Command(0x05), 0x10),
+            (Carrier::Command(0x04), 0x06),
+        ]
+    );
+    let forms: Vec<_> = scan.sites.iter().map(|site| site.form()).collect();
+    // Facing selector 1 | orientation bit 3.
+    assert_eq!(forms[0], ConditionForm::new(0x09, 0x9));
+    assert_eq!(forms[1], ConditionForm::new(0x10, 2));
+    // Stand class 4 (1012) on the 0x10 stand-target flag.
+    assert_eq!(forms[2], ConditionForm::new(0x06, 0x14));
+    assert!(ownership(forms[0]).is_ok());
+    assert!(ownership(forms[2]).is_err());
+    assert_eq!(
+        character_references(0x89, scan.sites[0].operand),
+        [1, 0x0205]
+    );
+    Ok(())
+}

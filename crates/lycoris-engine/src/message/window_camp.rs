@@ -588,6 +588,7 @@ impl CampStyleWindow {
                     skill: 0,
                     skill_rank: 0,
                     skill_known: false,
+                    face_variant: 0,
                 },
                 race_sort: 0,
                 name_sort: 0,
@@ -1491,6 +1492,19 @@ impl CampStyleWindow {
         se: &mut Vec<WindowSe>,
         pressed: u16,
     ) -> bool {
+        self.run_input_with_pads(sync, input, se, pressed, (0, 0))
+    }
+
+    /// `list_pad` is the cursor's real (new-press, repeat) pair, which the
+    /// party friends list pages with; `pressed` may be the all-fresh MAX.
+    pub fn run_input_with_pads(
+        &mut self,
+        sync: f32,
+        input: Option<WindowInput>,
+        se: &mut Vec<WindowSe>,
+        pressed: u16,
+        list_pad: (u16, u16),
+    ) -> bool {
         let before = *self;
 
         if self.show == camp_state::PENDING_ON {
@@ -1534,19 +1548,21 @@ impl CampStyleWindow {
         }
         if let Some(replacement) = &mut self.event_item_replacement {
             replacement.advance(sync);
-            if let Some(input) = input {
-                if let Some(id) = replacement.input_with_pad(input, pressed) {
-                    se.push(WindowSe {
-                        bank: 0,
-                        id,
-                        reason: match id {
-                            0 => WindowSeReason::CampCursor,
-                            1 => WindowSeReason::CampDecide,
-                            2 => WindowSeReason::CampCancel,
-                            _ => WindowSeReason::CampWarning,
-                        },
-                    });
-                }
+            // `pressed` (maybe the all-fresh MAX) only gives the directions'
+            // freshness; the owned list's L2/R2 and Square come from the
+            // cursor's real (new-press, repeat) words.
+            let pad = ((pressed & 0x00f0) | list_pad.0, list_pad.1);
+            for id in replacement.input_with_pads(input, pad) {
+                se.push(WindowSe {
+                    bank: 0,
+                    id,
+                    reason: match id {
+                        0 => WindowSeReason::CampCursor,
+                        1 => WindowSeReason::CampDecide,
+                        2 => WindowSeReason::CampCancel,
+                        _ => WindowSeReason::CampWarning,
+                    },
+                });
             }
             return *self != before;
         }
@@ -1576,7 +1592,7 @@ impl CampStyleWindow {
                 base.anim_clock_bits = self.warp_animation_clock_bits;
             }
         }
-        self.step_state(sync, input, se);
+        self.step_state(sync, input, list_pad, se);
         if self.state == BaseState::Run && self.manager_retiring != 0 {
             self.manager_elements = self
                 .manager_elements
@@ -1596,7 +1612,13 @@ impl CampStyleWindow {
         self.run_input(sync, input, se)
     }
 
-    fn step_state(&mut self, sync: f32, input: Option<WindowInput>, se: &mut Vec<WindowSe>) {
+    fn step_state(
+        &mut self,
+        sync: f32,
+        input: Option<WindowInput>,
+        list_pad: (u16, u16),
+        se: &mut Vec<WindowSe>,
+    ) {
         match self.state {
             BaseState::Init => {
                 if !self.has_manager {
@@ -1618,13 +1640,23 @@ impl CampStyleWindow {
                 self.flags |= 4;
             }
             BaseState::Run => {
-                self.win_run(sync, input, se);
+                self.win_run_with_pad(sync, input, list_pad, se);
             }
         }
     }
 
-    /// The per-class `winRun`, dispatched on [`CampProgram::finish`].
     fn win_run(&mut self, sync: f32, input: Option<WindowInput>, se: &mut Vec<WindowSe>) {
+        self.win_run_with_pad(sync, input, (0, 0), se);
+    }
+
+    /// The per-class `winRun`, dispatched on [`CampProgram::finish`].
+    fn win_run_with_pad(
+        &mut self,
+        sync: f32,
+        input: Option<WindowInput>,
+        list_pad: (u16, u16),
+        se: &mut Vec<WindowSe>,
+    ) {
         let Some(row) = self.program else {
             return;
         };
@@ -1649,7 +1681,7 @@ impl CampStyleWindow {
         }
         let skip = input == Some(row.finish.input());
         if row.finish == CampFinish::PartySelect {
-            self.run_party_select(sync, input, se);
+            self.run_party_select(sync, input, list_pad, se);
             return;
         }
         if row.window == 24 && self.frame == camp_state::ON && self.card.is_none() {
@@ -2010,8 +2042,14 @@ impl CampStyleWindow {
         self.warp_cursor_position()
     }
 
-    fn run_party_select(&mut self, sync: f32, input: Option<WindowInput>, se: &mut Vec<WindowSe>) {
-        use super::camp_windows::PartyFocus;
+    fn run_party_select(
+        &mut self,
+        sync: f32,
+        input: Option<WindowInput>,
+        (pressed, repeated): (u16, u16),
+        se: &mut Vec<WindowSe>,
+    ) {
+        use super::camp_windows::{PARTY_SELECT_ROWS, PartyFocus};
 
         let count = usize::from(self.recruited_len);
         self.party_cursor_clock_bits = (self.party_cursor_clock() + sync).to_bits();
@@ -2031,6 +2069,33 @@ impl CampStyleWindow {
         let previous_focus = self.party_focus;
 
         let mut input_se = None;
+        // CPartySelectList::OnPush USA39F4F0 is an else-if chain on the new
+        // press: Cross 39F520 and Circle 39F610 return before the fits guard
+        // 39F660 and L2/R2 39F670/39F6B0. Past ten rows SetCursorPoints binds
+        // the ICampScroll (39F818) and CCampCursor::Run 31F1A0/31F238 pages on
+        // the repeat word after OnPush, unless an accepted Cross or Circle
+        // stopped the window (SetWorking(false)); a warning Cross keeps the
+        // page. L1/R1 sort in the manager's winRun (3A21CC), which precedes
+        // the cursor, so a sort and a page share the Run. Pages play the
+        // cursor sound (+14).
+        use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
+        let bound = count > PARTY_SELECT_ROWS;
+        let slot =
+            usize::from(self.selector_index).saturating_sub(usize::from(self.selector_first));
+        let page = if self.party_focus != PartyFocus::Friends
+            || scroll_edge(bound, input, slot, PARTY_SELECT_ROWS)
+        {
+            None
+        } else {
+            shoulder_page_bound(bound, pressed, repeated)
+        };
+        // A page takes the Run's directions (31EF78, 31F1C8).
+        let input = match input {
+            Some(WindowInput::Up | WindowInput::Down) if page.is_some() => None,
+            other => other,
+        };
+        let pushed = self.party_focus == PartyFocus::Friends
+            && matches!(input, Some(WindowInput::Confirm | WindowInput::Cancel));
         match (self.party_focus, input) {
             (PartyFocus::CurrentParty, Some(WindowInput::Up)) => {
                 self.party_cursor = if self.party_cursor == 0 {
@@ -2156,6 +2221,27 @@ impl CampStyleWindow {
                 bank: 0,
                 id,
                 reason,
+            });
+        }
+        // Only the warning Cross (IsNowJoint or out of range) keeps the list.
+        let kept = !pushed || matches!(input_se, Some((3, _)));
+        if let Some((next, fresh)) = page
+            && page_survives(bound, pushed, kept)
+            && let Some((first, index)) = super::list_navigation::scroll_page(
+                usize::from(self.selector_first),
+                usize::from(self.selector_index),
+                count,
+                PARTY_SELECT_ROWS,
+                next,
+                fresh,
+            )
+        {
+            self.selector_first = u16::try_from(first).unwrap_or(0);
+            self.selector_index = u16::try_from(index).unwrap_or(0);
+            se.push(WindowSe {
+                bank: 0,
+                id: 0,
+                reason: WindowSeReason::Move,
             });
         }
         if self.party_cursor_target() != previous_cursor_target {

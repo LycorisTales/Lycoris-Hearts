@@ -6,7 +6,7 @@ use lycoris_engine::{
         MessagePacket, camp_windows as number_law,
         layout::{LaidPage, SpacingTable},
     },
-    world::camp_presentation::CampPartyCard,
+    world::{camp_item_use::CampUseHpNumber, camp_presentation::CampPartyCard},
 };
 use lycoris_formats::{font::Font, kods::Kods, paf, source::AssetSource};
 use lycoris_render::{
@@ -554,6 +554,30 @@ fn draw_portrait(
     )
 }
 
+/// One character's camp face tile as RGBA, alpha still GS-stored. `None` when
+/// the archive has no alias for it.
+pub(crate) fn face_icon_rgba(
+    faces: &FaceIcons,
+    character: u16,
+    variant: u8,
+) -> io::Result<Option<lycoris_formats::fis::RgbaImage>> {
+    let Some(face) = faces.icon(character, variant)? else {
+        return Ok(None);
+    };
+    let psm = face.image(MAX_PAGE_BYTES)?.psm as u8;
+    let binding = paf::PageBinding {
+        psm,
+        tcc: 1,
+        tfx: 0,
+        four_bit: psm == 0x14,
+        clut_block: 0,
+        csa: 0,
+        nibble: None,
+    };
+    face.rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)
+        .map(Some)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_face_icon(
     items: &mut Vec<OverlayItem>,
@@ -571,23 +595,12 @@ pub(crate) fn draw_face_icon(
     let Some(primitive) = prims.get(index) else {
         return Ok(0);
     };
-    let Some(face) = faces.icon(character, variant)? else {
+    let Some(rgba) = face_icon_rgba(faces, character, variant)? else {
         diagnostics.push(format!(
             "[overlay.camp-face-missing] source alias for character {character}"
         ));
         return Ok(0);
     };
-    let psm = face.image(MAX_PAGE_BYTES)?.psm as u8;
-    let binding = paf::PageBinding {
-        psm,
-        tcc: 1,
-        tfx: 0,
-        four_bit: psm == 0x14,
-        clut_block: 0,
-        csa: 0,
-        nibble: None,
-    };
-    let rgba = face.rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
     let key = TextureKey {
         id: FIRST_KEY + 0x0020_0000 + u64::from(character) + (u64::from(variant) << 12),
         revision: 1,
@@ -828,6 +841,54 @@ pub fn draw_card(
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<usize> {
+    draw_card_with_hp(
+        items,
+        images,
+        page11,
+        assets,
+        font,
+        raster,
+        plate,
+        anchor,
+        alias_offset,
+        card,
+        None,
+        mode,
+        sequence,
+        diagnostics,
+    )
+}
+
+/// CCampNumberObject::ReflectSpriteState 322330: a SetNumber colour other
+/// than 0 or -1 keeps the template's alpha and replaces its RGB.
+#[must_use]
+pub(crate) fn reflect_number_colour(template: u32, colour: u32) -> u32 {
+    if colour == 0 || colour == u32::MAX {
+        template
+    } else {
+        (template & 0xFF00_0000) | (colour & 0x00FF_FFFF)
+    }
+}
+
+/// `draw_card` with Camp Use's grow-mode object13, which
+/// CCampItemCharaStatusWindow::Update 40D380 sets after the base Update.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_card_with_hp(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page11: &paf::TexturePageImage,
+    assets: &CampDynamicPage,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    plate: &paf::Paf,
+    anchor: [i16; 2],
+    alias_offset: [i16; 2],
+    card: &CampPartyCard,
+    hp_number: Option<CampUseHpNumber>,
+    mode: DisplayMode,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
     let anchor = [
         anchor[0].saturating_add(alias_offset[0]),
         anchor[1].saturating_add(alias_offset[1]),
@@ -914,19 +975,34 @@ pub fn draw_card(
         )?;
         widen_native_primitive(&mut items[start..], mode, plate, 11);
     }
-    if let Some(hp) = prims.get(12) {
+    if let Some(&hp) = prims.get(12) {
+        // Grow mode: SetNumber2(+140, +144, 4, colour); a negative value
+        // returns after ClearNumber (322668).
+        let (primitive, value, maximum) = match hp_number {
+            Some(number) => (
+                crate::item_window_draw::CardPrimitive {
+                    colour: reflect_number_colour(hp.colour, number.colour),
+                    ..hp
+                },
+                i64::from(number.hp),
+                i64::from(number.max),
+            ),
+            None => (hp, i64::from(card.hp), i64::from(card.max_hp)),
+        };
         let start = items.len();
-        draw_number(
-            items,
-            images,
-            page11,
-            hp,
-            anchor,
-            i64::from(card.hp),
-            4,
-            Some(i64::from(card.max_hp)),
-            sequence,
-        )?;
+        if value >= 0 {
+            draw_number(
+                items,
+                images,
+                page11,
+                &primitive,
+                anchor,
+                value,
+                4,
+                Some(maximum),
+                sequence,
+            )?;
+        }
         widen_native_primitive(&mut items[start..], mode, plate, 12);
     }
     if let Some(raw) = u8::try_from(card.skill)

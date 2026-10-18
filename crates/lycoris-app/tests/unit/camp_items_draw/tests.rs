@@ -684,3 +684,40 @@ fn actual_usa_main_camp_items_gpu_capture() -> io::Result<()> {
     );
     Ok(())
 }
+
+// CCampChrAbilityWindow Update40C884..40C944: objects 2..5 take camp messages
+// 0..3 (SetCampMsg), the four rows the grow-mode stats window labels.
+#[test]
+#[ignore = "requires LYCORIS_GAME_SOURCE USA source"]
+fn actual_usa_ability_window_rows_are_camp_messages_zero_to_three() -> io::Result<()> {
+    let source_path = std::env::var_os("LYCORIS_GAME_SOURCE")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| io::Error::other("LYCORIS_GAME_SOURCE USA source is required"))?;
+    let source = lycoris_formats::source::open_source(
+        &source_path,
+        lycoris_formats::source::DEFAULT_READ_LIMIT,
+    )?;
+    let page = CampItemsPage::load(source.as_ref(), GameBuild::Usa)?;
+    let font = Font::load(
+        source.as_ref(),
+        GameBuild::Usa,
+        &lycoris_formats::font::Limits::default(),
+    )?;
+    let glyphs = lycoris_formats::rmf::english_glyph_table()?;
+    let style = lycoris_engine::message::layout::PageStyle::default();
+    let spacing = SpacingTable::new(&font);
+    let rows = (0..4u16)
+        .map(|packet| {
+            let raw = page.label(packet).expect("camp message 5 row label");
+            let packet = MessagePacket::parse(0, raw, style, MAX_TOKENS)?;
+            Ok(packet
+                .simple_page_with_style([0, 0], style, &spacing)
+                .text(&glyphs)
+                .trim()
+                .to_owned())
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    // GetStrAttack, GetDefense, status +1C/+1E and +20/+22, in object order.
+    assert_eq!(rows, ["STR", "DEF", "EVA", "LCK"]);
+    Ok(())
+}

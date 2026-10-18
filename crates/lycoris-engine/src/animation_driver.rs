@@ -4384,7 +4384,7 @@ impl AnimationDriver {
             };
             value
         };
-        let plan = crate::complement::field_locomotion_plan_on_slot(
+        let plan = crate::complement::field_locomotion_plan_pending(
             now,
             now_group,
             resolution.motion,
@@ -4394,6 +4394,7 @@ impl AnimationDriver {
             next_presence,
             finished,
             same_slot,
+            lasting.pending_blend.and_then(pending_blend_flags),
         );
         // MakeNext2BD200..2BD28C permits the crossing between walking group
         // families3/4 for one check. Missing start2BC890..2BC95C owns two checks.
@@ -4441,29 +4442,17 @@ impl AnimationDriver {
                 state.pending_blend = None;
             }
         }
-        let Some(mut plan) = plan else {
+        // The pending blend is already in the row; CheckNoMotion replaced it
+        // only where it rewrote the row (a missing start or stop).
+        let Some(plan) = plan else {
             return Ok(false);
         };
-        let mut blend_flags = plan.row.blend_flags;
-        let mut blend_frames = plan.row.blend_frames;
-        // CheckNoMotion runs after pending blend consumption and can replace
-        // that blend: missing start uses 4, missing stop uses 10.
-        let missing_stop =
-            matches!(now, 3 | 4) && resolution.motion == 1 && (presence >> 2) & 3 <= 1;
-        if !finished
-            && !missing_start
-            && !missing_stop
-            && let Some((bits, frames)) = lasting.pending_blend.and_then(pending_blend_flags)
-        {
-            blend_flags |= bits;
-            blend_frames = frames;
-        }
+        let blend_flags = plan.row.blend_flags;
+        let blend_frames = plan.row.blend_frames;
         if hold_stop {
             // CheckNoMotion_MoveStop2BCAE0..2BCAFC inhibits SetAnimation until
             // FinishedNextProcess clears flag4. Preserve this selected row;
             // a lasting idle alone must not override the ordinary successor.
-            plan.row.blend_flags = blend_flags;
-            plan.row.blend_frames = blend_frames;
             actors.get_mut(id).unwrap().animation.field_pending_stop = Some(FieldStopTransition {
                 plan,
                 request_flags: request.flags,
@@ -5333,9 +5322,10 @@ impl AnimationDriver {
                 actor.walking_distance = if total < 100_000.0 { total } else { 0.0 };
             }
 
+            // 28AF18..28AF94 transforms through the handler's +0x90 (slope too).
             let world = actor
                 .animation
-                .world_root_delta_in_frame(&actor.placement.matrix());
+                .world_root_delta_in_frame(&actor.world_matrix());
             actor.add_local_position(world);
             self.stats.differ_applications = self.stats.differ_applications.saturating_add(1);
         }

@@ -511,7 +511,12 @@ impl Draw<'_, '_> {
                     self.gauge(menu, 16 + slot, row.previous_hp, row.hp_max)?;
                     let object = 19 + slot;
                     if self.visible(menu, object)? {
-                        if self.source.faces.icon(row.character, 0)?.is_none() {
+                        if self
+                            .source
+                            .faces
+                            .icon(row.character, row.face_variant)?
+                            .is_none()
+                        {
                             return Err(invalid(format!(
                                 "battle party face {} absent",
                                 row.character
@@ -526,7 +531,7 @@ impl Draw<'_, '_> {
                             object - 1,
                             [0; 2],
                             row.character,
-                            0,
+                            row.face_variant,
                             &mut self.sequence,
                             self.diagnostics,
                         )?;

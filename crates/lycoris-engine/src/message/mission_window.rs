@@ -208,10 +208,90 @@ impl MissionWindow {
             self.scroll_clock_bits = 0;
         }
     }
+    /// CMissionSelectList::OnPush USA38E810 is an else-if chain on the new
+    /// press: Cross 38E850 and Circle 38EA20 return before the fits guard
+    /// 38EAA8 and L2/R2 38EAB8/38EAF8. Past ten rows SetCursorPoints binds the
+    /// ICampScroll (38EC50) and CCampCursor::Run pages on the repeat word after
+    /// OnPush, unless Cross/Circle opened an ask window (its SetCursorPoints
+    /// takes the cursor). A warning-only Cross keeps the page.
+    fn run_list(&mut self, input: Option<WindowInput>, (pressed, repeated): (u16, u16)) {
+        use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
+        let bound = self.rows.len() > VISIBLE_ROWS;
+        let slot = self.cursor.saturating_sub(self.first);
+        let page = if scroll_edge(bound, input, slot, VISIBLE_ROWS) {
+            None
+        } else {
+            shoulder_page_bound(bound, pressed, repeated)
+        };
+        let (pushed, kept) = match input {
+            // A page takes the Run's directions (31EF78, 31F1C8).
+            Some(WindowInput::Up | WindowInput::Down) if page.is_some() => (false, true),
+            Some(WindowInput::Up) => {
+                let old = self.cursor;
+                self.cursor = self.cursor.saturating_sub(1);
+                self.keep_visible(true);
+                if self.cursor != old {
+                    self.pending_sounds.push(0);
+                }
+                (false, true)
+            }
+            Some(WindowInput::Down) => {
+                let old = self.cursor;
+                self.cursor = (self.cursor + 1).min(self.rows.len().saturating_sub(1));
+                self.keep_visible(true);
+                if self.cursor != old {
+                    self.pending_sounds.push(0);
+                }
+                (false, true)
+            }
+            Some(WindowInput::Confirm)
+                if self
+                    .rows
+                    .get(self.cursor)
+                    .is_some_and(|row| row.status == 1) =>
+            {
+                self.pending_sounds.push(1);
+                self.open_focus(MissionFocus::TakeAsk);
+                (true, false)
+            }
+            Some(WindowInput::Confirm) => {
+                self.pending_sounds.push(3);
+                (true, true)
+            }
+            Some(WindowInput::Cancel) => {
+                self.pending_sounds.push(2);
+                self.open_focus(MissionFocus::EndAsk);
+                (true, false)
+            }
+            _ => (false, true),
+        };
+        if let Some((next, fresh)) = page
+            && page_survives(bound, pushed, kept)
+            && let Some((first, cursor)) = super::list_navigation::scroll_page(
+                self.first,
+                self.cursor,
+                self.rows.len(),
+                VISIBLE_ROWS,
+                next,
+                fresh,
+            )
+        {
+            self.first = first;
+            self.cursor = cursor;
+            self.pending_sounds.push(0);
+        }
+    }
+    /// A semantic tab stands for a fresh L2/R2 (the viewer's page keys).
     pub fn run(&mut self, sync: f32, input: Option<WindowInput>) {
+        self.run_with_pad(sync, input, (0, 0));
+    }
+
+    /// `pad` is the cursor's (new-press, repeat) pair; L2/R2 page from it.
+    pub fn run_with_pad(&mut self, sync: f32, input: Option<WindowInput>, pad: (u16, u16)) {
         if self.suspended {
             return;
         }
+        let (input, pad) = super::list_navigation::tab_as_page(input, pad);
         let sync = sync.max(0.0);
         match self.phase {
             MissionPhase::Entering | MissionPhase::Exiting => {
@@ -268,52 +348,7 @@ impl MissionWindow {
                     return;
                 }
                 match self.focus {
-                    MissionFocus::List => match input {
-                        Some(WindowInput::Up) => {
-                            let old = self.cursor;
-                            self.cursor = self.cursor.saturating_sub(1);
-                            self.keep_visible(true);
-                            if self.cursor != old {
-                                self.pending_sounds.push(0);
-                            }
-                        }
-                        Some(WindowInput::Down) => {
-                            let old = self.cursor;
-                            self.cursor = (self.cursor + 1).min(self.rows.len().saturating_sub(1));
-                            self.keep_visible(true);
-                            if self.cursor != old {
-                                self.pending_sounds.push(0);
-                            }
-                        }
-                        Some(button @ (WindowInput::PreviousTab | WindowInput::NextTab)) => {
-                            if let Some(cursor) = super::list_navigation::shoulder_cursor(
-                                self.cursor,
-                                self.rows.len(),
-                                VISIBLE_ROWS,
-                                button == WindowInput::NextTab,
-                            ) && cursor != self.cursor
-                            {
-                                self.cursor = cursor;
-                                self.keep_visible(false);
-                                self.pending_sounds.push(0);
-                            }
-                        }
-                        Some(WindowInput::Confirm)
-                            if self
-                                .rows
-                                .get(self.cursor)
-                                .is_some_and(|row| row.status == 1) =>
-                        {
-                            self.pending_sounds.push(1);
-                            self.open_focus(MissionFocus::TakeAsk);
-                        }
-                        Some(WindowInput::Confirm) => self.pending_sounds.push(3),
-                        Some(WindowInput::Cancel) => {
-                            self.pending_sounds.push(2);
-                            self.open_focus(MissionFocus::EndAsk);
-                        }
-                        _ => {}
-                    },
+                    MissionFocus::List => self.run_list(input, pad),
                     MissionFocus::TakeAsk | MissionFocus::EndAsk => match input {
                         Some(WindowInput::Up) => {
                             if !self.yes {

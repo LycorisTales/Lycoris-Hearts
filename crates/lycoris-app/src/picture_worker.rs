@@ -1340,6 +1340,27 @@ struct PreparedPlacement {
     triangles: usize,
     hidden_at_spawn: usize,
     diagnostics: usize,
+    /// The picture fill that last used this entry, for the retirement sweep.
+    used: u64,
+}
+
+/// Prepared placements retained before retired keys are swept. A key carries
+/// the actor's animation serial, which only grows, so without a sweep every
+/// animation switch of a long session stayed resident. The sweep keeps what
+/// the current picture uses; anything else is rebuilt identically on demand.
+const MAX_PREPARED_PLACEMENTS: usize = 4096;
+
+fn remember_placement(
+    prepared: &mut BTreeMap<PlacementKey, PreparedPlacement>,
+    key: PlacementKey,
+    mut placement: PreparedPlacement,
+    fill: u64,
+) {
+    if prepared.len() >= MAX_PREPARED_PLACEMENTS && !prepared.contains_key(&key) {
+        prepared.retain(|_, held| held.used == fill);
+    }
+    placement.used = fill;
+    prepared.insert(key, placement);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1671,6 +1692,7 @@ impl PictureWorker {
                         status,
                         stop,
                         prepared: BTreeMap::new(),
+                        prepared_fill: 0,
                         layouts: crate::playback::LayoutTracker::default(),
                         layout_key: Vec::new(),
                         facts: PoseFacts::default(),
@@ -1813,6 +1835,8 @@ struct Picture {
     status: Arc<Mutex<PictureStatus>>,
     stop: Arc<AtomicBool>,
     prepared: BTreeMap<PlacementKey, PreparedPlacement>,
+    /// Counts picture fills; stamps [`PreparedPlacement::used`].
+    prepared_fill: u64,
     layouts: crate::playback::LayoutTracker,
     /// The layout key, kept on the worker so building it allocates nothing per
     /// picture after the first few.
@@ -3266,6 +3290,7 @@ impl Picture {
     }
 
     fn fill(&mut self, snapshot: &TickSnapshot, packet: &mut crate::playback::FramePacket) {
+        self.prepared_fill = self.prepared_fill.wrapping_add(1);
         packet.accuracy_preview = self.accuracy_preview;
         packet.global_visual = snapshot.global_visual.clone();
         let mut identity = lycoris_core::sha256::Sha256::new();
@@ -3570,9 +3595,10 @@ impl Picture {
                         animation_serial: actor.animation_serial,
                         paint: posed.paint,
                     };
-                    let prepared = match self.prepared.get(&key) {
+                    let prepared = match self.prepared.get_mut(&key) {
                         Some(prepared) => {
                             self.facts.paint_reused = self.facts.paint_reused.saturating_add(1);
+                            prepared.used = self.prepared_fill;
                             prepared.clone()
                         }
                         None => {
@@ -3587,7 +3613,12 @@ impl Picture {
                             self.facts.paint_built = self.facts.paint_built.saturating_add(1);
                             match prepared {
                                 Ok(prepared) => {
-                                    self.prepared.insert(key, prepared.clone());
+                                    remember_placement(
+                                        &mut self.prepared,
+                                        key,
+                                        prepared.clone(),
+                                        self.prepared_fill,
+                                    );
                                     prepared
                                 }
                                 Err(error) => {
@@ -3986,6 +4017,7 @@ fn prepare_placement(
             .sum(),
         hidden_at_spawn: preparation.hidden_at_spawn.len(),
         diagnostics: preparation.diagnostics.len(),
+        used: 0,
     })
 }
 

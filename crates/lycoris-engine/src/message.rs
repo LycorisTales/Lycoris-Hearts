@@ -11,7 +11,7 @@ pub mod item_select_data;
 pub mod item_select_window;
 pub mod item_window;
 pub mod layout;
-mod list_navigation;
+pub(crate) mod list_navigation;
 pub mod live;
 pub mod lottery_window;
 pub mod mission_window;

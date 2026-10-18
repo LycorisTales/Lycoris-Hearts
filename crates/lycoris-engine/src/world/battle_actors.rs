@@ -270,6 +270,20 @@ impl BattlePlugins {
             ApproachStatus::Failed
         })
     }
+    /// ParamStandard::GetAttackParam 3AEB60 reads set +A5 for animation +A4,
+    /// so DoPray's (14, id) bypass 39A578 also redirects the action's own
+    /// motion-14 reads, e.g. the cast script at USA398BC8.
+    fn action_catalog(&self) -> ActionCatalog {
+        let mut catalog = self.catalog.clone();
+        let [motion, set] = self.attack_bypass;
+        if self.ids[3] == 0x401 && motion != set {
+            match catalog.attacks.get(&set).copied() {
+                Some(properties) => catalog.attacks.insert(motion, properties),
+                None => catalog.attacks.remove(&motion),
+            };
+        }
+        catalog
+    }
     /// USA398754/398994 tests GetAvertStatus bit0, for character avoidance.
     /// Landscape-only avoidance sets bit1 and resets the abandonment timer.
     fn action_detouring(&self) -> io::Result<bool> {
@@ -1605,8 +1619,7 @@ impl World {
             .plugins
             .get(&id)
             .ok_or_else(|| absent("action plugin actor absent"))?
-            .catalog
-            .clone();
+            .action_catalog();
         let actor = self
             .actors
             .get(id)
@@ -1744,69 +1757,79 @@ impl World {
                 self.battle.sources.character_orders.clear();
                 break;
             }
-            if order.model != 0 {
-                let selector = u8::try_from(order.model).map_err(|_| {
-                    absent("pinned battle model selector exceeds native actor field")
-                })?;
-                assets.prepare_battle_character_models(&[(order.character, selector)])?;
-            }
-            let mut models = self.model_resources.clone();
-            let mut files = self.character_files.clone();
-            {
-                let mut locator = SourceLocator {
-                    assets,
-                    packing: &self.packing_files,
-                };
-                if order.model != 0
-                    && models.load_model(
-                        Key {
-                            character: order.character,
-                            selector: order.model,
-                        },
-                        0,
-                        0x8000_0000,
-                        &mut locator,
-                    )? < 0
-                {
-                    return Err(absent("pinned battle model is absent from source"));
-                }
-                if order.animation != 0
-                    && models.load_animation(
-                        Key {
-                            character: order.character,
-                            selector: order.animation,
-                        },
-                        0x8000_0000,
-                        false,
-                        None,
-                        &mut locator,
-                    )? < 0
-                {
-                    return Err(absent("pinned battle animation is absent from source"));
-                }
-            }
-            if order.action != 0 {
-                let key = CharacterFileKey::action(order.character, order.action);
-                let span = if files.contains(key) {
-                    None
-                } else {
-                    assets.character_file_span(key.character, key.kind, key.list)?
-                };
-                let packed = if span.is_some() {
-                    self.packing_files
-                        .character_member(key.character, key.kind, key.list as u8)?
-                } else {
-                    None
-                };
-                let result = files.load_count(key, span, packed, 0x8000_0000);
-                if result.incarnation().is_none() {
-                    return Err(absent("pinned battle action is absent from source"));
-                }
-            }
-            self.model_resources = models;
-            self.character_files = files;
+            self.admit_character_order(assets, order)?;
             self.battle.sources.character_orders.remove(0);
         }
+        Ok(())
+    }
+
+    /// One RDC_LD_ORDER row of LoadCharacterDatas2AD1F0: permanent model,
+    /// animation and action references, all or nothing.
+    pub(crate) fn admit_character_order(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        order: crate::combat::runtime::CharacterLoadOrder,
+    ) -> io::Result<()> {
+        if order.model != 0 {
+            let selector = u8::try_from(order.model)
+                .map_err(|_| absent("pinned battle model selector exceeds native actor field"))?;
+            assets.prepare_battle_character_models(&[(order.character, selector)])?;
+        }
+        let mut models = self.model_resources.clone();
+        let mut files = self.character_files.clone();
+        {
+            let mut locator = SourceLocator {
+                assets,
+                packing: &self.packing_files,
+            };
+            if order.model != 0
+                && models.load_model(
+                    Key {
+                        character: order.character,
+                        selector: order.model,
+                    },
+                    0,
+                    0x8000_0000,
+                    &mut locator,
+                )? < 0
+            {
+                return Err(absent("pinned battle model is absent from source"));
+            }
+            if order.animation != 0
+                && models.load_animation(
+                    Key {
+                        character: order.character,
+                        selector: order.animation,
+                    },
+                    0x8000_0000,
+                    false,
+                    None,
+                    &mut locator,
+                )? < 0
+            {
+                return Err(absent("pinned battle animation is absent from source"));
+            }
+        }
+        if order.action != 0 {
+            let key = CharacterFileKey::action(order.character, order.action);
+            let span = if files.contains(key) {
+                None
+            } else {
+                assets.character_file_span(key.character, key.kind, key.list)?
+            };
+            let packed = if span.is_some() {
+                self.packing_files
+                    .character_member(key.character, key.kind, key.list as u8)?
+            } else {
+                None
+            };
+            let result = files.load_count(key, span, packed, 0x8000_0000);
+            if result.incarnation().is_none() {
+                return Err(absent("pinned battle action is absent from source"));
+            }
+        }
+        self.model_resources = models;
+        self.character_files = files;
         Ok(())
     }
 
@@ -3561,7 +3584,7 @@ impl World {
                     .and_then(|victim| self.battle.plugins.get(&victim.actor))
                     .map_or(0.0, |plugin| plugin.struggle),
             };
-            let catalog = plugin.catalog.clone();
+            let catalog = plugin.action_catalog();
             let parameters = character.action_parameters();
             let effects = self
                 .battle
@@ -5102,7 +5125,11 @@ impl World {
                         .investigator
                         .as_mut()
                 {
-                    investigator.finish.flags |= bit;
+                    // `bit` is a bit index: State_VoltyBreakStart sets byte0
+                    // mask 0x08 on the user (USA 0x3CF63C..0x3CF650) and 0x20
+                    // on its target (0x3CF678..0x3CF68C). HeroActionCheck
+                    // cases 1/7 test exactly those masks.
+                    investigator.finish.flags |= 1 << bit;
                 }
                 BattleReply::Done
             }

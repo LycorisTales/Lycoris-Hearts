@@ -295,6 +295,36 @@ fn keep_going_chains_yield_splits() -> std::io::Result<()> {
     Ok(())
 }
 
+/// A host that never reads the command trace can bound it; execution and
+/// flags are unchanged and every unrecorded command is counted.
+#[test]
+fn a_lowered_trace_limit_releases_rows_without_changing_execution() -> std::io::Result<()> {
+    let mut host = TestHost::default();
+    let payload = evd(&[
+        0,
+        0,
+        header(0x10, 1, 0, true),
+        200 | (1 << 16),
+        header(0x10, 1, 1, false),
+        201 | (1 << 16),
+        header(0x10, 1, 2, true),
+        202 | (1 << 16),
+        header(0xff, 0, 0, false),
+    ]);
+    let mut interpreter = start(payload, &mut host)?;
+    assert_eq!(interpreter.run(&mut host)?.commands, 2);
+    interpreter.set_trace_limit(1);
+    assert_eq!(interpreter.trace().len(), 1);
+    assert_eq!(interpreter.trace_dropped(), 1);
+    interpreter.set_trace_limit(0);
+    assert!(interpreter.trace().is_empty());
+    assert_eq!(interpreter.run(&mut host)?.commands, 2);
+    assert!(interpreter.flags.get(202));
+    assert!(interpreter.trace().is_empty());
+    assert_eq!(interpreter.trace_dropped(), 4);
+    Ok(())
+}
+
 #[test]
 fn command_00_clears_the_slot_and_releases_a_mode_one_buffer() -> std::io::Result<()> {
     let mut host = TestHost::default();

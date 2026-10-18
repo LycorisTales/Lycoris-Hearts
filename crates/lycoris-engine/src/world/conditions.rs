@@ -484,11 +484,18 @@ fn item_count_with_slot(
     word1: u32,
     slots: &ConditionSlots<'_>,
 ) -> Option<BaseResult> {
+    // CheckCondition_16 (USA 2C8310) abstracts the item only once the
+    // personal record exists: GetAbstractionItemNumber (2C74E0) reads
+    // 9900..9909 from the caller's locals and leaves other numbers as written.
+    let item = |item: u32| match slots.caller() {
+        Some(slot) => Some(crate::abstraction::item(item, &slot.values).unwrap_or(item)),
+        None => (!(9900..=9909).contains(&item)).then_some(item),
+    };
     if host.world.session_seed.is_none() {
-        return item_count_resolved(host.world, word0, word1, 0);
+        return item_count_resolved(host.world, word0, word1, 0, item);
     }
     let character = resolve_with_slot(host, word0 & 0x3fff, 0, slots)?.0;
-    item_count_resolved(host.world, word0, word1, character)
+    item_count_resolved(host.world, word0, word1, character, item)
 }
 
 fn item_count_resolved(
@@ -496,10 +503,10 @@ fn item_count_resolved(
     word0: u32,
     word1: u32,
     character: u32,
+    abstract_item: impl Fn(u32) -> Option<u32>,
 ) -> Option<BaseResult> {
     let control = pack_control(0, (word0 >> 24) as u8);
 
-    let item = (word0 >> 14) & 0x3fff;
     let Some(seed) = world.session_seed.as_ref() else {
         world.note_once(
             "session.condition.item_count_unseeded",
@@ -516,14 +523,13 @@ fn item_count_resolved(
         return None;
     };
     let left = match seed.state.people.get(character) {
-        Some(record) if item == 0 => {
-            (record.inventory.special_count() + record.inventory.normal_count()) as i32
-        }
-        Some(record) => match record.inventory.one_item_num(&table, item) {
-            Ok(count) => count as i32,
-            Err(_) => return None,
+        Some(record) => match abstract_item((word0 >> 14) & 0x3fff)? {
+            0 => (record.inventory.special_count() + record.inventory.normal_count()) as i32,
+            item => match record.inventory.one_item_num(&table, item) {
+                Ok(count) => count as i32,
+                Err(_) => return None,
+            },
         },
-
         None => 0,
     };
     Some(BaseResult::compared(control, left, word1 as i32))
@@ -931,8 +937,16 @@ fn character_present_resolved(world: &mut World, number: u32, variant: u32) -> O
         return Some(BaseResult::returned(false));
     };
     let actor = world.actors.get(id)?;
-
-    if !actor.data_attached || actor.render.no_render {
+    // CheckCondition_14 USA2C85A8 reads the character's own +0x0A bit 0.
+    // Command11's character hide writes the SSF handler's flag instead
+    // (PushCharacterDisp 2C21B0), so a saved scene still counts its
+    // characters present; read the pre-push state while that hide is live.
+    let own_hidden = world
+        .script_environment
+        .character_hidden
+        .and_then(|saved| saved.get(usize::from(id.index)).copied())
+        .unwrap_or(actor.render.no_render);
+    if !actor.data_attached || own_hidden {
         return Some(BaseResult::returned(false));
     }
     if variant != 0 {
@@ -1117,6 +1131,14 @@ mod facing_orientation_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/world/conditions/battle_attack_count_tests.rs"]
 mod battle_attack_count_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/conditions/item_count_tests.rs"]
+mod item_count_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/conditions/character_parameter_getter_tests.rs"]
+mod character_parameter_getter_tests;
 
 #[cfg(test)]
 #[path = "../../tests/unit/world/conditions/helpers.rs"]

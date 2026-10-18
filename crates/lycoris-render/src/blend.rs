@@ -391,6 +391,11 @@ fn material_tex1_1(raw: &[u8], slot_b: bool) -> io::Result<Option<u64>> {
     let tag = read_u64(raw, 0, 0x10).ok_or_else(|| invalid("GS material GIFtag is truncated"))?;
     let registers =
         read_u64(raw, 0, 0x18).ok_or_else(|| invalid("GS material GIF registers are truncated"))?;
+    // NLOOP 0 sends no register data (PRE may still set PRIM), so no TEX1
+    // write exists: step2_99's direct-SPF free-camera target is this form.
+    if tag & 0x7fff == 0 {
+        return Ok(None);
+    }
     if tag & 0x7fff != 4 || (tag >> 58) & 3 != 0 || (tag >> 60) & 15 != 1 || registers & 15 != 0xe {
         return Err(unsupported(
             "GS material TEX1 carry requires the native four-A+D family".into(),

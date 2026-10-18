@@ -4272,6 +4272,20 @@ fn draw_window_frame(
     Ok(drawn)
 }
 
+/// The shared CCampDtlCmtWinBase card keeps raw PAF depth (524 authors
+/// depths at or below 0x363), while the shop windows submit at `depth - 950`
+/// from depths near 0x3D6, so raw-depth ordering would put the card behind
+/// the list it opens over. Native GS depth puts it in front; keep its own
+/// depth order as the tie-break and submit it ahead of every shop window,
+/// behind only the full-screen colour fade.
+pub(crate) const SHOP_DETAIL_HELPER_PRIORITY: u32 = overlay::priority::COLOUR_FADE as u32 + 1;
+
+pub(crate) fn shop_detail_in_front(items: &mut [overlay::OverlayItem]) {
+    for item in items {
+        item.helper_priority = Some(SHOP_DETAIL_HELPER_PRIORITY);
+    }
+}
+
 fn frame_priority(window: &lycoris_engine::message::window::MessageBoxSnapshot, step: u32) -> u16 {
     u16::try_from(window.priority.saturating_add(step)).unwrap_or(u16::MAX)
 }
@@ -4782,6 +4796,7 @@ pub fn compose_presented_with_name_asset(
                     &mut detail_sequence,
                     &mut out.diagnostics,
                 )?;
+                shop_detail_in_front(&mut out.items[before..]);
                 out.item_card_quads += out.items.len() - before;
             } else {
                 out.diagnostics.push(

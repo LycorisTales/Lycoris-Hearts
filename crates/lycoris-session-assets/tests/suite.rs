@@ -6,6 +6,7 @@ mod test_support;
 
 mod bgm_map_lifecycle;
 mod camera_rail;
+mod condition_coverage;
 mod field_motion;
 mod field_runtime;
 mod glyph_metrics;

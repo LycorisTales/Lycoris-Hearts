@@ -17,10 +17,18 @@ const ROW827: [u8; 28] = [
     0, 0, 0, 0, 0,
 ];
 
+// USA0023 row846 Evasion Berry: kind7, SE902F, amount2, usage1 (field
+// only), mode1 (grow), consumed.
+const ROW846: [u8; 28] = [
+    0, 0, 0x14, 0, 0x33, 0, 0x2f, 0x90, 2, 0, 0, 0, 0x10, 0x27, 0, 0, 0x32, 0, 0, 0, 0x71, 0xca, 7,
+    0, 0, 0, 0, 0,
+];
+
 fn kernel_world(party: [u16; 5]) -> io::Result<(World, EventFlags)> {
     let mut bytes = vec![0; ITEM_PARAMETER_BYTES];
     bytes[823 * 28..824 * 28].copy_from_slice(&ROW823);
     bytes[827 * 28..828 * 28].copy_from_slice(&ROW827);
+    bytes[846 * 28..847 * 28].copy_from_slice(&ROW846);
     let mut seed = SessionSeed::blank(GameBuild::Usa, "camp-use-kernel".into(), Arc::from(bytes))?;
     let ready = seed.ready_mut().unwrap();
     ready.state.config.set_current_character(1);
@@ -83,6 +91,8 @@ fn kernel_child(world: &World, flags: &EventFlags, index: u8) -> io::Result<Camp
                 presentation: None,
                 feedback: 0,
                 window: CampPafWindow::new(&empty_track()),
+                before_status: None,
+                hp_number: None,
             }
         })
         .collect();
@@ -110,6 +120,8 @@ fn kernel_child(world: &World, flags: &EventFlags, index: u8) -> io::Result<Camp
         order_get_deleted: false,
         warning: None,
         warning_exit: None,
+        ability: None,
+        ability_exits: Vec::new(),
         geometry: CampUseGeometry {
             digest: [1; 32],
             tracks: [94, 258, 458].map(|id| (id, empty_track())).into(),
@@ -246,7 +258,7 @@ fn recovery_and_count1_commit_are_distinct_checkpointed_work_calls() -> io::Resu
     flags.set(437, true);
     world.game_mode.menu.items_use = Some(kernel_child(&world, &flags, 0)?);
     world.game_mode.menu.items_focus = Some(CampItemsFocus::Use);
-    world.advance_camp_item_use(&mut flags, 1.0)?;
+    world.advance_camp_item_use(&mut flags, &mut EngineRandom::from_seed(0), 1.0)?;
     assert_eq!((hp(&world, 1), quantity(&world, 0)), (179, 2));
     let child = world.game_mode.menu.items_use.as_ref().unwrap();
     assert_eq!(child.phase, CampUsePhase::EffectVisible);
@@ -258,7 +270,7 @@ fn recovery_and_count1_commit_are_distinct_checkpointed_work_calls() -> io::Resu
         if run == 0 {
             child.phase = CampUsePhase::TargetDone;
         }
-        world.advance_camp_item_use(&mut flags, 1.0)?;
+        world.advance_camp_item_use(&mut flags, &mut EngineRandom::from_seed(0), 1.0)?;
         if run == 0 {
             assert_eq!(quantity(&world, 0), 2);
         }
@@ -464,7 +476,7 @@ fn target_circle_and_lastask_circle_or_no_preserve_all_persistent_domains() -> i
         assert!(child.cards.iter().all(|card| card.feedback == 0));
         world.game_mode.menu.items_use = Some(child);
         world.game_mode.menu.items_focus = Some(CampItemsFocus::Use);
-        world.advance_camp_item_use(&mut flags, 1.0)?;
+        world.advance_camp_item_use(&mut flags, &mut EngineRandom::from_seed(0), 1.0)?;
         if !matches!(control, CancelControl::TargetCircle) {
             let child = world.game_mode.menu.items_use.as_ref().unwrap();
             assert_eq!(child.phase, CampUsePhase::Selecting);
@@ -475,7 +487,7 @@ fn target_circle_and_lastask_circle_or_no_preserve_all_persistent_domains() -> i
                 child.run_primitives(1.0);
                 child.run_windows(1.0);
             }
-            world.advance_camp_item_use(&mut flags, 1.0)?;
+            world.advance_camp_item_use(&mut flags, &mut EngineRandom::from_seed(0), 1.0)?;
             assert_eq!(
                 world.session_seed.as_ref().unwrap().state,
                 before,
@@ -496,7 +508,7 @@ fn target_circle_and_lastask_circle_or_no_preserve_all_persistent_domains() -> i
                     child.run_primitives(1.0);
                     child.run_windows(1.0);
                 }
-                world.advance_camp_item_use(&mut flags, 1.0)?;
+                world.advance_camp_item_use(&mut flags, &mut EngineRandom::from_seed(0), 1.0)?;
             }
         }
         assert!(world.game_mode.menu.items_use.is_none());
@@ -581,7 +593,7 @@ fn advance_source_use(world: &mut World, flags: &mut EventFlags, runs: usize) ->
             child.run_primitives(1.0);
             child.run_windows(1.0);
         }
-        world.advance_camp_item_use(flags, 1.0)?;
+        world.advance_camp_item_use(flags, &mut EngineRandom::from_seed(0), 1.0)?;
     }
     Ok(())
 }
@@ -644,10 +656,11 @@ fn actual_usa_target_entry_invalid_warning_lastask_and_recovery_fx() -> io::Resu
             0,
             1.0
         ),
-        Some(CampSound::GrowItem)
+        None,
+        "LastAsk OnPush408390: Yes calls SetNoExitShortCat, no sound"
     );
     let mut flags = flags;
-    world.advance_camp_item_use(&mut flags, 1.0)?;
+    world.advance_camp_item_use(&mut flags, &mut EngineRandom::from_seed(0), 1.0)?;
     let child = world.game_mode.menu.items_use.as_ref().unwrap();
     let fx = child.fx_pose().unwrap().evaluate(0.0, [0, 0]);
     assert_eq!(fx.primitives[0].size, Some([41, 40]));
@@ -700,7 +713,7 @@ fn actual_usa_target_circle_lastask_circle_and_no_never_publish_recovery_or_cons
         assert!(child.applied.is_none());
         assert!(child.fx_pose().is_none());
         assert_eq!(world.session_seed.as_ref().unwrap().state, before);
-        world.advance_camp_item_use(&mut flags, 1.0)?;
+        world.advance_camp_item_use(&mut flags, &mut EngineRandom::from_seed(0), 1.0)?;
         if !matches!(control, CancelControl::TargetCircle) {
             let child = world.game_mode.menu.items_use.as_ref().unwrap();
             assert_eq!(child.phase, CampUsePhase::Selecting);
@@ -763,9 +776,10 @@ fn actual_usa_827_admits_full_and_state10_all_targets_but_consumes_only_one() ->
         "all must derive from source827 mode4, without manually overriding child.all"
     );
     assert_eq!(child.provider.entries(), &[1, 2, 3]);
+    // IsCharaValid40B240 mode4: every card is valid when any provider id is.
     assert_eq!(
         child.cards.iter().map(|c| c.eligible).collect::<Vec<_>>(),
-        vec![true, false, false]
+        vec![true, true, true]
     );
     assert_eq!(child.cursor_point(), Some(CampCursorPoint::ItemsUseAll));
     assert!(
@@ -779,7 +793,8 @@ fn actual_usa_827_admits_full_and_state10_all_targets_but_consumes_only_one() ->
     let child = world.game_mode.menu.items_use.as_mut().unwrap();
     assert_eq!(
         child.input(crate::pad::CROSS, crate::pad::CROSS, 0, 1.0),
-        Some(CampSound::GrowItem)
+        None,
+        "LastAsk OnPush408390: Yes calls SetNoExitShortCat, no sound"
     );
     assert_eq!(child.phase, CampUsePhase::AskResult);
     assert!(!child.has_hp_lease());
@@ -788,7 +803,7 @@ fn actual_usa_827_admits_full_and_state10_all_targets_but_consumes_only_one() ->
         before,
         "Yes input itself must not apply B1"
     );
-    world.advance_camp_item_use(&mut flags, 1.0)?;
+    world.advance_camp_item_use(&mut flags, &mut EngineRandom::from_seed(0), 1.0)?;
     let child = world.game_mode.menu.items_use.as_ref().unwrap();
     assert_eq!(child.phase, CampUsePhase::EffectVisible);
     assert!(child.has_hp_lease());
@@ -851,7 +866,7 @@ fn actual_usa_827_admits_full_and_state10_all_targets_but_consumes_only_one() ->
         CampUsePhase::TargetDone
     );
     assert_eq!(quantity(&world, 0), 2);
-    world.advance_camp_item_use(&mut flags, 1.0)?;
+    world.advance_camp_item_use(&mut flags, &mut EngineRandom::from_seed(0), 1.0)?;
     assert_eq!(
         world.game_mode.menu.items_use.as_ref().unwrap().phase,
         CampUsePhase::ConsumePending
@@ -859,7 +874,7 @@ fn actual_usa_827_admits_full_and_state10_all_targets_but_consumes_only_one() ->
     let action = world.game_mode.menu.items_action.unwrap();
     assert_eq!((action.result, action.count), (4, 1));
     assert_eq!(quantity(&world, 0), 2);
-    world.advance_camp_item_use(&mut flags, 1.0)?;
+    world.advance_camp_item_use(&mut flags, &mut EngineRandom::from_seed(0), 1.0)?;
     assert_eq!(
         (
             hp(&world, 1),
@@ -913,5 +928,489 @@ fn actual_usa_827_admits_full_and_state10_all_targets_but_consumes_only_one() ->
     assert!(child.applied.is_none());
     assert!(child.fx_pose().is_none());
     assert_eq!(invalid.session_seed.as_ref().unwrap().state, invalid_before);
+    Ok(())
+}
+
+fn prefix_i16(world: &World, id: u32, offset: usize) -> i16 {
+    let prefix = world
+        .session_seed
+        .as_ref()
+        .unwrap()
+        .state
+        .people
+        .get(id)
+        .unwrap()
+        .prefix();
+    i16::from_le_bytes([prefix[offset], prefix[offset + 1]])
+}
+
+#[test]
+fn usa_846_evasion_berry_is_a_field_only_grow_use_with_the_native_target_rule() -> io::Result<()> {
+    let (mut world, mut flags) = kernel_world([1, 2, 0, 0, 0])?;
+    let state = &mut world.session_seed.as_mut().unwrap().state;
+    state.people.get_mut(1).unwrap().inventory.second[0] = ItemInfo([0x4e, 3, 2, 0]);
+    state.people.get_mut(1).unwrap().prefix_mut()[0x1c..0x1e].copy_from_slice(&40i16.to_le_bytes());
+    // 41A8C0: an evasion already at 999 makes character 2 an invalid target.
+    state.people.get_mut(2).unwrap().prefix_mut()[0x1c..0x1e]
+        .copy_from_slice(&999i16.to_le_bytes());
+    let selection = world.capture_camp_use_selection(0, &flags)?;
+    assert_eq!(
+        (
+            selection.row.raw.item(),
+            selection.effect(),
+            selection.mode(),
+            selection.amount()
+        ),
+        (846, 0x902f, 1, 2)
+    );
+    assert!(
+        selection.admitted(),
+        "the playtest FL02 target-admission refusal"
+    );
+    // Parameter usage1 is field-only: battle Act/Use stays closed.
+    let mut battle = flags.clone();
+    battle.set(220, true);
+    assert!(!world.camp_item_actions(0, &battle)?.can_use);
+    assert!(!world.capture_camp_use_selection(0, &battle)?.admitted());
+    let people = &world.session_seed.as_ref().unwrap().state.people;
+    let life = |id| people.get(id).map(|p| p.prefix());
+    assert!(field_item_used(life(1), life(1), 0x902f));
+    assert!(!field_item_used(life(2), life(1), 0x902f));
+    assert!(!field_item_used(life(1), None, 0x902f));
+
+    world.game_mode.menu.items_use = Some(kernel_child(&world, &flags, 0)?);
+    world.game_mode.menu.items_focus = Some(CampItemsFocus::Use);
+    let mut random = EngineRandom::from_seed(0);
+    world.advance_camp_item_use(&mut flags, &mut random, 1.0)?;
+    assert_eq!(
+        (prefix_i16(&world, 1, 0x1c), prefix_i16(&world, 2, 0x1c)),
+        (42, 999)
+    );
+    let child = world.game_mode.menu.items_use.as_ref().unwrap();
+    assert_eq!(child.phase, CampUsePhase::EffectVisible);
+    assert_eq!(
+        child.cards.iter().map(|c| c.feedback).collect::<Vec<_>>(),
+        vec![0x100, 0]
+    );
+    assert_eq!(child.fx_member(), 456);
+    assert!(
+        child.fx_objects(0).is_empty(),
+        "PlayUseEffect has no +1C FX"
+    );
+    assert_eq!(quantity(&world, 0), 2);
+    let mut undone = world.clone();
+    let mut rolled = child.clone();
+    undone.rollback_camp_use(&mut rolled)?;
+    assert_eq!(prefix_i16(&undone, 1, 0x1c), 40);
+    world.game_mode.menu.items_use.as_mut().unwrap().phase = CampUsePhase::TargetDone;
+    for _ in 0..2 {
+        world.advance_camp_item_use(&mut flags, &mut random, 1.0)?;
+    }
+    assert_eq!((prefix_i16(&world, 1, 0x1c), quantity(&world, 0)), (42, 1));
+    Ok(())
+}
+
+#[test]
+fn usa_field_se_writers_for_life_mystery_cure_and_dumpling() -> io::Result<()> {
+    let (world, _) = kernel_world([1, 2, 0, 0, 0])?;
+    let mut state = world.session_seed.as_ref().unwrap().state.clone();
+    let mut manager = world.special_effects.clone().unwrap();
+    let mut random = EngineRandom::from_seed(7);
+    let life = |state: &PersistentGameState, id| {
+        CampUseLife::from_prefix(state.people.get(id).unwrap().prefix())
+    };
+    // Life Berry 9031 (2E19E0): base+10 capped by +C; HP stays below it.
+    assert_eq!(
+        manager.execute_field_item(&mut state, 1, 0x9031, 10, &mut random)?,
+        FEEDBACK_MAX_HP
+    );
+    assert_eq!((life(&state, 1).base, life(&state, 1).hp), (199, 89));
+    state.people.get_mut(1).unwrap().prefix_mut()[12..16].copy_from_slice(&195i32.to_le_bytes());
+    manager.execute_field_item(&mut state, 1, 0x9031, 10, &mut random)?;
+    assert_eq!(life(&state, 1).base, 195);
+    // Mystery Berry 9034 (2E175C): Random(open) picks the only stat <999.
+    for (offset, value) in [(0x14, 999i16), (0x18, 999), (0x1c, 10), (0x20, 999)] {
+        state.people.get_mut(1).unwrap().prefix_mut()[offset..offset + 2]
+            .copy_from_slice(&value.to_le_bytes());
+    }
+    let drawn = random.state();
+    assert_eq!(
+        manager.execute_field_item(&mut state, 1, 0x9034, 2, &mut random)?,
+        0x100
+    );
+    assert_eq!(state.people.get(1).unwrap().prefix()[0x1c], 12);
+    assert_ne!(random.state(), drawn, "Random(1) still consumes a word");
+    // Cure Needle 900A (2E06D0) aborts the field poison record and +54.
+    manager.execute_status(&mut state, 2, 0x9001, 0)?;
+    assert_eq!(state.people.get(2).unwrap().prefix()[0x54], 1);
+    assert_eq!(
+        manager.execute_field_item(&mut state, 2, 0x900a, 0, &mut random)?,
+        FEEDBACK_CURE | 1
+    );
+    assert_eq!(state.people.get(2).unwrap().prefix()[0x54], 0);
+    assert!(
+        manager
+            .for_character(2, 0)
+            .is_none_or(|owner| owner.elements.iter().all(|e| e.id != 0x9001))
+    );
+    // Tsuchinoko Dumpling 905C (2E2A70): nested 9017, then the party gauge
+    // on hero1 (IsJoinParty), clamped to 100.
+    state.people.get_mut(1).unwrap().prefix_mut()[0x24] = 40;
+    assert_eq!(
+        manager.execute_field_item(&mut state, 2, 0x905c, 100, &mut random)?,
+        FEEDBACK_HP
+    );
+    assert_eq!(life(&state, 2).hp, 189);
+    assert_eq!(state.people.get(1).unwrap().prefix()[0x24], 100);
+    // IsItemUsed40AF28: full HP and a full gauge leave no 5C target.
+    let people = &state.people;
+    assert!(!field_item_used(
+        people.get(2).map(|p| p.prefix()),
+        people.get(1).map(|p| p.prefix()),
+        0x905c
+    ));
+    state.people.get_mut(1).unwrap().prefix_mut()[0x24] = 99;
+    let people = &state.people;
+    assert!(field_item_used(
+        people.get(2).map(|p| p.prefix()),
+        people.get(1).map(|p| p.prefix()),
+        0x905c
+    ));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires actual original USA PAF5/item846; missing source is an error when explicitly run"]
+fn actual_usa_846_opens_grow_target_with_paf456_and_raises_evasion() -> io::Result<()> {
+    let (mut world, mut flags) = actual_usa_source_world([1, 2, 0, 0, 0])?;
+    let state = &mut world.session_seed.as_mut().unwrap().state;
+    state.people.get_mut(1).unwrap().inventory.second[0] = ItemInfo([0x4e, 3, 2, 0]);
+    state.people.get_mut(1).unwrap().prefix_mut()[0x1c..0x1e].copy_from_slice(&40i16.to_le_bytes());
+    open_source_use(&mut world, &flags)?;
+    let child = world.game_mode.menu.items_use.as_ref().unwrap();
+    assert_eq!(child.selection.row.raw.item(), 846);
+    assert!(child.geometry.member_opt(456).is_some());
+    assert_eq!(
+        child.cards.iter().map(|c| c.eligible).collect::<Vec<_>>(),
+        vec![true, true]
+    );
+    open_source_lastask(&mut world);
+    let child = world.game_mode.menu.items_use.as_mut().unwrap();
+    assert_eq!(
+        child.input(crate::pad::CROSS, crate::pad::CROSS, 0, 1.0),
+        None
+    );
+    world.advance_camp_item_use(&mut flags, &mut EngineRandom::from_seed(0), 1.0)?;
+    let child = world.game_mode.menu.items_use.as_ref().unwrap();
+    assert_eq!(child.phase, CampUsePhase::EffectVisible);
+    assert!(child.fx_pose().is_some());
+    assert_eq!(prefix_i16(&world, 1, 0x1c), 42);
+    Ok(())
+}
+
+fn hp_number(world: &World, slot: usize) -> Option<CampUseHpNumber> {
+    world.game_mode.menu.items_use.as_ref().unwrap().cards[slot].hp_number
+}
+
+// Update40D380 (grow mode): object13 is SetNumber2(+140, +144, 4, colour);
+// red 0x80050F69 only on the Update that sees the ceiling pass +144.
+#[test]
+fn usa_848_life_berry_highlights_the_raised_ceiling_from_card_update() -> io::Result<()> {
+    let (mut world, mut flags) = kernel_world([1, 2, 0, 0, 0])?;
+    // Row848 as the kernel models it: ROW846 with SE9031 and amount10.
+    let mut row = ROW846;
+    row[6..8].copy_from_slice(&0x9031u16.to_le_bytes());
+    row[8..12].copy_from_slice(&10i32.to_le_bytes());
+    let seed = world.session_seed.as_mut().unwrap();
+    let mut table = seed.resources.item_parameters.to_vec();
+    table[848 * 28..849 * 28].copy_from_slice(&row);
+    seed.resources.item_parameters = Arc::from(table);
+    seed.state.people.get_mut(1).unwrap().inventory.second[0] = ItemInfo([0x50, 3, 2, 0]);
+    let mut child = kernel_child(&world, &flags, 0)?;
+    assert_eq!(
+        (child.selection.effect(), child.selection.mode()),
+        (0x9031, 1)
+    );
+    // Init40D4E0: SetBeforeStatus, then Update.
+    for card in &mut child.cards {
+        let life = card.admitted_life;
+        card.set_before_status(life);
+        card.update_hp_number(Some(life), child.selection.grow());
+    }
+    let black = |max| {
+        Some(CampUseHpNumber {
+            hp: 89,
+            max,
+            colour: HP_GROW_COLOUR,
+        })
+    };
+    assert_eq!(child.cards[0].hp_number, black(189));
+    world.game_mode.menu.items_use = Some(child);
+    world.game_mode.menu.items_focus = Some(CampItemsFocus::Use);
+    let mut random = EngineRandom::from_seed(0);
+    world.advance_camp_item_use(&mut flags, &mut random, 1.0)?;
+    let child = world.game_mode.menu.items_use.as_ref().unwrap();
+    assert_eq!(child.phase, CampUsePhase::EffectVisible);
+    assert_eq!(child.cards[0].feedback, FEEDBACK_MAX_HP);
+    assert_eq!(child.cards[0].before_status, Some([89, 189]));
+    // ItemConsumeEffect raised the ceiling; no Update has run yet.
+    assert_eq!(hp_number(&world, 0), black(189));
+    assert!(child.cards[0].presentation.is_none());
+
+    // Work409EAC skip: Update now (red), +148 keeps running; its Update at
+    // 16 finds +144 already raised (black) and restarts +144.
+    let mut skipped = world.clone();
+    let cross = crate::pad::Ps2PadState {
+        connected: true,
+        held: crate::pad::CROSS,
+        pressed: crate::pad::CROSS,
+        ..Default::default()
+    };
+    skipped.run_camp_use_input(cross, 0, 1.0);
+    let raised = Some(CampUseHpNumber {
+        hp: 89,
+        max: 199,
+        colour: HP_RAISED_COLOUR,
+    });
+    assert_eq!(hp_number(&skipped, 0), raised);
+    let facts = skipped.game_mode.menu.items_use.as_ref().unwrap().cards[0].presentation;
+    assert_eq!(facts.map(|f| (f.hp, f.max_hp)), Some((89, 199)));
+    advance_source_use(&mut skipped, &mut flags.clone(), 16)?;
+    assert_eq!(hp_number(&skipped, 0), raised);
+    advance_source_use(&mut skipped, &mut flags.clone(), 1)?;
+    let child = skipped.game_mode.menu.items_use.as_ref().unwrap();
+    assert_eq!(child.cards[0].hp_number, black(199));
+    assert_eq!(
+        (child.phase, child.return_timer()),
+        (CampUsePhase::ReturnVisible, 1.0)
+    );
+
+    // Work40A028: without a skip the Update at +148 > 16 turns it red, and
+    // nothing Updates the card again before it exits.
+    advance_source_use(&mut world, &mut flags, 16)?;
+    assert_eq!(hp_number(&world, 0), black(189));
+    advance_source_use(&mut world, &mut flags, 1)?;
+    assert_eq!(hp_number(&world, 0), raised);
+    assert_eq!(hp_number(&world, 1), black(189), "only the selected card");
+    advance_source_use(&mut world, &mut flags, 30)?;
+    let child = world.game_mode.menu.items_use.as_ref().unwrap();
+    assert_eq!(child.phase, CampUsePhase::TargetDone);
+    assert_eq!(child.cards[0].hp_number, raised);
+
+    // Mode2 (Herb 823) keeps the base Update's live SetNumber2(.., -1).
+    let (mut herb, mut herb_flags) = kernel_world([1, 2, 0, 0, 0])?;
+    let mut child = kernel_child(&herb, &herb_flags, 0)?;
+    for card in &mut child.cards {
+        let life = card.admitted_life;
+        card.set_before_status(life);
+        card.update_hp_number(Some(life), child.selection.grow());
+    }
+    herb.game_mode.menu.items_use = Some(child);
+    advance_source_use(&mut herb, &mut herb_flags, 18)?;
+    assert_eq!(hp_number(&herb, 0), None);
+    let facts = herb.game_mode.menu.items_use.as_ref().unwrap().cards[0].presentation;
+    assert_eq!(facts.map(|f| f.hp), Some(179));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires actual original USA PAF5/item848; missing source is an error when explicitly run"]
+fn actual_usa_848_life_berry_card_object13_turns_red_at_its_update() -> io::Result<()> {
+    let (mut world, mut flags) = actual_usa_source_world([1, 2, 0, 0, 0])?;
+    let state = &mut world.session_seed.as_mut().unwrap().state;
+    state.people.get_mut(1).unwrap().inventory.second[0] = ItemInfo([0x50, 3, 2, 0]);
+    open_source_use(&mut world, &flags)?;
+    let child = world.game_mode.menu.items_use.as_ref().unwrap();
+    assert_eq!(
+        (
+            child.selection.row.raw.item(),
+            child.selection.effect(),
+            child.selection.mode(),
+            child.selection.amount()
+        ),
+        (848, 0x9031, 1, 10)
+    );
+    let black = Some(CampUseHpNumber {
+        hp: 89,
+        max: 189,
+        colour: HP_GROW_COLOUR,
+    });
+    assert!(child.cards.iter().all(|card| card.hp_number == black));
+    let template = child.cards[0]
+        .window
+        .pose()
+        .evaluate(0.0, [0, 0])
+        .primitives[12]
+        .colours;
+    // The base -1 colour is this dark brown; 0x80000000 draws it black.
+    assert_eq!(template, Some([0x8007_0C14; 4]));
+    open_source_lastask(&mut world);
+    let child = world.game_mode.menu.items_use.as_mut().unwrap();
+    assert_eq!(
+        child.input(crate::pad::CROSS, crate::pad::CROSS, 0, 1.0),
+        None
+    );
+    world.advance_camp_item_use(&mut flags, &mut EngineRandom::from_seed(0), 1.0)?;
+    assert_eq!(hp_number(&world, 0), black);
+    advance_source_use(&mut world, &mut flags, 17)?;
+    assert_eq!(
+        hp_number(&world, 0),
+        Some(CampUseHpNumber {
+            hp: 89,
+            max: 199,
+            colour: HP_RAISED_COLOUR,
+        })
+    );
+    assert_eq!(hp_number(&world, 1), black);
+    Ok(())
+}
+
+// CCampChrAbilityWindow::DispStatusHiLow40C650 against the Init snapshot:
+// equal keeps -1, a rise is 0x80050F69, a fall 0x80500A00; Update writes
+// nothing without a life.
+#[test]
+fn ability_rows_colour_against_the_init_snapshot() {
+    let mut ability = CampUseAbility {
+        character: 1,
+        slot: 0,
+        before: Some([10, 20, 30, 40]),
+        numbers: None,
+        effects: 0x100,
+        window: CampPafWindow::new(&empty_track()),
+    };
+    ability.update(None);
+    assert_eq!(ability.numbers, None);
+    ability.update(Some([10, 21, 29, 40]));
+    assert_eq!(
+        ability.numbers.unwrap().map(|number| number.colour),
+        [u32::MAX, HP_RAISED_COLOUR, STAT_LOWERED_COLOUR, u32::MAX]
+    );
+    // PlayUseEffect40C520: +158 bit 0x100 is SetEffect(object12).
+    assert_eq!(ability.effect_objects(), vec![11]);
+}
+
+// Init40BA40 / OnCursorMoveStart40A6FC / Work40A078: the grow window opens on
+// the first card, a card move deletes it (exit 0x1C6) and builds one for the
+// new card, and only the +148 expiry Updates it: EVA turns red, the other
+// rows keep the template.
+#[test]
+#[ignore = "requires actual original USA PAF5/item846; missing source is an error when explicitly run"]
+fn actual_usa_846_ability_window_follows_the_card_and_reddens_evasion_at_its_update()
+-> io::Result<()> {
+    let (mut world, mut flags) = actual_usa_source_world([1, 2, 0, 0, 0])?;
+    let state = &mut world.session_seed.as_mut().unwrap().state;
+    state.people.get_mut(1).unwrap().inventory.second[0] = ItemInfo([0x4e, 3, 2, 0]);
+    state.people.get_mut(1).unwrap().prefix_mut()[0x1c..0x1e].copy_from_slice(&40i16.to_le_bytes());
+    open_source_use(&mut world, &flags)?;
+    let stats = |world: &World, id| world.camp_use_ability_stats(id).unwrap().unwrap();
+    let jack = stats(&world, 1);
+    assert_eq!(jack[2], 40 + i32::from(prefix_i16(&world, 1, 0x1e)));
+    let child = world.game_mode.menu.items_use.as_ref().unwrap();
+    let ability = child.ability.as_ref().unwrap();
+    assert_eq!(
+        (ability.character, ability.slot, ability.before),
+        (1, 0, Some(jack))
+    );
+    assert!(
+        ability
+            .numbers
+            .unwrap()
+            .iter()
+            .all(|n| n.colour == u32::MAX)
+    );
+    assert!(child.ability_anchor(0, false).is_some());
+    let template = ability.window.pose().evaluate(0.0, [0, 0]).primitives[5].colours;
+    assert_eq!(template, Some([0x8007_0C14; 4]));
+
+    let pad = |button| crate::pad::Ps2PadState {
+        connected: true,
+        held: button,
+        pressed: button,
+        ..Default::default()
+    };
+    let settle = |world: &mut World| {
+        let child = world.game_mode.menu.items_use.as_mut().unwrap();
+        for _ in 0..12 {
+            child.run_primitives(1.0);
+            child.run_windows(1.0);
+        }
+    };
+    world.run_camp_use_input(pad(crate::pad::DOWN), crate::pad::DOWN, 1.0);
+    let child = world.game_mode.menu.items_use.as_ref().unwrap();
+    let ability = child.ability.as_ref().unwrap();
+    assert_eq!((ability.character, ability.slot), (2, 1));
+    assert_eq!(ability.before, Some(stats(&world, 2)));
+    assert_eq!(child.ability_exits.len(), 1, "the old window plays 0x1C6");
+    assert_eq!(child.ability_exits[0].character, 1);
+    settle(&mut world);
+    assert!(
+        world
+            .game_mode
+            .menu
+            .items_use
+            .as_ref()
+            .unwrap()
+            .ability_exits
+            .is_empty()
+    );
+    world.run_camp_use_input(pad(crate::pad::UP), crate::pad::UP, 1.0);
+    settle(&mut world);
+    assert_eq!(
+        world
+            .game_mode
+            .menu
+            .items_use
+            .as_ref()
+            .unwrap()
+            .ability
+            .as_ref()
+            .unwrap()
+            .character,
+        1
+    );
+
+    open_source_lastask(&mut world);
+    let child = world.game_mode.menu.items_use.as_mut().unwrap();
+    assert_eq!(
+        child.input(crate::pad::CROSS, crate::pad::CROSS, 0, 1.0),
+        None
+    );
+    world.advance_camp_item_use(&mut flags, &mut EngineRandom::from_seed(0), 1.0)?;
+    let child = world.game_mode.menu.items_use.as_ref().unwrap();
+    let ability = child.ability.as_ref().unwrap();
+    assert_eq!(child.phase, CampUsePhase::EffectVisible);
+    assert_eq!(ability.effect_objects(), vec![11]);
+    assert!(child.ability_fx_anchor(11, false).is_some());
+    let unchanged = ability.numbers;
+    advance_source_use(&mut world, &mut flags, 16)?;
+    let ability = |world: &World| {
+        world
+            .game_mode
+            .menu
+            .items_use
+            .as_ref()
+            .unwrap()
+            .ability
+            .clone()
+            .unwrap()
+    };
+    assert_eq!(ability(&world).numbers, unchanged);
+    advance_source_use(&mut world, &mut flags, 1)?;
+    let numbers = ability(&world).numbers.unwrap();
+    assert_eq!(
+        numbers[2],
+        CampUseStatNumber {
+            value: jack[2] + 2,
+            colour: HP_RAISED_COLOUR
+        }
+    );
+    assert!([0, 1, 3].iter().all(|&row| numbers[row].colour == u32::MAX));
+    advance_source_use(&mut world, &mut flags, 30)?;
+    assert_eq!(ability(&world).numbers.unwrap(), numbers, "no later Update");
+    advance_source_use(&mut world, &mut flags, 1)?;
+    let child = world.game_mode.menu.items_use.as_ref().unwrap();
+    assert_eq!(child.phase, CampUsePhase::ConsumePending);
+    assert!(child.ability.is_none(), "DeleteThis409870 deleted it");
+    assert_eq!(child.ability_exits.len(), 1);
     Ok(())
 }

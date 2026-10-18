@@ -84,7 +84,13 @@ impl CampItemsPage {
 
         // Packet 32 is OrderGetWindow Update40E01C's SetCampMsg(0x20).
         // 0x36/0x37 are ItemWarningWindow Update4093E4's SetCampMsg ids.
-        for packet in (19..=26u16).chain(28..=32).chain(44..=45).chain(54..=55) {
+        // 0..3 are ChrAbilityWindow Update40C884..40C944's row labels.
+        for packet in (0..=3u16)
+            .chain(19..=26)
+            .chain(28..=32)
+            .chain(44..=45)
+            .chain(54..=55)
+        {
             let asset = lycoris_session_assets::message_asset_from_rmf(&generic, packet, build)?
                 .ok_or_else(|| {
                     io::Error::other(format!("camp Items message 5 packet {packet} absent"))
@@ -1286,7 +1292,8 @@ fn draw_item_use(
             &suppressed,
             diagnostics,
         )?;
-        camp_dynamic_draw::draw_card(
+        // Update40D380: grow mode replaces object13 (Life Berry's red max HP).
+        camp_dynamic_draw::draw_card_with_hp(
             items,
             images,
             page11,
@@ -1297,25 +1304,36 @@ fn draw_item_use(
             anchor,
             [child.card_alias(wide), 0],
             facts,
+            card.hp_number,
             mode,
             sequence,
             diagnostics,
         )?;
-        if card.feedback & 0x10 != 0
-            && let Some(fx) = child.fx_pose()
-        {
-            let anchor = child
-                .fx_anchor(slot, wide)
-                .ok_or_else(|| io::Error::other("Camp Use source object22 FX anchor is absent"))?;
+        // PlayUseEffect40CFE0: one GetEffectID member (0x1C8 grow, else
+        // 0x1CA) per SetEffect object the card's +158 bits select.
+        let fx_member = child.fx_member();
+        for object in child.fx_objects(slot) {
+            let Some(fx) = child.fx_pose() else {
+                break;
+            };
+            let anchor = child.fx_anchor_at(slot, object, wide).ok_or_else(|| {
+                io::Error::other(format!(
+                    "Camp Use source object{} FX anchor is absent",
+                    object + 1
+                ))
+            })?;
             // emit_source_member supplies the effect window's own alias. The
             // anchor already contains party250's alias, exactly once.
-            let translate = [anchor[0].wrapping_sub(textures.alias(458, mode)), anchor[1]];
+            let translate = [
+                anchor[0].wrapping_sub(textures.alias(fx_member, mode)),
+                anchor[1],
+            ];
             camp_menu_draw::emit_source_member(
                 items,
                 images,
                 textures,
                 &fx,
-                458,
+                fx_member,
                 sequence,
                 900,
                 translate,
@@ -1325,6 +1343,22 @@ fn draw_item_use(
                 diagnostics,
             )?;
         }
+    }
+    for ability in child.ability.iter().chain(&child.ability_exits) {
+        draw_ability(
+            items,
+            images,
+            source,
+            textures,
+            child,
+            ability,
+            page11,
+            mode,
+            font,
+            raster,
+            sequence,
+            diagnostics,
+        )?;
     }
     if let Some(window) = &child.order_get {
         draw_order_get(
@@ -1399,6 +1433,131 @@ fn draw_item_use(
     diagnostics.push(format!("[overlay.camp-use-source] item={} effect={:04x} amount={} phase={:?} token={} provider={:?} selected={} effect_timer={} return_timer={} feedback={:?}",
         child.selection.row.raw.item(),child.selection.effect(),child.selection.amount(),child.phase,child.token,
         child.provider.entries(),child.selected,child.effect_timer(),child.return_timer(),child.cards.iter().map(|c|c.feedback).collect::<Vec<_>>()));
+    Ok(())
+}
+
+/// CCampChrAbilityWindow (PAF450 at party250 object slot+5). Update40C720
+/// writes objects 2..5 with camp messages 0..3 (SetCampMsg, colour -1) and
+/// objects 6..9 with 3-digit SetNumber in DispStatusHiLow's colour; a window
+/// that never updated (no life) shows only its plate. PlayUseEffect's
+/// CCampPlayPafAnim 0x1C8 sits on objects 10..13 while the use effect shows.
+#[allow(clippy::too_many_arguments)]
+fn draw_ability(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    child: &lycoris_engine::world::camp_item_use::CampItemUse,
+    ability: &lycoris_engine::world::camp_item_use::CampUseAbility,
+    page11: &paf::TexturePageImage,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    let wide = mode == DisplayMode::SixteenNine;
+    let anchor = child
+        .ability_anchor(ability.slot, wide)
+        .ok_or_else(|| io::Error::other("Camp Use ability anchor is absent"))?;
+    let plate = ability.window.pose();
+    camp_menu_draw::emit_source_member(
+        items,
+        images,
+        textures,
+        plate,
+        450,
+        sequence,
+        900,
+        anchor,
+        mode,
+        &[],
+        &[],
+        diagnostics,
+    )?;
+    let Some(numbers) = ability.numbers else {
+        return Ok(());
+    };
+    let text_anchor = [
+        anchor[0].saturating_add(textures.alias(450, mode)),
+        anchor[1],
+    ];
+    let prims = item_window_draw::primitives(plate);
+    for (row, number) in numbers.iter().enumerate() {
+        draw_packet(
+            items,
+            images,
+            font,
+            raster,
+            plate,
+            2 + row,
+            source.label(row as u16),
+            source.label_tiles(),
+            text_anchor,
+            0xC51A_7000 + row as u64,
+            mode,
+            None,
+            sequence,
+            diagnostics,
+        )?;
+        let Some(&template) = prims.get(5 + row) else {
+            continue;
+        };
+        let primitive = item_window_draw::CardPrimitive {
+            colour: camp_dynamic_draw::reflect_number_colour(template.colour, number.colour),
+            ..template
+        };
+        let start = items.len();
+        camp_dynamic_draw::draw_number(
+            items,
+            images,
+            page11,
+            &primitive,
+            text_anchor,
+            i64::from(number.value),
+            3,
+            None,
+            sequence,
+        )?;
+        camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, plate, 5 + row);
+    }
+    // A deleted window's DeleteEffect already removed its effects.
+    if !child
+        .ability
+        .as_ref()
+        .is_some_and(|current| std::ptr::eq(current, ability))
+    {
+        return Ok(());
+    }
+    let Some(fx) = child.fx_pose() else {
+        return Ok(());
+    };
+    let fx_member = child.fx_member();
+    for object in ability.effect_objects() {
+        let anchor = child.ability_fx_anchor(object, wide).ok_or_else(|| {
+            io::Error::other(format!(
+                "Camp Use ability object{} FX anchor is absent",
+                object + 1
+            ))
+        })?;
+        camp_menu_draw::emit_source_member(
+            items,
+            images,
+            textures,
+            &fx,
+            fx_member,
+            sequence,
+            900,
+            [
+                anchor[0].wrapping_sub(textures.alias(fx_member, mode)),
+                anchor[1],
+            ],
+            mode,
+            &[],
+            &[],
+            diagnostics,
+        )?;
+    }
     Ok(())
 }
 

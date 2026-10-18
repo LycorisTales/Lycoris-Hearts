@@ -17,6 +17,15 @@ pub(crate) struct NativeSoundConsumer {
     consumed: u64,
 }
 impl NativeSoundConsumer {
+    /// An empty lane continuing after `service`/`iop` (a delivery rebind).
+    pub fn resumed(enabled: bool, service: u64, iop: u64) -> Self {
+        Self {
+            enabled,
+            last_service: service,
+            last_iop: iop,
+            ..Self::default()
+        }
+    }
     pub fn enabled(&self) -> bool {
         self.enabled
     }

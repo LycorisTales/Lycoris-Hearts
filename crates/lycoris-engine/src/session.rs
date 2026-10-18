@@ -2811,6 +2811,29 @@ pub enum SessionState {
 // Older transcripts are rejected by the ordinary exact-version guard.
 pub const REPLAY_TRANSCRIPT_VERSION: u32 = 83;
 
+/// Reported diagnostics a session keeps after a trim. Each non-silent Run
+/// appends what the world reported; nothing simulated reads them back, so a
+/// long session keeps the newest window instead of every report since tick 0.
+pub const SESSION_DIAGNOSTICS_KEPT: usize = 4096;
+
+/// Append one Run's diagnostics, trimming the oldest in amortized batches
+/// once the list reaches twice [`SESSION_DIAGNOSTICS_KEPT`]. The Run just
+/// appended is always kept whole, so a host reading
+/// [`PlaybackSession::diagnostics_since`] after the Run misses nothing.
+pub(crate) fn append_reported_diagnostics(
+    diagnostics: &mut Vec<DiagnosticEvent>,
+    trimmed: &mut u64,
+    taken: Vec<DiagnosticEvent>,
+) {
+    let batch = taken.len();
+    diagnostics.extend(taken);
+    if diagnostics.len() > 2 * SESSION_DIAGNOSTICS_KEPT {
+        let excess = diagnostics.len() - SESSION_DIAGNOSTICS_KEPT.max(batch);
+        diagnostics.drain(..excess);
+        *trimmed = trimmed.saturating_add(excess as u64);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapReadiness {
     pub tick: u64,
@@ -2979,7 +3002,10 @@ pub struct PlaybackSession {
     replay_pad_directions: u16,
     initial_config_flags: Vec<(u32, bool)>,
     initial_playtime: Option<u32>,
+    /// The newest reported diagnostics, at most [`SESSION_DIAGNOSTICS_KEPT`]
+    /// after each trim; `diagnostics_trimmed` counts the older ones released.
     diagnostics: Vec<DiagnosticEvent>,
+    diagnostics_trimmed: u64,
     last_digest: String,
     /// At most one host status and one pad word are accepted for the next Run.
     /// This is a boundary latch, not simulation state; the accepted record is
@@ -3245,6 +3271,7 @@ impl PlaybackSession {
             initial_config_flags: Vec::new(),
             initial_playtime: playtime,
             diagnostics: Vec::new(),
+            diagnostics_trimmed: 0,
             last_digest: String::new(),
             pending_movie_feedback: None,
             pending_dissolve_capture: None,
@@ -4167,6 +4194,11 @@ impl PlaybackSession {
     pub fn interpreter(&self) -> &Interpreter {
         &self.interpreter
     }
+    /// Bound the diagnostic command trace for a host that never reads it.
+    /// Nothing simulated, digested or checkpointed depends on the trace.
+    pub fn set_command_trace_limit(&mut self, entries: usize) {
+        self.interpreter.set_trace_limit(entries);
+    }
     /// Read host-only provider accounting without changing simulation state.
     pub fn parsed_clip_cache_stats(&self) -> Option<crate::world::ParsedClipCacheStats> {
         self.assets.parsed_clip_cache_stats()
@@ -4210,8 +4242,24 @@ impl PlaybackSession {
     pub fn stats(&self) -> WorldStats {
         self.world.stats()
     }
+    /// The retained reported diagnostics, oldest first. A long session keeps
+    /// the newest [`SESSION_DIAGNOSTICS_KEPT`] or more; see
+    /// [`Self::diagnostics_total`] for everything ever reported.
     pub fn diagnostics(&self) -> &[DiagnosticEvent] {
         &self.diagnostics
+    }
+    /// Diagnostics reported over the session, including trimmed ones. A host
+    /// marks this before a Run and reads [`Self::diagnostics_since`] after it.
+    pub fn diagnostics_total(&self) -> u64 {
+        self.diagnostics_trimmed + self.diagnostics.len() as u64
+    }
+    /// The retained diagnostics reported after `total` was marked.
+    pub fn diagnostics_since(&self, total: u64) -> &[DiagnosticEvent] {
+        let start = total.saturating_sub(self.diagnostics_trimmed);
+        usize::try_from(start)
+            .ok()
+            .and_then(|start| self.diagnostics.get(start..))
+            .unwrap_or(&[])
     }
     pub fn last_digest(&self) -> &str {
         &self.last_digest
@@ -5315,7 +5363,10 @@ impl PlaybackSession {
                             .messages
                             .windows
                             .set_save_load_pad(pressed, window_repeat);
-                        camp_window_directions = window_directions;
+                        // Camp lists also page from this repeat word (Radi+54C,
+                        // CCampCursor::Run USA31F1A0/31F238), so keep L2/R2.
+                        camp_window_directions =
+                            window_repeat & (0x00f0 | crate::pad::L2 | crate::pad::R2);
                         camp_window_edges = pressed & 0x00f0;
                         if self.world.run_input.is_none() {
                             use crate::message::WindowInput;
@@ -5669,6 +5720,7 @@ impl PlaybackSession {
                                 self.field_pad,
                                 interpreter,
                             )?;
+                            world.run_hero_speed_smoke(sync, interpreter)?;
                             world.refresh_person_script_ownership(interpreter);
                             crate::person::run(world, assets.as_mut(), interpreter)?;
                             world.sync_session_seed(&interpreter.flags, interpreter.values.global);
@@ -5904,7 +5956,11 @@ impl PlaybackSession {
         let tick = self.interpreter.tick();
         if !self.silent {
             let taken = std::mem::take(&mut self.world.take_diagnostics());
-            self.diagnostics.extend(taken);
+            append_reported_diagnostics(
+                &mut self.diagnostics,
+                &mut self.diagnostics_trimmed,
+                taken,
+            );
         } else {
             // A silent replay re-derives state that was already reported; its
             // diagnostics would be duplicates of the first pass.
@@ -6897,7 +6953,7 @@ fn presentation(
             variant: actor.packed as u8,
             file: actor.file.map(|file| file.disk),
             modelling_selector: actor.modelling_selector,
-            placement: actor.placement,
+            placement: actor.presented_placement(),
             rotate_target: actor.rotate_target,
             visible: actor.render.drawn(actor.data_attached),
 

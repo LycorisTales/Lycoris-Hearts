@@ -1262,6 +1262,234 @@ fn alpha_feedback_preserves_distinct_msaa_destinations() -> TestResult {
     Ok(())
 }
 
+const SEAM_SAMPLES: u32 = 4;
+const SEAM_PIXELS: u32 = 32;
+const SEAM_SKIN: [u8; 4] = [255, 0, 0, 128];
+const SEAM_HAIR: [u8; 4] = [0, 0, 255, 128];
+
+/// 1491's MorphObject mirrors one half-head texture: both face halves reach
+/// u ~ 0.99 at the centre line and REPEAT wraps u >= 1 onto the hair at u = 0.
+/// The GS reads ST only inside a primitive. Two triangles meet here on a
+/// slanted mirrored seam at 4x: no stored sample may hold the wrapped texel.
+/// The control drops the shader's `centroid` qualifiers and must show the
+/// extrapolated hair, so the check cannot pass on an unrelated geometry.
+#[test]
+#[ignore = "requires selected GPU adapter; mirrored UV seam at 4x reads no texel outside its triangle"]
+fn msaa_mirrored_uv_seam_reads_no_texel_outside_its_triangle() -> TestResult {
+    let (device, queue, _admission) = gpu()?;
+    let production = scene_shader_source(SEAM_SAMPLES);
+    let centre = production.replace(", centroid)", ")");
+    assert_ne!(
+        centre, production,
+        "the scene shader names no centroid input"
+    );
+    let control = mirrored_seam_samples(&device, &queue, &centre)?;
+    assert!(
+        control.iter().any(|sample| sample[..3] == SEAM_HAIR[..3]),
+        "centre sampling no longer extrapolates past the seam; the fixture proves nothing"
+    );
+    let samples = mirrored_seam_samples(&device, &queue, &production)?;
+    let samples_per_row = (SEAM_PIXELS * SEAM_SAMPLES) as usize;
+    for (row, stored) in samples.chunks_exact(samples_per_row).enumerate() {
+        // Columns 9..23 are inside the two halves: every sample is skin, so
+        // the seam neither cracks nor reads past u = 1.
+        for (index, sample) in stored.iter().enumerate() {
+            let column = index / SEAM_SAMPLES as usize;
+            if (9..23).contains(&column) {
+                assert_eq!(
+                    sample[..3],
+                    SEAM_SKIN[..3],
+                    "row {row} column {column} sample {}",
+                    index % SEAM_SAMPLES as usize
+                );
+            }
+            assert_ne!(sample[..3], SEAM_HAIR[..3], "row {row} column {column}");
+        }
+    }
+    Ok(())
+}
+
+fn mirrored_seam_samples(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    source: &str,
+) -> TestResult<Vec<[u8; 4]>> {
+    const SAMPLES: u32 = SEAM_SAMPLES;
+    const PIXELS: u32 = SEAM_PIXELS;
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("mirrored seam scene shader"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("mirrored seam"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: VERTEX_STRIDE,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x3, 1 => Float32x2, 2 => Uint8x4, 3 => Uint32,
+                    4 => Float32x3
+                ],
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(COLOUR_FORMAT.into())],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState {
+            count: SAMPLES,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    });
+    let mut camera = [0u8; CAMERA_UNIFORM_BYTES as usize];
+    for (index, value) in IDENTITY.iter().chain(&IDENTITY).flatten().enumerate() {
+        camera[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let camera = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("mirrored seam camera"),
+        contents: &camera,
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    // Texel 0 is the far side of the wrap; u in [0.25, 1) is skin.
+    let image = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("mirrored seam half-head"),
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOUR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &[SEAM_HAIR, SEAM_SKIN, SEAM_SKIN, SEAM_SKIN].concat(),
+    );
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        ..Default::default()
+    });
+    let binds = [
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mirrored seam camera"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera.as_entire_binding(),
+            }],
+        }),
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mirrored seam material"),
+            layout: &pipeline.get_bind_group_layout(1),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &image.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        }),
+    ];
+    // Pixel coordinates; the seam runs from x 15.7 to 17.3 so straddling
+    // pixel centres fall at every offset from it. u = 0.99 on the seam.
+    let flags = PipelineKey {
+        blend: BlendMode::Opaque,
+        depth_write: false,
+        cull: Cull::None,
+        textured: true,
+    }
+    .shader_flags(AlphaTestPolicy::Off);
+    let corner = |x: f32, y: f32, u: f32| (x, y, u);
+    let (top, bottom) = (corner(15.7, 0.0, 0.99), corner(17.3, 32.0, 0.99));
+    let triangles = [
+        [corner(8.0, 0.0, 0.4), top, corner(8.0, 32.0, 0.4)],
+        [top, bottom, corner(8.0, 32.0, 0.4)],
+        [top, corner(24.0, 0.0, 0.4), bottom],
+        [corner(24.0, 0.0, 0.4), corner(24.0, 32.0, 0.4), bottom],
+    ];
+    let mut vertices = Vec::new();
+    for (x, y, u) in triangles.into_iter().flatten() {
+        let half = PIXELS as f32 / 2.0;
+        for value in [x / half - 1.0, 1.0 - y / half, 0.5, u, 0.5] {
+            vertices.extend_from_slice(&value.to_le_bytes());
+        }
+        vertices.extend_from_slice(&[128; 4]);
+        vertices.extend_from_slice(&flags.to_le_bytes());
+        vertices.extend_from_slice(&[0u8; 12]);
+    }
+    let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("mirrored seam vertices"),
+        contents: &vertices,
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let target = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("mirrored seam samples"),
+            size: wgpu::Extent3d {
+                width: PIXELS,
+                height: PIXELS,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: SAMPLES,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOUR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("mirrored seam"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        for (group, bind) in binds.iter().enumerate() {
+            pass.set_bind_group(u32::try_from(group)?, bind, &[]);
+        }
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.draw(0..12, 0..1);
+    }
+    queue.submit([encoder.finish()]);
+    let samples = read_samples(device, queue, &target, SAMPLES)?;
+    if let Some(error) = pollster::block_on(validation.pop()) {
+        return Err(format!("mirrored seam validation: {error}").into());
+    }
+    Ok(samples)
+}
+
 #[test]
 #[ignore = "requires selected GPU adapter; cropped disjoint feedback and portrait index offsets at 1x"]
 fn bounded_disjoint_feedback_matches_unknown_camera_at_one_sample() -> TestResult {

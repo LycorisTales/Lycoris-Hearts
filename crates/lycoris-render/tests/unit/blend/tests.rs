@@ -46,6 +46,16 @@ fn tex1_carry_refuses_arbitrary_unrelocated_addresses_instead_of_inheriting() ->
 }
 
 #[test]
+fn a_prim_only_tag_writes_no_tex1() -> io::Result<()> {
+    // step2_99's free-camera target: NLOOP 0, PRE with PRIM 0x244, no A+D.
+    let mut raw = vec![0; 0xf0];
+    raw[0x10..0x18].copy_from_slice(&((1u64 << 46) | (0x244u64 << 47)).to_le_bytes());
+    let draw = fps::DrawRecord::read_at(&raw, 0)?;
+    assert_eq!(draw_tex1_1(&draw, false)?, None);
+    Ok(())
+}
+
+#[test]
 fn polygonizer_front_face_keeps_the_negative_screen_cross_product() {
     let vertices = [[0.0f32, 0.0], [0.0, 1.0], [1.0, 0.0]];
     let edge = |index: usize| {

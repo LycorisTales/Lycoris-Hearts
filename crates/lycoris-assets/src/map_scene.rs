@@ -75,11 +75,7 @@ impl PreparedMapScene {
         let mut renderer_sources = Vec::new();
         let mut required = Vec::new();
         for (node_index, node) in tree.nodes.iter().enumerate() {
-            if matches!(node.category(), 0 | 2)
-                && node.node_type() == 1
-                && node.shadow_flags()? == 0
-                && !node.suppresses_spf_attach()?
-            {
+            if node.is_mesh() && node.shadow_flags()? == 0 && !node.suppresses_spf_attach()? {
                 renderer_sources.try_reserve(1).map_err(io::Error::other)?;
                 required.try_reserve(1).map_err(io::Error::other)?;
                 renderer_sources.push(AttachmentSource {

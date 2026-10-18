@@ -4,6 +4,7 @@ use crate::live_message::{
 };
 use lycoris_core::GameBuild;
 use lycoris_engine::message::camp_windows as law;
+use lycoris_engine::message::item_select_window as item_select;
 use lycoris_engine::message::item_window as item_law;
 use lycoris_engine::message::layout::{LaidPage, PageStyle, layout_page};
 use lycoris_engine::message::window_camp::{CAMP_PAF_ID, CAMP_PAF_SLOT};
@@ -180,16 +181,16 @@ impl CampCardPage {
         for id in [
             2, 4, 6, 8, 30, 31, 32, 33, 34, 35, 82, 83, 84, 85, 86, 87, 130, 131, 132, 133, 134,
             135, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 94, 95, 96, 97, 98, 99, 110, 111,
-            112, 113, 116, 117, 150, 151, 152, 153, 154, 155, 10, 11, 12, 13, 14, 15, 22, 23, 70,
-            71, 72, 73, 74, 75, 106, 107, 170, 171, 172, 173, 174, 175, 234, 236, 240, 242, 244,
-            362, 364, 365, 388, 390, 394, 396, 398, 400, 190, 191, 192, 193, 194, 195, 196, 197,
-            198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 320, 321, 322, 323, 324,
-            325, 326, 327, 328, 329, 330, 331, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279,
-            280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296,
-            297, 298, 299, 410, 411, 412, 413, 414, 415, 462, 463, 464, 465, 466, 467, 456, 457,
-            458, 459, 460, 461, 474, 475, 476, 477, 478, 479, 430, 431, 432, 433, 434, 435, 436,
-            437, 438, 439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453,
-            454, 455,
+            112, 113, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 150, 151, 152, 153, 154,
+            155, 10, 11, 12, 13, 14, 15, 22, 23, 70, 71, 72, 73, 74, 75, 106, 107, 170, 171, 172,
+            173, 174, 175, 234, 236, 240, 242, 244, 362, 364, 365, 388, 390, 394, 396, 398, 400,
+            190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206,
+            207, 208, 209, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 270, 271,
+            272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288,
+            289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 410, 411, 412, 413, 414, 415,
+            462, 463, 464, 465, 466, 467, 456, 457, 458, 459, 460, 461, 474, 475, 476, 477, 478,
+            479, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445,
+            446, 447, 448, 449, 450, 451, 452, 453, 454, 455,
         ] {
             if !members.iter().any(|(held, _)| *held == id)
                 && let Some(member) = archive.member(usize::from(id), &paf::Limits::default())?
@@ -1036,9 +1037,10 @@ pub fn draw_camp_card(
     if card.party_panel == Some(law::PartyPanel::Info)
         && let Some(info) = card.info
     {
-        if let (Some(primitive), Some(face)) =
-            (prims.get(4), page.face_icons.icon(info.character, 0)?)
-        {
+        if let (Some(primitive), Some(face)) = (
+            prims.get(4),
+            page.face_icons.icon(info.character, info.face_variant)?,
+        ) {
             let psm = face.image(MAX_PAGE_BYTES)?.psm as u8;
             let binding = paf::PageBinding {
                 psm,
@@ -1918,13 +1920,14 @@ pub fn draw_item_select(
         } else {
             modal_clock
         };
-        let (visible_row, quantity_value, unit_price, money_value) = if departing {
+        let (visible_row, quantity_value, unit_price, money_value, tens) = if departing {
             let values = outgoing.expect("departing quantity has retained values");
             (
                 values.visible_row,
                 values.quantity,
                 values.unit_price,
                 values.money,
+                values.tens,
             )
         } else {
             (
@@ -1932,10 +1935,14 @@ pub fn draw_item_select(
                 state.quantity,
                 state.rows.get(state.cursor).map_or(0, |row| row.price),
                 state.money,
+                state.quantity_tens,
             )
         };
+        // The departing card keeps its digit, but no count PAF replays on it.
+        let count =
+            (!departing && state.count_paf != 0).then(|| (state.count_paf, state.count_clock()));
         if let Some(quantity) = page.member(revise(110)) {
-            let quantity = animated_setup(
+            let mut quantity = animated_setup(
                 page,
                 quantity,
                 revise(112),
@@ -1943,6 +1950,24 @@ pub fn draw_item_select(
                 quantity_clock,
                 departing,
             );
+            // PlayPafAnim moves the live objects: the Left PAF's offset
+            // stays while the cursor is on the tens point, Right undoes it,
+            // and the Up/Down nudges net to zero on top of either.
+            let playing = count.map(|(paf, _)| paf);
+            if tens || playing == Some(item_select::COUNT_RIGHT_PAF) {
+                let clock = match count {
+                    Some((item_select::COUNT_LEFT_PAF, clock)) => clock,
+                    _ => f32::MAX,
+                };
+                if let Some(left) = page.member(revise(item_select::COUNT_LEFT_PAF)) {
+                    replay_paf_animation(&mut quantity, left, clock);
+                }
+            }
+            if let Some((paf, clock)) = count.filter(|(paf, _)| *paf != item_select::COUNT_LEFT_PAF)
+                && let Some(animation) = page.member(revise(paf))
+            {
+                replay_paf_animation(&mut quantity, animation, clock);
+            }
             if let Some(target) = quantity_targets
                 .as_ref()
                 .and_then(|targets| targets.get(29 + visible_row))
@@ -2770,6 +2795,13 @@ fn draw_select_quarter_turn_primitive(
         f64::from(high[0] - low[0]),
         f64::from(high[1] - low[1]),
     ];
+    // A sprite draws from its corner points, which still hold the rotated
+    // quad; the image is already turned, so its corners are the upright rect.
+    if let overlay::OverlayKind::ScriptSprite { points, .. } = &mut item.kind {
+        let [x, y, w, h] = item.rect;
+        *points =
+            [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(|corner| corner.map(f64::to_bits));
+    }
     item.texture = Some(TextureRef {
         key,
         uv: [0.0, 0.0, 1.0, 1.0],

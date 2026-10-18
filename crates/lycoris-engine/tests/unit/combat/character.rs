@@ -356,3 +356,20 @@ fn volty_addition_wraps_the_native_word_before_clamp_and_keeps_overflow_carry() 
     assert!(gauge.add(f32::NAN).is_err());
     assert_eq!(gauge, before);
 }
+
+#[test]
+fn started_special_sets_finish_byte0_and_only_normal_attacks_set_their_bit() -> std::io::Result<()>
+{
+    use crate::combat::action::ActionEffect;
+    // ChangeStatus USA 0x396F70..0x396FAC; finish code 0x1A reads both.
+    let start = |index, special| [ActionEffect::AttackStarted { index, special }];
+    let mut c = character(0, 1);
+    c.investigator_mut();
+    c.apply_action_effects(&start(4, true))?;
+    let finish = c.investigator.unwrap().finish;
+    assert_eq!((finish.flags, finish.used_attacks), (0x10, 0));
+    c.apply_action_effects(&start(4, false))?;
+    let finish = c.investigator.unwrap().finish;
+    assert_eq!((finish.flags, finish.used_attacks), (0x10, 1 << 4));
+    Ok(())
+}

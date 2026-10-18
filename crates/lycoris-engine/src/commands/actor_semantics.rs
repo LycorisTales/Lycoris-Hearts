@@ -507,8 +507,6 @@ pub struct RotateRequest {
     pub flags: u32,
 
     pub euler: [f32; 3],
-
-    pub speed_limit: Option<(f32, f32)>,
 }
 
 /// A call the handler makes into another subsystem.
@@ -777,6 +775,15 @@ pub enum Call {
     Rotate {
         actor: ActorRef,
         request: RotateRequest,
+    },
+
+    /// CCharacterRotate::SetSpeedLimit 29DCB0 `(speed, frames)`. Command_2d
+    /// 2D1F08 calls it last, after SetMovePosture (which clears +0x0C), so
+    /// a timed posture move still turns at the limited speed.
+    RotateSpeedLimit {
+        actor: ActorRef,
+        speed: f32,
+        frames: f32,
     },
 
     RotatePostProcess {
@@ -2369,7 +2376,6 @@ pub fn command_2d(
             duration,
             flags,
             euler,
-            speed_limit,
         },
     });
     if effective != 16 {
@@ -2397,6 +2403,14 @@ pub fn command_2d(
             mutation.write(Target::Rotate(actor), 0x40, FieldValue::F32(1.0));
             mutation.write(Target::Rotate(actor), 0x0C, FieldValue::Zero);
         }
+    }
+    // 2D1F08: SetSpeedLimit follows every post-process.
+    if let Some((speed, frames)) = speed_limit {
+        mutation.call(Call::RotateSpeedLimit {
+            actor,
+            speed,
+            frames,
+        });
     }
     Ok(mutation)
 }

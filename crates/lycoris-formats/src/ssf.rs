@@ -192,6 +192,11 @@ impl Node<'_> {
     pub fn node_type(&self) -> u8 {
         self.data[15]
     }
+    /// An SPF-attached renderer object. CSsfHandler::CreateTree USA 23EA40
+    /// sends a CLodGroup member (type 8) through the type-1 mesh path.
+    pub fn is_mesh(&self) -> bool {
+        matches!(self.category(), 0 | 2) && matches!(self.node_type(), 1 | 8)
+    }
     /// Raw authored floats, preserving zero scale, visibility and quaternion bits.
     pub fn floats<const N: usize>(&self, offset: usize) -> io::Result<[f32; N]> {
         let mut values = [0.0; N];
@@ -242,7 +247,7 @@ impl Tree<'_> {
                 .nodes
                 .get(current)
                 .ok_or_else(|| invalid("FSS SPF source outside node array"))?;
-            if !matches!(node.category(), 0 | 2) || node.node_type() != 1 {
+            if !node.is_mesh() {
                 return Err(invalid("FSS SPF source is not an ordinary mesh node"));
             }
             match node.spf_source_reference()? {

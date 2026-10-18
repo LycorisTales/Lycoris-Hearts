@@ -1,5 +1,15 @@
 use super::*;
 
+/// An unrotated anchor at `t`, as Jack's standing pose leaves `BustupBase`.
+fn anchor_at(t: [f32; 3]) -> lycoris_assets::skin::MatrixRows {
+    [
+        [1.0, 0.0, 0.0, t[0]],
+        [0.0, 1.0, 0.0, t[1]],
+        [0.0, 0.0, 1.0, t[2]],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
 #[test]
 fn the_bustup_camera_reproduces_the_retail_screen_matrix() -> io::Result<()> {
     let draw = BustupDraw {
@@ -14,7 +24,7 @@ fn the_bustup_camera_reproduces_the_retail_screen_matrix() -> io::Result<()> {
         scissor: None,
     };
     // The posed `BustupBase` node's world translation in the savestate.
-    let camera = bustup_game_camera(&draw, [0.0, -81.590_675, 0.0])?;
+    let camera = bustup_game_camera(&draw, &anchor_at([0.0, -81.590_675, 0.0]))?;
     let world = camera.world();
 
     assert!((world[0][0] + 1.0).abs() < 1e-6, "yaw pi flips x");
@@ -61,6 +71,98 @@ fn the_bustup_camera_reproduces_the_retail_screen_matrix() -> io::Result<()> {
     Ok(())
 }
 
+/// Eugene lies on a bench on map 641 (`references/Eugene_Bustup.p2s`). The
+/// lying clip turns the clone's `BustupBase`, and the slot-0 camera follows
+/// it through the hierarchical object parented to that node (USA 002EEB64).
+/// Anchor `0x01342A40+0x90` and camera `0x006DF360+0x90` are console words.
+#[test]
+fn the_bustup_camera_turns_with_a_rotated_anchor() -> io::Result<()> {
+    let rows = |words: [[u32; 4]; 3]| -> lycoris_assets::skin::MatrixRows {
+        [
+            words[0].map(f32::from_bits),
+            words[1].map(f32::from_bits),
+            words[2].map(f32::from_bits),
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+    };
+    let anchor = rows([
+        [0x3E84_83F1, 0xBED1_01EF, 0xBF60_1BEB, 0x4120_0003],
+        [0x0000_0000, 0x3F68_03C8, 0xBED8_616B, 0xC248_0000],
+        [0x3F77_46E8, 0x3DE0_037C, 0x3E70_3310, 0x41C8_0000],
+    ]);
+    let console = rows([
+        [0xBE84_83F1, 0xBED1_01EF, 0x3F60_1BEB, 0xC36F_4B1E],
+        [0x0000_0000, 0x3F68_03C8, 0x3ED8_616B, 0xC38A_B01B],
+        [0xBF77_46E8, 0x3DE0_037C, 0xBE70_3310, 0x42B7_9894],
+    ]);
+    let draw = BustupDraw {
+        slot: 0,
+        // Eugene's `RCAD+0x18`, pose 0.
+        offset: [-64.0, 97.0, 330.0],
+        rotation: [0.0; 3],
+        nudge: [192.0, 0.0, 0.0],
+        widescreen: true,
+        scissor: None,
+    };
+    let camera = bustup_game_camera(&draw, &anchor)?;
+    for (row, (ours, theirs)) in camera.world().iter().zip(&console).enumerate() {
+        for (column, (ours, theirs)) in ours.iter().zip(theirs).enumerate() {
+            assert!(
+                (ours - theirs).abs() < 1e-3,
+                "camera world [{row}][{column}] {ours} against the console's {theirs}"
+            );
+        }
+    }
+    assert!((camera.screen_matrix()?[0][2] - 1856.0).abs() < 0.01);
+    Ok(())
+}
+
+/// Variant bit 6 (`+0x10` bit 4): SetCameraPosition hands the offset record's
+/// rotation to the hierarchical object's SetPosture (USA 002EEB8C), so the
+/// camera swings around it at offset.z; slot 1 negates the yaw (002EEB04..14).
+#[test]
+fn the_offset_record_rotation_swings_the_bustup_camera() -> io::Result<()> {
+    let draw = |slot: u8, rotation: [f32; 3]| BustupDraw {
+        slot,
+        offset: [-70.0, 81.0, 319.0],
+        rotation,
+        nudge: [0.0; 3],
+        widescreen: true,
+        scissor: None,
+    };
+    let anchor = anchor_at([0.0; 3]);
+    let level = *bustup_game_camera(&draw(0, [0.0; 3]), &anchor)?.world();
+    assert_eq!(
+        level,
+        [
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, -81.0],
+            [0.0, 0.0, -1.0, 319.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        "a zero record leaves the camera exactly where it was"
+    );
+    let yaw = 0.3f32;
+    for (slot, sense) in [(0u8, 1.0f32), (1, -1.0)] {
+        let world = *bustup_game_camera(&draw(slot, [0.0, yaw, 0.0]), &anchor)?.world();
+        let forward = [sense * yaw.sin(), 0.0, yaw.cos()];
+        let expected = [319.0 * forward[0], -81.0, 319.0 * forward[2]];
+        for lane in 0..3 {
+            assert!(
+                (world[lane][3] - expected[lane]).abs() < 1e-2,
+                "slot {slot} camera position lane {lane}: {} against {}",
+                world[lane][3],
+                expected[lane]
+            );
+            assert!(
+                (world[lane][2] + forward[lane]).abs() < 1e-4,
+                "slot {slot} still looks back at the hierarchical object"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn four_three_takes_the_unmultiplied_words() -> io::Result<()> {
     let draw = BustupDraw {
@@ -71,7 +173,7 @@ fn four_three_takes_the_unmultiplied_words() -> io::Result<()> {
         widescreen: false,
         scissor: None,
     };
-    let camera = bustup_game_camera(&draw, [0.0, 0.0, 0.0])?;
+    let camera = bustup_game_camera(&draw, &anchor_at([0.0; 3]))?;
     let window = camera.window();
     assert_eq!(
         [window[0], window[1], window[2], window[3]],
@@ -83,7 +185,7 @@ fn four_three_takes_the_unmultiplied_words() -> io::Result<()> {
             widescreen: true,
             ..draw
         },
-        [0.0, 0.0, 0.0],
+        &anchor_at([0.0; 3]),
     )?;
     assert!(
         wide.screen_scales()[0] < camera.screen_scales()[0],
@@ -105,7 +207,7 @@ fn the_two_slots_land_on_opposite_sides() -> io::Result<()> {
             widescreen: true,
             scissor: None,
         },
-        [0.0; 3],
+        &anchor_at([0.0; 3]),
     )?;
     let right = bustup_game_camera(
         &BustupDraw {
@@ -116,7 +218,7 @@ fn the_two_slots_land_on_opposite_sides() -> io::Result<()> {
             widescreen: true,
             scissor: None,
         },
-        [0.0; 3],
+        &anchor_at([0.0; 3]),
     )?;
     assert!((left.screen_matrix()?[0][2] - 1838.0).abs() < 0.01);
     assert!((right.screen_matrix()?[0][2] - 2258.0).abs() < 0.01);
@@ -197,7 +299,7 @@ fn overlapping_portraits_keep_their_own_camera_when_the_other_retires() -> io::R
         .map(|slot| {
             let mut build = PackageBuild::new(None);
             build.bustup = Some(transition_draw(slot));
-            build.bustup_node = Some([f32::from(slot) * 20.0, 10.0, 30.0]);
+            build.bustup_node = Some(anchor_at([f32::from(slot) * 20.0, 10.0, 30.0]));
             build
         })
         .collect();

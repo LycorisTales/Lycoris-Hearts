@@ -161,6 +161,30 @@ impl CampItemsChild {
         true
     }
 
+    /// L2/R2 (CCampItemListWindow::OnPush USA406C38..406CC0, or
+    /// CCampCursor::Run31F1A0..31F2C8 for a scrolled list) call the shared
+    /// OnScrollPagePrev31D3A0/PageNext31D0B0: keep the visible row while a
+    /// page moves; on the first/last page go to the end, then wrap only on
+    /// a fresh press (Radi+54E). A true result plays PlayCursorSound.
+    pub fn page(&mut self, next: bool, row_count: usize, fresh: bool) -> bool {
+        if self.phase != ItemsPhase::Active {
+            return false;
+        }
+        let Some((first, selected)) = super::list_navigation::scroll_page(
+            self.first_visible_row,
+            self.selected_row,
+            row_count,
+            8,
+            next,
+            fresh,
+        ) else {
+            return false;
+        };
+        self.first_visible_row = first;
+        self.selected_row = selected;
+        true
+    }
+
     pub fn visible_window(&self, row_count: usize) -> std::ops::Range<usize> {
         let start = self.first_visible_row.min(row_count.saturating_sub(8));
         start..(start + 8).min(row_count)

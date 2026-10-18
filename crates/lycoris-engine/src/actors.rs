@@ -261,7 +261,8 @@ pub struct Actor {
     pub ground_effect_warmup: u8,
     /// GroundEffect+F0 bit0. Command37/FF toggles an existing record only.
     pub ground_effect_enabled: bool,
-    /// CChrGroundEffect+F0 bit2: one navigator smoke emission at next Run.
+    /// CChrGroundEffect+F0 bit2: one smoke emission at next Run, requested by
+    /// the battle navigator or field HeroProcess385CB0's speed-up trail.
     pub ground_navigator_pulse: bool,
     /// Native +330 Ground allocation; clones have no separate ground class.
     pub ground_water: Option<GroundWaterEffectState>,
@@ -332,6 +333,48 @@ impl Actor {
         Ok(())
     }
 
+    /// Rotate Run 29F3A8..29F494 hands SetCharaRotateDifferFromQuaternion the
+    /// facing (+0x30) times the body slope (+0x80). The world keeps the facing
+    /// that rotate and movement read back; only the drawn object tilts.
+    pub fn presented_placement(&self) -> crate::placement::Placement {
+        if self.rotate.body_slope_quaternion() == [0.0, 0.0, 0.0, 1.0] {
+            return self.placement;
+        }
+        crate::placement::Placement {
+            position: self.placement.position,
+            posture: crate::placement::Placement::from_matrix(&self.world_matrix()).posture,
+        }
+    }
+
+    /// The handler's rotation (+0x30) once ReflectCharaDiffer 28B07C..28B0B0
+    /// applies the rotate's differ: facing times body slope. Exactly the
+    /// facing's quaternion without a slope.
+    pub fn world_quaternion(&self) -> [f32; 4] {
+        let posture = self.placement.posture;
+        let facing = crate::dynamics::root_quaternion([posture.pitch, posture.yaw, posture.roll]);
+        let slope = self.rotate.body_slope_quaternion();
+        if slope == [0.0, 0.0, 0.0, 1.0] {
+            facing
+        } else {
+            crate::dynamics::quaternion_multiply(facing, slope)
+        }
+    }
+
+    /// The handler's object matrix (+0x90) with the body slope. Children
+    /// (MakeMatrix 1CEB4C), CCharacterCapture 291588, ReflectCharaDiffer 28AF38
+    /// and SetCharaDifferFromWorldPos 28B2F8 read it; the rotate reads only the
+    /// facing, so the posture never takes the tilt and cannot compound it.
+    /// Exactly `placement.matrix()` without a slope.
+    pub fn world_matrix(&self) -> crate::dynamics::Matrix {
+        if self.rotate.body_slope_quaternion() == [0.0, 0.0, 0.0, 1.0] {
+            return self.placement.matrix();
+        }
+        crate::dynamics::quaternion_rows(
+            self.world_quaternion(),
+            self.placement.position.as_array(),
+        )
+    }
+
     /// USA281810 follows mask1 callbacks. Metadata reads do not allocate
     /// Option, and the disabled arm does not destroy an existing row.
     pub fn setting_option_class(&mut self) {
@@ -342,6 +385,8 @@ impl Actor {
         self.option_qualified = true;
         if attributes.option_class {
             self.option_present = true;
+            self.rotate
+                .set_body_slope_mode(u8::from(attributes.body_slope));
         }
         // USA281888..94 forces character+08 bit17. Later ordered Command20
         // flags can select a different final differ-publication gate.
@@ -466,7 +511,8 @@ impl Actor {
         if !self.data_attached {
             self.display_world = None;
         } else if self.display_manager_runs() {
-            self.display_world = Some(self.placement);
+            // The handler's +0x90 carries the body slope (rotate Run 29F3A8).
+            self.display_world = Some(self.presented_placement());
         }
     }
 
@@ -659,6 +705,8 @@ pub struct AttributeFacts {
     pub ground_sound_flags: u8,
     /// RCAD+09 bit4 admits native Option construction (USA2819D8..281B10).
     pub option_class: bool,
+    /// RCAD+09 bit6, the rotate's body-slope mode 1 (USA281A00..281A28).
+    pub body_slope: bool,
     /// RCAD+0A halfword bits6..9, used by Loader301 without reclassification.
     pub weight_index: u8,
     /// CharaAttrData+0A bit4 selects root-based fire-effect synchronization.

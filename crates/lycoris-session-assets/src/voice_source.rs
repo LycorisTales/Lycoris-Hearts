@@ -4,7 +4,7 @@ use lycoris_formats::{
     source::{AssetSource, DEFAULT_READ_LIMIT, open_source},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io,
     path::{Path, PathBuf},
 };
@@ -13,6 +13,49 @@ use std::{
 const VOICE_INDEX_LIMIT: u64 = 8 * 1024 * 1024;
 /// Bytes one voice container may reach, matching the primary reader's.
 const VOICE_BODY_LIMIT: u64 = 64 * 1024 * 1024;
+/// Container bodies kept for an immediate repeat. The audio service owns its
+/// own copy of every delivered body, so this is a read-avoidance window, not
+/// a second session-long library.
+pub const RECENT_CONTAINERS: usize = 4;
+
+/// The newest few container bodies, oldest first. Lookups refresh recency;
+/// inserting past [`RECENT_CONTAINERS`] drops the oldest body.
+#[derive(Debug, Default)]
+pub(crate) struct RecentContainers {
+    entries: VecDeque<(u32, Vec<u8>)>,
+}
+
+impl RecentContainers {
+    pub(crate) fn get(&mut self, alias: u32) -> Option<&[u8]> {
+        let index = self.entries.iter().position(|(held, _)| *held == alias)?;
+        let entry = self.entries.remove(index)?;
+        self.entries.push_back(entry);
+        self.entries.back().map(|(_, bytes)| bytes.as_slice())
+    }
+
+    pub(crate) fn insert(&mut self, alias: u32, bytes: Vec<u8>) -> &[u8] {
+        self.entries.retain(|(held, _)| *held != alias);
+        while self.entries.len() >= RECENT_CONTAINERS {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((alias, bytes));
+        self.entries
+            .back()
+            .map_or(&[], |(_, bytes)| bytes.as_slice())
+    }
+
+    pub(crate) fn contains(&self, alias: u32) -> bool {
+        self.entries.iter().any(|(held, _)| *held == alias)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.entries.iter().map(|(_, bytes)| bytes.capacity()).sum()
+    }
+}
 
 /// One kind-3 alias, as the second source holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,10 +72,16 @@ pub struct SecondaryVoiceSource {
     source: Box<dyn AssetSource>,
     index: Option<SoundIndex>,
     lengths: crate::VoiceLengths,
-    /// Container bytes already read, so a page spoken twice is one read. The
-    /// second lane plays one line at a time, so this stays small; the byte
-    /// total is reported by [`Self::bytes_read`].
-    containers: BTreeMap<u32, Option<Vec<u8>>>,
+    /// Whether each alias asked for so far resolved. Only the answer is kept:
+    /// an authored absence is never re-read, and the counters below describe
+    /// distinct aliases exactly as when every body was retained.
+    resolved: BTreeMap<u32, bool>,
+    /// The newest container bodies, so a page spoken twice in a row is one
+    /// read. Older bodies are re-read from the read-only source on demand;
+    /// before this bound every voiced line of a session stayed resident here
+    /// beside the audio service's own copy. The byte total of distinct
+    /// resolutions is reported by [`Self::bytes_read`].
+    recent: RecentContainers,
     bytes_read: u64,
     hits: u64,
     misses: u64,
@@ -61,7 +110,8 @@ impl SecondaryVoiceSource {
             source,
             index: None,
             lengths: crate::VoiceLengths::new(),
-            containers: BTreeMap::new(),
+            resolved: BTreeMap::new(),
+            recent: RecentContainers::default(),
             bytes_read: 0,
             hits: 0,
             misses: 0,
@@ -120,22 +170,32 @@ impl SecondaryVoiceSource {
     /// does not carry the line — which is what a line voiced in one language
     /// only looks like.
     pub fn container(&mut self, alias: u32) -> io::Result<Option<&[u8]>> {
-        if !self.containers.contains_key(&alias) {
-            let bytes = read_kind_three(self.source.as_ref(), &mut self.index, alias)?;
-            match &bytes {
-                Some(found) => {
-                    self.hits = self.hits.saturating_add(1);
-                    self.bytes_read = self.bytes_read.saturating_add(found.len() as u64);
-                }
-                None => self.misses = self.misses.saturating_add(1),
-            }
-            self.containers.insert(alias, bytes);
+        match self.resolved.get(&alias) {
+            Some(false) => return Ok(None),
+            Some(true) if self.recent.contains(alias) => return Ok(self.recent.get(alias)),
+            _ => {}
         }
-        Ok(self
-            .containers
-            .get(&alias)
-            .and_then(Option::as_ref)
-            .map(Vec::as_slice))
+        let first = !self.resolved.contains_key(&alias);
+        let Some(bytes) = read_kind_three(self.source.as_ref(), &mut self.index, alias)? else {
+            if first {
+                self.misses = self.misses.saturating_add(1);
+            }
+            self.resolved.insert(alias, false);
+            return Ok(None);
+        };
+        if first {
+            self.hits = self.hits.saturating_add(1);
+            self.bytes_read = self.bytes_read.saturating_add(bytes.len() as u64);
+        }
+        self.resolved.insert(alias, true);
+        Ok(Some(self.recent.insert(alias, bytes)))
+    }
+
+    /// Container bodies currently held for an immediate repeat, and their
+    /// bytes. Bounded by [`RECENT_CONTAINERS`] whatever the session length.
+    #[must_use]
+    pub fn retained_containers(&self) -> (usize, usize) {
+        (self.recent.len(), self.recent.retained_bytes())
     }
 
     /// [`Self::container`], owned, for a caller that must move the bytes onto

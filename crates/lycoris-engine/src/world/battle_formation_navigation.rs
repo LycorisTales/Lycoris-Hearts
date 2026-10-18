@@ -87,9 +87,10 @@ impl FormationNavigationHost for BattleNavigationHost<'_> {
             yaw: character.yaw,
             radius: self.base.actor(id)?.actor.radius,
             status: character.action.public_status(),
+            // The differ in world space, through the handler +0x90 (28AF38).
             displacement: actor
                 .animation
-                .world_root_delta_in_frame(&actor.placement.matrix()),
+                .world_root_delta_in_frame(&actor.world_matrix()),
             suitable_distance: plugin.movement.suitable_distance,
             speed_bonus: character.revisions.move_speed,
             // USA Pad IsHold reads the global held Circle bit; it is unrelated

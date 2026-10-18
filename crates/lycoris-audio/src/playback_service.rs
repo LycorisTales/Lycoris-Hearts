@@ -69,7 +69,7 @@ use lycoris_engine::world::audio::{
     InGameAudioPause,
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io,
     sync::{
         Arc, Mutex, OnceLock,
@@ -90,10 +90,13 @@ pub const DEFAULT_PRIME_BLOCKS: usize = 4;
 /// Ticks between audio checkpoints, matching `checkpoint::CheckpointLimits`.
 pub const DEFAULT_CHECKPOINT_EVERY: u64 = 120;
 /// Checkpoints retained. The initial one is always kept, so eviction costs seek
-/// *time*, not correctness (plan §3).
+/// *time*, not correctness (plan §3), for every destination at or after the
+/// replay floor; the floor's own checkpoint is kept too once it has moved.
 pub const DEFAULT_MAX_CHECKPOINTS: usize = 8;
-/// Requests the seek log retains. 757/2 emits eighteen in three hundred ticks;
-/// this is four orders of magnitude of headroom and it is still a bound.
+/// Requests the seek log retains before the replay histories fold at a newer
+/// floor. 757/2 emits eighteen in three hundred ticks; this is four orders of
+/// magnitude of headroom. Twice it is the hard bound, reached only while no
+/// newer checkpoint exists to fold at, past which the newest are refused.
 pub const DEFAULT_REQUEST_LOG_LIMIT: usize = 100_000;
 /// Per-tick rows the final report carries.
 pub const DEFAULT_TICK_RECORD_LIMIT: usize = 16_384;
@@ -1944,9 +1947,24 @@ pub struct ServiceDiagnostics {
     pub seeks_refused: u64,
     pub converter_clipped_samples: u64,
     pub mix_clipped_samples: u64,
-    /// Requests the bounded seek log could not retain.
+    /// Requests the bounded seek log could not retain: only once it reached
+    /// twice its limit with no newer checkpoint to fold at.
     pub request_log_dropped: u64,
     pub injected_faults: u64,
+    // --- replay history: seek inputs, folded at the replay floor ---
+    /// The oldest tick a seek restores exactly (the initial tick until a
+    /// history budget is first exceeded).
+    pub history_floor_tick: u64,
+    /// Times the replay histories were folded at a newer floor.
+    pub history_trims: u64,
+    /// Backward seeks that had to restore the initial state from before the
+    /// floor, and so reached an approximate destination.
+    pub seeks_before_history_floor: u64,
+    /// Current sizes: seek-log entries, dialogue completion receipts and
+    /// unfolded SE-bank changes.
+    pub request_log_retained: u64,
+    pub voice_receipts_retained: u64,
+    pub bank_changes_retained: u64,
     // --- lazy residency: an asset read while the run is running ---
     /// Assets a loader thread delivered and the libraries took.
     pub assets_loaded: u64,
@@ -1988,6 +2006,12 @@ struct Counters {
     mix_clipped_samples: AtomicU64,
     request_log_dropped: AtomicU64,
     injected_faults: AtomicU64,
+    history_floor_tick: AtomicU64,
+    history_trims: AtomicU64,
+    seeks_before_history_floor: AtomicU64,
+    request_log_retained: AtomicU64,
+    voice_receipts_retained: AtomicU64,
+    bank_changes_retained: AtomicU64,
     assets_loaded: AtomicU64,
     assets_unavailable: AtomicU64,
     assets_late: AtomicU64,
@@ -2023,6 +2047,12 @@ impl Counters {
             mix_clipped_samples: load(&self.mix_clipped_samples),
             request_log_dropped: load(&self.request_log_dropped),
             injected_faults: load(&self.injected_faults),
+            history_floor_tick: load(&self.history_floor_tick),
+            history_trims: load(&self.history_trims),
+            seeks_before_history_floor: load(&self.seeks_before_history_floor),
+            request_log_retained: load(&self.request_log_retained),
+            voice_receipts_retained: load(&self.voice_receipts_retained),
+            bank_changes_retained: load(&self.bank_changes_retained),
             assets_loaded: load(&self.assets_loaded),
             assets_unavailable: load(&self.assets_unavailable),
             assets_late: load(&self.assets_late),
@@ -2246,6 +2276,9 @@ pub struct ServiceConfig {
     pub dual_voice_lane: bool,
     /// Reject reached native sound effects whose consumer is absent.
     pub accuracy_strict: bool,
+    /// How long a qualified sound owner waits, silent, for the host's rebind
+    /// after a physical BGM delivery overrun before the worker stops with it.
+    pub bgm_rebind_wait: Duration,
     pub faults: FaultInjection,
 }
 
@@ -2268,6 +2301,7 @@ impl Default for ServiceConfig {
             stop_when_source_finishes: true,
             dual_voice_lane: false,
             accuracy_strict: false,
+            bgm_rebind_wait: BGM_REBIND_WAIT,
             faults: FaultInjection::default(),
         }
     }
@@ -2300,6 +2334,9 @@ pub const DEFAULT_ASSET_HOLD_TICKS: u64 = 900;
 /// Requests the hold queue retains. Overflow is explicitly refused; a blocked
 /// stop must never bypass a previously held play.
 pub const ASSET_HOLD_LIMIT: usize = 4_096;
+/// How long a qualified sound owner waits, silent, for the host to rebind
+/// physical BGM delivery after an overrun before the worker stops with it.
+pub const BGM_REBIND_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AssetKey {
@@ -2743,6 +2780,12 @@ enum ServiceCommand {
         cut: BgmConsumerCut,
         complete: Sender<io::Result<()>>,
     },
+    RebindBgmDelivery {
+        attachment: u64,
+        cut: BgmConsumerCut,
+        iop_frame: u64,
+        complete: Sender<io::Result<()>>,
+    },
     Seek {
         tick: u64,
         generation: u64,
@@ -2854,6 +2897,25 @@ impl ServiceControl {
         self.send(ServiceCommand::DetachBgmDelivery {
             attachment,
             cut,
+            complete,
+        })?;
+        Ok(receiver)
+    }
+
+    /// Resume physical BGM (and the source sound it carries) under a newer
+    /// attachment after a delivery overrun, at the producer's `cut`. Batches
+    /// of that attachment must follow only after this completes.
+    pub fn rebind_bgm_delivery(
+        &self,
+        attachment: u64,
+        cut: BgmConsumerCut,
+        iop_frame: u64,
+    ) -> io::Result<Receiver<io::Result<()>>> {
+        let (complete, receiver) = mpsc::channel();
+        self.send(ServiceCommand::RebindBgmDelivery {
+            attachment,
+            cut,
+            iop_frame,
             complete,
         })?;
         Ok(receiver)
@@ -3458,8 +3520,13 @@ struct LazyAssets<'a> {
     voices: VoiceCompletionHistory,
 }
 
-const VOICE_COMPLETION_LIMIT: usize = 4096;
-const VOICE_COMPLETION_BYTES: usize = 256 * 1024 * 1024;
+/// Receipts kept before the history is folded at a newer replay floor
+/// ([`advance_history_floor`]). This used to be a hard bound that stopped the
+/// service. One receipt per key survives every fold, so the threshold follows
+/// twice the distinct keys a long session has observed, which keeps folding
+/// amortized. Each key also names a body resident in a voice library, so the
+/// receipts are never the memory that binds.
+const VOICE_COMPLETION_BUDGET: usize = 4096;
 
 #[derive(Clone)]
 enum VoiceCompletion {
@@ -3477,12 +3544,27 @@ struct VoiceCompletionReceipt {
 /// Actual preparation observations, separate from checkpoint cache presence.
 /// Payloads share the library's immutable bytes. The historical boundary is a
 /// receipt, never a delay synthesized from device latency or cache warmth.
+///
+/// At tick `t` a key uses its last-arrived receipt observed at or before `t`.
+/// A receipt that arrived before the one selected at the replay floor can
+/// therefore never be selected at or after the floor again, which is what
+/// [`Self::trim_before`] drops.
 #[derive(Default)]
 struct VoiceCompletionHistory {
     receipts: Vec<VoiceCompletionReceipt>,
     by_key: HashMap<AssetKey, Vec<usize>>,
     selected: HashMap<AssetKey, Option<usize>>,
+    /// Distinct payload bytes the receipts name. Accounting only: the same
+    /// bodies are resident in the voice libraries.
     bytes: usize,
+    /// The tick `selected` describes for every key outside `dirty`; `None`
+    /// makes the next [`Self::apply_at`] visit every key.
+    applied_at: Option<u64>,
+    /// Keys whose receipts changed since `applied_at`.
+    dirty: HashSet<AssetKey>,
+    /// Keys by receipt tick. A key's selection can change only when the
+    /// applied tick crosses one of its receipts, so a pass visits those alone.
+    by_tick: BTreeMap<u64, Vec<AssetKey>>,
 }
 
 impl VoiceCompletionHistory {
@@ -3528,19 +3610,11 @@ impl VoiceCompletionHistory {
             })
             .collect()
     }
-    fn record(
-        &mut self,
-        tick: u64,
-        key: AssetKey,
-        mut completion: VoiceCompletion,
-    ) -> io::Result<()> {
+    /// Record one observation. Never refused: a long session folds its oldest
+    /// receipts at the replay floor instead of stopping the service.
+    fn record(&mut self, tick: u64, key: AssetKey, mut completion: VoiceCompletion) {
         if !matches!(key, AssetKey::Voice(_) | AssetKey::VoiceSecondary(_)) {
-            return Ok(());
-        }
-        if self.receipts.len() >= VOICE_COMPLETION_LIMIT {
-            return Err(io::Error::other(
-                "voice completion receipts reached their 4096-observation bound",
-            ));
+            return;
         }
         let mut added_bytes = 0;
         if let VoiceCompletion::Ready(prepared) = &mut completion {
@@ -3556,11 +3630,6 @@ impl VoiceCompletionHistory {
             {
                 *prepared = previous.clone();
             } else {
-                if self.bytes.saturating_add(prepared.0.len()) > VOICE_COMPLETION_BYTES {
-                    return Err(io::Error::other(
-                        "voice completion receipts reached their 256 MiB source budget",
-                    ));
-                }
                 added_bytes = prepared.0.len();
             }
         }
@@ -3571,8 +3640,84 @@ impl VoiceCompletionHistory {
             completion,
         });
         self.by_key.entry(key).or_default().push(index);
-        self.bytes += added_bytes;
-        Ok(())
+        self.by_tick.entry(tick).or_default().push(key);
+        self.dirty.insert(key);
+        self.bytes = self.bytes.saturating_add(added_bytes);
+    }
+
+    /// Whether folding at a newer floor is due.
+    fn over_budget(&self) -> bool {
+        self.receipts.len() >= VOICE_COMPLETION_BUDGET.max(self.by_key.len().saturating_mul(2))
+    }
+
+    /// Drop every receipt that no selection at or after `floor` can reach, and
+    /// return how many were dropped.
+    ///
+    /// Per key, the receipt selected at `floor` survives, restamped to tick 0:
+    /// at or after the floor it is selected exactly as before, and a
+    /// best-effort restore before the floor sees the alias as it stood at the
+    /// floor instead of waiting for a load that already happened. Receipts that
+    /// arrived after it, including a backward seek's old future, are untouched.
+    fn trim_before(&mut self, floor: u64) -> usize {
+        let mut first = HashMap::with_capacity(self.by_key.len());
+        for (key, indexes) in &self.by_key {
+            if let Some(index) = indexes
+                .iter()
+                .rev()
+                .copied()
+                .find(|index| self.receipts[*index].tick <= floor)
+            {
+                first.insert(*key, index);
+            }
+        }
+        let receipts = std::mem::take(&mut self.receipts);
+        let before = receipts.len();
+        let mut moved = vec![None; before];
+        let mut payloads = HashSet::new();
+        self.bytes = 0;
+        for (index, mut receipt) in receipts.into_iter().enumerate() {
+            let start = first.get(&receipt.key).copied();
+            if start.is_some_and(|start| index < start) {
+                continue;
+            }
+            if start == Some(index) {
+                receipt.tick = 0;
+            }
+            if let VoiceCompletion::Ready(prepared) = &receipt.completion
+                && payloads.insert((receipt.key, prepared.1))
+            {
+                self.bytes = self.bytes.saturating_add(prepared.0.len());
+            }
+            moved[index] = Some(self.receipts.len());
+            self.receipts.push(receipt);
+        }
+        self.by_key.clear();
+        self.by_tick.clear();
+        for (index, receipt) in self.receipts.iter().enumerate() {
+            self.by_key.entry(receipt.key).or_default().push(index);
+            self.by_tick
+                .entry(receipt.tick)
+                .or_default()
+                .push(receipt.key);
+        }
+        // The applied tick is at or after the floor, so every cached selection
+        // survives. A lost one is only forgotten and visited again.
+        let mut lost = Vec::new();
+        self.selected.retain(|key, selected| match *selected {
+            None => true,
+            Some(index) => match moved[index] {
+                Some(index) => {
+                    *selected = Some(index);
+                    true
+                }
+                None => {
+                    lost.push(*key);
+                    false
+                }
+            },
+        });
+        self.dirty.extend(lost);
+        before - self.receipts.len()
     }
 
     fn restore_at(
@@ -3582,16 +3727,42 @@ impl VoiceCompletionHistory {
         pending: &mut HashSet<AssetKey>,
     ) {
         self.selected.clear();
+        self.applied_at = None;
         self.apply_at(tick, timeline, pending);
     }
 
+    /// Install each key's selection at `tick` into the libraries and the
+    /// pending set. Only keys whose selection can have changed since the last
+    /// pass are visited: those with a new receipt, and those with a receipt
+    /// between the two ticks. Every other key would compare equal to its
+    /// cached selection and be skipped anyway.
     fn apply_at(
         &mut self,
         tick: u64,
         timeline: &mut AudioTimeline<'_>,
         pending: &mut HashSet<AssetKey>,
     ) {
-        for (key, indexes) in &self.by_key {
+        let keys: Vec<AssetKey> = match self.applied_at {
+            None => {
+                self.dirty.clear();
+                self.by_key.keys().copied().collect()
+            }
+            Some(previous) => {
+                let mut keys = std::mem::take(&mut self.dirty);
+                let (low, high) = (previous.min(tick), previous.max(tick));
+                if low < high {
+                    for (_, at) in self.by_tick.range(low + 1..=high) {
+                        keys.extend(at.iter().copied());
+                    }
+                }
+                keys.into_iter().collect()
+            }
+        };
+        self.applied_at = Some(tick);
+        for key in &keys {
+            let Some(indexes) = self.by_key.get(key) else {
+                continue;
+            };
             // Later real completions after a seek may have a smaller EE tick;
             // receipt arrival order resolves that fork, not a numeric timer.
             let selected = indexes
@@ -3663,12 +3834,12 @@ fn voice_service_future(
     use crate::voice::{fold_u64, fold_usize};
     use crate::voice_schedule::VoiceOperation;
     let mut hash = Sha256::new();
-    hash.update(b"lycoris-dialogue-worker-future-v1");
+    // v2: the receipt count and byte total are no longer folded. No completion
+    // is ever refused for capacity, and a history folded at the replay floor
+    // describes the same future as one that was not.
+    hash.update(b"lycoris-dialogue-worker-future-v2");
     hash.update(&timeline.voice_future_digest());
     let mut word = |value: u32| hash.update(&value.to_le_bytes());
-    // These bounds determine whether the next real completion can be admitted.
-    fold_usize(&mut word, history.receipts.len());
-    fold_usize(&mut word, history.bytes);
     // An earlier SE hold can delay a fanout stop. Include only its causal
     // dependency closure; this does not fingerprint unrelated SE synthesis.
     let mut relevant_holds = held
@@ -3863,14 +4034,21 @@ struct BankChange {
 }
 
 /// Residency follows committed audio ticks, including silent seek replay.
-/// Payloads stay here until their history is invalidated; a delivery never
-/// replaces a bank merely because simulation/IO is ahead of the consumer.
+/// Payloads stay here until their history is invalidated or the replay floor
+/// passes them; a delivery never replaces a bank merely because simulation/IO
+/// is ahead of the consumer.
+///
+/// `base` is the residency every restore starts from: the initial set plus
+/// every change folded at the replay floor ([`Self::fold_before`]).
 struct BankHistory {
     base: SeBankSet,
     changes: Vec<BankChange>,
     applied: HashSet<u64>,
 }
 
+/// Bank changes, and the container bytes they hold, retained before the
+/// history is folded at a newer replay floor ([`advance_history_floor`]).
+/// These used to be hard bounds that stopped the service.
 const BANK_HISTORY_ENTRIES: usize = 512;
 const BANK_HISTORY_BYTES: usize = 128 * 1024 * 1024;
 
@@ -3881,6 +4059,62 @@ impl BankHistory {
             changes: Vec::new(),
             applied: HashSet::new(),
         }
+    }
+
+    /// Container bytes the unfolded changes hold.
+    fn retained_bytes(&self) -> usize {
+        self.changes
+            .iter()
+            .filter_map(|change| change.ready.as_ref()?.as_ref())
+            .map(|bank| bank.bytes().len())
+            .sum()
+    }
+
+    /// Whether folding at a newer floor is due.
+    fn over_budget(&self) -> bool {
+        self.changes.len() >= BANK_HISTORY_ENTRIES || self.retained_bytes() >= BANK_HISTORY_BYTES
+    }
+
+    /// Fold into `base` the changes every restore at or after `floor` applies
+    /// first, and return how many were folded.
+    ///
+    /// A change of `generation` stamped before `floor` that was delivered and
+    /// already applied to the live residency is applied to `base` exactly as
+    /// [`Self::restore_before`] would apply it, then dropped. Folding stops at
+    /// the first such change still pending or not yet applied, so the order in
+    /// which a restore applies changes never changes. Other generations stay.
+    fn fold_before(&mut self, generation: u64, floor: u64) -> usize {
+        let mut blocked = false;
+        let mut folded = 0;
+        let mut kept = Vec::with_capacity(self.changes.len());
+        for change in std::mem::take(&mut self.changes) {
+            if blocked || change.stamp.generation != generation || change.stamp.tick >= floor {
+                kept.push(change);
+                continue;
+            }
+            let stamp = change.stamp;
+            match change.ready {
+                Some(bank) if self.applied.contains(&stamp.revision) => {
+                    // The same reaffirmation rule `apply` uses.
+                    let same = self.base.slot(stamp.slot).map(SeBank::label)
+                        == bank.as_ref().map(SeBank::label);
+                    if !same {
+                        match bank {
+                            Some(bank) => self.base.insert(bank),
+                            None => self.base.retire(stamp.slot),
+                        }
+                    }
+                    self.applied.remove(&stamp.revision);
+                    folded += 1;
+                }
+                ready => {
+                    blocked = true;
+                    kept.push(BankChange { stamp, ready });
+                }
+            }
+        }
+        self.changes = kept;
+        folded
     }
 
     fn waiting(&self, generation: u64, tick: u64) -> Option<i32> {
@@ -3982,7 +4216,7 @@ fn drain_assets<'a>(
         match event {
             AssetEvent::Pending(key) => {
                 lazy.voices
-                    .record(timeline.clock().tick(), key, VoiceCompletion::Pending)?;
+                    .record(timeline.clock().tick(), key, VoiceCompletion::Pending);
                 pending.insert(key);
             }
             AssetEvent::FileSe {
@@ -4026,11 +4260,6 @@ fn drain_assets<'a>(
                 if stamp.generation < generation {
                     continue;
                 }
-                if lazy.banks.changes.len() >= BANK_HISTORY_ENTRIES {
-                    return Err(io::Error::other(
-                        "audio bank residency history reached its 512-transition bound",
-                    ));
-                }
                 lazy.banks.changes.push(BankChange { stamp, ready: None });
                 lazy.banks
                     .changes
@@ -4043,20 +4272,6 @@ fn drain_assets<'a>(
             } => {
                 if stamp.generation < generation {
                     continue;
-                }
-                let retained = lazy
-                    .banks
-                    .changes
-                    .iter()
-                    .filter_map(|change| change.ready.as_ref()?.as_ref())
-                    .map(|bank| bank.bytes().len())
-                    .sum::<usize>();
-                if retained.saturating_add(bank.as_ref().map_or(0, |bank| bank.bytes().len()))
-                    > BANK_HISTORY_BYTES
-                {
-                    return Err(io::Error::other(
-                        "audio bank residency history reached its 128 MiB payload bound",
-                    ));
                 }
                 if let Some(change) = lazy
                     .banks
@@ -4092,7 +4307,7 @@ fn drain_assets<'a>(
                     timeline.clock().tick(),
                     AssetKey::Voice(alias),
                     VoiceCompletion::Ready(prepared.clone()),
-                )?;
+                );
                 timeline
                     .voice_library_mut()
                     .insert_prepared(alias, prepared);
@@ -4108,7 +4323,7 @@ fn drain_assets<'a>(
                     timeline.clock().tick(),
                     AssetKey::VoiceSecondary(alias),
                     VoiceCompletion::Ready(prepared.clone()),
-                )?;
+                );
                 timeline
                     .arm_secondary_voice_lane()
                     .insert_prepared(alias, prepared);
@@ -4156,7 +4371,7 @@ fn drain_assets<'a>(
             }
             AssetEvent::Unavailable { key, reason } => {
                 lazy.voices
-                    .record(timeline.clock().tick(), key, VoiceCompletion::Unavailable)?;
+                    .record(timeline.clock().tick(), key, VoiceCompletion::Unavailable);
                 pending.remove(&key);
                 shared
                     .counters
@@ -4731,7 +4946,7 @@ where
                     .prepared(alias)
                     .expect("initial voice was prepared"),
             ),
-        )?;
+        );
     }
     // The second lane is armed by any of three things: prepared second-lane
     // containers, the explicit config switch (a lazy loader that has not read
@@ -4750,7 +4965,7 @@ where
                         .prepared(alias)
                         .expect("initial secondary voice was prepared"),
                 ),
-            )?;
+            );
         }
     }
 
@@ -4783,6 +4998,8 @@ where
 
     let mut generation = config.generation;
     let mut bgm_attachment = None;
+    // When a qualified sound owner's physical BGM overrun began.
+    let mut bgm_overrun_since: Option<Instant> = None;
     let mut published_through: Option<u64> = None;
     let mut state = ServiceState::Priming;
     let mut reconstruction: Option<(u64, Sender<io::Result<()>>)> = None;
@@ -4830,12 +5047,18 @@ where
     shared.counters.state.store(state.code(), Ordering::Release);
 
     // The first checkpoint is the initial state, always retained: plan §3 makes
-    // eviction cost seek time, never correctness.
+    // eviction cost seek time, never correctness — for every destination at or
+    // after the replay floor (`advance_history_floor`). Until a history budget
+    // is first exceeded, that floor is this initial tick.
     retained.push(Retained {
         tick: timeline.clock().tick(),
         log_serial: 0,
         checkpoint: timeline.checkpoint(),
     });
+    let mut history_floor = timeline.clock().tick();
+    // The seek log folds at its configured limit; this hard bound only applies
+    // while no newer checkpoint exists to fold at, and then refuses the newest.
+    let log_hard_limit = config.request_log_limit.saturating_mul(2);
 
     let mut timing = WorkerTiming::new();
     let mut probe = WorkerProbe::from_env(timing.origin);
@@ -4909,6 +5132,39 @@ where
                             .unwrap_or_else(|error| error.into_inner()) = timeline
                             .bgm_consumer_inspection()
                             .and_then(|consumer| consumer.overrun);
+                    }
+                    let _ = complete.send(result);
+                }
+                Ok(ServiceCommand::RebindBgmDelivery {
+                    attachment,
+                    cut,
+                    iop_frame,
+                    complete,
+                }) => {
+                    let result = if bgm_attachment.is_some_and(|previous| attachment <= previous) {
+                        Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "native BGM rebind carries a stale attachment",
+                        ))
+                    } else {
+                        timeline.rebind_bgm_delivery(attachment, cut, iop_frame)
+                    };
+                    if result.is_ok() {
+                        bgm_attachment = Some(attachment);
+                        bgm_overrun_since = None;
+                        *shared
+                            .bgm_overrun
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner()) = None;
+                        if notes.len() < 4096 {
+                            notes.push(Diagnostic {
+                                code: "audio.bgm.delivery_rebound",
+                                detail: format!(
+                                    "native BGM delivery reattached as epoch {attachment} at service {}",
+                                    cut.service_serial
+                                ),
+                            });
+                        }
                     }
                     let _ = complete.send(result);
                 }
@@ -5026,6 +5282,27 @@ where
                         &mut scratch,
                         &mut ticks,
                     )?;
+                    if record.backwards && record.from_tick < history_floor {
+                        // Only the initial state can predate the floor, and the
+                        // replay inputs before the floor were folded away: the
+                        // destination is approximate, never a failure. From here
+                        // the run itself is the history again.
+                        shared
+                            .counters
+                            .seeks_before_history_floor
+                            .fetch_add(1, Ordering::Relaxed);
+                        notes.push(Diagnostic {
+                            code: "audio.service.seek_before_history_floor",
+                            detail: format!(
+                                "a seek to tick {tick} restored the initial state at tick {}; the \
+                                 replay history before the floor at tick {history_floor} was \
+                                 folded, so sound already playing at the destination may be \
+                                 missing",
+                                record.from_tick
+                            ),
+                        });
+                    }
+                    history_floor = history_floor.min(tick);
                     shared.host.mode.store(0, Ordering::Release);
                     shared
                         .host
@@ -5102,23 +5379,31 @@ where
         }
 
         // A qualified sound owner cannot fall back to a silent native BGM
-        // bus after physical delivery was detached. Stop the physical worker
-        // at that explicit fault; canonical source work keeps its own ledger.
+        // bus after physical delivery was detached: its render gate waits for
+        // the host's explicit rebind (RebindBgmDelivery). Stop the physical
+        // worker at that fault only when no rebind follows; canonical source
+        // work keeps its own ledger either way.
         if timeline.native_sound_delivery()
             && let Some(overrun) = timeline
                 .bgm_consumer_probe()
                 .and_then(|value| value.overrun)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                format!(
-                    "qualified source sound delivery stopped: {:?} at service {} ({} spans, {} PCM bytes)",
-                    overrun.reason,
-                    overrun.service_serial,
-                    overrun.attempted_spans,
-                    overrun.attempted_pcm_bytes,
-                ),
-            ));
+            let since = *bgm_overrun_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= config.bgm_rebind_wait {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    format!(
+                        "qualified source sound delivery stopped: {:?} at service {} ({} spans, {} PCM bytes), not rebound within {:.1} s",
+                        overrun.reason,
+                        overrun.service_serial,
+                        overrun.attempted_spans,
+                        overrun.attempted_pcm_bytes,
+                        config.bgm_rebind_wait.as_secs_f32(),
+                    ),
+                ));
+            }
+        } else {
+            bgm_overrun_since = None;
         }
 
         // --- device loss --------------------------------------------------
@@ -5256,7 +5541,7 @@ where
                     shared,
                     &mut log,
                     &mut next_serial,
-                    config.request_log_limit,
+                    log_hard_limit,
                     entry.request,
                     entry.producer,
                     &mut se_output_probe,
@@ -5397,7 +5682,7 @@ where
                         shared,
                         &mut log,
                         &mut next_serial,
-                        config.request_log_limit,
+                        log_hard_limit,
                         &mut last_tick_state,
                         &batch,
                     );
@@ -5420,7 +5705,7 @@ where
                                 shared,
                                 &mut log,
                                 &mut next_serial,
-                                config.request_log_limit,
+                                log_hard_limit,
                                 request,
                                 producer,
                                 &mut se_output_probe,
@@ -5483,7 +5768,7 @@ where
                             shared,
                             &mut log,
                             &mut next_serial,
-                            config.request_log_limit,
+                            log_hard_limit,
                             request,
                             producer,
                             &mut se_output_probe,
@@ -5499,6 +5784,18 @@ where
         if source_finished && pending_bgm_delivery.is_none() {
             pending_bgm_delivery = source.next_bgm_service();
         }
+        // Replay histories fold at a newer floor instead of growing with the
+        // session. Live residency and schedules are untouched.
+        advance_history_floor(
+            &config,
+            &mut history_floor,
+            &mut retained,
+            &mut log,
+            &mut lazy,
+            generation,
+            shared,
+            &mut notes,
+        );
         timing.mark(
             2,
             timeline.clock().tick(),
@@ -5929,7 +6226,13 @@ where
                     AudioClockReading::default(),
                     || timeline.voice_future_digest(),
                 );
-                capture_checkpoint(&config, &timeline, &mut retained, next_serial);
+                capture_checkpoint(
+                    &config,
+                    &timeline,
+                    &mut retained,
+                    next_serial,
+                    history_floor,
+                );
                 progressed = true;
                 continue;
             }
@@ -6007,7 +6310,13 @@ where
                 break;
             }
             if !host_hold {
-                capture_checkpoint(&config, &timeline, &mut retained, next_serial);
+                capture_checkpoint(
+                    &config,
+                    &timeline,
+                    &mut retained,
+                    next_serial,
+                    history_floor,
+                );
             }
             timing.mark(
                 6,
@@ -6324,6 +6633,7 @@ fn capture_checkpoint<'a>(
     timeline: &AudioTimeline<'a>,
     retained: &mut Vec<Retained<'a>>,
     log_serial: u64,
+    floor: u64,
 ) {
     let tick = timeline.clock().tick();
     let every = config.checkpoint_every.max(1);
@@ -6335,10 +6645,89 @@ fn capture_checkpoint<'a>(
         log_serial,
         checkpoint: timeline.checkpoint(),
     });
-    // The initial state is never evicted.
-    while retained.len() > config.max_checkpoints.max(2) {
-        retained.remove(1);
+    // The initial state is never evicted. Once the replay floor has moved past
+    // it, neither is the floor's own checkpoint: every seek at or after the
+    // floor then restores a checkpoint whose replay inputs are all retained.
+    let pinned = retained.len() > 2 && retained[0].tick < floor && retained[1].tick == floor;
+    let keep = if pinned { 2 } else { 1 };
+    while retained.len() > config.max_checkpoints.max(keep + 1) {
+        retained.remove(keep);
     }
+}
+
+/// Fold the replay histories at a newer floor once one exceeds its budget.
+///
+/// The seek log, the dialogue completion receipts and the SE-bank residency
+/// history exist only so that a backward seek can restore a checkpoint and
+/// replay to its destination; the console keeps none of them. A restore needs
+/// them from the checkpoint it uses onward. The floor is the oldest tick for
+/// which that holds: the initial tick until a budget is first exceeded, then
+/// the oldest rolling checkpoint at that moment, which stays pinned
+/// (`capture_checkpoint`). Everything older is folded: log entries before that
+/// checkpoint's serial are dropped, each dialogue key keeps only the receipt it
+/// selects at the floor, and applied bank changes join the restore base.
+///
+/// Every seek to a tick at or after the floor stays exact. Only the initial
+/// state, kept as an anchor, predates it; a seek that has to restore it is
+/// counted and approximate instead of refused. Rendering, residency and the
+/// schedules are untouched, so nothing audible changes, and no budget stops
+/// the service any more.
+#[allow(clippy::too_many_arguments)]
+fn advance_history_floor<'a>(
+    config: &ServiceConfig,
+    floor: &mut u64,
+    retained: &mut Vec<Retained<'a>>,
+    log: &mut Vec<LoggedRequest>,
+    lazy: &mut LazyAssets<'a>,
+    generation: u64,
+    shared: &Shared,
+    notes: &mut Vec<Diagnostic>,
+) {
+    let log_full = config.request_log_limit > 0 && log.len() >= config.request_log_limit;
+    if (log_full || lazy.voices.over_budget() || lazy.banks.over_budget())
+        && let Some(index) = retained
+            .iter()
+            .skip(1)
+            .position(|entry| entry.tick > *floor)
+            .map(|index| index + 1)
+    {
+        let (tick, serial) = (retained[index].tick, retained[index].log_serial);
+        let entries = log.len();
+        log.retain(|entry| entry.serial >= serial);
+        let entries = entries - log.len();
+        let receipts = lazy.voices.trim_before(tick);
+        let changes = lazy.banks.fold_before(generation, tick);
+        let mut position = 0usize;
+        retained.retain(|entry| {
+            position += 1;
+            position == 1 || entry.tick >= tick
+        });
+        *floor = tick;
+        shared
+            .counters
+            .history_trims
+            .fetch_add(1, Ordering::Relaxed);
+        if notes.len() < 4096 {
+            notes.push(Diagnostic {
+                code: "audio.service.history_floor",
+                detail: format!(
+                    "replay history folded at tick {tick}: {entries} log entries, {receipts} \
+                     voice receipts and {changes} bank changes"
+                ),
+            });
+        }
+    }
+    let counters = &shared.counters;
+    counters.history_floor_tick.store(*floor, Ordering::Relaxed);
+    counters
+        .request_log_retained
+        .store(log.len() as u64, Ordering::Relaxed);
+    counters
+        .voice_receipts_retained
+        .store(lazy.voices.receipts.len() as u64, Ordering::Relaxed);
+    counters
+        .bank_changes_retained
+        .store(lazy.banks.changes.len() as u64, Ordering::Relaxed);
 }
 
 /// Map a timeline sample onto the tick that holds it.

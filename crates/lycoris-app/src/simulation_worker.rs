@@ -339,6 +339,9 @@ pub struct SimulationStatus {
     /// Accepted native config bit, absent when this session has no seeded owner.
     pub native_vibration: Option<bool>,
     pub native_battle_camera_mode: Option<u8>,
+    /// The controlled character and its camp face selector (person `+0x77`),
+    /// for the host window icon. None without a seeded owner.
+    pub controlled_face: Option<(u16, u8)>,
     /// Actual World map at the completed boundary, independent of the sparse
     /// persistent-state view. None also represents an absent displayed map.
     pub boundary_map: Option<u32>,
@@ -488,6 +491,15 @@ fn live_page_at(
         })
 }
 
+/// `config.current_character()` and that person's camp face selector, the
+/// pair `FaceIcons::icon` takes; character 0 is nobody.
+fn controlled_face_of(session: &PlaybackSession) -> Option<(u16, u8)> {
+    let seed = session.world().session_seed.as_ref()?;
+    let character = seed.state.config.current_character();
+    let person = seed.state.people.get(u32::from(character))?;
+    (character != 0).then_some((character, person.prefix()[0x77]))
+}
+
 impl SimulationStatus {
     fn publish_boundary(&mut self, tick: Tick, map: Option<u32>) {
         self.tick = tick;
@@ -517,6 +529,7 @@ impl Default for SimulationStatus {
             motor_publication: None,
             native_vibration: None,
             native_battle_camera_mode: None,
+            controlled_face: None,
             boundary_map: None,
             boundary_map_tick: None,
             runs_executed: 0,
@@ -580,6 +593,10 @@ pub const LIVE_STATE_INTERVAL_TICKS: u64 = 6;
 const MAX_RUN_ROWS: usize = 32_768;
 /// Retained diagnostic lines.
 const MAX_DIAGNOSTICS: usize = 256;
+/// Interpreter command-trace rows a worker-owned session retains. Worker
+/// output never reads the trace; replay a saved state in the research harness
+/// for a command listing.
+pub(crate) const WORKER_COMMAND_TRACE_ENTRIES: usize = 0;
 
 // ---------------------------------------------------------------------------
 // The worker
@@ -1358,6 +1375,7 @@ impl Worker {
 
     fn refresh_motor_publication(&self) {
         let epoch = self.epoch.load(Ordering::Acquire);
+        let controlled_face = self.session.as_ref().and_then(controlled_face_of);
         let native_vibration = self.session.as_ref().and_then(|session| {
             session
                 .world()
@@ -1400,6 +1418,7 @@ impl Worker {
         });
         self.update(|status| {
             status.native_vibration = native_vibration;
+            status.controlled_face = controlled_face;
             status.native_battle_camera_mode = native_battle_camera_mode;
             status.motor_publication = publication
                 .filter(|_| {
@@ -1495,6 +1514,19 @@ impl Worker {
             self.bgm_frozen_for_host = false;
         }
         Ok(())
+    }
+
+    /// A physical delivery overrun (a starved audio worker or bridge under
+    /// host load) detached the music. Between Runs, move the engine's music
+    /// owner to its next delivery epoch and reattach the consumer there, so
+    /// music and source sound resume after a short gap instead of staying off.
+    fn rebind_bgm_delivery(&mut self) {
+        let (Some(bgm), Some(session)) = (&self.bgm, self.session.as_mut()) else {
+            return;
+        };
+        if let Err(error) = bgm.bridge.rebind_with(|| session.rebind_bgm_delivery()) {
+            self.note(format!("native BGM delivery rebind failed: {error}"));
+        }
     }
 
     fn apply_bgm_source_fault(&mut self, error: io::Error) {
@@ -1958,6 +1990,7 @@ impl Worker {
             if let Err(error) = self.update_bgm_host_activity() {
                 self.apply_bgm_source_fault(error);
             }
+            self.rebind_bgm_delivery();
             if !self.strict_paused
                 && let Some(fault) = self
                     .audio
@@ -2208,7 +2241,7 @@ impl Worker {
 
         let started = Instant::now();
         self.measuring.set(true);
-        let diagnostic_start = session.diagnostics().len();
+        let diagnostic_start = session.diagnostics_total();
         let previous_battle_sequence = session.world().battle_transition.sequence;
         let run = session.run_once();
         drop(native_preparation);
@@ -2296,7 +2329,7 @@ impl Worker {
             eligible: false,
         });
         self.committed_motor_unpaced = unpaced_run;
-        for diagnostic in &session.diagnostics()[diagnostic_start..] {
+        for diagnostic in session.diagnostics_since(diagnostic_start) {
             if diagnostic.code == "accuracy.preview.fallback" {
                 crate::accuracy_log::record(&diagnostic.message);
             }
@@ -2423,6 +2456,7 @@ impl Worker {
         let save_load = session.world().messages.windows.save_load_snapshot();
         let settings_request = session.camp_settings_request();
         let native_save_bgm_state = session.world().native_save_bgm_state();
+        let controlled_face = controlled_face_of(session);
         let native_vibration = session
             .world()
             .session_seed
@@ -2805,6 +2839,7 @@ impl Worker {
             status.settings_request = settings_request;
             status.native_save_bgm_state = native_save_bgm_state;
             status.native_vibration = native_vibration;
+            status.controlled_face = controlled_face;
             status.native_battle_camera_mode = native_battle_camera_mode;
             status.title_field_task_readiness = title_field_task_readiness;
             status.native_title_reset = native_title_reset;
@@ -3258,6 +3293,7 @@ impl Worker {
             status.playback_policy = None;
             status.unsupported_pause = None;
             status.native_vibration = None;
+            status.controlled_face = None;
             status.native_battle_camera_mode = None;
             status.session_result = None;
             status.live_state = None;
@@ -3292,6 +3328,11 @@ impl Worker {
             self.preparation.clone(),
         ) {
             Ok((mut session, facts)) => {
+                // Nothing the worker publishes reads the per-command trace, whose
+                // default ceiling is a million rows (~130 MB once a long session
+                // fills it, copied again by every seek). Research harnesses
+                // that inspect it start their own sessions and keep the default.
+                session.set_command_trace_limit(WORKER_COMMAND_TRACE_ENTRIES);
                 // Select a validated saved native reference BEFORE transcript
                 // admission/replay. Ordinary source startup remains host mode.
                 if let Err(error) = self.restore_visual_mode.configure(&mut session) {
@@ -3361,6 +3402,7 @@ impl Worker {
                 self.displayed_map = session.world().map.displayed;
                 let boundary_map = self.displayed_map;
                 let playback_policy = Arc::new(session.world().policy.clone());
+                let controlled_face = controlled_face_of(&session);
                 let native_vibration = session
                     .world()
                     .session_seed
@@ -3391,6 +3433,7 @@ impl Worker {
                     status.epoch = epoch;
                     status.generation = generation;
                     status.native_vibration = native_vibration;
+                    status.controlled_face = controlled_face;
                     status.native_battle_camera_mode = native_battle_camera_mode;
                     status.publish_boundary(Tick(0), boundary_map);
                     status.runs_executed = 0;
@@ -3642,6 +3685,7 @@ impl Worker {
         let save_load = session.world().messages.windows.save_load_snapshot();
         let settings_request = session.camp_settings_request();
         let native_save_bgm_state = session.world().native_save_bgm_state();
+        let controlled_face = controlled_face_of(session);
         let native_vibration = session
             .world()
             .session_seed
@@ -3708,6 +3752,7 @@ impl Worker {
             status.settings_request = settings_request;
             status.native_save_bgm_state = native_save_bgm_state;
             status.native_vibration = native_vibration;
+            status.controlled_face = controlled_face;
             status.native_battle_camera_mode = native_battle_camera_mode;
             status.title_field_task_readiness = title_field_task_readiness;
             status.native_title_reset = native_title_reset;
@@ -3853,6 +3898,7 @@ impl Worker {
             status.clear_boundary_map();
             status.settings_request = None;
             status.native_vibration = None;
+            status.controlled_face = None;
             status.native_battle_camera_mode = None;
             // Keep the last session's policy as report evidence until start().
             status.preparation_pending = false;
@@ -4318,6 +4364,7 @@ impl Worker {
         let visual_map_ids = self.session.as_ref().map_or_else(Vec::new, |session| {
             session.visual_map_dependencies().to_vec()
         });
+        let controlled_face = self.session.as_ref().and_then(controlled_face_of);
         let native_vibration = self.session.as_ref().and_then(|session| {
             session
                 .world()
@@ -4343,6 +4390,7 @@ impl Worker {
             status.particle_cache = particle_cache;
             status.visual_map_ids = visual_map_ids;
             status.native_vibration = native_vibration;
+            status.controlled_face = controlled_face;
             status.native_battle_camera_mode = native_battle_camera_mode;
         });
         if !self.playing {

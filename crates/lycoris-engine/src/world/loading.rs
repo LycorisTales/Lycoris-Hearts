@@ -61,6 +61,15 @@ pub(super) fn pafs_loading(world: &super::World) -> bool {
             .any(|slot| !world.battle.sources.ready_pafs.contains(slot))
 }
 
+/// CRadiDataCenter::IsLoadingScdListData2AA960 tests read bits3 of the
+/// whole file-185 image at DataCenter+4C, else of each lazy list at +44;
+/// with neither present it answers idle. The session's schedule assets are
+/// read synchronously, so once installed no list read is in flight. Without
+/// them this session cannot answer.
+pub(super) fn schedule_list_loading(world: &super::World) -> Option<bool> {
+    world.persons.assets.as_ref().map(|_| false)
+}
+
 /// USA2F34E0..3578 reads RadiSound+A0[7],D8,E0 and68. Its manager's
 /// current task and live music/SE are not loading predicates.
 pub(super) fn sound_loading(world: &super::World) -> Option<bool> {

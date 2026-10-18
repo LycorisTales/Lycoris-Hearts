@@ -88,7 +88,6 @@ fn command_2d_rotates_stand_offset_before_capture_and_interpolation() -> io::Res
         duration: 10.0,
         flags: 2,
         euler: [0.0; 3],
-        speed_limit: None,
     };
     let mut assets = StandAssets;
     let mut created = None;

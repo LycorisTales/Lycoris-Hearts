@@ -751,7 +751,8 @@ impl World {
             .actors
             .get(id)
             .map(|actor| {
-                let matrix = actor.placement.matrix();
+                // The model's transformed forward axis: handler +0x90.
+                let matrix = actor.world_matrix();
                 [matrix[0][2], matrix[1][2], matrix[2][2]]
             })
             .ok_or_else(|| invalid("movement actor absent"))?;
@@ -860,8 +861,9 @@ impl World {
                 // Applying position here bypasses the later Fall/Collision
                 // owners, and incorrectly survives their differ replacement.
                 if actor.animation.root_delta_world_space {
+                    // Inverse of the handler +0x90 that Reflect 28AF38 applies.
                     actor.animation.root_delta = crate::dynamics::transform_direction(
-                        &crate::dynamics::inverse_rotate(&actor.placement.matrix()),
+                        &crate::dynamics::inverse_rotate(&actor.world_matrix()),
                         actor.animation.root_delta,
                     );
                 }

@@ -38,6 +38,7 @@ fn context(volume: WalkVolume, candidates: &[CollisionCandidate]) -> CharacterCo
         volume: Some(volume),
         candidates,
         resolve: true,
+        enrolled: true,
     }
 }
 

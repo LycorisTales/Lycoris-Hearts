@@ -24,15 +24,89 @@ fn resolve_window_item_parameter(
     }
 }
 
+/// USA Command_1b windows 4 (2CADF8..2CAE44), 20 (2CAE50..2CAEEC) and 23
+/// (2CAF08..2CAF54): word1's low half goes through
+/// CRadiScript::GetAbstractionCharacterNumber 2C7840 with the caller's
+/// SCR_DATA before the window parameter stores it, so zero names the calling
+/// script's own character. Window 4 starts the variant at zero and keeps the
+/// resolved one at +6; windows 20 and 23 keep only the number at +4. The
+/// card's SetCharaName 3238D0 (via CFrendGetCard::Update 3914F8) rejects zero.
+fn resolve_window_character_parameter(
+    parameter: &mut crate::message::WindowParam,
+    defaults: &crate::defaults::ScriptDefaults,
+    locals: &crate::event_values::ScriptValues,
+    common: impl FnOnce(u32) -> io::Result<u32>,
+    external: impl FnOnce(u32) -> io::Result<(u32, u32)>,
+) {
+    use crate::message::WindowParam;
+    let (character, variant) = match parameter {
+        WindowParam::BattleAnalysis { character, variant } => (character, Some(variant)),
+        WindowParam::EventChrInOut { character, .. } | WindowParam::FriendGet { character } => {
+            (character, None)
+        }
+        _ => return,
+    };
+    let raw = u32::from(*character);
+    if let Ok((number, resolved)) =
+        crate::abstraction::character(raw, 0, defaults, locals, common, external)
+    {
+        *character = number as u16;
+        if let Some(variant) = variant {
+            *variant = resolved as u16;
+        }
+    }
+}
+
 impl World {
-    pub(super) fn resolve_window_item_parameter(
+    /// Command_1b's script-side operand abstraction, before SetParameter.
+    pub(super) fn resolve_window_parameter(
         &self,
         parameter: &mut crate::message::WindowParam,
         values: Option<&crate::interpreter::ScriptValueAccess<'_>>,
     ) {
-        if let Some(values) = values {
-            resolve_window_item_parameter(parameter, values.character_context().1);
+        let fallback_defaults = crate::defaults::ScriptDefaults {
+            status: 0,
+            character: self.slot_defaults.0,
+            variant: self.slot_defaults.1,
+            object_name: [0; 16],
+        };
+        let fallback_locals = crate::event_values::ScriptValues {
+            local: [0; 10],
+            mode: 0,
+        };
+        let (defaults, locals) = values.map_or((&fallback_defaults, &fallback_locals), |values| {
+            values.character_context()
+        });
+        if values.is_some() {
+            resolve_window_item_parameter(parameter, locals);
         }
+        resolve_window_character_parameter(
+            parameter,
+            defaults,
+            locals,
+            |code| match code {
+                9900 if self.session_seed.is_none() => Ok(u32::from(self.policy.current_character)),
+                9906 => Ok(self
+                    .talk
+                    .snapshot
+                    .speaker
+                    .map_or(code, |(_, speaker)| u32::from(speaker.character))),
+                _ => self.resolve_inventory_character(code),
+            },
+            |code| {
+                let pair = match code {
+                    9950..=9952 => {
+                        self.equipment_reference(code, (defaults.character, defaults.variant))?
+                    }
+                    _ => self
+                        .person_attachment_reference(code, defaults.character)
+                        .ok_or_else(|| {
+                            io::Error::other("window character reference unavailable")
+                        })?,
+                };
+                Ok((u32::from(pair.0), u32::from(pair.1)))
+            },
+        );
     }
 
     /// Before Mission Open11 or IndexNumber6. Config+45C is script global19.

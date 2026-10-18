@@ -1,5 +1,86 @@
-use super::resolve_window_item_parameter;
-use crate::{event_values::ScriptValues, message::WindowParam};
+use super::{resolve_window_character_parameter, resolve_window_item_parameter};
+use crate::{defaults::ScriptDefaults, event_values::ScriptValues, message::WindowParam};
+
+/// Caller defaults (285, 3); local 0 packs character 0x60, variant 2; the
+/// common owner maps 9900 to 41.
+fn resolve_for_caller(parameter: &mut WindowParam) {
+    let defaults = ScriptDefaults {
+        status: 0,
+        character: 285,
+        variant: 3,
+        object_name: [0; 16],
+    };
+    let mut caller = ScriptValues {
+        local: [0; 10],
+        mode: 2,
+    };
+    caller.local[0] = 0x0002_0060;
+    resolve_window_character_parameter(
+        parameter,
+        &defaults,
+        &caller,
+        |code| Ok(if code == 9900 { 41 } else { code }),
+        |code| Ok((code, 0)),
+    );
+}
+
+#[test]
+fn friend_get_card_resolves_caller_character_before_set_parameter() {
+    for (reference, expected) in [(0, 285), (9953, 0x60), (9900, 41), (96, 96)] {
+        let mut parameter = WindowParam::FriendGet {
+            character: reference,
+        };
+        resolve_for_caller(&mut parameter);
+        assert_eq!(
+            parameter,
+            WindowParam::FriendGet {
+                character: expected
+            }
+        );
+    }
+}
+
+#[test]
+fn chr_in_out_resolves_caller_character_and_keeps_flags() {
+    let flags = [true, false, true];
+    for (reference, expected) in [(0, 285), (9953, 0x60), (9900, 41), (96, 96)] {
+        let mut parameter = WindowParam::EventChrInOut {
+            character: reference,
+            flags,
+        };
+        resolve_for_caller(&mut parameter);
+        assert_eq!(
+            parameter,
+            WindowParam::EventChrInOut {
+                character: expected,
+                flags
+            }
+        );
+    }
+}
+
+#[test]
+fn battle_analysis_keeps_the_resolved_variant() {
+    for (reference, expected) in [
+        (0, (285, 3)),
+        (9953, (0x60, 2)),
+        (9900, (41, 0)),
+        (96, (96, 0)),
+    ] {
+        let mut parameter = WindowParam::BattleAnalysis {
+            character: reference,
+            variant: 0,
+        };
+        resolve_for_caller(&mut parameter);
+        assert_eq!(
+            parameter,
+            WindowParam::BattleAnalysis {
+                character: expected.0,
+                variant: expected.1
+            }
+        );
+    }
+}
 
 #[test]
 fn event_receipt_resolves_caller_local_and_preserves_quantity() {

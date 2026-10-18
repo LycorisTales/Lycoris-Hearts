@@ -357,6 +357,62 @@ impl World {
         Ok(())
     }
 
+    /// USA CGame::HeroProcess385CB0, between the Step dispatch and
+    /// RunPersonsAct. Above the120% speed-up rate (Feather Earring), the
+    /// hero's ground class receives one P_smoke01 request (+F0 bit2) each
+    /// time CGame+2C reaches `K - |Collision+40.xz|`; ChrGroundEffectRun
+    /// 295C60 emits it on the next Run.
+    pub(crate) fn run_hero_speed_smoke(
+        &mut self,
+        sync: f32,
+        interpreter: &Interpreter,
+    ) -> io::Result<()> {
+        // GetCharacterClass2(9900, 0, null, 0xff) resolves the abstraction.
+        let Some(id) = self
+            .actors
+            .find(u32::from(self.policy.current_character), 0)
+        else {
+            return Ok(());
+        };
+        let Some(velocity) = self
+            .actors
+            .get(id)
+            .filter(|actor| actor.collision_present)
+            .map(|actor| actor.floor.previous_velocity)
+        else {
+            return Ok(());
+        };
+        let configured = self
+            .session_seed
+            .as_ref()
+            .map_or(0, |seed| seed.state.config.hero_speed_setting());
+        let rate = hero_speed_percent(
+            configured,
+            interpreter.flags.get(0),
+            interpreter.flags.get(507),
+        );
+        if rate < 121 {
+            self.hero_speed_smoke_timer = 0.0;
+            return Ok(());
+        }
+        let speed = crate::movement::length3([velocity[0], 0.0, velocity[2]]);
+        if speed <= 0.0 {
+            return Ok(());
+        }
+        let base: f32 = match rate {
+            190.. => 20.0,
+            160.. => 18.0,
+            _ => 24.0,
+        };
+        if self.hero_speed_smoke_timer < -speed + base {
+            self.hero_speed_smoke_timer += sync;
+            return Ok(());
+        }
+        self.hero_speed_smoke_timer = 0.0;
+        // 385E30 sets +F0 bit2 only through an allocated ground class.
+        self.battle_navigator_ground_pulse(id)
+    }
+
     fn request_field_heading(
         &mut self,
         id: crate::actors::ActorId,

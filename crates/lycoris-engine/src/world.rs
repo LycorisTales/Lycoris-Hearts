@@ -1612,6 +1612,18 @@ pub trait EventAssets {
         self.ground_cross_line(map, group, from, to)
     }
 
+    /// RADILANDSCAPEHEAD+2 (the id GetGroupHeader 2B3D30 matches) of the
+    /// `group`th header in `map`'s RLF2 landscape; `None` when the map has
+    /// no landscape or no such group. A provider without the RLF2 bytes
+    /// refuses rather than answering zero.
+    fn landscape_group_id(&mut self, map: u32, group: u8) -> io::Result<Option<u8>> {
+        let _ = (map, group);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "landscape group headers are not provided",
+        ))
+    }
+
     fn ground_cross_line(
         &mut self,
         map: Option<u32>,
@@ -3070,6 +3082,8 @@ pub struct World {
     pub experience: crate::experience::State,
 
     pub(crate) talk_action_running: bool,
+    /// CGame+2C, HeroProcess's speed-up smoke accumulator (TaskStart zeroes it).
+    pub(crate) hero_speed_smoke_timer: f32,
 
     pub pending_rail_arm: bool,
 
@@ -3248,6 +3262,7 @@ fn party_roster_entry(
             skill: if (1..=39).contains(&skill) { skill } else { 0 },
             skill_rank: bytes[0x59].min(5),
             skill_known,
+            face_variant: person.armor_model(),
         },
         race_sort: (u32::from(bytes[0x55]) << 16) | u32::from(bytes[0x57]),
         name_sort: name_sort.unwrap_or(0),
@@ -3423,6 +3438,7 @@ impl World {
             battle: Default::default(),
             experience: crate::experience::State::default(),
             talk_action_running: false,
+            hero_speed_smoke_timer: 0.0,
             pending_rail_arm: false,
             map_script_running: false,
             entry_stand: None,
@@ -3878,6 +3894,15 @@ impl World {
                 }
             }
             hasher.finish_hex()
+        };
+        let base = if self.hero_speed_smoke_timer.to_bits() != 0 {
+            let mut hasher = lycoris_core::sha256::Sha256::new();
+            hasher.update(b"lycoris-hero-speed-smoke-v1 ");
+            hasher.update(base.as_bytes());
+            hasher.update(&self.hero_speed_smoke_timer.to_bits().to_le_bytes());
+            hasher.finish_hex()
+        } else {
+            base
         };
         let base = if self.actors.iter().any(|actor| actor.status_bit1) {
             let mut hasher = lycoris_core::sha256::Sha256::new();
@@ -5236,11 +5261,12 @@ impl World {
         }
         let source = self.map.object_display.config.and_then(|c| match c.target {
             map_display::Target::Camera => self.camera_system.frame.as_ref().map(|f| f.world),
+            // MapObjectDispCollisionProc 2712F0 captures the handler's +0x90.
             map_display::Target::Character(n, v) => self
                 .actors
                 .find(n, v)
                 .and_then(|id| self.actors.get(id))
-                .map(|a| a.placement.matrix()),
+                .map(|a| a.world_matrix()),
         });
         let mut worlds = Vec::new();
         if let Some(pack) = self.map.object_display.pack.clone() {
@@ -5779,11 +5805,9 @@ impl World {
                             ) {
                                 auto_rate_colour::run(actor, sync, self.tick)?;
                             }
-                            let root_rotation = crate::dynamics::root_quaternion([
-                                actor.placement.posture.pitch,
-                                actor.placement.posture.yaw,
-                                actor.placement.posture.roll,
-                            ]);
+                            // CAutoRate::Run 270E58 inverts the ancestor's +0xD0,
+                            // which carries the handler's body slope.
+                            let root_rotation = actor.world_quaternion();
                             actor.billboards.compensate(root_rotation);
                         }
                         self.move_stage(assets, sync)?;
@@ -5968,13 +5992,8 @@ impl World {
                     ));
                 };
                 auto_rate_colour::run(actor, sync, self.tick)?;
-                actor
-                    .billboards
-                    .compensate(crate::dynamics::root_quaternion([
-                        actor.placement.posture.pitch,
-                        actor.placement.posture.yaw,
-                        actor.placement.posture.roll,
-                    ]));
+                let root_rotation = actor.world_quaternion();
+                actor.billboards.compensate(root_rotation);
                 self.battle_actor_run(assets, interpreter.as_deref_mut(), id, sync)?;
                 if self.actors.get(id).is_none() {
                     continue;
@@ -8660,7 +8679,9 @@ impl World {
                     })
                     .and_then(|id| self.actors.get(id))
                 {
-                    let matrix = actor.placement.matrix();
+                    // The captured object's forward axis: the handler matrix,
+                    // body slope included.
+                    let matrix = actor.world_matrix();
                     let heading = matrix[0][2].atan2(if matrix[2][2] == 0.0 {
                         matrix[1][2]
                     } else {
@@ -9618,6 +9639,9 @@ impl World {
                 return Ok(());
             }
         };
+        // Command_1b abstracts its operands before any SendMessage, battle
+        // windows (4) included.
+        self.resolve_window_parameter(&mut dispatch.param, script_values.as_deref());
         let native_countdown = dispatch.window == 0x0f;
         if native_countdown
             || self.battle.active()
@@ -9892,8 +9916,7 @@ impl World {
                 Some(0x1b),
             );
         }
-        let mut param = dispatch.param;
-        self.resolve_window_item_parameter(&mut param, script_values.as_deref());
+        let param = dispatch.param;
         if dispatch.window == 17
             && dispatch
                 .sends()
@@ -13149,7 +13172,8 @@ impl World {
 
         let mut local = transform.local;
         let mut keep_world = transform.keep_world;
-        if keep_world && !transform.resolved {
+        let rebased = keep_world && !transform.resolved;
+        if rebased {
             // AttachParent28A9A4 rebases the initial local pose through
             // target+90. Later inheritance still uses target+D0 above.
             let render_node = match self.attach_node_matrix(assets, parent, &bone)? {
@@ -13180,6 +13204,12 @@ impl World {
                     keep_world,
                 },
             });
+            // AttachParent writes the rebased rotation straight into the
+            // handler (vtable+38); an idle rotate class must not replace it
+            // with the posture it held before the attach (502/17 Ridley).
+            if rebased {
+                actor.rotate.set_chara_posture(local.posture);
+            }
 
             actor.run_display_matrix();
         }
@@ -13611,11 +13641,12 @@ impl World {
         actor: ActorId,
         name: &[u8; crate::animation_driver::TRACK_NAME_BYTES],
     ) -> io::Result<Option<(usize, usize, crate::dynamics::Matrix)>> {
+        // Capture_sub 291588 reads the handler's +0x90, body slope included.
         let Some(root) = self.actors.get(actor).map(|entry| {
             entry
                 .animation
                 .applied
-                .scale_runtime_root(entry.placement.matrix())
+                .scale_runtime_root(entry.world_matrix())
         }) else {
             return Ok(None);
         };
@@ -13701,10 +13732,11 @@ impl World {
         let Some(entry) = self.actors.get(actor) else {
             return;
         };
+        // Node emitters hang under the handler, whose +0x90 carries the slope.
         let root = entry
             .animation
             .applied
-            .scale_runtime_root(entry.placement.matrix());
+            .scale_runtime_root(entry.world_matrix());
         let clip = entry.animation.clip;
         let pose_len = entry.animation.pose.len();
         // The track binding, rebuilt only when the running clip changes, which
@@ -15010,10 +15042,13 @@ impl ScriptHost for WorldHost<'_> {
                 },
             );
         }
-        if code == 38 {
-            // USA 287CB0..287D14: a getter reads collision+0x12, the third
-            // byte of the 0x1430 terrain word copied into collision+0x10.
-            // Stores and absent character/collision pointers return zero.
+        if (36..=41).contains(&code) {
+            // USA CharaParaCode_036..041 (287D90/287D20/287CB0/287C40/
+            // 287BD0/287B60): GetCharacterClass2(mask FF), then a getter reads
+            // one collision byte: +10..+12 of the 0x1430 terrain word, or
+            // +14..+16 of the land-event word (CheckCondition_11 2C89E0/2C89F0
+            // read the same bytes as its indices 0..5). Stores and absent
+            // character/collision pointers return zero.
             return Some(if store.is_none() {
                 let character = self.native_character_number(character)?;
                 self.world
@@ -15021,10 +15056,102 @@ impl ScriptHost for WorldHost<'_> {
                     .find(character, variant)
                     .and_then(|id| self.world.actors.get(id))
                     .filter(|actor| actor.collision_present)
-                    .map_or(0, |actor| (actor.floor.land_normal >> 16) & 255)
+                    .and_then(|actor| {
+                        crate::movement::land_attribute_byte(
+                            (code - 36) as u8,
+                            actor.floor.land_normal,
+                            actor.floor.land_event,
+                            actor.floor.land_camera,
+                        )
+                    })
+                    .unwrap_or(0)
             } else {
                 0
             });
+        }
+        if code == 33 {
+            // USA CharaParaCode_033 287FC0: numbers 1..=304 at variant 0, the
+            // person sub-manager 0x11 (enabled by CGame::Step0 384FAC, removed
+            // by TaskEnd 385550, i.e. the field task) and getter mode; then
+            // CCharacterPerson::GetSchedulePercent 389B50 (0..10000) / 100.0
+            // truncated by cvt.w.s. Everything else returns zero.
+            return Some(
+                if store.is_none()
+                    && (1..305).contains(&character)
+                    && variant == 0
+                    && self.world.field_active
+                {
+                    self.world
+                        .persons
+                        .get(character as u16)
+                        .map_or(0, |person| (person.percent() as f32 / 100.0) as u32)
+                } else {
+                    0
+                },
+            );
+        }
+        if code == 56 {
+            // USA CharaParaCode_056 287140: a literal number <305 selects the
+            // person record (gpCharaManager+54, created by Initialize 284160)
+            // and its personal data at +0C; bit 0 of data+10, the neighbour of
+            // code 13's bit 4 (289190). The variant is not read and a store
+            // returns zero. Without a personal record (no seed) answer zero.
+            if character >= 305 {
+                return Some(0);
+            }
+            let Some(record) = self
+                .world
+                .session_seed
+                .as_mut()
+                .and_then(|seed| seed.state.people.get_mut(character))
+            else {
+                return Some(0);
+            };
+            let Some(value) = store else {
+                return Some(u32::from(record.prefix()[0x10] & 1));
+            };
+            let byte = &mut record.prefix_mut()[0x10];
+            *byte = (*byte & !1) | (value as u8 & 1);
+            self.world.stats.character_parameter_writes = self
+                .world
+                .stats
+                .character_parameter_writes
+                .saturating_add(1);
+            return Some(0);
+        }
+        if code == 14 {
+            // USA CharaParaCode_014 2890A0: GetCharacterClass2(mask FF), then
+            // in getter mode its collision byte +13 (the ground group,
+            // land_normal >> 24) indexes slot0's CRadiLandscape (Background+18:
+            // set by AttachData_Main 276098, cleared by DetachData 275494;
+            // status 2000 reads none): count at RLF2 +4, header table +34, and
+            // the header's byte 2. Every absent link returns zero.
+            if store.is_some() {
+                return Some(0);
+            }
+            let character = self.native_character_number(character)?;
+            let Some(group) = self
+                .world
+                .actors
+                .find(character, variant)
+                .and_then(|id| self.world.actors.get(id))
+                .filter(|actor| actor.collision_present)
+                .map(|actor| (actor.floor.land_normal >> 24) as u8)
+            else {
+                return Some(0);
+            };
+            let slot = &self.world.map.slots.slots()[0];
+            let Some(resource) = slot
+                .resource
+                .filter(|_| slot.status != 0x2000 && slot.status & 0x40 != 0)
+            else {
+                return Some(0);
+            };
+            return self
+                .assets
+                .landscape_group_id(resource.map, group)
+                .ok()
+                .map(|id| id.map_or(0, u32::from));
         }
         if code == 31 {
             // USA 288150: read the character's own main motion +C0, not

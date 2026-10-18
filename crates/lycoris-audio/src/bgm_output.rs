@@ -319,6 +319,43 @@ impl NativeBgmConsumer {
         Ok(())
     }
 
+    /// The contract's rebind after a delivery overrun: a newer epoch resumes
+    /// at the producer's cut. Everything retained for the old epoch, and the
+    /// overrun itself, is dropped; the source sound lane stays qualified and
+    /// continues from the same service/IOP credit.
+    pub(crate) fn rebind(
+        &mut self,
+        attachment: u64,
+        cut: BgmConsumerCut,
+        iop_frame: u64,
+    ) -> io::Result<()> {
+        if attachment <= self.attachment || self.reconstruction_target.is_some() {
+            return Err(invalid(
+                "native BGM rebind carries a stale attachment or interrupts reconstruction",
+            ));
+        }
+        self.attachment = attachment;
+        self.control = None;
+        self.queue.clear();
+        self.retained_pcm_bytes = 0;
+        self.staged.clear();
+        self.staged_pcm_bytes = 0;
+        self.staged_spans = 0;
+        self.converter.reset();
+        self.cut = cut;
+        self.last_effect_serial = 0;
+        self.last_batch_digest = None;
+        self.applied_receipts.clear();
+        self.overrun = None;
+        self.output_active = false;
+        self.sound = crate::native_sound_output::NativeSoundConsumer::resumed(
+            self.sound.enabled(),
+            cut.service_serial,
+            iop_frame,
+        );
+        Ok(())
+    }
+
     pub(crate) fn begin_reconstruction(&mut self, attachment: u64, target: u64) {
         self.attachment = attachment;
         self.control = None;

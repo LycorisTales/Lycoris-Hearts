@@ -248,11 +248,21 @@ impl Replacement {
     pub fn input(&mut self, input: WindowInput) {
         self.input_with_pad(input, u16::MAX);
     }
-    /// USA3950C0/396180 read the cursor's press word; common31D664/31D7E4
-    /// permits endpoint wrapping on a new directional press only.
+    /// One semantic press: `pressed` gives only the directions' freshness and
+    /// a tab stands for a fresh L2/R2 (the viewer's page keys).
     pub fn input_with_pad(&mut self, input: WindowInput, pressed: u16) -> Option<u32> {
+        self.input_with_pads(Some(input), (pressed & 0x00f0, 0))
+            .first()
+            .copied()
+    }
+    /// USA3950C0/396180 read the cursor's press word; common31D664/31D7E4
+    /// permits endpoint wrapping on a new directional press only. `pad` is
+    /// the cursor's (new-press, repeat) pair, which pages the owned list.
+    /// Returns the bank-0 sounds in order (a warning Cross can precede a page).
+    pub fn input_with_pads(&mut self, input: Option<WindowInput>, pad: (u16, u16)) -> Vec<u32> {
+        let (input, (pressed, repeated)) = super::list_navigation::tab_as_page(input, pad);
         if !self.accepting_input() {
-            return None;
+            return Vec::new();
         }
         let before = (
             self.phase,
@@ -260,6 +270,12 @@ impl Replacement {
             self.owned_cursor,
             self.leave_yes,
         );
+        if self.phase == Phase::Owned {
+            return self.input_owned(input, pressed, repeated, before);
+        }
+        let Some(input) = input else {
+            return Vec::new();
+        };
         let mut sound = None;
         match self.phase {
             Phase::Incoming => match input {
@@ -293,54 +309,7 @@ impl Replacement {
                 WindowInput::Confirm | WindowInput::Cancel => sound = Some(3),
                 _ => {}
             },
-            Phase::Owned => match input {
-                button @ (WindowInput::Up | WindowInput::Down) if self.owned_len != 0 => {
-                    let down = button == WindowInput::Down;
-                    let end = self.owned_len - 1;
-                    let boundary = if down {
-                        self.owned_cursor == end
-                    } else {
-                        self.owned_cursor == 0
-                    };
-                    let fresh = pressed & if down { 0x40 } else { 0x10 } != 0;
-                    if !boundary {
-                        self.owned_cursor = if down {
-                            self.owned_cursor + 1
-                        } else {
-                            self.owned_cursor - 1
-                        };
-                    } else if self.owned_len <= 8 || fresh {
-                        self.owned_cursor = if down { 0 } else { end };
-                    }
-                    self.keep_owned_visible(!boundary);
-                }
-                button @ (WindowInput::PreviousTab | WindowInput::NextTab) => {
-                    if let Some(next) = super::list_navigation::shoulder_cursor(
-                        usize::from(self.owned_cursor),
-                        usize::from(self.owned_len),
-                        8,
-                        button == WindowInput::NextTab,
-                    ) {
-                        self.owned_cursor = next as u8;
-                        self.keep_owned_visible(false);
-                    }
-                }
-                WindowInput::Confirm if self.owned_len != 0 => {
-                    let row = self.owned[usize::from(self.owned_cursor)];
-                    if row.releasable {
-                        self.pending_swap = Some((self.incoming_cursor, row.index));
-                        sound = Some(1);
-                    } else {
-                        sound = Some(3);
-                    }
-                }
-                WindowInput::Cancel => {
-                    self.phase = Phase::Incoming;
-                    self.select_owned(false);
-                    sound = Some(2);
-                }
-                _ => {}
-            },
+            Phase::Owned => unreachable!("owned input runs in input_owned"),
             Phase::ConfirmLeave => match input {
                 WindowInput::Up | WindowInput::Down => self.leave_yes = !self.leave_yes,
                 WindowInput::Cancel => {
@@ -360,7 +329,108 @@ impl Replacement {
             self.owned_cursor,
             self.leave_yes,
         );
-        sound.or_else(|| (before != after).then_some(0))
+        sound
+            .or_else(|| (before != after).then_some(0))
+            .into_iter()
+            .collect()
+    }
+    /// CEvItemGet_MyItemList::OnPush USA396180 is an else-if chain on the new
+    /// press: Cross 3961CC, Circle 396290 and Square 3962E0 return before the
+    /// fits guard 396410 and L2/R2 396420/396460. Past eight rows
+    /// SetCursorPoints binds the ICampScroll (396638) and CCampCursor::Run
+    /// pages on the repeat word after OnPush; its OnScrollEnd plays reset 436.
+    /// An accepted Cross and Circle stop the window (SetWorking(false)); a
+    /// warning Cross keeps the page.
+    fn input_owned(
+        &mut self,
+        input: Option<WindowInput>,
+        pressed: u16,
+        repeated: u16,
+        before: (Phase, u8, u8, bool),
+    ) -> Vec<u32> {
+        use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
+        let count = usize::from(self.owned_len);
+        let bound = count > 8;
+        let slot = usize::from(self.owned_cursor.saturating_sub(self.owned_first));
+        let page = if scroll_edge(bound, input, slot, 8) {
+            None
+        } else {
+            shoulder_page_bound(bound, pressed, repeated)
+        };
+        let mut sounds = Vec::new();
+        let (pushed, kept) = match input {
+            // A page takes the Run's directions (31EF78, 31F1C8).
+            Some(WindowInput::Up | WindowInput::Down) if page.is_some() => (false, true),
+            Some(button @ (WindowInput::Up | WindowInput::Down)) if self.owned_len != 0 => {
+                let down = button == WindowInput::Down;
+                let end = self.owned_len - 1;
+                let boundary = if down {
+                    self.owned_cursor == end
+                } else {
+                    self.owned_cursor == 0
+                };
+                let fresh = pressed & if down { 0x40 } else { 0x10 } != 0;
+                if !boundary {
+                    self.owned_cursor = if down {
+                        self.owned_cursor + 1
+                    } else {
+                        self.owned_cursor - 1
+                    };
+                } else if self.owned_len <= 8 || fresh {
+                    self.owned_cursor = if down { 0 } else { end };
+                }
+                self.keep_owned_visible(!boundary);
+                (false, true)
+            }
+            Some(WindowInput::Confirm) if self.owned_len != 0 => {
+                let row = self.owned[usize::from(self.owned_cursor)];
+                if row.releasable {
+                    self.pending_swap = Some((self.incoming_cursor, row.index));
+                    sounds.push(1);
+                    (true, false)
+                } else {
+                    sounds.push(3);
+                    (true, true)
+                }
+            }
+            Some(WindowInput::Confirm) => (true, true),
+            Some(WindowInput::Cancel) => {
+                self.phase = Phase::Incoming;
+                self.select_owned(false);
+                sounds.push(2);
+                (true, false)
+            }
+            // Square 3962E0 opens CPresentDtlCmtWindow (not ported) and holds
+            // the cursor (+470).
+            _ if pressed & crate::pad::SQUARE != 0 => (true, false),
+            _ => (false, true),
+        };
+        let after = (
+            self.phase,
+            self.incoming_cursor,
+            self.owned_cursor,
+            self.leave_yes,
+        );
+        if sounds.is_empty() && before != after {
+            sounds.push(0);
+        }
+        if let Some((next, fresh)) = page
+            && page_survives(bound, pushed, kept)
+            && let Some((first, cursor)) = super::list_navigation::scroll_page(
+                usize::from(self.owned_first),
+                usize::from(self.owned_cursor),
+                count,
+                8,
+                next,
+                fresh,
+            )
+        {
+            self.owned_first = first as u8;
+            self.owned_cursor = cursor as u8;
+            self.owned_layout_reset |= bound;
+            sounds.push(0);
+        }
+        sounds
     }
     pub fn apply_pending(
         &mut self,

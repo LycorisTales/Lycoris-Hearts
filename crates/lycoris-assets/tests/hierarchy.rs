@@ -103,7 +103,11 @@ fn a_category_one_type_four_parent_poses_its_child() -> std::io::Result<()> {
     bytes[2][0x34..0x38].copy_from_slice(&5f32.to_le_bytes());
 
     assert!(composes_hierarchy_matrix(1, 4));
-    assert!(!composes_hierarchy_matrix(1, 7));
+    // USA 23A854: CreateTree gives CLodGroup (1/7) SetStandardParameter, and
+    // its type-8 members take the mesh path.
+    assert!(composes_hierarchy_matrix(1, 7));
+    assert!(composes_hierarchy_matrix(2, 8));
+    assert!(!composes_hierarchy_matrix(1, 2));
 
     let root = NodeMatrices {
         base: [
@@ -135,12 +139,15 @@ fn a_category_one_type_four_parent_poses_its_child() -> std::io::Result<()> {
     assert_eq!(child.base, reference.base);
     assert_eq!(child.world, reference.world);
 
+    // A CLodGroup parent is a standard hierarchical object, and a type-8
+    // member under it composes like the type-1 child.
     let mut lod = bytes.clone();
     lod[1][15] = 7;
-    match evaluate_tree(&borrow(&lod), root, ScaleFlagMode::ForceInherit, 8) {
-        Ok(_) => panic!("a lod group parent has no recovered matrix"),
-        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::Unsupported),
-    }
+    lod[2][15] = 8;
+    let lod = evaluate_tree(&borrow(&lod), root, ScaleFlagMode::ForceInherit, 8)?;
+    let member = lod[2].ok_or_else(|| std::io::Error::other("lod member unresolved"))?;
+    assert_eq!(member.base, child.base);
+    assert_eq!(member.world, child.world);
     Ok(())
 }
 

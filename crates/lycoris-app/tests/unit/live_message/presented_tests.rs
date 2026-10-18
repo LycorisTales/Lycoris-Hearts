@@ -135,6 +135,7 @@ fn actual_usa_shop_square_detail_matches_shared_source_card_after_widescreen_squ
                         &mut 0x1c000,
                         &mut notes,
                     )?;
+                    crate::live_message::shop_detail_in_front(&mut expected_items);
                     lycoris_render::overlay::submission_order(&mut expected_items);
                     let actual_detail: Vec<_> = actual
                         .items
@@ -162,6 +163,24 @@ fn actual_usa_shop_square_detail_matches_shared_source_card_after_widescreen_squ
                         "{:?}",
                         actual.diagnostics
                     );
+                    // The description card opens over the shop list: every
+                    // detail quad submits after (in front of) every list quad.
+                    let order = |item: &lycoris_render::overlay::OverlayItem| {
+                        item.helper_priority.unwrap_or(u32::from(item.priority))
+                    };
+                    let list_front = actual
+                        .items
+                        .iter()
+                        .filter(|item| !(0x1c000..0x20000).contains(&item.sequence))
+                        .map(order)
+                        .min();
+                    let detail_back = actual_detail.iter().map(order).max();
+                    if let (Some(list_front), Some(detail_back)) = (list_front, detail_back) {
+                        assert!(
+                            detail_back < list_front,
+                            "shop subtype{subtype} {mode:?}: detail priority {detail_back} is behind list {list_front}"
+                        );
+                    }
                     if closing && clock == 9 {
                         assert!(
                             actual_detail.is_empty(),

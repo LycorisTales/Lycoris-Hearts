@@ -3,7 +3,8 @@ use super::*;
 use crate::commands::actor_semantics::Call;
 
 impl World {
-    /// Navigator3CC2F0 sets +F0 bit2 only if a ground-effect class exists.
+    /// Navigator3CC2F0 and HeroProcess385E30 set +F0 bit2 only if a
+    /// ground-effect class exists.
     pub(super) fn battle_navigator_ground_pulse(&mut self, id: ActorId) -> io::Result<()> {
         if let Some(actor) = self.actors.get_mut(id).filter(|actor| {
             actor.data_attached

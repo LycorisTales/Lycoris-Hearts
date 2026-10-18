@@ -971,6 +971,14 @@ impl GeometryView {
         Self::new_with_scene_content(device, queue, packages, live, target, options, lights, None)
     }
 
+    /// Whether a replacement can keep the scene's multipass targets.
+    pub fn multipass_layout_matches(
+        &self,
+        packages: &[crate::scene_pass::ScenePackage<'_>],
+    ) -> io::Result<bool> {
+        self.scene.multipass_layout_matches(packages)
+    }
+
     /// Replace topology while retaining targets, shadow pipelines, source
     /// bindings and the registered egui texture. Caster ordinals belong to the
     /// layout, so only their retained volume buffers are reset on success.

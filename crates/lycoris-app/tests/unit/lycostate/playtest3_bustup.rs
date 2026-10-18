@@ -141,9 +141,12 @@ fn playtest3_seated_bustup_uses_source_signal_and_published_anchor() -> io::Resu
                 widescreen: true,
                 scissor: clone.scissor,
             },
-            camera_anchor,
+            &matrix,
         )?;
-        assert!((camera.world()[1][3] - (camera_anchor[1] - portrait.offset()[1])).abs() < 0.001);
+        // The camera hangs off the anchor's whole frame (USA 002EEB64).
+        let offset = portrait.offset();
+        let expected_y = matrix[1][3] - matrix[1][1] * offset[1] + matrix[1][2] * offset[2];
+        assert!((camera.world()[1][3] - expected_y).abs() < 0.001);
         observations.push(serde_json::json!({
             "tick": lease.snapshot().tick.0, "clip": clip.to_string(), "source_frame": frame,
             "signal": signal, "bip01_local": bip01.position, "anchor_local": anchor.position,

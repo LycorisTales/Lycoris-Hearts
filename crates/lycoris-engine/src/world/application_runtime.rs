@@ -232,7 +232,36 @@ impl World {
                     return Ok(());
                 }
                 let special = self.game_mode.menu.items.as_ref().unwrap().special_bank;
-                if fresh_directions & crate::pad::LEFT != 0 {
+                // CCampItemListWindow::OnPush USA406720 is an else-if chain on
+                // the new press: Left 4067A4, Square 406820, (Select 406968,
+                // sort, not ported), Circle 4069D8, Cross 406A18 and L1/R1
+                // 406B88 return before the fits guard 406C38 and L2/R2
+                // 406C48/406C88. Past eight rows SetCursorPoints binds the
+                // ICampScroll (407048) and CCampCursor::Run 31F1A0/31F238
+                // pages on the repeat word (`directions`) after OnPush, unless
+                // OnPush stopped the window, held the cursor (+470) or rebuilt
+                // the cursor points (the tab row, the action child, the bank).
+                let count = self.game_mode.menu.items_rows.as_ref().map_or(0, Vec::len);
+                let bound = count > 8;
+                let page = {
+                    let items = self.game_mode.menu.items.as_ref().unwrap();
+                    let slot = items.selected_row.saturating_sub(items.first_visible_row);
+                    // 31F050/31F0F8: Up at the top point and Down at the
+                    // bottom point scroll a row before L2/R2.
+                    let edge = bound
+                        && (directions & crate::pad::UP != 0 && slot == 0
+                            || directions & crate::pad::DOWN != 0 && slot == 7);
+                    if edge {
+                        None
+                    } else {
+                        crate::message::list_navigation::shoulder_page_bound(
+                            bound,
+                            pad.pressed,
+                            directions,
+                        )
+                    }
+                };
+                let (pushed, kept) = if fresh_directions & crate::pad::LEFT != 0 {
                     if !special {
                         let tab = self.game_mode.menu.items.as_ref().unwrap().tab.index();
                         self.game_mode.menu.items_focus = Some(CampItemsFocus::Tabs);
@@ -240,6 +269,7 @@ impl World {
                         self.game_mode.menu.items_view.play_tab(tab, 120);
                         self.play_camp_sound(CampSound::Cursor);
                     }
+                    (true, special)
                 } else if pad.pressed & crate::pad::SQUARE != 0 {
                     let item = self
                         .game_mode
@@ -255,15 +285,19 @@ impl World {
                         })
                         .map_or(0, |row| row.item);
 
-                    if self.game_mode.menu.start_items_detail(item) {
+                    // The detail sets the cursor hold (+470, 4068DC).
+                    let opened = self.game_mode.menu.start_items_detail(item);
+                    if opened {
                         self.play_camp_sound(CampSound::Ok);
                     } else {
                         self.play_camp_sound(CampSound::Warning);
                     }
+                    (true, !opened)
                 } else if pad.pressed & crate::pad::CIRCLE != 0 {
                     self.game_mode.menu.items.as_mut().unwrap().begin_return();
                     self.game_mode.menu.items_view.delete_icons();
                     self.play_camp_sound(CampSound::Cancel);
+                    (true, false)
                 } else if pad.pressed & crate::pad::CROSS != 0 {
                     let items = self.game_mode.menu.items.as_ref().unwrap();
                     let row = self
@@ -305,19 +339,39 @@ impl World {
                         }
                     }
 
+                    // The action child's SetCursorPoints (407FA0) takes the
+                    // cursor; a warning keeps it.
                     if opened {
                         self.game_mode.menu.items_view.delete_icons();
                         self.play_camp_sound(CampSound::Ok);
                     } else {
                         self.play_camp_sound(CampSound::Warning);
                     }
+                    (true, !opened)
                 } else if bank {
                     let items = self.game_mode.menu.items.as_mut().unwrap();
                     items.select_bank(!special);
                     self.game_mode.menu.items_view.switch_bank(!special);
                     self.play_camp_sound(CampSound::WinMove);
-                } else if directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
-                    let count = self.game_mode.menu.items_rows.as_ref().map_or(0, Vec::len);
+                    (true, false)
+                } else {
+                    (false, true)
+                };
+                if let Some((next, fresh)) = page {
+                    // A page takes the Run's directions (31EF78, 31F1C8). A
+                    // true page plays CampSound vt+14 (Cursor).
+                    if crate::message::list_navigation::page_survives(bound, pushed, kept)
+                        && self
+                            .game_mode
+                            .menu
+                            .items
+                            .as_mut()
+                            .unwrap()
+                            .page(next, count, fresh)
+                    {
+                        self.play_camp_sound(CampSound::Cursor);
+                    }
+                } else if !pushed && directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
                     let items = self.game_mode.menu.items.as_mut().unwrap();
                     if items.move_row(directions & crate::pad::DOWN != 0, count) {
                         self.play_camp_sound(CampSound::Cursor);
@@ -437,7 +491,13 @@ impl World {
         Ok(())
     }
 
-    fn run_map_camp(&mut self, pad: Ps2PadState, sync: f32) -> io::Result<()> {
+    fn run_map_camp(
+        &mut self,
+        pad: Ps2PadState,
+        directions: u16,
+        fresh_directions: u16,
+        sync: f32,
+    ) -> io::Result<()> {
         let fade_running = self.fade.get(0).is_some_and(|fade| fade.working() == 1);
         let axis = pad.native_stick_position().map(|axis| axis as i16);
         let region = self.game_mode.menu.map_region.clone();
@@ -446,6 +506,7 @@ impl World {
             return Ok(());
         };
         let mut cancelled = false;
+        let mut floor_changed = false;
         if map.working {
             match map.cursor() {
                 Some(_) => {
@@ -455,6 +516,24 @@ impl World {
                             cancelled = true;
                         } else if pad.pressed & crate::pad::L1 != 0 {
                             map.shortcut_move();
+                        } else if map.region == Some(2) {
+                            // USA4158D0 tests the fresh edge before the repeat.
+                            // The stick drives the cursor, so only the D-pad
+                            // steps floors.
+                            let digital = pad.held;
+                            for (bits, fresh) in [
+                                (fresh_directions & digital, true),
+                                (directions & digital, false),
+                            ] {
+                                if bits & crate::pad::UP != 0 {
+                                    floor_changed = map.step_floor(true, fresh);
+                                    break;
+                                }
+                                if bits & crate::pad::DOWN != 0 {
+                                    floor_changed = map.step_floor(false, fresh);
+                                    break;
+                                }
+                            }
                         }
                     }
                     if let Some(region) = region.as_ref() {
@@ -487,6 +566,10 @@ impl World {
         }
         if cancelled {
             self.play_camp_sound(super::game_mode::CampSound::Cancel);
+        }
+        if floor_changed {
+            // The floor push calls camp sound vtable+4C, PlayWinMoveSound.
+            self.play_camp_sound(super::game_mode::CampSound::WinMove);
         }
         Ok(())
     }
@@ -897,7 +980,8 @@ impl World {
     ) -> io::Result<bool> {
         use super::game_mode::CampItemsFocus;
         if self.game_mode.menu.items_use.is_some() {
-            match self.advance_camp_item_use(&mut interpreter.flags, sync) {
+            match self.advance_camp_item_use(&mut interpreter.flags, &mut interpreter.random, sync)
+            {
                 Ok(advanced) => {
                     if advanced || self.game_mode.menu.items_focus == Some(CampItemsFocus::Use) {
                         return Ok(advanced);
@@ -1531,7 +1615,7 @@ impl World {
             self.game_mode.menu.status_personal = Some(personal);
         }
         if self.game_mode.menu.kind == 4 {
-            self.run_map_camp(pad, sync)?;
+            self.run_map_camp(pad, directions, fresh_directions, sync)?;
         }
         if self.game_mode.menu.active
             && self.game_mode.menu.kind == 3

@@ -1639,6 +1639,24 @@ impl AudioSeek {
         self.control.detach_bgm_delivery(bgm_attachment, cut)
     }
 
+    /// Reattach physical BGM under the engine's newer delivery epoch.
+    pub(crate) fn rebind_bgm_delivery(
+        &self,
+        bgm_attachment: u64,
+        rebind: lycoris_engine::bgm_service::BgmDeliveryRebind,
+    ) -> io::Result<std::sync::mpsc::Receiver<io::Result<()>>> {
+        let cut = lycoris_audio::playback_service::BgmConsumerCut {
+            ee_tick: rebind
+                .ee_tick
+                .checked_add(self.tick_origin)
+                .ok_or_else(|| io::Error::other("native BGM rebind cut overflow"))?,
+            service_serial: rebind.service_serial,
+            span_serial: rebind.span_serial,
+        };
+        self.control
+            .rebind_bgm_delivery(bgm_attachment, cut, rebind.iop_frame)
+    }
+
     pub(crate) fn settings_music_hold(&self) -> io::Result<SettingsMusicHold> {
         let baseline = self.control.host_audio_progress();
         self.control.set_host_hold(true);

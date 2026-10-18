@@ -349,6 +349,89 @@ pub struct Placement {
     /// map that cannot be affected by the zone rule says so with a count.
     pub zone_nodes: Vec<HiddenNode>,
     pub lights: Vec<MapLight>,
+    /// Type-7 nodes with a `PRGL` (native "LGRP") record, and the members
+    /// each level shows.
+    pub lod_groups: Vec<LodGroup>,
+}
+
+/// One CLodGroup. CSsfHandler::CreateTree USA 23A864..23A8A0 copies the
+/// `LGRP` payload's level count and per-level `[min, max)` screen ratios
+/// (`+0x04`/`+0x24`); 23EB68..23EBD8 registers each child subtree, in child
+/// order, as one level whose members start hidden (SetLodMember 238C30).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LodGroup {
+    pub node_index: u32,
+    pub levels: Vec<LodLevel>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LodLevel {
+    pub min: f32,
+    pub max: f32,
+    /// The level's child node and every descendant, in node order.
+    pub nodes: Vec<u32>,
+}
+
+/// The eight-slot `LGRP` record: count, then `min[8]`, then `max[8]`.
+const LGRP_LEVEL_SLOTS: usize = 8;
+
+fn lod_groups(
+    tree: &ssf::Tree<'_>,
+    parents: &[Option<usize>],
+    segments: &[Segment<'_>],
+) -> io::Result<Vec<LodGroup>> {
+    let mut groups = Vec::new();
+    for (index, node) in tree.nodes.iter().enumerate() {
+        if !matches!(node.category(), 0 | 1 | 2) || node.node_type() != 7 {
+            continue;
+        }
+        let Some(segment) = node.referenced_segment(segments)? else {
+            continue;
+        };
+        let segment = &segments[segment];
+        // The chain tag reads `PRGL` (the native "LGRP" word, byte-reversed).
+        if segment.magic != *b"PRGL" {
+            continue;
+        }
+        let reader = lycoris_formats::reader::Reader::new(segment.payload());
+        let word = |offset: usize| reader.u32(offset).map_err(io::Error::other);
+        let count = usize::try_from(word(0)?)
+            .map_err(io::Error::other)?
+            .min(LGRP_LEVEL_SLOTS);
+        let children: Vec<usize> = (0..tree.nodes.len())
+            .filter(|child| parents[*child] == Some(index))
+            .collect();
+        let mut levels = Vec::new();
+        for (level, &child) in children.iter().enumerate() {
+            let (min, max) = if level < count {
+                (
+                    f32::from_bits(word(4 + 4 * level)?),
+                    f32::from_bits(word(0x24 + 4 * level)?),
+                )
+            } else {
+                // Run 1E6AC8 tests only `count` ranges; a later member can
+                // never be selected.
+                (f32::INFINITY, f32::INFINITY)
+            };
+            let mut nodes = Vec::new();
+            for candidate in 0..tree.nodes.len() {
+                let mut current = Some(candidate);
+                while let Some(at) = current {
+                    if at == child {
+                        nodes.push(u32::try_from(candidate).map_err(io::Error::other)?);
+                        break;
+                    }
+                    current = parents[at];
+                }
+            }
+            levels.push(LodLevel { min, max, nodes });
+        }
+        groups.push(LodGroup {
+            node_index: u32::try_from(index).map_err(io::Error::other)?,
+            levels,
+        });
+    }
+    Ok(groups)
 }
 
 /// One RLF2 group of the slot-5 landscape.
@@ -749,6 +832,7 @@ fn place_tree<'a>(
         .ok_or_else(|| invalid("map scene tree index out of range"))?;
     let tree = ssf::parse(segment, limits.nodes, limits.commands)?;
     let hierarchy = tree.hierarchy()?;
+    let lod_groups = lod_groups(&tree, &hierarchy.parents, segments)?;
     let mut visibility_nodes = Vec::new();
     visibility_nodes
         .try_reserve_exact(tree.nodes.len())
@@ -773,7 +857,7 @@ fn place_tree<'a>(
                 .map_err(io::Error::other)?,
             name: node.name.map(ToOwned::to_owned),
 
-            object_flags: if matches!(node.category(), 0 | 2) && node.node_type() == 1 {
+            object_flags: if node.is_mesh() {
                 node.object_flags().unwrap_or(0)
             } else {
                 0
@@ -782,7 +866,7 @@ fn place_tree<'a>(
                 .get(index)
                 .and_then(|entry| entry.as_ref())
                 .map(|matrices| matrices.world),
-            local_sphere: if matches!(node.category(), 0 | 2) && node.node_type() == 1 {
+            local_sphere: if node.is_mesh() {
                 node_local_sphere(&tree, index, segments)?
             } else {
                 None
@@ -912,6 +996,7 @@ fn place_tree<'a>(
         hidden_by_zone,
         zone_nodes,
         lights: map_lights,
+        lod_groups,
     })
 }
 

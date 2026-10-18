@@ -75,6 +75,8 @@ impl World {
             ));
         }
         self.application.flags_176 &= !0x78;
+        // TaskStart3855B4 zeroes the HeroProcess smoke accumulator.
+        self.hero_speed_smoke_timer = 0.0;
         self.field_transition = None;
         self.event_leave = crate::event_leave::EventLeaveManager::default();
         self.retire_field_chara_put_manager();

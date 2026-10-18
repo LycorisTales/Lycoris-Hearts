@@ -230,3 +230,88 @@ fn original_usa_money_digits_follow_live_value_and_source_wide_bit() -> io::Resu
     }
     Ok(())
 }
+
+#[test]
+fn reflect_number_colour_keeps_template_alpha_like_322330() {
+    assert_eq!(reflect_number_colour(0x4080_8080, 0x8005_0F69), 0x4005_0F69);
+    assert_eq!(reflect_number_colour(0x4080_8080, 0x8000_0000), 0x4000_0000);
+    assert_eq!(reflect_number_colour(0x4080_8080, 0), 0x4080_8080);
+    assert_eq!(reflect_number_colour(0x4080_8080, u32::MAX), 0x4080_8080);
+}
+
+#[test]
+fn original_usa_grow_use_object13_takes_the_update_40d380_colour() -> io::Result<()> {
+    use lycoris_engine::world::camp_item_use::{HP_GROW_COLOUR, HP_RAISED_COLOUR};
+    let Some(path) = original_usa_path() else {
+        eprintln!("skipped: set LYCORIS_GAME_SOURCE, LYCORIS_GAME_PATH or LYCORIS_USA_ISO");
+        return Ok(());
+    };
+    let source =
+        lycoris_formats::source::open_source(&path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
+    let archive = paf::read_archive(source.as_ref(), 5, MAX_PAGE_BYTES)?
+        .ok_or_else(|| io::Error::other("camp PAF archive missing"))?;
+    let plate = archive
+        .member(252, &paf::Limits::default())?
+        .ok_or_else(|| io::Error::other("party card plate missing"))?;
+    let page11 = read_texture_page(source.as_ref(), 0, 35)?;
+    let font = Font::load(
+        source.as_ref(),
+        GameBuild::Usa,
+        &lycoris_formats::font::Limits::default(),
+    )?;
+    let dynamic = CampDynamicPage::load(source.as_ref(), GameBuild::Usa)?;
+    let card = CampPartyCard {
+        character: 1,
+        level: 52,
+        hp: 1032,
+        max_hp: 1408,
+        skill: 39,
+        skill_rank: 5,
+        skill_known: false,
+        face_variant: 0,
+        leader: false,
+        ailment: 0,
+        name_words: [108, 125, 127, 135, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        experience_group: 1,
+        total_experience: 548444,
+    };
+    let render = |hp_number| -> io::Result<Vec<OverlayItem>> {
+        let (mut items, mut images, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+        draw_card_with_hp(
+            &mut items,
+            &mut images,
+            &page11,
+            &dynamic,
+            &font,
+            None,
+            &plate,
+            [0, 0],
+            [0, 0],
+            &card,
+            hp_number,
+            DisplayMode::SixteenNine,
+            &mut 0,
+            &mut notes,
+        )?;
+        Ok(items)
+    };
+    let base = render(None)?;
+    let template = primitives(&plate)[12].colour;
+    eprintln!("PAF252 object13 template colour {template:08x}");
+    for colour in [HP_RAISED_COLOUR, HP_GROW_COLOUR] {
+        let expected = (template & 0xFF00_0000) | (colour & 0x00FF_FFFF);
+        let items = render(Some(CampUseHpNumber {
+            hp: 1032,
+            max: 1408,
+            colour,
+        }))?;
+        assert_eq!(items.len(), base.len());
+        let changed: Vec<_> = base.iter().zip(&items).filter(|(a, b)| a != b).collect();
+        assert_eq!(changed.is_empty(), expected == template);
+        for (before, after) in changed {
+            assert_eq!(before.rect, after.rect, "only object13's colour changes");
+            assert_eq!(after.corners, [expected; 4]);
+        }
+    }
+    Ok(())
+}

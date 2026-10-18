@@ -321,14 +321,44 @@ fn roll_kind_rotates_the_basis_about_the_view_axis() -> io::Result<()> {
             "forward column",
         )?;
     }
-    // A quarter turn takes right onto down.
+    // MakeLookAtMatrix's [[c, s], [-s, c]]: a quarter turn takes right onto
+    // -down and down onto right.
     for lane in 0..3 {
         close(
             rolled.world[lane][0],
-            straight.world[lane][1],
+            -straight.world[lane][1],
             1e-6,
-            "right becomes down",
+            "right becomes minus down",
         )?;
+        close(
+            rolled.world[lane][1],
+            straight.world[lane][0],
+            1e-6,
+            "down becomes right",
+        )?;
+    }
+    Ok(())
+}
+
+/// Event 502/14's settled camera, read from the console savestate: the script
+/// rolls `+0x214` to 0.6981317 and `CTargetObject::MakeMatrix` leaves this
+/// world matrix at `+0x90`. The opposite roll sense tilts the view 80 degrees
+/// away and brings a BigTree01 polygon inside the clip volume.
+#[test]
+fn a_rolled_look_at_matches_the_console_camera() -> io::Result<()> {
+    let eye = [-2644.0, -542.0, -275.0];
+    let forward = [0.956_783_35, 0.224_246_1, 0.185_146_78];
+    let target = std::array::from_fn(|i| eye[i] + 1000.0 * forward[i]);
+    let world = camera::look_at_world(eye, target, f32::from_bits(0x3f32_b8c4))?;
+    let console = [
+        [0.287_054_42, -0.046_533_62, 0.956_783_35, -2644.0],
+        [-0.626_417_4, 0.746_535_1, 0.224_246_1, -542.0],
+        [-0.724_707_3, -0.663_716_55, 0.185_146_78, -275.0],
+    ];
+    for (row, expected) in world.iter().zip(console.iter()) {
+        for (value, expected) in row.iter().zip(expected.iter()) {
+            close(*value, *expected, 1e-4, "console 502/14 camera")?;
+        }
     }
     Ok(())
 }

@@ -33,8 +33,9 @@ pub(super) fn apply_connect_outcome(actor: &mut Actor, outcome: ConnectOutcome) 
             };
             let delta = std::array::from_fn(|lane| position[lane] - root[lane]);
             if actor.render.differential_motion && actor.data_attached {
+                // 28B2F8..28B3C4 inverts the handler's +0x90 (slope included).
                 actor.animation.root_delta = crate::dynamics::transform_direction(
-                    &crate::dynamics::inverse_rotate(&actor.placement.matrix()),
+                    &crate::dynamics::inverse_rotate(&actor.world_matrix()),
                     delta,
                 );
                 actor.animation.root_delta_world_space = false;
@@ -52,7 +53,8 @@ pub(super) fn connect_incoming_differ(actor: &Actor) -> [f32; 3] {
         && actor.data_attached
         && !actor.animation.root_delta_world_space
     {
-        crate::dynamics::transform_direction(&actor.placement.matrix(), actor.animation.root_delta)
+        // BodyRotateProcess 29ECD0 reads +0x10 through the handler's matrix.
+        crate::dynamics::transform_direction(&actor.world_matrix(), actor.animation.root_delta)
     } else {
         actor.animation.root_delta
     }
@@ -142,8 +144,9 @@ impl World {
                 let Some(actor) = self.actors.get(id).filter(|actor| actor.data_attached) else {
                     return Ok(None);
                 };
+                // Capture_sub 291588 copies the handler's +0x90, slope included.
                 let matrix = if name[0] == 0 {
-                    Some(actor.placement.matrix())
+                    Some(actor.world_matrix())
                 } else {
                     self.actor_node_matrix(assets, id, name)?
                 };

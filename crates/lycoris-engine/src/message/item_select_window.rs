@@ -1,10 +1,17 @@
 use super::window::{WindowInput, WindowParam};
-use crate::pad::{CIRCLE, CROSS, SQUARE};
+use crate::pad::{CIRCLE, CROSS, DOWN, LEFT, RIGHT, SQUARE, UP};
 
 pub const VISIBLE_ROWS: usize = 8;
 pub const SHOP_TRANSITION_FRAMES: f32 = 9.0;
 pub const COMMON_TRANSITION_FRAMES: f32 = 11.0;
 pub const RESULT_LOADING: i32 = -1;
+/// CShopItemCountWindow Get{Up,Down,Left,Right}PafID, USA2F7F00..2F7F34.
+pub const COUNT_UP_PAF: u16 = 118;
+pub const COUNT_DOWN_PAF: u16 = 120;
+pub const COUNT_LEFT_PAF: u16 = 122;
+pub const COUNT_RIGHT_PAF: u16 = 124;
+/// Each of the four count PAFs lasts seven frames.
+pub const COUNT_ANIM_FRAMES: f32 = 7.0;
 pub const RESULT_IDLE: i32 = 0;
 pub const RESULT_END: i32 = 1;
 
@@ -134,6 +141,8 @@ pub enum ItemSelectSound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemSelectModalValues {
     pub closing_quantity: bool,
+    /// The count card's arrows stand over the tens digit.
+    pub tens: bool,
     pub visible_row: usize,
     pub quantity: u8,
     pub unit_price: u32,
@@ -175,6 +184,11 @@ pub struct ItemSelectSnapshot {
     pub first: usize,
     pub rows: Vec<ItemSelectRow>,
     pub quantity: u8,
+    /// CItemCountWindowBase `+0xF8` is 10 (cursor point 2) rather than 1.
+    pub quantity_tens: bool,
+    /// The count PAF last played (`0` when none has played).
+    pub count_paf: u16,
+    count_clock_bits: u32,
     pub confirm_yes: bool,
     pub money: i64,
 
@@ -202,6 +216,11 @@ impl ItemSelectSnapshot {
     pub fn outgoing_focus_clock(&self) -> f32 {
         f32::from_bits(self.outgoing_focus_clock_bits)
     }
+
+    #[must_use]
+    pub fn count_clock(&self) -> f32 {
+        f32::from_bits(self.count_clock_bits)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,6 +243,11 @@ pub struct ItemSelectWindow {
     pub first: usize,
     pub rows: Vec<ItemSelectRow>,
     pub quantity: u8,
+    /// CItemCountWindowBase `+0xF8` is 10 (cursor point 2) rather than 1.
+    pub quantity_tens: bool,
+    /// The count PAF last played (`0` when none has played).
+    pub count_paf: u16,
+    count_clock_bits: u32,
     pub confirm_yes: bool,
     pub money: i64,
 
@@ -242,6 +266,10 @@ pub struct ItemSelectWindow {
     money_initialized: bool,
     parameter_ready: bool,
     open_requested: bool,
+    /// This Run's fresh pad word; Up/Down repeats arrive without it.
+    fresh_pad: u16,
+    /// This Run's repeat word (Radi+54C), which pages a bound list.
+    repeat_pad: u16,
 }
 
 impl Default for ItemSelectWindow {
@@ -265,6 +293,9 @@ impl Default for ItemSelectWindow {
             first: 0,
             rows: Vec::new(),
             quantity: 1,
+            quantity_tens: false,
+            count_paf: 0,
+            count_clock_bits: 0.0f32.to_bits(),
             confirm_yes: true,
             money: 0,
             money_shown: 0,
@@ -282,6 +313,8 @@ impl Default for ItemSelectWindow {
             money_initialized: false,
             parameter_ready: false,
             open_requested: false,
+            fresh_pad: 0,
+            repeat_pad: 0,
         }
     }
 }
@@ -430,16 +463,38 @@ impl ItemSelectWindow {
         self.keep_cursor_visible();
     }
 
+    /// A semantic input alone counts as a fresh press of its button; a tab
+    /// stands for a fresh L2/R2 (the viewer's page keys).
     pub fn run(&mut self, sync: f32, input: Option<WindowInput>) {
-        self.run_with_pad(sync, input, 0);
+        let pressed = match input {
+            Some(WindowInput::PreviousTab | WindowInput::NextTab) => 0,
+            other => other.map_or(0, WindowInput::pad_bit),
+        };
+        self.run_with_pads(sync, input, pressed, pressed);
     }
 
-    /// Square is a raw OnPush bit, absent from the common WindowInput enum.
-    /// Return whether a detail child consumed this Run's input.
+    /// [`Self::run_with_pads`] with the new press as its own repeat.
     pub fn run_with_pad(&mut self, sync: f32, input: Option<WindowInput>, pressed: u16) -> bool {
+        self.run_with_pads(sync, input, pressed, pressed)
+    }
+
+    /// Square is a raw OnPush bit, absent from the common WindowInput enum;
+    /// L2/R2 page from the cursor's (new-press, repeat) words. Return whether
+    /// a detail child consumed this Run's input.
+    pub fn run_with_pads(
+        &mut self,
+        sync: f32,
+        input: Option<WindowInput>,
+        pressed: u16,
+        repeated: u16,
+    ) -> bool {
         if self.suspended {
             return false;
         }
+        let (input, (pressed, repeated)) =
+            super::list_navigation::tab_as_page(input, (pressed, repeated));
+        self.fresh_pad = pressed;
+        self.repeat_pad = repeated;
         if let Some(exit) = &mut self.detail_exit {
             exit.clock_bits = (exit.clock() + sync.max(0.0)).to_bits();
             if exit.clock() >= SHOP_TRANSITION_FRAMES {
@@ -527,6 +582,11 @@ impl ItemSelectWindow {
                 self.idle_runs = self.idle_runs.saturating_add(1);
                 self.focus_clock_bits =
                     (f32::from_bits(self.focus_clock_bits) + sync.max(0.0)).to_bits();
+                if self.count_paf != 0 {
+                    self.count_clock_bits = (f32::from_bits(self.count_clock_bits) + sync.max(0.0))
+                        .min(COUNT_ANIM_FRAMES)
+                        .to_bits();
+                }
                 self.advance_outgoing(sync);
                 // Native winRun precedes the list/child Work. The child
                 // releases first; list Work consumes it next Run (39A320),
@@ -568,8 +628,33 @@ impl ItemSelectWindow {
         }
     }
 
+    /// CShopItemList::OnPush USA2F86A0 and CPresentItemList::OnPush 39A490 are
+    /// else-if chains on the new press: Cross, Circle, Square and (shop
+    /// only) R1 return before the fits guard (2F8CB8, 39A880) and L2/R2
+    /// (2F8CC8/2F8D08, 39A890/39A8D0). Past eight rows SetCursorPoints binds
+    /// the ICampScroll (2F9118, 39AAE8) and CCampCursor::Run pages on the
+    /// repeat word after OnPush, unless OnPush opened a child (its
+    /// SetCursorPoints takes the cursor), held the cursor (+470) or stopped
+    /// the window.
     fn run_list(&mut self, input: Option<WindowInput>) {
-        match input {
+        use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
+        if self.detail.is_some() {
+            // The open detail holds the cursor (+470); run_with_pads owns
+            // its close press.
+            return;
+        }
+        let count = self.rows.len();
+        let bound = count > VISIBLE_ROWS;
+        let slot = self.cursor.saturating_sub(self.first);
+        let page = if scroll_edge(bound, input, slot, VISIBLE_ROWS) {
+            None
+        } else {
+            shoulder_page_bound(bound, self.fresh_pad, self.repeat_pad)
+        };
+        let shop = self.kind() == ItemSelectKind::Shop;
+        let (pushed, kept) = match input {
+            // A page takes the Run's directions (31EF78, 31F1C8).
+            Some(WindowInput::Up | WindowInput::Down) if page.is_some() => (false, true),
             Some(WindowInput::Up) if !self.rows.is_empty() => {
                 let previous = self.cursor;
                 self.cursor = self.cursor.checked_sub(1).unwrap_or(self.rows.len() - 1);
@@ -577,6 +662,7 @@ impl ItemSelectWindow {
                 if self.cursor != previous {
                     self.pending_sounds.push(ItemSelectSound::Cursor);
                 }
+                (false, true)
             }
             Some(WindowInput::Down) if !self.rows.is_empty() => {
                 let previous = self.cursor;
@@ -585,49 +671,9 @@ impl ItemSelectWindow {
                 if self.cursor != previous {
                     self.pending_sounds.push(ItemSelectSound::Cursor);
                 }
+                (false, true)
             }
-            Some(button @ (WindowInput::PreviousTab | WindowInput::NextTab))
-                if self.kind() != ItemSelectKind::Shop =>
-            {
-                // USA39A880..3900: fresh L2/R2, with the same native
-                // total<=visible guard as Mission/Training (eight here).
-                if let Some(next) = super::list_navigation::shoulder_cursor(
-                    self.cursor,
-                    self.rows.len(),
-                    VISIBLE_ROWS,
-                    button == WindowInput::NextTab,
-                ) && next != self.cursor
-                {
-                    self.cursor = next;
-                    self.keep_cursor_visible();
-                    self.pending_sounds.push(ItemSelectSound::Cursor);
-                }
-            }
-            Some(WindowInput::Confirm) => {
-                let Some(row) = self.rows.get(self.cursor).copied() else {
-                    return;
-                };
-                if !row.enabled {
-                    self.pending_sounds.push(ItemSelectSound::Warning);
-                    return;
-                }
-                self.pending_sounds.push(ItemSelectSound::Decide);
-                self.selected_item = Some(row.item);
-                match self.kind() {
-                    ItemSelectKind::Bookshelf
-                    | ItemSelectKind::Library
-                    | ItemSelectKind::Gramophone
-                    | ItemSelectKind::Present => {
-                        self.confirm_yes = true;
-                        self.set_focus(ItemSelectFocus::Confirm);
-                    }
-                    ItemSelectKind::Shop => {
-                        self.quantity = 1;
-                        self.set_focus(ItemSelectFocus::Quantity);
-                    }
-                    ItemSelectKind::Invalid => {}
-                }
-            }
+            Some(WindowInput::Confirm) => (true, self.confirm_list()),
             Some(WindowInput::Cancel) => {
                 self.pending_sounds.push(ItemSelectSound::Cancel);
                 if self.kind() == ItemSelectKind::Present {
@@ -636,36 +682,120 @@ impl ItemSelectWindow {
                 } else {
                     self.begin_exit();
                 }
+                (true, false)
             }
-            _ => {}
+            // Square (2F8B48, 39A718): the shop opens its detail in
+            // run_with_pads and holds the cursor; the present detail
+            // (CPresentDtlCmtWindow) is not ported, so it only blocks the page.
+            _ if self.fresh_pad & SQUARE != 0 => (
+                true,
+                shop && self.rows.get(self.cursor).is_none_or(|row| row.item == 0),
+            ),
+            // R1 2F8C60: SwitchParamWindow (not ported) keeps the cursor.
+            _ if shop && self.fresh_pad & crate::pad::R1 != 0 => (true, true),
+            _ => (false, true),
+        };
+        if let Some((next, fresh)) = page
+            && page_survives(bound, pushed, kept)
+            && let Some((first, cursor)) = super::list_navigation::scroll_page(
+                self.first,
+                self.cursor,
+                count,
+                VISIBLE_ROWS,
+                next,
+                fresh,
+            )
+        {
+            // OnScrollPagePrev 31D3A0 / PageNext 31D0B0: true plays +14.
+            self.first = first;
+            self.cursor = cursor;
+            self.pending_sounds.push(ItemSelectSound::Cursor);
         }
     }
 
-    fn run_quantity(&mut self, input: Option<WindowInput>) {
-        let max = self
-            .rows
-            .get(self.cursor)
-            .map_or(1, |row| row.maximum_quantity.max(1));
-        match input {
-            Some(WindowInput::Up | WindowInput::NextTab) => {
-                if max > 1 {
-                    self.quantity = if self.quantity >= max {
-                        1
-                    } else {
-                        self.quantity + 1
-                    };
-                    self.pending_sounds.push(ItemSelectSound::Cursor);
-                }
+    /// The list's Cross. Return whether the cursor stays with the list: a
+    /// plain warning keeps it, while the warning window (IsCanReceive
+    /// 2F8A00 / 39A5A0 false: a disabled buy or present row) holds it and an
+    /// accepted row opens the count or ask child.
+    fn confirm_list(&mut self) -> bool {
+        let Some(row) = self.rows.get(self.cursor).copied() else {
+            return true;
+        };
+        if !row.enabled {
+            self.pending_sounds.push(ItemSelectSound::Warning);
+            // A sale row's own flag (subtype 9, entry bit 0) is the plain
+            // warning before IsCanReceive.
+            return self.subtype == 9;
+        }
+        self.pending_sounds.push(ItemSelectSound::Decide);
+        self.selected_item = Some(row.item);
+        match self.kind() {
+            ItemSelectKind::Bookshelf
+            | ItemSelectKind::Library
+            | ItemSelectKind::Gramophone
+            | ItemSelectKind::Present => {
+                self.confirm_yes = true;
+                self.set_focus(ItemSelectFocus::Confirm);
             }
-            Some(WindowInput::Down | WindowInput::PreviousTab) => {
-                if max > 1 {
-                    self.quantity = if self.quantity <= 1 {
-                        max
-                    } else {
-                        self.quantity - 1
-                    };
-                    self.pending_sounds.push(ItemSelectSound::Cursor);
+            ItemSelectKind::Shop => {
+                self.quantity = 1;
+                self.quantity_tens = false;
+                self.count_paf = 0;
+                self.set_focus(ItemSelectFocus::Quantity);
+            }
+            ItemSelectKind::Invalid => {}
+        }
+        false
+    }
+
+    /// CItemCountWindowBase USA31AE40/31AEF0. Left/Right move the cursor
+    /// between the ones (step 1, Right PAF) and tens (step 10, Left PAF)
+    /// points. Up/Down add the step: a repeat stops at 1 and the maximum, a
+    /// fresh press wraps from there, and an overshoot clamps. Each push plays
+    /// its PAF and the cursor sound; none is admitted while a PAF moves.
+    fn run_quantity(&mut self, input: Option<WindowInput>) {
+        let max = i32::from(
+            self.rows
+                .get(self.cursor)
+                .map_or(1, |row| row.maximum_quantity.max(1)),
+        );
+        let moving =
+            self.count_paf != 0 && f32::from_bits(self.count_clock_bits) < COUNT_ANIM_FRAMES;
+        let fresh = self.fresh_pad;
+        if !moving && fresh & LEFT != 0 && !self.quantity_tens {
+            self.quantity_tens = true;
+            self.play_count(COUNT_LEFT_PAF);
+            return;
+        }
+        if !moving && fresh & RIGHT != 0 && self.quantity_tens {
+            self.quantity_tens = false;
+            self.play_count(COUNT_RIGHT_PAF);
+            return;
+        }
+        let step = if self.quantity_tens { 10 } else { 1 };
+        let value = i32::from(self.quantity);
+        match input {
+            Some(WindowInput::Up) if !moving => {
+                if value == max && fresh & UP == 0 {
+                    return;
                 }
+                let mut next = value + step;
+                if next > max {
+                    next = if next - step == max { 1 } else { max };
+                }
+                self.quantity = next as u8;
+                self.play_count(COUNT_UP_PAF);
+            }
+            Some(WindowInput::Down) if !moving => {
+                if value == 1 && fresh & DOWN == 0 {
+                    return;
+                }
+                let mut next = value - step;
+                if next <= 0 {
+                    next = if next + step == 1 { max } else { 1 };
+                }
+                self.quantity = next as u8;
+                self.play_count(COUNT_DOWN_PAF);
             }
             Some(WindowInput::Confirm) => {
                 self.pending_sounds.push(ItemSelectSound::Decide);
@@ -678,6 +808,12 @@ impl ItemSelectWindow {
             }
             _ => {}
         }
+    }
+
+    fn play_count(&mut self, paf: u16) {
+        self.count_paf = paf;
+        self.count_clock_bits = 0.0f32.to_bits();
+        self.pending_sounds.push(ItemSelectSound::Cursor);
     }
 
     fn run_confirm(&mut self, input: Option<WindowInput>) {
@@ -865,6 +1001,7 @@ impl ItemSelectWindow {
                     && previous != ItemSelectFocus::Equip,
                 visible_row: self.cursor.saturating_sub(self.first).min(VISIBLE_ROWS - 1),
                 quantity: self.quantity,
+                tens: self.quantity_tens,
                 unit_price: self.rows.get(self.cursor).map_or(0, |row| row.price),
                 money: self.money,
             });
@@ -964,6 +1101,9 @@ impl ItemSelectWindow {
             first: self.first,
             rows: self.rows.clone(),
             quantity: self.quantity,
+            quantity_tens: self.quantity_tens,
+            count_paf: self.count_paf,
+            count_clock_bits: self.count_clock_bits,
             confirm_yes: self.confirm_yes,
             money: self.money,
             money_shown: self.money_shown,

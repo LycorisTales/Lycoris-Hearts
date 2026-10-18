@@ -177,9 +177,12 @@ fn flush_bgm_cost_probe() {
 }
 
 pub const BGM_DMA_FRAMES_PER_CREDIT: u32 = 800;
-pub const MAX_BGM_CREDITS: u64 = 262_144;
-pub const MAX_BGM_HELD_CREDITS: u32 = 4_096;
-pub const MAX_BGM_CREDIT_SPANS: usize = 16_384;
+/// Input guard on a supplied (lycostate/restore) clock journal, the same
+/// budget as the lycostate's 20M-boundary transcript. It is not a play limit:
+/// a live journal grows with the session like the transcript, by up to two
+/// spans per held credit (a Run slower than 60 Hz alternates BeforeRun and
+/// Held), and an over-budget session only refuses its lycostate save.
+pub const MAX_BGM_CREDIT_SPANS: usize = 20_000_000;
 pub const MAX_BGM_CALLBACKS: usize = 128;
 pub const MAX_BGM_DELIVERY_BATCHES: usize = 8;
 pub const MAX_BGM_DELIVERY_SPANS: usize = 8;
@@ -269,13 +272,12 @@ impl BgmClockState {
 
     /// Validate a candidate before any mutable decoder or clock state commits.
     pub fn accepted(self, credit: BgmClockCredit) -> io::Result<Self> {
-        if self.accepted_serial >= MAX_BGM_CREDITS
-            || Some(credit.serial) != self.accepted_serial.checked_add(1)
+        if Some(credit.serial) != self.accepted_serial.checked_add(1)
             || Some(credit.iop_frame) != self.iop_frame.checked_add(1)
             || credit.dma_frames != BGM_DMA_FRAMES_PER_CREDIT
         {
             return Err(invalid(
-                "BGM clock credit is stale, skipped, incompatible or exceeds its bound",
+                "BGM clock credit is stale, skipped or incompatible",
             ));
         }
         let held_at_tick = match credit.kind {
@@ -285,13 +287,16 @@ impl BgmClockState {
                 }
                 0
             }
+            // A host hold (the Settings screen, where the native camp config
+            // kept running Runs) lasts as long as the player leaves it open;
+            // only the counter's width bounds it.
             BgmCreditKind::Held => {
-                if credit.ee_tick != self.ee_tick || self.held_at_tick >= MAX_BGM_HELD_CREDITS {
-                    return Err(invalid(
-                        "BGM held credit names another Run or exceeds its bound",
-                    ));
+                if credit.ee_tick != self.ee_tick {
+                    return Err(invalid("BGM held credit names another Run"));
                 }
-                self.held_at_tick + 1
+                self.held_at_tick
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("BGM held credit count overflow"))?
             }
         };
         Ok(Self {
@@ -299,6 +304,29 @@ impl BgmClockState {
             iop_frame: credit.iop_frame,
             ee_tick: credit.ee_tick,
             held_at_tick,
+        })
+    }
+
+    /// [`Self::accepted`] over a whole span: its first credit is checked
+    /// against this clock and the rest follow it by the span's construction.
+    fn accepted_span(self, span: BgmCreditSpan) -> io::Result<Self> {
+        let last = span
+            .count
+            .checked_sub(1)
+            .ok_or_else(|| invalid("BGM credit span has an invalid count"))?;
+        let first = self.accepted(span.credit(0)?)?;
+        let end = span.credit(last)?;
+        Ok(Self {
+            accepted_serial: end.serial,
+            iop_frame: end.iop_frame,
+            ee_tick: end.ee_tick,
+            held_at_tick: match span.kind {
+                BgmCreditKind::BeforeRun => 0,
+                BgmCreditKind::Held => first
+                    .held_at_tick
+                    .checked_add(last)
+                    .ok_or_else(|| invalid("BGM held credit count overflow"))?,
+            },
         })
     }
 
@@ -324,48 +352,58 @@ impl BgmCreditJournal {
             return Err(invalid("BGM credit journal exceeds its span bound"));
         }
         let mut journal = Self::default();
+        // One check per span, so a multi-hour session restores in O(spans).
         for span in spans {
-            if span.count == 0 || u64::from(span.count) > MAX_BGM_CREDITS {
-                return Err(invalid("BGM credit span has an invalid count"));
+            let next = journal.clock.accepted_span(span)?;
+            if next.ee_tick > target_tick {
+                return Err(invalid("BGM credit exceeds the replay target"));
             }
-            for index in 0..span.count {
-                let credit = span.credit(index)?;
-                if credit.ee_tick > target_tick {
-                    return Err(invalid("BGM credit exceeds the replay target"));
-                }
-                journal.push(credit)?;
-            }
+            journal.append(span)?;
+            journal.clock = next;
         }
         Ok(journal)
     }
 
     pub fn push(&mut self, credit: BgmClockCredit) -> io::Result<()> {
         let next = self.clock.accepted(credit)?;
-        if let Some(last) = self.spans.last_mut()
-            && last.kind == credit.kind
-            && last.first_serial.checked_add(u64::from(last.count)) == Some(credit.serial)
-            && last.first_iop_frame.checked_add(u64::from(last.count)) == Some(credit.iop_frame)
-            && match last.kind {
-                BgmCreditKind::BeforeRun => {
-                    last.first_tick.checked_add(u64::from(last.count)) == Some(credit.ee_tick)
-                }
-                BgmCreditKind::Held => last.first_tick == credit.ee_tick,
-            }
-        {
-            last.count += 1;
-        } else {
-            if self.spans.len() >= MAX_BGM_CREDIT_SPANS {
-                return Err(invalid("BGM credit journal cannot retain another span"));
-            }
-            self.spans.push(BgmCreditSpan {
-                first_serial: credit.serial,
-                first_tick: credit.ee_tick,
-                first_iop_frame: credit.iop_frame,
-                kind: credit.kind,
-                count: 1,
-            });
-        }
+        self.append(BgmCreditSpan {
+            first_serial: credit.serial,
+            first_tick: credit.ee_tick,
+            first_iop_frame: credit.iop_frame,
+            kind: credit.kind,
+            count: 1,
+        })?;
         self.clock = next;
+        Ok(())
+    }
+
+    /// Coalesce an accepted span exactly as credit-by-credit pushes would:
+    /// fill the last span to `u32::MAX`, then start another.
+    fn append(&mut self, span: BgmCreditSpan) -> io::Result<()> {
+        let moved = match self.spans.last() {
+            Some(last) if extends(last, &span.credit(0)?) => {
+                (u32::MAX - last.count).min(span.count)
+            }
+            _ => 0,
+        };
+        let rest = if moved < span.count {
+            let start = span.credit(moved)?;
+            Some(BgmCreditSpan {
+                first_serial: start.serial,
+                first_tick: start.ee_tick,
+                first_iop_frame: start.iop_frame,
+                kind: span.kind,
+                count: span.count - moved,
+            })
+        } else {
+            None
+        };
+        if let Some(last) = self.spans.last_mut()
+            && moved > 0
+        {
+            last.count += moved;
+        }
+        self.spans.extend(rest);
         Ok(())
     }
 
@@ -843,6 +881,24 @@ pub trait BgmServicePort: Send + Sync {
     fn failure(&self) -> Option<String>;
     fn peek_batch(&self) -> io::Result<Option<BgmCommittedBatch>>;
     fn ack_batch(&self, ack: BgmBatchAck) -> io::Result<()>;
+    /// Start a newer physical delivery epoch after a delivery overrun. None
+    /// while a job, staged Run or barrier owns the head (retry later).
+    fn rebind_delivery(&self, _attachment: u64) -> io::Result<Option<BgmDeliveryRebind>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "BGM service has no physical delivery rebind",
+        ))
+    }
+}
+
+/// Where a rebound physical consumer resumes: every batch through this cut
+/// was produced under the previous epoch, and the next one continues it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BgmDeliveryRebind {
+    pub ee_tick: u64,
+    pub service_serial: u64,
+    pub iop_frame: u64,
+    pub span_serial: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -880,7 +936,8 @@ struct BgmLedger {
     head: Arc<BgmOwnedHead>,
     journal: BgmCreditJournal,
     /// Retained canonical future, selected by a rewind without truncating it.
-    journal_tip: BgmCreditJournal,
+    /// None while it is exactly `journal`, so ordinary play keeps one copy.
+    journal_tip: Option<BgmCreditJournal>,
     control: BgmControlSnapshot,
     pending_commands: Vec<StampedBgmSourceCommand>,
     callbacks: Vec<BgmReceipt>,
@@ -1017,7 +1074,7 @@ impl BgmService {
                 attachment: 0,
                 head: BgmOwnedHead::seal(head),
                 journal: BgmCreditJournal::default(),
-                journal_tip: BgmCreditJournal::default(),
+                journal_tip: None,
                 control,
                 pending_commands: Vec::new(),
                 callbacks: Vec::new(),
@@ -1334,7 +1391,11 @@ impl BgmService {
                 let active = ledger.journal.through(saved.cut.accepted_credit);
                 match active {
                     Ok(journal) if journal.clock() == saved.clock => journal,
-                    _ => ledger.journal_tip.through(saved.cut.accepted_credit)?,
+                    _ => ledger
+                        .journal_tip
+                        .as_ref()
+                        .unwrap_or(&ledger.journal)
+                        .through(saved.cut.accepted_credit)?,
                 }
             }
         };
@@ -1350,11 +1411,22 @@ impl BgmService {
         // rollback can explicitly reinstall its once-captured canonical prefix
         // even after a new branch has replaced the retained tip.
         if explicit {
-            ledger.journal_tip = journal.clone();
+            // The tip becomes exactly the installed journal.
+            ledger.journal_tip = None;
+        } else if ledger.journal_tip.is_none() {
+            // Truncating the journal leaves the canonical future in the tip.
+            ledger.journal_tip = Some(std::mem::take(&mut ledger.journal));
         }
         ledger.attachment = attachment;
         ledger.head = restored_head;
         ledger.journal = journal;
+        if ledger
+            .journal_tip
+            .as_ref()
+            .is_some_and(|tip| tip.clock() == ledger.journal.clock())
+        {
+            ledger.journal_tip = None;
+        }
         ledger.control = saved.control;
         ledger.pending_commands = saved.pending_commands;
         ledger.callbacks = saved.callbacks;
@@ -1904,46 +1976,85 @@ impl BgmServicePort for BgmService {
         ledger.last_acknowledged_service_serial = ack.service_serial;
         Ok(())
     }
+
+    /// The contract's explicit rebind after a physical delivery overrun: the
+    /// retained undelivered batches and the recorded gap belong to the old
+    /// epoch and are dropped. No credit, journal row, head or digest changes;
+    /// the logical service never depended on their delivery.
+    fn rebind_delivery(&self, attachment: u64) -> io::Result<Option<BgmDeliveryRebind>> {
+        let mut ledger = self.lock()?;
+        if attachment <= ledger.attachment {
+            return Err(invalid(
+                "BGM delivery rebind requires a newer external attachment",
+            ));
+        }
+        if ledger.frozen
+            || ledger.in_flight.is_some()
+            || ledger.staged.is_some()
+            || ledger.barrier.is_some()
+        {
+            return Ok(None);
+        }
+        let clock = ledger.journal.clock();
+        ledger.held_batches.clear();
+        ledger.delivery_overrun = None;
+        ledger.last_acknowledged_service_serial = clock.accepted_serial;
+        ledger.attachment = attachment;
+        Ok(Some(BgmDeliveryRebind {
+            ee_tick: clock.ee_tick,
+            service_serial: clock.accepted_serial,
+            iop_frame: clock.iop_frame,
+            span_serial: ledger.head.next_span_serial.saturating_sub(1),
+        }))
+    }
+}
+
+/// `credit` continues `last` as one coalesced span with room left.
+fn extends(last: &BgmCreditSpan, credit: &BgmClockCredit) -> bool {
+    last.kind == credit.kind
+        && last.count < u32::MAX
+        && last.first_serial.checked_add(u64::from(last.count)) == Some(credit.serial)
+        && last.first_iop_frame.checked_add(u64::from(last.count)) == Some(credit.iop_frame)
+        && match last.kind {
+            BgmCreditKind::BeforeRun => {
+                last.first_tick.checked_add(u64::from(last.count)) == Some(credit.ee_tick)
+            }
+            BgmCreditKind::Held => last.first_tick == credit.ee_tick,
+        }
 }
 
 fn check_journal_push(journal: &BgmCreditJournal, credit: BgmClockCredit) -> io::Result<()> {
-    journal.clock().accepted(credit)?;
-    let coalesces = journal.spans().last().is_some_and(|last| {
-        last.kind == credit.kind
-            && last.first_serial.checked_add(u64::from(last.count)) == Some(credit.serial)
-            && last.first_iop_frame.checked_add(u64::from(last.count)) == Some(credit.iop_frame)
-            && match last.kind {
-                BgmCreditKind::BeforeRun => {
-                    last.first_tick.checked_add(u64::from(last.count)) == Some(credit.ee_tick)
-                }
-                BgmCreditKind::Held => last.first_tick == credit.ee_tick,
-            }
-    });
-    if !coalesces && journal.spans().len() >= MAX_BGM_CREDIT_SPANS {
-        return Err(invalid(
-            "BGM source admission cannot retain another clock span",
-        ));
-    }
-    Ok(())
+    journal.clock().accepted(credit).map(|_| ())
 }
 
 fn accept_journal_credit(ledger: &mut BgmLedger, credit: BgmClockCredit) -> io::Result<()> {
     check_journal_push(&ledger.journal, credit)?;
-    let retained = ledger.journal_tip.credit(credit.serial) == Some(credit);
-    let append_tip =
-        ledger.journal_tip.clock().accepted_serial.checked_add(1) == Some(credit.serial);
+    let Some(tip) = ledger.journal_tip.as_mut() else {
+        // The tip is the journal itself; one copy grows.
+        return ledger.journal.push(credit);
+    };
+    let retained = tip.credit(credit.serial) == Some(credit);
+    let append_tip = tip.clock().accepted_serial.checked_add(1) == Some(credit.serial);
     if !retained && append_tip {
-        check_journal_push(&ledger.journal_tip, credit)?;
+        check_journal_push(tip, credit)?;
     }
     ledger.journal.push(credit)?;
     if !retained {
         if append_tip {
-            ledger.journal_tip.push(credit)?;
+            tip.push(credit)?;
         } else {
             // A differing explicit clock input starts a new branch. Root keeps
             // a seek rollback prefix once per transaction, never once per Run.
-            ledger.journal_tip = ledger.journal.clone();
+            ledger.journal_tip = None;
         }
+    }
+    // A replay that reached the retained future's end holds the same credits.
+    if ledger
+        .journal_tip
+        .as_ref()
+        .is_some_and(|tip| tip.clock() == ledger.journal.clock())
+    {
+        ledger.journal_tip = None;
     }
     Ok(())
 }
@@ -2325,6 +2436,63 @@ mod tests {
     }
 
     #[test]
+    fn a_long_session_with_long_holds_restores_span_by_span() {
+        // Three hours of Runs with a 70 s Settings hold every minute: past the
+        // former 262,144-credit session and 4,096-credit hold caps.
+        let mut journal = BgmCreditJournal::default();
+        for tick in 1..=648_000 {
+            let credit = journal
+                .clock()
+                .next(BgmCreditKind::BeforeRun, tick)
+                .unwrap();
+            journal.push(credit).unwrap();
+            if tick % 3_600 == 0 {
+                for _ in 0..4_200 {
+                    let held = journal.clock().next(BgmCreditKind::Held, tick).unwrap();
+                    journal.push(held).unwrap();
+                }
+            }
+        }
+        assert_eq!(journal.spans().len(), 360);
+        assert_eq!(journal.clock().accepted_serial, 648_000 + 180 * 4_200);
+        assert_eq!(journal.clock().held_at_tick, 4_200);
+        assert_eq!(
+            BgmCreditJournal::from_spans(journal.spans().to_vec(), 648_000).unwrap(),
+            journal
+        );
+        let fork = journal.through(500_000).unwrap();
+        assert_eq!(fork.credit(500_000), journal.credit(500_000));
+        assert_eq!(fork.clock().accepted_serial, 500_000);
+    }
+
+    #[test]
+    fn a_restored_span_fills_its_predecessor_to_the_count_width() {
+        let full = u32::MAX - 1;
+        let spans = vec![
+            BgmCreditSpan {
+                first_serial: 1,
+                first_tick: 1,
+                first_iop_frame: 1,
+                kind: BgmCreditKind::BeforeRun,
+                count: full,
+            },
+            BgmCreditSpan {
+                first_serial: u64::from(full) + 1,
+                first_tick: u64::from(full) + 1,
+                first_iop_frame: u64::from(full) + 1,
+                kind: BgmCreditKind::BeforeRun,
+                count: 3,
+            },
+        ];
+        let journal = BgmCreditJournal::from_spans(spans, u64::MAX).unwrap();
+        assert_eq!(journal.spans().len(), 2);
+        assert_eq!(journal.spans()[0].count, u32::MAX);
+        assert_eq!(journal.spans()[1].first_serial, u64::from(u32::MAX) + 1);
+        assert_eq!(journal.spans()[1].count, 2);
+        assert_eq!(journal.clock().accepted_serial, u64::from(full) + 3);
+    }
+
+    #[test]
     fn held_cut_survives_fork_and_malformed_credit_is_transactional() {
         let mut journal = BgmCreditJournal::default();
         for (kind, tick) in [
@@ -2398,6 +2566,62 @@ mod tests {
         committed.frozen.validate().unwrap();
         assert_eq!(service.status().unwrap().queued_batches, 1);
         assert!(service.status().unwrap().frozen);
+    }
+
+    // The contract's rebind after a physical overrun: a newer epoch resumes at
+    // the produced cut with an empty outbox, without touching the credit
+    // journal or the source head.
+    #[test]
+    fn delivery_rebind_drops_the_stalled_epoch_at_the_produced_cut() {
+        let service = service();
+        let committed = commit_idle(&service, &stage_next(&service));
+        service.resume(committed.frozen.cut).unwrap();
+        for _ in 0..12 {
+            service.held_credit(1).unwrap().unwrap();
+        }
+        let before = service.status().unwrap();
+        assert!(before.delivery_overrun.is_some());
+        let journal = service
+            .journal_through(before.clock.accepted_serial)
+            .unwrap();
+        assert!(service.rebind_delivery(before.session_generation).is_err());
+        let rebind = service
+            .rebind_delivery(before.session_generation + 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            rebind,
+            BgmDeliveryRebind {
+                ee_tick: before.clock.ee_tick,
+                service_serial: before.clock.accepted_serial,
+                iop_frame: before.clock.iop_frame,
+                span_serial: before.last_output_span_serial,
+            }
+        );
+        let after = service.status().unwrap();
+        assert_eq!(after.session_generation, before.session_generation + 1);
+        assert_eq!(after.queued_batches, 0);
+        assert!(after.delivery_overrun.is_none());
+        assert_eq!(after.clock, before.clock);
+        assert_eq!(
+            service
+                .journal_through(after.clock.accepted_serial)
+                .unwrap(),
+            journal
+        );
+        // The next credit's batch belongs to the new epoch and continues the cut.
+        service.held_credit(1).unwrap().unwrap();
+        let next = service.peek_batch().unwrap().unwrap();
+        assert_eq!(next.session_generation, before.session_generation + 1);
+        assert_eq!(next.service_serial, rebind.service_serial + 1);
+        // A barrier or staged Run owns the head: retry later.
+        service.freeze(BgmBarrierKind::Save).unwrap();
+        assert_eq!(
+            service
+                .rebind_delivery(before.session_generation + 2)
+                .unwrap(),
+            None
+        );
     }
 
     #[test]

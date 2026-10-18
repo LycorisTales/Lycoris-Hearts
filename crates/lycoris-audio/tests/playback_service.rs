@@ -4050,6 +4050,61 @@ fn unqualified_legacy_hold_still_requires_its_first_ordinary_watermark() -> io::
 }
 
 #[test]
+fn source_sound_delivery_rebind_resumes_after_detachment() -> io::Result<()> {
+    use lycoris_audio::bgm_output::BgmConsumerCut;
+    let (sender, source, _) = session_publication_channel(77);
+    let (sink, pcm, consumed) = controlled_bgm_sink();
+    let service = AudioPlaybackService::start(
+        ServiceConfig {
+            generation: 77,
+            prime_blocks: 1,
+            lead_blocks: 1,
+            ..fast_config(800)
+        },
+        AudioAssets::default(),
+        source,
+        sink,
+    )?;
+    let control = service.control();
+    sender.publish(&native_transport_publication(
+        77,
+        startup_sound_transport_batch(1, 0)?,
+    ))?;
+    wait_for("source sound clock playing", || {
+        service.clock().reading().playing
+    })?;
+    consumed.store(800, Ordering::Release);
+    let cut = BgmConsumerCut {
+        ee_tick: 0,
+        service_serial: 1,
+        span_serial: 1,
+    };
+    control
+        .detach_bgm_delivery(9, cut)?
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|e| other(e.to_string()))??;
+    // The qualified sound owner waits for the host's rebind, silent.
+    std::thread::sleep(Duration::from_millis(100));
+    assert_ne!(service.state(), ServiceState::Failed);
+    assert!(control.bgm_delivery_overrun().is_some());
+    assert_eq!(locked(&pcm)?.len(), 1, "no zero block while detached");
+    control
+        .rebind_bgm_delivery(10, cut, 1)?
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|e| other(e.to_string()))??;
+    assert!(control.bgm_delivery_overrun().is_none());
+    let mut next = startup_sound_transport_batch(2, 1)?;
+    next.session_generation = 10;
+    sender.publish(&native_transport_publication(77, next))?;
+    wait_for("the rebound epoch renders", || {
+        locked(&pcm).is_ok_and(|blocks| blocks.len() >= 2)
+    })?;
+    assert_ne!(service.state(), ServiceState::Failed);
+    assert!(service.failure().is_none());
+    Ok(())
+}
+
+#[test]
 fn source_sound_delivery_detachment_closes_the_clock_and_retains_the_exact_failure()
 -> io::Result<()> {
     use lycoris_audio::bgm_output::BgmConsumerCut;
@@ -4060,6 +4115,8 @@ fn source_sound_delivery_detachment_closes_the_clock_and_retains_the_exact_failu
             generation: 77,
             prime_blocks: 1,
             lead_blocks: 1,
+            // No host rebinds here: the explicit failure follows at once.
+            bgm_rebind_wait: Duration::ZERO,
             ..fast_config(800)
         },
         AudioAssets::default(),

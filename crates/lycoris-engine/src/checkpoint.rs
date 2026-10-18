@@ -184,6 +184,7 @@ pub struct WorldState {
     pub pending_script_starts: Vec<PendingScriptStart>,
     pub persons: crate::person::PersonManager,
     pub talk_action_running: bool,
+    pub hero_speed_smoke_timer: f32,
     pub clock_environment: crate::world::clock::TimeTransitionEnvironment,
     pub script_environment: crate::world::script_environment::ScriptEnvironment,
     pub battle_transition: crate::world::battle_transition::BattleTransition,
@@ -310,6 +311,7 @@ impl WorldState {
             pending_script_starts: world.pending_script_starts.clone(),
             persons: world.persons.clone(),
             talk_action_running: world.talk_action_running,
+            hero_speed_smoke_timer: world.hero_speed_smoke_timer,
             clock_environment: world.clock_environment.clone(),
             script_environment: world.script_environment.clone(),
             battle_transition: world.battle_transition.clone(),
@@ -439,6 +441,7 @@ impl WorldState {
         world.pending_script_starts = self.pending_script_starts.clone();
         world.persons = self.persons.clone();
         world.talk_action_running = self.talk_action_running;
+        world.hero_speed_smoke_timer = self.hero_speed_smoke_timer;
         world.clock_environment = self.clock_environment.clone();
         world.script_environment = self.script_environment.clone();
         world.battle_transition = self.battle_transition.clone();

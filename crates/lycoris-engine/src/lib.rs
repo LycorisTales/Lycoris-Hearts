@@ -31,6 +31,7 @@ pub mod command_14;
 pub mod commands;
 pub mod complement;
 pub mod condition;
+pub mod condition_census;
 pub mod control;
 pub mod cursor_orbit;
 #[cfg(feature = "step2-debug")]

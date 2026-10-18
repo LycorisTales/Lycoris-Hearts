@@ -347,38 +347,28 @@ impl PersonalEquipment {
             }
         }
     }
-    /// USA31D0B0/31D3A0: page advance preserves the visible cursor row;
-    /// at the last/first page it first moves to the end/start, then wraps.
+    /// The shared USA31D0B0/31D3A0 pager on eight rows: a page keeps the
+    /// visible cursor row; at the last/first page it first moves to the
+    /// end/start, then only a fresh press wraps. True (a single row too)
+    /// plays the cursor sound.
     pub fn page(&mut self, next: bool, fresh: bool) -> bool {
-        if self.count == 0 {
+        let Some((top, selected)) = crate::message::list_navigation::scroll_page(
+            usize::from(self.top),
+            usize::from(self.selected),
+            usize::from(self.count),
+            8,
+            next,
+            fresh,
+        ) else {
             return false;
-        }
+        };
         let before = (self.top, self.selected);
-        let last_top = self.count.saturating_sub(8);
-        let row = self.row();
-        if next {
-            if self.top < last_top {
-                self.top = (self.top + 8).min(last_top);
-                self.selected = (self.top + row).min(self.count - 1);
-            } else if self.selected + 1 != self.count {
-                self.selected = self.count - 1;
-            } else if fresh {
-                self.top = 0;
-                self.selected = 0;
-            }
-        } else if self.top > 0 {
-            self.top = self.top.saturating_sub(8);
-            self.selected = self.top + row;
-        } else if self.selected != 0 {
-            self.selected = 0;
-        } else if fresh {
-            self.top = last_top;
-            self.selected = self.count - 1;
-        }
+        self.top = top as u8;
+        self.selected = selected as u8;
         if before != (self.top, self.selected) {
             self.move_bits = 6.0f32.to_bits();
         }
-        before != (self.top, self.selected)
+        true
     }
 }
 
@@ -753,41 +743,82 @@ impl World {
         if !list.accepts_input() {
             return Ok(());
         }
-        let mut sound = None;
+        let mut sounds = Vec::new();
         if list.detail_bits.is_some() {
             if pressed & !4 != 0 {
                 list.detail_bits = None;
                 list.detail_exit_bits = Some(0);
                 if pressed & 0xef0f != 0 {
-                    sound = Some(CampSound::Ok);
+                    sounds.push(CampSound::Ok);
                 }
             }
-        } else if pressed & CROSS != 0 {
-            if list.selected().is_none_or(|row| row.equipped) {
-                sound = Some(CampSound::Warning);
+        } else {
+            // CCampEquipListWindow::OnPush USA3FEA00 is an else-if chain on
+            // the new press: Cross 3FEA54, Circle 3FEF48 and Square 3FEF80
+            // return before the fits guard 3FF060 and L2/R2 3FF070/3FF0B0.
+            // From eight rows SetCursorPoints binds the ICampScroll (3FF2A0),
+            // and CCampCursor::Run 31F1A0/31F238 pages on the repeat word
+            // (`directions`) after OnPush unless it stopped the window
+            // (SetWorking(false)). A warning Cross keeps the page.
+            let bound = list.count >= 8;
+            let slot = list.selected.saturating_sub(list.top);
+            // 31F050/31F0F8: Up at the top point and Down at the bottom point
+            // scroll a row before L2/R2.
+            let edge =
+                bound && (directions & UP != 0 && slot == 0 || directions & DOWN != 0 && slot == 7);
+            let page = if edge {
+                None
             } else {
-                list.commit_pending = true;
-            }
-        } else if pressed & CIRCLE != 0 {
-            list.working = false;
-            sound = Some(CampSound::Cancel);
-        } else if pressed & SQUARE != 0 {
-            if list.selected().is_some_and(|row| row.item != 0) {
-                if list.detail_exit_bits.is_none() {
-                    list.detail_bits = Some(0);
-                    sound = Some(CampSound::Ok);
+                crate::message::list_navigation::shoulder_page_bound(bound, pressed, directions)
+            };
+            let (pushed, kept) = if pressed & CROSS != 0 {
+                if list.selected().is_none_or(|row| row.equipped) {
+                    sounds.push(CampSound::Warning);
+                    (true, true)
+                } else {
+                    list.commit_pending = true;
+                    (true, false)
+                }
+            } else if pressed & CIRCLE != 0 {
+                list.working = false;
+                sounds.push(CampSound::Cancel);
+                (true, false)
+            } else if pressed & SQUARE != 0 {
+                if list.selected().is_some_and(|row| row.item != 0) {
+                    if list.detail_exit_bits.is_none() {
+                        list.detail_bits = Some(0);
+                        sounds.push(CampSound::Ok);
+                        // Retail leaves the cursor free here (+470 = 0,
+                        // 3FF028) and keeps paging behind the detail, which
+                        // holds its item. Ours draws the selected row's
+                        // item, so the page is not taken.
+                        (true, false)
+                    } else {
+                        (true, true)
+                    }
+                } else {
+                    sounds.push(CampSound::Warning);
+                    (true, true)
                 }
             } else {
-                sound = Some(CampSound::Warning);
+                (false, true)
+            };
+            if let Some((next, new_press)) = page {
+                // A page takes the Run's directions (31EF78, 31F1C8); a true
+                // page plays camp sound vtable+14, PlayCursorSound.
+                if crate::message::list_navigation::page_survives(bound, pushed, kept)
+                    && list.page(next, new_press)
+                {
+                    sounds.push(CampSound::Cursor);
+                }
+            } else if !pushed
+                && directions & (UP | DOWN) != 0
+                && list.move_row(directions & DOWN != 0, fresh & (UP | DOWN) != 0)
+            {
+                sounds.push(CampSound::Cursor);
             }
-        } else if pressed & (L2 | R2) != 0 && list.page(pressed & R2 != 0, true) {
-            sound = Some(CampSound::WinMove);
-        } else if directions & (UP | DOWN) != 0
-            && list.move_row(directions & DOWN != 0, fresh & (UP | DOWN) != 0)
-        {
-            sound = Some(CampSound::Cursor);
         }
-        if let Some(sound) = sound {
+        for sound in sounds {
             self.play_camp_sound(sound);
         }
         Ok(())

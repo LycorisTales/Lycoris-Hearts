@@ -35,6 +35,8 @@ pub struct TitleLoadMenu {
     fade_corners: Option<[u32; 4]>,
     loaded: Option<SaveGame>,
     pad: Ps2PadState,
+    /// Stick directions folded into the previous tick's held word.
+    stick_directions: u16,
     repeat: lycoris_engine::world::pad::PadState,
     surface: Option<SaveLoadSurface>,
     dirty: bool,
@@ -79,6 +81,7 @@ impl TitleLoadMenu {
             fade_corners: None,
             loaded: None,
             pad: Ps2PadState::default(),
+            stick_directions: 0,
             repeat: Default::default(),
             surface: None,
             dirty: true,
@@ -268,10 +271,16 @@ impl TitleLoadMenu {
             }
         }
         self.visual.advance(&self.page, &self.model, 1.0)?;
-        let pressed = std::mem::take(&mut self.pad.pressed);
+        // Title_McWindow winInit USA389348 sets CRadiPad+0x58 (Clear 388304
+        // restores it), so ReadPad 2BE10C..2BE188 folds the left stick into the
+        // held directions before its edge test while this window is open.
+        let directions = self.pad.native_direction_bits();
+        let pressed = std::mem::take(&mut self.pad.pressed) | (directions & !self.stick_directions);
+        self.stick_directions = directions;
         self.pad.released = 0;
+        let held = self.pad.held | directions;
 
-        let repeated = self.repeat.window_repeat_edges(self.pad.held, pressed);
+        let repeated = self.repeat.window_repeat_edges(held, pressed);
         self.visual.note_input(pressed, repeated);
         let was_reading = self.model.state() == &State::Reading;
         if let Some(request) =
@@ -303,7 +312,7 @@ impl TitleLoadMenu {
         save_load_draw::trace_tick(
             "title",
             self.audio_tick,
-            Some(self.pad.held),
+            Some(held),
             Some(pressed),
             Some(repeated),
             &self.model,

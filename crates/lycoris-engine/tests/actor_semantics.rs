@@ -1376,11 +1376,22 @@ fn command_2d_rotate_operation_fifteen_without_lanes_sets_no_target() -> io::Res
     assert_eq!(request.duration, 1.0);
     assert_eq!(request.postprocess, 2);
 
-    let mutation = run(0x2d, 0x00, &[0x0005_100F, bits(3.0), bits(4.0)], &live)?;
-    let Call::Rotate { request, .. } = nth_call(&mutation, 1)? else {
-        return Err(io::Error::other("expected a rotate"));
-    };
-    assert_eq!(request.speed_limit, Some((3.0, 4.0)));
+    // Command_2d 2D1F08: SetSpeedLimit is the last call, after SetMovePosture.
+    let mutation = run(0x2d, 0x00, &[0x0005_1026, bits(3.0), bits(4.0)], &live)?;
+    let calls: Vec<_> = mutation.calls().collect();
+    let post = calls
+        .iter()
+        .position(|call| matches!(call, Call::RotatePostProcess { .. }))
+        .ok_or_else(|| io::Error::other("expected a post-process"))?;
+    assert!(matches!(
+        calls.last(),
+        Some(Call::RotateSpeedLimit {
+            speed: 3.0,
+            frames: 4.0,
+            ..
+        })
+    ));
+    assert!(post < calls.len() - 1);
     Ok(())
 }
 

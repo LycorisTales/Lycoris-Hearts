@@ -1747,6 +1747,43 @@ fn character_rotate_eases_one_fifth_of_the_remaining_yaw() -> io::Result<()> {
     Ok(())
 }
 
+/// BodySlopeProcess29EF70: mode 1 tilts only on land type 2 (land word byte
+/// 1), flat ground is level, and the tilt eases at +0x90's 0.2 per frame.
+#[test]
+fn body_slope_follows_type_two_land_and_eases_in() -> io::Result<()> {
+    let tilted = [0.0, -0.98, 0.2];
+    let mut rotate = movement::CharacterRotate::new(Posture::default());
+    rotate.body_slope(Some((0x0200, tilted)), 1.0);
+    if rotate.body_slope_quaternion() != [0.0, 0.0, 0.0, 1.0] {
+        return Err(io::Error::other("mode 0 must stay level"));
+    }
+    rotate.set_body_slope_mode(1);
+    rotate.body_slope(Some((0x0100, tilted)), 1.0);
+    if rotate.body_slope_quaternion() != [0.0, 0.0, 0.0, 1.0] {
+        return Err(io::Error::other("mode 1 must ignore land type 1"));
+    }
+    rotate.body_slope(Some((0x0200, [0.0, -1.0, 0.0])), 1.0);
+    require_close(rotate.body_slope_quaternion()[3], 1.0, 1e-6, "flat type 2")?;
+    let mut previous = 0.0f32;
+    for frame in 0..3 {
+        rotate.body_slope(Some((0x0200, tilted)), 1.0);
+        let pitch = rotate.body_slope_quaternion()[0].abs();
+        if pitch <= previous {
+            return Err(io::Error::other(format!(
+                "frame {frame} did not ease further"
+            )));
+        }
+        previous = pitch;
+    }
+    // Half a frame of sync banks the clock without stepping the slerp.
+    let held = rotate.body_slope_quaternion();
+    rotate.body_slope(Some((0x0200, tilted)), 0.5);
+    if rotate.body_slope_quaternion() != held {
+        return Err(io::Error::other("a partial frame must not step the slope"));
+    }
+    Ok(())
+}
+
 #[test]
 fn character_rotate_slerps_mixed_axes_as_one_quaternion() -> io::Result<()> {
     let mut rotate = movement::CharacterRotate::new(Posture::default());
@@ -2253,6 +2290,7 @@ fn a_walker_stops_or_is_pushed_out_of_another_character() -> io::Result<()> {
         volume: Some(self_volume),
         candidates: &candidates,
         resolve: false,
+        enrolled: true,
     };
 
     // Far enough apart that the sum of radii does not reach: nothing happens.
@@ -2341,6 +2379,7 @@ fn an_overlapping_walker_is_not_frozen_in_place() -> io::Result<()> {
         volume: Some(cylinder(25.0, 168.917)),
         candidates: &candidates,
         resolve: false,
+        enrolled: true,
     };
     // Standing 10 units from a body whose radii sum to 47.5: already inside.
     let standing = movement::collision_check_of_chara(&collision, [0.0, 0.0, 0.0], [0.0; 3], false);
@@ -2388,6 +2427,83 @@ fn an_overlapping_walker_is_not_frozen_in_place() -> io::Result<()> {
     Ok(())
 }
 
+/// Event 501/16: Donovitch (collision attribute 2, no row of his own) walks
+/// past the wagon's box corner. The debug console dump shows his slot
+/// unenrolled while the wagon's row is live, and he walks on.
+#[test]
+fn an_unenrolled_walker_skips_character_collision() -> io::Result<()> {
+    let wagon = [movement::CollisionCandidate {
+        slot: 11,
+        yaw: 0.855_210_9,
+        centre: [-1749.659_3, -0.191_186_9, -3240.848_4],
+        volume: movement::WalkVolume {
+            centre_x: 0.0,
+            height: 210.0,
+            centre_z: 60.0,
+            radius: 200.786_68,
+            half_x: 90.0,
+            half_z: 175.0,
+            box_shape: true,
+        },
+    }];
+    let walker = movement::CharacterCollision {
+        slot: 8,
+        yaw: 0.177_4,
+        volume: Some(cylinder(37.5, 92.503_65)),
+        candidates: &wagon,
+        resolve: false,
+        enrolled: false,
+    };
+    struct NoGround;
+    impl GroundQuery for NoGround {
+        fn height(&mut self, _point: [f32; 3]) -> io::Result<GroundHit> {
+            Err(invalid("no cast is expected"))
+        }
+        fn cross_line(
+            &mut self,
+            _group: u8,
+            _from: [f32; 3],
+            _to: [f32; 3],
+        ) -> io::Result<Option<CrossSegment>> {
+            Err(invalid("no cast is expected"))
+        }
+    }
+    let input = FloorInput {
+        sync_count: 1.0,
+        world_position: [-1973.132_8, 0.486_228_94, -3306.813_5],
+        differ: [0.305_171_88, 0.0, 1.703_369_7],
+        yaw: 0.177_4,
+    };
+    let mut follow = FloorFollow {
+        attribute: 0x0000_0002,
+        landscape_follow: false,
+        ..FloorFollow::default()
+    };
+    let enrolled = movement::character_run_field(
+        &mut follow,
+        &input,
+        &movement::CharacterCollision {
+            enrolled: true,
+            ..walker
+        },
+        &mut NoGround,
+    )?;
+    require(
+        enrolled.differ[0] == 0.0 && enrolled.differ[2] == 0.0,
+        "an enrolled walker is stopped at the wagon corner",
+    )?;
+    let outcome = movement::character_run_field(&mut follow, &input, &walker, &mut NoGround)?;
+    require(
+        outcome.differ == input.differ,
+        "0x002A29F0: no row of its own, no character check",
+    )?;
+    require(
+        outcome.character_contacts == [None, None],
+        "and no contact is reported",
+    )?;
+    Ok(())
+}
+
 #[test]
 fn a_walker_with_no_volume_reports_the_engines_own_null_arm() -> io::Result<()> {
     let outcome = movement::collision_check_of_chara(
@@ -2426,6 +2542,7 @@ fn a_box_volume_stops_an_overlapping_walker() -> io::Result<()> {
         volume: Some(cylinder(25.0, 168.917)),
         candidates: &candidates,
         resolve: false,
+        enrolled: true,
     };
     let outcome = movement::collision_check_of_chara(&collision, [0.0; 3], [5.0, 0.0, 0.0], false);
     require(outcome.blocked, "the overlapping box stops the walk")?;
@@ -2529,6 +2646,7 @@ fn the_follow_off_arm_carries_no_land_event() -> io::Result<()> {
         volume: None,
         candidates: &[],
         resolve: false,
+        enrolled: false,
     };
     let outcome = movement::character_run_field(&mut follow, &input, &collision, &mut query)?;
     require(
@@ -2688,5 +2806,40 @@ fn move_start_teleport_uses_source_vertex_motion() -> io::Result<()> {
             flags: 7
         }
     );
+    Ok(())
+}
+
+// Command_2d post-process 2 with a speed limit (415/1 Leona's turn to Jack,
+// control 0x110A8): SetMovePosture 29DE40 starts a one-frame posture move,
+// then SetSpeedLimit 29DCB0 (2D1F08, always last) sets +0x0C again. The move
+// only drives the target; Run then turns the facing at the limit.
+#[test]
+fn character_rotate_move_posture_keeps_the_trailing_speed_limit() -> io::Result<()> {
+    let from = Posture::from_yaw(0.0);
+    let target = Posture::from_yaw(f32::from_bits(0x4017_e9da));
+    let speed = f32::from_bits(0x3d8e_fa35);
+    let mut rotate = movement::CharacterRotate::new(from);
+    rotate.arm(
+        movement::RotateCapture::Posture(target),
+        1.0,
+        2,
+        Posture::default(),
+        from,
+    );
+    rotate.set_resolved_target(target);
+    rotate.timed_linear(1.0);
+    rotate.set_speed_limit(speed, 1.0, None);
+    require_close(rotate.run(1.0).yaw, 0.0, 1e-6, "the move's first key")?;
+    require_close(rotate.run(1.0).yaw, speed, 1e-4, "one limited step")?;
+    let mut frames = 2;
+    while (rotate.current.yaw - target.yaw).abs() > 1e-4 {
+        rotate.run(1.0);
+        frames += 1;
+        if frames > 60 {
+            return Err(io::Error::other("the limited turn never arrived"));
+        }
+    }
+    // 2.3736 rad at 0.0698 rad a frame: about 34 frames, not one.
+    require(frames > 30, "the turn spans the speed limit's frames")?;
     Ok(())
 }

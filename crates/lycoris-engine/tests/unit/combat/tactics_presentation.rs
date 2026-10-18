@@ -1618,6 +1618,36 @@ fn quit_closes_child_and_releases_the_owned_pause_once() {
 }
 
 #[test]
+fn quit_including_camp_retires_combo_counter_and_announce_but_keeps_count_latch() {
+    // USA winRun3E9630 IsQuit -> ClearMenuWindow3E9350 deletes 0x490/0x4A8.
+    let mut facts = facts();
+    let (mut manager, mut host) = start(&facts);
+    facts.hit_count = 1;
+    facts.hit_counter_eligible = true;
+    manager.run(&facts, 0, 0, 1.0, &mut host).unwrap();
+    facts.hit_count = 2;
+    facts.hit_counter_eligible = false;
+    manager.run(&facts, 0, 0, 1.0, &mut host).unwrap();
+    manager.show_announce(1, 0, 300.0, 1.0, &mut host).unwrap();
+    assert!(manager.hit_counter.is_some() && manager.announce.is_some());
+    facts.quit = true;
+    manager.run(&facts, 0, 0, 1.0, &mut host).unwrap();
+    assert!(manager.hit_counter.is_none() && manager.announce.is_none());
+    assert!(manager.closing.iter().any(|closing| {
+        closing.window.panel == TacticsPanel::HitCounter
+            && closing.window.window.contains(0xec)
+            && closing.frame.hit_count == 2
+    }));
+    assert_eq!(manager.hit_count, 2, "UpdatePartyChrState's 0x394 survives");
+    facts.quit = false;
+    manager.run(&facts, 0, 0, 1.0, &mut host).unwrap();
+    assert!(
+        manager.hit_counter.is_none(),
+        "an unchanged count after Camp needs a new latched hit"
+    );
+}
+
+#[test]
 fn item_target_name_captures_object13_colour_and_retains_native_priority() {
     let mut facts = facts();
     facts.party[0] = Some(TacticsCharacterRow {

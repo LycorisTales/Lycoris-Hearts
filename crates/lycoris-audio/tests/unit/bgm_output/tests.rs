@@ -547,3 +547,49 @@ fn sound_short_delivery_is_atomic_and_joint_capacity_includes_both_languages() -
     );
     Ok(())
 }
+
+// The contract's rebind after a physical overrun: a newer epoch resumes at
+// the producer's cut, the qualified sound lane stays enabled and continues
+// from that credit, and the stalled epoch's PCM and gap are gone.
+#[test]
+fn rebind_after_an_overrun_resumes_sound_at_the_producer_cut() -> io::Result<()> {
+    let mut consumer = NativeBgmConsumer::new(1, 48_000)?;
+    for serial in 1..=8 {
+        consumer.apply(&sound_batch(1, serial, serial, [17, -23], None))?;
+    }
+    assert_eq!(
+        consumer
+            .apply(&sound_batch(1, 9, 9, [17, -23], None))?
+            .disposition,
+        BgmDeliveryDisposition::DeliveryOverrun,
+    );
+    assert!(
+        !consumer.render_ready(800),
+        "a sound owner waits for rebind"
+    );
+    // The producer went on to service 12 while the old epoch was detached.
+    let cut = BgmConsumerCut {
+        ee_tick: 12,
+        service_serial: 12,
+        span_serial: 0,
+    };
+    assert!(consumer.rebind(1, cut, 12).is_err(), "stale attachment");
+    consumer.rebind(2, cut, 12)?;
+    let rebound = consumer.inspection();
+    assert_eq!(rebound.overrun, None);
+    assert_eq!(rebound.cut, cut);
+    assert!(rebound.pending.is_empty() && rebound.staged.is_empty());
+    assert!(consumer.has_native_sound());
+    assert_eq!(consumer.sound.ready_frames(), 0);
+    assert_eq!(
+        consumer
+            .apply(&sound_batch(2, 13, 13, [41, -43], None))?
+            .disposition,
+        BgmDeliveryDisposition::Accepted
+    );
+    assert!(consumer.render_ready(800));
+    let mut primary = vec![99; 1600];
+    assert_eq!(consumer.read_sound(&mut primary, None)?, ([2, 1], 800));
+    assert!(primary.chunks_exact(2).all(|pair| pair == [41, -43]));
+    Ok(())
+}

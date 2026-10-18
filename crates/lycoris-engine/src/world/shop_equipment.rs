@@ -26,7 +26,10 @@ impl World {
                 update_inventory_equipment: true,
                 equipment_flags: 1,
                 display_type: kind,
-                display_operation: 2,
+                // CShopWindowBase::ItemEquip2F9D94..98 calls EquipAllType
+                // with mode2 (stowed) in field and battle shops alike;
+                // EquipmentRequest encodes native mode plus one.
+                display_operation: 3,
             },
         )?;
         if kind != 2 {

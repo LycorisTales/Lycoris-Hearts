@@ -1061,6 +1061,50 @@ fn battle_camp_item_dispatch_waits_for_exit2_reset_and_attach_gate() -> io::Resu
 }
 
 #[test]
+fn held_r2_repeats_equipment_pages_after_a_warning_cross() -> io::Result<()> {
+    use crate::pad::{CROSS, R2};
+    let mut world = fixture()?;
+    world.game_mode.menu.status_personal.as_mut().unwrap().focus = 3;
+    world.open_camp_equipment()?;
+    world.game_mode.menu.tick_animation(9.0);
+    fn list(world: &mut World) -> &mut PersonalEquipment {
+        world
+            .game_mode
+            .menu
+            .status_personal
+            .as_mut()
+            .unwrap()
+            .equipment
+            .as_mut()
+            .unwrap()
+    }
+    {
+        let list = list(&mut world);
+        list.count = 20;
+        list.selected = 2;
+        list.top = 0;
+        list.rows[2].equipped = true;
+    }
+    let step = |world: &mut World, pressed: u16, repeat: u16| -> io::Result<(u8, u8)> {
+        world.run_camp_equipment(pressed, repeat, pressed & 0x00f0)?;
+        world.game_mode.menu.tick_animation(6.0);
+        let list = list(world);
+        Ok((list.top, list.selected))
+    };
+    // Same-Run Cross on an equipped row only warns (3FEA54), so the bound
+    // list (SetScrollParam from eight rows, 3FF2A0) still pages after it.
+    assert_eq!(step(&mut world, CROSS | R2, CROSS | R2)?, (8, 10));
+    assert!(!list(&mut world).commit_pending);
+    // CCampCursor::Run pages on the repeat word (31F238); only a fresh R2
+    // wraps (31D1D8).
+    assert_eq!(step(&mut world, 0, R2)?, (12, 14));
+    assert_eq!(step(&mut world, 0, R2)?, (12, 19));
+    assert_eq!(step(&mut world, 0, R2)?, (12, 19));
+    assert_eq!(step(&mut world, R2, R2)?, (0, 0));
+    Ok(())
+}
+
+#[test]
 fn list_wrap_requires_fresh_edges_and_detail_consumes_cancel() -> io::Result<()> {
     let mut world = fixture()?;
     world.game_mode.menu.status_personal.as_mut().unwrap().focus = 3;

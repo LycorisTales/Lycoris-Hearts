@@ -553,6 +553,7 @@ fn idle_picture(loading: &Arc<LoadingService>) -> Picture {
         status: Arc::new(Mutex::new(PictureStatus::default())),
         stop: Arc::new(AtomicBool::new(false)),
         prepared: BTreeMap::new(),
+        prepared_fill: 0,
         layouts: crate::playback::LayoutTracker::default(),
         layout_key: Vec::new(),
         facts: PoseFacts::default(),
@@ -1019,6 +1020,44 @@ fn the_prepared_geometry_cache_key_separates_two_models_of_one_character() {
     );
     assert_eq!(cache.get(&base).map(|entry| entry.items), Some(7));
     assert_eq!(cache.get(&other_model).map(|entry| entry.items), Some(11));
+}
+
+/// Every animation switch mints a new key; a long session must not keep them
+/// all. Once full, entries the current fill did not use are swept.
+#[test]
+fn prepared_placements_sweep_retired_animation_serials() {
+    let key = |serial: u64| PlacementKey {
+        model_camera_binding: None,
+        disk: 1206,
+        selector: Some(1),
+        tree_segment: 0,
+        animation_serial: serial,
+        paint: 0x1234,
+    };
+    let mut cache = BTreeMap::new();
+    for serial in 0..(MAX_PREPARED_PLACEMENTS as u64 * 3) {
+        // Fill N uses only serial N, as one actor switching every picture.
+        remember_placement(
+            &mut cache,
+            key(serial),
+            PreparedPlacement::default(),
+            serial,
+        );
+        assert!(cache.len() <= MAX_PREPARED_PLACEMENTS);
+    }
+    // An entry the current fill already used survives the sweep.
+    let fill = MAX_PREPARED_PLACEMENTS as u64 * 3;
+    let live = key(fill - 1);
+    cache.get_mut(&live).expect("newest entry retained").used = fill;
+    assert_eq!(cache.len(), MAX_PREPARED_PLACEMENTS);
+    remember_placement(
+        &mut cache,
+        key(u64::MAX),
+        PreparedPlacement::default(),
+        fill,
+    );
+    assert!(cache.contains_key(&live) && cache.contains_key(&key(u64::MAX)));
+    assert!(cache.len() <= MAX_PREPARED_PLACEMENTS);
 }
 
 #[test]

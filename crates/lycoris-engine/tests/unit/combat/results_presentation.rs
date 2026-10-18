@@ -719,39 +719,80 @@ fn overflow_one_row_scroll_retains_labels_spare_row_and_cursor_until_native_comp
     assert!(!frame.draws.iter().any(|d| d.object == 13));
 }
 #[test]
-fn page_buttons_use_pressed_bits_and_native_discard_end_and_inventory_wrap_laws() {
+fn bound_lists_page_on_the_repeat_word_and_wrap_only_on_a_fresh_press() {
     let (mut manager, mut host) = overflow_fixture(12);
+    // Twelve rows exceed the five shown: CCampCursor's ICampScroll pages on
+    // the repeat word (USA31F238 -> 3FD030), so a held R2 pages.
     manager.run(0, pad::R2, 1.0, &mut host).unwrap();
-    assert_eq!(manager.discard.first, 0);
-    manager.run(pad::R2, 0, 1.0, &mut host).unwrap();
     assert_eq!((manager.discard.first, manager.discard.selected), (5, 5));
     assert_eq!(manager.discard.display_first, 5);
     assert!(!manager.discard.scrolling);
     let mut selection = manager.discard;
-    for expected in [(7, 7, false), (7, 11, false), (7, 11, true)] {
-        page_selection(&mut selection, 12, 5, true, true);
+    for expected in [(7, 7, false), (7, 11, false), (7, 11, false)] {
+        page_selection(&mut selection, 12, 5, true, true, false);
         assert_eq!(
             (selection.first, selection.selected, selection.cancel),
-            expected
+            expected,
+            "a held R2 stops at the end row"
         );
     }
-    page_selection(&mut selection, 12, 5, false, true);
+    page_selection(&mut selection, 12, 5, true, true, true);
+    assert!(selection.cancel, "a fresh R2 reaches End");
+    page_selection(&mut selection, 12, 5, false, true, false);
+    assert!(selection.cancel, "leaving End needs a fresh press");
+    page_selection(&mut selection, 12, 5, false, true, true);
     assert_eq!(
         (selection.first, selection.selected, selection.cancel),
         (7, 11, false)
     );
-    page_selection(&mut selection, 12, 5, false, true);
+    page_selection(&mut selection, 12, 5, false, true, false);
     assert_eq!((selection.first, selection.selected), (2, 6));
-    page_selection(&mut selection, 12, 5, false, true);
+    page_selection(&mut selection, 12, 5, false, true, false);
     assert_eq!((selection.first, selection.selected), (0, 4));
-    page_selection(&mut selection, 12, 5, false, true);
-    page_selection(&mut selection, 12, 5, false, true);
+    page_selection(&mut selection, 12, 5, false, true, false);
+    page_selection(&mut selection, 12, 5, false, true, false);
+    assert!(!selection.cancel);
+    page_selection(&mut selection, 12, 5, false, true, true);
     assert!(selection.cancel);
     let mut inventory = Selection::default();
-    page_selection(&mut inventory, 110, 8, false, false);
-    assert_eq!((inventory.first, inventory.selected), (102, 109));
-    page_selection(&mut inventory, 110, 8, true, false);
+    page_selection(&mut inventory, 110, 8, false, false, false);
     assert_eq!((inventory.first, inventory.selected), (0, 0));
+    page_selection(&mut inventory, 110, 8, false, false, true);
+    assert_eq!((inventory.first, inventory.selected), (102, 109));
+    page_selection(&mut inventory, 110, 8, true, false, true);
+    assert_eq!((inventory.first, inventory.selected), (0, 0));
+}
+
+#[test]
+fn a_fitting_battle_end_list_has_no_l2_r2() {
+    // CSelectionItemListWindowBase::OnPush 3FEAD0 / CDiscardItemListWindow::
+    // OnPush 3FDC40 test neither bit, and four rows bind no ICampScroll.
+    let (mut manager, mut host) = overflow_fixture(4);
+    let before = manager.discard;
+    manager.run(pad::R2, pad::R2, 1.0, &mut host).unwrap();
+    manager.run(pad::L2, pad::L2, 1.0, &mut host).unwrap();
+    assert_eq!(manager.discard, before);
+}
+
+#[test]
+fn a_warning_cross_still_pages_a_bound_list_but_an_accepted_one_does_not() {
+    let (mut manager, mut host) = overflow_fixture(12);
+    // Same-frame Cross + R2: OnPush (3FEB5C) runs before the cursor's page.
+    manager.facts.leftovers[0].unavailable = true;
+    manager
+        .run(pad::CROSS | pad::R2, pad::CROSS | pad::R2, 1.0, &mut host)
+        .unwrap();
+    assert_eq!((manager.discard.first, manager.discard.selected), (5, 5));
+    assert_eq!(manager.selection_decision, None);
+    let (mut manager, mut host) = overflow_fixture(12);
+    manager
+        .run(pad::CROSS | pad::R2, pad::CROSS | pad::R2, 1.0, &mut host)
+        .unwrap();
+    assert_eq!((manager.discard.first, manager.discard.selected), (0, 0));
+    assert_eq!(
+        manager.selection_decision,
+        Some(SelectionDecision::Inventory)
+    );
 }
 #[test]
 fn cursor_line_uses_selected_marker_extent_and_retains_discard_hold_during_inventory() {

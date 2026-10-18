@@ -84,6 +84,10 @@ pub struct TacticsCharacterRow {
     pub enabled: bool,
     pub name: [u16; 16],
     pub name_variant: u8,
+    /// Party Update3ED8E8 passes selector 0 to SetFaceIcon325830, which
+    /// resolves it from personal+0x77 at 32596C. This is that resolved byte;
+    /// the seed's personal record already enters the playback digest.
+    pub face_variant: u8,
 }
 
 impl TacticsCharacterRow {
@@ -1155,10 +1159,19 @@ impl TacticsWindowManager {
     pub fn party_rows(&self) -> Vec<TacticsCharacterRow> {
         self.source_party.clone()
     }
+    /// winRun3E9630's IsQuit3E61D0 path (any non-BattleLoop state, Camp
+    /// included) calls ClearMenuWindow3E9350 every Run: it deletes every child
+    /// except the party window, including announce0x490 (USA3E9410) and the
+    /// hit counter0x4A8 (USA3E9430, DeleteThis3EE050 plays exit0xEC). The
+    /// counter's latch0x3A3 and previous count0x394 are untouched.
     pub fn clear(&mut self, host: &mut impl TacticsPresentationHost) -> io::Result<()> {
         self.set_pause(false, host)?;
         self.retire_menu();
         self.retire(MenuSlot::Comment);
+        self.retire(MenuSlot::Announce);
+        self.announce_time = f32::MAX;
+        self.retire(MenuSlot::HitCounter);
+        self.hit_counter_count = 0;
         self.sub_mode = None;
         self.mode = TacticsMode::Normal;
         self.result = 0;
@@ -2083,6 +2096,22 @@ impl TacticsWindowManager {
                     Self::sound(host, TacticsSound::Ok)?;
                 } else {
                     Self::sound(host, TacticsSound::Warning)?;
+                    // OnPush 3EAD1C/3EB87C returns after its warning without
+                    // SetWorking(false). A bound list (>8 rows) then still
+                    // pages from CCampCursor::Run 31F1A0/31F238 in this Run;
+                    // a fitting one returned before its fits guard.
+                    let pages = repeated & (pad::L2 | pad::R2);
+                    if matches!(menu.panel, TacticsPanel::Items | TacticsPanel::Tactics)
+                        && menu.count() > 8
+                        && pages != 0
+                    {
+                        let next = pages & pad::L2 == 0;
+                        if menu
+                            .move_page(next, pressed & (if next { pad::R2 } else { pad::L2 }) != 0)
+                        {
+                            Self::sound(host, TacticsSound::Cursor)?;
+                        }
+                    }
                 }
             } else if pressed & pad::CIRCLE != 0 {
                 menu.close(1);

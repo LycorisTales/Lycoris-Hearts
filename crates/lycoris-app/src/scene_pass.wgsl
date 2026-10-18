@@ -64,7 +64,14 @@ struct VertexOutput {
     // noperspective interpolation, matching the GS while `uv` below keeps the
     // default perspective correction.
     @location(0) @interpolate(linear) colour: vec4<f32>,
-    @location(1) uv: vec2<f32>,
+    // The GS walks STQ only over pixels whose centre the primitive covers, so
+    // a texture coordinate is never read outside its triangle. Host MSAA also
+    // shades pixels whose centre lies outside (any covered sample), and
+    // centre sampling extrapolates ST past the edge: across a mirrored face
+    // seam at u ~ 0.99 (1491 MorphObject, REPEAT) that wraps to the hair at
+    // u = 0 and draws a dotted line down the face. `centroid` evaluates at a
+    // covered sample instead; with one sample it is the centre, unchanged.
+    @location(1) @interpolate(perspective, centroid) uv: vec2<f32>,
     @location(2) @interpolate(flat) flags: u32,
     // The GS fog byte. `linear` is noperspective: the GS walks F across a
     // primitive in screen space, exactly as it walks RGBA, and never divides it
@@ -73,7 +80,8 @@ struct VertexOutput {
     // Selector 8 emits raw (S,T,Q) and the GS walks all three in screen space
     // before dividing ST by Q. Keeping this separate prevents clip.w's ordinary
     // perspective interpolation from replacing the sphere shader's own Q.
-    @location(4) @interpolate(linear) sphere_stq: vec3<f32>,
+    // Centroid for the same reason as `uv`.
+    @location(4) @interpolate(linear, centroid) sphere_stq: vec3<f32>,
     @location(5) view_depth: f32,
 }
 
@@ -153,12 +161,27 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
         discard;
     }
     let cf = input.colour;
+    // Texel-space position and its per-pixel footprint, taken in uniform
+    // control flow for the alpha test below.
+    let texel_position = resolved_texture_coordinate(input) * vec2<f32>(textureDimensions(image));
+    let texel_footprint = fwidth(texel_position);
     var rgb: vec3<f32>;
     var alpha_byte: f32;
     if (input.flags & FLAG_TEXTURED) != 0u {
         // Rgba8Unorm sampling returns byte/255; multiplying back recovers the
         // exact stored byte for every value a texel can hold.
-        let texel = textureSample(image, image_sampler, resolved_texture_coordinate(input)) * GS_MAX;
+        var texel = textureSample(image, image_sampler, resolved_texture_coordinate(input)) * GS_MAX;
+        if (input.flags & FLAG_ALPHA_TEST) != 0u {
+            // The GS samples with MXL 0, so an alpha-tested cut-out's coverage
+            // is the base level's. A host mip chain spreads each transparent
+            // border by 2^level texels (the Jack's House clock hand drawn as
+            // a white bar); where the mip is more transparent than the base,
+            // keep the base texel. Interiors keep the mipped colour.
+            let base = textureSampleLevel(image, image_sampler, resolved_texture_coordinate(input), 0.0) * GS_MAX;
+            if texel.a < base.a || base.a < 1.0 {
+                texel = base;
+            }
+        }
         // MODULATE (TFX = 0): C = min(255, (Ct * Cf) >> 7) on every lane.
         rgb = min(vec3(GS_MAX), floor(texel.rgb * cf.rgb / GS_ONE));
         alpha_byte = min(GS_MAX, floor(texel.a * cf.a / GS_ONE));
@@ -184,7 +207,24 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
         rgb = min(vec3(GS_MAX),
                   floor((rgb * f + camera.fog_colour.rgb * (GS_MAX - f)) / 256.0));
     }
-    if (input.flags & FLAG_ALPHA_TEST) != 0u && alpha_byte < 1.0 {
+    // Camera Setup's TEX1_1 0x61 filters bilinearly, and at the native 640x448
+    // a map texel covers about one pixel, so ATST GREATER 0 keeps each nonzero
+    // texel's footprint. Magnified, every fragment between an opaque and a
+    // transparent texel would pass and widen the cut-out by a texel (the Jack's
+    // House clock hand). Test the nearest texel's alpha there instead; colour
+    // stays filtered and minified draws keep the filtered test.
+    var test_alpha = alpha_byte;
+    if (input.flags & (FLAG_TEXTURED | FLAG_ALPHA_TEST)) == (FLAG_TEXTURED | FLAG_ALPHA_TEST)
+        && max(texel_footprint.x, texel_footprint.y) < 1.0 {
+        // Gather order: (u0,v1) (u1,v1) (u1,v0) (u0,v0) of the bilinear quad.
+        let quad = textureGather(3, image, image_sampler, resolved_texture_coordinate(input)) * GS_MAX;
+        let toward = fract(texel_position - 0.5) >= vec2(0.5);
+        let near_v0 = select(quad.w, quad.z, toward.x);
+        let near_v1 = select(quad.x, quad.y, toward.x);
+        let nearest = select(near_v0, near_v1, toward.y);
+        test_alpha = min(GS_MAX, floor(nearest * cf.a / GS_ONE));
+    }
+    if (input.flags & FLAG_ALPHA_TEST) != 0u && test_alpha < 1.0 {
         discard;
     }
     return vec4(rgb, alpha_byte);

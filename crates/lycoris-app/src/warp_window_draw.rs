@@ -13,6 +13,23 @@ use crate::live_message::{MAX_PAGE_BYTES, MAX_PAGE_TEXELS};
 const MAP_MEMBERS: [usize; 3] = [422, 410, 622];
 const PAGE_SLOTS: [[u16; 3]; 3] = [[29, 30, 31], [32, 33, 34], [26, 27, 28]];
 const PAGE_MEMBERS: [[usize; 3]; 3] = [[50, 51, 52], [53, 54, 55], [56, 57, 58]];
+/// CRadiCastleFloorMapDisp::Init 415770: PAF5 plan by `floor + 2` (USA
+/// 41AD40); it plays `plan + 2`, the fade-in that settles at alpha 0x80.
+const CASTLE_FLOOR_PLANS: [usize; 9] = [0x270, 0x276, 0, 0x27C, 0x282, 0x288, 0x28E, 0x294, 0x29A];
+/// CRadiCastleFloorNumberDisp opens PAF5 0x2A0; GetTextureUV 4154D0 writes
+/// object 1's source `U0`/`V0` from USA 41ADA0 by `floor + 2`.
+const CASTLE_FLOOR_NUMBER: usize = 0x2A0;
+const CASTLE_FLOOR_NUMBER_UV: [[u16; 2]; 9] = [
+    [0x1BE, 0xA0],
+    [0x1C0, 0xC0],
+    [0, 0],
+    [0x140, 0x80],
+    [0x160, 0x80],
+    [0x180, 0x80],
+    [0x1A0, 0x80],
+    [0x1C0, 0x80],
+    [0x1E0, 0x80],
+];
 
 pub struct WarpWindowPage {
     names: [std::collections::BTreeMap<u16, lycoris_engine::message::MessageAsset>; 3],
@@ -23,6 +40,9 @@ pub struct WarpWindowPage {
     cursor: paf::Paf,
 
     marks: Vec<(u16, paf::Paf)>,
+    /// Settled castle floor plans by `floor + 2`; index 2 (floor 0) is none.
+    castle_floors: [Option<paf::Paf>; 9],
+    castle_floor_number: paf::Paf,
     pages: [(u16, paf::TexturePageImage); 10],
     pub summary: String,
 }
@@ -68,6 +88,17 @@ impl WarpWindowPage {
         ] {
             marks.push((id, member(usize::from(id))?));
         }
+        let mut castle_floors: [Option<paf::Paf>; 9] = Default::default();
+        for (slot, &plan) in CASTLE_FLOOR_PLANS.iter().enumerate() {
+            if plan == 0 {
+                continue;
+            }
+            let mut settled = member(plan)?;
+            let fade = member(plan + 2)?;
+            settled.compose_animation(&fade, f32::from(fade.duration));
+            castle_floors[slot] = Some(settled);
+        }
+        let castle_floor_number = member(CASTLE_FLOOR_NUMBER)?;
         let mut pages = Vec::with_capacity(10);
         pages.push((1, read_texture_page(source, 1, 1)?));
         for region in 0..3 {
@@ -82,7 +113,7 @@ impl WarpWindowPage {
             .try_into()
             .map_err(|_| io::Error::other("warp's cursor page and nine 2-D pages are required"))?;
         Ok(Self {
-            names, maps, icon, ring, cursor, marks, pages,
+            names, maps, icon, ring, cursor, marks, castle_floors, castle_floor_number, pages,
             summary: "warp internal regions 0 town/422, 1 world/410, 2 castle/622; world icon730/ring420; disc189 pages 50..58 in native slots26..34".to_owned(),
         })
     }
@@ -102,7 +133,37 @@ impl WarpWindowPage {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_member(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &WarpWindowPage,
+    member: &paf::Paf,
+    member_id: usize,
+    sequence: &mut u32,
+    position: [i16; 2],
+    visible: impl FnMut(usize) -> bool,
+    angles: &[(usize, f32)],
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    emit_member_with_uv(
+        items,
+        images,
+        source,
+        member,
+        member_id,
+        sequence,
+        position,
+        visible,
+        angles,
+        &[],
+        diagnostics,
+    )
+}
+
+/// [`emit_member`] with owner-written source `U0`/`V0` per primitive.
+#[allow(clippy::too_many_arguments)]
+fn emit_member_with_uv(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
     source: &WarpWindowPage,
@@ -112,6 +173,7 @@ fn emit_member(
     position: [i16; 2],
     mut visible: impl FnMut(usize) -> bool,
     angles: &[(usize, f32)],
+    source_uvs: &[(usize, [u16; 2])],
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
     let evaluated = member.evaluate(0.0, [0, 0]);
@@ -179,6 +241,9 @@ fn emit_member(
             bindings.len()
         ];
         single[index] = bindings[index];
+        if let Some(&(_, uv)) = source_uvs.iter().find(|(object, _)| *object == index) {
+            single[index].source_uv = Some(uv);
+        }
         if let Some(&(_, angle)) = angles.iter().find(|(object, _)| *object == index) {
             single[index].angle = Some(angle);
         }
@@ -383,6 +448,56 @@ pub fn draw_warp_name(
         asset.local_tiles.as_deref(),
         font,
         raster,
+        diagnostics,
+    )
+}
+
+/// CRadiCastleMapDisp::Init 415B50: a nonzero floor `[+0xF6]` creates
+/// CRadiCastleFloorNumberDisp, which creates CRadiCastleFloorMapDisp. The
+/// floor-change slides (0x2A2..0x2A8) are transitions and are not drawn here.
+pub fn draw_castle_floor(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &WarpWindowPage,
+    floor: i8,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    if floor == 0 {
+        return Ok(());
+    }
+    let Some(slot) = usize::try_from(i32::from(floor) + 2)
+        .ok()
+        .filter(|slot| *slot < CASTLE_FLOOR_PLANS.len())
+    else {
+        diagnostics.push(format!("[overlay.castle-floor-invalid] floor {floor}"));
+        return Ok(());
+    };
+    let mut sequence = 0x1B000;
+    if let Some(plan) = &source.castle_floors[slot] {
+        emit_member(
+            items,
+            images,
+            source,
+            plan,
+            CASTLE_FLOOR_PLANS[slot],
+            &mut sequence,
+            [0, 0],
+            |_| true,
+            &[],
+            diagnostics,
+        )?;
+    }
+    emit_member_with_uv(
+        items,
+        images,
+        source,
+        &source.castle_floor_number,
+        CASTLE_FLOOR_NUMBER,
+        &mut sequence,
+        [0, 0],
+        |_| true,
+        &[],
+        &[(0, CASTLE_FLOOR_NUMBER_UV[slot])],
         diagnostics,
     )
 }

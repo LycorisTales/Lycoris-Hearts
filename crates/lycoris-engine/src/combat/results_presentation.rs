@@ -2105,15 +2105,45 @@ impl ResultsWindowManager {
             host,
         )?;
         let old = selection;
-        let page = pressed & (pad::L2 | pad::R2) != 0;
-        if page {
-            page_selection(
-                &mut selection,
-                count,
-                visible,
-                pressed & pad::L2 == 0,
-                !active,
-            );
+        // Neither OnPush (CSelectionItemListWindowBase 3FEAD0, CDiscardItem-
+        // ListWindow 3FDC40) tests L2/R2, so a list that fits has no page.
+        // SetCursorPoints 3FF0A4/3FF0D0 binds the ICampScroll only past the
+        // visible rows; CCampCursor::Run 31F1A0/31F238 then pages on the
+        // repeat word, after Up at the top row / Down at the bottom row
+        // (31F050/31F0F8) and after OnPush.
+        let bound = count > visible;
+        let edge = bound
+            && !selection.cancel
+            && (directions & pad::UP != 0 && selection.selected == selection.first
+                || directions & pad::DOWN != 0
+                    && selection.selected + 1 == (selection.first + visible).min(count));
+        let mut turn = if bound && !edge {
+            crate::message::list_navigation::shoulder_page_bound(true, pressed, repeat)
+        } else {
+            None
+        };
+        // OnPush acts first. Only its warning Cross (an unavailable row)
+        // leaves the cursor point, hold (+470) and work flag (+D8) alone; the
+        // other Cross/Circle branches stop the window, move to End or open
+        // the caution child, so the page is not taken.
+        let mut warned = false;
+        if turn.is_some() && repeat & (pad::CIRCLE | pad::CROSS) != 0 {
+            let unavailable = count != 0
+                && if active {
+                    self.facts.inventory[selection.selected].unavailable
+                } else {
+                    self.facts.leftovers[selection.selected].unavailable
+                };
+            if repeat & pad::CIRCLE == 0 && !(!active && selection.cancel) && unavailable {
+                host.execute(ResultsCommand::Sound(ResultsSound::Warning))?;
+                warned = true;
+            } else {
+                turn = None;
+            }
+        }
+        let page = turn.is_some();
+        if let Some((next, fresh)) = turn {
+            page_selection(&mut selection, count, visible, next, !active, fresh);
         } else if selection.cancel {
             // The fixed cancel point is separate from the current page. UP
             // re-enters the final item/page, DOWN re-enters the first one.
@@ -2185,7 +2215,9 @@ impl ResultsWindowManager {
             self.discard = selection;
         }
         self.update_selection_icons(active);
-        if repeat & pad::CIRCLE != 0 {
+        if warned {
+            // This Run's OnPush already played its warning before the page.
+        } else if repeat & pad::CIRCLE != 0 {
             if active {
                 self.play(ResultsPanel::Inventory, 0x9a, sync, host)?;
                 self.selection_decision = Some(SelectionDecision::CancelInventory);
@@ -2886,15 +2918,19 @@ fn selector_key(panel: ResultsPanel) -> Option<u8> {
 fn native_i32(value: f32) -> Option<i32> {
     value.is_finite().then_some(value as i32)
 }
-/// Discard3FD030/3FD460 and generic item-list31D0B0/31D3A0. Page
-/// buttons use the newly pressed bits; these callbacks update all rows
-/// immediately and move the cursor without playing a one-row scroll.
+/// Discard 3FD030/3FD460 and the generic item-list 31D0B0/31D3A0 pagers,
+/// reached only through a bound list's ICampScroll on the repeat word. Each
+/// wrap (into or out of the discard End point, or around the inventory)
+/// needs a fresh press (Radi+54E & 100/200); a page and the end-row-first
+/// step do not. These callbacks update all rows immediately and move the
+/// cursor without playing a one-row scroll.
 fn page_selection(
     selection: &mut Selection,
     count: usize,
     visible: usize,
     next: bool,
     discard: bool,
+    fresh: bool,
 ) {
     if count == 0 {
         return;
@@ -2905,11 +2941,17 @@ fn page_selection(
         .saturating_sub(selection.first)
         .min(visible - 1);
     if selection.cancel {
+        if !fresh {
+            return;
+        }
         selection.cancel = false;
         selection.first = if next { 0 } else { final_first };
         selection.selected = if next { 0 } else { count - 1 };
     } else if next && selection.first + visible >= count {
         if selection.selected == count - 1 {
+            if !fresh {
+                return;
+            }
             if discard {
                 selection.cancel = true;
             } else {
@@ -2921,6 +2963,9 @@ fn page_selection(
         }
     } else if !next && selection.first == 0 {
         if selection.selected == 0 {
+            if !fresh {
+                return;
+            }
             if discard {
                 selection.cancel = true;
             } else {

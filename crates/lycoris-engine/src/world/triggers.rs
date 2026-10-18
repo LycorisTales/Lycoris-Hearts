@@ -171,6 +171,7 @@ fn loading_mask(world: &mut World, record: &mut TriggerRecord) -> u16 {
             2 => Some(super::loading::textures_loading(world)),
             6 => super::loading::sound_loading(world),
             9 => Some(super::loading::pafs_loading(world)),
+            10 => super::loading::schedule_list_loading(world),
             _ => None,
         };
         if let Some(busy) = busy {
@@ -422,6 +423,10 @@ mod vibration_loading_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/world/triggers/model_loading_tests.rs"]
 mod model_loading_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/triggers/schedule_list_loading_tests.rs"]
+mod schedule_list_loading_tests;
 
 #[cfg(test)]
 #[path = "../../tests/unit/world/triggers/background_rate_tests.rs"]

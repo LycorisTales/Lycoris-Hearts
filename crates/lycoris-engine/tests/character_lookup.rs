@@ -60,7 +60,7 @@ fn lookup_preserves_native_signed_and_masked_search() -> std::io::Result<()> {
     Ok(())
 }
 #[test]
-fn empty_variant_finds_gap_preserves_upper_bits_and_reports_exhaustion() -> std::io::Result<()> {
+fn empty_variant_finds_gap_preserves_upper_bits_and_masks_exhaustion() -> std::io::Result<()> {
     use lycoris_engine::character_lookup::empty_variant;
     let slots = [
         CharacterIdentity {
@@ -92,7 +92,9 @@ fn empty_variant_finds_gap_preserves_upper_bits_and_reports_exhaustion() -> std:
         empty_variant(&slots, 3042, 0x12340008, 255, |_| unreachable!())?,
         0x12340008
     );
-    assert!(empty_variant(&slots, 3042, 0, 1, |_| unreachable!()).is_err());
+    // USA2810A8 masks the exhausted candidate; mask0 keeps the exact ID.
+    assert_eq!(empty_variant(&slots, 3042, 0, 1, |_| unreachable!())?, 0);
+    assert_eq!(empty_variant(&slots, 3042, 5, 0, |_| unreachable!())?, 5);
     assert!(empty_variant(&slots, 0, 0, 255, |_| unreachable!()).is_err());
     let mut resolutions = 0;
     assert_eq!(

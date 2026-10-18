@@ -630,6 +630,13 @@ impl PlaybackRuntime {
         self.simulation.status()
     }
 
+    /// The controlled character and its camp face selector, for the window icon.
+    pub fn controlled_face(&self) -> Option<(u16, u8)> {
+        let handle = self.simulation.status_handle();
+        let status = handle.lock().unwrap_or_else(|error| error.into_inner());
+        status.controlled_face
+    }
+
     /// Small control-plane read for the game loop. Do not copy the viewer's
     /// growing diagnostic history on every input event or scheduler wake.
     pub fn game_status(&self) -> GameControlStatus {

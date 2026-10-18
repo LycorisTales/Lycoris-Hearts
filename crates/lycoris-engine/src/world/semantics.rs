@@ -1337,11 +1337,13 @@ impl World {
         if ancestors.contains(&actor) || ancestors.len() >= crate::actors::ACTOR_SLOTS {
             return Ok(None);
         }
-        let Some((placement, attachment)) = self
+        // An unparented handler's +0x90 includes its body slope (29F3A8), so
+        // a rider or node read on a tilted mount tilts with it.
+        let Some((world, attachment)) = self
             .actors
             .get(actor)
             .filter(|entry| entry.data_attached)
-            .map(|entry| (entry.placement, entry.attachment))
+            .map(|entry| (entry.world_matrix(), entry.attachment))
         else {
             return Ok(None);
         };
@@ -1387,7 +1389,7 @@ impl World {
                     None
                 }
             }
-            _ => Some(placement.matrix()),
+            _ => Some(world),
         };
         ancestors.pop();
         let Some(root) = root else {
@@ -1425,6 +1427,36 @@ impl World {
                 tree.world(node)
             }
         }))
+    }
+
+    /// The handler's vtable+60 matrix update that CCharacter::AttachParent
+    /// USA28A994 and DetachParent 28A7A4 run before reading `+0x90`: a local
+    /// written earlier in the same Run reaches the world they keep.
+    fn refresh_bone_attached_world(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+    ) -> io::Result<()> {
+        if !matches!(
+            self.actors.get(id).and_then(|entry| entry.attachment),
+            Some(Attachment::CharacterBone { transform, .. }) if !transform.keep_world || transform.resolved
+        ) {
+            return Ok(());
+        }
+        let Some(matrix) = self.position_character_matrix_with_pivot(
+            assets,
+            id,
+            NodeName::None,
+            &mut Vec::new(),
+            false,
+        )?
+        else {
+            return Ok(());
+        };
+        if let Some(entry) = self.actors.get_mut(id) {
+            entry.placement = crate::placement::Placement::from_matrix(&matrix);
+        }
+        Ok(())
     }
 
     fn query_node_transform(
@@ -2424,6 +2456,9 @@ impl World {
                     return Ok(false);
                 };
                 let bone = node_bytes(&name);
+                if flags & 1 != 0 {
+                    self.refresh_bone_attached_world(assets, id)?;
+                }
                 if let Some(entry) = self.actors.get(id) {
                     let local =
                         placement::attach_local(entry.attachment, entry.placement, flags & 1 != 0);
@@ -2494,10 +2529,37 @@ impl World {
                 }
                 Ok(true)
             }
-            Call::DetachParent { actor, .. } => {
+            Call::DetachParent { actor, flags } => {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
                 };
+                // CCharacter::DetachParent USA28A6F0: flags 6 together return
+                // at once. Bit 0 copies the handler's world matrix into its
+                // own position and rotation; without it (and without bit 1)
+                // only the parent link is cleared, so the hand-relative local
+                // transform becomes the world transform.
+                if flags & 6 == 6 {
+                    return Ok(true);
+                }
+                if flags & 3 == 1 {
+                    self.refresh_bone_attached_world(assets, id)?;
+                }
+                if flags & 3 == 0
+                    && let Some(entry) = self.actors.get_mut(id)
+                {
+                    let position = entry.local_position();
+                    let posture = entry.local_posture();
+                    entry.placement.position = position;
+                    entry.placement.posture = posture;
+                }
+                // The handler's rotation is what detach wrote; an idle
+                // rotate class must not restore the attached local yaw.
+                if flags & 2 == 0
+                    && let Some(entry) = self.actors.get_mut(id)
+                {
+                    let posture = entry.placement.posture;
+                    entry.rotate.set_chara_posture(posture);
+                }
                 self.actors.set_attachment_native(id, None)?;
                 self.event_leave_parent_changed(id, false);
                 Ok(true)
@@ -2810,10 +2872,8 @@ impl World {
                         }
                         return Ok(true);
                     }
-                    actor_semantics::RotateTarget::None => {
-                        self.apply_rotate_speed_limit(id, request.speed_limit);
-                        return Ok(true);
-                    }
+                    // The trailing RotateSpeedLimit call still applies.
+                    actor_semantics::RotateTarget::None => return Ok(true),
 
                     actor_semantics::RotateTarget::StandVector {
                         stand,
@@ -2868,7 +2928,13 @@ impl World {
                             None => return Ok(false),
                         }
                     }
-                    actor_semantics::RotateTarget::CharacterDiffer { .. } => None,
+                    actor_semantics::RotateTarget::CharacterDiffer { character } => {
+                        Some(movement::RotateCapture::Differ {
+                            character: character.0,
+                            variant: character.1,
+                            lanes: request.flags as u8 & 7,
+                        })
+                    }
                 };
                 let Some(capture) = capture else {
                     self.note_once_dynamic(
@@ -2930,7 +2996,17 @@ impl World {
                     entry.rotate.snap();
                     entry.set_local_posture(entry.rotate.current);
                 }
-                self.apply_rotate_speed_limit(id, request.speed_limit);
+                Ok(true)
+            }
+            Call::RotateSpeedLimit {
+                actor,
+                speed,
+                frames,
+            } => {
+                let Some(id) = self.resolve_ref(actor, *created) else {
+                    return Ok(false);
+                };
+                self.apply_rotate_speed_limit(id, Some((speed, frames)));
                 Ok(true)
             }
             Call::MoveVibration { actor, params, .. } => {
@@ -4360,3 +4436,7 @@ mod p10_rotation_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/world/semantics/node_query_tests.rs"]
 mod node_query_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/semantics/detach_parent_tests.rs"]
+mod detach_parent_tests;

@@ -46,7 +46,7 @@ impl World {
         self.initialize_person_records();
         self.policy.hero_loaded_at_entry = true;
 
-        self.initialize_ground_water_resources(assets)?;
+        self.load_always_data(assets)?;
         self.initialize_field_effect_resources(assets)?;
         self.hero_loading(assets)?;
         self.settle_entry_shared_models(assets)?;
@@ -84,6 +84,7 @@ impl World {
         self.reset_native_field_placement(assets)?;
         self.chara_put_manager.register();
         self.field_active = true;
+        self.hero_speed_smoke_timer = 0.0;
         self.resume_field_step3_after_attachment();
         self.battle_transition.native_reset_parameter_ready = ordinary_boot;
         self.map.visibility.set_display(0, true);
@@ -131,13 +132,43 @@ impl World {
         self.prepare_field_chara_put_manager(assets)?;
         self.initialize_person_records();
         self.policy.hero_loaded_at_entry = true;
-        self.initialize_ground_water_resources(assets)?;
+        self.load_always_data(assets)?;
         self.initialize_field_effect_resources(assets)?;
         self.hero_loading(assets)?;
         self.settle_entry_shared_models(assets)?;
         self.chara_put_manager.register();
         self.field_active = true;
+        self.hero_speed_smoke_timer = 0.0;
         self.battle_transition.native_reset_parameter_ready = ordinary_boot;
+        Ok(())
+    }
+
+    /// USA CGame::Step0 384F94 runs LoadAlwaysData2AD2B0, i.e.
+    /// LoadCharacterDatas(stOrder372630), on every field start, title
+    /// Continue included. Besides the water ripple's model2/animation1402 the
+    /// rows pin 4014 model1, whose P_smoke01 ChrGroundEffectRun295C60 emits
+    /// for the Feather Earring trail. The battle field restart queues the
+    /// same rows (battle_field_return).
+    fn load_always_data(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        self.initialize_ground_water_resources(assets)?;
+        // The resident table comes with the USA-qualified combat source.
+        if self.build != GameBuild::Usa || !assets.character_file_source_owned() {
+            return Ok(());
+        }
+        let Some(tables) = assets.prepare_battle_tables()? else {
+            return Ok(());
+        };
+        for row in &tables.permanent_character_orders {
+            self.admit_character_order(
+                assets,
+                crate::combat::runtime::CharacterLoadOrder {
+                    character: row[0],
+                    model: row[1],
+                    animation: row[2],
+                    action: row[3],
+                },
+            )?;
+        }
         Ok(())
     }
 

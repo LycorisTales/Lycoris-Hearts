@@ -147,6 +147,7 @@ fn actual_usa_party_cards_apply_native_wide_aliases_and_keep_base_members() -> i
         skill: 1,
         skill_rank: 1,
         skill_known: true,
+        face_variant: 0,
     });
 
     let mut confirm = party_card(law::PARTY_SELECT_CONFIRM_VARIANT, "party drop ask window");

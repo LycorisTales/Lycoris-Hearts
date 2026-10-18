@@ -396,6 +396,25 @@ impl MapCamp {
         true
     }
 
+    /// CRadiCastleMapDisp::OnPush USA4158D0: Up/Down step the shown floor
+    /// (`+0x128`) over -2..=6, skipping 0. A fresh press wraps past either
+    /// end; a held repeat stops there. Returns whether the floor changed.
+    pub fn step_floor(&mut self, up: bool, fresh: bool) -> bool {
+        let before = self.floor;
+        let step = if up { 1 } else { -1 };
+        let mut floor = before + step;
+        if floor == 0 {
+            floor += step;
+        }
+        if floor > 6 {
+            floor = if fresh { -2 } else { 6 };
+        } else if floor < -2 {
+            floor = if fresh { 6 } else { -2 };
+        }
+        self.floor = floor;
+        floor != before
+    }
+
     pub fn shortcut_move(&mut self) {
         if let Some(home) = self.home {
             self.start_move(home, crate::message::warp::SHOULDER_MOVE_FRAMES);

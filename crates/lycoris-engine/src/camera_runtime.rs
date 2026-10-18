@@ -120,6 +120,10 @@ fn unsupported(message: impl Into<String>) -> io::Error {
 // The look-at basis
 // ---------------------------------------------------------------------------
 
+/// `CTargetObject::MakeMatrix` USA 269910 hands its `+0x214` roll unchanged to
+/// `CMatrix::MakeLookAtMatrix` USA 1E8980, which post-multiplies the unrolled
+/// basis by `[[c, s], [-s, c]]` from `precious_sincosf` (1E8AF0..1E8B24):
+/// `right' = c*right - s*down`, `down' = s*right + c*down`.
 pub fn look_at_world(eye: [f32; 3], target: [f32; 3], roll: f32) -> io::Result<MatrixRows> {
     let direction = subtract(target, eye);
     if !length3(direction).is_finite() || length3(direction) == 0.0 {
@@ -138,19 +142,10 @@ pub fn look_at_world(eye: [f32; 3], target: [f32; 3], roll: f32) -> io::Result<M
     let (right, down) = if roll == 0.0 {
         (right, down)
     } else {
-        let sine = roll.sin();
-        let cosine = roll.cos();
+        let [cosine, sine] = crate::head_look::precious_sincos(roll)?;
         (
-            [
-                cosine * right[0] + sine * down[0],
-                cosine * right[1] + sine * down[1],
-                cosine * right[2] + sine * down[2],
-            ],
-            [
-                cosine * down[0] - sine * right[0],
-                cosine * down[1] - sine * right[1],
-                cosine * down[2] - sine * right[2],
-            ],
+            std::array::from_fn(|i| cosine * right[i] - sine * down[i]),
+            std::array::from_fn(|i| sine * right[i] + cosine * down[i]),
         )
     };
     Ok([

@@ -112,11 +112,33 @@ fn owned_view_retains_first_row_and_waits_for_authored_scroll() -> io::Result<()
     );
     window.input_with_pad(WindowInput::Up, 0x10);
     assert_eq!((window.owned_cursor, window.owned_first), (11, 4));
-    window.input(WindowInput::NextTab);
-    assert_eq!(
-        window.owned_cursor, 11,
-        "native guard ignores shoulders on a long list"
+    // A long list pages through CCampCursor's ICampScroll: the end page's
+    // last row wraps on a fresh R2, and L2 from the top reaches the end.
+    assert_eq!(window.input_with_pad(WindowInput::NextTab, 0x200), Some(0));
+    assert_eq!((window.owned_cursor, window.owned_first), (0, 0));
+    window.input(WindowInput::PreviousTab);
+    assert_eq!((window.owned_cursor, window.owned_first), (11, 4));
+    window.input(WindowInput::PreviousTab);
+    assert_eq!((window.owned_cursor, window.owned_first), (7, 0));
+    // The ICampScroll pages on the repeat word, so a held L2 keeps paging
+    // (USA31F1A0), but only a fresh press wraps (31D460).
+    let held = (0, crate::pad::L2);
+    assert_eq!(window.input_with_pads(None, held), vec![0]);
+    assert_eq!((window.owned_cursor, window.owned_first), (0, 0));
+    assert!(window.input_with_pads(None, held).is_empty());
+    assert_eq!((window.owned_cursor, window.owned_first), (0, 0));
+    // A same-Run Cross on an unreleasable row only warns (3961CC), and the
+    // bound list still pages after it.
+    window.owned[0].releasable = false;
+    let both = (
+        crate::pad::CROSS | crate::pad::R2,
+        crate::pad::CROSS | crate::pad::R2,
     );
+    assert_eq!(
+        window.input_with_pads(Some(WindowInput::Confirm), both),
+        vec![3, 0]
+    );
+    assert_eq!((window.owned_cursor, window.owned_first), (4, 4));
     Ok(())
 }
 

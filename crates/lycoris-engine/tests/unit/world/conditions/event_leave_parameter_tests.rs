@@ -199,3 +199,28 @@ fn field_getter65_resolves_script_defaults_and_preserves_other_gaps() {
         Some(BaseResult::compared(0x80, 1, 0))
     );
 }
+
+#[test]
+fn a_scene_save_hide_keeps_characters_present() -> std::io::Result<()> {
+    // white_save_flag: Command11's hide must not end the land-event script
+    // (CheckCondition_14 reads the character flag, not the handler flag).
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let crate::actors::CreateOutcome::Created(id) = world.actors.create(1, 0, None, 0)? else {
+        return Err(std::io::Error::other("actor not created"));
+    };
+    world.actors.get_mut(id).unwrap().data_attached = true;
+    let mut saved = [true; crate::actors::ACTOR_SLOTS];
+    saved[usize::from(id.index)] = false;
+    world.script_environment.character_hidden = Some(saved);
+    world.actors.get_mut(id).unwrap().render.no_render = true;
+    assert_eq!(
+        character_present(&mut world, 1),
+        Some(BaseResult::returned(true))
+    );
+    world.script_environment.character_hidden = None;
+    assert_eq!(
+        character_present(&mut world, 1),
+        Some(BaseResult::returned(false))
+    );
+    Ok(())
+}

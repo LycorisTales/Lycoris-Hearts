@@ -47,6 +47,7 @@ mod background_nodes;
 mod bgm_work;
 mod combat_sound;
 mod combat_source;
+pub mod condition_census;
 #[cfg(feature = "step2-debug")]
 mod debug_tools;
 #[cfg(test)]
@@ -4387,6 +4388,7 @@ impl EventAssets for SourceAssets {
                     ground_effect: block[0x08] & 0x10 != 0,
                     ground_sound_flags: block[0x0B],
                     option_class: block[0x09] & 0x10 != 0,
+                    body_slope: block[0x09] & 0x40 != 0,
                     weight_index: ((u16::from_le_bytes([block[0x0A], block[0x0B]]) >> 6) & 15)
                         as u8,
                     effect_root_sync: block[0x0A] & 0x10 != 0,
@@ -5862,6 +5864,17 @@ impl EventAssets for SourceAssets {
             b: hit.b,
             cross: hit.cross,
         }))
+    }
+
+    fn landscape_group_id(&mut self, map: u32, group: u8) -> io::Result<Option<u8>> {
+        let Some(cache) = self.landscape(map)? else {
+            return Ok(None);
+        };
+        let landscape = rlf::parse(&cache.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;
+        Ok(landscape
+            .groups
+            .get(usize::from(group))
+            .map(|record| record.id))
     }
 
     fn ground_cross_line(
