@@ -5,7 +5,7 @@
 // https://github.com/jpd002/Play-/tree/83700b2c31e593bc94e845b4b31b797be84dda59
 // Source/gs/GsPixelFormats.cpp: STORAGEPSMCT32/16/16S/PSMT8/4 tables.
 // Source/gs/GsPixelFormats.h: CPixelIndexor::BuildPageOffsetTable specializations.
-// See THIRD_PARTY_LICENSES.txt for the upstream copyright and license terms.
+// See THIRD_PARTY_LICENSES.md for the upstream copyright and license terms.
 //
 // Upstream builds page offsets at runtime. Here the same column calculations
 // run at compile time and keep small block/column lookups in the decode path.

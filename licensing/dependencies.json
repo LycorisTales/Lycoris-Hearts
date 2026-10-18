@@ -2,7 +2,7 @@
   "schema": 1,
   "target": "x86_64-pc-windows-msvc",
   "scope": "locked workspace default-feature graph, including build and development dependencies",
-  "cargo_lock_sha256": "085dc0c69c7b186eed2fda9a0fb07b4de4bad70908438e834a9a1e7e0a4d37f1",
+  "cargo_lock_sha256": "ee1fa3e1b7025880e9356761e76b7481917c2c2c83ff3207f2548d4eed9b0616",
   "packages": [
     {
       "name": "ab_glyph",
@@ -2500,6 +2500,26 @@
       ]
     },
     {
+      "name": "rapidhash",
+      "version": "4.5.1",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/hoxxep/rapidhash",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "d902d7d4433c080907f2a6d9ddffdf9845c1d20e246fe007129dd6e30f5a0aed",
+          "text_id": "d902d7d4433c080907f2a6d9ddffdf9845c1d20e246fe007129dd6e30f5a0aed"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "d7bb236e93b1117d195ecb28fd823cf5a19d25ddc9417bf1f346ac26b7e13d79",
+          "text_id": "d7bb236e93b1117d195ecb28fd823cf5a19d25ddc9417bf1f346ac26b7e13d79"
+        }
+      ]
+    },
+    {
       "name": "raw-window-handle",
       "version": "0.6.2",
       "declared_license": "MIT OR Apache-2.0 OR Zlib",
@@ -2600,6 +2620,26 @@
         {
           "source": "LICENSE-MIT",
           "sha256": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652",
+          "text_id": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "rustversion",
+      "version": "1.0.23",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/dtolnay/rustversion",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "text_id": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
           "text_id": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ]
@@ -3757,7 +3797,7 @@
     },
     {
       "name": "windows-sys",
-      "version": "0.59.0",
+      "version": "0.60.2",
       "declared_license": "MIT OR Apache-2.0",
       "selected_license": null,
       "repository": "https://github.com/microsoft/windows-rs",
@@ -3777,7 +3817,7 @@
     },
     {
       "name": "windows-sys",
-      "version": "0.60.2",
+      "version": "0.61.2",
       "declared_license": "MIT OR Apache-2.0",
       "selected_license": null,
       "repository": "https://github.com/microsoft/windows-rs",
@@ -4185,8 +4225,8 @@
     },
     {
       "source": "vendor/wgpu-hal-30.0.1/PATCHES.md",
-      "sha256": "cfcff3b292b44f88966b898dd5f61cf417437b4bb3006acc80360d4584438c8e",
-      "text_id": "cfcff3b292b44f88966b898dd5f61cf417437b4bb3006acc80360d4584438c8e"
+      "sha256": "2059d26f30653a217d60c565799403cfeb0772bc52a460217dc5589c4aad8fc4",
+      "text_id": "2059d26f30653a217d60c565799403cfeb0772bc52a460217dc5589c4aad8fc4"
     }
   ],
   "rust_standard_library": {
