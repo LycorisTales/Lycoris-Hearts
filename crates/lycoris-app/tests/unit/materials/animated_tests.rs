@@ -21,6 +21,8 @@ fn posed_rgba_rebuilds_from_source_even_when_authored_alpha_is_zero() -> io::Res
     let parsed = physique::parse_rgba(&segment, physique::ModifierLimits::default())?;
     let tint = RgbaTint {
         mesh_segment: 0,
+        owner_tree_offset: 0,
+        owner_node: 0,
         initial: parsed.initial,
         selection: parsed.selection,
     };

@@ -57,6 +57,8 @@ pub struct ParticleFrame {
     pub slot: usize,
     pub emitter: Matrix,
     pub engine: Option<Matrix>,
+    /// This Run's world matrix of the slot's volume-11 polygon object.
+    pub mesh: Option<Matrix>,
     pub writes: Vec<ParticleWrite>,
 }
 
@@ -226,6 +228,9 @@ impl World {
 
             self.particles
                 .set_live_frame(emitter, frame.emitter, frame.engine);
+            if let Some(mesh) = frame.mesh {
+                self.particles.set_mesh_frame(emitter, mesh);
+            }
             for write in frame.writes {
                 if write.apply_to(&mut self.particles, emitter)
                     && matches!(write, ParticleWrite::Scalar { id: 91..=94, .. })

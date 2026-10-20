@@ -76,6 +76,7 @@ pub mod camp_status_lists;
 pub mod camp_window_status;
 pub mod card_cursor_layout;
 pub mod chara_put_groups;
+mod character_halt;
 pub mod clock;
 mod conditions;
 #[cfg(feature = "step2-debug")]
@@ -971,6 +972,11 @@ pub trait EventAssets {
 
     fn party_name_sort(&mut self, character: u16) -> io::Result<Option<u16>> {
         let _ = character;
+        Ok(None)
+    }
+
+    /// OtherData 1 member 9: one u16 sort key per item number.
+    fn camp_item_sort_keys(&mut self) -> io::Result<Option<Arc<[u16]>>> {
         Ok(None)
     }
 
@@ -2928,6 +2934,10 @@ pub struct World {
     pub application: application::ApplicationTasks,
     pub game_mode: game_mode::GameMode,
     pub(crate) camp_cursor_layout: Option<Arc<camp_cursor_layout::CampCursorLayout>>,
+    /// OtherData 1 member 9 (CCampOtherData::GetItemSortData 31BC30), the
+    /// per-item u16 key the Items list's Select sort orders by. Immutable
+    /// source data, admitted with the camp's PAF5 geometry.
+    pub(crate) camp_item_sort_keys: Option<Arc<[u16]>>,
     pub(crate) card_cursor_layout: Option<Arc<card_cursor_layout::CardCursorLayout>>,
     /// Immutable source Tec costs keyed by (character, style, weapon class),
     /// filled by the Session's asset owner before the camp mode Run.
@@ -3341,6 +3351,7 @@ impl World {
             game_mode: game_mode::GameMode::default(),
             camp_technique_costs: std::collections::BTreeMap::new(),
             camp_cursor_layout: None,
+            camp_item_sort_keys: None,
             card_cursor_layout: None,
             camp_technique_selectors: std::collections::BTreeMap::new(),
             camp_hero_skill_requirements: None,
@@ -7586,6 +7597,12 @@ impl World {
         script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<()> {
         let slot = usize::from(command.argument & 3);
+        // Command45/46/4B name mode 2 reads SCR_DATA+0x14 while status bit 7
+        // is set (USA 2D57F8, 2D5738, 2D5330).
+        let default_name = script_values.as_ref().and_then(|values| {
+            let defaults = values.character_context().0;
+            (defaults.status & 0x80 != 0).then_some(defaults.object_name)
+        });
         match command.opcode {
             0x41 => {
                 if self.persons.initialized {
@@ -7657,7 +7674,7 @@ impl World {
                 self.executed();
             }
             0x4d => {
-                self.background_auto_rate(command)?;
+                self.background_auto_rate(assets, command, default_name)?;
             }
             0x48 => {
                 let request = background::command_48(command)?;
@@ -7675,17 +7692,17 @@ impl World {
                 self.executed();
             }
             0x45 => {
-                if !self.background_object_animation(assets, command)? {
+                if !self.background_object_animation(assets, command, default_name)? {
                     self.background_play_animation(command);
                 }
             }
             0x46 => {
-                if !self.background_object_animation(assets, command)? {
+                if !self.background_object_animation(assets, command, default_name)? {
                     self.background_stop_animation(command);
                 }
             }
             0x4b => {
-                self.background_object_animation(assets, command)?;
+                self.background_object_animation(assets, command, default_name)?;
             }
             0x4f => {
                 use map_display::{Config, Target};
@@ -7866,25 +7883,23 @@ impl World {
         Ok(())
     }
 
+    /// Mode 1 names the object inline. Mode 2 names the calling script's
+    /// default object (SCR_DATA+0x14, e.g. a house door the map script set);
+    /// with that name cleared it passes null, the background-wide path mode 0
+    /// takes, and carries no name words either way.
     fn background_object_animation(
         &mut self,
         assets: &mut dyn EventAssets,
         command: &DecodedCommand,
+        default_name: Option<[u8; 16]>,
     ) -> io::Result<bool> {
         let mode = if command.opcode == 0x45 {
             (command.argument >> 3) & 3
         } else {
             command.argument & 3
         };
-        if mode == 2 {
-            if command.opcode == 0x4b {
-                self.note_once("session.background.speed_default_name","opcode 0x4b requires the interpreter script state default object; no name is fabricated".into(),Some(0x4b));
-                self.diagnosed();
-                return Ok(true);
-            }
-            return Ok(false);
-        }
-        if mode != 1 {
+        let default_name = default_name.filter(|_| mode == 2);
+        if mode != 1 && default_name.is_none() {
             if command.opcode == 0x4b {
                 let value = command
                     .operands
@@ -7897,15 +7912,20 @@ impl World {
             return Ok(false);
         }
         let mut next = usize::from(command.opcode == 0x45);
-        let mut name = [0; 16];
-        for chunk in name.as_chunks_mut::<4>().0 {
-            let value = command
-                .operands
-                .get(next)
-                .ok_or_else(|| io::Error::other("map animation inline name truncated"))?;
-            *chunk = value.to_le_bytes();
-            next += 1;
-        }
+        let name = if let Some(name) = default_name {
+            name
+        } else {
+            let mut name = [0; 16];
+            for chunk in name.as_chunks_mut::<4>().0 {
+                let value = command
+                    .operands
+                    .get(next)
+                    .ok_or_else(|| io::Error::other("map animation inline name truncated"))?;
+                *chunk = value.to_le_bytes();
+                next += 1;
+            }
+            name
+        };
         let Some(map) = self.map.data_map() else {
             self.executed();
             return Ok(true);
@@ -8028,13 +8048,12 @@ impl World {
     fn background_play_animation(&mut self, command: &DecodedCommand) {
         let name_mode = (command.argument >> 3) & 3;
         let mut next = 1usize;
+        // Mode 2 only reaches here with the default name cleared: null name.
         let named = match name_mode {
             1 => {
                 next += 4;
                 true
             }
-
-            2 => true,
             _ => false,
         };
         let operand = |index: usize| command.operands.get(index).copied();
@@ -8051,7 +8070,7 @@ impl World {
         if named {
             self.note_once(
                 "session.background.play_animation_named",
-                format!("opcode 0x45 name mode {name_mode} needs script state+0x14; the interpreter default-name buffer is not exposed, so no named play is fabricated"),
+                format!("opcode 0x45 name mode {name_mode} reached the background-wide path; named plays belong to the map object controller"),
                 Some(0x45),
             );
             self.diagnosed();
@@ -8074,11 +8093,12 @@ impl World {
     }
 
     fn background_stop_animation(&mut self, command: &DecodedCommand) {
+        // Mode 2 only reaches here with the default name cleared: null name.
         let name_mode = command.argument & 3;
-        if name_mode == 1 || name_mode == 2 {
+        if name_mode == 1 {
             self.note_once(
                 "session.background.stop_animation_named",
-                format!("opcode 0x46 name mode {name_mode} needs script state+0x14; the interpreter default-name buffer is not exposed, so no named stop is fabricated"),
+                format!("opcode 0x46 name mode {name_mode} reached the background-wide path; named stops belong to the map object controller"),
                 Some(0x46),
             );
             self.diagnosed();
@@ -8137,19 +8157,36 @@ impl World {
         Ok(())
     }
 
-    fn background_auto_rate(&mut self, command: &DecodedCommand) -> io::Result<()> {
+    fn background_auto_rate(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        command: &DecodedCommand,
+        default_name: Option<[u8; 16]>,
+    ) -> io::Result<()> {
         let request = background::command_4d(command)?;
-        if request.name_mode == 1 || request.name_mode == 2 {
-            self.note_once(
-                "session.background.auto_rate_named",
-                "opcode 0x4d names one background node (argument bits 1-2); the by-name walk selects single renderer objects and this session holds one colour rate for the whole displayed map, so the call is recorded and no rate is written"
-                    .to_owned(),
-                Some(0x4d),
-            );
-            self.diagnosed();
-            return Ok(());
+        // Command_4d 2D4D6C..2D4DBC: mode 1 names the inline words, mode 2
+        // SCR_DATA+0x14 while status bit 7 is set. Otherwise the name is NULL
+        // and each by-name overload walks the whole handler, which is the
+        // background-wide colour rate below.
+        let name = match request.name_mode {
+            1 => request.name,
+            2 => default_name,
+            _ => None,
+        };
+        if let Some(name) = name {
+            return self.background_named_auto_rate(assets, command, &request, name);
         }
         if request.unowned_elements != 0 {
+            if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
+                let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                    "CB05",
+                    "background non-color auto-rate element",
+                    self.tick,
+                );
+                fault.opcode = Some(command.opcode);
+                fault.offset = Some(command.offset);
+                return Err(fault.into_error());
+            }
             self.note_once(
                 "session.background.auto_rate_elements_unowned",
                 "opcode 0x4d also selected the transparency, scale, palette-morph or visibility element; each ends in a store this session does not own, so those elements are recorded and only the colour rate is played"
@@ -8174,6 +8211,148 @@ impl World {
             arm.from,
             arm.to,
         );
+        self.executed();
+        Ok(())
+    }
+
+    /// Command_4d's by-name overloads on the background CAutoRateManager
+    /// (gpBackGround+0x14EC) over the map scene handler (gpBackGround+0x0C):
+    /// PlayColorRateAnim 26FB40, PlayTransparentAnim 270380, PlayScaleAnim
+    /// 26F3E0 and PlayVisibilityAnim 26ED10 match the name prefix (bit 26
+    /// inverts it), recurse into children under bit 25 and play one record
+    /// per renderer object through the One overloads (26F5D0, 26FD40,
+    /// 26EF10, 26E8D0). Those records sit on the map display's per-object
+    /// rates, the same manager MapObjectDispCollisionProc plays its
+    /// transparency on.
+    fn background_named_auto_rate(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        command: &DecodedCommand,
+        request: &background::BackgroundAutoRateRequest,
+        name: [u8; 16],
+    ) -> io::Result<()> {
+        use crate::commands::actor_requests::AutoRateChannel;
+        if request.stop {
+            self.note_once(
+                "session.background.auto_rate_named_stop",
+                "opcode 0x4d stop arm (2D50B8) passes no name: StopAnimElement(kind, mask, NULL) stops the kind on every background object; the named stop is recorded and nothing is stopped"
+                    .to_owned(),
+                Some(0x4d),
+            );
+            self.diagnosed();
+            return Ok(());
+        }
+        // A detached background leaves the handler NULL and every overload
+        // returns -1 before its walk.
+        let Some(map) = self.map.data_map() else {
+            self.executed();
+            return Ok(());
+        };
+        let Some(pack) = assets.map_display_pack(map)? else {
+            let mut fault = crate::accuracy::UnsupportedBehavior::new(
+                "IN01",
+                "background auto-rate handler layout unavailable",
+                self.tick,
+            );
+            fault.opcode = Some(command.opcode);
+            fault.offset = Some(command.offset);
+            self.accuracy_limitation(fault, "record the named background rate without a write")?;
+            self.diagnosed();
+            return Ok(());
+        };
+        let layout = &pack.auto_rate;
+        let mut gap = None;
+        let mut select = |flags: u32, channel: AutoRateChannel| -> Vec<usize> {
+            let selected = match channel {
+                AutoRateChannel::Visibility => layout.select_visibility(name, flags),
+                _ => layout.select_for(name, flags, channel),
+            };
+            match selected {
+                Ok(nodes) => nodes
+                    .into_iter()
+                    .map(|node| node as usize)
+                    .filter(|&node| {
+                        // Type 10's One target is its particle engine's
+                        // renderer (+0x3E4), which the map particle draw owns.
+                        let particle = layout.nodes[node].node_type == 10;
+                        if particle {
+                            gap.get_or_insert("background auto-rate particle-engine object");
+                        }
+                        !particle
+                    })
+                    .collect(),
+                Err(_) => {
+                    gap.get_or_insert("background auto-rate node lacks a qualified renderer");
+                    Vec::new()
+                }
+            }
+        };
+        let colour = request
+            .colour
+            .map(|arm| (arm, select(arm.flags, AutoRateChannel::ColorRate)));
+        let transparency = request
+            .transparency
+            .map(|arm| (arm, select(arm.flags, AutoRateChannel::Transparent)));
+        let scale = request
+            .scale
+            .map(|arm| (arm, select(arm.flags, AutoRateChannel::Scale)));
+        let visibility = request
+            .visibility
+            .map(|arm| (arm, select(arm.flags, AutoRateChannel::Visibility)));
+        if let Some(form) = gap {
+            let mut fault = crate::accuracy::UnsupportedBehavior::new("CB05", form, self.tick);
+            fault.opcode = Some(command.opcode);
+            fault.offset = Some(command.offset);
+            self.accuracy_limitation(fault, "play the named rate on the qualified objects only")?;
+            self.diagnosed();
+        }
+        if request.palette_morph.is_some() {
+            self.note_once(
+                "session.background.auto_rate_named_palette_unowned",
+                "opcode 0x4d named palette morph (PlayPaletteMorphAnim 26E6C0) ends in the background objects' palette textures, which this session does not own; that element is recorded and not played"
+                    .to_owned(),
+                Some(0x4d),
+            );
+            self.diagnosed();
+        }
+        self.map.object_display.attach(Arc::clone(&pack));
+        let duration = request.duration;
+        let rates = &mut self.map.object_display.rates;
+        // Native order: colour, transparency, scale, palette morph, visibility.
+        if let Some((arm, nodes)) = colour {
+            for node in nodes {
+                if let Some(rate) = rates.get_mut(node) {
+                    rate.play_colour_rate(arm.flags, arm.index, duration, arm.from, arm.to);
+                }
+            }
+        }
+        if let Some((arm, nodes)) = transparency {
+            for node in nodes {
+                if let Some(rate) = rates.get_mut(node) {
+                    rate.play_transparency(arm.flags, arm.index, duration, Some(arm.from), arm.to);
+                }
+            }
+        }
+        if let Some((arm, nodes)) = scale {
+            for node in nodes {
+                if let Some(rate) = rates.get_mut(node) {
+                    rate.play_scale_nodes(&[node as u32], arm.flags, duration, arm.from, arm.to);
+                }
+            }
+        }
+        if let Some((arm, nodes)) = visibility {
+            for node in nodes {
+                if let Some(rate) = rates.get_mut(node) {
+                    rate.play_visibility(
+                        arm.flags,
+                        &[node as u32],
+                        duration,
+                        Some(arm.from),
+                        arm.to,
+                    );
+                }
+            }
+        }
         self.executed();
         Ok(())
     }
@@ -10937,6 +11116,8 @@ impl World {
         self.messages
             .windows
             .set_friend_dictionary_rows(&dictionary_rows);
+        let personal_names = self.live_personal_names();
+        self.messages.windows.set_personal_names(personal_names);
         self.messages
             .windows
             .set_session(&party, money, displayed_map);
@@ -12018,6 +12199,7 @@ impl World {
         self.run_obi(sync);
 
         self.run_bustup_anchors(assets)?;
+        self.fold_bustup_children(assets)?;
         self.run_bustup(sync);
         // Every other window process runs in the same place and for the same
         // reason as the obi: the console runs each as its own task, this port
@@ -13843,6 +14025,7 @@ impl World {
             usize,
             crate::particles::Matrix,
             Option<crate::particles::Matrix>,
+            Option<crate::particles::Matrix>,
         )> = Vec::with_capacity(owner.emitters.len());
         if let Some(pack) = owner.pack.as_ref() {
             owner.drives.clear();
@@ -13863,7 +14046,16 @@ impl World {
                 } else {
                     Some(node.engine_matrix)
                 };
-                frames.push((emitter, live, engine));
+                // Emit 1FA828 refreshes the volume-11 object's own matrix.
+                let mesh = node
+                    .mesh
+                    .as_ref()
+                    .and_then(|mesh| mesh.object)
+                    .filter(|object| object.node < skeleton.nodes())
+                    .map(|object| {
+                        crate::particles::math::transpose(&skeleton.render_world(object.node))
+                    });
+                frames.push((emitter, live, engine, mesh));
 
                 let mut drive = EmitterDrive::default();
                 for (track, bound) in owner.track_nodes.iter().enumerate() {
@@ -13897,8 +14089,11 @@ impl World {
                 }
             }
         }
-        for (emitter, live, engine) in frames {
+        for (emitter, live, engine, mesh) in frames {
             self.particles.set_live_frame(emitter, live, engine);
+            if let Some(mesh) = mesh {
+                self.particles.set_mesh_frame(emitter, mesh);
+            }
         }
         for (emitter, write) in parameter_writes {
             let _ = write.apply_to(&mut self.particles, emitter);

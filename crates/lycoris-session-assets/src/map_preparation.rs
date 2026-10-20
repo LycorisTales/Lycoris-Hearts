@@ -823,7 +823,8 @@ impl PreparedMapBundle {
                     .nodes
                     .iter()
                     .map(|n| n.children.capacity() * size_of::<usize>())
-                    .sum::<usize>();
+                    .sum::<usize>()
+                + pack.auto_rate.retained_bytes();
         }
         for pack in self.map_object_animations.values().flatten() {
             bytes += size_of_val(pack.as_ref())

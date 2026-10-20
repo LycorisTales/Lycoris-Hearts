@@ -2975,6 +2975,7 @@ impl Picture {
                     object_registration: snapshot.map.object_registration,
                     renderer_constructor_flags_59d: snapshot.map.renderer_constructor_flags_59d,
                     object_alphas: snapshot.map.object_display.clone(),
+                    object_rates: snapshot.map.object_rates.clone(),
                     lights,
                     animation_frame,
                     pose,

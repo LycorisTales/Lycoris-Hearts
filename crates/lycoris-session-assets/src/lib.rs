@@ -956,6 +956,7 @@ pub struct SourceAssets {
     /// OtherData 7/member 1: one little-endian name-sort halfword per
     /// character id, likewise cached including absence.
     party_name_sort: Option<Option<Arc<[u16]>>>,
+    camp_item_sort_keys: Option<Option<Arc<[u16]>>>,
     /// One map's slot-5 landscape, decoded at most once each.
     map_exits: BTreeMap<u32, Vec<lycoris_engine::field_transition::ExitRecord>>,
     landscapes: BTreeMap<u32, Option<LandscapeCache>>,
@@ -1762,6 +1763,30 @@ impl SourceAssets {
             .cloned())
     }
 
+    fn load_camp_item_sort_keys(&mut self) -> io::Result<Option<Arc<[u16]>>> {
+        if self.camp_item_sort_keys.is_none() {
+            let parsed = self.other_data_member(1, 9)?.map(|bytes| {
+                bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|word| u16::from_le_bytes([word[0], word[1]]))
+                    .collect::<Arc<[u16]>>()
+            });
+            if parsed.as_ref().is_some_and(|keys| keys.is_empty()) {
+                return Err(invalid(
+                    "OtherData 1/member 9 item sort table is empty".into(),
+                ));
+            }
+            self.camp_item_sort_keys = Some(parsed);
+        }
+        Ok(self
+            .camp_item_sort_keys
+            .as_ref()
+            .and_then(Option::as_ref)
+            .cloned())
+    }
+
     /// A provider over an already-opened source.
     pub fn new(source: Box<dyn AssetSource>, build: GameBuild) -> io::Result<Self> {
         Self::new_with_parsed_clip_budget(source, build, PARSED_CLIP_CACHE_BYTES)
@@ -1825,6 +1850,7 @@ impl SourceAssets {
             party_experience_thresholds: None,
             experience_growth: None,
             party_name_sort: None,
+            camp_item_sort_keys: None,
             map_exits: BTreeMap::new(),
             landscapes: BTreeMap::new(),
             map_ground: BTreeMap::new(),
@@ -2717,8 +2743,21 @@ impl SourceAssets {
             .map(|entry| entry.value)
             .collect::<Vec<_>>();
 
+        // An event admitted during play is started by a script Run, so whatever
+        // this prepares is a synchronous stall of that Run. Its characters are
+        // loaded by the script straight away (Command 0x20 in the same Run), so
+        // they are prepared here. Its maps are only the targets of map changes
+        // it may make: the Journey pig's script names all fourteen warp
+        // destinations, about 220 ms on its first open. USA reads a map from
+        // disc when it changes to it, behind the change's fade, and every map
+        // lookup here loads on demand, so maps are left to the change itself.
+        // The pre-session prewarm (`prewarm`) still prepares an event's maps.
+        let characters = lycoris_engine::session::Dependencies {
+            characters: prepared.dependencies.characters.clone(),
+            ..Default::default()
+        };
         self.prewarm_with_map_reader(
-            &prepared.dependencies,
+            &characters,
             || false,
             lycoris_assets::map_archive::PreparedMapArchive::load_in_session,
         )?;
@@ -3483,6 +3522,10 @@ impl EventAssets for SourceAssets {
             return Ok(None);
         };
         Ok(table.get(usize::from(character)).copied())
+    }
+
+    fn camp_item_sort_keys(&mut self) -> io::Result<Option<Arc<[u16]>>> {
+        self.load_camp_item_sort_keys()
     }
 
     fn prepare_map_load(&mut self, map: u32) -> io::Result<bool> {

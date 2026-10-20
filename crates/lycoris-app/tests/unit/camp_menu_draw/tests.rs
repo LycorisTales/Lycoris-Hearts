@@ -447,3 +447,21 @@ fn actual_usa_top_menu_rows_are_source_backed_and_selection_changes_picture() ->
     assert_ne!(second.0, third.0, "PAF34 exit must change actual quads");
     Ok(())
 }
+
+// PlayUseEffect's CCampPlayPafAnim windows (456/458) leave bit 27 to the camp
+// window seed like OrderGet (460) and Warning (758); without it the 16:9
+// sparkle stayed at its unsqueezed X, past the screen edge.
+#[test]
+fn use_effect_windows_take_the_camp_window_wide_seed() {
+    for id in [456, 458, 460, 758, 370, 2, 350, 20, 30] {
+        assert_ne!(
+            super::camp_window_seed(id) & paf::ATTRIBUTE_WIDE_SCALE,
+            0,
+            "member {id}"
+        );
+    }
+    for id in [450, 250, 31] {
+        assert_eq!(super::camp_window_seed(id) & paf::ATTRIBUTE_WIDE_SCALE, 0);
+    }
+    assert_ne!(super::camp_window_seed(456) & paf::ATTRIBUTE_HIDDEN, 0);
+}

@@ -9,6 +9,11 @@ use std::io;
 /// must pass before translating anything.
 pub const UV_SHIFT_SHADER: i64 = 48;
 
+/// The `_$Vu1ScreenUVShader` selector: add-shader table entry 0x488 + 40 =
+/// 0x4B0 is `b 0x416`, which projects each vertex's clip position into ST
+/// through `CFilterTexture`'s clip-to-UV pair (VU quads 38/39).
+pub const SCREEN_UV_SHADER: i64 = 40;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShiftPair {
     First,
@@ -160,6 +165,26 @@ pub fn record_shift_pair(data: &[u8], record_offset: usize) -> io::Result<Option
         .into_iter()
         .flatten()
         .next())
+}
+
+/// Whether the record's add-shader chain runs `_$Vu1ScreenUVShader`. The
+/// chain is quad 5 xyzw in dispatch order (USA VU1 slots 0x4F2..0x508), ended
+/// by a zero selector, exactly as [`record_shift_pairs`] walks it.
+pub fn record_uses_screen_uv(data: &[u8], record_offset: usize) -> io::Result<bool> {
+    let Some((offset, _, _)) = header_packet(data, record_offset)? else {
+        return Ok(false);
+    };
+    let Some(header) = lycoris_formats::vif::unpack(data, offset)? else {
+        return Ok(false);
+    };
+    for lane in 0..header.components.min(4) {
+        match header.integer(5, lane)? {
+            0 => break,
+            SCREEN_UV_SHADER => return Ok(true),
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 /// USA VU1 slots 0x4F2..0x508 dispatch quad 5 xyzw in order, paired

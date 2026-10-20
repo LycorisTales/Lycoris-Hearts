@@ -1067,7 +1067,15 @@ impl CampStyleWindow {
                 .position(|id| *id == self.warp_point)
                 .and_then(|index| u8::try_from(index).ok());
             self.warp_table_index = default.map_or(-1, |index| index as i8);
-            self.warp_ring_active = false;
+            // CRadiMapDispBase::Init 3A8410 runs SetSpriteStatus before
+            // SetCursorPoints (3A8444). SetSpriteStatus (3A6CBC..3A6DEC)
+            // clears the free cursor's hold, builds the ring at the current
+            // point's icon with no sound call and places the cursor there, so
+            // SetCursorPoints' SetMove(current, 0) settles it. Work then finds
+            // the ring already built: opening the map makes no snap sound.
+            // A current point SetCursorPoints does not add loses the ring on
+            // the first Work, silently, as the hover branch below does.
+            self.warp_ring_active = default.is_some();
 
             self.warp_cursor_position_bits = None;
             self.warp_orbit = crate::cursor_orbit::CampOrbit::default();

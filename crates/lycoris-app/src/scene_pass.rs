@@ -251,6 +251,9 @@ const FLAG_GS_ADD_TRUNCATE: u32 = 32;
 const FLAG_GS_SUBTRACT_CEIL: u32 = 64;
 /// Node+59D bit1 supplies renderer FBA_1; the GS ORs written alpha with 128.
 const FLAG_FRAMEBUFFER_ALPHA: u32 = 256;
+// `_$Vu1ScreenUVShader` over CFilterTexture: the texel is the bucket-8
+// capture's pixel under the fragment.
+const FLAG_SCREEN_CAPTURE: u32 = 512;
 
 fn framebuffer_alpha_flag(persistence_flags: Option<u8>) -> u32 {
     // Ordinary MainLoop sets global37F130=1 at USA2B5AF0. The renderer
@@ -4707,6 +4710,35 @@ impl ScenePass {
         &self.feedback_layout
     }
 
+    /// A record names FilterTexture and the frame owner has not yet pointed
+    /// its slot at a capture.
+    pub(crate) fn filter_texture_pending(&self) -> bool {
+        self.materials.filter_texture_pending()
+    }
+
+    pub(crate) fn register_filter_texture(
+        &mut self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+    ) -> io::Result<()> {
+        self.materials.register_filter_texture(device, view)
+    }
+
+    /// Whether this frame's paint list draws a FilterTexture record, so the
+    /// bucket-8 copy is taken only for frames that read it.
+    pub(crate) fn draws_filter_texture(&self) -> bool {
+        let Some(slot) = self.materials.filter_texture_index() else {
+            return false;
+        };
+        self.clip.borrow().draws.iter().any(|&(index, _, count)| {
+            count != 0
+                && self
+                    .items
+                    .get(index)
+                    .is_some_and(|item| item.material == slot)
+        })
+    }
+
     /// Encode an ordered colour span, including the destination dependencies
     /// that cannot be represented by fixed-function Alpha blending.
     pub(crate) fn encode_colour_range(
@@ -8134,6 +8166,8 @@ fn build_plan(
     plan.tints = materials::rgba_tints(segments, diagnostics)?;
     // Local texture lists are parsed once per FPS segment, not per record.
     let mut entry_cache: BTreeMap<usize, Vec<texture::Entry<'_>>> = BTreeMap::new();
+    // Record offsets too, for the few records whose texture is FilterTexture.
+    let mut record_offset_cache: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     plan.submissions
         .try_reserve_exact(preparation.list.items.len())
         .map_err(other)?;
@@ -8297,9 +8331,39 @@ fn build_plan(
                 item.node_index, item.record_index
             ));
         }
+        // USA SearchTexture 0x269E40 resolves the FilterTexture name to
+        // CFilterTexture's own texture (gpObjectManager+0x4464, +0xA8): the
+        // frame as painted before bucket 8. `_$Vu1ScreenUVShader` (selector 40)
+        // samples it at the vertex's own projected position, so the texel is
+        // that capture's pixel under the fragment.
+        let screen_capture = textured
+            && !item.second_pass
+            && item.texture.is_some_and(|binding| {
+                materials::filter_texture_reference(entries, binding.reference)
+            })
+            && {
+                let offsets = match record_offset_cache.entry(segment_index) {
+                    std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(slot) => slot.insert(
+                        fps::records(segment, 65536)?
+                            .iter()
+                            .map(|record| record.offset)
+                            .collect(),
+                    ),
+                };
+                let offset = *offsets
+                    .get(record_index)
+                    .ok_or_else(|| other("paint item names no FPS record"))?;
+                lycoris_render::uv_shift::record_uses_screen_uv(segment.data, offset)?
+            };
         let mut key = PipelineKey::from_item(item, options.backface);
         key.textured = textured;
         let flags = submission_shader_flags(key, options.alpha_test, item.sphere_map)
+            | if screen_capture {
+                FLAG_SCREEN_CAPTURE
+            } else {
+                0
+            }
             | framebuffer_alpha_flag(
                 object_persistence_flags(
                     placement,
@@ -8852,6 +8916,41 @@ fn colour_pose_before_lightstate(
     pose
 }
 
+/// The RGBA modifier's lanes come from the object that owns the modifier, not
+/// from whichever node draws its mesh. USA CreateControllers (22B4E0..22B508)
+/// binds an RGBA channel's CONTROLLIST+0x0C to the type-6 modifier in the
+/// target object's own +0x5A4 list, and SetValue (222C78) writes nothing when
+/// that is null. An attachment instance of the mesh (map 249's Lhana02..07,
+/// drawing WLD_Lhana01's FPS) owns no modifier, so its own RGBA tracks are
+/// dead and the shared modifier keeps the owner's value. The instance keeps its
+/// own object colour rate (+0x560), which is not a modifier lane.
+fn modifier_owner_pose(
+    placement: Option<&LivePlacement<'_>>,
+    posed: Option<lycoris_render::pose::NodePose>,
+    tint: Option<&materials::RgbaTint>,
+) -> Option<lycoris_render::pose::NodePose> {
+    let (Some(posed), Some(tint), Some(placement)) = (posed, tint, placement) else {
+        return posed;
+    };
+    let owner = placement
+        .pose
+        .applies_to(tint.owner_tree_offset)
+        .then(|| placement.pose.node(tint.owner_node));
+    Some(with_modifier_lanes(posed, owner))
+}
+
+/// `posed` with its RGBA modifier lanes replaced by the owner's; an owner
+/// outside the sampled tree holds no animated lane.
+fn with_modifier_lanes(
+    mut posed: lycoris_render::pose::NodePose,
+    owner: Option<lycoris_render::pose::NodePose>,
+) -> lycoris_render::pose::NodePose {
+    posed.rgba_colour = owner.and_then(|owner| owner.rgba_colour);
+    posed.rgba_alpha = owner.and_then(|owner| owner.rgba_alpha);
+    posed.rgba_components = owner.map_or([None; 4], |owner| owner.rgba_components);
+    posed
+}
+
 fn shade_only_content(
     placement: Option<&LivePlacement<'_>>,
     context: &ContentContext<'_>,
@@ -9029,9 +9128,13 @@ fn shade_only_rows(
             .copied()
             .ok_or_else(|| other("a colour-lane rewrite names no shading outcome"))?;
         let posed = colour_pose_before_lightstate(
-            placement
-                .zip(pose_node)
-                .map(|(placement, node)| placement.pose.node(node)),
+            modifier_owner_pose(
+                placement,
+                placement
+                    .zip(pose_node)
+                    .map(|(placement, node)| placement.pose.node(node)),
+                tint,
+            ),
             shade,
         );
         let scale = materials::modifier_scale(record_index, tint, posed)?;
@@ -9240,13 +9343,19 @@ fn write_posed_content(
             .try_reserve_exact(instances.len())
             .map_err(other)?;
         for (index, instance) in instances.iter().enumerate() {
-            let identity = instance.attachment.and_then(|source| {
-                let key = (source.tree_segment, source.node);
-                node_world
-                    .get(&key)
-                    .copied()
-                    .zip(node_mask.get(&key).copied())
-            });
+            // PS2 floats have no NaN: an authored exponent-255 node position
+            // (battle map 367 `Box279`, 0x7FFFFFEB) is near 2^129 there, so
+            // that object is never on screen and is not lit here either.
+            let identity = instance
+                .attachment
+                .and_then(|source| {
+                    let key = (source.tree_segment, source.node);
+                    node_world
+                        .get(&key)
+                        .copied()
+                        .zip(node_mask.get(&key).copied())
+                })
+                .filter(|(position, _)| position.iter().all(|value| value.is_finite()));
             build.shade.objects.try_reserve(1).map_err(other)?;
             let ordinal = instance.attachment.and_then(|source| {
                 node_ordinal
@@ -9336,9 +9445,13 @@ fn write_posed_content(
                     .and_then(|instance| instance.attachment),
                 segments,
             );
-            let posed = placement
-                .zip(pose_node)
-                .map(|(placement, node)| placement.pose.node(node));
+            let posed = modifier_owner_pose(
+                placement,
+                placement
+                    .zip(pose_node)
+                    .map(|(placement, node)| placement.pose.node(node)),
+                tint,
+            );
             build.shade.pose_nodes.push(pose_node);
             build.shade.instances.push(instance_index);
             // The VIF-unpacked stored bytes, before the modifier multiply and

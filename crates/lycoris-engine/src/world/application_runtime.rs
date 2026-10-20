@@ -159,6 +159,35 @@ impl World {
         Ok(())
     }
 
+    /// CCampItemListWindow::SortItemList 405AE0 through CItemDataSort over the
+    /// list's personal record. Its per-tab table word (+D30/+D38) is passed to
+    /// ItemSort, which overwrites the argument (3F6FA4) in USA and DEBUG; the
+    /// order comes only from GetItemSortTable's OtherData 1 member 9.
+    fn sort_camp_items(&mut self) -> io::Result<()> {
+        let Some(keys) = self.camp_item_sort_keys.clone() else {
+            return Err(crate::accuracy::UnsupportedBehavior::new(
+                "FL02",
+                "camp Items sort has no OtherData 1 member 9 source",
+                self.tick,
+            )
+            .into_error());
+        };
+        let current = self
+            .session_seed
+            .as_ref()
+            .ok_or_else(|| io::Error::other("camp Items has no session seed"))?
+            .state
+            .config
+            .current_character();
+        let number = self.resolve_inventory_character(u32::from(current))?;
+        let person = self
+            .session_seed
+            .as_mut()
+            .and_then(|seed| seed.state.people.get_mut(number))
+            .ok_or_else(|| io::Error::other("camp Items character has no personal record"))?;
+        person.inventory.item_data_sort(&keys)
+    }
+
     fn run_camp_items_browse(
         &mut self,
         pad: Ps2PadState,
@@ -233,8 +262,8 @@ impl World {
                 }
                 let special = self.game_mode.menu.items.as_ref().unwrap().special_bank;
                 // CCampItemListWindow::OnPush USA406720 is an else-if chain on
-                // the new press: Left 4067A4, Square 406820, (Select 406968,
-                // sort, not ported), Circle 4069D8, Cross 406A18 and L1/R1
+                // the new press: Left 4067A4, Square 406820, Select 406968
+                // (sort), Circle 4069D8, Cross 406A18 and L1/R1
                 // 406B88 return before the fits guard 406C38 and L2/R2
                 // 406C48/406C88. Past eight rows SetCursorPoints binds the
                 // ICampScroll (407048) and CCampCursor::Run 31F1A0/31F238
@@ -293,6 +322,17 @@ impl World {
                         self.play_camp_sound(CampSound::Warning);
                     }
                     (true, !opened)
+                } else if pad.pressed & crate::pad::SELECT != 0 {
+                    // 406974: the special bank (+2D5) takes the press and does
+                    // nothing. Otherwise SortItemList orders every possession,
+                    // the cursor keeps its index (SetScrollManNowIndex
+                    // 4069B8), SwitchSInfo shows the item now under it, and
+                    // CCampSound vt+50 plays PlayOrderlySound.
+                    if !special {
+                        self.sort_camp_items()?;
+                        self.play_camp_sound(CampSound::Orderly);
+                    }
+                    (true, true)
                 } else if pad.pressed & crate::pad::CIRCLE != 0 {
                     self.game_mode.menu.items.as_mut().unwrap().begin_return();
                     self.game_mode.menu.items_view.delete_icons();
@@ -417,6 +457,10 @@ impl World {
                 }
             }
             CampItemsFocus::Count => {
+                // CItemCountWindowBase::OnPush 31AEF0: Cross runs OnPushOK
+                // then plays OK (+0xD0 vt8), Circle runs OnPushCancel then
+                // Cancel (vtC), and a quantity step plays Cursor (vt14).
+                // CCampCursor::Run plays Cursor when the digit point moves.
                 let moving = self
                     .game_mode
                     .menu
@@ -425,22 +469,22 @@ impl World {
                     .is_some_and(|action| action.count_moving());
                 if pad.pressed & crate::pad::CIRCLE != 0 {
                     self.game_mode.menu.cancel_items_count();
+                    self.play_camp_sound(CampSound::Cancel);
                 } else if pad.pressed & crate::pad::CROSS != 0 {
                     self.game_mode.menu.start_items_last_ask();
-                } else if !moving && directions & crate::pad::LEFT != 0 {
-                    self.game_mode
+                    self.play_camp_sound(CampSound::Ok);
+                } else if !moving && directions & (crate::pad::LEFT | crate::pad::RIGHT) != 0 {
+                    let tens = directions & crate::pad::LEFT != 0;
+                    if self
+                        .game_mode
                         .menu
                         .items_action
                         .as_mut()
                         .unwrap()
-                        .select_digit(true);
-                } else if !moving && directions & crate::pad::RIGHT != 0 {
-                    self.game_mode
-                        .menu
-                        .items_action
-                        .as_mut()
-                        .unwrap()
-                        .select_digit(false);
+                        .select_digit(tens)
+                    {
+                        self.play_camp_sound(CampSound::Cursor);
+                    }
                 } else if !moving && directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
                     let increment = directions & crate::pad::UP != 0;
                     let edge = if increment {
@@ -448,12 +492,16 @@ impl World {
                     } else {
                         crate::pad::DOWN
                     };
-                    self.game_mode
+                    if self
+                        .game_mode
                         .menu
                         .items_action
                         .as_mut()
                         .unwrap()
-                        .adjust_count(increment, fresh_directions & edge != 0);
+                        .adjust_count(increment, fresh_directions & edge != 0)
+                    {
+                        self.play_camp_sound(CampSound::Cursor);
+                    }
                 }
             }
             CampItemsFocus::LastAsk => {
@@ -468,15 +516,25 @@ impl World {
                 {
                     return Ok(());
                 }
+                // LastAsk OnPush 408390: Circle plays Cancel, Cross on No
+                // plays OK, and Cross on Yes plays nothing (List Work plays OK
+                // after the discard). CCampCursor::Run plays Cursor on a move.
                 if pad.pressed & crate::pad::CIRCLE != 0 {
                     self.game_mode.menu.finish_items_last_ask(false);
-                } else if directions & crate::pad::UP != 0 {
-                    self.game_mode.menu.items_action.as_mut().unwrap().ask_yes = true;
-                } else if directions & crate::pad::DOWN != 0 {
-                    self.game_mode.menu.items_action.as_mut().unwrap().ask_yes = false;
+                    self.play_camp_sound(CampSound::Cancel);
+                } else if directions & (crate::pad::UP | crate::pad::DOWN) != 0 {
+                    let action = self.game_mode.menu.items_action.as_mut().unwrap();
+                    let yes = directions & crate::pad::UP != 0;
+                    if action.ask_yes != yes {
+                        action.ask_yes = yes;
+                        self.play_camp_sound(CampSound::Cursor);
+                    }
                 } else if pad.pressed & crate::pad::CROSS != 0 {
                     let yes = self.game_mode.menu.items_action.unwrap().ask_yes;
                     self.game_mode.menu.finish_items_last_ask(yes);
+                    if !yes {
+                        self.play_camp_sound(CampSound::Ok);
+                    }
                 }
             }
             CampItemsFocus::AskResult
@@ -978,7 +1036,7 @@ impl World {
         interpreter: &mut Interpreter,
         sync: f32,
     ) -> io::Result<bool> {
-        use super::game_mode::CampItemsFocus;
+        use super::game_mode::{CampItemsFocus, CampSound};
         if self.game_mode.menu.items_use.is_some() {
             match self.advance_camp_item_use(&mut interpreter.flags, &mut interpreter.random, sync)
             {
@@ -1034,6 +1092,9 @@ impl World {
                     )
                     .into_error());
                 }
+                // SetItemData 405C90 result 3 plays OK (+0xD0 vt8) after the
+                // possession change and flag 437.
+                self.play_camp_sound(CampSound::Ok);
                 self.game_mode.menu.items_action = None;
                 self.game_mode.menu.items_focus = Some(CampItemsFocus::List);
                 self.refresh_camp_presentations(Some(&interpreter.flags))?;
@@ -1951,9 +2012,7 @@ impl World {
                             super::map_animation::HALT_SCENE_ENVIRONMENT,
                             super::map_animation::HALT_SCENE_ENVIRONMENT,
                         );
-                        for actor in self.actors.iter_mut() {
-                            actor.halt_mask |= 8;
-                        }
+                        self.set_all_character_halts(8, 8);
                         self.clock_environment.camera_halted = true;
                         self.clock_environment.scripts_halted = true;
                     }
@@ -2072,13 +2131,7 @@ impl World {
                         clock.running = environment.clock.running;
                         clock.enabled = environment.clock.enabled;
                         self.map.animation.set_halt(environment.map_halt, 0xff);
-                        for (index, halt) in environment.actor_halts.into_iter().enumerate() {
-                            if let Some(id) = self.actors.id_at_index(index)
-                                && let Some(actor) = self.actors.get_mut(id)
-                            {
-                                actor.halt_mask = halt;
-                            }
-                        }
+                        self.restore_character_halts(environment.actor_halts, 0xff);
                         if let Some(display) = environment.display.take() {
                             display.restore(self);
                         }

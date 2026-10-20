@@ -32,6 +32,9 @@ fn source_digest(bytes: &[u8]) -> [u8; 32] {
     hash.finish()
 }
 
+/// Bounds the effect clock; both effect PAFs end well before it.
+const FX_CLOCK_LIMIT: f32 = 1.0e6;
+
 /// PartyStatus+158 (GetEffectCheck413F90) bits read by PlayUseEffect40CFE0:
 /// 0x10/0x20 SetEffect(object22), byte1 0x04 SetEffect(object6).
 pub const FEEDBACK_HP: u16 = 0x10;
@@ -942,6 +945,11 @@ pub struct CampItemUse {
     pub ask: Option<CampUseLastAsk>,
     pub applied: Option<CampUseApplied>,
     pub effect_timer_bits: u32,
+    /// The clock of PlayUseEffect's CCampPlayPafAnim children (SetEffect
+    /// 40D520). They play their own PAF (456/458, 37/43 frames) from creation,
+    /// independent of +148's 16-frame expiry, until IsEffectPlaying40CED0
+    /// deletes them at its end or the use's windows go.
+    pub fx_clock_bits: u32,
     pub return_timer_bits: u32,
     pub result: u8,
     pub input_release: bool,
@@ -1077,6 +1085,7 @@ impl CampItemUse {
             ask,
             applied: None,
             effect_timer_bits: 0,
+            fx_clock_bits: 0,
             return_timer_bits: 0,
             result: 0,
             input_release: true,
@@ -1195,6 +1204,7 @@ impl CampItemUse {
             ask: None,
             applied: None,
             effect_timer_bits: 0,
+            fx_clock_bits: 0,
             return_timer_bits: 0,
             result: 0,
             input_release: true,
@@ -1209,6 +1219,9 @@ impl CampItemUse {
     }
     pub fn effect_timer(&self) -> f32 {
         f32::from_bits(self.effect_timer_bits)
+    }
+    pub fn fx_clock(&self) -> f32 {
+        f32::from_bits(self.fx_clock_bits)
     }
     pub fn return_timer(&self) -> f32 {
         f32::from_bits(self.return_timer_bits)
@@ -1363,13 +1376,19 @@ impl CampItemUse {
     }
     pub fn fx_pose(&self) -> Option<Paf> {
         // Kind6 PlayUseEffect creates OrderGet instead of the recovery FX.
-        if self.phase != CampUsePhase::EffectVisible || self.selection.book_tactic().is_some() {
+        if !matches!(
+            self.phase,
+            CampUsePhase::EffectVisible | CampUsePhase::ReturnVisible
+        ) || self.selection.book_tactic().is_some()
+        {
             return None;
         }
+        // The effect window plays its whole flipbook on its own clock, not
+        // just the 16 frames +148 runs before Work's expiry Update.
         Some(
             self.geometry
                 .member_opt(self.fx_member())?
-                .evaluate(self.effect_timer(), [0, 0])
+                .evaluate(self.fx_clock(), [0, 0])
                 .snapshot(),
         )
     }
@@ -1748,6 +1767,16 @@ impl CampItemUse {
         if matches!(
             self.phase,
             CampUsePhase::EffectVisible | CampUsePhase::ReturnVisible
+        ) {
+            // CCampPlayPafAnim::Run 3198B0 keeps running its window's PAF;
+            // past the end it holds the last (hidden) key.
+            self.fx_clock_bits = (self.fx_clock() + sync.max(0.0))
+                .min(FX_CLOCK_LIMIT)
+                .to_bits();
+        }
+        if matches!(
+            self.phase,
+            CampUsePhase::EffectVisible | CampUsePhase::ReturnVisible
         ) && self.effect_timer_bits != f32::MAX.to_bits()
         {
             self.effect_timer_bits = (self.effect_timer() + sync.max(0.0)).to_bits();
@@ -1822,6 +1851,7 @@ impl CampItemUse {
         fold(u32::from(self.all));
         fold(self.phase as u32);
         fold(self.effect_timer_bits);
+        fold(self.fx_clock_bits);
         fold(self.return_timer_bits);
         fold(u32::from(self.result));
         fold(u32::from(self.input_release));
@@ -2337,6 +2367,7 @@ impl World {
         child.phase = CampUsePhase::EffectVisible;
         // The card facts stay until Work's Update (update_camp_use_cards).
         child.effect_timer_bits = 0;
+        child.fx_clock_bits = 0;
         child.return_timer_bits = 0;
         self.play_camp_sound(use_sound(&child.selection));
         Ok(())
@@ -2500,6 +2531,7 @@ impl World {
         child.phase = CampUsePhase::EffectVisible;
         // The card facts stay until Work's Update (update_camp_use_cards).
         child.effect_timer_bits = 0;
+        child.fx_clock_bits = 0;
         child.return_timer_bits = 0;
         self.play_camp_sound(use_sound(&child.selection));
         Ok(())
@@ -2555,6 +2587,7 @@ impl World {
         });
         child.phase = CampUsePhase::EffectVisible;
         child.effect_timer_bits = 0;
+        child.fx_clock_bits = 0;
         child.return_timer_bits = 0;
         // Books are mode1: Work409DC0 plays the grow sound for them too.
         self.play_camp_sound(use_sound(&child.selection));

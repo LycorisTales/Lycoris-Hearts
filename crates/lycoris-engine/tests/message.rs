@@ -2158,6 +2158,41 @@ fn name_window_raw_modes_and_null_speakers_follow_the_callback_bits() -> io::Res
 }
 
 #[test]
+fn roster_name_window_copies_the_speakers_live_personal_name_once() -> io::Result<()> {
+    // SetTextCharaName2F5DB0 copies personal+0x2C from Disp; a later rename
+    // (ForConeria's Cornelia/Rachel switch) waits for the next name command.
+    let raw = packet_bytes(
+        1,
+        &[(45, 0)],
+        &stream(&[
+            &sentence(0, 1),
+            &name_window(1, 1, 64, 9),
+            &glyph(0x0041),
+            &END,
+        ]),
+    );
+    let packet = MessagePacket::parse(0, &raw, PageStyle::default(), TOKEN_LIMIT)?;
+    let mut talk = TalkRuntime::default();
+    assert!(talk.start(&packet));
+    talk.set_proper_speaker_name(45, vec![0x71, 0x81, 0x83]);
+    talk.step(&packet, &FixedPitch, PadInput::none())?;
+    talk.step(&packet, &FixedPitch, PadInput::none())?;
+    let mut rachel = [0; 16];
+    rachel[..3].copy_from_slice(&[0x71, 0x81, 0x83]);
+    assert_eq!(
+        talk.snapshot(2).name_window.and_then(|window| window.name),
+        Some(rachel)
+    );
+    talk.set_proper_speaker_name(45, vec![0x62, 0x8f]);
+    talk.step(&packet, &FixedPitch, PadInput::none())?;
+    assert_eq!(
+        talk.snapshot(3).name_window.and_then(|window| window.name),
+        Some(rachel)
+    );
+    Ok(())
+}
+
+#[test]
 fn name_window_y_is_signed_and_each_window_resolves_its_own_sentinel() {
     let mut window = NameWindow {
         mode: 1,
@@ -2165,6 +2200,7 @@ fn name_window_y_is_signed_and_each_window_resolves_its_own_sentinel() {
         y: i16::MIN,
         message: 0,
         speaker: Some(0),
+        name: None,
     };
     assert_eq!(window.resolved_y(), 92);
     window.window = 5;

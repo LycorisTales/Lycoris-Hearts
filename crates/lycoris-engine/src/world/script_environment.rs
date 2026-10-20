@@ -107,13 +107,7 @@ impl World {
             if mask & 0x10 != 0
                 && let Some(saved) = self.script_environment.character_halts.take()
             {
-                for (index, halt) in saved.into_iter().enumerate() {
-                    if let Some(id) = self.actors.id_at_index(index)
-                        && let Some(actor) = self.actors.get_mut(id)
-                    {
-                        actor.halt_mask = halt;
-                    }
-                }
+                self.restore_character_halts(saved, 0xff);
             }
             if mask & 8 != 0
                 && let Some(saved) = self.script_environment.lights.take()
@@ -204,9 +198,7 @@ impl World {
                 }));
                 let bits = ((control >> 10) & 0xff) as u8;
                 let selected = ((control >> 18) & 0xff) as u8;
-                for actor in self.actors.iter_mut() {
-                    actor.halt_mask = (actor.halt_mask & !selected) | (bits & selected);
-                }
+                self.set_all_character_halts(bits, selected);
             }
             if mask & 0x20 != 0 && self.script_environment.character_hidden.is_none() {
                 self.script_environment.character_hidden = Some(std::array::from_fn(|index| {

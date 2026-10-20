@@ -31,6 +31,20 @@ pub struct MeshVolumeRecord {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeshVolume {
     pub records: Vec<MeshVolumeRecord>,
+    /// The polygon object the records belong to, when its tree is known.
+    pub object: Option<MeshObject>,
+}
+
+/// The volume-11 polygon object, `emitter+0x42C`. Its vertices are its own
+/// object-space positions, and USA Emit 1FA828..1FA96C births through that
+/// object's world matrix (`+0x90`, transposed into `+0x150`), not the
+/// emitter's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshObject {
+    /// The object's node in the emitter tree's concatenated node order.
+    pub node: usize,
+    /// CreateTree's world matrix, transposed like `emitter+0x150`.
+    pub matrix: Matrix,
 }
 
 impl MeshVolume {
@@ -160,6 +174,10 @@ pub struct Emitter {
 #[derive(Debug, Clone)]
 pub struct Engine {
     pub pool: Pool,
+    /// CParticleEngine2+B28, written through emitter+3E4 by
+    /// SetNameParticleHalt (USA 3125E0). Run 306CD0 runs the engine with
+    /// gfDt zero while nonzero, so live particles stand still.
+    pub halt_flags_b28: u8,
 
     pub draw_flags: u16,
 
@@ -392,6 +410,11 @@ impl ParticleWorld {
             emitter.frame = BirthFrame {
                 emitter: entry.emitter_matrix,
                 engine_inverse: tree[owner].engine_inverse,
+                mesh: entry
+                    .mesh
+                    .as_ref()
+                    .and_then(|mesh| mesh.object)
+                    .map(|object| object.matrix),
             };
             self.engines[emitter.engine].matrix = tree[owner].engine_matrix;
         }
@@ -788,6 +811,7 @@ impl ParticleWorld {
             }
             self.engines.push(Engine {
                 pool,
+                halt_flags_b28: 0,
                 draw_flags: 0,
                 drawn_count: 0,
                 matrix: math::IDENTITY,
@@ -935,7 +959,12 @@ impl ParticleWorld {
         }
 
         for engine in 0..self.engines.len() {
-            self.run_engine(engine, dt, random);
+            let elapsed = if self.engines[engine].halt_flags_b28 == 0 {
+                dt
+            } else {
+                0.0
+            };
+            self.run_engine(engine, elapsed, random);
         }
         self.report.draws = random.take_counts();
     }
@@ -1043,17 +1072,35 @@ impl ParticleWorld {
         true
     }
 
+    /// SetNameParticleHalt: the emitter's +4A0 and, through its +3E4, the
+    /// engine's +B28 take the same masked byte.
+    pub fn set_particle_halt(&mut self, emitter: usize, value: u8, mask: u8) -> bool {
+        let Some(engine) = self.emitters.get(emitter).map(|emitter| emitter.engine) else {
+            return false;
+        };
+        self.set_emitter_halt(emitter, value, mask);
+        if let Some(engine) = self.engines.get_mut(engine) {
+            engine.halt_flags_b28 = (engine.halt_flags_b28 & !mask) | (value & mask);
+        }
+        true
+    }
+
     pub fn fold_emitter_halt_digest(&self, fold: &mut dyn FnMut(u32)) {
-        if !self
+        if self
             .emitters
             .iter()
             .any(|emitter| emitter.halt_flags_4a0 != 0)
         {
-            return;
+            fold(0xe117_04a0);
+            for emitter in &self.emitters {
+                fold(u32::from(emitter.halt_flags_4a0));
+            }
         }
-        fold(0xe117_04a0);
-        for emitter in &self.emitters {
-            fold(u32::from(emitter.halt_flags_4a0));
+        if self.engines.iter().any(|engine| engine.halt_flags_b28 != 0) {
+            fold(0xe117_0b28);
+            for engine in &self.engines {
+                fold(u32::from(engine.halt_flags_b28));
+            }
         }
     }
 
@@ -1102,6 +1149,16 @@ impl ParticleWorld {
             .map_or(math::IDENTITY, |engine| math::inverse(&engine.matrix));
         if let Some(entry) = self.emitters.get_mut(emitter) {
             entry.frame.engine_inverse = inverse;
+        }
+    }
+
+    /// This Run's world matrix of the emitter's volume-11 polygon object,
+    /// which Emit refreshes before reading it (1FA828..1FA8BC).
+    pub fn set_mesh_frame(&mut self, emitter: usize, mesh: Matrix) {
+        if let Some(entry) = self.emitters.get_mut(emitter)
+            && entry.mesh.is_some()
+        {
+            entry.frame.mesh = Some(mesh);
         }
     }
 

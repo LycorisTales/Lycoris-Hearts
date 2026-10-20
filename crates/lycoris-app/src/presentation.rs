@@ -4415,7 +4415,7 @@ pub(crate) fn map_facing_fade(packet: &FramePacket) -> Option<&crate::playback::
                 &placement.visibility_nodes,
                 live,
             );
-            if faded.is_empty() && map.object_alphas.is_empty() {
+            if faded.is_empty() && map.object_alphas.is_empty() && map.object_rates.is_empty() {
                 return None;
             }
             let mut alphas: Vec<(usize, f32)> = faded
@@ -4424,7 +4424,7 @@ pub(crate) fn map_facing_fade(packet: &FramePacket) -> Option<&crate::playback::
                 .filter_map(|(node, alpha)| usize::try_from(*node).ok().map(|node| (node, *alpha)))
                 .collect();
             alphas.extend_from_slice(&map.object_alphas);
-            let applied = !alphas.is_empty();
+            let applied = !alphas.is_empty() || !map.object_rates.is_empty();
             let mut pose = map
                 .pose
                 .as_ref()
@@ -4434,8 +4434,17 @@ pub(crate) fn map_facing_fade(packet: &FramePacket) -> Option<&crate::playback::
             let count = pose
                 .node_count()
                 .max(placement.nodes)
-                .max(alphas.iter().map(|(node, _)| node + 1).max().unwrap_or(0));
+                .max(alphas.iter().map(|(node, _)| node + 1).max().unwrap_or(0))
+                .max(
+                    map.object_rates
+                        .iter()
+                        .map(|row| row.node + 1)
+                        .max()
+                        .unwrap_or(0),
+                );
             pose.multiply_node_alphas(count, &alphas).ok()?;
+            pose.apply_background_object_rates(count, &map.object_rates)
+                .ok()?;
             let parts = lycoris_render::map_pose::pose_digest_parts(&pose);
             let nodes = faded
                 .iter()

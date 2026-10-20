@@ -170,3 +170,41 @@ fn native_frame_signature_preserves_raw_float_bits_and_complete_geometry() {
     frame.clut_high = 255;
     assert_ne!(original, frame_words(frame));
 }
+
+#[test]
+fn restore_fan_reaches_the_draw_buffer_corners() -> Result<(), Box<dyn std::error::Error>> {
+    let (device, queue) = device()?;
+    let mask = BattleInArtwork {
+        dimensions: [128, 128],
+        alpha: vec![128; 128 * 128],
+    };
+    let corner = |rgba: &[u8]| -> [u8; 4] {
+        let at = (640 + 2) * 4;
+        rgba[at..at + 4].try_into().unwrap()
+    };
+    // Run_Blur state6: fan scale 0.5, a full-alpha fan from a zero CLUT.
+    let restore = |display_size: [u16; 2]| BattleInFrame {
+        display_size,
+        center: display_size.map(|value| f32::from(value / 2)),
+        fan_scale: 0.5,
+        clut_high: 0,
+        restore_scene: true,
+        ..frame()
+    };
+    let draw = |display_size| -> Result<[u8; 4], Box<dyn std::error::Error>> {
+        let mut pass = BattleInPass::new(&device, &queue, &mask);
+        let target = Image::new(&device, "battle fade corner fixture");
+        target.import(&queue, &solid([40, 80, 120, 128]))?;
+        pass.capture(&device, &queue, &target.view, 17);
+        target.import(&queue, &solid([200, 20, 90, 255]))?;
+        pass.draw(&device, &queue, &target.view, restore(display_size))?;
+        Ok(corner(&target.export(&device, &queue)?))
+    };
+    // DB+0x3C6C/+0x3C6E: at 576x416 the decagon's vertices sit on the
+    // corners, so the live scene replaces the corner like the rest of the fan.
+    assert_eq!(draw([576, 416])?, [200, 20, 90, 0]);
+    // A 640x224 decagon leaves each corner outside the fan, where only
+    // CurrFrmBlt's 0x40 alpha restores the live scene.
+    assert_ne!(draw([640, 224])?, [200, 20, 90, 0]);
+    Ok(())
+}

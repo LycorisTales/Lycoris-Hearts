@@ -249,6 +249,11 @@ fn source_form_mutates_shared_model_and_name_without_granting_items() -> io::Res
                 .chunks_exact(2)
                 .all(|word| word == [1, 0])
         );
+        // The windows' SetCharaName reads the switched name, not the disc roster.
+        assert_eq!(
+            world.live_personal_names().words(45),
+            Some(&vec![1; length][..])
+        );
     }
     Ok(())
 }

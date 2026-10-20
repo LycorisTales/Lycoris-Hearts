@@ -663,9 +663,12 @@ impl World {
                 "BattleInFade requires source-qualified native DB display dimensions",
             )
         })?;
+        // CrossFaderBase's +0x678 is gpGlobalDB+0x3C60 (ctor 27F8A0..27F8A8).
+        // Its +0xC/+0xE, DB+0x3C6C/+0x3C6E, are the 576x416 draw buffer, which
+        // sizes the fan, strips, centre and ResumePush/Pop (not the display).
         self.battle
             .presentation
-            .set_battle_in(flags, dimensions.display)?;
+            .set_battle_in(flags, dimensions.draw)?;
         self.run_battle_presentation_fade(self.battle.presentation.sync(), random)
     }
     pub(crate) fn run_battle_presentation_primitives(&mut self, sync: f32) -> io::Result<()> {

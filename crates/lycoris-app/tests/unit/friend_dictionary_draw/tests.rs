@@ -112,6 +112,7 @@ fn actual_native_window_friend_dictionary_assets() -> io::Result<()> {
         &font,
         None,
         &window.publish(),
+        &Default::default(),
         false,
         &mut Vec::new(),
     )?;
@@ -136,6 +137,7 @@ fn actual_native_window_friend_dictionary_assets() -> io::Result<()> {
         &font,
         None,
         &window.publish(),
+        &Default::default(),
         false,
         &mut Vec::new(),
     )?;
@@ -202,6 +204,7 @@ fn source_dictionary_detail_gpu_capture() -> io::Result<()> {
             &font,
             None,
             &state,
+            &Default::default(),
             true,
             &mut notes,
         )?;

@@ -731,6 +731,35 @@ fn static_dependencies_handle_forward_targets_children_and_cycles() -> std::io::
         4,
     )?;
     assert_eq!(evaluated[2].map(|node| node.world), Some(identity));
+    // CreateTree's CLight branch (USA 23B8B0) never calls SetScale or writes
+    // the pivot scale, so an authored light scale must not reach its +Y basis.
+    let mut scaled = node(2, 0, [0.; 3]);
+    for offset in [0x44, 0x48, 0x4c, 0x74, 0x78, 0x7c] {
+        scaled[offset..offset + 4].copy_from_slice(&1.152f32.to_le_bytes());
+    }
+    let scaled_tree = Tree {
+        flags: 0,
+        commands: vec![],
+        nodes: [&root, &scaled, &target, &child]
+            .into_iter()
+            .map(|data| Node {
+                offset: 0,
+                data,
+                name: None,
+            })
+            .collect(),
+    };
+    let evaluated = evaluate_tree(
+        &scaled_tree,
+        &segments,
+        runtime,
+        ScaleFlagMode::ForceInherit,
+        4,
+    )?;
+    let unscaled = evaluated[1]
+        .ok_or_else(|| std::io::Error::other("missing evaluated scaled light"))?
+        .world;
+    assert_eq!(unscaled, aimed);
     Ok(())
 }
 

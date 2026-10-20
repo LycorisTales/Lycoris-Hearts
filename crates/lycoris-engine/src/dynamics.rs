@@ -2072,8 +2072,9 @@ impl Rig {
                 } + link.radius;
                 let mut p1 = add3(self.store.position[source], shift);
                 let mut delta = sub3(add3(self.store.position[target], shift), p1);
-                if link.flags & link_flags::TRIMMED != 0 {
-                    let span = link.trim_start + link.trim_end;
+                let trimmed = link.flags & link_flags::TRIMMED != 0;
+                let span = link.trim_start + link.trim_end;
+                if trimmed {
                     p1 = add3(p1, scale3(delta, link.trim_start));
                     delta = sub3(delta, scale3(delta, span));
                 }
@@ -2107,7 +2108,14 @@ impl Rig {
                 }
                 let distance = squared.sqrt();
                 let unit = scale3(normal, 1.0 / distance);
-                self.apply_contact(source, target, unit, t, radius - distance);
+                // USA1BC5BC..1BC5EC maps the trimmed segment's parameter back
+                // onto the whole link before ConstraintForce shares the push.
+                let along = if trimmed {
+                    link.trim_start + t * (1.0 - span)
+                } else {
+                    t
+                };
+                self.apply_contact(source, target, unit, along, radius - distance);
                 let half = collider.friction * CONSTRAINT_HALF;
                 self.store.friction[source] += half;
                 self.store.friction[target] += half;

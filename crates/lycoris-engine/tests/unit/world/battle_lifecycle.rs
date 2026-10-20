@@ -974,3 +974,29 @@ fn volty_completion_matches_requesting_character_instance_mode_and_event() {
         })
     ));
 }
+
+#[test]
+fn a_field_only_session_finishes_the_field_task_end_for_a_title_reset() -> io::Result<()> {
+    struct NoSources;
+    impl EventAssets for NoSources {}
+    // Event 811/6's GameMode 5: Reset releases the running field task with no
+    // battle ever started, so no BattleRuntime exists.
+    let mut world = field_world()?;
+    world.field_active = true;
+    let field = world.application.set_process_task(2, 0).unwrap();
+    assert!(world.application.publish_artifact(task_artifact(2)));
+    assert!(world.application.publish_started(2));
+    assert!(world.application.publish_releasing(2));
+    assert_eq!(world.application.records[field].status, 9);
+    assert!(world.battle.runtime.is_none());
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(17),
+    );
+    world.run_battle_task_watcher(&mut NoSources, &mut interpreter)?;
+    // USA2B51A8: TaskEnd (CGame 385550) runs, then the row reaches status8,
+    // which Reset's stage 1 then clears.
+    assert_eq!(world.application.records[field].status, 8);
+    assert!(!world.field_active);
+    Ok(())
+}

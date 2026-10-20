@@ -204,14 +204,21 @@ fn owned_fall_and_connect_commands_reach_their_stateful_consumers() {
 #[test]
 fn guard_exact_missing_forms() {
     for (command, finding) in [
-        (command(0x45, 0x10, &[]), "CB04"),
+        (command(0x47, 0x80, &[]), "CB04"),
         (command(0x4c, 0, &[4]), "CB10c"),
-        (command(0x4d, 2, &[2, 1]), "CB05"),
+        (command(0x4d, 2, &[0x4000, 1]), "CB05"),
+        (command(0x4d, 2, &[0x40, u32::MAX]), "CB05"),
+        (command(0x4d, 0, &[0x40, 1]), "CB05"),
         (command(0x67, 0x20, &[1]), "CB06"),
         (command(0x79, 2, &[]), "MA02"),
         (command(0x7a, 0, &[]), "MA03"),
         (command(0x83, 0, &[]), "MA01"),
     ] {
         assert_eq!(command_gap(&command).map(|gap| gap.0), Some(finding));
+    }
+    // The shipped named plays: map 46/256's lamp, 708/7's ground grow and
+    // 990/256's caption visibility (inline names, byte layouts as shipped).
+    for word0 in [0x4000_0040, 0xc60, 0x4002_0000, 0x2] {
+        assert_eq!(command_gap(&command(0x4d, 2, &[word0, 200])), None);
     }
 }

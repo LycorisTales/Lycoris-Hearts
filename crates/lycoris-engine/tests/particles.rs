@@ -360,6 +360,7 @@ fn normal_launch_uses_the_same_sampled_mesh_vertex_and_three_fast_draws() -> io:
             positions: vec![[10.0, 20.0, 30.0], [40.0, 50.0, 60.0]],
             normals: vec![[0.0, 0.0, 1.0], [0.0, 2.0, 0.0]],
         }],
+        object: None,
     };
     let mut native_knuth = lycoris_engine::rng::EngineRandom::from_seed(5);
     // Native Random(0) for the one-record choice draws nothing; Random(2)
@@ -540,6 +541,7 @@ fn a_full_normal_launch_pool_draws_only_its_volume_and_replays_the_same_state() 
                 positions: vec![[3.0, 4.0, 0.0]],
                 normals: vec![[0.0, 1.0, 0.0]],
             }],
+            object: None,
         })),
         emitter_matrix: IDENTITY,
         engine_matrix: IDENTITY,
@@ -571,6 +573,75 @@ fn a_full_normal_launch_pool_draws_only_its_volume_and_replays_the_same_state() 
             ..
         })
     ));
+    assert!(world.diagnostics().is_empty(), "{:?}", world.diagnostics());
+    Ok(())
+}
+
+#[test]
+fn a_mesh_volume_births_through_its_polygon_objects_matrix() -> io::Result<()> {
+    use lycoris_engine::particles::{MeshObject, ParticleTreeEmitter, math::IDENTITY};
+    // Map 240's WLD_Plight01: the emitter node sits behind the camera while
+    // its volume-11 flower mesh is elsewhere. Emit 1FA96C swaps s3 for the
+    // polygon object's +0x150, which places the point and turns the launch.
+    let parameters = point_emitter()
+        .byte(off::RANGE_MODE, 11)
+        .vector(off::EXTENT, [0.0; 4])
+        .float(off::MESH_NORMAL_PUSH, 0.0)
+        .vector(off::LAUNCH_BASE, [1.0, 0.0, 0.0, 0.0])
+        .decode()?;
+    let object = [
+        [0.0, 0.0, -1.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [100.0, 200.0, 300.0, 1.0],
+    ];
+    let mut emitter_matrix = IDENTITY;
+    emitter_matrix[3] = [5000.0, 6000.0, 7000.0, 1.0];
+    let tree = [ParticleTreeEmitter {
+        node_index: 1,
+        camera_frame_flags: 0,
+        multipass: Default::default(),
+        light_mask: 0,
+        parameters,
+        sequence: one_record_sequence(600.0),
+        loop_mode: LoopMode::Restart,
+        mesh: Some(std::sync::Arc::new(MeshVolume {
+            records: vec![MeshVolumeRecord {
+                flags: 0,
+                positions: vec![[10.0, 20.0, 30.0]],
+                normals: vec![[0.0, 1.0, 0.0]],
+            }],
+            object: Some(MeshObject {
+                node: 2,
+                matrix: object,
+            }),
+        })),
+        emitter_matrix,
+        engine_matrix: IDENTITY,
+        engine_inverse: IDENTITY,
+    }];
+    let mut world = ParticleWorld::new(5, 7);
+    let emitter = world.add_tree(&tree)?[0];
+    assert_eq!(world.emit_now(emitter, 1, None), 1);
+    let pool = &world.engines[0].pool;
+    assert_eq!(pool.position[0], [130.0, 220.0, 290.0, 1.0]);
+    assert_eq!(&pool.velocity[0][..3], &[0.0, 0.0, -1.0]);
+
+    // A later Run's object matrix replaces the CreateTree one.
+    let mut moved = IDENTITY;
+    moved[3] = [-50.0, 0.0, 0.0, 1.0];
+    world.set_mesh_frame(emitter, moved);
+    assert_eq!(world.emit_now(emitter, 1, None), 1);
+    let slot = world.engines[0]
+        .pool
+        .live_slots()
+        .find(|&slot| slot != 0)
+        .ok_or_else(|| other("second birth missing".into()))?;
+    assert_eq!(
+        world.engines[0].pool.position[slot],
+        [-40.0, 20.0, 30.0, 1.0]
+    );
+    assert_eq!(&world.engines[0].pool.velocity[slot][..3], &[1.0, 0.0, 0.0]);
     assert!(world.diagnostics().is_empty(), "{:?}", world.diagnostics());
     Ok(())
 }
@@ -865,6 +936,7 @@ fn mesh_volume_picks_a_stored_vertex_without_barycentric_sampling() -> io::Resul
                 normals: vec![[1.0, 0.0, 0.0]],
             },
         ],
+        object: None,
     };
     let seed = 0x1234_5678;
     let mut reference = lycoris_engine::rng::EngineRandom::from_seed(seed);

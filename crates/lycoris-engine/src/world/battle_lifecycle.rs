@@ -140,9 +140,7 @@ impl World {
                 self.battle.character_halts = Some(actor_halts);
             }
         }
-        for actor in self.actors.iter_mut() {
-            actor.halt_mask |= 8;
-        }
+        self.set_all_character_halts(8, 8);
         Ok(())
     }
 
@@ -166,13 +164,7 @@ impl World {
                 halts
             }
         };
-        for (index, halt) in halts.into_iter().enumerate() {
-            if let Some(id) = self.actors.id_at_index(index)
-                && let Some(actor) = self.actors.get_mut(id)
-            {
-                actor.halt_mask = halt;
-            }
-        }
+        self.restore_character_halts(halts, 0xff);
     }
 
     fn battle_save_field_state(&mut self) -> io::Result<()> {
@@ -474,12 +466,22 @@ impl World {
     ) -> io::Result<()> {
         let Some(mut runtime) = self.battle.runtime.clone() else {
             // Camp belongs to the ordinary application watcher. A field-only
-            // session has no BattleRuntime, but still finishes TaskEnd9.
+            // session has no BattleRuntime, but still finishes TaskEnd9. That
+            // includes the field itself when a field event's GameMode 5 has
+            // Reset release every task (USA2B51A8, CGame::TaskEnd 385550).
             for index in 0..self.application.records.len() {
                 let row = self.application.records[index];
-                if row.number == 3 && row.status == 9 {
-                    self.battle_stop_windows_for_task_with_scripts(assets, Some(interpreter), 3)?;
-                    self.retire_camp_application_task()?;
+                if matches!(row.number, 2 | 3) && row.status == 9 {
+                    self.battle_stop_windows_for_task_with_scripts(
+                        assets,
+                        Some(interpreter),
+                        row.number,
+                    )?;
+                    if row.number == 2 {
+                        self.battle_retire_field_task(assets, interpreter)?;
+                    } else {
+                        self.retire_camp_application_task()?;
+                    }
                     self.application.records[index].status = 8;
                     self.application.records[index].task_present = false;
                     self.application.records[index].task_ready_byte = 0;

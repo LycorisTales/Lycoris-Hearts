@@ -268,3 +268,20 @@ fn particle_camera_locals_and_follow_engine_frame_replay_from_a_checkpoint() -> 
     assert_eq!(world.actors.get(id).unwrap().billboards, expected_rotation);
     Ok(())
 }
+
+#[test]
+fn character_halt_reaches_the_model_particle_emitters_and_engines() -> io::Result<()> {
+    // CCharacter::SetHaltFlag 28A430 -> SetNameParticleHalt 3125E0: emitter
+    // +4A0 and its engine +B28 (run with gfDt zero) take the masked byte.
+    let (mut world, id) = fixture(0x100, true)?;
+    world.set_all_character_halts(8, 8);
+    assert_eq!(world.actors.get(id).unwrap().halt_mask, 8);
+    assert_eq!(world.particles.emitters[0].halt_flags_4a0, 8);
+    assert_eq!(world.particles.engines[0].halt_flags_b28, 8);
+    // PopCharacterHalt restores SetHaltFlag(saved, 0xFF).
+    world.restore_character_halts([0; crate::actors::ACTOR_SLOTS], 0xff);
+    assert_eq!(world.actors.get(id).unwrap().halt_mask, 0);
+    assert_eq!(world.particles.emitters[0].halt_flags_4a0, 0);
+    assert_eq!(world.particles.engines[0].halt_flags_b28, 0);
+    Ok(())
+}

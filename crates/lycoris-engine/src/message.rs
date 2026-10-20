@@ -261,6 +261,10 @@ pub struct NameWindow {
     pub message: u16,
     /// The speaker the plate names, when one is resolved.
     pub speaker: Option<usize>,
+    /// Source 1's text: SetTextCharaName2F5DB0 (from Disp2F6574) copies the
+    /// speaker's live `personal+0x2C` words once, when the command runs.
+    /// `None` when this session owns no personal record for the speaker.
+    pub name: Option<[u16; 16]>,
 }
 
 /// The low-two-bit source selector of [`NameWindow::mode`].

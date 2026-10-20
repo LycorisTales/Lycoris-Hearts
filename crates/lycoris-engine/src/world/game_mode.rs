@@ -610,10 +610,16 @@ impl CampItemsAction {
         self.selected = if discard { 2 } else { 1 };
     }
 
-    pub fn adjust_count(&mut self, increment: bool, newly_pressed: bool) {
+    /// CItemCountWindowBase::OnPush 31AEF0: a held direction stops at the
+    /// end, a fresh press wraps. Every push past that guard replays the arrow
+    /// PAF and plays Cursor, even when a quantity of 1 wraps onto itself.
+    pub fn adjust_count(&mut self, increment: bool, newly_pressed: bool) -> bool {
         let maximum = self.facts.quantity.max(1);
         let step = self.step;
-        let before = self.count;
+        let edge = if increment { maximum } else { 1 };
+        if self.count == edge && !newly_pressed {
+            return false;
+        }
         self.count = if increment {
             if self.count == maximum && newly_pressed {
                 1
@@ -625,18 +631,20 @@ impl CampItemsAction {
         } else {
             self.count.saturating_sub(step).max(1)
         };
-        if self.count != before {
-            self.count_paf = if increment { 374 } else { 376 };
-            self.count_clock_bits = 0.0f32.to_bits();
-        }
+        self.count_paf = if increment { 374 } else { 376 };
+        self.count_clock_bits = 0.0f32.to_bits();
+        true
     }
-    pub fn select_digit(&mut self, tens: bool) {
+    /// Returns whether the cursor moved to the other digit point.
+    pub fn select_digit(&mut self, tens: bool) -> bool {
         let next = if tens { 10 } else { 1 };
-        if self.step != next {
-            self.step = next;
-            self.count_paf = if tens { 380 } else { 378 };
-            self.count_clock_bits = 0.0f32.to_bits();
+        if self.step == next {
+            return false;
         }
+        self.step = next;
+        self.count_paf = if tens { 380 } else { 378 };
+        self.count_clock_bits = 0.0f32.to_bits();
+        true
     }
     pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
         self.facts.fold_digest(fold);
@@ -1196,6 +1204,8 @@ pub enum CampSound {
     /// CCampSound::PlayGrowItemSound3F5B00 (vtable+1C).
     GrowItem,
     UseItem,
+    /// CCampSound::PlayOrderlySound 2FCA00 (vtable+50): the Items sort.
+    Orderly,
 }
 
 impl CampSound {
@@ -1207,6 +1217,7 @@ impl CampSound {
             Self::Warning => 3,
             Self::Cursor => 0,
             Self::WinMove => 15,
+            Self::Orderly => 8,
             Self::GrowItem => 18,
             Self::UseItem => 94,
         }

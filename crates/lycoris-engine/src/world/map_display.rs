@@ -1,5 +1,6 @@
 use crate::{
     auto_rate::CharaAutoRate,
+    auto_rate_named::AutoRateModelLayout,
     dynamics::{Matrix, transform_point},
 };
 use lycoris_formats::{chain, rta, ssf};
@@ -17,6 +18,9 @@ pub struct Pack {
     pub nodes: Vec<Node>,
     pub volumes: Vec<rta::Volume>,
     pub descendants: Vec<Vec<usize>>,
+    /// The same FSS tree as the background handler's entries, which the
+    /// background CAutoRateManager's by-name overloads walk (Command_4d).
+    pub auto_rate: AutoRateModelLayout,
 }
 impl Pack {
     pub fn decode(map: u32, scene: &[u8], collision: &[u8]) -> io::Result<Option<Self>> {
@@ -25,6 +29,7 @@ impl Pack {
         let Some(segment) = segments.iter().find(|s| s.magic == *b"FSS\0") else {
             return Ok(None);
         };
+        let auto_rate = AutoRateModelLayout::from_segment(segment)?;
         let scene = ssf::parse(segment, 65536, 65536)?;
         let hierarchy = scene.hierarchy()?;
         let names: Vec<[u8; 16]> = scene
@@ -70,6 +75,7 @@ impl Pack {
             nodes,
             volumes: tree.volumes,
             descendants,
+            auto_rate,
         }))
     }
 }
@@ -86,6 +92,15 @@ pub struct Config {
     pub duration: f32,
     pub radius: f32,
     pub flags: u32,
+}
+/// One renderer object's retained colour-rate RGB (indices 0..=2 multiplied),
+/// visibility (+0x200) and scale written by the background CAutoRateManager.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObjectRate {
+    pub node: usize,
+    pub colour: [f32; 3],
+    pub visibility: Option<f32>,
+    pub scale: Option<[f32; 3]>,
 }
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
@@ -139,6 +154,34 @@ impl State {
             .filter_map(|(i, r)| {
                 let a = r.transparency_product();
                 (a != 1.0).then_some((i, a))
+            })
+            .collect()
+    }
+    /// The colour, visibility and scale the background manager's per-object
+    /// records left on each renderer object; alpha stays in [`Self::alphas`].
+    pub fn object_rates(&self) -> Vec<ObjectRate> {
+        self.rates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                let [red, green, blue, _] = r.colour_rate_product();
+                let node = i as u32;
+                let row = ObjectRate {
+                    node: i,
+                    colour: [red, green, blue],
+                    visibility: r
+                        .node_visibilities()
+                        .iter()
+                        .find(|c| c.node == node)
+                        .map(|c| c.value),
+                    scale: r
+                        .node_scales()
+                        .iter()
+                        .find(|c| c.node == node)
+                        .map(|c| c.value),
+                };
+                (row.colour != [1.0; 3] || row.visibility.is_some() || row.scale.is_some())
+                    .then_some(row)
             })
             .collect()
     }

@@ -487,12 +487,39 @@ pub mod auto_rate_element {
     pub const COLOUR_FLAG_BIT0: u8 = 0x04;
 
     pub const TRANSPARENT: u8 = 0x40;
+    /// Byte 0; the per-element flag bit 0 is byte 0 bit 7.
+    pub const TRANSPARENT_HAS_START: u8 = 0x20;
 
     pub const SCALE: u8 = 0x08;
+    /// Byte 1; the per-element flag bit 0 is byte 1 bit 4.
+    pub const SCALE_HAS_START: u8 = 0x04;
 
     pub const PALETTE_MORPH: u8 = 0x40;
+    /// Byte 1; the per-element flag bit 0 is byte 1 bit 7.
+    pub const PALETTE_MORPH_HAS_START: u8 = 0x20;
 
     pub const VISIBILITY: u8 = 0x02;
+    /// Byte 2; the per-element flag bit 0 is byte 2 bit 2.
+    pub const VISIBILITY_HAS_START: u8 = 0x01;
+}
+
+/// A transparency, palette-morph or visibility arm. An absent start is the
+/// native -1.0, which the One overloads read as "from the object's value".
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BackgroundScalarRateArm {
+    pub flags: u32,
+    /// Transparency: the colour slot `b1 & 3`. Palette morph: the word read
+    /// after the target. Visibility: unused (0).
+    pub index: u32,
+    pub from: f32,
+    pub to: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BackgroundScaleRateArm {
+    pub flags: u32,
+    pub from: Option<[f32; 3]>,
+    pub to: [f32; 3],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -513,11 +540,20 @@ pub struct BackgroundAutoRateRequest {
     pub stop: bool,
 
     pub name_mode: u8,
+    /// Name mode 1's inline name: the four words after the rate word.
+    pub name: Option<[u8; 16]>,
     /// The colour-rate arm, when byte 0 bit 1 is set.
     pub colour: Option<BackgroundColourRateArm>,
-    /// Element bits this decoder read but does not run, so a caller reports
-    /// them by name: `(b0 & TRANSPARENT, b1 & SCALE, b1 & PALETTE_MORPH,
-    /// b2 & VISIBILITY)` as one mask in that order (bits 0..3).
+    /// The other four arms, in the order 2D4EB0..2D50A8 reads them. The stop
+    /// arm (2D50B8) reads no element operand, so they are `None` for a stop.
+    pub transparency: Option<BackgroundScalarRateArm>,
+    pub scale: Option<BackgroundScaleRateArm>,
+    pub palette_morph: Option<BackgroundScalarRateArm>,
+    pub visibility: Option<BackgroundScalarRateArm>,
+    /// The non-colour element bits, which the unnamed (whole-background) path
+    /// does not run, so a caller reports them by name: `(b0 & TRANSPARENT,
+    /// b1 & SCALE, b1 & PALETTE_MORPH, b2 & VISIBILITY)` as one mask in that
+    /// order (bits 0..3).
     pub unowned_elements: u8,
 }
 
@@ -568,10 +604,34 @@ pub fn command_4d(
         } else {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "opcode 0x4d supplies a nonfinite colour-rate lane",
+                "opcode 0x4d supplies a nonfinite rate lane",
             ))
         }
     };
+    let vector_at = |index: usize| -> io::Result<[f32; 3]> {
+        Ok([float_at(index)?, float_at(index + 1)?, float_at(index + 2)?])
+    };
+    // 2D4D98: name mode 1 points at the four words after the rate.
+    let name = if name_mode == 1 {
+        let words = command.operands.get(2..6).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "opcode 0x4d inline name reads past its operand words",
+            )
+        })?;
+        let mut name = [0u8; 16];
+        for (chunk, word) in name.chunks_exact_mut(4).zip(words) {
+            chunk.copy_from_slice(&word.to_le_bytes());
+        }
+        Some(name)
+    } else {
+        None
+    };
+    // 2D4DC0..2D4E00: arg bit 3 -> 0x04000000, byte 3 bit 6 -> 0x02000000,
+    // byte 3 bit 4 -> 0x40, shared by every element's flags.
+    let shared_flags = (u32::from((command.argument >> 3) & 1) << 26)
+        | (u32::from((b3 >> 6) & 1) << 25)
+        | (u32::from((b3 >> 4) & 1) << 6);
     let mut colour = None;
     if b0 & auto_rate_element::COLOUR != 0 {
         let from = if b0 & auto_rate_element::COLOUR_HAS_START != 0 {
@@ -590,27 +650,108 @@ pub fn command_4d(
             float_at(cursor + 1)?,
             float_at(cursor + 2)?,
         ];
-        let flags = (u32::from((command.argument >> 3) & 1) << 26)
-            | (u32::from((b3 >> 6) & 1) << 25)
-            | (u32::from((b3 >> 4) & 1) << 6)
-            | u32::from((b0 >> 2) & 1)
-            | 0xE;
+        let flags = shared_flags | u32::from((b0 >> 2) & 1) | 0xE;
         colour = Some(BackgroundColourRateArm {
             flags,
             index: u32::from((b0 >> 3) & 3),
             from,
             to,
         });
+        cursor += 3;
     }
+    let stop = duration < 0.;
+    // One optional start and a target; an absent start is -1.0 (0xBF800000).
+    let scalar =
+        |cursor: &mut usize, present: bool, has_start: bool| -> io::Result<Option<(f32, f32)>> {
+            if !present || stop {
+                return Ok(None);
+            }
+            let from = if has_start {
+                *cursor += 1;
+                float_at(*cursor - 1)?
+            } else {
+                -1.0
+            };
+            *cursor += 1;
+            Ok(Some((from, float_at(*cursor - 1)?)))
+        };
+    // 2D4EB0: PlayTransparentAnim(flags | b0 bit 7, b1 & 3, ...).
+    let transparency = scalar(
+        &mut cursor,
+        b0 & auto_rate_element::TRANSPARENT != 0,
+        b0 & auto_rate_element::TRANSPARENT_HAS_START != 0,
+    )?
+    .map(|(from, to)| BackgroundScalarRateArm {
+        flags: shared_flags | u32::from(b0 >> 7),
+        index: u32::from(b1 & 3),
+        from,
+        to,
+    });
+    // 2D4F28: PlayScaleAnim(flags | b1 bit 4 | 0xE, start?, target).
+    let mut scale = None;
+    if b1 & auto_rate_element::SCALE != 0 && !stop {
+        let from = if b1 & auto_rate_element::SCALE_HAS_START != 0 {
+            cursor += 3;
+            Some(vector_at(cursor - 3)?)
+        } else {
+            None
+        };
+        cursor += 3;
+        scale = Some(BackgroundScaleRateArm {
+            flags: shared_flags | u32::from((b1 >> 4) & 1) | 0xE,
+            from,
+            to: vector_at(cursor - 3)?,
+        });
+    }
+    // 2D4FD8: PlayPaletteMorphAnim(flags | b1 bit 7, word after target, ...).
+    let palette_morph = match scalar(
+        &mut cursor,
+        b1 & auto_rate_element::PALETTE_MORPH != 0,
+        b1 & auto_rate_element::PALETTE_MORPH_HAS_START != 0,
+    )? {
+        Some((from, to)) => {
+            let index = *command.operands.get(cursor).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "opcode 0x4d palette morph reads past its operand words",
+                )
+            })?;
+            cursor += 1;
+            Some(BackgroundScalarRateArm {
+                flags: shared_flags | u32::from(b1 >> 7),
+                index,
+                from,
+                to,
+            })
+        }
+        None => None,
+    };
+    // 2D5048: PlayVisibilityAnim(flags | b2 bit 2, start?, target).
+    let visibility = scalar(
+        &mut cursor,
+        b2 & auto_rate_element::VISIBILITY != 0,
+        b2 & auto_rate_element::VISIBILITY_HAS_START != 0,
+    )?
+    .map(|(from, to)| BackgroundScalarRateArm {
+        flags: shared_flags | u32::from((b2 >> 2) & 1),
+        index: 0,
+        from,
+        to,
+    });
     let unowned_elements = u8::from(b0 & auto_rate_element::TRANSPARENT != 0)
         | (u8::from(b1 & auto_rate_element::SCALE != 0) << 1)
         | (u8::from(b1 & auto_rate_element::PALETTE_MORPH != 0) << 2)
         | (u8::from(b2 & auto_rate_element::VISIBILITY != 0) << 3);
     Ok(BackgroundAutoRateRequest {
         duration,
-        stop: duration < 0.,
+        stop,
         name_mode,
+        name,
         colour,
+        transparency,
+        scale,
+        palette_morph,
+        visibility,
         unowned_elements,
     })
 }

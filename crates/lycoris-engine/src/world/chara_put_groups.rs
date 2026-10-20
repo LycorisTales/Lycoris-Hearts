@@ -375,6 +375,59 @@ impl World {
         }
         Ok(())
     }
+
+    /// MakeAllCharaSchedule state2 calls Revival(0) on CGame+3C directly
+    /// after ShuffleLiveFlags (USA3838FC..38390C), before SetScriptNumber
+    /// 1000/0. Like the shuffle, it does not go through GetCharacterSubManager.
+    pub(crate) fn revive_chara_put_live_flags(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: &mut Interpreter,
+        argument: u8,
+    ) -> io::Result<()> {
+        let Some(bytes) = assets.chara_put_groups()? else {
+            return Ok(());
+        };
+        revive(&parse(&bytes)?, argument, &mut interpreter.flags, |n| {
+            if n == 0 {
+                0
+            } else {
+                interpreter.random.draw() % n
+            }
+        });
+        Ok(())
+    }
+
+    /// Field Step0 route1 (Radi+182 == 1: New Game via AtFirstProc_Run
+    /// 3833AC, or a tag6 Strong load rewritten at 385B6C) calls
+    /// InitializeDefaultLiveFlags3813D0 after registering the manager
+    /// (USA384FE8, 385070..3850A8). Each group with a nonzero default goes
+    /// through SetGroupLiveFlagNumber from its current count; route2 loads
+    /// keep the saved flags. Groups outside script 1000's resets (451,
+    /// Killer Queen's 0x17EB) are only ever raised here.
+    pub(crate) fn initialize_default_chara_put_live_flags(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: &mut Interpreter,
+    ) -> io::Result<()> {
+        let Some(bytes) = assets.chara_put_groups()? else {
+            return Ok(());
+        };
+        for group in parse(&bytes)?
+            .iter()
+            .filter(|group| group.default_live != 0)
+        {
+            let wanted = i32::from(group.default_live);
+            set(group, wanted, &mut interpreter.flags, |n| {
+                if n == 0 {
+                    0
+                } else {
+                    interpreter.random.draw() % n
+                }
+            });
+        }
+        Ok(())
+    }
 }
 #[cfg(test)]
 #[path = "../../tests/unit/world/chara_put_groups/tests.rs"]

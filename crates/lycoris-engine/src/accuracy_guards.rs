@@ -18,24 +18,28 @@ pub fn command_gap(command: &DecodedCommand) -> Option<(&'static str, &'static s
         0x18 if word0 & 0xffff != 0 && (arg & 3 != 2 || word0 & 0xffff < 305) => {
             Some(("FL07", "script party/current-character mutation"))
         }
-        // Inline-name paths have owners; slot-default names are not forwarded.
-        0x45 if (arg >> 3) & 3 == 2 => Some(("CB04", "default-name background speed")),
-        0x46 | 0x4b if arg & 3 == 2 => Some(("CB04", "default-name background animation")),
+        // Background animation (45/46/4B) owns inline and default names;
+        // the default-name visibility form is not forwarded.
         0x47 if (arg >> 6) & 3 == 2 => Some(("CB04", "default-name background visibility")),
         // Flag 1 is a native no-store form. Only 2/4/8 have confirmed writes.
         0x4c if word0 & 0x0e != 0 => Some(("CB10c", "background/application field store")),
+        // Named plays (inline or default object) run per renderer object on
+        // the map display owner; the unnamed path owns only the colour rate.
         0x4d => {
             let [b0, b1, b2, _] = word0.to_le_bytes();
             let selected = b0 & 0x42 != 0 || b1 & 0x48 != 0 || b2 & 0x02 != 0;
+            let named = matches!((arg >> 1) & 3, 1 | 2);
+            let word1 = command.operands.get(1).copied().unwrap_or(0);
+            let stop = (word1 as i32) < 0;
             if !selected {
                 None
             } else if arg & 0x10 != 0 {
                 Some(("CB05", "event-value background rate"))
-            } else if matches!((arg >> 1) & 3, 1 | 2)
-                && (b0 & 0x40 != 0 || b1 & 0x48 != 0 || b2 & 0x02 != 0 || b0 & 0x02 != 0)
-            {
-                Some(("CB05", "named background auto-rate"))
-            } else if b0 & 0x40 != 0 || b1 & 0x48 != 0 || b2 & 0x02 != 0 {
+            } else if named && stop {
+                Some(("CB05", "named background auto-rate stop"))
+            } else if named && b1 & 0x40 != 0 {
+                Some(("CB05", "named background palette-morph rate"))
+            } else if !named && (b0 & 0x40 != 0 || b1 & 0x48 != 0 || b2 & 0x02 != 0) {
                 Some(("CB05", "background non-color auto-rate element"))
             } else {
                 None

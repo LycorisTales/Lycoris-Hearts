@@ -17,6 +17,18 @@ pub struct TitleResetReceipt {
     pub primitive_horizontal_scale_bits: u32,
 }
 
+impl TitleResetReceipt {
+    /// CTitle::TaskStart 3843D0 routes on Radi+0x182: 5 and 6 go straight to
+    /// MemoryCardLoadField (state 0x48), 0 to the power-on checks (0x11) and
+    /// every other tag to EnixLogoInit (0x21). Field Step0 leaves 3 and a
+    /// battle 4, so an event's or a game over's Reset1 both take the logo.
+    /// This port's power-on also starts at the logo, so only the load-field
+    /// route has no continuation here.
+    pub fn continues_through_logo(&self) -> bool {
+        self.reason == 1 && !matches!(self.game_mode_tag, 5 | 6)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApplicationReset {
     pub reason: u32,
@@ -145,9 +157,7 @@ impl World {
             self.clock_environment.camera_halted = true;
             self.camera_system.system.set_suspended(true);
             self.clock_environment.scripts_halted = true;
-            for actor in self.actors.iter_mut() {
-                actor.halt_mask |= 8;
-            }
+            self.set_all_character_halts(8, 8);
             self.game_mode.stage = 1;
         }
         if self.game_mode.stage == 1 {

@@ -649,6 +649,7 @@ fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> 
             renderer_constructor_flags_59d: Some(0x09),
             object_registration: 0,
             object_alphas: Vec::new(),
+            object_rates: Vec::new(),
             lights: None,
             animation_frame: None,
             pose: None,

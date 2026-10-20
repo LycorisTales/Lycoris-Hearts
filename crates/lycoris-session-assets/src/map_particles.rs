@@ -68,6 +68,8 @@ fn mesh_volume(
     tree: &ssf::Tree<'_>,
     segments: &[chain::Segment<'_>],
     parameters: &parameters::EmitterParameters,
+    tree_base: usize,
+    matrices: &[Option<NodeMatrices>],
 ) -> io::Result<Option<Arc<MeshVolume>>> {
     if parameters.volume != parameters::Volume::Mesh {
         return Ok(None);
@@ -135,7 +137,14 @@ fn mesh_volume(
             normals,
         });
     }
-    Ok(Some(Arc::new(MeshVolume { records })))
+    // The polygon object's own CreateTree matrix; Emit births through it.
+    let object = matrices.get(node_index).copied().flatten().map(|matrix| {
+        lycoris_engine::particles::MeshObject {
+            node: tree_base + node_index,
+            matrix: transpose(&matrix.world),
+        }
+    });
+    Ok(Some(Arc::new(MeshVolume { records, object })))
 }
 
 fn track_frame(
@@ -653,6 +662,14 @@ pub(crate) fn sample_with_camera(
             .enumerate()
             .map(|(slot, entry)| {
                 let follows_root = under_root(entry.node_index)?;
+                let mesh = entry
+                    .mesh
+                    .as_ref()
+                    .and_then(|mesh| mesh.object)
+                    .map(|object| {
+                        Ok::<_, io::Error>(translated(object.matrix, under_root(object.node)?))
+                    })
+                    .transpose()?;
                 Ok(ParticleFrame {
                     slot,
                     emitter: translated(entry.emitter_matrix, follows_root),
@@ -662,6 +679,7 @@ pub(crate) fn sample_with_camera(
                             follows_root && entry.parameters.follow_node,
                         )
                     }),
+                    mesh,
                     writes: Vec::new(),
                 })
             })
@@ -777,10 +795,22 @@ pub(crate) fn sample_with_camera(
             slot,
             emitter: transpose(&matrix.world),
             engine,
+            mesh: mesh_frame(entry, matrices),
             writes,
         });
     }
     Ok(output)
+}
+
+/// This Run's world matrix of the slot's volume-11 polygon object, read from
+/// the same evaluated tree as its emitter (Emit refreshes it at 1FA828).
+fn mesh_frame(
+    entry: &lycoris_engine::particles::ParticleTreeEmitter,
+    matrices: &[Option<NodeMatrices>],
+) -> Option<skin::MatrixRows> {
+    let object = entry.mesh.as_ref()?.object?;
+    let matrix = matrices.get(object.node).copied().flatten()?;
+    Some(transpose(&matrix.world))
 }
 
 fn sample_static_camera(
@@ -899,6 +929,7 @@ fn sample_static_camera(
                 slot,
                 emitter: transpose(&emitter.world),
                 engine,
+                mesh: mesh_frame(entry, &matrices),
                 writes: Vec::new(),
             })
         })
@@ -1060,7 +1091,7 @@ pub(crate) fn decode(
                         ))
                     },
                 )?;
-            let mesh = mesh_volume(&tree, &segments, &parameters)?;
+            let mesh = mesh_volume(&tree, &segments, &parameters, tree_base, &matrices)?;
             diagnostics.extend(parameter_notes.into_iter().map(|note| {
                 format!("map {map} node {index} CreateParticles 0x00248490: {note:?}")
             }));

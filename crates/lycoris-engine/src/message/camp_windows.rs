@@ -1184,6 +1184,34 @@ pub struct PartyRosterEntry {
     pub name_sort: u16,
 }
 
+/// The live personal names [`SET_CHARA_NAME`] copies: sixteen glyph words at
+/// `personal+0x2C` of the person manager's record, for characters 1..0x130
+/// only (USA32391C/323924), never the disc's initial roster. The party,
+/// friend, join/leave and dictionary windows call it from their own
+/// Update/DrawItem, so the world republishes the table before every window
+/// Run; an unchanged table keeps its allocation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersonalNames(std::sync::Arc<[[u16; 16]]>);
+
+impl PersonalNames {
+    #[must_use]
+    pub fn new(names: Vec<[u16; 16]>) -> Self {
+        Self(names.into())
+    }
+
+    /// The words up to the first zero (USA323A60's count), or `None` when no
+    /// live personal record backs this character.
+    #[must_use]
+    pub fn words(&self, character: u16) -> Option<&[u16]> {
+        if !(1..0x131).contains(&character) {
+            return None;
+        }
+        let name = self.0.get(usize::from(character))?;
+        let len = name.iter().position(|word| *word == 0).unwrap_or(16);
+        Some(&name[..len])
+    }
+}
+
 /// One live camp card, as the overlay consumes it.
 ///
 /// Every field is the console's own — the card's `+0xD0`/`+0xD4`, the

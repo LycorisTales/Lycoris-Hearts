@@ -187,3 +187,33 @@ fn old_transcript_cannot_omit_the_native_title_acknowledgment() -> io::Result<()
         Ok(())
     })
 }
+
+#[test]
+fn an_event_title_return_from_the_field_continues_like_a_game_over() -> io::Result<()> {
+    stacked(|| {
+        let with_tag = |tag: u16| -> io::Result<PlaybackSession> {
+            let mut session = session()?;
+            session.world.application.game_mode_tag = tag;
+            let reset = session.world.application.reset.as_mut().unwrap();
+            reset.receipt.as_mut().unwrap().game_mode_tag = tag;
+            Ok(session)
+        };
+        // Field Step0 leaves tag 3; an event's GameMode 5 then resets with it.
+        let mut session = with_tag(3)?;
+        session.start_native_title_after_reset(false)?;
+        session.run()?;
+        assert!(
+            session
+                .interpreter
+                .slots()
+                .iter()
+                .any(|slot| slot.live() && slot.mode() == 3 && slot.script_number == 256)
+        );
+        assert!(session.native_title_reset().is_none());
+        // Tags 5/6 take CTitle's MemoryCardLoadField route, not the logo.
+        let mut session = with_tag(6)?;
+        assert!(session.prepare_native_title_after_reset().is_err());
+        assert!(!session.native_title_after_reset_prepared());
+        Ok(())
+    })
+}

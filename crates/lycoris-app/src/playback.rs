@@ -1593,6 +1593,8 @@ pub struct MapPlacement {
     /// Each renderer class applies its own post-construction persistence write.
     pub renderer_constructor_flags_59d: Option<u8>,
     pub object_alphas: Vec<(usize, f32)>,
+    /// The background manager's per-object colour, visibility and scale.
+    pub object_rates: Vec<lycoris_engine::world::map_display::ObjectRate>,
     pub map: u32,
     /// `GetMapFileNumber`'s disk for this map.
     pub disk: u32,
@@ -1945,6 +1947,16 @@ impl FramePacket {
             for &(node, alpha) in &map.object_alphas {
                 fold(node as u32);
                 fold(alpha.to_bits());
+            }
+            for row in &map.object_rates {
+                fold(0x4d00_0000 | row.node as u32);
+                for lane in row.colour {
+                    fold(lane.to_bits());
+                }
+                fold(row.visibility.map_or(u32::MAX, f32::to_bits));
+                for lane in row.scale.unwrap_or([f32::NAN; 3]) {
+                    fold(lane.to_bits());
+                }
             }
             if map.object_registration != 0 {
                 fold(map.object_registration as u32);

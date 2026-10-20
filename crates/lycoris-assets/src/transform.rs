@@ -50,15 +50,25 @@ pub struct NodeMatrices {
     pub world: MatrixRows,
 }
 
+/// The local or pivot channels CSsfHandler::CreateTree leaves on the object
+/// it creates for one node. The CLight branch (type 2, USA 23B8B0..23BC64)
+/// copies position, posture, pivot position and pivot posture, but unlike
+/// SetStandardParameter (2328A0) it never calls SetScale or writes the pivot
+/// scale +0x1F0, so a light keeps the constructor's unit scale whatever the
+/// tree authors. A scaled light would otherwise scale its cached +0x250
+/// direction and widen every spot cone (GetSpotIntension 1DD0E0).
 pub fn created_transform(node_type: u8, authored: TransformChannels) -> TransformChannels {
-    if node_type == 5 {
-        TransformChannels {
+    match node_type {
+        5 => TransformChannels {
             rotation: [0.0, 0.0, 0.0, 1.0],
             position: [0.0; 3],
             scale: [1.0; 3],
-        }
-    } else {
-        authored
+        },
+        2 => TransformChannels {
+            scale: [1.0; 3],
+            ..authored
+        },
+        _ => authored,
     }
 }
 

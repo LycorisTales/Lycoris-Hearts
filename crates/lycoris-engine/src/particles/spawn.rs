@@ -10,6 +10,8 @@ use super::{Diagnostic, Matrix, MeshVolume, MeshVolumeRecord, Vector};
 pub struct BirthFrame {
     pub emitter: Matrix,
     pub engine_inverse: Matrix,
+    /// The volume-11 polygon object's `+0x150`, when the emitter has one.
+    pub mesh: Option<Matrix>,
 }
 
 impl Default for BirthFrame {
@@ -17,6 +19,20 @@ impl Default for BirthFrame {
         Self {
             emitter: math::IDENTITY,
             engine_inverse: math::IDENTITY,
+            mesh: None,
+        }
+    }
+}
+
+impl BirthFrame {
+    /// The matrix Emit births through (`s3`). It starts as the emitter's
+    /// `+0x150` (1F94DC); the volume-11 branch replaces it with the polygon
+    /// object's `+0x150` (1FA96C), which then places the point (1FAD5C) and
+    /// turns the launch velocity and acceleration (1FC0D8, 1FC480).
+    fn emission(&self, parameters: &EmitterParameters) -> Matrix {
+        match (parameters.volume, self.mesh) {
+            (Volume::Mesh, Some(mesh)) => mesh,
+            _ => self.emitter,
         }
     }
 }
@@ -596,6 +612,8 @@ pub fn begin_with_mesh(
     let point = [local[0], local[1], local[2], 1.0];
 
     let placed = match overrides.position {
+        // 1FACDC: an explicit origin turns the point by the emitter's own
+        // rotation (the sp+450 copy of +0x150), whatever the volume.
         Some(offset) => {
             let rotated = math::rotate(point, &frame.emitter);
             [
@@ -605,7 +623,7 @@ pub fn begin_with_mesh(
                 1.0,
             ]
         }
-        None => math::transform(point, &frame.emitter),
+        None => math::transform(point, &frame.emission(parameters)),
     };
     let world = math::transform(placed, &frame.engine_inverse);
     SpawnOutcome::Ready {
@@ -805,16 +823,17 @@ pub fn finish_with_normal(
     }
     let basis = math::IDENTITY;
     let _ = basis;
+    let emission = frame.emission(parameters);
     Spawned {
         position,
         orbit,
         colour,
         velocity: math::rotate(
-            math::rotate(local_velocity, &frame.emitter),
+            math::rotate(local_velocity, &emission),
             &frame.engine_inverse,
         ),
         acceleration: math::rotate(
-            math::rotate(local_acceleration, &frame.emitter),
+            math::rotate(local_acceleration, &emission),
             &frame.engine_inverse,
         ),
         colour_speed,

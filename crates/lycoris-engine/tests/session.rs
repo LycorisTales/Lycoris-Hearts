@@ -298,6 +298,7 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             root_position_before_animation: None,
             environment_phases: None,
             object_display: Vec::new(),
+            object_rates: Vec::new(),
             focus: lycoris_engine::depth_of_field::FocusDepthState::off(),
             visibility: Default::default(),
             landscape_visibility: Default::default(),
@@ -675,6 +676,34 @@ fn replay_transcript_reconstructs_and_continues_a_cold_session() -> io::Result<(
     restored.set_wide_display(false);
     assert_eq!(original.run()?.digest, restored.run()?.digest);
     assert_eq!(original.run()?.digest, restored.run()?.digest);
+    Ok(())
+}
+
+/// Transcript Runs short of the target skip the digest nothing reads. The
+/// checkpoint tick and the target still produce the uninterrupted digests, and
+/// a later seek through the replayed checkpoint lands on the same picture.
+#[test]
+fn replay_transcript_skips_unread_digests_but_not_checkpoints_or_the_target() -> io::Result<()> {
+    let mut original = session(seeking_script())?;
+    let mut digests = Vec::new();
+    for _ in 0..130 {
+        digests.push(original.run()?.digest);
+    }
+    let transcript = original.export_replay_transcript();
+
+    let mut restored = session(seeking_script())?;
+    restored.install_replay_transcript(transcript)?;
+    restored.skip_unread_replay_digests(true);
+    while restored.replay_transcript_target().is_some() {
+        let outcome = restored.replay_transcript_step()?;
+        let expected = match outcome.tick.0 {
+            120 | 130 => digests[outcome.tick.0 as usize - 1].as_str(),
+            _ => "",
+        };
+        assert_eq!(outcome.digest, expected, "tick {}", outcome.tick.0);
+    }
+    assert_eq!(restored.last_digest(), digests[129]);
+    assert_eq!(restored.seek(Tick(125), |_| false)?.digest, digests[124]);
     Ok(())
 }
 

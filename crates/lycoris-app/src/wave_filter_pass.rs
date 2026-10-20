@@ -179,98 +179,68 @@ fn profile(mode: u8) -> io::Result<[u32; 2]> {
     }
 }
 
-impl WaveFilterPass {
-    pub(crate) fn snapshot(&self) -> &wgpu::TextureView {
-        &self.snapshot
-    }
-    pub(crate) fn new(
-        device: &wgpu::Device,
-        source: &wgpu::TextureView,
-        samples: u32,
-        mode: u8,
-    ) -> io::Result<Self> {
-        let dimensions = profile(mode)?;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("radial screen filter snapshot and radial disk"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("wave_filter_pass.wgsl").into()),
-        });
-        let capture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+/// FilterPrepare's copy of the shared framebuffer into CFilterTexture,
+/// `capture_fragment`, and the source binding it reads through.
+struct CaptureProgram {
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    pipeline: wgpu::RenderPipeline,
+}
+
+impl CaptureProgram {
+    fn new(device: &wgpu::Device, shader: &wgpu::ShaderModule) -> Self {
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("wave capture source"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
+                entry(
+                    0,
+                    wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
+                ),
+                entry(
+                    1,
+                    wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
+                ),
+                entry(
+                    3,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
             ],
         });
-        let capture_uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("wave capture viewport"),
-            size: 48,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let copy_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let capture_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
-            layout: &capture_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: capture_uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&copy_sampler),
-                },
-            ],
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
         });
-        let capture_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: None,
-                bind_group_layouts: &[Some(&capture_layout)],
-                immediate_size: 0,
-            });
-        let capture_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("filter prepare"),
-            layout: Some(&capture_pipeline_layout),
+            layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
-                module: &shader,
+                module: shader,
                 entry_point: Some("capture_vertex"),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &shader,
+                module: shader,
                 entry_point: Some("capture_fragment"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
@@ -285,6 +255,170 @@ impl WaveFilterPass {
             multiview_mask: None,
             cache: None,
         });
+        Self {
+            layout,
+            sampler,
+            pipeline,
+        }
+    }
+
+    /// Viewport, snapshot then target dimensions, and the mode: 12 floats.
+    fn uniform(&self, device: &wgpu::Device) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wave capture viewport"),
+            size: 48,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn bind(
+        &self,
+        device: &wgpu::Device,
+        source: &wgpu::TextureView,
+        uniform: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+}
+
+fn capture_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("radial screen filter snapshot and radial disk"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("wave_filter_pass.wgsl").into()),
+    })
+}
+
+/// USA SearchTexture 0x269E40 hands records naming FilterTexture
+/// CFilterTexture's own texture: the frame painted before bucket 8, through
+/// FilterPrepare's PSMCT16/TEXA conversion. `_$Vu1ScreenUVShader` reads it back
+/// at each vertex's own projected position, so the host copy keeps the
+/// target's resolution and that mapping stays one pixel per pixel.
+pub(crate) struct FilterTextureCapture {
+    view: wgpu::TextureView,
+    pipeline: wgpu::RenderPipeline,
+    bind: wgpu::BindGroup,
+    uniform: wgpu::Buffer,
+    target: [u32; 2],
+    mode: std::cell::Cell<Option<u8>>,
+}
+
+impl FilterTextureCapture {
+    pub(crate) fn new(device: &wgpu::Device, source: &wgpu::TextureView, target: [u32; 2]) -> Self {
+        let program = CaptureProgram::new(device, &capture_shader(device));
+        let uniform = program.uniform(device);
+        let bind = program.bind(device, source, &uniform);
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("CFilterTexture"),
+                size: wgpu::Extent3d {
+                    width: target[0],
+                    height: target[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::scene_pass::COLOUR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        Self {
+            view,
+            pipeline: program.pipeline,
+            bind,
+            uniform,
+            target,
+            mode: std::cell::Cell::new(None),
+        }
+    }
+
+    pub(crate) fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+
+    /// Copy the resolved frame as it stands at the bucket-8 boundary.
+    pub(crate) fn capture(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        mode: u8,
+    ) -> io::Result<()> {
+        profile(mode)?;
+        if self.mode.get() != Some(mode) {
+            let [width, height] = self.target.map(|v| v as f32);
+            let data = floats([
+                0.,
+                0.,
+                width,
+                height,
+                width,
+                height,
+                width,
+                height,
+                f32::from(mode),
+                0.,
+                0.,
+                0.,
+            ]);
+            queue.write_buffer(&self.uniform, 0, &data);
+            self.mode.set(Some(mode));
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("CFilterTexture before bucket8"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind, &[]);
+        pass.draw(0..3, 0..1);
+        Ok(())
+    }
+}
+
+impl WaveFilterPass {
+    pub(crate) fn snapshot(&self) -> &wgpu::TextureView {
+        &self.snapshot
+    }
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        source: &wgpu::TextureView,
+        samples: u32,
+        mode: u8,
+    ) -> io::Result<Self> {
+        let dimensions = profile(mode)?;
+        let shader = capture_shader(device);
+        let program = CaptureProgram::new(device, &shader);
+        let capture_uniform = program.uniform(device);
+        let capture_bind = program.bind(device, source, &capture_uniform);
+        let capture_pipeline = program.pipeline;
         let snapshot = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("one shared bucket8 framebuffer"),

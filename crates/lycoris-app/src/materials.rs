@@ -582,6 +582,12 @@ pub struct MaterialLibrary {
     particle_cache: BTreeMap<(String, usize, u8, TextureFiltering), usize>,
 
     multipass_targets: BTreeMap<(u32, AddressMode), usize>,
+    /// USA SearchTexture 0x269E40 resolves the name FilterTexture to
+    /// CFilterTexture's own texture (gpObjectManager+0x4464, +0xA8). One bind
+    /// slot stands for it; the frame owner points it at its pre-bucket-8 copy.
+    filter_texture: Option<usize>,
+    /// Whether that slot holds the frame owner's capture yet.
+    filter_texture_registered: bool,
     /// Particle images that did not decode, named once each.
     particle_unresolved: Vec<String>,
     unresolved: Vec<UnresolvedReference>,
@@ -700,6 +706,8 @@ impl MaterialLibrary {
             morph: BTreeMap::new(),
             particle_cache: BTreeMap::new(),
             multipass_targets: BTreeMap::new(),
+            filter_texture: None,
+            filter_texture_registered: false,
             particle_unresolved: Vec::new(),
             unresolved: Vec::new(),
             decoded: 0,
@@ -767,6 +775,7 @@ impl MaterialLibrary {
             .multipass_targets
             .values()
             .any(|&target| target == index)
+            || self.filter_texture == Some(index)
         {
             return excluded("gpu_target");
         }
@@ -867,6 +876,69 @@ impl MaterialLibrary {
         Ok(())
     }
 
+    /// The FilterTexture slot, reserved on the neutral bind until the frame
+    /// owner registers its capture, so plan material indices never move.
+    fn filter_texture_slot(&mut self) -> io::Result<usize> {
+        if let Some(index) = self.filter_texture {
+            return Ok(index);
+        }
+        let neutral = self
+            .bind(0)
+            .cloned()
+            .ok_or_else(|| io::Error::other("neutral material bind is missing"))?;
+        self.binds.try_reserve(1).map_err(io::Error::other)?;
+        self.bind_pixels.try_reserve(1).map_err(io::Error::other)?;
+        self.binds.push(Some(neutral));
+        self.bind_pixels.push(0);
+        let index = self.binds.len() - 1;
+        self.record_alpha_upload(index, None);
+        self.filter_texture = Some(index);
+        Ok(index)
+    }
+
+    /// The FilterTexture slot, once any resolved record names it.
+    pub(crate) fn filter_texture_index(&self) -> Option<usize> {
+        self.filter_texture
+    }
+
+    /// A record names FilterTexture and no capture is registered for it.
+    pub(crate) fn filter_texture_pending(&self) -> bool {
+        self.filter_texture.is_some() && !self.filter_texture_registered
+    }
+
+    /// Point the FilterTexture slot at the frame owner's capture.
+    pub(crate) fn register_filter_texture(
+        &mut self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+    ) -> io::Result<()> {
+        let index = self.filter_texture_slot()?;
+        let sampler = self
+            .samplers
+            .get(&(AddressMode::Clamp, SamplerKind::Filtered))
+            .ok_or_else(|| io::Error::other("filter texture sampler is missing"))?;
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("FilterTexture material"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
+        *self
+            .binds
+            .get_mut(index)
+            .ok_or_else(|| io::Error::other("filter texture bind slot is missing"))? = Some(bind);
+        self.filter_texture_registered = true;
+        Ok(())
+    }
+
     /// Distinct images decoded and uploaded, excluding the neutral bind.
     pub fn decoded(&self) -> usize {
         self.decoded
@@ -955,6 +1027,7 @@ impl MaterialLibrary {
             .copied()
             .chain(self.particle_cache.values().copied())
             .chain(self.multipass_targets.values().copied())
+            .chain(self.filter_texture)
             .chain(self.animated.values().map(|(_, index)| *index))
             .chain(std::iter::once(0))
             .collect();
@@ -1012,6 +1085,7 @@ impl MaterialLibrary {
             .copied()
             .chain(self.particle_cache.values().copied())
             .chain(self.multipass_targets.values().copied())
+            .chain(self.filter_texture)
             .chain(self.animated.values().map(|(_, index)| *index))
             .chain(std::iter::once(0))
             .collect();
@@ -1248,7 +1322,9 @@ impl MaterialLibrary {
         node: u32,
         animation: Option<&lycoris_render::map_material::AnimatedBinding>,
     ) -> io::Result<usize> {
-        if multipass_reference(request.entries, request.reference)?.is_some() {
+        if multipass_reference(request.entries, request.reference)?.is_some()
+            || filter_texture_reference(request.entries, request.reference)
+        {
             return self.resolve_prepared(device, queue, package, request, prepared);
         }
         let Some(animation) = animation else {
@@ -1478,6 +1554,9 @@ impl MaterialLibrary {
                 package.len(),
                 registered.bytes
             )));
+        }
+        if filter_texture_reference(entries, reference) {
+            return self.filter_texture_slot();
         }
         if let Some(one_based_index) = multipass_reference(entries, reference)? {
             if let Some(&index) = self.multipass_targets.get(&(one_based_index, address)) {
@@ -1975,10 +2054,25 @@ pub(crate) fn multipass_reference(
     })
 }
 
+pub(crate) fn filter_texture_reference(
+    entries: &[texture::Entry<'_>],
+    reference: [u32; 2],
+) -> bool {
+    texture::by_id(entries, reference[0]).is_ok_and(|entry| {
+        matches!(entry.image, texture::ImageReference::Named(name)
+            if texture::NamedTarget::from_name(name) == texture::NamedTarget::FilterTexture)
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct RgbaTint {
     /// Package segment index of the mesh the modifier is attached to.
     pub mesh_segment: usize,
+    /// Package offset of the `FSS\0` tree holding the modifier, and the mesh
+    /// node that owns it (its parent). Only that object's RGBA tracks reach the
+    /// modifier; see `modifier_owner_pose`.
+    pub owner_tree_offset: usize,
+    pub owner_node: usize,
     pub initial: [f32; 4],
     pub selection: lycoris_formats::physique::RecordSelection,
 }
@@ -1995,7 +2089,8 @@ pub fn rgba_tints(
             if node.node_type != physique::NODE_RGBA {
                 continue;
             }
-            let Some(mesh_offset) = node.mesh_segment_offset else {
+            let (Some(mesh_offset), Some(owner_node)) = (node.mesh_segment_offset, node.mesh_node)
+            else {
                 continue;
             };
             let position = |offset: u32| {
@@ -2020,6 +2115,8 @@ pub fn rgba_tints(
                     output.try_reserve(1).map_err(io::Error::other)?;
                     output.push(RgbaTint {
                         mesh_segment: mesh,
+                        owner_tree_offset: tree_segment.offset,
+                        owner_node,
                         initial: modifier.initial,
                         selection: modifier.selection,
                     });

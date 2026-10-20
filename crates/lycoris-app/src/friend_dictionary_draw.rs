@@ -6,6 +6,7 @@ use crate::live_message::{
     GlyphRaster, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_TOKENS, build_atlases, page_slots,
 };
 use lycoris_core::GameBuild;
+use lycoris_engine::message::camp_windows::PersonalNames;
 use lycoris_engine::message::friend_dictionary_window::{
     DictionaryPhase, FriendDictionarySnapshot,
 };
@@ -214,6 +215,15 @@ impl FriendDictionaryPage {
     }
     fn packet(&self, id: u16) -> Option<&[u8]> {
         self.labels.packet(id)
+    }
+
+    /// SetCharaName323A58's words (DrawItem3A9D00, detail Update3AA888): the
+    /// live personal name, or the disc roster when the session publishes no
+    /// personal record for the character.
+    fn chara_name(&self, names: &PersonalNames, character: u16) -> Vec<u16> {
+        names
+            .words(character)
+            .map_or_else(|| self.names.words(character), <[u16]>::to_vec)
     }
 }
 
@@ -469,6 +479,7 @@ pub fn draw_friend_dictionary(
     font: &Font,
     raster: Option<&GlyphRaster<'_>>,
     state: &FriendDictionarySnapshot,
+    names: &PersonalNames,
     widescreen: bool,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<usize> {
@@ -617,7 +628,7 @@ pub fn draw_friend_dictionary(
                             None,
                         )?;
                     } else {
-                        let mut words = page.names.words(row.character);
+                        let mut words = page.chara_name(names, row.character);
 
                         if row.state == 0
                             && let Some(question) = font.glyph_for_shift_jis(0x4881)
@@ -660,7 +671,7 @@ pub fn draw_friend_dictionary(
                     font,
                     &detail,
                     4,
-                    &page.names.words(character),
+                    &page.chara_name(names, character),
                     offset,
                 )?;
                 for field in 0..3 {

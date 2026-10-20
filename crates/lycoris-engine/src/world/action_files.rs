@@ -395,6 +395,10 @@ impl World {
                 interpreter.as_deref_mut(),
                 target,
             )?;
+            // Person class 0x11 (priority 285400, 80000000) follows equipment.
+            // AddCharacterSubManager 2830B0 inserts after equal priorities, and
+            // Step0 adds it (384FAC) a step before class2 (384FE8).
+            self.person_character_released(assets, interpreter.as_deref_mut(), target)?;
             // Field class2's unsigned priority80000000 follows equipment.
             // USA385A20 must read the identity before physical Delete2827B8.
             self.chara_put_character_released(target);

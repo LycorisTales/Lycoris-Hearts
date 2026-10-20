@@ -365,6 +365,24 @@ pub(crate) fn emit_source_member_at(
     )
 }
 
+/// The attribute seed a camp PAF member's frames merge over. Item Use's
+/// OrderGet (460) and Warning (758) windows take the camp window wide seed
+/// too (console 16:9 shows both squeezed), and so do PlayUseEffect's
+/// CCampPlayPafAnim windows (456 grow, 458 recovery): SetEffect 40D520 places
+/// them on a squeezed window object, and their own masks (0xD0000000) leave
+/// bit 27 to the seed. Unsqueezed, the 16:9 sparkle sat off the screen edge.
+/// The discard Count window (370, CItemCountWindowBase) masks 0xF7FFFFFF, so
+/// its plate and number take bit 27 from CCampWindow::Setup 321020, which
+/// sets it on every window sprite in 16:9.
+pub(crate) fn camp_window_seed(id: u16) -> u32 {
+    paf::SEED_ATTRIBUTE
+        | if (20..=30).contains(&id) || matches!(id, 2 | 350 | 370 | 456 | 458 | 460 | 758) {
+            paf::ATTRIBUTE_WIDE_SCALE
+        } else {
+            0
+        }
+}
+
 /// [`emit_source_member_at`] with owner `SetRotation` angles per object index.
 #[allow(clippy::too_many_arguments)]
 fn emit_source_member_rotated(
@@ -388,14 +406,7 @@ fn emit_source_member_rotated(
         translate[0].saturating_add(page.alias(id, mode)),
         translate[1],
     ];
-    let seed = paf::SEED_ATTRIBUTE
-        // Item Use's OrderGet (460) and Warning (758) windows take the camp
-        // window wide seed too (console 16:9 shows both squeezed).
-        | if (20..=30).contains(&id) || id == 2 || id == 350 || id == 460 || id == 758 {
-            paf::ATTRIBUTE_WIDE_SCALE
-        } else {
-            0
-        };
+    let seed = camp_window_seed(id);
     let mut bindings = Vec::with_capacity(evaluated.primitives.len());
     for (index, primitive) in evaluated.primitives.iter().enumerate() {
         if suppressed.contains(&index) || (primitive.hidden(seed) && !shown.contains(&index)) {

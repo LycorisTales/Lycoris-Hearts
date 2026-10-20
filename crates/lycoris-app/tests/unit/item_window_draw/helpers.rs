@@ -4,5 +4,5 @@ pub fn lay_camp_card(
     font: &Font,
     card: &lycoris_engine::message::camp_windows::CampCardState,
 ) -> io::Result<CampCardLayout> {
-    lay_camp_card_for_display(page, font, card, false)
+    lay_camp_card_for_display(page, font, card, false, &Default::default())
 }

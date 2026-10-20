@@ -69,6 +69,67 @@ fn detach(world: &mut World, stick: ActorId, flags: u32) -> io::Result<()> {
 }
 
 #[test]
+fn a_keep_world_attach_rebases_before_a_local_write_in_the_same_run() -> io::Result<()> {
+    // 508/2: the bill created at the origin is attached keeping its world and
+    // moved to (0, 0, 0) in the same Run; it must land on the node, not stay
+    // at the origin through a rebase deferred to the Run's fold.
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let CreateOutcome::Created(holder) = world.actors.create(60, 0, None, 0)? else {
+        panic!("holder allocation failed");
+    };
+    let CreateOutcome::Created(bill) = world.actors.create(2018, 0, None, 0)? else {
+        panic!("bill allocation failed");
+    };
+    for id in [holder, bill] {
+        world.actors.get_mut(id).unwrap().data_attached = true;
+    }
+    let held = Placement {
+        position: Vector3::new(-2170.0, -1.0, 2544.0),
+        posture: Posture::from_yaw(1.3),
+    };
+    world.actors.get_mut(holder).unwrap().placement = held;
+    let origin = RequestOrigin {
+        tick: 0,
+        slot: 0,
+        mode: 1,
+        script: 2,
+    };
+    let actor = |id: ActorId, number| ActorRef {
+        index: id.index,
+        number,
+        variant: 0,
+    };
+    world.apply_call(
+        &mut NoAssets,
+        origin,
+        0x26,
+        Call::AttachParent {
+            child: actor(bill, 2018),
+            parent: actor(holder, 60),
+            name: NodeName::None,
+            flags: 1,
+        },
+        &mut None,
+        None,
+    )?;
+    let entry = world.actors.get_mut(bill).unwrap();
+    entry.set_local_position(Vector3::ZERO);
+    entry.set_local_posture(Posture::default());
+    world.fold_attached_placement(&mut NoAssets, bill)?;
+    let placed = world.actors.get(bill).unwrap().placement;
+    for (got, want) in placed
+        .position
+        .as_array()
+        .into_iter()
+        .zip(held.position.as_array())
+    {
+        assert!((got - want).abs() < 1e-3, "{placed:?}");
+    }
+    assert!((placed.posture.yaw - held.posture.yaw).abs() < 1e-5);
+    Ok(())
+}
+
+#[test]
 fn a_plain_detach_makes_the_hand_relative_local_the_world_transform() -> io::Result<()> {
     // 502/5: Genius's stick is detached with flags 0 and leaves the scene.
     let (mut world, stick) = held_stick()?;

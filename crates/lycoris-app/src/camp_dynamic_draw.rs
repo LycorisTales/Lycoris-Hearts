@@ -37,11 +37,24 @@ pub(crate) fn widen_native_primitive(
     plate: &paf::Paf,
     index: usize,
 ) {
+    widen_seeded_primitive(items, mode, plate, index, 0);
+}
+
+/// [`widen_native_primitive`] for an object whose bit 27 comes from the
+/// owning window's seed. CCampNumberObject::ReflectSpriteState 322330 copies
+/// the base sprite's `+0x0C` onto every digit, bit 27 included.
+pub(crate) fn widen_seeded_primitive(
+    items: &mut [OverlayItem],
+    mode: DisplayMode,
+    plate: &paf::Paf,
+    index: usize,
+    seed: u32,
+) {
     let authored = plate.evaluate(0.0, [0, 0]);
     let wide = authored
         .primitives
         .get(index)
-        .is_some_and(|primitive| primitive.attribute(0) & paf::ATTRIBUTE_WIDE_SCALE != 0);
+        .is_some_and(|primitive| primitive.attribute(seed) & paf::ATTRIBUTE_WIDE_SCALE != 0);
     if wide {
         widen_plane_items(items, mode);
     }

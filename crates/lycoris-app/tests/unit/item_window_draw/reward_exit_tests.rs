@@ -62,7 +62,8 @@ fn usa_reward_cards_draw_every_exit_frame_before_retirement() -> io::Result<()> 
                     0,
                     "result waits for native exit completion"
                 );
-                let layout = lay_camp_card_for_display(&page, &font, &card, wide)?;
+                let layout =
+                    lay_camp_card_for_display(&page, &font, &card, wide, &Default::default())?;
                 // USA PAF8 has no 185/425 wide revisions for these cards.
                 assert_eq!(layout.art.exit_paf, if id == 23 { 424 } else { 184 });
                 let mut items = Vec::new();

@@ -180,6 +180,7 @@ impl PreparedMaterials {
                                 if matches!(
                                     texture::NamedTarget::from_name(name),
                                     texture::NamedTarget::Multipass { .. }
+                                        | texture::NamedTarget::FilterTexture
                                 )
                         )
                     })

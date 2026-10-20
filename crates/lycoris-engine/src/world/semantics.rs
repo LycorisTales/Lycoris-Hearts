@@ -2475,6 +2475,13 @@ impl World {
                     });
                     self.actors.set_attachment_native(id, attachment)?;
                 }
+                // USA28A988..28AADC rebases the kept world through the
+                // target's +0x90 inside AttachParent, then 28AAE8 updates the
+                // handler matrix: a local written later in this Run is
+                // relative to the node, not rebased over by the fold.
+                if flags & 1 != 0 {
+                    self.fold_attached_placement(assets, id)?;
+                }
                 self.event_leave_parent_changed(id, true);
                 Ok(true)
             }

@@ -698,6 +698,54 @@ mod engine_derived {
         Ok(())
     }
 
+    /// USA 1BC5BC..1BC5EC: a trimmed link's contact parameter is mapped back
+    /// onto the whole link, so a hit at the trimmed start of a fixed-root link
+    /// shares the push as `1 / trim_start`, not the 100x end clamp.
+    #[test]
+    fn a_trimmed_link_contact_shares_its_push_over_the_whole_link() -> io::Result<()> {
+        let channels = [
+            node_at([0., 0., 0.]),
+            node_at([10., 0., 0.]),
+            node_at([4., 1., 0.]),
+        ];
+        let skeleton = Skeleton::new(&channels, &[None, Some(0), Some(0)], dynamics::IDENTITY)?;
+        let mut link = string_link(0, 1);
+        link.radius = 0.0;
+        link.trim_start = 0.4;
+        link.flags = link_flags::COLLISION | link_flags::TRIMMED;
+        let spec = ManagerSpec {
+            node: 0,
+            blend: 0.,
+            force: [0.; 3],
+            joints: vec![joint(0, true, 1), joint(1, false, 0)],
+            links: vec![link],
+            collisions: vec![ColliderSpec {
+                node: 2,
+                kind: ColliderKind::Sphere { radius: 2.0 },
+                friction: 0.0,
+            }],
+            constraints: Vec::new(),
+            ik_after_collision: false,
+            root: None,
+        };
+        let mut rig = Rig::new(vec![spec], skeleton, None)?;
+        rig.advance(Tick {
+            tick: 1,
+            ..Tick::default()
+        });
+        // Depth 1 at t = 0 of the trimmed segment, along = 0.4 on the link:
+        // the free tip takes 0.5 * 1 / 0.4 = 1.25 away from the sphere, and
+        // the IK pass keeps it on the 10-unit link in that direction.
+        let length = (10.0f32 * 10.0 + 1.25 * 1.25).sqrt();
+        close3(
+            joint_position(&rig, 0, 1)?,
+            [100. / length, -12.5 / length, 0.],
+            1e-4,
+            "trimmed contact push",
+        );
+        Ok(())
+    }
+
     #[test]
     fn unported_behaviour_is_diagnosed_without_stopping_its_manager() -> io::Result<()> {
         type Case = (ManagerSpec, fn(&Diagnostic) -> bool);

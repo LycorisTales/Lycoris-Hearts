@@ -1679,6 +1679,9 @@ pub struct MapPresentation {
     /// Native SC4A absolute Root store made before the background SAF stage.
     pub root_position_before_animation: Option<crate::world::background_vibration::RootPosition>,
     pub object_display: Vec<(usize, f32)>,
+    /// Per-object colour RGB, visibility and scale left by the background
+    /// CAutoRateManager's named records; alpha is in `object_display`.
+    pub object_rates: Vec<crate::world::map_display::ObjectRate>,
     pub object_animation: crate::world::map_object_animation::State,
 
     pub environment_colour: Option<u32>,
@@ -2536,6 +2539,16 @@ impl TickSnapshot {
             word(node as u32);
             word(alpha.to_bits());
         }
+        for row in &self.map.object_rates {
+            word(0x4d00_0000 | row.node as u32);
+            for lane in row.colour {
+                word(lane.to_bits());
+            }
+            word(row.visibility.map_or(u32::MAX, f32::to_bits));
+            for lane in row.scale.unwrap_or([f32::NAN; 3]) {
+                word(lane.to_bits());
+            }
+        }
         for op in self.map.visibility.ops() {
             word(u32::from(op.slot));
             word(op.value.to_bits());
@@ -2996,6 +3009,9 @@ pub struct PlaybackSession {
     /// Seeking reuses the input journal until a new host input branches it.
     replaying_recorded_inputs: bool,
     replay_target: Option<(u64, String)>,
+    /// Transcript Runs short of the target skip their digest; callers that
+    /// read only the target's (restore, research replays) opt in.
+    skip_unread_replay_digests: bool,
     replay_accuracy_stop: Option<crate::accuracy::UnsupportedBehavior>,
     replay_boundary_cursor: usize,
     replay_pad_state: Option<crate::pad::Ps2PadState>,
@@ -3264,6 +3280,7 @@ impl PlaybackSession {
             transcript_replay: false,
             replaying_recorded_inputs: false,
             replay_target: None,
+            skip_unread_replay_digests: false,
             replay_accuracy_stop: None,
             replay_boundary_cursor: 0,
             replay_pad_state: None,
@@ -3341,6 +3358,15 @@ impl PlaybackSession {
             }
             if startup_script {
                 world.enter_native_script_field(assets.as_mut())?;
+                // Step0 route1 (New Game and Strong seeds) only:
+                // InitializeDefaultLiveFlags after registration (USA3850A4).
+                let source = world
+                    .session_seed
+                    .as_ref()
+                    .map(|seed| seed.provenance.source);
+                if source == Some(crate::game_state::SeedSource::NewGame) {
+                    world.initialize_default_chara_put_live_flags(assets.as_mut(), interpreter)?;
+                }
             } else {
                 world.enter_native_field(assets.as_mut())?;
             }
@@ -4850,6 +4876,13 @@ impl PlaybackSession {
                 self.world.refuse_accuracy("CB10c", "Camp cursor PAF5 geometry unavailable; preview retains the last admitted cursor position");
             }
         }
+        if self.world.game_mode.menu.active
+            && self.world.game_mode.menu.kind == 3
+            && self.world.camp_item_sort_keys.is_none()
+        {
+            // CCampItemListWindow::Init 407574 binds GetItemSortTable.
+            self.world.camp_item_sort_keys = self.assets.camp_item_sort_keys()?;
+        }
         if self.world.messages.windows.needs_card_cursor_layout()
             && self.world.card_cursor_layout.is_none()
         {
@@ -5895,13 +5928,25 @@ impl PlaybackSession {
                     if let Some(probe) = &mut publication_probe {
                         probe.mark(7);
                     }
-                    let snapshot_digest = snapshot.digest();
+                    // A transcript Run short of its target publishes a digest
+                    // nothing reads: the target Run compares its own, and a
+                    // checkpoint tick still stores one for later seeks.
+                    let tick = self.interpreter.tick();
+                    let digest_unread = self.skip_unread_replay_digests
+                        && self.transcript_replay
+                        && self
+                            .replay_target
+                            .as_ref()
+                            .is_some_and(|(target, _)| tick < *target)
+                        && !self.checkpoints.is_capture_tick(tick);
+                    let snapshot_digest = (!digest_unread).then(|| snapshot.digest());
                     if let Some(probe) = &mut publication_probe {
                         probe.mark(8);
                     }
-                    digest = self
-                        .interpreter
-                        .signal_digest(self.world.seeded_digest(snapshot_digest));
+                    digest = snapshot_digest.map_or_else(String::new, |snapshot_digest| {
+                        self.interpreter
+                            .signal_digest(self.world.seeded_digest(snapshot_digest))
+                    });
                     if let Some(probe) = &mut publication_probe {
                         probe.mark(9);
                     }
@@ -6333,6 +6378,7 @@ impl PlaybackSession {
                 animation: self.world.map.animation,
                 root_position_before_animation: self.world.map.root_position_before_animation(),
                 object_display: self.world.map.object_display.alphas(),
+                object_rates: self.world.map.object_display.object_rates(),
                 object_animation: self.world.map.object_animation.clone(),
                 environment_colour: self.world.map.environment_colour,
                 ambient: self.world.map.environment.manager_colour(),
@@ -6589,6 +6635,13 @@ impl PlaybackSession {
             self.accuracy_stop = self.replay_accuracy_stop.take();
         }
         Ok(outcome)
+    }
+
+    /// Opt in to skipping the digest of transcript Runs short of the target.
+    /// Their outcomes then carry an empty digest; the target Run and checkpoint
+    /// ticks still compute theirs.
+    pub fn skip_unread_replay_digests(&mut self, skip: bool) {
+        self.skip_unread_replay_digests = skip;
     }
 
     #[must_use]

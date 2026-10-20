@@ -483,7 +483,7 @@ fn event_movie_event_switch_refuses_stale_blocks_and_restores_the_event()
         ]
     );
     let counters = client.counters();
-    assert_eq!(counters.event_frames_suppressed, 0);
+    assert_eq!(counters.event_frames_mixed, 1);
     assert_eq!(counters.stale_movie_blocks, 2);
     Ok(())
 }
@@ -549,12 +549,27 @@ fn movie_mix_preserves_event_clock_and_unconsumed_tail() -> Result<(), Box<dyn s
     );
     assert_eq!(&facts.samples.lock().unwrap()[1_600..], &[[120, -120]; 800]);
     assert_eq!(event.consumed_timeline_sample(), 960);
+    // Event 515/6's on-memory BGM: the lane keeps producing BGM/SE/voice while
+    // the movie owns the endpoint, and that PCM is summed under the movie.
+    assert!(event.submit(1, &[[300, -300]; 800])?.accepted());
+    let block = movie_frames_block(7, 96_800, 800, 20, MovieAudioCodec::Sac, true);
+    assert_eq!(
+        client.submit_movie(&block)?,
+        MovieSubmit::Accepted { frames: 800 }
+    );
+    assert_eq!(
+        &facts.samples.lock().unwrap()[2_400..2_720],
+        &[[120, -120]; 320]
+    );
+    assert_eq!(&facts.samples.lock().unwrap()[2_720..], &[[320, -320]; 480]);
     assert!(client.finish_movie(7)?);
-    assert_eq!(event.consumed_timeline_sample(), 1_280);
+    assert_eq!(event.consumed_timeline_sample(), 2_080);
     assert!(client.release_movie(7)?);
-    assert_eq!(&facts.samples.lock().unwrap()[2_400..], &[[100, -100]; 320]);
-    assert_eq!(event.cursor(), 1_600);
-    assert_eq!(client.counters().event_frames_suppressed, 0);
+    assert_eq!(&facts.samples.lock().unwrap()[3_200..], &[[300, -300]; 320]);
+    assert_eq!(event.cursor(), 2_400);
+    let counters = client.counters();
+    assert_eq!(counters.event_frames_submitted, 2_400);
+    assert_eq!(counters.event_frames_mixed, 1_600);
     Ok(())
 }
 

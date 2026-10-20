@@ -1515,6 +1515,11 @@ impl Game {
         self.black = 0.0;
         self.title_picture_epoch = None;
         self.endpoint = None;
+        // A reset title left by a route other than CleanupTitle (the R1/R2
+        // development entry) ends here; the next Reset1 boots its own logo.
+        self.native_title_reset_boot = false;
+        self.native_title_reset_consumed = None;
+        self.native_title_reset_resume_start = false;
         self.field_mode = true;
         self.prepare_session(
             lycoris_engine::boot::TITLE_SCRIPT,
@@ -1628,9 +1633,11 @@ impl Game {
                 self.error = Some(format!("Native title failed: {message}"));
                 return;
             }
-            feedback.title_script_running = !matches!(
-                runtime.game_status().phase,
-                PlaybackPhase::Completed | PlaybackPhase::Failed { .. }
+            let status = runtime.game_status();
+            feedback.title_script_running = native_reset::title_script_running(
+                &status.phase,
+                self.native_title_reset_boot,
+                status.native_title_reset.is_some(),
             );
             feedback.field_task_readiness = runtime.game_status().title_field_task_readiness;
             let flags = runtime.game_status().title_flags;
@@ -2513,7 +2520,11 @@ impl Game {
                     }
                     ui.painter().rect_filled(picture, 0.0,
                         egui::Color32::from_black_alpha((self.black.clamp(0.0, 1.0) * 255.0) as u8));
-                    if self.boot.state() == BootState::Init || !self.deferred_boot_picture.is_empty() {
+                    if native_reset::startup_splash_visible(
+                        self.native_title_reset_boot,
+                        self.boot.state(),
+                        !self.deferred_boot_picture.is_empty(),
+                    ) {
                         crate::startup_screen::show(ui, self.startup_splash.as_ref(), None, false);
                     }
                     if let Some(texture) = field_save_texture.or(title_load_texture) {
@@ -3134,8 +3145,8 @@ impl ApplicationHandler for Game {
                         mapped_navigation,
                     );
                     if event.state.is_pressed() {
-                        if self.focused && !self.held_keys.contains(&key) {
-                            self.held_keys.push(key.clone());
+                        if self.focused {
+                            track_key_press(&mut self.held_keys, &key, event.repeat);
                         }
                         if !event.repeat && self.controls_editor.capturing() {
                             let mut changed = false;
@@ -4046,6 +4057,18 @@ pub(crate) fn run() -> ExitCode {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// A key press joins the held set; an OS auto-repeat only re-asserts a key
+/// that is still tracked. When a transition (a native reset, focus loss) has
+/// cleared the set while the key stayed down, its repeats must not bring it
+/// back: the release gate already saw it released, so a game-over confirm
+/// still held into the reset would reach the title as a fresh Cross and skip
+/// the Enix logo.
+fn track_key_press(held: &mut Vec<String>, key: &str, repeat: bool) {
+    if !repeat && !held.iter().any(|held| held == key) {
+        held.push(key.to_owned());
     }
 }
 

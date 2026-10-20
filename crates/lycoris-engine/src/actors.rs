@@ -1466,29 +1466,40 @@ impl ActorStore {
         let mut children = Vec::new();
 
         if flags & CLONE_WITH_CHILDREN != 0 {
-            let attached: Vec<(ActorId, [u8; 16], Placement)> = self
+            let attached: Vec<(ActorId, [u8; 16], Placement, Placement)> = self
                 .children_native(source)
                 .into_iter()
                 .filter_map(|id| self.get(id))
                 .filter_map(|actor| match actor.attachment {
-                    Some(Attachment::CharacterBone { parent, bone, .. }) if parent == source => {
-                        Some((actor.id, bone, actor.placement))
+                    Some(Attachment::CharacterBone {
+                        parent,
+                        bone,
+                        transform,
+                    }) if parent == source => {
+                        Some((actor.id, bone, actor.placement, transform.local))
                     }
                     _ => None,
                 })
                 .collect();
-            for (child, bone, placement) in attached {
+            for (child, bone, placement, local) in attached {
                 let outcome = self.create_clone_inner(child, flags, id, tick)?;
                 if let CloneOutcome::Created(child_clone) = outcome {
                     self.get_mut(child_clone)
                         .ok_or_else(|| io::Error::other("new child clone is no longer live"))?
                         .placement = placement;
+                    // CreateCloneCharacter 282C80..282D2C copies the child
+                    // handler's position, rotation and scale, its pose in
+                    // the parent's node, then AttachParent(flags 0) keeps
+                    // them as the clone's local: a held weapon keeps its grip.
                     self.set_attachment_native(
                         child_clone,
                         Some(Attachment::CharacterBone {
                             parent: clone_id,
                             bone,
-                            transform: crate::placement::AttachedTransform::default(),
+                            transform: crate::placement::AttachedTransform {
+                                local,
+                                ..Default::default()
+                            },
                         }),
                     )?;
                     children.push(child_clone);

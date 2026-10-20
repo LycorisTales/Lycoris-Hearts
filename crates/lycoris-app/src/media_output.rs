@@ -148,7 +148,9 @@ impl MediaSelector {
 pub struct MediaOutputCounters {
     pub selector: MediaSelector,
     pub event_frames_submitted: u64,
-    pub event_frames_suppressed: u64,
+    /// Event-lane frames (BGM, SE and voice) summed into movie PCM while a
+    /// movie owned the endpoint. Nothing on the event lane is suppressed.
+    pub event_frames_mixed: u64,
     pub movie_frames_submitted: u64,
     pub movie_blocks_backpressured: u64,
     pub stale_movie_blocks: u64,
@@ -170,9 +172,9 @@ impl MediaOutputCounters {
             event_frames_submitted: self
                 .event_frames_submitted
                 .saturating_sub(baseline.event_frames_submitted),
-            event_frames_suppressed: self
-                .event_frames_suppressed
-                .saturating_sub(baseline.event_frames_suppressed),
+            event_frames_mixed: self
+                .event_frames_mixed
+                .saturating_sub(baseline.event_frames_mixed),
             movie_frames_submitted: self
                 .movie_frames_submitted
                 .saturating_sub(baseline.movie_frames_submitted),
@@ -472,6 +474,11 @@ struct Core {
     scratch: Vec<StereoFrame>,
     // Keep the event lead until the endpoint consumes it. A movie borrows the
     // same endpoint and mixes against this timeline; it must not discard SE/BGM.
+    // USA CRadiSceneAfter::Run keeps calling CRadiSound::Run (2C4E28) ahead of
+    // CMovieManager::Run (2C4EF0), and a PCM movie's CAudioDecoder::Send
+    // (1ACFC0) plays on CSac's WAV channel (CSac::Play 13B380, +B0) beside the
+    // music's SAC channel (PlayOnmemorySac 13B2A0, +AC), so BGM, SE and voice
+    // keep sounding under the movie.
     event_pcm: VecDeque<StereoFrame>,
     event_pcm_start: u64,
     movie_pcm: VecDeque<StereoFrame>,
@@ -1678,6 +1685,10 @@ impl Core {
             }
             self.movie_pcm.drain(..count);
             self.movie_mix_sample = self.movie_mix_sample.saturating_add(count as u64);
+            self.counters.event_frames_mixed = self
+                .counters
+                .event_frames_mixed
+                .saturating_add(count.min(available) as u64);
         }
         self.start_primed_movie()
     }

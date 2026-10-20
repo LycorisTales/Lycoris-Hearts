@@ -307,6 +307,42 @@ fn includes_allocate_distinct_variants_and_reuse_resolved_handles() -> io::Resul
     Ok(())
 }
 #[test]
+fn deleting_a_persons_character_clears_its_slot_and_lets_all_check_recreate_it() -> io::Result<()> {
+    let (mut world, mut interpreter, mut assets) = setup();
+    world.persons.get_mut(7).unwrap().includes[0] = (1 << 24) | 3001;
+    world.run_person_map_membership(&mut assets, &mut interpreter, 7, 3)?;
+    let p = world.persons.get_mut(7).unwrap();
+    assert_eq!(p.includes[0], (10 << 16) | (1 << 24) | 3001);
+    p.phase = 16;
+    p.reaction = 3;
+    p.percent_bounds = [100, 5000];
+    p.through_state = 5;
+    // An include's packed word is nonzero, so its own release leaves the
+    // person alone.
+    let include = world.actors.find(3001, 10).unwrap();
+    world.delete_actor_with_scripts(&mut assets, Some(&mut interpreter), include, 0)?;
+    assert_eq!(world.persons.get(7).unwrap().phase, 16);
+    world.actors.create(3001, 10, None, 0)?;
+
+    // An event script deletes the person's own character (SC21).
+    let id = world.actors.find(7, 0).unwrap();
+    world.delete_actor_with_scripts(&mut assets, Some(&mut interpreter), id, 1)?;
+
+    let p = world.persons.get(7).unwrap();
+    assert_eq!(
+        (p.phase, p.reaction, p.percent_bounds, p.through_state),
+        (0, 0, [0, 0], 0),
+        "CharacterRelease 2854B0 runs DeleteCharacterSlot 29C1F0"
+    );
+    assert_eq!(p.includes[0], (1 << 24) | 3001);
+    assert!(world.actors.find(3001, 10).is_none());
+    // AllCheckMapInOut's entry pass can now create it again.
+    world.run_person_map_membership(&mut assets, &mut interpreter, 7, 1)?;
+    assert!(world.actors.find(7, 0).is_some());
+    assert_eq!(world.persons.get(7).unwrap().phase, 1);
+    Ok(())
+}
+#[test]
 fn stalled_schedule_temporarily_passes_collision_and_restores_native_mask() -> io::Result<()> {
     let (mut world, mut interpreter, mut assets) = setup();
     world.run_person_map_membership(&mut assets, &mut interpreter, 7, 3)?;

@@ -52,6 +52,10 @@ const FLAG_PARTICLE_POINT: u32 = 128u;
 // USA20E878..884 extracts node+59D bit1 into renderer FBA_1. This affects
 // the written alpha byte after pixel tests and RGB blending, never their As.
 const FLAG_FRAMEBUFFER_ALPHA: u32 = 256u;
+// `_$Vu1ScreenUVShader` over CFilterTexture: ST is the vertex's own projected
+// position in the frame captured before bucket 8. The bound image is that
+// capture at target resolution, so the texel is its pixel under the fragment.
+const FLAG_SCREEN_CAPTURE: u32 = 512u;
 
 // 128 is the GS 1.0. 255 is the byte ceiling every stage clamps to.
 const GS_ONE: f32 = 128.0;
@@ -182,6 +186,9 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
                 texel = base;
             }
         }
+        if (input.flags & FLAG_SCREEN_CAPTURE) != 0u {
+            texel = round(textureLoad(image, vec2<i32>(input.clip.xy), 0) * GS_MAX);
+        }
         // MODULATE (TFX = 0): C = min(255, (Ct * Cf) >> 7) on every lane.
         rgb = min(vec3(GS_MAX), floor(texel.rgb * cf.rgb / GS_ONE));
         alpha_byte = min(GS_MAX, floor(texel.a * cf.a / GS_ONE));
@@ -214,7 +221,8 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
     // House clock hand). Test the nearest texel's alpha there instead; colour
     // stays filtered and minified draws keep the filtered test.
     var test_alpha = alpha_byte;
-    if (input.flags & (FLAG_TEXTURED | FLAG_ALPHA_TEST)) == (FLAG_TEXTURED | FLAG_ALPHA_TEST)
+    if (input.flags & (FLAG_TEXTURED | FLAG_ALPHA_TEST | FLAG_SCREEN_CAPTURE))
+            == (FLAG_TEXTURED | FLAG_ALPHA_TEST)
         && max(texel_footprint.x, texel_footprint.y) < 1.0 {
         // Gather order: (u0,v1) (u1,v1) (u1,v0) (u0,v0) of the bilinear quad.
         let quad = textureGather(3, image, image_sampler, resolved_texture_coordinate(input)) * GS_MAX;

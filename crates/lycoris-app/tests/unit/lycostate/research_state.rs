@@ -36,6 +36,7 @@ pub(crate) fn open_source_state(
     request.accuracy_preview = true;
     let (mut session, _) = start_session(&request, || false)?;
     session.install_replay_transcript(state.transcript()?)?;
+    session.skip_unread_replay_digests(true);
     Ok((session, request, state.saved_tick))
 }
 
@@ -413,6 +414,16 @@ fn real_source_state_diagnostics() -> io::Result<()> {
                 .filter(|frame| frame.capture_pending)
             {
                 session.set_dissolve_capture_ready(frame.id);
+            }
+            // The game's presenter answers a battle-in capture the same way.
+            if let Some(frame) = session
+                .world()
+                .battle
+                .presentation
+                .battle_in_frame()
+                .filter(|frame| frame.capture_pending)
+            {
+                session.set_battle_capture_ready(frame.id);
             }
             session.run()?;
         }

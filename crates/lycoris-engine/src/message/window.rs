@@ -1524,6 +1524,8 @@ pub struct WindowsSnapshot {
     pub item_get: Option<super::item_window::ItemGetSnapshot>,
 
     pub camp_cards: Vec<super::camp_windows::CampCardState>,
+    /// What the camp cards' and dictionary's SetCharaName read this Run.
+    pub personal_names: super::camp_windows::PersonalNames,
 
     pub map_name: Option<super::window_camp::MapNameSnapshot>,
     pub warp: Option<super::warp::WarpSnapshot>,

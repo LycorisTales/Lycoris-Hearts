@@ -110,6 +110,7 @@ pub struct WindowRuntime {
     pub session_item_money: Option<i64>,
 
     pub session_dictionary_rows: Vec<friend_dictionary_window::DictionaryRow>,
+    session_personal_names: super::camp_windows::PersonalNames,
     /// `[[gpBackGround] + 4]`, the displayed map.
     pub session_map: u32,
 
@@ -398,6 +399,7 @@ impl WindowRuntime {
                 })
                 .flatten()
                 .collect(),
+            personal_names: self.session_personal_names.clone(),
             warp: self.processes.iter().find_map(|process| {
                 let WindowProcessState::CampStyle(window) = &process.state else {
                     return None;
@@ -541,6 +543,13 @@ impl WindowRuntime {
     pub fn set_friend_dictionary_rows(&mut self, rows: &[friend_dictionary_window::DictionaryRow]) {
         self.session_dictionary_rows.clear();
         self.session_dictionary_rows.extend_from_slice(rows);
+    }
+
+    /// The person manager's live names, refreshed before every window Run.
+    pub fn set_personal_names(&mut self, names: super::camp_windows::PersonalNames) {
+        if self.session_personal_names != names {
+            self.session_personal_names = names;
+        }
     }
 
     pub fn take_friend_dictionary_fade_in(&mut self) -> bool {

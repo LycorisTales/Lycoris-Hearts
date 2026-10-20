@@ -35,6 +35,7 @@ fn fixture() -> State {
             centre: [0.; 4],
         }],
         descendants: vec![vec![0, 1], vec![1]],
+        auto_rate: Default::default(),
     };
     let mut state = State::default();
     state.attach(Arc::new(pack));
@@ -88,6 +89,7 @@ fn where_is_hero_reads_the_first_channel_40_area_name() {
             centre: [0.; 4],
         }],
         descendants: vec![vec![0]],
+        auto_rate: Default::default(),
     };
     let mut far = identity();
     far[0][3] = 500.;

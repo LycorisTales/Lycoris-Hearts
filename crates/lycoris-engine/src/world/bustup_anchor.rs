@@ -120,6 +120,46 @@ impl World {
         }
         Ok(())
     }
+
+    /// CHierarchicalObject::MakeMatrix 1CEB4C builds an attached child's
+    /// world from its parent's node when the child is drawn, so a weapon that
+    /// CreateCloneCharacter copies along with a bust-up is in the portrait's
+    /// hand on its first frame. This port folds attachments once per Run, at
+    /// the Differ stage, before the message phase creates the clone and moves
+    /// its anchor; without this the copy keeps its source's field placement
+    /// for one frame. Fold the portraits' descendants again, parents first.
+    pub(super) fn fold_bustup_children(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        let mut parents: Vec<_> = self
+            .messages
+            .bustup
+            .slots()
+            .iter()
+            .flatten()
+            .filter_map(|bustup| bustup.clone)
+            .collect();
+        let mut folded = Vec::new();
+        while !parents.is_empty() && folded.len() < crate::actors::ACTOR_SLOTS {
+            let children: Vec<_> = self
+                .actors
+                .iter()
+                .filter(|actor| {
+                    !folded.contains(&actor.id)
+                        && matches!(
+                            actor.attachment,
+                            Some(crate::placement::Attachment::CharacterBone { parent, .. })
+                                if parents.contains(&parent)
+                        )
+                })
+                .map(|actor| actor.id)
+                .collect();
+            for &child in &children {
+                self.fold_attached_placement(assets, child)?;
+            }
+            folded.extend_from_slice(&children);
+            parents = children;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

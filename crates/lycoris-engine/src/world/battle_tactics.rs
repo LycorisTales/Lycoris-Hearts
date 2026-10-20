@@ -589,9 +589,7 @@ impl World {
             if owner == 0x15 {
                 self.clock_environment.scripts_halted = true;
             }
-            for actor in self.actors.iter_mut() {
-                actor.halt_mask |= 8;
-            }
+            self.set_all_character_halts(8, 8);
             self.battle_window_message(8, 9)?;
             if owner == 4 {
                 self.battle_window_message(0x15, 9)?;
@@ -610,13 +608,7 @@ impl World {
             if owner == 0x15 {
                 self.clock_environment.scripts_halted = saved.scripts_halted;
             }
-            for (index, halt) in saved.actor_halts.into_iter().enumerate() {
-                if let Some(id) = self.actors.id_at_index(index)
-                    && let Some(actor) = self.actors.get_mut(id)
-                {
-                    actor.halt_mask = (actor.halt_mask & !8) | (halt & 8);
-                }
-            }
+            self.restore_character_halts(saved.actor_halts, 8);
             if owner == 0x15 {
                 self.application.battle_tactics_pause_byte = saved.pause_byte;
             }

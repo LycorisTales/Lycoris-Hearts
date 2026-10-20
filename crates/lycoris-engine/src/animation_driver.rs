@@ -4859,14 +4859,20 @@ impl AnimationDriver {
         self.root_endpoint.prepare(actor.animation.pose.len())?;
         self.root_endpoint.controller_nonnegative_applied =
             actor.animation.main_pose.controller_nonnegative_applied();
+        // USA SetOneValue220290 and SetValues220100 both evaluate through
+        // SetValue2203F0, so the switch sample (28CD88..28CD98) of a clip
+        // still in its complement reads the ramp SetAutoComplement229B90
+        // stamped. The proxy baseline advanced along that ramp (28D400..28),
+        // and an unblended endpoint would fold the snapshot-to-key0 span.
+        let blending = frame < 0.0 && actor.anim.blend() > 0.0;
         let sampled = actor.animation.controller_source(address).sample(
             assets,
             PoseRequest {
                 clip: address,
                 model_selector: actor.modelling_selector,
                 frame,
-                blend: 0.0,
-                snapshot: None,
+                blend: if blending { actor.anim.blend() } else { 0.0 },
+                snapshot: blending.then_some(&actor.animation.complement),
                 include_script_only: false,
                 second_controller: false,
                 root_only_entries: None,

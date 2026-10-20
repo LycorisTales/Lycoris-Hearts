@@ -25,10 +25,13 @@ impl PlaybackSession {
                 "there is no unconsumed native title reset",
             )
         })?;
-        if self.world.build != GameBuild::Usa || receipt.reason != 1 || receipt.game_mode_tag != 4 {
+        if self.world.build != GameBuild::Usa || !receipt.continues_through_logo() {
             return Err(crate::accuracy::UnsupportedBehavior::new(
                 "SC03",
-                "native title continuation requires the traced USA Reset1/tag4 route",
+                format!(
+                    "native title continuation covers USA Reset1's Enix-logo route; reason {} with game-mode tag {} is CTitle's MemoryCardLoadField route",
+                    receipt.reason, receipt.game_mode_tag
+                ),
                 self.tick().0,
             )
             .into_error());

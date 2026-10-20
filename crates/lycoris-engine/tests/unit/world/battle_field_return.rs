@@ -318,3 +318,42 @@ fn field_task_end_clears_person_character_slots_for_reentry() -> io::Result<()> 
     assert_eq!(person.includes, [0x0100_0201, 0]);
     Ok(())
 }
+
+#[test]
+fn field_return_step0_rearms_scheduled_persons_after_the_first_field_start() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.field_active = false;
+    world
+        .global_visual
+        .install_persistence_main_loop(crate::world::global_visual::ORDINARY_USA_PERSISTENCE)?;
+    world.battle.tables = Some(Arc::new(
+        crate::combat::assets::BattleSourceTables::default(),
+    ));
+    world.chara_put_manager.prepare(Some(&[0; 12]))?;
+    // The battle left a field whose Step0 already ran once.
+    world.persons.initialized = true;
+    for (number, list) in [(57, 12), (58, 0)] {
+        let person = world.persons.get_mut(number).unwrap();
+        person.list = list;
+        person.flags[2] = 0;
+        person.attributes = 0;
+        person.current_time = 7200;
+        person.last_clock = 7260;
+    }
+    world.battle.field_boot = Some(BattleFieldReturn {
+        stage: 0,
+        source_prepared: true,
+        event_route: false,
+    });
+    world.run_battle_field_return(&mut NoSources, &mut interpreter())?;
+    // USA Step0 3851A8: the zero clocks send the first ScheduleRun through
+    // RestartScheduleList, the only thing that recreates the person's actor.
+    let scheduled = world.persons.get(57).unwrap();
+    assert_eq!((scheduled.current_time, scheduled.last_clock), (0, 0));
+    assert_eq!(scheduled.flags[2] & 1, 1);
+    assert_eq!(scheduled.attributes & 64, 64);
+    let idle = world.persons.get(58).unwrap();
+    assert_eq!((idle.current_time, idle.last_clock), (7200, 7260));
+    assert_eq!((idle.flags[2], idle.attributes), (0, 0));
+    Ok(())
+}

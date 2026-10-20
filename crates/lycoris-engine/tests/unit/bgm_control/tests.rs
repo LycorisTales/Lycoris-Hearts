@@ -817,7 +817,11 @@ fn bgm_control_native_replace_can_clear_slots_then_refuse_busy_task() {
         slot_incarnation: 2,
         request_serial: origin(5, 0).serial,
     };
-    assert!(!controller.manager_play(pending, token, false).unwrap());
+    assert!(
+        !controller
+            .manager_play(pending, token, false, false)
+            .unwrap()
+    );
     assert_eq!(
         (
             controller.state.manager.pending_count,
@@ -999,31 +1003,71 @@ fn bgm_control_reset_retains_sound_manager_and_replays_the_radi_room_request() {
 }
 
 #[test]
-fn bgm_control_unsupported_reset_and_source_forms_do_not_partially_commit() {
+fn bgm_control_unsupported_reset_does_not_partially_commit_and_flag1_plays_on_memory() {
     let mut controller = controller();
     stage_start(&mut controller, 1, 0, 6);
     let before = controller.snapshot();
     assert!(controller.reset(origin(4, 0)).is_err());
     assert_eq!(controller.snapshot(), before);
-    let mut controller = BgmController::new(QualifiedBgmInit::usa_small_ring(false)).unwrap();
+
+    // Flag1 (event 515 before its FMV): phase4 LoadFiles the music
+    // (2DD8F8), phase5 waits for that load (2DDA28), phase6 queues the
+    // PlayMusic(u8*) task8 under music word 30000 (2DDA60, 130E90).
+    let mut controller = settled();
+    let played = controller.state.manager.published_played;
+    assert!(played > 0);
     controller
         .request(
             BgmRequest::Set(BgmInfo {
-                bank: 0,
-                music: 6,
+                bank: 1,
+                music: 7,
+                volume: 25000,
                 flags: 1,
                 ..BgmInfo::default()
             }),
-            origin(1, 0),
+            origin(7, 0),
         )
         .unwrap();
     controller
-        .request(BgmRequest::Play { bank: 0 }, origin(1, 1))
+        .request(BgmRequest::Play { bank: 1 }, origin(7, 1))
         .unwrap();
-    sound(&mut controller, 1);
-    let before = controller.snapshot();
-    assert!(controller.run_sound(1.0, boundary(2)).is_err());
-    assert_eq!(controller.snapshot(), before);
+    let mut tick = 7;
+    while controller.phase() != BgmPhase::AwaitFile {
+        assert!(tick < 40, "phase {:?}", controller.phase());
+        sound(&mut controller, tick);
+        tick += 1;
+    }
+    let token = controller.state.pending_token.unwrap();
+    sound(&mut controller, tick);
+    assert_eq!(
+        controller.phase(),
+        BgmPhase::AwaitFile,
+        "the load gates phase6"
+    );
+    observe(
+        &mut controller,
+        token,
+        None,
+        BgmReceiptKind::Prepared { music: 7 },
+    );
+    sound(&mut controller, tick + 1);
+    assert_eq!(controller.phase(), BgmPhase::AdmitPending);
+    sound(&mut controller, tick + 2);
+    assert_eq!(controller.state.manager.task, 8);
+    assert_eq!(controller.state.manager.music, ON_MEMORY_MUSIC_WORD);
+    assert_eq!(controller.state.manager.published_played, played);
+    let step = sound(&mut controller, tick + 3);
+    assert!(step.commands.iter().any(|entry| matches!(
+        entry.command,
+        BgmSourceCommand::Play {
+            music: 7,
+            resume: false,
+            ..
+        }
+    )));
+    let mut restored = self::controller();
+    restored.restore(&controller.snapshot()).unwrap();
+    assert_eq!(restored.snapshot(), controller.snapshot());
 }
 
 #[test]

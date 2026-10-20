@@ -1,5 +1,6 @@
-//! CTitle's carried-tag4 Enix-logo route after native Reset1. The completed
-//! battle session remains the title session, with the same absolute clocks.
+//! CTitle's Enix-logo route after native Reset1, from an event's GameMode 5
+//! (field tag 3) or a game over (battle tag 4). The completed session remains
+//! the title session, with the same absolute clocks.
 use super::*;
 
 pub(super) fn reset_picture_accepted(
@@ -18,6 +19,43 @@ pub(super) fn reset_picture_accepted(
         && !pending_paint
         && !preparation_pending
         && !first_picture_pending
+}
+
+/// The Lycoris splash covers the app's first title warm-up only. A native
+/// Reset1 masks the display (CDB::SetDispMask) and stays black until its logo.
+pub(super) fn startup_splash_visible(
+    native_title_reset_boot: bool,
+    boot: BootState,
+    boot_picture_deferred: bool,
+) -> bool {
+    !native_title_reset_boot && (boot == BootState::Init || boot_picture_deferred)
+}
+
+/// A Reset1 from play always starts the Enix logo from EnixLogoInit. Only a
+/// portable state captured during a reset's own logo/title boot (never in
+/// field mode) keeps its restored Boot phase. A stale reset flag carried into
+/// the field must not resume a title script straight past the logo.
+pub(super) fn reset_restarts_boot(native_title_reset_boot: bool, field_mode: bool) -> bool {
+    !native_title_reset_boot || field_mode
+}
+
+/// Whether the boot controller should still treat the title script as running.
+/// After Reset1 the retained session reads `Completed` (its old event ended and
+/// title preparation is not a Run) until the first Run after the host's
+/// StartTitleAfterReset admits script256. That Run publishes `Playing` before
+/// it clears the receipt, so an unconsumed receipt bridges the gap. Without it
+/// the boot faded the new title out and restarted the logo from Init.
+pub(super) fn title_script_running(
+    phase: &PlaybackPhase,
+    native_title_reset_boot: bool,
+    reset_receipt_pending: bool,
+) -> bool {
+    !matches!(
+        phase,
+        PlaybackPhase::Completed | PlaybackPhase::Failed { .. }
+    ) || (native_title_reset_boot
+        && reset_receipt_pending
+        && !matches!(phase, PlaybackPhase::Failed { .. }))
 }
 
 impl Game {
@@ -103,9 +141,11 @@ impl Game {
         {
             return;
         }
-        if receipt.reason != 1 || receipt.game_mode_tag != 4 {
-            self.error =
-                Some("native title host requires the traced Reset1/tag4 startup route".into());
+        if !receipt.continues_through_logo() {
+            self.error = Some(format!(
+                "Returning to the title from game-mode tag {} needs CTitle's memory-card load route, which is not ported",
+                receipt.game_mode_tag
+            ));
             return;
         }
         if let Err(error) = self.presenter.retire_for_native_reset(
@@ -119,7 +159,7 @@ impl Game {
         self.native_title_reset_consumed = Some(key);
         // A portable save taken during the logo keeps its actual Boot phase.
         // A fresh fatal result starts EnixLogoInit, not ReturnTitle.
-        if !self.native_title_reset_boot {
+        if reset_restarts_boot(self.native_title_reset_boot, self.field_mode) {
             self.stop_motor_output(true);
             self.boot = BootController::default();
             self.logo_visible = false;

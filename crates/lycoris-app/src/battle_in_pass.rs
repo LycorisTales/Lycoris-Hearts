@@ -10,6 +10,16 @@ const WIDTH: u32 = 640;
 const HEIGHT: u32 = 224;
 pub(crate) const IMAGE_BYTES: usize = WIDTH as usize * HEIGHT as usize * 4;
 pub(crate) const FRAME_WORDS: usize = 15;
+/// CStoreImage::SetParam(640, 224) 0x303C50 scales 640 by the AA magnitude
+/// (draw width / 640, never above one) and rounds up to 64-pixel strips.
+const MAX_STRIPS: u64 = 10;
+
+/// CurrFrmBlt's strip count, CStoreImage+0x5C (CrossFaderBase+0x19C): the
+/// draw width rounded up to 64 pixels. 576 gives nine.
+fn strip_count(width: u16) -> Option<u64> {
+    let strips = u64::from(width).div_ceil(64);
+    (1..=MAX_STRIPS).contains(&strips).then_some(strips)
+}
 
 /// The resident mask is read during source preparation, never during Draw.
 pub(crate) struct BattleInArtwork {
@@ -352,8 +362,8 @@ impl BattleInPass {
             ..Default::default()
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("battle-entry GS state, ten 64px strips"),
-            size: 10 * 256,
+            label: Some("battle-entry GS state, one slot per 64px strip"),
+            size: MAX_STRIPS * 256,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -556,6 +566,8 @@ impl BattleInPass {
         {
             return Err("invalid native battle fade geometry".into());
         }
+        let strips = strip_count(frame.display_size[0])
+            .ok_or("battle fade draw width exceeds CStoreImage's strips")?;
         let words = frame_words(frame);
         if let Some(sequence) = self.sequence {
             if frame.sequence < sequence {
@@ -582,9 +594,11 @@ impl BattleInPass {
                 - origin[axis]
                 - 0.5
         };
-        for strip in 0..10u64 {
-            let left = width * (strip as f32 / 10.0);
-            let right = width * ((strip + 1) as f32 / 10.0);
+        // CurrFrmBlt 27D018/27CFF8: strip i spans i/n..(i+1)/n of the
+        // zoomed draw extent.
+        for strip in 0..strips {
+            let left = width * (strip as f32 / strips as f32);
+            let right = width * ((strip + 1) as f32 / strips as f32);
             let values = [
                 width,
                 height,
@@ -641,7 +655,7 @@ impl BattleInPass {
         // Native emits strips in source order, rather than one zoomed quad.
         // Preserve the already written strips as the next source image; the
         // two bounded working targets make that read/write ownership explicit.
-        for strip in 0..10usize {
+        for strip in 0..strips as usize {
             let source = strip % 2;
             let destination = 1 - source;
             encoder.copy_texture_to_texture(
@@ -662,6 +676,8 @@ impl BattleInPass {
                 &bind,
             );
         }
+        // The last strip's destination holds the finished blit.
+        let blurred = &self.work[strips as usize % 2].view;
         let fan_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("battle-entry authored mask"),
             layout: &self.fan.get_bind_group_layout(0),
@@ -680,7 +696,7 @@ impl BattleInPass {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("battle-entry black-alpha additive fan"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.work[0].view,
+                    view: blurred,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load,
@@ -707,7 +723,7 @@ impl BattleInPass {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&self.work[0].view),
+                    resource: wgpu::BindingResource::TextureView(blurred),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,

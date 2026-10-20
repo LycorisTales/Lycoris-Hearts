@@ -118,6 +118,7 @@ pub struct WorldState {
     /// Source geometry is immutable, but its admitted presence decides whether
     /// a newly opened window can create a cursor in this Run.
     pub(crate) camp_cursor_layout: Option<Arc<crate::world::camp_cursor_layout::CampCursorLayout>>,
+    pub(crate) camp_item_sort_keys: Option<Arc<[u16]>>,
     pub(crate) card_cursor_layout: Option<Arc<crate::world::card_cursor_layout::CardCursorLayout>>,
     pub playtime: Option<crate::playtime::PlayTime>,
     pub system_parameters: crate::world::system_parameters::SystemParameterState,
@@ -265,6 +266,7 @@ impl WorldState {
             application: world.application.clone(),
             game_mode: world.game_mode.clone(),
             camp_cursor_layout: world.camp_cursor_layout.clone(),
+            camp_item_sort_keys: world.camp_item_sort_keys.clone(),
             card_cursor_layout: world.card_cursor_layout.clone(),
             playtime: world.playtime,
             system_parameters: world.system_parameters,
@@ -390,6 +392,7 @@ impl WorldState {
         world.application = self.application.clone();
         world.game_mode = self.game_mode.clone();
         world.camp_cursor_layout = self.camp_cursor_layout.clone();
+        world.camp_item_sort_keys = self.camp_item_sort_keys.clone();
         world.card_cursor_layout = self.card_cursor_layout.clone();
         world.playtime = self.playtime;
         world.system_parameters = self.system_parameters;
@@ -504,6 +507,10 @@ impl WorldState {
                 .camp_cursor_layout
                 .as_ref()
                 .map_or(0, |layout| layout.retained_bytes())
+            + self
+                .camp_item_sort_keys
+                .as_ref()
+                .map_or(0, |keys| std::mem::size_of_val(&**keys))
             + self
                 .card_cursor_layout
                 .as_ref()

@@ -140,12 +140,21 @@ fn original_person_travel_keeps_identity_and_off_map_clock() -> io::Result<()> {
         .map(|p| (p.number, p.list))
         .collect();
     let mut tick = 1;
-    for map in [first, second, first] {
+    for (visit, map) in [first, second, first].into_iter().enumerate() {
         assets.prepare_map_for_script(map as u32, || false)?;
-        // Exercise the same settled map attachment used by the game, retaining
-        // the session-owned people rather than rebuilding them on each visit.
+        // Each visit is a field restart as retail performs it: TaskEnd
+        // (385550, EnablePersonManager(false) releases every person's
+        // character) and then Step0 on the new map, whose re-arm (3851A8)
+        // lets each person's first ScheduleRun recreate its actor through
+        // RestartScheduleList's CheckMapInOut. The session-owned people are
+        // retained, not rebuilt.
+        if visit != 0 {
+            world.battle_retire_field_task(&mut assets, &mut interpreter)?;
+        }
         world.session_seed.as_mut().unwrap().entry.active_map = Some(map as u32);
         world.enter_native_field(&mut assets)?;
+        // CGame::Step0 state0 leaves Radi+0x182 = 3 (385348..385350).
+        assert_eq!(world.application.game_mode_tag, 3);
         for _ in 0..8 {
             world.set_tick(tick);
             tick += 1;

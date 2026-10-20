@@ -85,7 +85,7 @@ impl World {
     }
 
     /// TaskEnd removes the field managers while leaving person records alive.
-    pub(crate) fn battle_retire_field_task(
+    pub fn battle_retire_field_task(
         &mut self,
         assets: &mut dyn EventAssets,
         interpreter: &mut Interpreter,
@@ -151,7 +151,9 @@ impl World {
                         action: row[3],
                     }));
                 self.initialize_field_effect_resources(assets)?;
+                // Step0 3851A8 re-arms every scheduled person on each field start.
                 self.initialize_person_records();
+                self.rearm_person_schedules();
                 self.field_active = true;
                 boot.stage = 1;
             }

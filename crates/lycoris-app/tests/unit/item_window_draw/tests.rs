@@ -154,6 +154,27 @@ fn actual_party_selector_draws_member_four_on_its_selected_row() -> io::Result<(
         Some(law::PARTY_LIST_LOCKED_COLOUR),
         "candidate 3 is not selected"
     );
+    // DrawItem's SetCharaName reads the Run's live personal+0x2C (Rachel once
+    // ForConeria switches person 45), not the disc roster's initial name.
+    let rachel: Vec<u16> = [0x7182, 0x8182, 0x8382, 0x8882, 0x8582, 0x8c82]
+        .into_iter()
+        .map(|code| font.glyph_for_shift_jis(code).unwrap())
+        .collect();
+    let mut live = vec![[0; 16]; 305];
+    live[3][..6].copy_from_slice(&rachel);
+    let names = law::PersonalNames::new(live);
+    let row_words = |layout: &CampCardLayout| {
+        let run = layout.runs.iter().find(|run| run.object == 5)?;
+        Some(
+            run.page
+                .revealed_glyphs(usize::MAX)
+                .map(|glyph| glyph.word)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let live_layout = lay_camp_card_for_display(&page, &font, &card, false, &names)?;
+    assert_eq!(row_words(&live_layout), Some(rachel.clone()));
+    assert_ne!(row_words(&first_layout), Some(rachel));
 
     let draw_at = |card: &law::CampCardState, layout: &CampCardLayout| {
         let mut items = Vec::new();

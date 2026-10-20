@@ -3154,6 +3154,60 @@ fn a_switch_between_distant_root_lanes_publishes_no_cross_clip_span() -> io::Res
 }
 
 #[test]
+fn a_forced_replace_inside_a_complement_folds_only_the_ramp_step() -> io::Result<()> {
+    let mut words = vec![0, 0];
+    words.extend(create_with_set(1141, 0, EVENT_SET_WORD));
+    // Clip 2 ramps from the zero snapshot to a constant lane 140 units away
+    // over T = 10; behaviour bit 0 replaces it while the counter is negative.
+    words.extend(animate_blended(1141, 0, 2, 3, 2, 10.0));
+    for _ in 0..3 {
+        words.extend(command(0x0f, 0, &[]));
+    }
+    words.extend(animate(1141, 0, 3, 3, 3));
+    for _ in 0..8 {
+        words.extend(command(0x0f, 0, &[]));
+    }
+    words.extend(command(0x00, 0, &[]));
+    let assets = TestAssets {
+        lengths: vec![(2, 20.0), (3, 20.0)],
+        root_lanes: vec![(2, [0.0, 0.0, -140.0])],
+        ..TestAssets::default()
+    };
+    let mut session = session_with(evd(&words), assets)?;
+    let mut published = Vec::new();
+    for _ in 0..12 {
+        let before_root_step = session
+            .world()
+            .actors
+            .iter()
+            .next()
+            .map_or([0.0; 3], |actor| actor.local_position().as_array());
+        session.run()?;
+        if let Some(actor) = session.world().actors.iter().next() {
+            published.push(applied_root_step(actor, before_root_step));
+        }
+    }
+    // USA SetOneValue220290 reads the same complemented controller that
+    // SetValues220100 advanced the proxy along, so the switch folds one
+    // 14-unit ramp step, never the unblended lane minus the ramp's value.
+    let worst = published
+        .iter()
+        .map(|delta| delta[2].abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        worst <= 14.0 + 1e-3,
+        "a Run published {worst} of Z travel: {published:?}"
+    );
+    assert!(
+        published
+            .iter()
+            .any(|delta| (delta[2] + 14.0).abs() <= 1e-3),
+        "the switch still folds the outgoing ramp step: {published:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn the_eye_pair_overwrites_only_the_first_two_uv_shift_lanes() -> io::Result<()> {
     let mut pose = ActorPose::default();
     pose.prepare(3)?;

@@ -7,29 +7,53 @@ impl World {
         if self.persons.initialized {
             return;
         }
-        if let Some(seed) = &mut self.session_seed {
-            for person in &mut self.persons.people {
-                let Some(record) = seed.state.people.get_mut(u32::from(person.number)) else {
-                    continue;
-                };
-                let bytes = record.prefix_mut();
-                person.list = u16::from_le_bytes([bytes[0x70], bytes[0x71]]);
-                person.previous_list = u16::from_le_bytes([bytes[0x72], bytes[0x73]]);
-                person.list_owner = u16::from_le_bytes([bytes[0x74], bytes[0x75]]);
-                person.priority = bytes[0x76];
-                person.model = bytes[0x77];
-                person.map = u16::from_le_bytes([bytes[0x78], bytes[0x79]]);
-                if person.list != 0 {
-                    person.flags[2] |= 1;
-                    person.attributes |= 64;
-                    person.current_time = 0;
-                    person.last_clock = 0;
+        self.persons.initialized = true;
+        let Some(seed) = &mut self.session_seed else {
+            return;
+        };
+        for person in &mut self.persons.people {
+            let Some(record) = seed.state.people.get_mut(u32::from(person.number)) else {
+                continue;
+            };
+            let bytes = record.prefix_mut();
+            person.list = u16::from_le_bytes([bytes[0x70], bytes[0x71]]);
+            person.previous_list = u16::from_le_bytes([bytes[0x72], bytes[0x73]]);
+            person.list_owner = u16::from_le_bytes([bytes[0x74], bytes[0x75]]);
+            person.priority = bytes[0x76];
+            person.model = bytes[0x77];
+            person.map = u16::from_le_bytes([bytes[0x78], bytes[0x79]]);
+        }
+        // Hydrated records are armed as their Step0 would; the field-start
+        // callers re-arm again on every later Step0.
+        self.rearm_person_schedules();
+    }
 
-                    bytes[0x68..0x6e].fill(0);
-                }
+    /// USA CGame::Step0 3851A8..38525C, run on every field start after
+    /// HeroLoading: each person with a schedule list (+0x7C) goes through
+    /// SetScheduleListNumber 389060 (+0x332 bit 0 set, +0x74..+0x78 cleared),
+    /// then +0x340 (last clock) and +0x70 (current time) are zeroed and +0x08
+    /// gets 0x40. The zero clock makes the person's first ScheduleRun
+    /// (38A7BC) call RestartScheduleList, whose CheckMapInOut (38A53C)
+    /// creates its actor on the new map; nothing else does at a field start.
+    pub(crate) fn rearm_person_schedules(&mut self) {
+        for index in 0..self.persons.people.len() {
+            let person = &mut self.persons.people[index];
+            if person.list == 0 {
+                continue;
+            }
+            person.flags[2] |= 1;
+            person.attributes |= 64;
+            person.current_time = 0;
+            person.last_clock = 0;
+            let number = person.number;
+            if let Some(record) = self
+                .session_seed
+                .as_mut()
+                .and_then(|seed| seed.state.people.get_mut(u32::from(number)))
+            {
+                record.prefix_mut()[0x68..0x6e].fill(0);
             }
         }
-        self.persons.initialized = true;
     }
 
     /// USA CGame::TaskEnd 385550 calls EnablePersonManager(false) 283270,
@@ -41,42 +65,86 @@ impl World {
         assets: &mut dyn EventAssets,
         interpreter: &mut crate::interpreter::Interpreter,
     ) -> io::Result<()> {
-        use crate::commands::actor_semantics::{ActorRef, Call};
         for number in 1..305u16 {
-            let Some(p) = self.persons.get_mut(number) else {
+            if self.persons.get(number).is_none() {
                 continue;
-            };
-            // +2, +335, +344/+346, +35C and +334.
-            p.phase = 0;
-            p.reaction = 0;
-            p.percent_bounds = [0; 2];
-            p.through_ticks = 0;
-            p.through_state = 0;
-            // ReleaseIncludeCharacter 29C230 deletes each live include and
-            // clears its resolved variant byte.
-            for index in 0..2 {
-                let packed = self.persons.get(number).unwrap().includes[index];
-                if packed == 0 {
-                    continue;
-                }
-                let (character, variant) = (packed & 0xffff, (packed >> 16) & 255);
-                if let Some(id) = self.actors.find(character, variant) {
-                    self.person_actor_calls_with_scripts(
-                        assets,
-                        Some(interpreter),
-                        vec![Call::DeleteCharacter {
-                            actor: ActorRef {
-                                index: id.index,
-                                number: character,
-                                variant,
-                            },
-                            flags: 0,
-                        }],
-                    )?;
-                }
-                self.persons.get_mut(number).unwrap().includes[index] = packed & 0xff00_ffff;
             }
+            self.delete_person_character_slot(assets, Some(&mut *interpreter), number)?;
             self.sync_person_record(number);
+        }
+        Ok(())
+    }
+
+    /// USA CCharacterPersonManager::CharacterRelease 2854B0: a character whose
+    /// packed word (+4) is zero and whose number, through
+    /// GetAbstractionCharacterNumber 2A88F0, is below 0x131 runs its person's
+    /// DeleteCharacterSlot. Between TaskEnd and Step0 retail has no person
+    /// submanager, but TaskEnd has already cleared every person and none runs,
+    /// so the slot is already clear there.
+    pub(super) fn person_character_released(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+        id: crate::actors::ActorId,
+    ) -> io::Result<()> {
+        let Some(actor) = self.actors.get(id) else {
+            return Ok(());
+        };
+        if actor.packed != 0 {
+            return Ok(());
+        }
+        // 2A8920 only rewrites 9900..=9911; anything above keeps its number.
+        let number = if actor.number < 9912 {
+            self.resolve_inventory_character(actor.number)?
+        } else {
+            actor.number
+        };
+        if number >= 0x131 {
+            return Ok(());
+        }
+        self.delete_person_character_slot(assets, interpreter, number as u16)
+    }
+
+    /// DeleteCharacterSlot 29C1F0.
+    fn delete_person_character_slot(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        mut interpreter: Option<&mut crate::interpreter::Interpreter>,
+        number: u16,
+    ) -> io::Result<()> {
+        use crate::commands::actor_semantics::{ActorRef, Call};
+        let Some(p) = self.persons.get_mut(number) else {
+            return Ok(());
+        };
+        // +2, +335, +344/+346, +35C and +334.
+        p.phase = 0;
+        p.reaction = 0;
+        p.percent_bounds = [0; 2];
+        p.through_ticks = 0;
+        p.through_state = 0;
+        // ReleaseIncludeCharacter 29C230 deletes each live include and
+        // clears its resolved variant byte.
+        for index in 0..2 {
+            let packed = self.persons.get(number).unwrap().includes[index];
+            if packed == 0 {
+                continue;
+            }
+            let (character, variant) = (packed & 0xffff, (packed >> 16) & 255);
+            if let Some(id) = self.actors.find(character, variant) {
+                self.person_actor_calls_with_scripts(
+                    assets,
+                    interpreter.as_deref_mut(),
+                    vec![Call::DeleteCharacter {
+                        actor: ActorRef {
+                            index: id.index,
+                            number: character,
+                            variant,
+                        },
+                        flags: 0,
+                    }],
+                )?;
+            }
+            self.persons.get_mut(number).unwrap().includes[index] = packed & 0xff00_ffff;
         }
         Ok(())
     }

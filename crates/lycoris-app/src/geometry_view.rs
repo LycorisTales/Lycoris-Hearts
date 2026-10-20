@@ -532,6 +532,8 @@ pub struct GeometryView {
     /// `&self` and retaining a buffer is the only mutation it performs.
     shadow_volumes: std::cell::RefCell<crate::shadow_volume::RetainedVolumes>,
     wave_filter: std::cell::RefCell<Option<crate::wave_filter_pass::WaveFilterPass>>,
+    /// CFilterTexture's bucket-8 copy, allocated only once a record names it.
+    filter_texture: Option<crate::wave_filter_pass::FilterTextureCapture>,
     myopia_state: std::cell::RefCell<Option<lycoris_engine::combat::myopia::MyopiaFrame>>,
     myopia_pass: std::cell::RefCell<Option<crate::myopia_pass::MyopiaPass>>,
     persistence_state: std::cell::Cell<
@@ -952,7 +954,24 @@ impl GeometryView {
             .scene
             .rewrite_content(device, queue, packages, live, lights, prepared)?;
         self.triangles = self.scene.stats.triangles;
+        self.attach_filter_texture(device)?;
         Ok(stats)
+    }
+
+    /// Point a newly named FilterTexture slot at this view's bucket-8 copy.
+    /// Scenes without such a record never allocate the copy.
+    fn attach_filter_texture(&mut self, device: &wgpu::Device) -> io::Result<()> {
+        if !self.scene.filter_texture_pending() {
+            return Ok(());
+        }
+        let capture = self.filter_texture.get_or_insert_with(|| {
+            crate::wave_filter_pass::FilterTextureCapture::new(
+                device,
+                &self.views.resolved,
+                [self.target.width, self.target.height],
+            )
+        });
+        self.scene.register_filter_texture(device, capture.view())
     }
 
     /// [`Self::new_with_scene`] with a live placement and pose per package.
@@ -997,7 +1016,7 @@ impl GeometryView {
         self.triangles = self.scene.stats.triangles;
         self.decoded_assets = self.scene.decoded_materials();
         self.unresolved_assets = self.scene.unresolved_materials().len();
-        Ok(())
+        self.attach_filter_texture(device)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1205,7 +1224,7 @@ impl GeometryView {
                 .then(|| blend_snapshot.source_bind(device, &views.resolved))
                 .transpose()?,
         };
-        let result = Self {
+        let mut result = Self {
             target,
             texture,
             triangles: scene.stats.triangles,
@@ -1223,6 +1242,7 @@ impl GeometryView {
             shadow_batch_rows: std::cell::RefCell::default(),
             shadow_volumes,
             wave_filter: std::cell::RefCell::new(None),
+            filter_texture: None,
             myopia_state: std::cell::RefCell::new(None),
             myopia_pass: std::cell::RefCell::new(None),
             persistence_state: std::cell::Cell::new(None),
@@ -1231,6 +1251,7 @@ impl GeometryView {
             dof: std::cell::RefCell::new(None),
             display_alpha: std::cell::RefCell::new(None),
         };
+        result.attach_filter_texture(device)?;
         // Playback immediately submits its own selected camera. The inspection
         // draw would never be shown and must not add a second full pass at
         // each layout change; standalone viewers still receive their preview.
@@ -1410,7 +1431,12 @@ impl GeometryView {
         let myopia = *self.myopia_state.borrow();
         let mut wave_filter = self.wave_filter.borrow_mut();
         let mut myopia_pass = self.myopia_pass.borrow_mut();
-        let filter_order = if !filters.is_empty() || myopia.is_some() {
+        let wave_frame = !filters.is_empty() || myopia.is_some();
+        let filter_texture_frame = self
+            .filter_texture
+            .as_ref()
+            .filter(|_| self.scene.draws_filter_texture());
+        let filter_order = if wave_frame {
             let capture_mode = self.scene.filter_capture_mode()?;
             if wave_filter
                 .as_ref()
@@ -1466,6 +1492,8 @@ impl GeometryView {
             } else {
                 Some(self.scene.filter_order(&filters)?)
             }
+        } else if filter_texture_frame.is_some() {
+            Some(self.scene.filter_order(&[])?)
         } else {
             None
         };
@@ -1700,11 +1728,15 @@ impl GeometryView {
             }
         }
         if let Some(order) = &filter_order {
-            let filter = wave_filter
-                .as_ref()
-                .ok_or_else(|| io::Error::other("wave-filter pass absent"))?;
-
-            filter.capture(&mut encoder);
+            if wave_frame {
+                wave_filter
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("wave-filter pass absent"))?
+                    .capture(&mut encoder);
+            }
+            if let Some(capture) = filter_texture_frame {
+                capture.capture(queue, &mut encoder, self.scene.filter_capture_mode()?)?;
+            }
             for (command_index, command) in order.after.iter().enumerate() {
                 let resolve =
                     (multisampled && command_index + 1 == order.after.len()).then_some(view);
@@ -1752,7 +1784,10 @@ impl GeometryView {
                             ..Default::default()
                         });
                         restrict(&mut pass);
-                        filter.encode(&mut pass, *index)?;
+                        wave_filter
+                            .as_ref()
+                            .ok_or_else(|| io::Error::other("wave-filter pass absent"))?
+                            .encode(&mut pass, *index)?;
                     }
                     crate::wave_filter_pass::Command::Myopia(index) => {
                         let mosaic = myopia_pass

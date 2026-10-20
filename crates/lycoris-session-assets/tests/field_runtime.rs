@@ -290,3 +290,47 @@ fn original_field_kick_uses_authored_contact_and_recovers() -> io::Result<()> {
     );
     Ok(())
 }
+
+// The Journey pig (event 800/4) names every warp destination. Admitting it
+// during play prepares only its character; the maps load when the warp changes
+// to one, and are still queued for the picture side.
+#[test]
+#[ignore = "requires original USA source through LYCORIS_GAME_PATH"]
+fn admitting_an_event_in_play_leaves_its_maps_to_the_map_change() -> io::Result<()> {
+    use lycoris_engine::world::EventAssets;
+    let path = std::env::var("LYCORIS_GAME_PATH").map_err(io::Error::other)?;
+    let (mut assets, _, _) = SourceAssets::open(Path::new(&path))?;
+    assets
+        .event_script(800, 4)?
+        .ok_or_else(|| io::Error::other("800/4 absent"))?;
+    let queued = assets.take_visual_map_dependencies();
+    assert_eq!(queued.len(), 14, "{queued:?}");
+    assert!(queued.contains(&49) && queued.contains(&761), "{queued:?}");
+    // A prepared map bundle installs its exits; none was prepared here.
+    let prepared: Vec<_> = queued
+        .iter()
+        .filter(|map| !assets.prepared_adjacent_map_candidates(**map).is_empty())
+        .collect();
+    assert!(
+        prepared.is_empty(),
+        "prepared inside the starting Run: {prepared:?}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires original USA source through LYCORIS_GAME_PATH"]
+fn original_item_sort_keys_are_other_data_one_member_nine() -> io::Result<()> {
+    use lycoris_engine::world::EventAssets;
+    let path = std::env::var("LYCORIS_GAME_PATH").map_err(io::Error::other)?;
+    let (mut assets, _, _) = SourceAssets::open(Path::new(&path))?;
+    let keys = assets
+        .camp_item_sort_keys()?
+        .ok_or_else(|| io::Error::other("OtherData 1 member 9 absent"))?;
+    // CCampOtherData::GetItemSortData 31BC30: one u16 key per item number.
+    assert_eq!(keys.len(), 1024);
+    assert_eq!(&keys[..4], &[0, 2049, 2050, 2051]);
+    assert_eq!(keys[800], 1300);
+    assert_eq!(keys.iter().max(), Some(&2128));
+    Ok(())
+}

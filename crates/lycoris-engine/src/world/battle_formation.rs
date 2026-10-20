@@ -50,9 +50,7 @@ impl FormationPause {
                 .map_or(0, |actor| actor.halt_mask)
         });
         world.map.animation.set_halt(1, 1);
-        for actor in world.actors.iter_mut() {
-            actor.halt_mask |= 8;
-        }
+        world.set_all_character_halts(8, 8);
         let windows = Some(super::camp_window_status::CampWindowStatus::push(world)?);
         Ok(Self {
             leader,
@@ -68,9 +66,7 @@ impl FormationPause {
             return Ok(());
         }
         world.map.animation.set_halt(self.map_halt, 0xff);
-        for actor in world.actors.iter_mut() {
-            actor.halt_mask = self.actor_halts[usize::from(actor.id.index)];
-        }
+        world.restore_character_halts(self.actor_halts, 0xff);
         if let Some(windows) = self.windows.take() {
             windows.restore(world)?;
         }

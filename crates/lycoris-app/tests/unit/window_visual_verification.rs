@@ -274,7 +274,7 @@ fn capture_native_shop_record_money_windows() -> io::Result<()> {
                 0,
                 0,
             );
-            let layout = lay_camp_card_for_display(&page, &font, &card, wide)?;
+            let layout = lay_camp_card_for_display(&page, &font, &card, wide, &Default::default())?;
             draw_camp_card(
                 &mut items,
                 &mut images,
@@ -428,7 +428,7 @@ fn event_party_source_art_capture() -> io::Result<()> {
             .flatten()
             .filter(|card| card.visible)
         {
-            let layout = lay_camp_card_for_display(&page, &font, &card, true)?;
+            let layout = lay_camp_card_for_display(&page, &font, &card, true, &Default::default())?;
             let quads = draw_camp_card(
                 &mut items,
                 &mut images,

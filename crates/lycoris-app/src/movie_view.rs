@@ -1203,7 +1203,7 @@ impl MovieWorkspace {
             None => " audio_endpoint=none".to_owned(),
         };
         format!(
-            "movie id={:?} phase={:?} epoch={} bytes={} video_packets={} audio_packets={} audio_primed={} decoded_frames={} presented_frames={} decoded_audio_frames={} decoded_audio_{} service_audio_taken={} output_movie_frames={} output_backpressure={} output_stale={} output_paused={} output_prime_failures={} output_device_failures={} output_missing_frames={} output_underrun_chunks={} event_frames_suppressed={} owner_switches={} queues=video:{}/{}/peak{},audio:{}/{}/peak{} failure={:?} backend={:?}{endpoint}",
+            "movie id={:?} phase={:?} epoch={} bytes={} video_packets={} audio_packets={} audio_primed={} decoded_frames={} presented_frames={} decoded_audio_frames={} decoded_audio_{} service_audio_taken={} output_movie_frames={} output_backpressure={} output_stale={} output_paused={} output_prime_failures={} output_device_failures={} output_missing_frames={} output_underrun_chunks={} event_frames_mixed={} owner_switches={} queues=video:{}/{}/peak{},audio:{}/{}/peak{} failure={:?} backend={:?}{endpoint}",
             status.movie_id,
             status.phase,
             status.epoch,
@@ -1224,7 +1224,7 @@ impl MovieWorkspace {
             media.device_failures,
             media.device_missing_frames,
             media.device_underrun_chunks,
-            media.event_frames_suppressed,
+            media.event_frames_mixed,
             media.owner_switches,
             status.video_frames_queue.queued,
             status.video_frames_queue.capacity,
@@ -1605,10 +1605,11 @@ impl MovieWorkspace {
                     self.media.diagnostic_line(),
                 ));
                 movie_diagnostic(format!(
-                    "movie output interval epoch={epoch} phase={:?} natural_end={} movie_frames={} missing_frames={} underrun_chunks={} prime_failures={} device_failures={} device_recoveries={} missing_frames_total={} underrun_chunks_total={}",
+                    "movie output interval epoch={epoch} phase={:?} natural_end={} movie_frames={} event_frames_mixed={} missing_frames={} underrun_chunks={} prime_failures={} device_failures={} device_recoveries={} missing_frames_total={} underrun_chunks_total={}",
                     status.phase,
                     status.phase == MoviePhase::Completed,
                     delta.movie_frames_submitted,
+                    delta.event_frames_mixed,
                     delta.device_missing_frames,
                     delta.device_underrun_chunks,
                     delta.movie_prime_failures,

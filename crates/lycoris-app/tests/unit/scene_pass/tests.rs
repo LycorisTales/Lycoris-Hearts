@@ -2698,6 +2698,8 @@ fn renderer_rates_reach_full_and_retained_vertices_once() -> io::Result<()> {
     )?;
     plan.tints.push(materials::RgbaTint {
         mesh_segment: 1,
+        owner_tree_offset: 0x200,
+        owner_node: 2,
         initial: tint.initial,
         selection: tint.selection,
     });
@@ -3191,5 +3193,77 @@ fn actor_rgba_only_changes_refresh_retained_content_at_the_same_frame() -> io::R
         assert_eq!(retained.stats.unchanged, 1);
         assert_eq!(retained.stats.rewritten, 0);
     }
+    Ok(())
+}
+
+// Map 249: Lhana02..07 draw WLD_Lhana01's FPS as attachment instances. Their
+// own RGBA tracks run on the free background counter, but they own no RGBA
+// modifier, so retail never binds them; the shared modifier holds
+// WLD_Lhana01's day-frame value and the bulbs stay in the day colour.
+#[test]
+fn an_attachment_instance_reads_the_rgba_modifier_from_its_owner() -> io::Result<()> {
+    use lycoris_render::pose::{NodePose, ScenePose};
+    let instance = NodePose {
+        rgba_colour: Some([1.0, 1.0, 1.0]),
+        rgba_alpha: Some(1.0),
+        rgba_components: [Some(0.5), None, None, None],
+        colour_rate: [0.25, 0.5, 0.75, 1.0],
+        colour_rate_written: true,
+        ..NodePose::default()
+    };
+    let owner = NodePose {
+        rgba_colour: Some([0.8, 0.75, 0.7]),
+        ..NodePose::default()
+    };
+    let merged = with_modifier_lanes(instance, Some(owner));
+    assert_eq!(merged.rgba_colour, Some([0.8, 0.75, 0.7]));
+    assert_eq!(merged.rgba_alpha, None);
+    assert_eq!(merged.rgba_components, [None; 4]);
+    // The object colour rate (+0x560) is the instance's own, not a modifier lane.
+    assert_eq!(merged.colour_rate, [0.25, 0.5, 0.75, 1.0]);
+    assert!(merged.colour_rate_written);
+
+    // An owner the sampled pose never animates contributes no lane, so the
+    // instance's own track does not reach the modifier either.
+    let pose = ScenePose::stored();
+    let live = LivePlacement {
+        root: lycoris_assets::transform::translated_root([0.0; 3])?,
+        pose: &pose,
+        page: 1,
+        colour_page: 0,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0; 4],
+    };
+    let mut idom = vec![0; 16 + 0x24];
+    idom[16..18].copy_from_slice(&1u16.to_le_bytes());
+    idom[18..20].copy_from_slice(&1u16.to_le_bytes());
+    idom[20..24].copy_from_slice(&0x24u32.to_le_bytes());
+    let modifier = lycoris_formats::physique::parse_rgba(
+        &lycoris_formats::chain::Segment {
+            magic: *b"IDOM",
+            offset: 0,
+            previous_size: 0,
+            next_delta: 0,
+            data: &idom,
+        },
+        Default::default(),
+    )?;
+    let tint = materials::RgbaTint {
+        mesh_segment: 19,
+        owner_tree_offset: 0x40,
+        owner_node: 22,
+        initial: modifier.initial,
+        selection: modifier.selection,
+    };
+    let resolved = modifier_owner_pose(Some(&live), Some(instance), Some(&tint))
+        .ok_or_else(|| io::Error::other("instance pose dropped"))?;
+    assert_eq!(resolved.rgba_colour, None);
+    assert_eq!(resolved.rgba_components, [None; 4]);
+    assert_eq!(resolved.colour_rate, instance.colour_rate);
+    // A mesh without a modifier keeps its pose untouched.
+    assert_eq!(
+        modifier_owner_pose(Some(&live), Some(instance), None).map(|pose| pose.rgba_colour),
+        Some(instance.rgba_colour)
+    );
     Ok(())
 }

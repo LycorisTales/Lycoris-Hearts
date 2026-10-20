@@ -1086,7 +1086,13 @@ pub fn draw(
                     None,
                     &mut sequence,
                 )?;
-                camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &count, 2);
+                camp_dynamic_draw::widen_seeded_primitive(
+                    &mut items[start..],
+                    mode,
+                    &count,
+                    2,
+                    camp_menu_draw::camp_window_seed(370),
+                );
             }
         }
         if matches!(focus, CampItemsFocus::LastAsk | CampItemsFocus::AskResult) {

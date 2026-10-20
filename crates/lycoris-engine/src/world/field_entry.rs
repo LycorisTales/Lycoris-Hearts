@@ -42,9 +42,14 @@ impl World {
                 | crate::game_state::SeedSource::NormalSave
         );
         // Native field boot hydrates saved person records. Schedule selection
-        // belongs to MakeAll at the authored time-change boundary.
+        // belongs to MakeAll at the authored time-change boundary. Every Step0
+        // re-arms the scheduled persons (3851A8), not only the first.
         self.initialize_person_records();
+        self.rearm_person_schedules();
         self.policy.hero_loaded_at_entry = true;
+        // Step0 state0 ends with Radi+0x182 = 3 (385348..385350); a later
+        // GameMode 5 hands that tag to CTitle::TaskStart's logo route.
+        self.application.game_mode_tag = 3;
 
         self.load_always_data(assets)?;
         self.initialize_field_effect_resources(assets)?;
@@ -131,7 +136,10 @@ impl World {
         self.persons.assets = assets.person_schedule_assets()?;
         self.prepare_field_chara_put_manager(assets)?;
         self.initialize_person_records();
+        self.rearm_person_schedules();
         self.policy.hero_loaded_at_entry = true;
+        // Step0 state0's Radi+0x182 = 3 (385348..385350).
+        self.application.game_mode_tag = 3;
         self.load_always_data(assets)?;
         self.initialize_field_effect_resources(assets)?;
         self.hero_loading(assets)?;

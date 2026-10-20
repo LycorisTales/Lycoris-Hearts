@@ -876,9 +876,7 @@ impl super::World {
 
     fn restore_clock_actor_halts(&mut self) {
         for (id, saved) in std::mem::take(&mut self.clock_environment.actors) {
-            if let Some(actor) = self.actors.get_mut(id) {
-                actor.halt_mask = saved;
-            }
+            self.set_character_halt(id, saved, 0xff);
         }
     }
 
@@ -898,9 +896,7 @@ impl super::World {
             .iter()
             .map(|actor| (actor.id, actor.halt_mask))
             .collect();
-        for actor in self.actors.iter_mut() {
-            actor.halt_mask |= 8;
-        }
+        self.set_all_character_halts(8, 8);
         self.clock_environment.camera_halted = true;
         self.clock_environment.scripts_halted = true;
 

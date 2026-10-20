@@ -245,6 +245,7 @@ fn snapshot(tick: u64) -> TickSnapshot {
             root_position_before_animation: None,
             environment_phases: None,
             object_display: Vec::new(),
+            object_rates: Vec::new(),
 
             environment_colour: None,
             ambient: None,
@@ -486,6 +487,7 @@ fn snapshot_on_map(tick: u64, map: u32) -> TickSnapshot {
             root_position_before_animation: None,
             environment_phases: Some(phases),
             object_display: Vec::new(),
+            object_rates: Vec::new(),
 
             environment_colour: None,
             ambient: None,

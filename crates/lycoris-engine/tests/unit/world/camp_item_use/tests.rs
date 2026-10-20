@@ -113,6 +113,7 @@ fn kernel_child(world: &World, flags: &EventFlags, index: u8) -> io::Result<Camp
         }),
         applied: None,
         effect_timer_bits: 0,
+        fx_clock_bits: 0,
         return_timer_bits: 0,
         result: 0,
         input_release: false,
@@ -1412,5 +1413,57 @@ fn actual_usa_846_ability_window_follows_the_card_and_reddens_evasion_at_its_upd
     assert_eq!(child.phase, CampUsePhase::ConsumePending);
     assert!(child.ability.is_none(), "DeleteThis409870 deleted it");
     assert_eq!(child.ability_exits.len(), 1);
+    Ok(())
+}
+
+// SetEffect40D520's CCampPlayPafAnim plays PAF456 (a 12-cell sparkle, three
+// frames a cell, hidden at frame 36) on its own clock, not just the 16 frames
+// +148 runs before Work's expiry Update.
+#[test]
+#[ignore = "requires actual original USA PAF5/item846; missing source is an error when explicitly run"]
+fn actual_usa_846_stat_sparkle_plays_its_whole_flipbook() -> io::Result<()> {
+    let (mut world, mut flags) = actual_usa_source_world([1, 2, 0, 0, 0])?;
+    let state = &mut world.session_seed.as_mut().unwrap().state;
+    state.people.get_mut(1).unwrap().inventory.second[0] = ItemInfo([0x4e, 3, 2, 0]);
+    state.people.get_mut(1).unwrap().prefix_mut()[0x1c..0x1e].copy_from_slice(&40i16.to_le_bytes());
+    open_source_use(&mut world, &flags)?;
+    open_source_lastask(&mut world);
+    let child = world.game_mode.menu.items_use.as_mut().unwrap();
+    assert_eq!(
+        child.input(crate::pad::CROSS, crate::pad::CROSS, 0, 1.0),
+        None
+    );
+    let mut random = EngineRandom::from_seed(0);
+    world.advance_camp_item_use(&mut flags, &mut random, 1.0)?;
+    let cell = |world: &World| {
+        let child = world.game_mode.menu.items_use.as_ref().unwrap();
+        child.fx_pose().map(|pose| {
+            let primitive = &pose.evaluate(0.0, [0, 0]).primitives[0];
+            (
+                primitive.source_uv,
+                primitive.masked_word & lycoris_formats::paf::ATTRIBUTE_HIDDEN != 0,
+            )
+        })
+    };
+    let child = world.game_mode.menu.items_use.as_ref().unwrap();
+    assert_eq!(child.phase, CampUsePhase::EffectVisible);
+    // +158 bit 0x100 (EVA) is SetEffect(object12).
+    assert_eq!(child.ability.as_ref().unwrap().effect_objects(), vec![11]);
+    assert_eq!(cell(&world), Some((Some([352, 0]), false)));
+    let mut cells = Vec::new();
+    for _ in 0..40 {
+        world.advance_camp_item_use(&mut flags, &mut random, 1.0)?;
+        let child = world.game_mode.menu.items_use.as_ref().unwrap();
+        cells.push((child.phase, child.fx_clock(), cell(&world)));
+    }
+    // Past +148's expiry the use is returning, and the sparkle still plays.
+    let (phase, clock, late) = cells[24];
+    assert_eq!(phase, CampUsePhase::ReturnVisible);
+    assert_eq!(clock, 25.0);
+    assert_eq!(late, Some((Some([352, 80]), false)));
+    // Frame 36 hides the last cell; it never comes back.
+    let (_, clock, end) = cells[35];
+    assert_eq!(clock, 36.0);
+    assert!(end.unwrap().1);
     Ok(())
 }

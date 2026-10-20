@@ -8,6 +8,10 @@ use std::{fmt, io, mem};
 pub const MUSIC_COUNT: u32 = 134;
 pub const MUSIC_DISK_BASE: u32 = 41;
 pub const MUSIC_MASTER_VOLUME: i32 = 0x4000;
+/// PlayMusic(u8*) 130FA0 stores 30000 as the manager music word (+40) and
+/// queue entry. PushMusic retains it, and PopMusic's task7 would index the
+/// music list with it, so a Pop of retained on-memory music stays refused.
+pub const ON_MEMORY_MUSIC_WORD: u32 = 30000;
 pub const PLAYBACK_RAMP_TARGET: i32 = 127;
 pub const PLAYBACK_RAMP_DIVISOR: i32 = 128;
 // One native FadeoutAllSE can publish sixty independent handle operations.
@@ -1165,31 +1169,48 @@ impl BgmController {
                     self.state.active_bank = -1;
                     self.state.phase = BgmPhase::Idle;
                 } else if pending.flags & 1 != 0 {
-                    return Err(unsupported("BGM on-memory file preparation is unqualified"));
+                    // USA 2DD8F8..2DD9DC: an on-memory pending replaces the
+                    // bank's CFileObject and LoadFile(0x40)s RadiMusicList
+                    // row `music` (41+music, the streamed file itself). The
+                    // source's prepared receipt is that load's completion.
+                    if !(1..=MUSIC_COUNT).contains(&pending.music) {
+                        return Err(unsupported("BGM on-memory music is outside RadiMusicList"));
+                    }
+                    self.ensure_pending()?;
+                    self.state.phase = BgmPhase::AwaitFile;
                 } else {
                     self.ensure_pending()?;
                     self.state.phase = BgmPhase::AdmitPending;
                 }
             }
             BgmPhase::AwaitFile => {
-                return Err(unsupported("BGM phase5 file-ready flags are unqualified"));
+                // USA 2DDA28: GetLoadStatus() bit 4 admits phase6 next Run.
+                let pending = self
+                    .state
+                    .pending
+                    .ok_or_else(|| unsupported("BGM phase5 lacks pending payload"))?;
+                let token = self.ensure_pending()?;
+                if self.state.manager.disabled
+                    || self.state.prepared.contains(&(token, pending.music))
+                {
+                    self.state.phase = BgmPhase::AdmitPending;
+                }
             }
             BgmPhase::AdmitPending => {
                 let pending = self
                     .state
                     .pending
                     .ok_or_else(|| unsupported("BGM phase6 lacks pending payload"))?;
-                if pending.flags & 1 != 0 {
-                    return Err(unsupported("BGM on-memory play is unqualified"));
-                }
                 let token = self.ensure_pending()?;
                 if !self.state.manager.disabled
                     && !self.state.prepared.contains(&(token, pending.music))
                 {
                     return Ok(());
                 }
+                // USA 2DDA60: a paused bank Pops first; otherwise flag1 plays
+                // the loaded buffer (PlayMusic(u8*)) instead of the stream.
                 let resume = self.bank(pending.bank).is_some_and(|bank| bank.paused);
-                if self.manager_play(pending, token, resume)? {
+                if self.manager_play(pending, token, resume, pending.flags & 1 != 0)? {
                     let volume = if pending.flags & 2 != 0 {
                         let factor = music_world_clock_factor(selected_clock_word.ok_or_else(||
                             unsupported("BGM flag2 volume-factor input has no qualified WorldClock owner"))?);
@@ -1312,11 +1333,15 @@ impl BgmController {
             .ok()
             .and_then(|index| self.state.manager.slots.get(index))
     }
+    /// `on_memory` is PlayMusic(u8*, bool, int) 130E90: it has no busy, music
+    /// range or queued-admission guard, queues task 8 (PlayOnmemorySac) under
+    /// music word 30000, and leaves +3BC/+356 (played/query) untouched.
     fn manager_play(
         &mut self,
         pending: BgmPending,
         token: BgmToken,
         resume: bool,
+        on_memory: bool,
     ) -> Result<bool, BgmUnsupported> {
         if self.state.manager.disabled {
             return Ok(true);
@@ -1324,12 +1349,15 @@ impl BgmController {
         if resume && self.state.manager.retained.is_none() {
             return Ok(false);
         }
-        if pending.music == 0 || pending.music > MUSIC_COUNT || self.state.manager.busy {
-            return Ok(false);
-        }
-        if self.state.manager.pending_count != self.state.manager.admitted_count {
-            self.main()?;
-            return Ok(false);
+        let buffer = on_memory && !resume;
+        if !buffer {
+            if pending.music == 0 || pending.music > MUSIC_COUNT || self.state.manager.busy {
+                return Ok(false);
+            }
+            if self.state.manager.pending_count != self.state.manager.admitted_count {
+                self.main()?;
+                return Ok(false);
+            }
         }
         // Both outer PlayMusic(replace=1) and PopMusic synchronously clear all
         // matched EE slots before the task-busy/capacity checks. A refusal here
@@ -1351,13 +1379,24 @@ impl BgmController {
                 "BGM foreign-source producer Pop is unqualified",
             ));
         }
-        self.state.manager.music = pending.music;
+        self.state.manager.music = if buffer {
+            ON_MEMORY_MUSIC_WORD
+        } else {
+            pending.music
+        };
         // USA pending+48 -> PlayMusic a3 -> manager+3C -> CSac Play t1
         // -> CSound Play request+8 is Csd's lhu fade-in duration (4AD4).
         // Preserve the legacy field name/word in checkpoints and journals.
         self.state.manager.start_offset = if resume { 60 } else { pending.field_0c };
-        self.state.manager.task = if resume { 7 } else { 3 };
+        self.state.manager.task = if resume {
+            7
+        } else if buffer {
+            8
+        } else {
+            3
+        };
         self.state.manager.selected_slot = self.state.manager.slots.len() as i32;
+        // The slot keeps the source music: the loaded buffer is that file.
         self.state.manager.slots.push(BgmManagerSlot {
             music: pending.music,
             token,
@@ -1370,11 +1409,11 @@ impl BgmController {
             source_retired: false,
         });
         self.state.manager.pending_count += 1;
-        if !resume {
+        if resume {
+            self.state.manager.retained = None;
+        } else if !buffer {
             self.state.manager.published_played = 0;
             self.state.manager.query = None;
-        } else {
-            self.state.manager.retained = None;
         }
         Ok(true)
     }
@@ -1389,7 +1428,9 @@ impl BgmController {
         Ok(true) // Native samples initial count; no recheck after Main.
     }
     fn main(&mut self) -> Result<(), BgmUnsupported> {
-        if matches!(self.state.manager.task, 3 | 7) {
+        // Task 3 is CSac::Play, 7 its Pop resume and 8 PlayOnmemorySac
+        // (12F528); each clears when its Play is accepted.
+        if matches!(self.state.manager.task, 3 | 7 | 8) {
             let slot = self
                 .selected_slot()
                 .cloned()
@@ -2055,7 +2096,7 @@ impl BgmControlSnapshot {
             || (self.manager.slots.is_empty() && self.manager.selected_slot != -1)
             || (!self.manager.slots.is_empty()
                 && !(0..self.manager.slots.len() as i32).contains(&self.manager.selected_slot))
-            || !(matches!(self.manager.task, 0 | 3 | 7)
+            || !(matches!(self.manager.task, 0 | 3 | 7 | 8)
                 || matches!(self.manager.task, 4 | 9) && self.sound.is_some())
         {
             return Err(receipt_error(

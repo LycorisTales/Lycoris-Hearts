@@ -220,7 +220,9 @@ pub(crate) fn run_selection(
     }
     match world.persons.rebuild_stage {
         2 => {
+            // USA3838FC..38390C: ShuffleLiveFlags, then Revival(0).
             world.shuffle_chara_put_live_flags(assets, interpreter)?;
+            world.revive_chara_put_live_flags(assets, interpreter, 0)?;
             let mut host = WorldHost { world, assets };
             interpreter.set_script_number(&mut host, 11, 1000, 0, 0, 0.0)?;
             let slot = interpreter
@@ -334,11 +336,19 @@ pub(crate) fn next_step(
                 .get(offset..offset + 4)
                 .ok_or_else(|| std::io::Error::other("schedule boundary truncated"))?;
             let word = u32::from_le_bytes(bytes.try_into().unwrap());
-            Some(
-                lycoris_formats::schedule::marker(offset, word).ok_or_else(|| {
-                    std::io::Error::other("native schedule error 20000: missing time marker")
-                })?,
-            )
+            match lycoris_formats::schedule::marker(offset, word) {
+                Some(marker) => Some(marker),
+                // A step that failed stops short of its marker; report that
+                // failure, not the marker it never reached.
+                None => {
+                    return Err(match result {
+                        Err(error) => error,
+                        Ok(_) => std::io::Error::other(
+                            "native schedule error 20000: missing time marker",
+                        ),
+                    });
+                }
+            }
         }
         _ => None,
     };
@@ -410,7 +420,10 @@ pub fn run(
             world.check_person_through(number);
         }
         crate::person_progress::run_person(world, assets, interpreter, number)?;
-        world.run_person_map_membership(assets, interpreter, number, 3)?;
+        // USA ActRun 38B2D0 has no CheckMapInOut 389430. Its only callers are
+        // SettingMap 274AA4, Command_c1 2DAFBC, AllCheckMapInOut 389340/389384
+        // and RestartScheduleList 38A53C/38A550/38A678, so an actor an event
+        // script creates off the person's schedule map is never deleted here.
         let reaction_phase = world.persons.get(number).unwrap().phase >= 16;
         world.run_person_actor_entry(assets, interpreter, number)?;
         if reaction_phase {
@@ -436,3 +449,7 @@ mod cohort_tests;
 #[cfg(test)]
 #[path = "../tests/unit/person/startup_tests.rs"]
 mod startup_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/person/run_tests.rs"]
+mod run_tests;

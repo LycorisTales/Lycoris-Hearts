@@ -422,6 +422,67 @@ fn authored_command44_tail_executes_with_a_full_native_wait_table() -> io::Resul
     Ok(())
 }
 
+struct GroupFile(Arc<[u8]>);
+impl EventAssets for GroupFile {
+    fn chara_put_groups(&mut self) -> io::Result<Option<Arc<[u8]>>> {
+        Ok(Some(Arc::clone(&self.0)))
+    }
+}
+
+#[test]
+fn new_game_defaults_raise_nonzero_rows_through_the_native_setter() -> io::Result<()> {
+    // USA file182 rows 450 (Tsuchinoko, eight flags, default1) and 451
+    // (Killer Queen 0x17EB, default1; script 1000 never resets it), plus a
+    // partially live row and a default0 row InitializeDefaultLiveFlags skips.
+    let mut tsuchinoko = group(450, 0, &[10, 11, 12, 13, 14, 15, 16, 17]);
+    tsuchinoko.attributes = 1;
+    tsuchinoko.default_live = 1;
+    let mut queen = group(451, 0, &[20]);
+    queen.default_live = 1;
+    let mut partial = group(453, 1, &[30, 31, 32]);
+    partial.attributes = 1;
+    partial.default_live = 2;
+    let idle = group(9, 0, &[40, 41]);
+    let rows = [tsuchinoko.clone(), queen, partial.clone(), idle];
+    let mut assets = GroupFile(Arc::from(file(&rows)));
+    // No registration: Step0 route1 uses CGame+3C after AddCharacterSubManager.
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let mut machine = interpreter();
+    machine.flags.set(31, true);
+    let mut expected = machine.random.clone();
+    let first = expected.draw() % 8;
+    let _ = expected.draw(); // row453: one draw from one live to two
+    world.initialize_default_chara_put_live_flags(&mut assets, &mut machine)?;
+    assert_eq!(live(&tsuchinoko, &machine.flags), 1);
+    assert!(machine.flags.get(10 + first));
+    assert!(machine.flags.get(20), "a full default fills without Random");
+    assert_eq!(live(&partial, &machine.flags), 2);
+    assert!(machine.flags.get(31), "the current live count is the start");
+    assert!(!machine.flags.get(40) && !machine.flags.get(41));
+    assert_eq!(machine.random, expected);
+    Ok(())
+}
+
+#[test]
+fn schedule_rebuild_revival_zero_fills_mode_one_rows_without_random() -> io::Result<()> {
+    // USA row 453 (map 394 Fire Cells) is file182's only revival byte, 0x01.
+    let fire = group(453, 1, &[30, 31, 32]);
+    let resident = group(7, 0x81, &[50, 51]);
+    let mut assets = GroupFile(Arc::from(file(&[fire.clone(), resident])));
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let mut machine = interpreter();
+    machine.flags.set(31, true);
+    let rng = machine.random.clone();
+    world.revive_chara_put_live_flags(&mut assets, &mut machine, 0)?;
+    assert_eq!(live(&fire, &machine.flags), 3);
+    assert!(
+        !machine.flags.get(50) && !machine.flags.get(51),
+        "0x80 rows belong to Revival(0x80)"
+    );
+    assert_eq!(machine.random, rng, "mode1 fills directly without Random");
+    Ok(())
+}
+
 fn registered_world() -> io::Result<World> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     world.chara_put_manager.prepare(Some(&file(&[])))?;

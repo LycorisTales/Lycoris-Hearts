@@ -3394,6 +3394,8 @@ impl Worker {
                     self.restore_transcript = None;
                     return;
                 }
+                // The restore loop reads only the target Run's digest.
+                session.skip_unread_replay_digests(true);
                 self.clock = FixedStepClock::new(session.rate());
                 let generation = session.generation();
                 let parsed_clip_cache = session.parsed_clip_cache_stats();

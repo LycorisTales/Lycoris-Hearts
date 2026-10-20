@@ -16,6 +16,8 @@ fn playtest3_source_audio_diagnostics() -> io::Result<()> {
     let output = required("LYCORIS_RESEARCH_OUT")?;
     fs::create_dir_all(&output)?;
     let (mut session, _, target) = open_source_state(&input, &source)?;
+    // Each observed row records that Run's digest.
+    session.skip_unread_replay_digests(false);
     let from = std::env::var("LYCORIS_RESEARCH_FROM")
         .ok()
         .and_then(|word| word.parse::<u64>().ok())

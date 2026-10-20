@@ -52,7 +52,28 @@ fn authored_door_command_has_two_floats_and_tracks_character_rate() -> io::Resul
         keep_going: true,
         operands: vec![0x8002, 0x5f415645, 0x524f4f44, 0x3232, 0, 0, 0x43340000],
     };
-    assert!(world.background_object_animation(&mut Door(pack), &command)?);
+    // The night door talk (map 560 script 100) names its door through the
+    // slot default (Command45 name mode 2, no name words): same play.
+    let mut by_default = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    by_default.map.displayed = Some(740);
+    by_default.slot_defaults = (1, 0);
+    let default_command = DecodedCommand {
+        header: 0x8017_0345,
+        argument: 0x17,
+        operand_count: 3,
+        operands: vec![0x8002, 0, 0x43340000],
+        ..command.clone()
+    };
+    assert!(by_default.background_object_animation(
+        &mut Door(pack.clone()),
+        &default_command,
+        Some(name),
+    )?);
+    assert_eq!(
+        by_default.map.object_animation.entries[62].and_then(|entry| entry.sync_character),
+        Some((1, 0))
+    );
+    assert!(world.background_object_animation(&mut Door(pack), &command, None)?);
     let state = &mut world.map.object_animation;
     assert_eq!(
         state.entries[62].and_then(|entry| entry.sync_character),

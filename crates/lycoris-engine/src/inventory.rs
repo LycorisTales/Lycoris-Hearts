@@ -146,6 +146,75 @@ impl PersonalInventory {
             .sum())
     }
 
+    /// CPersonalData::SwapItemInfo 2927C0 over the combined index. An index
+    /// below the occupied special prefix is special; a pair across the two
+    /// banks (or past the end) is refused (-1) and nothing moves. Otherwise
+    /// the two whole four-byte entries trade places (0).
+    pub fn swap_item_info(&mut self, a: u32, b: u32) -> bool {
+        let special = self.special_count();
+        let normal = self.normal_count();
+        let locate = |index: u32| {
+            let index = index as usize;
+            if index < special {
+                Some((true, index))
+            } else if index - special < normal {
+                Some((false, index - special))
+            } else {
+                None
+            }
+        };
+        let (Some((a_special, a_slot)), Some((b_special, b_slot))) = (locate(a), locate(b)) else {
+            return false;
+        };
+        if a_special != b_special {
+            return false;
+        }
+        self.bank_mut(a_special).swap(a_slot, b_slot);
+        true
+    }
+
+    /// CItemDataSort::ItemSort 3F6FA0 / ShellSortUpper 3F7060: every
+    /// possession (special then normal) takes its item's u16 key from
+    /// OtherData 1 member 9, then a gap-halving shell sort swaps each pair
+    /// whose later key is lower. A refused cross-bank swap leaves the keys
+    /// unswapped and the inner walk continues, exactly as the source does.
+    pub fn item_data_sort(&mut self, keys: &[u16]) -> io::Result<()> {
+        let mut sort: Vec<u32> = self
+            .entries()
+            .map(|entry| {
+                keys.get(usize::from(entry.item()))
+                    .map(|&key| u32::from(key))
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("item {} has no OtherData 1 sort key", entry.item()),
+                        )
+                    })
+            })
+            .collect::<io::Result<_>>()?;
+        let last = sort.len() as i32 - 1;
+        let mut gap = (last + 1) >> 1;
+        while gap != 0 {
+            let mut i = gap;
+            while i <= last {
+                let mut j = i - gap;
+                while j >= 0 {
+                    let k = j + gap;
+                    if sort[k as usize] >= sort[j as usize] {
+                        break;
+                    }
+                    if self.swap_item_info(j as u32, k as u32) {
+                        sort.swap(j as usize, k as usize);
+                    }
+                    j -= gap;
+                }
+                i += 1;
+            }
+            gap >>= 1;
+        }
+        Ok(())
+    }
+
     pub fn delete_possession_item(&mut self, index: u32) -> bool {
         let mut remaining = index;
         for special in [true, false] {

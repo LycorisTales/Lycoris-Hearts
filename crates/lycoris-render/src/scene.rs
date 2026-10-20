@@ -230,10 +230,14 @@ fn rgba_modifiers(
             });
             continue;
         };
+        let Some(owner) = node.mesh_node else {
+            continue;
+        };
         match physique::parse_rgba(&segments[segment], options.modifier_limits) {
             Ok(modifier) => output.push((
                 mesh,
                 RgbaTint {
+                    owner,
                     initial: modifier.initial,
                     selection: modifier.selection,
                 },
@@ -250,6 +254,10 @@ fn rgba_modifiers(
 
 #[derive(Debug)]
 struct RgbaTint {
+    /// The mesh node owning the modifier. CreateControllers binds RGBA
+    /// channels only on that object, so an attachment instance drawing the same
+    /// FPS reads the owner's lanes, never its own (USA 22B4E0, 222C78).
+    owner: usize,
     initial: [f32; 4],
     selection: physique::RecordSelection,
 }
@@ -385,7 +393,7 @@ fn append_node(
             .get(record_index)
             .ok_or_else(|| invalid("prepared mesh missing for FPS record"))?;
         let state = states.get(record_index).copied().flatten();
-        let colour_sum = colour_sum(mesh, record_index, tint.map(|(_, tint)| tint), &posed)?;
+        let colour_sum = colour_sum(mesh, record_index, tint.map(|(_, tint)| tint), &posed, pose)?;
         let mut blend = match state {
             Some(state) => state.blend,
             None => bound_blends
@@ -663,7 +671,9 @@ fn colour_sum(
     record_index: usize,
     tint: Option<&RgbaTint>,
     posed: &NodePose,
+    pose: &ScenePose,
 ) -> io::Result<f64> {
+    let owner = tint.map(|tint| pose.node(tint.owner));
     let vertices = mesh.geometry.positions.len();
     let covered = match tint {
         Some(tint) => record_index < tint.selection.count && tint.selection.covers(record_index)?,
@@ -692,8 +702,8 @@ fn colour_sum(
             }
             None => [128.0; 4],
         };
-        if let Some(tint) = tint.filter(|_| covered) {
-            let scales = posed.rgba_scale(tint.initial);
+        if let (Some(tint), Some(owner)) = (tint.filter(|_| covered), owner.as_ref()) {
+            let scales = owner.rgba_scale(tint.initial);
             for (channel, value) in bytes.iter_mut().enumerate() {
                 let scale = scales[channel];
                 *value = (*value * scale).clamp(0.0, 255.0).trunc();

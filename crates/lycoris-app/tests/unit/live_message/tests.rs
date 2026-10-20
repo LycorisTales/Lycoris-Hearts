@@ -1206,6 +1206,7 @@ pub(super) fn published_snapshot(
             y: 118,
             message: 0,
             speaker: Some(0),
+            name: None,
         }),
         box_extent: [0, 0],
         ended: false,

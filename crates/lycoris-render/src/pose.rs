@@ -648,6 +648,53 @@ impl ScenePose {
         Ok(())
     }
 
+    /// The background CAutoRateManager's per-object rows: colour lanes
+    /// multiply the renderer quad as [`Self::multiply_node_alphas`] does;
+    /// visibility and scale replace the object's +0x200 and local scale as
+    /// PlayVisibilityAnimOne / PlayScaleAnimOne write them.
+    pub fn apply_background_object_rates(
+        &mut self,
+        count: usize,
+        rows: &[lycoris_engine::world::map_display::ObjectRate],
+    ) -> io::Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        if let Some(row) = rows.iter().find(|row| row.node >= count) {
+            return Err(invalid(format!(
+                "pose object rate node {} outside the tree's {count} nodes",
+                row.node
+            )));
+        }
+        self.nodes
+            .try_reserve(count.saturating_sub(self.nodes.len()))
+            .map_err(io::Error::other)?;
+        if self.nodes.len() < count {
+            self.nodes.resize(count, NodePose::default());
+        }
+        for row in rows {
+            let node = self
+                .nodes
+                .get_mut(row.node)
+                .ok_or_else(|| invalid("pose object rate slot vanished"))?;
+            if row.colour != [1.0; 3] {
+                for (lane, value) in node.colour_rate.iter_mut().zip(row.colour) {
+                    *lane *= value;
+                }
+                node.colour_rate_written = true;
+            }
+            if let Some(value) = row.visibility {
+                node.visibility = Some(value);
+                node.visibility_gate_enabled = true;
+            }
+            if let Some(value) = row.scale {
+                node.scale = Some(value);
+                node.scale_axis = [None; 3];
+            }
+        }
+        Ok(())
+    }
+
     /// The stored pose: no animation sampled, every node authored.
     pub fn stored() -> Self {
         Self::default()

@@ -70,6 +70,8 @@ fn command_4d_takes_an_explicit_start_vector_and_reports_the_other_elements() ->
             0.5f32.to_bits(),
             0.25f32.to_bits(),
             0.125f32.to_bits(),
+            0.75f32.to_bits(),
+            0.0f32.to_bits(),
         ],
     ))?;
     let arm = request.colour.ok_or_else(|| {
@@ -78,8 +80,25 @@ fn command_4d_takes_an_explicit_start_vector_and_reports_the_other_elements() ->
     assert_eq!(arm.from, Some([1.0; 3]));
     assert_eq!(arm.to, [0.5, 0.25, 0.125]);
     assert_eq!(arm.flags & 1, 0);
-    // transparency (bit 0) and visibility (bit 3) reported, not run.
+    // transparency (bit 0) and visibility (bit 3) reported, not run on the
+    // unnamed path; each reads its target after the colour arm, with the
+    // absent start as -1.0.
     assert_eq!(request.unowned_elements, 0b1001);
+    assert_eq!(
+        request.transparency,
+        Some(BackgroundScalarRateArm {
+            flags: 0,
+            index: 0,
+            from: -1.0,
+            to: 0.75,
+        })
+    );
+    assert_eq!(
+        request.visibility.map(|arm| (arm.from, arm.to)),
+        Some((-1.0, 0.0))
+    );
+    assert_eq!(request.scale, None);
+    assert_eq!(request.palette_morph, None);
     Ok(())
 }
 

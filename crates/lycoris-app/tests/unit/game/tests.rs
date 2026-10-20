@@ -480,3 +480,18 @@ fn native_movie_skip_can_loop_but_cannot_pass_attract_smoke() {
         );
     }
 }
+
+#[test]
+fn a_key_repeat_cannot_restore_a_cleared_held_key() {
+    let mut held = Vec::new();
+    super::track_key_press(&mut held, "KeyX", false);
+    super::track_key_press(&mut held, "KeyX", true);
+    assert_eq!(held, ["KeyX"]);
+    // A native reset clears the set while the key is still down; its repeats
+    // must not bring it back past the release gate.
+    held.clear();
+    super::track_key_press(&mut held, "KeyX", true);
+    assert!(held.is_empty());
+    super::track_key_press(&mut held, "KeyX", false);
+    assert_eq!(held, ["KeyX"]);
+}

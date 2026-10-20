@@ -849,7 +849,7 @@ fn warp_frame_out_retires_children_before_native_idle_result_and_reopens() {
 }
 
 #[test]
-fn warp_point_sound_follows_ring_lifetime_through_hover_move_and_reopen() {
+fn warp_point_sound_follows_ring_lifetime_through_hover_move_and_silent_reopen() {
     let mut window = CampStyleWindow::for_window(18);
     window.set_warp_session(500, false, false);
     window.warp_point = 4;
@@ -868,8 +868,8 @@ fn warp_point_sound_follows_ring_lifetime_through_hover_move_and_reopen() {
     };
     assert_eq!(
         se,
-        [hover],
-        "initial ring sounds once; dwelling stays quiet"
+        [],
+        "SetSpriteStatus builds the opening ring silently; dwelling stays quiet"
     );
     assert!(window.warp_ring_active);
 
@@ -890,18 +890,14 @@ fn warp_point_sound_follows_ring_lifetime_through_hover_move_and_reopen() {
         window.run_input(1., None, &mut se);
     }
     assert_eq!(window.warp_move_remaining(), 4.);
-    assert_eq!(
-        se,
-        [hover],
-        "entering a radius waits for SetMove(4) to settle"
-    );
+    assert_eq!(se, [], "entering a radius waits for SetMove(4) to settle");
     window.warp_axis = [0; 2];
     for _ in 0..3 {
         window.run_input(1., None, &mut se);
     }
-    assert_eq!(se, [hover]);
+    assert_eq!(se, []);
     window.run_input(1., None, &mut se);
-    assert_eq!(se, [hover, hover]);
+    assert_eq!(se, [hover]);
 
     window.run_input(1., Some(WindowInput::PreviousTab), &mut se);
     assert_eq!(window.warp_move_remaining(), 6.);
@@ -910,9 +906,9 @@ fn warp_point_sound_follows_ring_lifetime_through_hover_move_and_reopen() {
     for _ in 0..5 {
         window.run_input(1., None, &mut se);
     }
-    assert_eq!(se, [hover, hover], "shoulder move waits six native frames");
+    assert_eq!(se, [hover], "shoulder move waits six native frames");
     window.run_input(1., None, &mut se);
-    assert_eq!(se, [hover, hover, hover]);
+    assert_eq!(se, [hover, hover]);
     let mut restored = checkpoint;
     let mut replay_se = Vec::new();
     for _ in 0..6 {
@@ -934,7 +930,8 @@ fn warp_point_sound_follows_ring_lifetime_through_hover_move_and_reopen() {
     for _ in 0..4 {
         window.run_input(1., None, &mut se);
     }
-    assert_eq!(se, [hover, hover, hover, hover], "reopen owns a fresh ring");
+    assert_eq!(se, [hover, hover], "reopening builds a fresh ring silently");
+    assert!(window.warp_ring_active);
 }
 
 #[test]

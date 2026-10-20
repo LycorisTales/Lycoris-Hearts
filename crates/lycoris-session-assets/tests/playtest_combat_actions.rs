@@ -104,7 +104,7 @@ fn usa_battle_in_script_request_uses_original_flags_and_replays_shared_rng() -> 
             .persistence_main_loop_identity()
             .ok_or_else(|| io::Error::other("USA MainLoop source qualification is absent"))?,
     )?;
-    let display = world.global_visual.native_dimensions().unwrap().display;
+    let display = world.global_visual.native_dimensions().unwrap().draw;
     // Isolate the authored release request with the native lifecycle capture
     // already present. The source request itself is copied byte-for-byte.
     world.battle.presentation.set_battle_in(0x10, display)?;

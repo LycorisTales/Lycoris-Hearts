@@ -225,7 +225,7 @@ fn actual_usa_party_cards_apply_native_wide_aliases_and_keep_base_members() -> i
             );
         }
 
-        let four_three = lay_camp_card_for_display(&page, &font, card, false)?;
+        let four_three = lay_camp_card_for_display(&page, &font, card, false, &Default::default())?;
         assert!(!four_three.widescreen, "{name}: 4:3 layout marker");
         assert_eq!(four_three.art.setup_paf, setup, "{name}: 4:3 setup");
         assert_eq!(four_three.art.entry_paf, entry, "{name}: 4:3 entry");
@@ -235,7 +235,7 @@ fn actual_usa_party_cards_apply_native_wide_aliases_and_keep_base_members() -> i
             "{name}: 4:3 receives no Kods alias offset; entry movement is in the PAF pose"
         );
 
-        let wide = lay_camp_card_for_display(&page, &font, card, true)?;
+        let wide = lay_camp_card_for_display(&page, &font, card, true, &Default::default())?;
         assert!(wide.widescreen, "{name}: wide layout marker");
         assert_eq!(wide.art.setup_paf, setup, "{name}: wide setup base kept");
         assert_eq!(wide.art.entry_paf, entry, "{name}: wide entry base kept");
@@ -256,7 +256,8 @@ fn actual_usa_party_cards_apply_native_wide_aliases_and_keep_base_members() -> i
         );
     }
 
-    let friends_wide = lay_camp_card_for_display(&page, &font, &friends, true)?;
+    let friends_wide =
+        lay_camp_card_for_display(&page, &font, &friends, true, &Default::default())?;
     let glyphs = lycoris_formats::rmf::english_glyph_table()
         .map_err(|error| io::Error::other(error.to_string()))?;
     let remove = friends_wide
@@ -270,7 +271,8 @@ fn actual_usa_party_cards_apply_native_wide_aliases_and_keep_base_members() -> i
         "object 13 is native transient state, not a duplicate rendered row"
     );
 
-    let confirm_wide = lay_camp_card_for_display(&page, &font, &confirm, true)?;
+    let confirm_wide =
+        lay_camp_card_for_display(&page, &font, &confirm, true, &Default::default())?;
     let confirm_text = |object| {
         confirm_wide
             .runs
@@ -401,7 +403,7 @@ fn actual_usa_party_cards_apply_native_wide_aliases_and_keep_base_members() -> i
     let mut shared_items = Vec::new();
     let mut shared_images = Vec::new();
     for card in [&friends, &current, &info, &confirm] {
-        let layout = lay_camp_card_for_display(&page, &font, card, true)?;
+        let layout = lay_camp_card_for_display(&page, &font, card, true, &Default::default())?;
         let items_before = shared_items.len();
         let images_before = shared_images.len();
         let mut diagnostics = Vec::new();

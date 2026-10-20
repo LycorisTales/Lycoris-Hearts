@@ -1202,9 +1202,11 @@ fn an_open_window_draws_its_page_under_the_plate_and_over_the_fade() -> io::Resu
         y: 118,
         message: 0,
         speaker: Some(0),
+        name: None,
     });
+    let overlay = assets(font);
     let out = compose_presented(
-        &assets(font),
+        &overlay,
         &snapshot,
         Some(&page),
         None,
@@ -1232,6 +1234,29 @@ fn an_open_window_draws_its_page_under_the_plate_and_over_the_fade() -> io::Resu
             .any(|line| line.contains("name-plate-background-page-unresolved")),
         "{:?}",
         out.diagnostics
+    );
+    // The command's copy of the speaker's live personal+0x2C is the plate
+    // text (Rachel after ForConeria's switch), without any roster lookup.
+    let mut rachel = [0; 16];
+    for (target, code) in rachel
+        .iter_mut()
+        .zip([0x7182, 0x8182, 0x8382, 0x8882, 0x8582, 0x8c82])
+    {
+        *target = overlay.font.glyph_for_shift_jis(code).unwrap();
+    }
+    snapshot.name_window.as_mut().unwrap().name = Some(rachel);
+    let out = compose_presented(
+        &overlay,
+        &snapshot,
+        Some(&page),
+        None,
+        &[Some([0x4000_0000; 4]), None, None],
+        lycoris_render::view::DisplayMode::FourThree,
+    )?;
+    assert_eq!(
+        out.glyphs,
+        page.drawn + 6,
+        "the six-glyph live name is drawn"
     );
     Ok(())
 }
@@ -1375,6 +1400,7 @@ fn published_from_live(
                     y: i16::try_from(window.position[1]).unwrap_or_default(),
                     message: 0,
                     speaker: None,
+                    name: None,
                 }
             })
         });

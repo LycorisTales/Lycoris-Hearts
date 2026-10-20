@@ -98,10 +98,9 @@ fn strict_command67_battle_in_preserves_capture_flags_shared_rng_and_checkpoint(
             // The setter ignores duration even for the largest native u16.
             battle_in_command(&mut world, &mut interpreter, 0x8400, u16::MAX, external)?;
             let frame = world.battle.presentation.battle_in_frame().unwrap();
-            assert_eq!(
-                frame.display_size,
-                [640, if progressive { 448 } else { 224 }]
-            );
+            // CrossFaderBase sizes itself from DB+0x3C6C/+0x3C6E, the draw
+            // buffer, whichever display height the CRTC uses.
+            assert_eq!(frame.display_size, [576, 416]);
             assert_eq!(frame.capture_size, [640, 224]);
             assert_eq!((frame.sequence, frame.state), (0, 0));
             assert!(frame.capture_pending);
@@ -316,10 +315,9 @@ fn battle_fade_uses_native_display_dimensions_without_an_aa_owner() -> io::Resul
             Some(BattleReply::Done)
         ));
         let frame = world.battle.presentation.battle_in_frame().unwrap();
-        let height = if progressive { 448 } else { 224 };
-        assert_eq!(frame.display_size, [640, height]);
+        assert_eq!(frame.display_size, [576, 416]);
         assert_eq!(frame.capture_size, [640, 224]);
-        assert_eq!(frame.center, [320.0, f32::from(height / 2)]);
+        assert_eq!(frame.center, [288.0, 208.0]);
         assert!(frame.capture_pending);
         assert_eq!(interpreter.random, random);
         assert_eq!(world.global_visual.video_provider, None);

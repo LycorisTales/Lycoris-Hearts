@@ -273,3 +273,30 @@ fn native_reset_preserves_display_option_through_each_teardown_stage() -> io::Re
     }
     Ok(())
 }
+
+#[test]
+fn an_event_reset_from_the_field_takes_the_same_logo_route_as_a_game_over() {
+    let receipt = |game_mode_tag| TitleResetReceipt {
+        reason: 1,
+        requested_tick: 10,
+        tick: 12,
+        game_mode_tag,
+        settings: [0; 6],
+        primitive_horizontal_scale_bits: 1.0f32.to_bits(),
+    };
+    // CTitle::TaskStart 3843D0: tags 5/6 -> MemoryCardLoadField (0x48),
+    // 0 -> power-on checks (0x11), everything else -> EnixLogoInit (0x21).
+    for tag in [0, 3, 4, 1, 2, 7] {
+        assert!(receipt(tag).continues_through_logo(), "tag {tag}");
+    }
+    for tag in [5, 6] {
+        assert!(!receipt(tag).continues_through_logo(), "tag {tag}");
+    }
+    assert!(
+        !TitleResetReceipt {
+            reason: 2,
+            ..receipt(3)
+        }
+        .continues_through_logo()
+    );
+}

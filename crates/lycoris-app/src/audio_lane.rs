@@ -588,7 +588,7 @@ impl AudioCounters {
             return "audio: not attached to this run".to_owned();
         }
         format!(
-            "late se/bgm/voice {}/{}/{} · starvation {} BGM frame(s) and {} producer stall(s) ·              device underruns {} frame(s) in {} chunk(s) · gaps {} ({} frames) · assets {} loaded,              {} late, {} unavailable, {} refused · shared {:?}, event output/suppressed {}/{} frames",
+            "late se/bgm/voice {}/{}/{} · starvation {} BGM frame(s) and {} producer stall(s) ·              device underruns {} frame(s) in {} chunk(s) · gaps {} ({} frames) · assets {} loaded,              {} late, {} unavailable, {} refused · shared {:?}, event output/mixed under movie {}/{} frames",
             self.diagnostics.late_se,
             self.diagnostics.late_bgm,
             self.diagnostics.late_voice,
@@ -604,7 +604,7 @@ impl AudioCounters {
             self.diagnostics.assets_refused,
             self.media.selector,
             self.media.event_frames_submitted,
-            self.media.event_frames_suppressed,
+            self.media.event_frames_mixed,
         )
     }
 }
@@ -1409,10 +1409,10 @@ impl AudioLane {
         if self.attached() {
             let media = self.media_output.counters().since(self.media_baseline);
             notes.push(format!(
-                "shared media output {:?}: event PCM submitted {} frame(s), suppressed {} while a movie owned the endpoint; movie PCM submitted {} frame(s), with {} backpressure retry request(s) and {} stale block(s)",
+                "shared media output {:?}: event PCM submitted {} frame(s), {} mixed under a movie that owned the endpoint; movie PCM submitted {} frame(s), with {} backpressure retry request(s) and {} stale block(s)",
                 media.selector,
                 media.event_frames_submitted,
-                media.event_frames_suppressed,
+                media.event_frames_mixed,
                 media.movie_frames_submitted,
                 media.movie_blocks_backpressured,
                 media.stale_movie_blocks,

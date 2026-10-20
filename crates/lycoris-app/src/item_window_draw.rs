@@ -483,11 +483,13 @@ pub const fn camp_text_bank() -> usize {
 }
 
 /// Apply the native optional wide PAF revision before laying the card.
+/// `names` is the Run's live personal-name table the card's SetCharaName reads.
 pub fn lay_camp_card_for_display(
     page: &CampCardPage,
     font: &Font,
     card: &lycoris_engine::message::camp_windows::CampCardState,
     widescreen: bool,
+    names: &law::PersonalNames,
 ) -> io::Result<CampCardLayout> {
     let mut art = *law::card(card.window, card.variant)
         .ok_or_else(|| other(format!("no camp card for window {}", card.window)))?;
@@ -519,7 +521,7 @@ pub fn lay_camp_card_for_display(
     let mut notes = Vec::new();
     let mut runs: Vec<CardRun> = Vec::new();
     for object in art.objects {
-        let Some(source) = run_source(page, card, object.content) else {
+        let Some(source) = run_source(page, card, names, object.content) else {
             continue;
         };
         let Some(primitive) = prims.get(usize::from(object.object) - 1) else {
@@ -737,11 +739,20 @@ enum RunSource {
     SkillPacket(u8),
 }
 
+/// SetCharaName323A58's words: the live personal name, or the disc roster
+/// when the session publishes no personal record for the character.
+fn chara_name(page: &CampCardPage, names: &law::PersonalNames, character: u16) -> Vec<u16> {
+    names
+        .words(character)
+        .map_or_else(|| page.chara_names.words(character), <[u16]>::to_vec)
+}
+
 /// What one object's content resolves to, or `None` when the card hides it or
 /// it is not a text object at all.
 fn run_source(
     page: &CampCardPage,
     card: &lycoris_engine::message::camp_windows::CampCardState,
+    names: &law::PersonalNames,
     content: law::CampContent,
 ) -> Option<RunSource> {
     match content {
@@ -752,12 +763,12 @@ fn run_source(
         law::CampContent::CampPacketFromCard => Some(RunSource::Packet(card.breakup_packet)),
         law::CampContent::ItemName => Some(RunSource::Words(page.item_names.words(card.item))),
         law::CampContent::CharaName => {
-            Some(RunSource::Words(page.chara_names.words(card.character)))
+            Some(RunSource::Words(chara_name(page, names, card.character)))
         }
         law::CampContent::PartyRowName { row } => {
             let member = card.party().get(usize::from(row)).copied().unwrap_or(0);
 
-            (member != 0).then(|| RunSource::Words(page.chara_names.words(member)))
+            (member != 0).then(|| RunSource::Words(chara_name(page, names, member)))
         }
         law::CampContent::PartySelectRowName { row } => {
             let member = card
@@ -770,7 +781,7 @@ fn run_source(
             } else if member == 0 {
                 Some(RunSource::Packet(56))
             } else {
-                Some(RunSource::Words(page.chara_names.words(member)))
+                Some(RunSource::Words(chara_name(page, names, member)))
             }
         }
         // The eleventh item is a transient scrolling row, not a second
@@ -778,7 +789,7 @@ fn run_source(
         law::CampContent::PartySelectCurrentName => None,
         law::CampContent::PartyInfoName => card
             .info
-            .map(|info| RunSource::Words(page.chara_names.words(info.character))),
+            .map(|info| RunSource::Words(chara_name(page, names, info.character))),
         law::CampContent::PartyInfoSkill => card
             .info
             .and_then(|info| u8::try_from(info.skill).ok())

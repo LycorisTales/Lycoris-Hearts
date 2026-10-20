@@ -1,5 +1,5 @@
 use lycoris_engine::auto_rate::CharaAutoRate;
-use lycoris_engine::background::{self, BackgroundColourRateArm};
+use lycoris_engine::background::{self, BackgroundColourRateArm, BackgroundScalarRateArm};
 use lycoris_engine::commands::DecodedCommand;
 use std::io;
 
@@ -108,7 +108,59 @@ fn event_516_2_ramps_the_map_to_black_over_ten_seconds() -> io::Result<()> {
 }
 
 #[test]
-fn a_named_or_event_value_call_is_not_silently_applied() {
+fn a_named_call_decodes_its_name_and_element_arms() {
+    // Map 46/49/120 script 256 fades the lamp in over 200 frames:
+    // transparency slot 0 with byte 3 bit 6 (children, flag 0x02000000).
+    let lamp = background::command_4d(&command(
+        0x02,
+        vec![
+            0x4000_0040,
+            200,
+            u32::from_le_bytes(*b"EVA_"),
+            u32::from_le_bytes(*b"Lt01"),
+            0,
+            0,
+            1.0f32.to_bits(),
+        ],
+    ));
+    match lamp {
+        Ok(request) => {
+            assert_eq!(
+                request.name.map(|name| name[..8] == *b"EVA_Lt01"),
+                Some(true)
+            );
+            assert_eq!(request.colour, None);
+            assert_eq!(
+                request.transparency,
+                Some(BackgroundScalarRateArm {
+                    flags: 0x0200_0000,
+                    index: 0,
+                    from: -1.0,
+                    to: 1.0,
+                })
+            );
+        }
+        Err(error) => panic!("the named transparency arm must decode: {error}"),
+    }
+    // 708/7 grows ground05 from nothing: transparency 0 -> 1, then scale
+    // (byte 1 bit 3, with its start vector) 0 -> 1, in that operand order.
+    let mut words = vec![0xc60, 120];
+    words.extend([b"grou", b"nd05"].map(|chunk| u32::from_le_bytes(*chunk)));
+    words.extend([0, 0]);
+    words.extend([0.0f32, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0].map(f32::to_bits));
+    match background::command_4d(&command(0x02, words)) {
+        Ok(request) => {
+            assert_eq!(
+                request.transparency.map(|arm| (arm.from, arm.to)),
+                Some((0.0, 1.0))
+            );
+            assert_eq!(
+                request.scale.map(|arm| (arm.flags, arm.from, arm.to)),
+                Some((0xE, Some([0.0; 3]), [1.0; 3]))
+            );
+        }
+        Err(error) => panic!("the named scale arm must decode: {error}"),
+    }
     let named = background::command_4d(&command(
         0x02,
         vec![

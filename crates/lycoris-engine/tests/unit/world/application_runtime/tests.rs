@@ -1984,3 +1984,99 @@ fn field_start_reopens_world_clock_saved_under_pushed_time_enable() -> io::Resul
     assert!(config.world_clock().enabled);
     Ok(())
 }
+// CCampItemListWindow::OnPush 406968: Select sorts every possession by its
+// OtherData 1 member 9 key, keeps the cursor index and plays PlayOrderlySound
+// (SE8); the special bank (+2D5) takes the press and changes nothing.
+#[test]
+fn items_select_sorts_the_possessions_and_keeps_the_cursor_index() -> io::Result<()> {
+    use super::super::game_mode::CampItemsFocus;
+    let mut table = vec![0u8; crate::game_state::ITEM_PARAMETER_BYTES];
+    for item in 1..=3 {
+        table[28 * item + 0x14] = 0x10;
+    }
+    let mut seed = crate::game_state::SessionSeed::blank(
+        GameBuild::Usa,
+        "items-sort".into(),
+        std::sync::Arc::from(table),
+    )?;
+    let ready = seed.ready_mut().unwrap();
+    ready.state.config.set_current_character(1);
+    let inventory = &mut ready.state.people.get_mut(1).unwrap().inventory;
+    for (slot, item) in [3u8, 1, 2].into_iter().enumerate() {
+        inventory.second[slot] = crate::inventory::ItemInfo([item, 0, item, 0]);
+    }
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    world.install_session_seed(ready.clone());
+    world.camp_item_sort_keys = Some(std::sync::Arc::from([0u16, 10, 20, 30]));
+    assert!(world.game_mode.menu.start(3));
+    assert!(world.game_mode.menu.select_tag(2));
+    assert!(world.game_mode.menu.confirm());
+    let child = world.prepare_camp_items_child()?;
+    assert!(world.game_mode.menu.start_items_child(child));
+    world.game_mode.menu.items_focus = Some(CampItemsFocus::List);
+    world.refresh_camp_presentations(None)?;
+    let mut interpreter = Interpreter::new(
+        ready.state.flags.clone(),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let pad = |pressed| Ps2PadState {
+        connected: true,
+        pressed,
+        ..Default::default()
+    };
+    for _ in 0..9 {
+        world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+    }
+    world.run_application_mode(&mut interpreter, pad(crate::pad::DOWN), 1.)?;
+    let _ = world.take_audio_publication(1, 1.0);
+    let order = |world: &World| {
+        world
+            .session_seed
+            .as_ref()
+            .unwrap()
+            .state
+            .people
+            .get(1)
+            .unwrap()
+            .inventory
+            .second[..3]
+            .iter()
+            .map(|entry| (entry.item(), entry.quantity()))
+            .collect::<Vec<_>>()
+    };
+    let selected = world.game_mode.menu.items.as_ref().unwrap().selected_row;
+    world.run_application_mode(&mut interpreter, pad(crate::pad::SELECT), 1.)?;
+    assert_eq!(order(&world), [(1, 1), (2, 2), (3, 3)]);
+    assert_eq!(
+        world.game_mode.menu.items.as_ref().unwrap().selected_row,
+        selected
+    );
+    assert!(
+        world
+            .take_audio_publication(1, 1.0)
+            .requests
+            .iter()
+            .any(|request| matches!(
+                request.kind,
+                crate::world::audio::AudioRequestKind::SePlay { bank: 0, id: 8, .. }
+            ))
+    );
+
+    // The special bank ignores Select.
+    let inventory = &mut world
+        .session_seed
+        .as_mut()
+        .unwrap()
+        .state
+        .people
+        .get_mut(1)
+        .unwrap()
+        .inventory;
+    inventory.second.swap(0, 2);
+    world.game_mode.menu.items.as_mut().unwrap().special_bank = true;
+    let before = order(&world);
+    world.run_application_mode(&mut interpreter, pad(crate::pad::SELECT), 1.)?;
+    assert_eq!(order(&world), before);
+    assert!(world.take_audio_publication(1, 1.0).requests.is_empty());
+    Ok(())
+}

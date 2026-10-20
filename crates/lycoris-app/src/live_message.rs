@@ -2174,7 +2174,7 @@ pub const NAME_PLATE_SOURCE_UV: [u16; 2] = [0, 193];
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PublishedNamePlate<'a> {
-    /// The roster name's glyph ids, empty when the session resolved none.
+    /// The speaker's name glyph ids, empty when the session resolved none.
     pub name: &'a [u16],
     /// `cmd[8]` from the same attached RMF for source modes 2 and 3.
     pub simple_packet: Option<&'a [u8]>,
@@ -4397,10 +4397,16 @@ pub fn compose_presented_with_name_asset(
             assets.message_font.setting(),
             assets.message_font_status
         ));
-        let name = name_asset
-            .character
-            .and_then(|character| assets.roster.as_ref().map(|roster| roster.name(character)))
-            .unwrap_or(&[][..]);
+        // The plate draws the personal name copied when its command ran; the
+        // disc roster stands in only for a session without personal data.
+        let live_name = snapshot.name_window.and_then(|window| window.name);
+        let name = match live_name.as_ref() {
+            Some(words) => &words[..words.iter().position(|word| *word == 0).unwrap_or(16)],
+            None => name_asset
+                .character
+                .and_then(|character| assets.roster.as_ref().map(|roster| roster.name(character)))
+                .unwrap_or(&[][..]),
+        };
         let plate = PublishedNamePlate {
             name,
             simple_packet: name_asset.simple_packet,
@@ -4527,7 +4533,11 @@ pub fn compose_presented_with_name_asset(
     }) {
         match assets.item_card.as_ref() {
             Some(page) => match crate::item_window_draw::lay_camp_card_for_display(
-                page, &assets.font, card, mode == lycoris_render::view::DisplayMode::SixteenNine,
+                page,
+                &assets.font,
+                card,
+                mode == lycoris_render::view::DisplayMode::SixteenNine,
+                &snapshot.windows.personal_names,
             ) {
                 Ok(layout) => {
                     let mut notes = Vec::new();
@@ -4700,6 +4710,7 @@ pub fn compose_presented_with_name_asset(
             &assets.font,
             assets.glyph_raster().as_ref(),
             window,
+            &snapshot.windows.personal_names,
             mode == lycoris_render::view::DisplayMode::SixteenNine,
             &mut out.diagnostics,
         )?;

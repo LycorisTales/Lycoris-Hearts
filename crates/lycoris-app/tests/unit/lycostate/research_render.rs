@@ -847,6 +847,7 @@ fn source_scene_captures(fresh: bool) -> io::Result<()> {
     )?;
     let mut captured = BTreeSet::new();
     let mut dissolve_captures = BTreeSet::new();
+    let mut battle_captures = BTreeSet::new();
     let mut failures = Vec::new();
     let until = *ticks.last().unwrap();
     let mut steps = 0usize;
@@ -893,7 +894,18 @@ fn source_scene_captures(fresh: bool) -> io::Result<()> {
             .world()
             .dissolve_frame
             .filter(|frame| frame.capture_pending && !dissolve_captures.contains(&frame.id));
-        if (!requested || captured.contains(&tick)) && prerequisite.is_none() {
+        // A battle-in fade holds battle entry until the presenter has captured
+        // its outgoing picture, so that frame is drawn even when unrequested.
+        let battle_prerequisite = session
+            .world()
+            .battle
+            .presentation
+            .battle_in_frame()
+            .filter(|frame| frame.capture_pending && !battle_captures.contains(&frame.id));
+        if (!requested || captured.contains(&tick))
+            && prerequisite.is_none()
+            && battle_prerequisite.is_none()
+        {
             continue;
         }
         if dissolve_captures.len() >= MAX_CAPTURES && prerequisite.is_some() {
@@ -988,6 +1000,10 @@ fn source_scene_captures(fresh: bool) -> io::Result<()> {
                 let submit_ms = start.elapsed().as_secs_f64() * 1000.0;
                 let completion = crate::antialias_pass::drain(&render);
                 let gpu_finished_ms = start.elapsed().as_secs_f64() * 1000.0;
+                // Game::paint forwards the presenter's capture the same way.
+                if let Some(id) = presenter.take_battle_capture_ready() {
+                    session.set_battle_capture_ready(id);
+                }
                 if let Err(error) = &submission {
                     errors.push(error.clone());
                 }
@@ -1137,6 +1153,9 @@ fn source_scene_captures(fresh: bool) -> io::Result<()> {
         }
         if let Some(frame) = prerequisite {
             dissolve_captures.insert(frame.id);
+        }
+        if let Some(frame) = battle_prerequisite {
+            battle_captures.insert(frame.id);
         }
     }
     rows.flush()?;

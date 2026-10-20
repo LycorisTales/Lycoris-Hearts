@@ -291,3 +291,59 @@ fn flag_bit_eight_clones_the_children() {
     assert!(plain.create_clone(source, 0, 0x4000_00F0, 0).is_ok());
     assert_eq!(plain.live(), 3, "source, child and one clone");
 }
+
+#[test]
+fn a_cloned_held_weapon_keeps_its_grip_in_the_clone_hand() -> io::Result<()> {
+    let mut store = ActorStore::new();
+    let warc = attached(&mut store, 112);
+    let sword = attached(&mut store, 3007);
+    let mut bone = [0; 16];
+    bone[..9].copy_from_slice(b"HandBox_R");
+    let grip = Placement {
+        position: crate::placement::Vector3 {
+            x: 0.5,
+            y: 0.0,
+            z: -1.0,
+        },
+        posture: crate::placement::Posture {
+            pitch: -0.244_346_11,
+            yaw: -0.087_266_475,
+            roll: 3.054_326_3,
+        },
+    };
+    store.set_attachment_native(
+        sword,
+        Some(Attachment::CharacterBone {
+            parent: warc,
+            bone,
+            transform: crate::placement::AttachedTransform {
+                local: grip,
+                resolved: true,
+                ..Default::default()
+            },
+        }),
+    )?;
+    let CloneOutcome::Created(clone) =
+        store.create_clone(warc, CLONE_WITH_CHILDREN, 0x4000_00F0, 1254)?
+    else {
+        return Err(io::Error::other("the clone was refused"));
+    };
+    let [held] = store.children_native(clone)[..] else {
+        return Err(io::Error::other("the sword was not cloned with Warc"));
+    };
+    // CreateCloneCharacter 282C80..282D2C: the child's handler position and
+    // rotation become the clone's local before AttachParent(flags 0), so the
+    // first fold already puts the blade in the portrait's hand.
+    let Some(Attachment::CharacterBone {
+        parent,
+        bone: held_bone,
+        transform,
+    }) = store.get(held).and_then(|actor| actor.attachment)
+    else {
+        return Err(io::Error::other("the cloned sword is not attached"));
+    };
+    assert_eq!((parent, held_bone), (clone, bone));
+    assert_eq!(transform.local, grip);
+    assert!(!transform.resolved && !transform.keep_world);
+    Ok(())
+}

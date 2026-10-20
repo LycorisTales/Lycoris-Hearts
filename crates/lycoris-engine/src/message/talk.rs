@@ -1478,13 +1478,27 @@ impl TalkRuntime {
             0x1E => {
                 let mode = u16::from(token.byte(4).unwrap_or(0));
                 let window = if mode & 8 != 0 { 5 } else { 6 };
-                let speaker = self.speaker_of(packet, token);
+                let resolved =
+                    self.resolve_speaker(packet, token.half(2).unwrap_or(0), token.offset);
+                // _CbNameWindow2F296C passes the speaker's number for source 1;
+                // the plate keeps this copy until the next name command.
+                let words = resolved
+                    .filter(|_| mode & 3 == 1)
+                    .and_then(|(_, entry)| self.proper_speaker_names.get(&entry.character))
+                    .map(|words| {
+                        let mut name = [0; 16];
+                        for (target, word) in name.iter_mut().zip(words) {
+                            *target = *word;
+                        }
+                        name
+                    });
                 let name = NameWindow {
                     mode,
                     window,
                     y: token.signed_half(6).unwrap_or(0),
                     message: token.half(8).unwrap_or(0),
-                    speaker,
+                    speaker: resolved.map(|(index, _)| index),
+                    name: words,
                 };
                 self.name_window = (mode & 3 != 0 && name.speaker.is_some()).then_some(name);
                 self.events.push(MessageEvent::NameWindow(name));
