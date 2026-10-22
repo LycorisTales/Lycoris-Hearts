@@ -325,11 +325,6 @@ impl World {
         Ok(())
     }
 
-    #[cfg(test)]
-    fn battle_stop_windows_for_task(&mut self, task: u32) -> io::Result<()> {
-        self.battle_stop_windows_for_task_with_scripts(&mut NoAssets, None, task)
-    }
-
     fn battle_stop_windows_for_task_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,

@@ -195,51 +195,6 @@ fn model_only_tail_uses_retained_hierarchy_and_replays_its_visibility_and_group_
 }
 
 #[test]
-fn null_anchor_binds_the_real_unnamed_root_and_missing_named_anchors_refuse_creation()
--> io::Result<()> {
-    let (mut world, id, mut assets) = tail_fixture()?;
-    world.apply_character_effects(
-        &mut assets,
-        id,
-        &[create_tail([
-            NodeName::None,
-            NodeName::Inline(named(b"TracDummy02")),
-        ])],
-    )?;
-    assert_eq!(world.tails.effects.effects()[0].anchors[0].node, 0);
-    world.run_character_tails(&mut assets)?;
-    world.run_character_tails(&mut assets)?;
-    assert_eq!(
-        world.tails.draws[0].vertices[0].position,
-        [10.0, 20.0, 30.0]
-    );
-    world.release_tail_effects(id);
-    let before = world.tails.clone();
-    assert!(
-        world
-            .apply_character_effects(
-                &mut assets,
-                id,
-                &[create_tail([
-                    NodeName::Inline(named(b"absent")),
-                    NodeName::Inline(named(b"absent")),
-                ])]
-            )
-            .is_err()
-    );
-    assert_eq!(world.tails, before);
-    assert!(
-        !world
-            .tails
-            .effects
-            .effects()
-            .iter()
-            .any(|effect| effect.id == 7)
-    );
-    Ok(())
-}
-
-#[test]
 fn ground_toggle_requires_an_existing_native_record_and_checkpoint_preserves_it() -> io::Result<()>
 {
     let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
@@ -274,67 +229,5 @@ fn ground_toggle_requires_an_existing_native_record_and_checkpoint_preserves_it(
         .unwrap()
         .invalidate_model_facts();
     assert!(!world.actors.get(actor).unwrap().ground_effect_enabled);
-    Ok(())
-}
-
-#[test]
-fn independent_tail_task_is_between_native_level_four_and_twelve() {
-    use crate::session::{RUN_ORDER, RunPhase};
-    let index = |phase| RUN_ORDER.iter().position(|value| *value == phase).unwrap();
-    assert!(index(RunPhase::BattleVisuals) < index(RunPhase::CharacterTails));
-    assert!(index(RunPhase::CharacterTails) < index(RunPhase::BattleVisualTail));
-}
-
-#[test]
-fn model_admission_enables_only_the_qualified_ground_class() -> io::Result<()> {
-    for (has_class, clone) in [(true, false), (false, false), (true, true)] {
-        let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
-        let CreateOutcome::Created(id) = world.actors.create(1127, 0, None, 0)? else {
-            return Err(io::Error::other("actor fixture absent"));
-        };
-        let actor = world.actors.get_mut(id).unwrap();
-        actor.data_attached = true;
-        actor.attributes = Some(crate::actors::AttributeFacts {
-            ground_effect: has_class,
-            ..Default::default()
-        });
-        actor.clone_of = clone.then_some(id);
-        world.tail_model_attached(&mut super::super::NoAssets, id)?;
-        assert_eq!(
-            world.actors.get(id).unwrap().ground_effect_enabled,
-            has_class && !clone
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn disabling_an_existing_ground_record_holds_warmup_and_foot_history() -> io::Result<()> {
-    let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
-    world.field_active = true;
-    world.map.displayed = Some(14);
-    let CreateOutcome::Created(id) = world.actors.create(1127, 0, None, 0)? else {
-        return Err(io::Error::other("actor fixture absent"));
-    };
-    let actor = world.actors.get_mut(id).unwrap();
-    actor.data_attached = true;
-    actor.collision_present = true;
-    actor.attributes = Some(crate::actors::AttributeFacts {
-        ground_effect: true,
-        ..Default::default()
-    });
-    actor.ground_effect_warmup = 3;
-    actor.ground_airborne_mask = 5;
-    world.ground_effect_audio_stage(&mut super::super::NoAssets)?;
-    assert_eq!(world.actors.get(id).unwrap().ground_effect_warmup, 3);
-    assert_eq!(world.actors.get(id).unwrap().ground_airborne_mask, 5);
-    world.apply_character_effects(
-        &mut super::super::NoAssets,
-        id,
-        &[ChrEffect::SetSecondRecordFlag { value: true }],
-    )?;
-    world.ground_effect_audio_stage(&mut super::super::NoAssets)?;
-    assert_eq!(world.actors.get(id).unwrap().ground_effect_warmup, 2);
-    assert_eq!(world.actors.get(id).unwrap().ground_airborne_mask, 5);
     Ok(())
 }

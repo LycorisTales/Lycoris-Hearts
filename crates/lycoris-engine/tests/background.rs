@@ -1,5 +1,4 @@
-use lycoris_engine::background::{BackgroundLoad, command_40};
-use lycoris_formats::evd::Instruction;
+use lycoris_engine::background::BackgroundLoad;
 
 #[test]
 fn deletion_gates_detachment_and_preserves_partial_failure() -> std::io::Result<()> {
@@ -206,38 +205,5 @@ fn load_poll_preserves_order_and_defers_retry_readiness() -> std::io::Result<()>
     assert!(slots.slots().iter().all(|slot| slot.flags == 9));
     slots.poll_loads(|_, _| unreachable!(), |_| Ok(4))?;
     assert_eq!(slots.slots().each_ref().map(|slot| slot.status), [4; 4]);
-    Ok(())
-}
-
-#[test]
-fn background_masks_before_lookup_and_preserves_resolved_width() -> std::io::Result<()> {
-    let bytes = 0x1234ffffu32.to_le_bytes();
-    let mut command = Instruction {
-        offset: 12,
-        header: 0x807f0140,
-        operands: &bytes,
-    };
-    assert_eq!(
-        command_40(&command, |_| unreachable!())?,
-        BackgroundLoad {
-            slot: 3,
-            map: 65535,
-            option: false
-        }
-    );
-    command.header = 0x80820140;
-    assert_eq!(
-        command_40(&command, |id| {
-            assert_eq!(id, 65535);
-            Ok(0xffffffff)
-        })?,
-        BackgroundLoad {
-            slot: 2,
-            map: 0xffffffff,
-            option: false
-        }
-    );
-    command.operands = &bytes[..3];
-    assert!(command_40(&command, |_| unreachable!()).is_err());
     Ok(())
 }

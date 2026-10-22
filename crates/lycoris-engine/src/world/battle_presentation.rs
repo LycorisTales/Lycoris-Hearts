@@ -651,12 +651,6 @@ impl World {
         _duration: f32,
         random: &mut EngineRandom,
     ) -> io::Result<()> {
-        if self.build != lycoris_core::GameBuild::Usa {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "BattleInFade requires the qualified USA source owner",
-            ));
-        }
         let dimensions = self.global_visual.native_dimensions().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,

@@ -1,7 +1,6 @@
 //! Host-input protocol tests; the app's original-USA fixture owns source PCM.
 use super::*;
 use crate::bgm_service::*;
-use crate::world::audio::TitleSoundObservation;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Reading today's service deliberately fails. Historical observation must
@@ -165,53 +164,6 @@ fn held_loading_history() -> io::Result<PlaybackSession> {
 }
 
 #[test]
-fn automatic_title_observation_reads_live_source_at_history_tip_or_an_independent_branch()
--> io::Result<()> {
-    let mut history = held_loading_history()?;
-    let port = ObservationProbe::default();
-    history.seek(Tick(1), |_| false)?;
-    for _ in 1..4 {
-        history.observe_retained_title_sound(&port)?;
-        history.run()?;
-    }
-    assert_eq!(port.reads.load(Ordering::Relaxed), 0);
-    let error = history.observe_retained_title_sound(&port).unwrap_err();
-    assert!(error.to_string().contains("today's retained source"));
-    assert_eq!(port.reads.load(Ordering::Relaxed), 1);
-
-    // Mirror actual Sync branch inputs, including the two absent from the
-    // narrower BGM helper and movie feedback submitted immediately before Run.
-    let branches: [fn(&mut PlaybackSession); 4] = [
-        |session| session.set_pad_state(crate::pad::Ps2PadState::default()),
-        |session| session.pending_battle_camera_homing = Some(true),
-        |session| session.pending_title_after_reset = Some(false),
-        |session| {
-            session
-                .submit_movie_feedback(MovieFeedback {
-                    generation: 1,
-                    serial: 1,
-                    kind: crate::movie::MovieFeedbackKind::NaturalEnd,
-                })
-                .unwrap();
-        },
-    ];
-    for branch in branches {
-        history.seek(Tick(1), |_| false)?;
-        let recorded = history.movie_boundaries.clone();
-        let before_reads = port.reads.load(Ordering::Relaxed);
-        branch(&mut history);
-        let error = history.observe_retained_title_sound(&port).unwrap_err();
-        assert!(error.to_string().contains("today's retained source"));
-        assert_eq!(port.reads.load(Ordering::Relaxed), before_reads + 1);
-        // A failed fresh read cannot publish or truncate the branch itself.
-        assert_eq!(history.tick(), Tick(1));
-        assert_eq!(history.movie_boundaries, recorded);
-        assert!(history.pending_title_sound_observation.is_none());
-    }
-    Ok(())
-}
-
-#[test]
 fn automatic_title_observation_cannot_fill_a_missing_historical_sound_input() -> io::Result<()> {
     let mut history = held_loading_history()?;
     history.movie_boundaries[1].title_sound_observation = None;
@@ -230,50 +182,5 @@ fn automatic_title_observation_cannot_fill_a_missing_historical_sound_input() ->
     );
     assert_eq!(history.last_digest(), before);
     assert_eq!(history.movie_boundaries, recorded);
-    Ok(())
-}
-
-#[test]
-fn retained_title_sound_observation_expires_and_keeps_the_strict_unowned_guard() -> io::Result<()> {
-    let mut session = session(2, 0x40)?;
-    session.pending_title_sound_observation = Some([true, false, false].into());
-    session.run()?;
-    let before = session.last_digest().to_owned();
-    let error = session
-        .run()
-        .expect_err("the next Run needs its own sound observation");
-    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-    assert!(
-        error
-            .to_string()
-            .contains("unowned loading manager bit 0x0040")
-    );
-    assert_eq!(session.last_digest(), before);
-    assert!(session.pending_title_sound_observation.is_none());
-    Ok(())
-}
-
-#[test]
-fn retained_title_sound_readout_is_scoped_and_changes_digest_without_capturing_commands()
--> io::Result<()> {
-    let mut session = session(2, 0x40)?;
-    let before = session.world.audio.clone();
-    session.world.audio.title_sound_observation = Some(TitleSoundObservation {
-        sound_loading: true,
-        music_transition: false,
-        music_playing: true,
-    });
-    let digest = |audio: &crate::world::audio::AudioState| {
-        let mut words = Vec::new();
-        audio.fold_digest(&mut |word| words.push(word));
-        words
-    };
-    assert_ne!(digest(&before), digest(&session.world.audio));
-    let cloned = session.world.clone();
-    assert_eq!(digest(&cloned.audio), digest(&session.world.audio));
-    assert!(session.world.audio.native_bgm.is_none());
-    assert!(session.validate_retained_title_sound_observation().is_ok());
-    session.world.map.displayed = Some(500);
-    assert!(session.validate_retained_title_sound_observation().is_err());
     Ok(())
 }

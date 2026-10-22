@@ -552,7 +552,3 @@ impl LinkCampPage {
             .ok_or_else(|| io::Error::other(format!("camp Link PAF member {id} absent")))
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/link_camp_draw/tests.rs"]
-mod tests;

@@ -6,13 +6,20 @@ use lycoris_formats::{
 };
 use std::path::Path;
 
+/// The Enix logo `ucLogoTextureDat` that CTitle's LogoRun draws before map 990,
+/// read from the title overlay (disc file 27) at its per-build address. Any
+/// other build, or any failure, is an error the caller treats as "no logo".
 pub(crate) fn load_logo(path: &Path) -> Result<egui::ColorImage, String> {
     let load = || -> std::io::Result<egui::ColorImage> {
         let source = open_source(path, DEFAULT_READ_LIMIT)?;
         let logo_address: u32 = match build::identify(source.as_ref())?.build {
             GameBuild::Usa => 0x0039_0580,
             GameBuild::Japan => 0x0039_0300,
-            _ => return Err(std::io::Error::other("Invalid game source")),
+            build => {
+                return Err(std::io::Error::other(format!(
+                    "no known logo address for build {build:?}"
+                )));
+            }
         };
         let disk = DiskIndex(27);
         let packed = source.read_range(disk, 0, source.size(disk)?)?;
@@ -50,9 +57,5 @@ pub(crate) fn load_logo(path: &Path) -> Result<egui::ColorImage, String> {
             rgba.pixels.as_flattened(),
         ))
     };
-    load().map_err(|_| "Invalid game source".to_owned())
+    load().map_err(|error| error.to_string())
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/game_assets/tests.rs"]
-mod tests;

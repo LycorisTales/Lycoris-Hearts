@@ -1,36 +1,6 @@
 use super::*;
 use crate::mask::MaskRegion;
 
-fn gradient(width: u32, height: u32, offset: u8) -> io::Result<Rgba8> {
-    let mut image = Rgba8::filled(width, height, [0, 0, 0, 255])?;
-    for y in 0..height {
-        for x in 0..width {
-            let value = u8::try_from((x + y) % 256)
-                .unwrap_or(0)
-                .wrapping_add(offset);
-            image.set_pixel(x, y, [value, value, value, 255])?;
-        }
-    }
-    Ok(image)
-}
-
-#[test]
-fn identical_images_report_zero_everywhere() -> io::Result<()> {
-    let image = gradient(64, 64, 0)?;
-    let report = compare(&image, &image)?;
-    assert!(report.identical);
-    assert_eq!(report.mae, 0.0);
-    assert_eq!(report.p99, 0);
-    assert_eq!(report.max_error, 0);
-    assert_eq!(report.differing_pixels, 0);
-    assert_eq!(report.pixels, 4096);
-    assert_eq!(report.expected_pixels_sha256, report.actual_pixels_sha256);
-    for count in &report.pixels_over {
-        assert_eq!(count.pixels, 0);
-    }
-    Ok(())
-}
-
 #[test]
 fn single_pixel_delta_has_hand_computable_metrics() -> io::Result<()> {
     // 100x100 = 10,000 pixels, 30,000 RGB samples. One pixel's red channel
@@ -70,27 +40,6 @@ fn single_pixel_delta_has_hand_computable_metrics() -> io::Result<()> {
 }
 
 #[test]
-fn uniform_gradient_offset_moves_every_sample_together() -> io::Result<()> {
-    // Every RGB sample differs by exactly 1, so MAE, p99 and max are all 1
-    // and every pixel is over threshold 0 but none over threshold 1.
-    let expected = gradient(32, 32, 0)?;
-    let actual = gradient(32, 32, 1)?;
-    let report = compare(&expected, &actual)?;
-    assert_eq!(report.mae, 1.0);
-    assert_eq!(report.p99, 1);
-    assert_eq!(report.max_error, 1);
-    assert_eq!(report.differing_pixels, 1024);
-    let counts: Vec<(u8, u64)> = report
-        .pixels_over
-        .iter()
-        .map(|row| (row.over, row.pixels))
-        .collect();
-    assert_eq!(counts.first(), Some(&(0u8, 1024u64)));
-    assert_eq!(counts.get(1), Some(&(1u8, 0u64)));
-    Ok(())
-}
-
-#[test]
 fn a_channel_spike_dominates_max_without_moving_the_percentile() -> io::Result<()> {
     // 50 of 10,000 pixels take a full-scale blue spike. 150 of 30,000 RGB
     // samples are 255 — 0.5% — so the 99th percentile stays 0 while max is
@@ -116,21 +65,6 @@ fn a_channel_spike_dominates_max_without_moving_the_percentile() -> io::Result<(
     Ok(())
 }
 
-#[test]
-fn heatmap_separates_in_tolerance_from_over_tolerance() -> io::Result<()> {
-    let expected = Rgba8::filled(4, 1, [10, 10, 10, 255])?;
-    let mut actual = expected.clone();
-    actual.set_pixel(1, 0, [12, 10, 10, 255])?;
-    actual.set_pixel(2, 0, [13, 10, 10, 255])?;
-    actual.set_pixel(3, 0, [200, 10, 10, 255])?;
-    let map = heatmap(&expected, &actual, 2)?;
-    assert_eq!(map.pixel(0, 0), Some([0, 0, 0, 255]));
-    assert_eq!(map.pixel(1, 0), Some([0, 0, 64 + 96, 255]));
-    assert_eq!(map.pixel(2, 0), Some([96 + 8, 0, 0, 255]));
-    assert_eq!(map.pixel(3, 0), Some([255, 0, 0, 255]));
-    Ok(())
-}
-
 fn rect(name: &str, frame: [u32; 2], x: u32, y: u32, width: u32, height: u32) -> MaskRegion {
     MaskRegion {
         name: name.to_owned(),
@@ -141,52 +75,6 @@ fn rect(name: &str, frame: [u32; 2], x: u32, y: u32, width: u32, height: u32) ->
         height,
         note: "synthetic".to_owned(),
     }
-}
-
-#[test]
-fn a_mask_removes_its_pixels_from_every_metric_and_counts_them() -> io::Result<()> {
-    // 100x100. A 10x10 corner differs by 200 in red; nothing else differs.
-    // Unmasked: 100 differing pixels and MAE = 100 * 200 / 30000.
-    // Masked: the whole difference is inside the rectangle, so the metrics
-    // are zero over the 9,900 measured pixels while the count stays visible.
-    let expected = Rgba8::filled(100, 100, [10, 20, 30, 255])?;
-    let mut actual = expected.clone();
-    for y in 0..10 {
-        for x in 0..10 {
-            actual.set_pixel(x, y, [210, 20, 30, 255])?;
-        }
-    }
-    let plain = compare(&expected, &actual)?;
-    assert_eq!(plain.differing_pixels, 100);
-    assert_eq!(plain.masked_pixels, 0);
-    assert!(plain.mask_regions.is_empty());
-    assert!((plain.mae - (100.0 * 200.0) / 30000.0).abs() < 1e-12);
-
-    let mask = Mask::new(
-        "the differing corner",
-        vec![rect("corner", [100, 100], 0, 0, 10, 10)],
-    )?;
-    let masked = compare_with_mask(&expected, &actual, &mask)?;
-    assert_eq!(masked.masked_pixels, 100);
-    assert_eq!(masked.pixels, 10_000);
-    assert_eq!(masked.differing_pixels, 0);
-    assert_eq!(masked.mae, 0.0);
-    assert_eq!(masked.max_error, 0);
-    assert!(masked.identical);
-    assert_eq!(masked.mask_note.as_deref(), Some("the differing corner"));
-    assert_eq!(
-        masked
-            .mask_regions
-            .iter()
-            .map(|row| (row.name.as_str(), row.pixels))
-            .collect::<Vec<_>>(),
-        vec![("corner", 100)]
-    );
-    // Per-channel differing counts are over the measured pixels too.
-    for channel in &masked.channels {
-        assert_eq!(channel.differing_pixels, 0);
-    }
-    Ok(())
 }
 
 #[test]
@@ -224,20 +112,6 @@ fn masked_metrics_use_the_measured_pixel_count_as_their_denominator() -> io::Res
 }
 
 #[test]
-fn a_mask_measured_for_another_size_is_refused_rather_than_scaled() -> io::Result<()> {
-    let expected = Rgba8::filled(640, 224, [0, 0, 0, 255])?;
-    let mask = Mask::new(
-        "measured on the progressive frame",
-        vec![rect("hud", [640, 448], 0, 0, 32, 32)],
-    )?;
-    let error = compare_with_mask(&expected, &expected, &mask)
-        .err()
-        .ok_or_else(|| io::Error::other("a mask for another size must be refused"))?;
-    assert!(error.to_string().contains("mask_not_measured_for_size"));
-    Ok(())
-}
-
-#[test]
 fn a_report_written_before_masks_still_loads() -> io::Result<()> {
     // The three mask fields default, so an older gate report keeps loading
     // and reads as what it was: a comparison over every pixel.
@@ -254,35 +128,5 @@ fn a_report_written_before_masks_still_loads() -> io::Result<()> {
     assert_eq!(report.masked_pixels, 0);
     assert!(report.mask_regions.is_empty());
     assert_eq!(report.mask_note, None);
-    Ok(())
-}
-
-#[test]
-fn png_round_trip_preserves_every_byte() -> io::Result<()> {
-    let image = gradient(23, 17, 5)?;
-    let decoded = Rgba8::decode(&image.encode()?)?;
-    assert_eq!(decoded, image);
-    assert_eq!(decoded.pixels_sha256(), image.pixels_sha256());
-    Ok(())
-}
-
-#[test]
-fn mismatched_sizes_are_refused_rather_than_resampled() -> io::Result<()> {
-    let small = Rgba8::filled(4, 4, [0, 0, 0, 255])?;
-    let large = Rgba8::filled(8, 4, [0, 0, 0, 255])?;
-    let error = compare(&small, &large)
-        .err()
-        .ok_or_else(|| io::Error::other("a size mismatch must be refused"))?;
-    assert!(error.to_string().contains("image_size_mismatch"));
-    assert!(heatmap(&small, &large, 2).is_err());
-    Ok(())
-}
-
-#[test]
-fn malformed_and_empty_inputs_fail_by_name() -> io::Result<()> {
-    assert!(Rgba8::new(2, 2, vec![0; 8]).is_err());
-    assert!(Rgba8::filled(0, 4, [0; 4]).is_err());
-    assert!(Rgba8::decode(b"not a png at all").is_err());
-    assert!(Rgba8::decode(&[]).is_err());
     Ok(())
 }

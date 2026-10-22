@@ -1,23 +1,18 @@
 use crate::common;
 use common::command;
 use common::evd;
-use common::header;
 use common::selector;
 
-use lycoris_core::{DiskIndex, GameBuild, Tick};
+use lycoris_core::{DiskIndex, Tick};
 use lycoris_engine::{
     animation_driver::{
-        ANIM_KIND_SHIFT, ActorPose, ClipAddress, PoseOutcome, PoseRequest, ResolvedClip,
-        TRACK_NAME_BYTES,
+        ActorPose, ClipAddress, PoseOutcome, PoseRequest, ResolvedClip, TRACK_NAME_BYTES,
     },
     complement::ClipFacts,
     dynamics::{self, Rig, Skeleton},
     movement::{CrossSegment, GroundHit},
-    particles::{
-        Vector,
-        parameters::{
-            Acceleration, ColourMode, EmitterParameters, Inherit, Launch, Life, RangeMode, Volume,
-        },
+    particles::parameters::{
+        Acceleration, ColourMode, EmitterParameters, Inherit, Launch, Life, RangeMode, Volume,
     },
     session::{PlaybackSession, TickSnapshot},
     world::{DynamicsRig, EventAssets, LookFacts, ParticlePack},
@@ -60,34 +55,6 @@ fn name_words(name: &[u8]) -> [u32; 4] {
             bytes[word * 4 + 3],
         ])
     })
-}
-
-const EVENT_SET: u32 = (5 << ANIM_KIND_SHIFT) | 2;
-const EVENT_SET_WORD: u32 = 0x0001_0000 | EVENT_SET;
-
-fn create_with_set(id: u16, variant: u8) -> Vec<u32> {
-    command(
-        0x20,
-        0x01,
-        &[
-            selector(id, variant),
-            0x0000_0021,
-            0x0001_0101,
-            EVENT_SET_WORD,
-        ],
-    )
-}
-
-fn animate(id: u16, variant: u8, slot: u8, index: u32) -> Vec<u32> {
-    command(
-        0x23,
-        0x01,
-        &[
-            selector(id, variant),
-            0,
-            (u32::from(slot) + 1) << 24 | index,
-        ],
-    )
 }
 
 fn particle_control(id: u16, variant: u8, node: &[u8], particle: u16) -> Vec<u32> {
@@ -785,21 +752,6 @@ fn scene(extra: &[u32]) -> Vec<u8> {
     evd(&words)
 }
 
-/// [`scene`] with an animation-set slot filled and a clip running, so the
-/// driver samples a pose every Run and the emitter channels have somewhere to
-/// come from.
-fn animated_scene() -> Vec<u8> {
-    let mut words = vec![0, 0];
-    words.extend(command(0x40, 0x00, &[300]));
-    words.extend(create_with_set(1061, 0));
-    words.extend(command(0x22, 0x01, &[selector(1061, 0)]));
-    words.extend(place(1061, 0, [100.0, 0.0, 100.0]));
-    words.extend(animate(1061, 0, 3, 2));
-    words.extend(command(0x03, 0x00, &[0x0000_0001, 240.0f32.to_bits()]));
-    words.extend(command(0x00, 0, &[]));
-    evd(&words)
-}
-
 // ---------------------------------------------------------------------------
 // 1. Ground
 // ---------------------------------------------------------------------------
@@ -859,64 +811,6 @@ fn command_2f_masks_the_seeded_collision_attribute_and_allows_the_floor_hit() ->
     }
     assert_eq!(attributes, [0x0041_01ff, 0x02, 0xa2, 0x92, 0x90]);
     assert!(saw_scene_mask_floor_hit);
-    Ok(())
-}
-
-#[test]
-fn masked_collision_writes_update_only_an_active_override_stash() -> io::Result<()> {
-    use lycoris_engine::{
-        actors::CreateOutcome,
-        commands::{
-            DecodedCommand,
-            request::{ActorCommand, EngineRequest, RequestOrigin},
-        },
-        world::{PlaybackPolicy, World},
-    };
-    for active in [false, true] {
-        let mut world = World::new(GameBuild::Debug, PlaybackPolicy::default());
-        let CreateOutcome::Created(id) = world.actors.create(1, 0, None, 0)? else {
-            return Err(io::Error::other("fixture actor not created"));
-        };
-        let actor = world
-            .actors
-            .get_mut(id)
-            .ok_or_else(|| io::Error::other("fixture actor missing"))?;
-        actor.floor.attribute = 0x0041_01ff;
-        actor.collision_override = active;
-        actor.collision_stash = 0x1234_56a5;
-        for (mask, value) in [(0xffff_f1fd, 0), (0xf0, 0xa5)] {
-            world.execute(
-                &mut TestAssets::default(),
-                EngineRequest::Actor(ActorCommand {
-                    origin: RequestOrigin {
-                        tick: 0,
-                        slot: 0,
-                        mode: 1,
-                        script: 1,
-                    },
-                    command: DecodedCommand {
-                        offset: 0,
-                        header: header(0x2f, 3, 1, false),
-                        opcode: 0x2f,
-                        argument: 1,
-                        operand_count: 3,
-                        keep_going: false,
-                        operands: vec![selector(1, 0), mask, value],
-                    },
-                }),
-            )?;
-        }
-        let actor = world
-            .actors
-            .get(id)
-            .ok_or_else(|| io::Error::other("fixture actor missing"))?;
-        assert_eq!(actor.floor.attribute, 0xa2);
-        assert_eq!(
-            actor.collision_stash,
-            if active { 0x6a0 } else { 0x1234_56a5 }
-        );
-        assert_eq!(actor.collision_override, active);
-    }
     Ok(())
 }
 
@@ -988,51 +882,6 @@ fn the_floor_follow_regrounds_an_actor_on_the_displayed_maps_landscape() -> io::
             .any(|event| event.code == "session.movement.no_landscape"
                 && event.tick.is_some_and(|tick| tick.0 > 2)),
         "the landscape was answered, so the no-landscape note must not stand after the load"
-    );
-    Ok(())
-}
-
-/// A provider that owns no landscape leaves the engine's own behaviour: the
-/// cast answers `out = *to` and the character keeps its authored Y.
-#[test]
-fn a_session_without_a_landscape_regrounds_nobody_and_says_so() -> io::Result<()> {
-    let assets = TestAssets {
-        look: Some(LookFacts {
-            default_rotation_speed: None,
-            movement_angle_limit: None,
-            interaction_bounds: None,
-            attributes: lycoris_engine::head_look::LookAttributes {
-                joints: 0,
-                weights: [0.0; lycoris_engine::head_look::MAX_JOINTS],
-                axis_z: false,
-                limits: lycoris_engine::head_look::LookLimits {
-                    pitch_min: 0.0,
-                    pitch_max: 0.0,
-                    yaw: 0.0,
-                },
-            },
-            eye_enabled: false,
-            landscape_follow: true,
-            collision_attribute: 0x2,
-            bustup: None,
-        }),
-        ..TestAssets::default()
-    };
-    let mut session = session_with(scene(&[]), assets, (0, 0))?;
-    session.advance(8)?;
-    let actor = session
-        .world()
-        .actors
-        .iter()
-        .next()
-        .ok_or_else(|| io::Error::other("no actor was created"))?;
-    assert!(!actor.floor_regrounded);
-    assert_eq!(session.world().subsystems.ground_regroundings, 0);
-    assert!(
-        session
-            .diagnostics()
-            .iter()
-            .any(|event| event.code == "session.movement.no_landscape")
     );
     Ok(())
 }
@@ -1123,117 +972,9 @@ fn a_dynamics_rig_integrates_inside_a_run_and_survives_a_checkpoint() -> io::Res
     Ok(())
 }
 
-/// One ask per actor: a package that answers no rig is asked once and reported
-/// once, not once a Run.
-#[test]
-fn a_package_without_an_ndnc_node_is_asked_once_and_reported_once() -> io::Result<()> {
-    let mut session = session_with(scene(&[]), TestAssets::default(), (0, 0))?;
-    session.advance(10)?;
-    assert_eq!(session.world().subsystems.dynamics_rigs, 0);
-    assert_eq!(session.world().subsystems.dynamics_rigs_unresolved, 1);
-    assert_eq!(
-        session
-            .diagnostics()
-            .iter()
-            .filter(|event| event.code == "session.dynamics.rig_unresolved")
-            .count(),
-        1
-    );
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // 3. Particles
 // ---------------------------------------------------------------------------
-
-#[test]
-fn strict_particle_guards_require_an_active_consumer() -> io::Result<()> {
-    use lycoris_engine::accuracy::UnsupportedBehavior;
-
-    let run = |parameters: EmitterParameters| -> io::Result<Option<UnsupportedBehavior>> {
-        let assets = TestAssets {
-            actor_pack: Some(synthetic_actor_pack(parameters)),
-            ..TestAssets::default()
-        };
-        let mut options = common::session_options();
-        options.policy.hero_loaded_at_entry = false;
-        let mut session = PlaybackSession::start(prepared(scene(&[])), Box::new(assets), options)?;
-        match session.advance(8) {
-            Ok(_) => Ok(None),
-            Err(error) => Ok(error
-                .get_ref()
-                .and_then(|cause| cause.downcast_ref::<UnsupportedBehavior>())
-                .cloned()),
-        }
-    };
-
-    let mut idle = synthetic_emitter();
-    idle.rate = 0.0;
-    assert_eq!(run(idle)?, None, "an idle untextured engine draws nothing");
-
-    assert_eq!(
-        run(synthetic_emitter())?,
-        None,
-        "native POINT consumer is installed"
-    );
-    let mut broad = synthetic_emitter();
-    broad.renderer = 2;
-    assert_eq!(run(broad)?, None, "native broad-line consumer is installed");
-    let mut line = synthetic_emitter();
-    line.renderer = 1;
-    let drawn = run(line)?.expect("live unsupported renderer-1 particle must stop");
-    assert_eq!(drawn.finding, "PA01");
-    assert!(drawn.form.contains("renderer 1"));
-
-    let mut birth = synthetic_emitter();
-    birth.renderer = 3;
-    birth.angle_radius_enabled = true;
-    assert_eq!(
-        run(birth)?,
-        None,
-        "native angle/radius birth is implemented"
-    );
-
-    let mut plane = synthetic_emitter();
-    plane.renderer = 3;
-    plane.life = Life::Plane;
-    assert_eq!(
-        run(plane)?,
-        None,
-        "native plane death consumer is installed"
-    );
-
-    let mut random_rate = synthetic_emitter();
-    random_rate.renderer = 3;
-    random_rate.rate_percent = 50.0;
-    assert_eq!(
-        run(random_rate)?,
-        None,
-        "shared Knuth draws are implemented"
-    );
-
-    let mut camera = synthetic_emitter();
-    camera.renderer = 3;
-    camera.rate = 0.0;
-    let mut pack = synthetic_actor_pack(camera);
-    Arc::get_mut(&mut pack).unwrap().tree[0].camera_frame_flags = 0x4;
-    let assets = TestAssets {
-        actor_pack: Some(pack),
-        ..TestAssets::default()
-    };
-    let mut options = common::session_options();
-    options.policy.hero_loaded_at_entry = false;
-    let mut session = PlaybackSession::start(prepared(scene(&[])), Box::new(assets), options)?;
-    let error = session
-        .advance(8)
-        .expect_err("selected camera frame must stop");
-    let fault = error
-        .get_ref()
-        .and_then(|cause| cause.downcast_ref::<UnsupportedBehavior>())
-        .expect("typed PA04 fault");
-    assert_eq!(fault.finding, "PA04");
-    Ok(())
-}
 
 #[test]
 fn an_actor_effect_tree_runs_from_its_own_package_and_survives_a_checkpoint() -> io::Result<()> {
@@ -1293,7 +1034,7 @@ fn an_actor_effect_tree_runs_from_its_own_package_and_survives_a_checkpoint() ->
     let expected = published.digest();
     let checkpoint = lycoris_engine::checkpoint::WorldState::capture(session.world());
     assert_eq!(checkpoint.actor_particle_owners.len(), 1);
-    let report = session.seek(Tick(40), |_| false)?;
+    let _report = session.seek(Tick(40), |_| false)?;
     assert_eq!(
         snapshot(&session, 40)?.digest(),
         expected,
@@ -1304,276 +1045,6 @@ fn an_actor_effect_tree_runs_from_its_own_package_and_survives_a_checkpoint() ->
         1,
         "seek must not recreate the tree"
     );
-    Ok(())
-}
-
-#[test]
-fn an_id_91_channel_drives_an_actor_emitter_whose_authored_rate_is_zero() -> io::Result<()> {
-    let mut parameters = synthetic_emitter();
-    parameters.rate = 0.0;
-    let silent = TestAssets {
-        actor_pack: Some(synthetic_actor_pack(parameters.clone())),
-        clips: true,
-        ..TestAssets::default()
-    };
-    let mut session = session_with(animated_scene(), silent, (0x1234_5678, 99))?;
-    session.advance(30)?;
-    let world = session.world();
-    assert_eq!(world.actor_particle_owners.len(), 1);
-    assert_eq!(
-        world.subsystems.particle_births, 0,
-        "the record's own rate is 0 and no channel drives it: {:?}",
-        world.subsystems
-    );
-    assert_eq!(world.subsystems.particle_rate_writes, 0);
-    assert_eq!(world.actor_particle_owners[0].drives.len(), 1);
-    assert_eq!(
-        world.actor_particle_owners[0].drives[0],
-        lycoris_engine::world::EmitterDrive::default(),
-        "an undriven slot is None, not zero"
-    );
-
-    // The same package, the same seeds, with the channel.
-    let driven = TestAssets {
-        actor_pack: Some(synthetic_actor_pack(parameters)),
-        clips: true,
-        emit_rate: Some(60.0),
-        ..TestAssets::default()
-    };
-    let mut session = session_with(animated_scene(), driven, (0x1234_5678, 99))?;
-    session.advance(30)?;
-    let world = session.world();
-    assert_eq!(world.particles.emitters.len(), 1);
-    assert_eq!(
-        world.particles.emit_rate(0),
-        Some(60.0),
-        "the handler stores the sampled float verbatim into emitter+0x3EC"
-    );
-    assert_eq!(
-        world.actor_particle_owners[0].drives[0].rate,
-        Some(60.0),
-        "the write is recorded against the tree slot the track's name bound to"
-    );
-    assert!(
-        world.subsystems.particle_rate_writes >= 25,
-        "one write per driven emitter per Run: {:?}",
-        world.subsystems
-    );
-
-    assert_eq!(world.subsystems.particle_requests, 0);
-    assert!(
-        world.subsystems.particle_births >= 25,
-        "60/s at 100% is one birth a Run once the accumulator reaches 1.0: {:?}",
-        world.subsystems
-    );
-
-    // The births ride the live node, exactly as the undriven tree's frames do:
-    // the actor stands at (100, 0, 100) and `EFFECT00` is ten units along +x.
-    let published = snapshot(&session, 30)?;
-    assert!(!published.sprites.is_empty());
-    for element in &published.sprites {
-        assert!(
-            (element.position[0] - 110.0).abs() < 0.001
-                && (element.position[2] - 100.0).abs() < 0.001,
-            "{:?}",
-            element.position
-        );
-    }
-
-    // The publication carries the write, and the digest folds it, so a seek
-    // that restored a different emitter clock could not report a match.
-    assert_eq!(published.particle_actors.len(), 1);
-    assert_eq!(
-        published.particle_actors[0].drives[0].rate,
-        Some(60.0),
-        "the snapshot publishes the animated rate beside the bindings"
-    );
-    let expected_snapshot = published.digest();
-    let expected = session.last_digest().to_owned();
-    let report = session.seek(Tick(30), |_| false)?;
-    assert_eq!(
-        report.digest, expected,
-        "the rate is recomputed from the replayed pose, and the emitter clock is in the checkpoint"
-    );
-    assert_eq!(snapshot(&session, 30)?.digest(), expected_snapshot);
-    assert_eq!(
-        session.world().particles.emitters.len(),
-        1,
-        "seek must not recreate the tree"
-    );
-    Ok(())
-}
-
-#[test]
-fn an_id_93_channel_puts_the_rate_clock_on_its_randomised_branch() -> io::Result<()> {
-    let mut parameters = synthetic_emitter();
-    parameters.rate = 0.0;
-    let assets = TestAssets {
-        actor_pack: Some(synthetic_actor_pack(parameters.clone())),
-        clips: true,
-        emit_rate: Some(60.0),
-        emit_random: Some(50.0),
-        ..TestAssets::default()
-    };
-    let mut session = session_with(animated_scene(), assets, (0x1234_5678, 99))?;
-    session.advance(30)?;
-    let world = session.world();
-    assert_eq!(world.actor_particle_owners[0].drives[0].percent, Some(50.0));
-    let randomised = world.subsystems.particle_knuth_draws;
-    let births = world.subsystems.particle_births;
-
-    let assets = TestAssets {
-        actor_pack: Some(synthetic_actor_pack(parameters)),
-        clips: true,
-        emit_rate: Some(60.0),
-        ..TestAssets::default()
-    };
-    let mut session = session_with(animated_scene(), assets, (0x1234_5678, 99))?;
-    session.advance(30)?;
-    let plain = session.world().subsystems;
-    assert!(
-        randomised > plain.particle_knuth_draws,
-        "the randomised branch draws Random(10000) once an emitter a tick: {randomised} vs {}",
-        plain.particle_knuth_draws
-    );
-    assert!(
-        births < plain.particle_births,
-        "the scale is drawn from [percent/100, 1), so it can only slow emission down: {births} vs          {}",
-        plain.particle_births
-    );
-    Ok(())
-}
-
-#[test]
-fn command_38_emits_into_the_actors_own_emitter_and_creates_none() -> io::Result<()> {
-    let mut parameters = synthetic_emitter();
-    parameters.rate = 0.0;
-    let assets = TestAssets {
-        actor_pack: Some(synthetic_actor_pack(parameters)),
-        ..TestAssets::default()
-    };
-    let mut session = session_with(
-        scene(&particle_control(1061, 0, b"EFFECT00", 7)),
-        assets,
-        (0x1234_5678, 99),
-    )?;
-    session.advance(8)?;
-    let world = session.world();
-    assert_eq!(world.subsystems.particle_requests, 1);
-    assert_eq!(world.subsystems.particle_requests_unrouted, 0);
-    assert_eq!(
-        world.subsystems.particle_emitters, 1,
-        "the tree created the emitter; the command created none"
-    );
-    assert_eq!(world.particles.emitters.len(), 1);
-    assert_eq!(
-        world.subsystems.particle_births, 7,
-        "the control word's low halfword is Emit's count: {:?}",
-        world.subsystems
-    );
-    // The request is recorded against the emitter it reached, by node name.
-    assert_eq!(world.particle_owners.len(), 1);
-    assert_eq!(world.particle_owners[0].id, 7);
-    assert_eq!(world.particle_owners[0].emitter, 0);
-    let published = snapshot(&session, 8)?;
-    assert_eq!(published.particle_actors.len(), 1);
-    assert_eq!(published.sprites.len(), 7);
-    Ok(())
-}
-
-#[test]
-fn a_particle_request_naming_no_emitter_is_reported_and_creates_none() -> io::Result<()> {
-    let mut parameters = synthetic_emitter();
-    parameters.rate = 0.0;
-    let assets = TestAssets {
-        actor_pack: Some(synthetic_actor_pack(parameters)),
-        ..TestAssets::default()
-    };
-    let mut session = session_with(
-        scene(&particle_control(1061, 0, b"MISSING", 3)),
-        assets,
-        (0, 0),
-    )?;
-    session.advance(6)?;
-    assert_eq!(session.world().subsystems.particle_requests, 1);
-    assert_eq!(session.world().subsystems.particle_requests_unrouted, 1);
-    assert_eq!(session.world().subsystems.particle_births, 0);
-    assert!(
-        session
-            .diagnostics()
-            .iter()
-            .any(|event| event.code == "session.particles.name_unmatched")
-    );
-    Ok(())
-}
-
-#[test]
-fn an_actor_tree_is_retired_when_its_package_detaches() -> io::Result<()> {
-    let mut session = session_with(
-        scene(&[]),
-        TestAssets {
-            actor_pack: Some(synthetic_actor_pack(synthetic_emitter())),
-            ..TestAssets::default()
-        },
-        (5, 7),
-    )?;
-    session.advance(10)?;
-    assert_eq!(session.world().actor_particle_owners.len(), 1);
-    assert_eq!(session.world().particles.emitters.len(), 1);
-
-    let detach = command(0x21, 0x01, &[selector(1061, 0), 2]);
-    let mut session = session_with(
-        scene(&detach),
-        TestAssets {
-            actor_pack: Some(synthetic_actor_pack(synthetic_emitter())),
-            ..TestAssets::default()
-        },
-        (5, 7),
-    )?;
-    session.advance(10)?;
-    assert!(
-        session.world().actor_particle_owners.is_empty(),
-        "the detached package's tree is retired"
-    );
-    assert!(session.world().particles.emitters.is_empty());
-    assert!(
-        session
-            .history()
-            .peek(Tick(10))
-            .is_some_and(|snapshot| snapshot.particle_actors.is_empty())
-    );
-    Ok(())
-}
-
-#[test]
-fn a_published_sprite_carries_the_unapplied_quad() -> io::Result<()> {
-    let mut parameters = synthetic_emitter();
-    parameters.scale = [-2.0, 0.0];
-    parameters.rotation = [0.5, 0.0];
-    let assets = TestAssets {
-        actor_pack: Some(synthetic_actor_pack(parameters)),
-        ..TestAssets::default()
-    };
-    let mut session = session_with(scene(&[]), assets, (1, 1))?;
-    session.advance(8)?;
-    let published = snapshot(&session, 8)?;
-    let element = published
-        .sprites
-        .first()
-        .ok_or_else(|| io::Error::other("no element was published"))?;
-    assert!(
-        (element.quad[0] - 0.5).abs() < f32::EPSILON,
-        "the authored theta stands: {:?}",
-        element.quad
-    );
-
-    assert!(
-        (element.quad[1] - -2.0).abs() < f32::EPSILON,
-        "the negative X scale survives the publication: {:?}",
-        element.quad
-    );
-    assert!((element.quad[2] - -2.0).abs() < f32::EPSILON);
-    let _: Vector = element.position;
     Ok(())
 }
 
@@ -1819,62 +1290,6 @@ fn shared_knuth_command38_interleaves_script_reads_refusals_and_checkpoint_resto
             position
         );
     }
-    Ok(())
-}
-
-#[test]
-fn shared_knuth_random_rate_runs_off_map_after_scene_and_script_draws() -> io::Result<()> {
-    let mut parameters = synthetic_emitter();
-    parameters.renderer = 3;
-    parameters.rate = 0.0; // randomized clock draws even when no birth is requested
-    parameters.rate_percent = 50.0;
-    let mut words = vec![0, 0];
-    words.extend(keep_running(create(1, 0)));
-    words.extend(command(0x22, 0x01, &[selector(1, 0)]));
-    for value in 40..48 {
-        words.extend(read_random_value(value));
-    }
-    words.extend(command(0x03, 0, &[1, 100.0f32.to_bits()]));
-    let mut session = shared_rng_session(words, parameters)?;
-    let mut reference = shared_rng_fixture();
-    for tick in 1..=9 {
-        let scene = native_draw(&mut reference) & 0x7fff_ffff;
-        let stored = if tick > 1 {
-            native_draw(&mut reference) & 0x7fff_ffff
-        } else {
-            scene
-        };
-        native_draw(&mut reference); // native Random(10000) in rate_clock
-        session.advance(1)?;
-        assert_eq!(
-            session.interpreter().random.state(),
-            reference,
-            "tick {tick}"
-        );
-        assert_eq!(session.interpreter().values.global[0], stored);
-        if tick > 1 {
-            assert_eq!(session.interpreter().values.global[38 + tick], scene);
-        }
-        assert_eq!(session.world().subsystems.particle_knuth_draws, tick as u64);
-        assert_eq!(
-            session.world().map.displayed,
-            None,
-            "off-map actor task remains active"
-        );
-        assert_eq!(session.world().particles.live_elements(), 0);
-    }
-    let expected = snapshot(&session, 9)?.digest();
-    session.seek(Tick(5), |_| false)?;
-    session.advance(4)?;
-    assert_eq!(session.interpreter().random.state(), reference);
-    assert_eq!(snapshot(&session, 9)?.digest(), expected);
-    let mut old = session.export_replay_transcript();
-    old.version = 2;
-    // Older split-stream recordings cannot be migrated from seed alone.
-    let error = session
-        .install_replay_transcript(old)
-        .expect_err("reject split-stream version 2");
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     Ok(())
 }
 

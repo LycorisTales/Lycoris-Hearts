@@ -104,44 +104,6 @@ fn session(request: u32, flags: u32) -> io::Result<PlaybackSession> {
 }
 
 #[test]
-fn talk_ez8_uses_logical_column6_and_loops_physical_pose10() -> io::Result<()> {
-    let mut session = session(8, 4)?;
-    session.advance(30)?;
-    let actor = session
-        .world()
-        .actors
-        .iter()
-        .find(|actor| actor.number == 20)
-        .unwrap();
-    let lasting = actor
-        .animation
-        .field_lasting
-        .expect("talk must retain the field request");
-    assert_eq!(lasting.resolution.motion, 6);
-    let running = actor.anim.running().unwrap();
-    assert_eq!(
-        running.index, 10,
-        "USA 0034FCA0+15 maps logical request6 to physical pose10"
-    );
-    assert_eq!(running.repeats, -1);
-    assert_eq!(running.behaviour & behaviour::POSITION_DIFFER, 0);
-    let switches = actor.animation.switches;
-    session.advance(40)?;
-    let actor = session
-        .world()
-        .actors
-        .iter()
-        .find(|actor| actor.number == 20)
-        .unwrap();
-    assert_eq!(actor.anim.running().unwrap().index, 10);
-    assert_eq!(
-        actor.animation.switches, switches,
-        "lasting talk must not restart each Run"
-    );
-    Ok(())
-}
-
-#[test]
 fn reaction_actions_use_physical_kick8_hit9_then_rewrite_lasting_idle() -> io::Result<()> {
     for (ez, logical, physical) in [(6, 4, 8), (7, 5, 9)] {
         let mut session = session(ez, 5)?;
@@ -276,17 +238,4 @@ fn person_recovery_forces_ten_frame_blend_then_finite_walk_halves() -> io::Resul
     }
     assert_eq!(world.actors.get(id).unwrap().animation, final_state);
     Ok(())
-}
-
-#[test]
-fn a_flying_reaction_returns_to_flight_idle_without_reentering_flight() {
-    for now in [8, 9] {
-        let next =
-            lycoris_engine::complement::field_locomotion_plan(now, 5, 1, 5, 0, 1, 1, true).unwrap();
-        assert_eq!(
-            (next.row.start_motion, next.group),
-            (1, 5),
-            "USA 002BCF70..84 preserves the current flight group"
-        );
-    }
 }

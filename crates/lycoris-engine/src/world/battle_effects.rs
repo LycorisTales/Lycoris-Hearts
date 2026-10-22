@@ -5479,14 +5479,8 @@ impl World {
         random: &mut EngineRandom,
         frame: crate::combat::effects::EffectFrame,
     ) -> io::Result<()> {
-        const CORNELIA: &[u16] = &[
-            0x6282, 0x8f82, 0x9282, 0x8e82, 0x8582, 0x8c82, 0x8982, 0x8182,
-        ];
-        const RACHEL: &[u16] = &[0x7182, 0x8182, 0x8382, 0x8882, 0x8582, 0x8c82];
-        let (model, item, name) = match value {
-            1 => (1, 383, CORNELIA),
-            2 => (3, 547, RACHEL),
-            _ => return Ok(()),
+        let Some((model, item, name)) = super::person_form::person_form(self.build, value) else {
+            return Ok(());
         };
         let metrics = assets.glyph_metrics()?;
         let mut encoded = [0u8; 32];

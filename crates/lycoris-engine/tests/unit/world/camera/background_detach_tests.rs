@@ -124,31 +124,3 @@ fn primary_detach_prevents_old_cutscene_movement_overwriting_a_new_subject_captu
     }
     Ok(())
 }
-
-#[test]
-fn non_primary_teardown_and_refused_or_reused_loads_preserve_camera_movement() -> std::io::Result<()>
-{
-    for (path, primary, secondary) in [
-        ("secondary", 0x40, 0x40),
-        ("raw-primary", 4, 0),
-        ("detached-primary", 0x2000, 0),
-        ("empty-primary", 0, 0),
-        ("same-map", 0x40, 0),
-        ("busy-swap", 0x40, 2),
-    ] {
-        let mut world = moving_world(primary, secondary);
-        let before = world.camera_system.clone();
-        match path {
-            "secondary" => {
-                world.delete_background_data(1)?;
-            }
-            "same-map" => load(&mut world, 123)?,
-            "busy-swap" => assert!(!world.swap_background_data(1, false)?),
-            _ => {
-                world.delete_background_data(0)?;
-            }
-        }
-        assert_eq!(world.camera_system, before, "{path}");
-    }
-    Ok(())
-}

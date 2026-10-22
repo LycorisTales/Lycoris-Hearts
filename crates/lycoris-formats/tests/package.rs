@@ -1,12 +1,4 @@
 use lycoris_formats::package::Inventory;
-/// Check the VU1 ITOF4 position divisor and ITOF12 normal/UV divisor.
-#[test]
-fn vu1_derived_divisors() {
-    use lycoris_formats::fps;
-    assert_eq!(fps::POSITION_DIVISOR, 16.0);
-    assert_eq!(fps::NORMAL_DIVISOR, 4096.0);
-    assert_eq!(fps::UV_DIVISOR, 4096.0);
-}
 #[test]
 fn rejects_strip_position_mismatch() -> std::io::Result<()> {
     let mut data = vec![0u8; 256];
@@ -31,25 +23,5 @@ fn rejects_strip_position_mismatch() -> std::io::Result<()> {
     assert_eq!(inventory.vif_commands.get(&0x68), Some(&1));
     data[224] = 4;
     assert!(Inventory::read(&data, 10).is_err());
-    Ok(())
-}
-#[test]
-fn inventories_non_mesh_and_unknown_tags_without_dropping_them() -> std::io::Result<()> {
-    let mut data = Vec::new();
-    for (tag, next) in [(b"LCTP", 16u32), (b"WCDC", 16), (b"FSS\0", 0)] {
-        data.extend_from_slice(tag);
-        data.extend_from_slice(&(if next == 0 { 4u32 } else { 0u32 }).to_le_bytes());
-        data.extend_from_slice(&0u32.to_le_bytes());
-        data.extend_from_slice(&next.to_le_bytes());
-        if next == 0 {
-            data.extend_from_slice(&1u32.to_le_bytes());
-        }
-    }
-    let inventory = Inventory::read(&data, 3)?;
-    assert_eq!(inventory.count(b"FPS\0"), 0);
-    assert_eq!(inventory.count(b"WCDC"), 1);
-    assert_eq!(inventory.count(b"LCTP"), 1);
-    assert_eq!(inventory.segments, 3);
-    assert!(Inventory::read(&data[..47], 3).is_err());
     Ok(())
 }

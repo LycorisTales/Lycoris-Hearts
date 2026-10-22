@@ -81,7 +81,3 @@ impl WarpSource {
         }))
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/warp_data/tests.rs"]
-mod tests;

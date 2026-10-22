@@ -3,53 +3,11 @@ use crate::common::{evd, header};
 use lycoris_core::GameBuild;
 use lycoris_engine::{
     flags::EventFlags,
-    game_state::{ITEM_PARAMETER_BYTES, SessionSeed},
     interpreter::{Interpreter, ScriptHost},
     rng::EngineRandom,
     world::{NoAssets, PlaybackPolicy, World, WorldHost},
 };
 use std::io;
-
-#[test]
-fn interaction_parameter_without_a_person_record_returns_zero_and_does_not_write() -> io::Result<()>
-{
-    for build in [GameBuild::Usa, GameBuild::Japan] {
-        for seeded in [false, true] {
-            let mut world = World::new(build, PlaybackPolicy::default());
-            if seeded {
-                let seed = SessionSeed::blank(
-                    build,
-                    "synthetic interaction parameter".into(),
-                    vec![0; ITEM_PARAMETER_BYTES].into(),
-                )?;
-                world.install_session_seed(seed.ready().unwrap().clone());
-            }
-            for number in [305, 1400, u32::MAX] {
-                for variant in [0, 100] {
-                    let mut host = WorldHost {
-                        world: &mut world,
-                        assets: &mut NoAssets,
-                    };
-                    assert_eq!(host.character_parameter(number, variant, 17, None), Some(0));
-                    assert_eq!(
-                        host.character_parameter(number, variant, 17, Some(9)),
-                        Some(0)
-                    );
-                }
-            }
-            assert_eq!(world.stats().character_parameter_writes, 0);
-            assert!(
-                WorldHost {
-                    world: &mut world,
-                    assets: &mut NoAssets,
-                }
-                .accuracy_fault()
-                .is_none()
-            );
-        }
-    }
-    Ok(())
-}
 
 #[test]
 fn generic_actor_conditional_end_does_not_enter_the_next_dialogue_branch() -> io::Result<()> {

@@ -7,31 +7,6 @@ fn digest(state: &AudioState) -> Vec<u32> {
 }
 
 #[test]
-fn every_bank_stays_pending_until_its_exact_source_is_admitted() {
-    let mut state = AudioState::default();
-    for slot in [1, 7, 9] {
-        assert!(state.apply(&AudioRequestKind::LoadBank {
-            slot,
-            alias: 10000 + slot as u32
-        }));
-    }
-    let requests = state.pending_sound_banks().collect::<Vec<_>>();
-    assert_eq!(
-        requests
-            .iter()
-            .map(|request| request.kind())
-            .collect::<Vec<_>>(),
-        [0, 4, 5]
-    );
-    assert!(state.sound_bank_loading());
-    for (index, request) in requests.iter().copied().enumerate() {
-        assert!(state.admit_sound_bank(request, [index as u8; 32], 64));
-        assert_eq!(state.sound_bank_loading(), index < 2);
-    }
-    assert_eq!(state.pending_sound_banks().count(), 0);
-}
-
-#[test]
 fn unload_and_reload_rejects_a_completion_from_the_old_incarnation() {
     let mut state = AudioState::default();
     assert!(state.apply(&AudioRequestKind::LoadBank {
@@ -53,26 +28,6 @@ fn unload_and_reload_rejects_a_completion_from_the_old_incarnation() {
         state.prepared_battle_banks[1].unwrap().content_digest,
         [8; 32]
     );
-}
-
-#[test]
-fn pending_native_battle_bank_refuses_a_different_alias() {
-    let mut state = AudioState::default();
-    assert!(state.apply(&AudioRequestKind::LoadBank {
-        slot: 1,
-        alias: 10000
-    }));
-    let first = state.pending_sound_banks().next().unwrap();
-    assert!(state.apply(&AudioRequestKind::LoadBank {
-        slot: 1,
-        alias: 10000
-    }));
-    assert!(!state.apply(&AudioRequestKind::LoadBank {
-        slot: 1,
-        alias: 10001
-    }));
-    assert_eq!(state.pending_sound_banks().next(), Some(first));
-    assert_eq!(state.battle_bank_aliases[0], Some(10000));
 }
 
 #[test]

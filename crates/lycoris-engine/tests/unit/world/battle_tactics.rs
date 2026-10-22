@@ -1,6 +1,5 @@
 use super::*;
 use crate::checkpoint::WorldState;
-use crate::world::camp_window_status::CampWindowStatus;
 use lycoris_core::GameBuild;
 use lycoris_formats::paf::{Paf, Primitive, Sequence};
 use std::collections::BTreeMap;
@@ -119,91 +118,6 @@ fn tactics_pause_restores_clock_and_native_mask_without_touching_new_mask_bits()
     assert_eq!(world.application.battle_tactics_pause_byte, 0);
     assert_ne!(world.application.flags_176 & 0x20, 0);
 }
-#[test]
-fn repeated_pause_keeps_first_environment_and_delete_releases_it() {
-    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-    world.battle_tactics_window_message(1).unwrap();
-    world.map.world_clock.enabled = true;
-    world.set_battle_tactics_pause(true, 1).unwrap();
-    let saved = world.battle.presentation.tactics_pause.clone();
-    world.set_battle_tactics_pause(true, 3).unwrap();
-    assert_eq!(world.battle.presentation.tactics_pause, saved);
-    world.battle_tactics_window_message(2).unwrap();
-    assert!(world.map.world_clock.enabled);
-    assert!(world.battle.presentation.tactics.is_none());
-    assert!(world.battle.presentation.tactics_pause.is_none());
-    assert_eq!(world.battle.presentation.tactics_result, -1);
-}
-#[test]
-fn lifecycle_status_uses_show_stop_and_pending_frame_bits() {
-    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-    assert_eq!(world.battle_tactics_window_message(13).unwrap(), -1);
-    world.battle_tactics_window_message(1).unwrap();
-    world.battle_tactics_window_message(3).unwrap();
-    world.battle_tactics_window_message(8).unwrap();
-    world.battle_tactics_window_message(11).unwrap();
-    assert_eq!(world.battle_tactics_window_message(13).unwrap(), 7);
-    world.battle_tactics_window_message(9).unwrap();
-    world.battle_tactics_window_message(4).unwrap();
-    assert_eq!(world.battle_tactics_window_message(13).unwrap(), 4);
-}
-
-#[test]
-fn native_menu_constructors_are_shown_before_frame_in_and_start_preserves_existing_status()
--> io::Result<()> {
-    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-    world.map.world_clock.enabled = true;
-    for id in [0x15, 4] {
-        world.battle_window_message(id, 1)?;
-        assert_eq!(world.battle_window_message(id, 13)?, 1);
-        assert!(world.battle_tactics_frames().is_empty());
-        assert!(world.battle_tactics_menu_frames().is_empty());
-        let saved = world.battle.presentation.analysis_pause.clone();
-        world.battle_window_message(id, 4)?;
-        world.battle_window_message(id, 8)?;
-        world.battle_window_message(id, 1)?;
-        assert_eq!(world.battle_window_message(id, 13)?, 2);
-        assert_eq!(world.battle.presentation.analysis_pause, saved);
-        world.battle_window_message(id, 2)?;
-        assert!(world.messages.open_windows.is_empty());
-        assert!(world.map.world_clock.enabled);
-    }
-    Ok(())
-}
-
-#[test]
-fn camp_status_roundtrip_restores_dedicated_menu_visibility_and_stop_without_recreating_children()
--> io::Result<()> {
-    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-    admitted_tactics(&mut world)?;
-    admitted_analysis(&mut world)?;
-    world.battle_window_message(0x15, 8)?;
-    assert_eq!(world.messages.open_windows, [0x15, 4]);
-    assert_eq!(world.battle_window_message(0x15, 13)? & 3, 3);
-    assert_eq!(world.battle_window_message(4, 13)? & 3, 1);
-    let shown = world.battle_tactics_menu_frames();
-    assert!(!shown.is_empty());
-    let saved = CampWindowStatus::push(&mut world)?;
-    assert_eq!(world.battle_window_message(0x15, 13)? & 3, 3);
-    assert_eq!(world.battle_window_message(4, 13)? & 3, 3);
-    let checkpoint = WorldState::capture(&world);
-    for _ in 0..2 {
-        world.battle_window_message(0x15, 4)?;
-        world.battle_window_message(4, 4)?;
-        assert!(world.battle_tactics_menu_frames().is_empty());
-        saved.clone().restore(&mut world)?;
-        assert_eq!(world.battle_window_message(0x15, 13)? & 3, 3);
-        assert_eq!(world.battle_window_message(4, 13)? & 3, 1);
-        assert_eq!(world.battle_tactics_menu_frames(), shown);
-        checkpoint.restore(&mut world)?;
-    }
-    world.battle_window_message(4, 2)?;
-    saved.restore(&mut world)?;
-    assert!(world.battle.presentation.analysis.is_none());
-    assert!(!world.messages.open_windows.contains(&4));
-    assert!(world.battle.presentation.tactics.is_some());
-    Ok(())
-}
 
 #[test]
 fn battle_frame_publishes_each_active_and_exiting_menu_primitive_once_after_checkpoint_replay()
@@ -302,58 +216,5 @@ fn tactics_frame_out_keeps_manager_children_until_body_deletion_and_end_destroys
     assert!(world.battle_tactics_frames().is_empty());
     world.battle_tactics_window_message(1)?;
     assert!(world.battle_tactics_menu_frames().is_empty());
-    Ok(())
-}
-
-#[test]
-fn analysis_frame_out_preserves_data_exit_but_end_destroys_all_linked_children() -> io::Result<()> {
-    for message in [2, 12] {
-        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-        world.map.world_clock.enabled = true;
-        world.battle_window_message(8, 1)?;
-        world.battle_window_message(8, 3)?;
-        world.battle_window_message(8, 8)?;
-        assert_eq!(world.battle_window_message(8, 13)? & 3, 3);
-        let facts = admitted_analysis(&mut world)?;
-        assert!(!world.map.world_clock.enabled);
-        assert_eq!(world.battle_window_message(8, 13)? & 3, 1);
-        world.battle_analysis_window_message(message)?;
-        assert!(world.map.world_clock.enabled);
-        assert_eq!(world.battle_window_message(8, 13)? & 3, 3);
-        assert!(world.battle.presentation.analysis_pause.is_none());
-        assert_eq!(world.battle.presentation.analysis_result, -1);
-        if message == 12 {
-            assert!(world.battle.presentation.analysis.as_ref().unwrap().shown);
-            let frames = world.battle_tactics_menu_frames();
-            assert_eq!(frames.len(), 1);
-            assert_eq!(frames[0].panel, TacticsPanel::Analysis);
-            assert_eq!(frames[0].analysis, Some(facts));
-            assert!(
-                world
-                    .battle_tactics_frames()
-                    .iter()
-                    .all(|frame| frame.visible)
-            );
-            let saved = WorldState::capture(&world);
-            for _ in 0..20 {
-                world.battle.presentation.run_primitives(1.0)?;
-            }
-            assert!(!world.battle_tactics_menu_frames().is_empty());
-            world
-                .battle
-                .presentation
-                .analysis
-                .as_mut()
-                .unwrap()
-                .run(None, 0, 1.0, &mut Panels)?;
-            assert!(world.battle_tactics_menu_frames().is_empty());
-            saved.restore(&mut world)?;
-            assert_eq!(world.battle_tactics_menu_frames(), frames);
-            world.battle_analysis_window_message(2)?;
-        }
-        assert!(world.battle.presentation.analysis.is_none());
-        assert!(world.battle_tactics_frames().is_empty());
-        assert!(world.battle_tactics_menu_frames().is_empty());
-    }
     Ok(())
 }

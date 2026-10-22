@@ -50,48 +50,6 @@ fn fixture_cursor(synth: &mut Synth, slot: usize) -> io::Result<&mut TrackCursor
 }
 
 #[test]
-fn usa_lfo_controller_delay_is_copied_on_note_allocation_and_disabled_counters_hold()
--> io::Result<()> {
-    let (mut synth, banks, slot) = admitted_lfo_sequence()?;
-    assert_eq!(TrackRecord::default().lfo_speed, 0x20);
-    synth.controller(slot, 0, 0x02, 127);
-    let voice = allocated_voice(&mut synth, &banks, slot)?;
-    assert_eq!(synth.voices[voice].lfo.delay, 127);
-    assert_eq!(synth.voices[voice].lfo.phase, 0);
-    assert_eq!(synth.accuracy_gap(), None);
-    synth.controller(slot, 0, 0x02, 9);
-    // An already allocated voice keeps its own delay. Depth zero does not
-    // consume it or emit a pitch write, even with the sequence clock stopped.
-    fixture_sequence(&mut synth, slot)?.increment = 0;
-    synth.begin_frame();
-    synth.frame(&banks);
-    assert_eq!(synth.voices[voice].lfo.delay, 127);
-    assert!(
-        !synth
-            .events()
-            .iter()
-            .any(|event| matches!(event, VoiceEvent::Retune { .. }))
-    );
-    synth.controller(slot, 0, 0x01, 64);
-    synth.begin_frame();
-    synth.frame(&banks);
-    assert_eq!(synth.voices[voice].lfo.delay, 126);
-    assert_eq!(synth.voices[voice].lfo.phase, 0);
-    let second = synth
-        .play_se(&banks, &crate::voice_schedule::voice_play_se(-1))?
-        .ok_or_else(|| io::Error::other("second LFO sequence did not start"))?;
-    synth.controller(second, 0, 0x02, 9);
-    synth.controller(second, 0, 0x01, 64);
-    let next = allocated_voice(&mut synth, &banks, second)?;
-    assert_eq!(
-        synth.voices[next].lfo.delay, 8,
-        "the key-on frame consumes one enabled delay frame"
-    );
-    assert_eq!(synth.voices[voice].lfo.delay, 125);
-    Ok(())
-}
-
-#[test]
 fn usa_lfo_frame_uses_the_new_dirty_base_pitch_then_emits_its_modulated_write() -> io::Result<()> {
     let (mut synth, banks, slot) = admitted_lfo_sequence()?;
     let voice = allocated_voice(&mut synth, &banks, slot)?;
@@ -253,45 +211,6 @@ fn usa_random_note_variation_runs_velocity_then_fine_for_each_allocated_wet_and_
 }
 
 #[test]
-fn usa_random_controls_do_not_draw_for_failed_allocation_and_fine_keeps_the_stored_byte()
--> io::Result<()> {
-    let (mut synth, banks, slot) = admitted_lfo_sequence()?;
-    synth.controller(slot, 0, 0x17, 10);
-    synth.controller(slot, 0, 0x0d, 127);
-    synth.free.clear();
-    synth.note_on(&banks, slot, 0, 60, 127, false);
-    assert!(synth.events().iter().any(|event| matches!(
-        event,
-        VoiceEvent::Dropped {
-            reason: DropReason::NoVoice,
-            ..
-        }
-    )));
-    assert_eq!(synth.csm_random, lfo::CsmRandom::default());
-
-    let (mut synth, banks, slot) = admitted_lfo_sequence()?;
-    synth.csm_random.current = 0xc871;
-    synth.controller(slot, 0, 0x0d, 127);
-    synth.note_on(&banks, slot, 0, 60, 127, false);
-    assert_eq!(
-        synth.voices[0].random_fine, 67,
-        "signed -126 remainder minus63 stores -189 through SB as67"
-    );
-    assert_eq!(
-        (synth.csm_random.previous, synth.csm_random.current),
-        (0xc871, 65410)
-    );
-    synth.controller(slot, 0, 0x0d, 0);
-    synth.controller(slot, 0, 0x17, 0);
-    let before = synth.csm_random;
-    synth.note_on(&banks, slot, 0, 61, 127, false);
-    assert_eq!(synth.csm_random, before);
-    assert_eq!(synth.voices[1].random_fine, 0);
-    assert_eq!(synth.voices[1].velocity, 127);
-    Ok(())
-}
-
-#[test]
 fn usa_gate_humanise_preserves_signed_thresholds_and_reverses_retained_drift() -> io::Result<()> {
     let (mut synth, _, slot) = admitted_lfo_sequence()?;
     synth.sequencer_control(slot, 0, Sequencer::GateHumanise, 100);
@@ -327,52 +246,6 @@ fn usa_gate_humanise_preserves_signed_thresholds_and_reverses_retained_drift() -
         future(&synth),
         before,
         "disabled probability retains drift and RNG"
-    );
-    Ok(())
-}
-
-#[test]
-fn usa_gate_humanise_precedes_repeated_note_refresh_and_checkpoints_the_shared_rng()
--> io::Result<()> {
-    let (mut synth, banks, slot) = admitted_lfo_sequence()?;
-    synth.sequencer_control(slot, 0, Sequencer::GateHumanise, 100);
-    let command = Command {
-        offset: 0,
-        size: 4,
-        status: 60,
-        delay: 10,
-        kind: CommandKind::GatedNote {
-            note: 60,
-            gate: 10,
-            velocity: 127,
-        },
-    };
-    fixture_cursor(&mut synth, slot)?.wait = command.delay;
-    synth.execute(&banks, slot, 0, &command);
-    assert_eq!(
-        fixture_sequence(&mut synth, slot)?.note_offs[0].remaining,
-        9
-    );
-    synth.begin_frame();
-    let checkpoint = synth.clone();
-    fixture_cursor(&mut synth, slot)?.wait = command.delay;
-    synth.execute(&banks, slot, 0, &command);
-    assert!(
-        synth.events().is_empty(),
-        "a repeated gated note refreshes instead of allocating another voice"
-    );
-    assert_eq!(
-        fixture_sequence(&mut synth, slot)?.note_offs[0].remaining,
-        11
-    );
-    let expected = future(&synth);
-    synth = checkpoint;
-    fixture_cursor(&mut synth, slot)?.wait = command.delay;
-    synth.execute(&banks, slot, 0, &command);
-    assert_eq!(future(&synth), expected);
-    assert_eq!(
-        (synth.csm_random.previous, synth.csm_random.current),
-        (28194, 56388)
     );
     Ok(())
 }

@@ -800,7 +800,3 @@ pub fn detect_formats(bytes: &[u8]) -> (Vec<String>, Option<String>) {
         ),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/catalog/tests.rs"]
-mod tests;

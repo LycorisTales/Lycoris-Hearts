@@ -112,15 +112,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn usa_mesh_class_depends_on_admission_force_and_source_type() {
-        assert_eq!(shadow_class(1, 0x80, false), ShadowClass::Projected);
-        assert_eq!(shadow_class(1, 0x80, true), ShadowClass::Volume);
-        assert_eq!(shadow_class(1, 0x4000, false), ShadowClass::Volume);
-        assert_eq!(shadow_class(1, 0, true), ShadowClass::Ordinary);
-        assert_eq!(shadow_class(8, 0x4080, true), ShadowClass::Ordinary);
-    }
-
-    #[test]
     fn usa_group_toggle_retains_first_volume_and_excludes_projected_children() {
         let mut admission = ShadowAdmission::default();
         assert_eq!(

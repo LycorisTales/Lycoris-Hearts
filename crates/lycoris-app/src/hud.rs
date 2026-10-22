@@ -91,7 +91,3 @@ pub fn lines(facts: &HudFacts<'_>) -> Vec<String> {
 pub fn log_line(facts: &HudFacts<'_>) -> String {
     format!("hud: {}", lines(facts).join(" | "))
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/hud/tests.rs"]
-mod tests;

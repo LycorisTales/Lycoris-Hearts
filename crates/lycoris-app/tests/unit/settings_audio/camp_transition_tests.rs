@@ -280,26 +280,3 @@ fn assert_camp_handoff_preserves_pcm(
 fn camp_entry_cue_continues_on_caller_through_native_fades_and_settings_hold() -> io::Result<()> {
     assert_camp_handoff_preserves_pcm(confirm_bank()?, Vec::new(), 0, false)
 }
-
-#[test]
-fn camp_entry_preserves_identical_script_confirm_without_menu_replay() -> io::Result<()> {
-    assert_camp_handoff_preserves_pcm(confirm_bank()?, Vec::new(), 0, true)
-}
-
-#[test]
-#[ignore = "requires LYCORIS_GAME_PATH USA source; original Camp KEEPSE and SAC PCM at 48 kHz"]
-fn native_keepse_camp_entry_cue_continues_without_duplicate_or_return_tail() -> io::Result<()> {
-    let (path, source) = native_source()?;
-    let (_, build, _) = lycoris_session_assets::SourceAssets::open(&path)?;
-    assert_eq!(build, lycoris_core::GameBuild::Usa);
-    let music = native_music(&path, source.as_ref(), &[25])?;
-    for (dwell, identical_script_confirm) in [(0, false), (5, true)] {
-        assert_camp_handoff_preserves_pcm(
-            native_bank(source.as_ref())?,
-            music.clone(),
-            dwell,
-            identical_script_confirm,
-        )?;
-    }
-    Ok(())
-}

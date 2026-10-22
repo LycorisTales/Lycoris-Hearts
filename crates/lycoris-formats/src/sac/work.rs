@@ -15,7 +15,7 @@ use std::{
     cell::RefCell,
     collections::VecDeque,
     io,
-    sync::{Arc, Weak},
+    sync::{Arc, OnceLock, Weak},
 };
 
 pub const VERSION: u32 = 1;
@@ -102,7 +102,8 @@ impl SourceIdentity {
 }
 
 /// Parsed, identity-checked VU tables. This is shared by legacy and staged
-/// reconstruction; payloads are supplied by the user's verified source.
+/// reconstruction; the payloads are built in ([`super::builtin`]).
+#[derive(Clone)]
 pub struct QualifiedTables {
     pub tables: Arc<decoder::Tables>,
     pub hashes: [[u8; 32]; 3],
@@ -115,6 +116,20 @@ impl std::fmt::Debug for QualifiedTables {
     }
 }
 impl QualifiedTables {
+    /// The built-in tables, qualified once per process and then shared.
+    pub fn builtin() -> io::Result<Self> {
+        static BUILTIN: OnceLock<QualifiedTables> = OnceLock::new();
+        if let Some(tables) = BUILTIN.get() {
+            return Ok(tables.clone());
+        }
+        let tables = Self::from_payloads([
+            &super::builtin::PASS1,
+            &super::builtin::IDCT,
+            &super::builtin::PASS3,
+        ])?;
+        Ok(BUILTIN.get_or_init(|| tables).clone())
+    }
+
     pub fn from_payloads(payloads: [&[u8]; 3]) -> io::Result<Self> {
         for (index, bytes) in payloads.into_iter().enumerate() {
             if bytes.len() != TABLE_LENGTHS[index]

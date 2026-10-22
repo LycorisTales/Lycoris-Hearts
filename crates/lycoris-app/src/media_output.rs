@@ -455,6 +455,10 @@ struct MovieRoute {
     primed_frames: u64,
     codec: Option<crate::movie_service::MovieAudioCodec>,
     source_primed: bool,
+    /// Sink sample after the movie's final one, when it finished without an
+    /// endpoint completion marker: the event audio running under it keeps
+    /// the endpoint fed past its end, and the movie hands the same stream back.
+    end: Option<u64>,
 }
 
 struct Core {
@@ -770,6 +774,7 @@ impl MediaOutputClient {
             codec: None,
             source_primed: false,
             finished: false,
+            end: None,
         });
         core.movie_pcm.clear();
         core.movie_mix_sample = 0;
@@ -945,8 +950,11 @@ impl MediaOutputClient {
         Ok(true)
     }
 
-    /// Publish the ordered endpoint completion marker after the decoder's last
-    /// block. `false` is endpoint backpressure and must be retried; it never
+    /// Mark the movie's end after the decoder's last block. With running event
+    /// audio on a sink that can renumber its timeline, that audio follows the
+    /// final movie sample in the same stream and the drain is a playback
+    /// position; otherwise this publishes the ordered endpoint completion
+    /// marker. `false` is endpoint backpressure and must be retried; it never
     /// turns the final callback gap into an ordinary underrun.
     pub fn finish_movie(&self, epoch: u64) -> io::Result<bool> {
         let shared = self.shared()?;
@@ -962,6 +970,22 @@ impl MediaOutputClient {
             return Ok(false);
         }
         if movie.finished {
+            return Ok(true);
+        }
+        let event_running = core
+            .event
+            .is_some_and(|event| event.started && !event.paused && !event.finished);
+        if movie.started && event_running && core.sink_ref()?.can_rebase() {
+            // BGM, SE and voice keep sounding under the movie and past it, as
+            // CSac's channels do: no completion marker ends the stream. The
+            // event audio after the final movie sample follows it in the same
+            // stream, and the drain is that sample's playback position.
+            let end = core.movie_mix_sample;
+            if let Some(movie) = core.movie.as_mut() {
+                movie.finished = true;
+                movie.end = Some(end);
+            }
+            core.flush_movie_mix()?;
             return Ok(true);
         }
         if movie.started {
@@ -1006,6 +1030,13 @@ impl MediaOutputClient {
             return Ok(false);
         }
         core.advance();
+        if let Some(end) = movie.end {
+            // The final sample has played once the endpoint took it and its
+            // predicted callback-to-playback delay has passed.
+            let sink = core.sink_ref()?;
+            let delay = sink.playback_delay_micros().saturating_mul(48_000) / 1_000_000;
+            return Ok(sink.consumed_timeline_sample() >= end.saturating_add(delay));
+        }
         core.sink_ref()?.drained()
     }
 
@@ -1023,6 +1054,9 @@ impl MediaOutputClient {
             return Ok(true);
         }
         core.prune_event_pcm();
+        if core.hand_back_movie_stream(shared)? {
+            return Ok(true);
+        }
         core.movie = None;
         core.movie_pcm.clear();
         let next = core
@@ -1644,31 +1678,36 @@ impl Core {
     }
 
     fn flush_movie_mix(&mut self) -> io::Result<()> {
-        if !matches!(self.selected, MediaSelector::Movie { .. }) || self.movie_pcm.is_empty() {
+        // After a movie's end without a completion marker, the event audio
+        // alone keeps the same stream fed until the route is handed back.
+        let past_end = self.movie.is_some_and(|movie| movie.end.is_some());
+        if !matches!(self.selected, MediaSelector::Movie { .. })
+            || (self.movie_pcm.is_empty() && !past_end)
+        {
             return Ok(());
         }
         self.prune_event_pcm();
-        while !self.movie_pcm.is_empty() {
+        while !self.movie_pcm.is_empty() || past_end {
             let event_sample = self.movie_event_sample(self.movie_mix_sample);
             let offset = event_sample.saturating_sub(self.event_pcm_start) as usize;
             let event_running = self
                 .event
                 .is_some_and(|event| !event.paused && !event.finished);
             let available = self.event_pcm.len().saturating_sub(offset);
-            let count = self
-                .movie_pcm
-                .len()
-                .min(MAX_MEDIA_BLOCK_FRAMES)
-                .min(if event_running { available } else { usize::MAX });
+            let movie_frames = self.movie_pcm.len().min(MAX_MEDIA_BLOCK_FRAMES);
+            let count = if movie_frames != 0 {
+                movie_frames.min(if event_running { available } else { usize::MAX })
+            } else if event_running {
+                available.min(MAX_MEDIA_BLOCK_FRAMES)
+            } else {
+                0
+            };
             if count == 0 {
                 break;
             }
-            let block: Vec<_> = self
-                .movie_pcm
-                .iter()
-                .take(count)
-                .enumerate()
-                .map(|(index, movie)| {
+            let block: Vec<_> = (0..count)
+                .map(|index| {
+                    let movie = self.movie_pcm.get(index).copied().unwrap_or([0; 2]);
                     let event = self
                         .event_pcm
                         .get(offset + index)
@@ -1683,12 +1722,13 @@ impl Core {
             if !self.submit_scaled(&block)?.accepted() {
                 break;
             }
-            self.movie_pcm.drain(..count);
+            let movie_frames = count.min(self.movie_pcm.len());
+            self.movie_pcm.drain(..movie_frames);
             self.movie_mix_sample = self.movie_mix_sample.saturating_add(count as u64);
             self.counters.event_frames_mixed = self
                 .counters
                 .event_frames_mixed
-                .saturating_add(count.min(available) as u64);
+                .saturating_add(movie_frames.min(available) as u64);
         }
         self.start_primed_movie()
     }
@@ -1787,6 +1827,13 @@ impl Core {
             let _ = self.sink_mut()?.pause();
             let _ = self.sink_mut()?.reprime_at(timeline_sample)?;
         }
+        self.hand_over(shared, next);
+        Ok(())
+    }
+
+    /// The selection bookkeeping shared by [`Self::select`] and a handover
+    /// that keeps the stream: the selector is cleared and attribution settled.
+    fn hand_over(&mut self, shared: &Shared, next: MediaSelector) {
         if next != MediaSelector::None {
             self.sink_pristine = false;
         }
@@ -1795,9 +1842,55 @@ impl Core {
             .set_streamed_pcm(matches!(next, MediaSelector::Movie { .. }));
         self.counters.selector = next;
         self.counters.owner_switches = self.counters.owner_switches.saturating_add(1);
-        self.attribution_baseline = self.sink_ref()?.totals();
+        if let Some(sink) = self.sink.as_ref() {
+            self.attribution_baseline = sink.totals();
+        }
         shared.selector.store(next.tag(), Ordering::Release);
-        Ok(())
+    }
+
+    /// Give a finished movie's stream back to the event route that kept it fed
+    /// past the movie's end: renumber it in event samples and queue the event
+    /// audio not yet mixed, so nothing pauses, re-primes or restarts. False
+    /// leaves everything as it was for the re-priming release.
+    fn hand_back_movie_stream(&mut self, shared: &Shared) -> io::Result<bool> {
+        let Some(event) = self.event else {
+            return Ok(false);
+        };
+        let ready = self
+            .movie
+            .is_some_and(|movie| movie.end.is_some() && movie.started && !movie.paused)
+            && event.started
+            && !event.paused
+            && !event.finished
+            && self.sink_ref()?.can_rebase()
+            && self.sink_ref()?.cursor() == self.movie_mix_sample;
+        let next = self.movie_event_sample(self.movie_mix_sample);
+        let Some(offset) = next
+            .checked_sub(self.event_pcm_start)
+            .and_then(|offset| usize::try_from(offset).ok())
+            .filter(|&offset| offset <= self.event_pcm.len())
+        else {
+            return Ok(false);
+        };
+        let pending = self.event_pcm.len() - offset;
+        if !ready || next + pending as u64 != event.cursor || self.sink_mut()?.rebase(next).is_err()
+        {
+            return Ok(false);
+        }
+        self.movie = None;
+        self.movie_pcm.clear();
+        self.settle_attribution();
+        shared.selector.store(SELECTOR_NONE, Ordering::Release);
+        self.hand_over(shared, MediaSelector::Event { token: event.token });
+        let pending: Vec<_> = self.event_pcm.iter().skip(offset).copied().collect();
+        for block in pending.chunks(MAX_MEDIA_BLOCK_FRAMES) {
+            if !self.submit_scaled(block)?.accepted() {
+                return Err(io::Error::other(
+                    "event audio lead could not be restored after movie",
+                ));
+            }
+        }
+        Ok(true)
     }
 
     fn settle_attribution(&mut self) {

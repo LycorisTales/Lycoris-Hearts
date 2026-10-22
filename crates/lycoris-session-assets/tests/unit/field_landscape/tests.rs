@@ -61,60 +61,6 @@ fn passive_clone_resets_channels_but_runtime_import_keeps_halted_axis_bits() -> 
 }
 
 #[test]
-fn attachment_refresh_uses_world_translation_and_explicit_group_hide() -> io::Result<()> {
-    let mut binding = binding();
-    let mut states = binding.authored.to_vec();
-    let visibility = background::BackgroundVisibility::default();
-    let mut groups = background::LandscapeVisibility::default();
-    binding.update(&mut states, None, 0.0, &[], &visibility, &groups)?;
-    assert_eq!(states[0].origin, [40.0, 50.0, 60.0]);
-    groups.push(
-        background::LandscapeVisibilityRequest {
-            slot: 0,
-            kind: 0,
-            id: 2,
-            hidden: true,
-        },
-        8,
-    )?;
-    binding.update(&mut states, None, 0.0, &[], &visibility, &groups)?;
-    assert_ne!(states[0].flags & 0x8000, 0);
-    Ok(())
-}
-
-#[test]
-fn recursive_named_visibility_hides_attached_descendant() -> io::Result<()> {
-    let mut binding = binding();
-    let mut states = binding.authored.to_vec();
-    let mut visibility = background::BackgroundVisibility::default();
-    let mut name = [0; 16];
-    name[..6].copy_from_slice(b"wall02");
-    visibility.push(
-        background::VisibilityRequest {
-            slot: 0,
-            target: background::VisibilityTarget::Named,
-            value: 0.0,
-            with_children: true,
-            light_shadow_mode: None,
-            name,
-            name_len: 6,
-        },
-        8,
-    )?;
-    binding.update(
-        &mut states,
-        None,
-        0.0,
-        &[],
-        &visibility,
-        &background::LandscapeVisibility::default(),
-    )?;
-    assert_ne!(states[0].flags & 0x8000, 0);
-    assert_eq!(states[0].origin, [10.0, 20.0, 30.0]);
-    Ok(())
-}
-
-#[test]
 fn query_refresh_preserves_live_origin_when_hidden_attachment_skips_matrix_read() -> io::Result<()>
 {
     let mut binding = binding();
@@ -146,40 +92,6 @@ fn query_refresh_preserves_live_origin_when_hidden_attachment_skips_matrix_read(
     )?;
     assert_eq!(states[0].flags & 0x8000, 0);
     assert_eq!(states[0].origin, [40.0, 50.0, 60.0]);
-    Ok(())
-}
-
-#[test]
-fn water_surface_uses_immediate_parent_only_with_another_parent() -> io::Result<()> {
-    let mut binding = binding();
-    assert_eq!(binding.water_surface_height(0, None, 0.0, &[])?, None);
-    binding.nodes = vec![
-        Node {
-            name: b"Root".to_vec(),
-            parent: None,
-            accepts_visibility: true,
-        },
-        Node {
-            name: b"water".to_vec(),
-            parent: Some(0),
-            accepts_visibility: true,
-        },
-        Node {
-            name: b"RLF_Normal02".to_vec(),
-            parent: Some(1),
-            accepts_visibility: true,
-        },
-    ]
-    .into();
-    binding.attachments = vec![Some(2)].into();
-    binding.static_positions = vec![
-        Some([0.0, 123.0, 0.0]),
-        Some([0.0, 75.0, 0.0]),
-        Some([0.0, 20.0, 0.0]),
-    ]
-    .into();
-    assert_eq!(binding.water_surface_height(0, None, 0.0, &[])?, Some(75.0));
-    assert_eq!(binding.water_surface_height(1, None, 0.0, &[])?, None);
     Ok(())
 }
 

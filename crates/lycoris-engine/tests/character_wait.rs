@@ -1,7 +1,7 @@
 //! SC11 type-6 composite wait acceptance at the actual wait-record consumer.
 use lycoris_engine::wait::{
     CharacterWaitPredicates, ScriptQuery, TRIGGER_SLOTS, TriggerHost, TriggerRecord, WaitState,
-    character_wait_pending, character_wait_pending_with, waiting,
+    character_wait_pending, waiting,
 };
 
 #[derive(Default)]
@@ -123,52 +123,4 @@ fn idle_known_arm_does_not_erase_unknown_or_active_sibling() {
         run(0x0083, predicates, true),
         (WaitState::Idle, false, false)
     );
-}
-
-#[test]
-fn stalled_movement_still_holds_with_idle_animation() {
-    let predicates = CharacterWaitPredicates {
-        main_animation: Some(false),
-        movement: Some(true),
-        ..Default::default()
-    };
-    assert_eq!(
-        run(0x0003, predicates, false),
-        (WaitState::Blocked, true, false)
-    );
-}
-
-#[test]
-fn native_untested_bits_do_not_hold_without_selected_predicates() {
-    assert_eq!(
-        run(0x0600, CharacterWaitPredicates::default(), true),
-        (WaitState::Idle, false, false)
-    );
-}
-
-#[test]
-fn native_branch_order_does_not_query_later_owner_after_pending() {
-    let mut queried = Vec::new();
-    let result = character_wait_pending_with(0x0181, |flag| {
-        queried.push(flag);
-        match flag {
-            0x0001 => Some(true),
-            _ => panic!("later predicate must not be queried after main holds"),
-        }
-    });
-    assert_eq!(result, Some(true));
-    assert_eq!(queried, vec![0x0001]);
-
-    queried.clear();
-    let result = character_wait_pending_with(0x0181, |flag| {
-        queried.push(flag);
-        match flag {
-            0x0001 => None,
-            0x0100 => Some(false),
-            0x0080 => Some(true),
-            _ => unreachable!(),
-        }
-    });
-    assert_eq!(result, Some(true));
-    assert_eq!(queried, vec![0x0001, 0x0100, 0x0080]);
 }

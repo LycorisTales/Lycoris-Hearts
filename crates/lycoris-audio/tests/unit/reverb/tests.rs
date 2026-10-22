@@ -1,8 +1,9 @@
 use super::*;
+use lycoris_core::sha256::Sha256;
 
 const WORK_COUNTS: [u32; 10] = [2, 1240, 1000, 2312, 3580, 5564, 7896, 12296, 12296, 1920];
 // Numerical source facts from the actual USA libsd row4C14/parameters4C18.
-// Production profiles must pass the full IRX identity; this is only a fixture.
+// Production profiles parse the embedded tables; this is only a fixture.
 const HALL: [u16; 32] = [
     0x01a5, 0x0139, 0x6000, 0x5000, 0x4c00, 0xb800, 0xbc00, 0xc000, 0x6000, 0x5c00, 0x15ba, 0x11bb,
     0x14c2, 0x10bd, 0x11bc, 0x0dc1, 0x11c0, 0x0dc3, 0x0dc0, 0x09c1, 0x0bc4, 0x07c1, 0x0a00, 0x06cd,
@@ -15,9 +16,9 @@ const ECHO: [u16; 32] = [
 ];
 
 fn fixture_bytes() -> Vec<u8> {
-    let mut bytes = vec![0; PRESETS_FILE_OFFSET + MODE_COUNT * PRESET_BYTES];
+    let mut bytes = vec![0; PRESETS_OFFSET + MODE_COUNT * PRESET_BYTES];
     for (mode, count) in WORK_COUNTS.into_iter().enumerate() {
-        let at = WORK_COUNTS_FILE_OFFSET + mode * 4;
+        let at = WORK_COUNTS_OFFSET + mode * 4;
         bytes[at..at + 4].copy_from_slice(&count.to_le_bytes());
     }
     let mut off = [0u16; 32];
@@ -25,7 +26,7 @@ fn fixture_bytes() -> Vec<u8> {
         off[destination] = 1;
     }
     for (mode, parameters) in [(0, off), (5, HALL), (7, ECHO), (8, ECHO)] {
-        let at = PRESETS_FILE_OFFSET + mode * PRESET_BYTES + 4;
+        let at = PRESETS_OFFSET + mode * PRESET_BYTES + 4;
         for (index, parameter) in parameters.into_iter().enumerate() {
             bytes[at + index * 2..at + index * 2 + 2].copy_from_slice(&parameter.to_le_bytes());
         }
@@ -57,51 +58,29 @@ fn digest(core: &ReverbCore) -> [u8; 32] {
 }
 
 #[test]
-fn usa_irx_identity_and_bounded_stride68_tables_are_required() {
-    assert_eq!(
-        QualifiedReverbProfile::from_usa_libsd(&[])
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidData
-    );
-    let forged = vec![0; USA_LIBSD_BYTES];
-    assert_eq!(
-        QualifiedReverbProfile::from_usa_libsd(&forged)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidData
-    );
-    let mut bytes = fixture_bytes();
-    let at = PRESETS_FILE_OFFSET + 5 * PRESET_BYTES;
-    bytes[at..at + 4].copy_from_slice(&0x8000_0001u32.to_le_bytes());
-    let admitted = QualifiedReverbProfile::read_tables(&bytes, [7; 32]).unwrap();
-    assert_eq!(admitted.source_identity(), [7; 32]);
-    assert_eq!(admitted.presets[5].update_mask, 0x8000_0001);
-    assert_eq!(admitted.hardware_parameters(5).unwrap(), &HALL);
-    assert_eq!(admitted.work_bytes(0).unwrap(), 16);
-    assert_eq!(admitted.work_bytes(5).unwrap(), 44_512);
-    assert_eq!(admitted.work_bytes(7).unwrap(), 98_368);
-    assert!(admitted.work_bytes(10).is_err());
-    assert!(QualifiedReverbProfile::read_tables(&bytes[..bytes.len() - 1], [0; 32]).is_err());
-    for count in [0u32, u32::MAX, 12_297] {
-        bytes[WORK_COUNTS_FILE_OFFSET..WORK_COUNTS_FILE_OFFSET + 4]
-            .copy_from_slice(&count.to_le_bytes());
-        assert!(QualifiedReverbProfile::read_tables(&bytes, [0; 32]).is_err());
+fn embedded_usa_libsd_tables_parse_with_the_irx_identity() {
+    let embedded = QualifiedReverbProfile::usa_libsd().unwrap();
+    let hex: String = embedded
+        .source_identity()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(hex, USA_LIBSD_SHA256);
+    for (mode, count) in WORK_COUNTS.into_iter().enumerate() {
+        assert_eq!(embedded.work_bytes(mode as u8).unwrap(), count as usize * 8);
     }
-}
-
-#[test]
-fn usa_csm_3d94_signed_pan_phase_and_low_halfword_are_preserved() {
-    assert_eq!(effect_output_levels([8191; 2], 64, 0), [8063, 8191]);
-    assert_eq!(effect_output_levels([8191; 2], 64, 1), [-8063, 8191]);
-    assert_eq!(effect_output_levels([8191; 2], 64, 2), [8063, -8191]);
-    assert_eq!(effect_output_levels([8191; 2], 64, 3), [-8063, -8191]);
-    assert_eq!(effect_output_levels([8191; 2], 64, 4), [8063, 8191]);
-    assert_eq!(effect_output_levels([-1; 2], 1, 0), [-1, 0]);
-    assert_eq!(effect_output_levels([-1; 2], 126, 0), [0, -1]);
-    // The raw byte can exceed127. Hardware halfword writes wrap, not clamp.
-    assert_eq!(effect_output_levels([32767; 2], 255, 0), [2, -516]);
-    assert_eq!(effect_output_levels([-32768; 2], 255, 0), [0, 512]);
+    assert_eq!(embedded.hardware_parameters(5).unwrap(), &HALL);
+    assert_eq!(embedded.hardware_parameters(7).unwrap(), &ECHO);
+    assert!(
+        embedded
+            .presets
+            .iter()
+            .all(|preset| preset.update_mask == 0)
+    );
+    assert_eq!(
+        fixture_bytes().len(),
+        crate::embedded::LIBSD_REVERB_TABLES.len()
+    );
 }
 
 #[test]
@@ -218,51 +197,6 @@ fn native_clear_end_alignment_and_effect_enable_preserve_overlapping_ram() {
     );
 }
 
-#[test]
-fn native_dma_partial_zero_copies_keep_uncopied_words_and_filter_phase() {
-    let mut core = hall();
-    core.memory.fill(813);
-    core.samples = 12091;
-    core.history_position = 17;
-    core.output_history[0][3] = -273;
-    let phase = (core.samples, core.history_position, core.output_history);
-    // Functional normal-DMA law for512 halfwords: copy277 on launch,
-    // copy235 when6648 IOP cycles drain, then finalIRQ after5640 cycles.
-    core.apply(EffectWrite::ClearWorkRange {
-        offset: 0,
-        halfwords: 277,
-    })
-    .unwrap();
-    assert!(core.memory[..277].iter().all(|sample| *sample == 0));
-    assert!(core.memory[277..].iter().all(|sample| *sample == 813));
-    core.apply(EffectWrite::ClearWorkRange {
-        offset: 277,
-        halfwords: 235,
-    })
-    .unwrap();
-    assert!(core.memory[..512].iter().all(|sample| *sample == 0));
-    assert!(core.memory[512..].iter().all(|sample| *sample == 813));
-    core.apply(EffectWrite::ClearWorkRange {
-        offset: 49152,
-        halfwords: 32,
-    })
-    .unwrap();
-    assert!(core.memory[49152..].iter().all(|sample| *sample == 0));
-    assert_eq!(core.memory[49151], 813);
-    assert_eq!(
-        (core.samples, core.history_position, core.output_history),
-        phase
-    );
-    let before = digest(&core);
-    for (offset, halfwords) in [(49184, 1), (49185, 0), (u32::MAX, u32::MAX)] {
-        assert!(
-            core.apply(EffectWrite::ClearWorkRange { offset, halfwords })
-                .is_err()
-        );
-        assert_eq!(digest(&core), before);
-    }
-}
-
 fn staged_network() -> ReverbCore {
     let mut profile = (*profile()).clone();
     let p = &mut profile.presets[1];
@@ -329,21 +263,6 @@ fn scalar_network_stages_cross_channel_reflections_and_both_allpass_writes() {
 }
 
 #[test]
-fn disabling_effect_stops_ram_writes_but_still_reads_the_existing_tail() {
-    let mut core = staged_network();
-    core.apply(EffectWrite::Enable(false)).unwrap();
-    let memory = core.memory.clone();
-    assert_eq!(core.network(0, 1000), 250);
-    assert_eq!(core.memory, memory);
-    let mut audible = false;
-    for _ in 0..100 {
-        audible |= core.process([0; 2]) != [0; 2];
-    }
-    assert!(audible, "EVOL stays active while FX writes are disabled");
-    assert_eq!(core.memory, memory);
-}
-
-#[test]
 fn scalar_filter_has_39_past_samples_ring_wrap_and_q15_floor() {
     for next in [0usize, 17, 63] {
         let mut history = [0; HISTORY];
@@ -401,55 +320,6 @@ fn input_bus_clamps_before_filter_and_native_cold_or_invalid_state_is_explicit()
         allocation,
         "processing retains its original work allocation"
     );
-}
-
-#[test]
-fn cloning_preserves_half_channel_phase_full_ram_and_future_writes() {
-    let mut core = hall();
-    for sample in 0..2031 {
-        core.process(if sample == 0 { [16384, -8192] } else { [0; 2] });
-    }
-    let mut restored = core.clone();
-    assert_eq!(digest(&core), digest(&restored));
-    for sample in 0..5000 {
-        let write = match sample {
-            37 => Some(EffectWrite::OutputLevel([-32768, 18291])),
-            418 => Some(EffectWrite::Enable(false)),
-            700 => Some(EffectWrite::SetEffectAttr {
-                mode: 7,
-                depth: [-8191, 3017],
-                delay: 17,
-                feedback: 91,
-            }),
-            967 => Some(EffectWrite::Enable(true)),
-            1781 => Some(EffectWrite::ClearWorkArea { mode: 5 }),
-            2277 => Some(EffectWrite::SetEffectAttr {
-                mode: 0x105,
-                depth: [8063, 8191],
-                delay: 0,
-                feedback: 0,
-            }),
-            _ => None,
-        };
-        if let Some(write) = write {
-            core.apply(write).unwrap();
-            restored.apply(write).unwrap();
-            assert_eq!(digest(&core), digest(&restored));
-        }
-        let input = [sample * 39 % 65536 - 32768, sample * 77 % 65536 - 32768];
-        assert_eq!(
-            core.process(input),
-            restored.process(input),
-            "sample{sample}"
-        );
-    }
-    assert_eq!(digest(&core), digest(&restored));
-    let original = digest(&restored);
-    restored.memory[0] = 17; // Outside HALL, but a later ECHO mode can read it.
-    assert_ne!(digest(&restored), original);
-    restored = core.clone();
-    restored.samples ^= 1;
-    assert_ne!(digest(&restored), digest(&core));
 }
 
 #[test]

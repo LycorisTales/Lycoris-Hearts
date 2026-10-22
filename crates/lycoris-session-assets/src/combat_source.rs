@@ -2,6 +2,7 @@
 //! tables/programs contain no source handle; Run and checkpoint restore retain
 //! immutable Arcs and mutable combat cursors remain in the engine.
 
+use crate::embedded;
 use lycoris_assets::{
     attack_parameters::{AttackPreparationLimits, PreparedAttackParameters},
     combat_ai::{CombatAiLimits, PreparedCombatAi},
@@ -54,13 +55,14 @@ impl Cache {
     fn prepare_tables(
         &mut self,
         source: &dyn AssetSource,
+        build: GameBuild,
         stamp: Option<&str>,
     ) -> io::Result<Arc<BattleSourceTables>> {
         if let Some(tables) = &self.tables {
             return Ok(tables.clone());
         }
         let proof = ReadProof::new(source);
-        let data = PreparedCombatData::load(&proof, CombatDataLimits::default())?;
+        let data = PreparedCombatData::load(&proof, build, CombatDataLimits::default())?;
         self.admit_revision(data.revision(), stamp)?;
         let attacks = PreparedAttackParameters::load(&proof, AttackPreparationLimits::default())?;
         if attacks.revision() != data.revision() {
@@ -71,16 +73,9 @@ impl Cache {
         let slots = attack_slots(&attacks)?;
         let revision = data.revision().clone();
         let decoded = data.snapshot();
-        let resident = ResidentTables::load(&proof)?;
-        let (
-            fall_coefficients,
-            battle_window_descriptors,
-            put_effect_descriptors,
-            battle_window_native,
-        ) = combat_overlay_tables(&proof)?;
-        let results_window_native = ResultsOverlay::load(&proof)?;
         let results_skill_names = results_skill_names(&proof)?;
         source.validate_revision(&revision)?;
+        let window = embedded::battle_window_native(build);
         let tables = Arc::new(BattleSourceTables {
             source_revision: format!("{revision:?}"),
             content_digest: proof.finish(),
@@ -92,14 +87,15 @@ impl Cache {
             tactics: decoded.tactics,
             skill_effects: decoded.skills,
             hero_weapon_thresholds: decoded.thresholds,
-            hero_combo_presets: resident.hero_combo_presets,
-            permanent_character_orders: resident.permanent_character_orders,
-            fall_coefficients,
-            battle_window_descriptors,
-            put_effect_descriptors,
+            // The resident, battle-overlay and Results tables are built in.
+            hero_combo_presets: embedded::HERO_COMBO_PRESETS,
+            permanent_character_orders: embedded::PERMANENT_CHARACTER_ORDERS.to_vec(),
+            fall_coefficients: embedded::FALL_TABLE,
+            battle_window_descriptors: Arc::from(&window[embedded::BATTLE_WINDOW_DESCRIPTORS]),
+            put_effect_descriptors: embedded::PUT_EFFECT_DESCRIPTORS,
             battle_window_text: decoded.battle_window_text,
-            battle_window_native,
-            results_window_native,
+            battle_window_native: Arc::from(&window[..]),
+            results_window_native: Arc::from(&embedded::RESULTS_WINDOW_NATIVE[..]),
             results_skill_names,
             attacks: slots,
         });
@@ -197,173 +193,6 @@ impl Cache {
     }
     pub(crate) fn character_count(&self) -> usize {
         self.prepared_characters.len()
-    }
-}
-
-/// Disc29's battle overlay, not the resident overlay or MainELF. Preserve all
-/// sixteen native-addressable rows: the final five alias adjacent data.
-fn combat_overlay_tables(
-    source: &dyn AssetSource,
-) -> io::Result<([[u32; 2]; 16], Arc<[u8]>, [[u32; 4]; 7], Arc<[u8]>)> {
-    const LIMIT: usize = 16 * 1024 * 1024;
-    let size = source.size(DiskIndex(29))?;
-    if size > LIMIT as u64 {
-        return Err(invalid("combat battle overlay read budget exceeded"));
-    }
-    let bytes = source.read_range(DiskIndex(29), 0, size)?;
-    let decoded;
-    let overlay = if matches!(bytes.get(..3), Some(b"SLZ" | b"SLE")) {
-        let mut blocks = lycoris_formats::slz::decode_chain(&bytes, LIMIT, 1)?;
-        if blocks.len() != 1 {
-            return Err(invalid("combat battle overlay is not one block"));
-        }
-        decoded = blocks.remove(0);
-        &decoded
-    } else {
-        &bytes
-    };
-    let word = |offset: usize| -> io::Result<u32> {
-        Ok(u32::from_le_bytes(
-            overlay
-                .get(offset..offset + 4)
-                .ok_or_else(|| invalid("combat battle overlay truncated"))?
-                .try_into()
-                .unwrap(),
-        ))
-    };
-    let base = word(8)?;
-    if word(0)? != 0 || word(4)? != 4 || base != 0x381180 {
-        return Err(invalid(
-            "combat battle overlay is not the qualified USA layout",
-        ));
-    }
-    let text_end = 0x40usize
-        .checked_add(word(12)? as usize)
-        .ok_or_else(|| invalid("combat battle overlay text overflow"))?;
-    let data_end = text_end
-        .checked_add(word(16)? as usize)
-        .ok_or_else(|| invalid("combat battle overlay data overflow"))?;
-    if data_end > overlay.len() {
-        return Err(invalid("combat battle overlay extent exceeds source"));
-    }
-    let binding = (0x39dc00 - base) as usize;
-    if binding + 16 > text_end
-        || [0x3c04003f, 0x3c03003f, 0x24843410, 0x24633414]
-            .into_iter()
-            .enumerate()
-            .any(|(index, expected)| word(binding + index * 4).ok() != Some(expected))
-    {
-        return Err(invalid("combat Fall table native code identity mismatch"));
-    }
-    // CBtlEndOtherData is retained in the battle overlay while the Results
-    // step2_01 overlay is loaded. Its literal ID selects OtherData4.
-    let other_id = (0x3f0f80 - base) as usize;
-    if other_id + 8 > text_end || word(other_id)? != 0x03e00008 || word(other_id + 4)? != 0x24020004
-    {
-        return Err(invalid("Results OtherData native ID binding mismatch"));
-    }
-    let start = (0x3f3410 - base) as usize;
-    if start < text_end || start + 128 > data_end {
-        return Err(invalid(
-            "combat Fall table lies outside native data segment",
-        ));
-    }
-    let descriptor_start = (0x3f2e08 - base) as usize;
-    let descriptor_end = (0x3f2f20 - base) as usize;
-    if descriptor_start < text_end || descriptor_end > data_end {
-        return Err(invalid(
-            "combat window descriptors lie outside native data segment",
-        ));
-    }
-    let battle_window_descriptors = Arc::from(&overlay[descriptor_start..descriptor_end]);
-    let window_start = (0x3f2cc0 - base) as usize;
-    let window_end = (0x3f3d68 - base) as usize;
-    if window_start < text_end || window_end > data_end {
-        return Err(invalid(
-            "combat window native data lies outside native data segment",
-        ));
-    }
-    let battle_window_native = Arc::from(&overlay[window_start..window_end]);
-    let put_effect_start = (0x3f1cb0 - base) as usize;
-    if put_effect_start < text_end || put_effect_start + 7 * 16 > data_end {
-        return Err(invalid(
-            "combat put-effect descriptors lie outside native data segment",
-        ));
-    }
-    Ok((
-        std::array::from_fn(|row| {
-            std::array::from_fn(|lane| word(start + (row * 2 + lane) * 4).unwrap())
-        }),
-        battle_window_descriptors,
-        std::array::from_fn(|row| {
-            std::array::from_fn(|lane| word(put_effect_start + (row * 4 + lane) * 4).unwrap())
-        }),
-        battle_window_native,
-    ))
-}
-
-/// Disc31 retains its own header/address space. The Results data is not a
-/// slice of disc29's battle windows or disc30's camp overlay at this address.
-struct ResultsOverlay;
-
-impl ResultsOverlay {
-    fn load(source: &dyn AssetSource) -> io::Result<Arc<[u8]>> {
-        const LIMIT: usize = 16 * 1024 * 1024;
-        let size = source.size(DiskIndex(31))?;
-        if size > LIMIT as u64 {
-            return Err(invalid("Results overlay source budget exceeded"));
-        }
-        let bytes = source.read_range(DiskIndex(31), 0, size)?;
-        let overlay = decode_single_block(bytes, LIMIT)?;
-        Self::decode(&overlay)
-    }
-
-    fn decode(overlay: &[u8]) -> io::Result<Arc<[u8]>> {
-        let word = |offset: usize| -> io::Result<u32> {
-            Ok(u32::from_le_bytes(
-                overlay
-                    .get(offset..offset + 4)
-                    .ok_or_else(|| invalid("Results overlay truncated"))?
-                    .try_into()
-                    .unwrap(),
-            ))
-        };
-        let base = word(8)?;
-        if word(0)? != 0 || word(4)? != 6 || base != 0x3f5800 {
-            return Err(invalid("Results overlay is not the qualified USA step2_01"));
-        }
-        let text_end = 0x40usize
-            .checked_add(word(12)? as usize)
-            .ok_or_else(|| invalid("Results overlay text extent overflow"))?;
-        let data_end = text_end
-            .checked_add(word(16)? as usize)
-            .ok_or_else(|| invalid("Results overlay data extent overflow"))?;
-        if data_end > overlay.len() {
-            return Err(invalid("Results overlay extent exceeds source"));
-        }
-        // GetSkillNameMsg selects member2 from the manager's embedded
-        // CBtlEndOtherData at +2F0. Qualify the actual retail code binding.
-        let binding = (0x3f6220 - base) as usize;
-        let instructions = [
-            0x27bdffe0, 0x24050002, 0xffbf0010, 0x7fb00000, 0x0080802d, 0x8e190304, 0x8f390014,
-            0x0320f809, 0x260402f0,
-        ];
-        if binding + instructions.len() * 4 > text_end
-            || instructions
-                .into_iter()
-                .enumerate()
-                .any(|(index, expected)| word(binding + index * 4).ok() != Some(expected))
-        {
-            return Err(invalid("Results skill-name native code binding mismatch"));
-        }
-        let start = (0x401480 - base) as usize;
-        let end = (0x401680 - base) as usize;
-        if start != text_end || end != data_end {
-            return Err(invalid(
-                "Results native window span is not the qualified data segment",
-            ));
-        }
-        Ok(Arc::from(&overlay[start..end]))
     }
 }
 
@@ -465,112 +294,6 @@ fn revision_bytes(revision: &SourceRevision) -> usize {
 
 /// Exact native overlay addressing, including its 64-byte header. Disc2 is
 /// resident step0_00; these addresses are not boot-ELF offsets.
-struct ResidentTables {
-    hero_combo_presets: [[u16; 5]; 4],
-    permanent_character_orders: Vec<[u16; 4]>,
-}
-impl ResidentTables {
-    fn load(source: &dyn AssetSource) -> io::Result<Self> {
-        const LIMIT: usize = 16 * 1024 * 1024;
-        let size = source.size(DiskIndex(2))?;
-        if size > LIMIT as u64 {
-            return Err(invalid("combat resident overlay read budget exceeded"));
-        }
-        let bytes = source.read_range(DiskIndex(2), 0, size)?;
-        let decoded;
-        let overlay = if matches!(bytes.get(..3), Some(b"SLZ" | b"SLE")) {
-            let mut blocks = lycoris_formats::slz::decode_chain(&bytes, LIMIT, 1)?;
-            if blocks.len() != 1 {
-                return Err(invalid("combat resident overlay is not a single block"));
-            }
-            decoded = blocks.remove(0);
-            &decoded
-        } else {
-            &bytes
-        };
-        Self::decode(overlay)
-    }
-
-    fn decode(overlay: &[u8]) -> io::Result<Self> {
-        let word = |offset| -> io::Result<u32> {
-            Ok(u32::from_le_bytes(
-                overlay
-                    .get(offset..offset + 4)
-                    .ok_or_else(|| invalid("combat resident overlay header truncated"))?
-                    .try_into()
-                    .unwrap(),
-            ))
-        };
-        let base = word(8)?;
-        if word(0)? != 0 || word(4)? != 1 || base != 0x1a2380 {
-            return Err(invalid(
-                "combat resident overlay is not the qualified USA layout",
-            ));
-        }
-        let text_end = 0x40usize
-            .checked_add(word(12)? as usize)
-            .ok_or_else(|| invalid("combat overlay text extent overflow"))?;
-        let data_end = text_end
-            .checked_add(word(16)? as usize)
-            .ok_or_else(|| invalid("combat overlay data extent overflow"))?;
-        if data_end > overlay.len() {
-            return Err(invalid("combat resident overlay extent exceeds source"));
-        }
-        let span = |address: u32, length: usize| -> io::Result<&[u8]> {
-            let start = address
-                .checked_sub(base)
-                .ok_or_else(|| invalid("combat resident address below overlay"))?
-                as usize;
-            let end = start
-                .checked_add(length)
-                .ok_or_else(|| invalid("combat resident address extent overflow"))?;
-            if start < text_end || end > data_end {
-                return Err(invalid(
-                    "combat resident table lies outside native data segment",
-                ));
-            }
-            Ok(&overlay[start..end])
-        };
-        // ReleaseEndlessDatas loads stOrder from this exact native binding.
-        let binding = (0x2acfe0 - base) as usize;
-        if binding + 12 > text_end
-            || overlay.get(binding..binding + 12)
-                != Some(
-                    &[
-                        0x37, 0x00, 0x01, 0x3c, 0x2d, 0x40, 0x40, 0x02, 0x30, 0x26, 0x23, 0x94,
-                    ][..],
-                )
-        {
-            return Err(invalid("combat resident stOrder code identity mismatch"));
-        }
-        let combo = span(0x372680, 40)?;
-        let hero_combo_presets = std::array::from_fn(|row| {
-            std::array::from_fn(|column| {
-                let offset = (row * 5 + column) * 2;
-                u16::from_le_bytes([combo[offset], combo[offset + 1]])
-            })
-        });
-        let mut permanent_character_orders = Vec::new();
-        for index in 0..4096u32 {
-            let row = span(0x372630 + index * 8, 8)?;
-            let values = std::array::from_fn(|column| {
-                u16::from_le_bytes([row[column * 2], row[column * 2 + 1]])
-            });
-            if values[0] == 0 {
-                return Ok(Self {
-                    hero_combo_presets,
-                    permanent_character_orders,
-                });
-            }
-            permanent_character_orders
-                .try_reserve(1)
-                .map_err(io::Error::other)?;
-            permanent_character_orders.push(values);
-        }
-        Err(invalid("combat permanent character order budget exceeded"))
-    }
-}
-
 /// Clone each parsed allocation once while retaining the original disc-183
 /// Kods addressing. Alias equality is allocation sharing, not content equality.
 fn attack_slots(prepared: &PreparedAttackParameters) -> io::Result<Vec<Option<Arc<ApcFile>>>> {
@@ -601,7 +324,7 @@ struct ReadProof<'a> {
 impl<'a> ReadProof<'a> {
     fn new(source: &'a dyn AssetSource) -> Self {
         let mut hash = Sha256::new();
-        hash.update(b"lycoris-usa-combat-source-v1\0");
+        hash.update(b"lycoris-usa-combat-source-v2\0");
         Self {
             source,
             hash: RefCell::new(hash),
@@ -643,19 +366,7 @@ impl AssetSource for ReadProof<'_> {
 }
 
 impl crate::SourceAssets {
-    fn require_combat_source_build(&self) -> io::Result<()> {
-        if self.build == GameBuild::Usa {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "combat source preparation requires the qualified USA build",
-            ))
-        }
-    }
-
     pub(crate) fn prepare_combat_tables(&mut self) -> io::Result<Arc<BattleSourceTables>> {
-        self.require_combat_source_build()?;
         let revision = self.source.revision()?;
         self.combat_source
             .admit_revision(&revision, self.source_revision.as_deref())?;
@@ -666,9 +377,11 @@ impl crate::SourceAssets {
         } else {
             None
         };
-        let tables = self
-            .combat_source
-            .prepare_tables(self.source.as_ref(), self.source_revision.as_deref())?;
+        let tables = self.combat_source.prepare_tables(
+            self.source.as_ref(),
+            self.build,
+            self.source_revision.as_deref(),
+        )?;
         self.source.validate_revision(&revision)?;
         if let Some(archive) = technique_archive {
             self.technique_archive = Some(archive);
@@ -685,7 +398,6 @@ impl crate::SourceAssets {
         &mut self,
         characters: &[u16],
     ) -> io::Result<Algorithms> {
-        self.require_combat_source_build()?;
         self.combat_source.prepare_algorithms(
             self.source.as_ref(),
             self.source_revision.as_deref(),
@@ -699,7 +411,6 @@ impl crate::SourceAssets {
     /// inferred default, and the normal selected RCAD/LookFacts/model caches
     /// become the sole source of the later actor-loader readiness checks.
     pub fn prepare_battle_character_models(&mut self, models: &[(u16, u8)]) -> io::Result<()> {
-        self.require_combat_source_build()?;
         let selected: BTreeSet<_> = models.iter().copied().collect();
         if selected.len() > 4096 {
             return Err(invalid("combat selected-model preparation budget exceeded"));

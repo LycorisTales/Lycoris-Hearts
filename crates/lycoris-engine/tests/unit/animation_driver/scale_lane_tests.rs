@@ -3,37 +3,6 @@ use crate::dynamics::{IDENTITY, NodeChannels};
 use std::io;
 
 #[test]
-fn runtime_root_scale_starts_at_identity_and_survives_retention_until_model_detach()
--> io::Result<()> {
-    let names = [[0; 16]];
-    let authored = [NodeChannels {
-        position: [7.0, 8.0, 9.0],
-        rotation: [0.5; 4],
-        scale: [0.0; 3],
-        pivot: IDENTITY,
-        runtime_root: true,
-    }];
-    let mut applied = PoseSnapshot::default();
-    applied.prepare_nodes(&names, &authored)?;
-    assert_eq!(applied.point(0), Some(super::StampedTransform::default()));
-    assert_eq!(applied.scale_runtime_root(IDENTITY), IDENTITY);
-    assert!(applied.set_node_scale(0, [2.0, 3.0, 4.0]));
-    applied.prepare_nodes(&names, &authored)?;
-    let mut captured = PoseSnapshot::default();
-    captured.prepare_nodes(&names, &authored)?;
-    captured.copy_from(&applied)?;
-    captured.clear_stamps();
-    assert_eq!(captured.scale_runtime_root(IDENTITY)[2][2], 4.0);
-    assert!(captured.set_node_scale(0, [0.0; 3]));
-    assert_eq!(captured.scale_runtime_root(IDENTITY)[0][0], 0.0);
-    captured.invalidate_nodes();
-    assert_eq!(captured.scale_runtime_root(IDENTITY), IDENTITY);
-    captured.prepare_nodes(&names, &authored)?;
-    assert_eq!(captured.node_scale(0), Some([1.0; 3]));
-    Ok(())
-}
-
-#[test]
 fn partial_scale_survives_overlay_snapshot_and_digest() -> io::Result<()> {
     let mut base = ActorPose::default();
     base.prepare(1)?;

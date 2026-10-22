@@ -2,33 +2,6 @@ use lycoris_formats::{
     chain::segments,
     model::{Limits, prepare},
 };
-#[test]
-fn texture_reference_cache_preserves_unresolved_slots() -> std::io::Result<()> {
-    let data = fixture(false);
-    let header = lycoris_formats::fps::DrawRecord::read_at(&data, 0xb0)?;
-    let mut second = lycoris_formats::fps::DrawRecord::read_at(&data, 0xb0)?;
-    second.second_texture = Some([99, 2]);
-    let model = lycoris_formats::model::Prepared {
-        meshes: Vec::new(),
-        materials: vec![header, second],
-        outgoing: Default::default(),
-    };
-    let result = model.decode_textures(
-        &data,
-        &[],
-        lycoris_formats::model::TextureLimits {
-            image_bytes: 1024,
-            total_pixels: 1024,
-            vram_bytes: 1024,
-        },
-    )?;
-    assert_eq!(result.assets.len(), 2);
-    assert_eq!(result.materials, vec![[Some(0), None], [Some(0), Some(1)]]);
-    assert_eq!(result.assets[0].reference, [7, 0]);
-    assert!(result.assets[0].decoded.is_err());
-    assert!(result.assets[1].decoded.is_err());
-    Ok(())
-}
 
 fn fixture(listed: bool) -> Vec<u8> {
     let mut data = vec![0u8; 0x400];

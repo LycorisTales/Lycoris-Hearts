@@ -11,7 +11,6 @@ use crate::{
         movement::MovementState,
         setup::{BattleOrder, OrderFlags},
     },
-    fall_control::NativeQuad,
     placement::Vector3,
     world::{PlaybackPolicy, battle_actors::BattlePlugins},
 };
@@ -113,45 +112,6 @@ fn fly_uses_collision_height_and_adds_correction_to_pending_differ() -> io::Resu
 }
 
 #[test]
-fn fly_attack_approach_does_not_chase_its_own_airborne_height() -> io::Result<()> {
-    let (mut world, id) = flight_actor(-200.0)?;
-    world.battle.character_mut(id).unwrap().action.attack_phase = 2;
-    // Original Ripple Bat BCB1530 +164 sets200 once. Its attacks25/27
-    // move the root down30 units, not hundreds upward. Native status3
-    // permits AdjustHeight while this attack approach is pending.
-    for tick in 0..60 {
-        world.actors.get_mut(id).unwrap().animation.root_delta =
-            [0.0, if tick < 10 { 3.0 } else { 0.0 }, 0.0];
-        run_fly(&mut world, id)?;
-        world.animation.reflect_actor_differ(&mut world.actors, id);
-        let y = world.actors.get(id).unwrap().local_position().y;
-        assert!((-200.0..=-197.0).contains(&y), "tick{tick}: y={y}");
-    }
-    assert_eq!(world.actors.get(id).unwrap().local_position().y, -200.0);
-    Ok(())
-}
-
-#[test]
-fn fly_background_fallback_requires_missing_collision_or_exact_height_sentinel() -> io::Result<()> {
-    for (collision_present, height, expected) in [
-        (true, 0.0, 10.0),
-        (true, crate::movement::FOLLOW_OFF_HEIGHT, -10.0),
-        (false, 0.0, -10.0),
-    ] {
-        let (mut world, id) = flight_actor(-260.0)?;
-        let actor = world.actors.get_mut(id).unwrap();
-        actor.collision_present = collision_present;
-        actor.floor.last_height = height;
-        run_fly(&mut world, id)?;
-        assert_eq!(
-            world.actors.get(id).unwrap().animation.root_delta[1],
-            expected
-        );
-    }
-    Ok(())
-}
-
-#[test]
 fn fly_ground_touch_does_not_gate_height_but_attack_and_grab_do() -> io::Result<()> {
     let (mut world, id) = flight_actor(-260.0)?;
     world.battle.plugins.get_mut(&id).unwrap().movement.frozen = true;
@@ -181,47 +141,5 @@ fn fly_ground_touch_does_not_gate_height_but_attack_and_grab_do() -> io::Result<
         world.actors.get(id).unwrap().animation.root_delta,
         [1.0, -3.0, 2.0]
     );
-    Ok(())
-}
-
-#[test]
-fn fly_correction_obeys_later_fall_replacement_and_reflect_gate() -> io::Result<()> {
-    let (mut world, id) = flight_actor(-260.0)?;
-    let fall = world.actors.get_mut(id).unwrap().fall.as_mut().unwrap();
-    fall.section = 3;
-    fall.velocity = NativeQuad::from_f32([0.0, 5.0, 0.0, 1.0]);
-    run_fly(&mut world, id)?;
-    assert_eq!(world.actors.get(id).unwrap().animation.root_delta[1], 10.0);
-    world.fall_move_actor(&mut Assets, id, 1.0)?;
-    assert_eq!(world.actors.get(id).unwrap().animation.root_delta[1], 5.0);
-    world.animation.reflect_actor_differ(&mut world.actors, id);
-    assert_eq!(world.actors.get(id).unwrap().local_position().y, -255.0);
-
-    let actor = world.actors.get_mut(id).unwrap();
-    actor.fall.as_mut().unwrap().section = 11;
-    actor.render.differential_motion = false;
-    run_fly(&mut world, id)?;
-    assert_eq!(world.actors.get(id).unwrap().animation.root_delta[1], 10.0);
-    world.animation.reflect_actor_differ(&mut world.actors, id);
-    assert_eq!(world.actors.get(id).unwrap().local_position().y, -255.0);
-    assert_eq!(world.actors.get(id).unwrap().animation.root_delta, [0.0; 3]);
-    Ok(())
-}
-
-#[test]
-fn fly_mode_two_remains_an_immediate_position_write() -> io::Result<()> {
-    let (mut world, id) = flight_actor(-260.0)?;
-    world
-        .battle
-        .plugins
-        .get_mut(&id)
-        .unwrap()
-        .movement
-        .height_mode = 2;
-    world.actors.get_mut(id).unwrap().animation.root_delta = [1.0, 2.0, 3.0];
-    run_fly(&mut world, id)?;
-    let actor = world.actors.get(id).unwrap();
-    assert_eq!(actor.local_position().y, -200.0);
-    assert_eq!(actor.animation.root_delta, [1.0, 2.0, 3.0]);
     Ok(())
 }

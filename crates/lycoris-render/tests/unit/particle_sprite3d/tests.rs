@@ -27,20 +27,6 @@ fn quarter_turn_scale_lanes_follow_the_vu_operand_order() {
 }
 
 #[test]
-fn theta_rotates_the_first_axis_with_the_vu_negative_y_sign() {
-    let corners = [[1.0, 0.0], [0.0, 0.0], [1.0, 0.0], [0.0, 0.0]];
-    assert_near(
-        quad_corners([3.0, 4.0, 5.0], [FRAC_PI_2, 0.0, 2.0], corners),
-        [
-            [3.0, 2.0, 5.0],
-            [3.0, 4.0, 5.0],
-            [3.0, 2.0, 5.0],
-            [3.0, 4.0, 5.0],
-        ],
-    );
-}
-
-#[test]
 // Keep the exact binary-representable f32 results of the instruction walk.
 #[allow(clippy::excessive_precision)]
 fn asymmetric_negative_inputs_keep_vu_multiply_add_grouping() {

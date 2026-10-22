@@ -1,9 +1,7 @@
 use lycoris_core::DiskIndex;
 use lycoris_formats::{
-    iso::{
-        IsoSource, SECTOR, TOC_BYTES, TOC_ENTRIES, find_toc_lba, parse_root_directory,
-        transform_toc,
-    },
+    embedded::TOC_LBA,
+    iso::{IsoSource, SECTOR, TOC_BYTES, TOC_ENTRIES, parse_root_directory, transform_toc},
     source::AssetSource,
 };
 use std::{
@@ -47,25 +45,9 @@ fn record(name: &[u8], lba: u32, length: u32, directory: bool) -> Vec<u8> {
     bytes[33..33 + name.len()].copy_from_slice(name);
     bytes
 }
-fn elf(lba: u16) -> Vec<u8> {
-    let mut bytes = vec![0; 64];
-    bytes[..4].copy_from_slice(b"\x7fELF");
-    bytes[16..28].copy_from_slice(&[
-        0,
-        0,
-        2,
-        0x3c,
-        0x2d,
-        0x20,
-        0x20,
-        2,
-        lba as u8,
-        (lba >> 8) as u8,
-        0x42,
-        0x34,
-    ]);
-    bytes
-}
+/// A valid volume with one boot executable, its TOC at LBA 24 and one 2048-byte
+/// payload at LBA 52. It ends far short of the embedded TOC LBA, so it opens
+/// through [`IsoSource::open_with_toc_lba`].
 fn disc() -> io::Result<Vec<u8>> {
     let mut bytes = vec![0; 54 * SECTOR as usize];
     let pvd = 16 * SECTOR as usize;
@@ -75,7 +57,6 @@ fn disc() -> io::Result<Vec<u8>> {
     bytes[pvd + 0x9c..pvd + 0x9c + root.len()].copy_from_slice(&root);
     let boot = record(b"SLUS_212.62;1", 22, 64, false);
     bytes[20 * 2048..20 * 2048 + boot.len()].copy_from_slice(&boot);
-    bytes[22 * 2048..22 * 2048 + 64].copy_from_slice(&elf(24));
     let mut toc = vec![0; TOC_ENTRIES * 3];
     toc[1] = 52;
     toc[TOC_ENTRIES + 1] = 1;
@@ -90,7 +71,7 @@ fn disc() -> io::Result<Vec<u8>> {
 #[test]
 fn discovers_indexed_payload_and_synthesizes_toc() -> io::Result<()> {
     let fixture = Fixture::new(&disc()?)?;
-    let source = IsoSource::open(&fixture.0, 2048)?;
+    let source = IsoSource::open_with_toc_lba(&fixture.0, 2048, 24)?;
     assert_eq!(source.toc_lba, 24);
     assert_eq!(source.toc.len(), TOC_ENTRIES);
     assert_eq!(
@@ -107,17 +88,19 @@ fn discovers_indexed_payload_and_synthesizes_toc() -> io::Result<()> {
     Ok(())
 }
 #[test]
-fn padding_advances_to_next_directory_sector() -> io::Result<()> {
-    let mut bytes = vec![0; 4096];
-    let a = record(b"A;1", 1, 4, false);
-    let b = record(b"B;1", 2, 8, false);
-    bytes[..a.len()].copy_from_slice(&a);
-    bytes[2048..2048 + b.len()].copy_from_slice(&b);
-    let files = parse_root_directory(&bytes, 65536)?;
-    assert_eq!(files.len(), 2);
-    assert_eq!(files.get("B").map(|e| e.length), Some(8));
-    bytes[2048 + 14] ^= 1;
-    assert!(parse_root_directory(&bytes, 65536).is_err());
+fn reads_toc_at_embedded_lba() -> io::Result<()> {
+    let bytes = disc()?;
+    assert!(u64::from(TOC_LBA) * SECTOR > bytes.len() as u64);
+    let error = IsoSource::open(&Fixture::new(&bytes)?.0, 65536)
+        .err()
+        .ok_or_else(|| io::Error::other("TOC beyond the image must not open"))?;
+    assert_eq!(error.to_string(), "extent exceeds disc image");
+    let mut bytes = disc()?;
+    bytes[20 * 2048 + 33..20 * 2048 + 37].copy_from_slice(b"XXXX");
+    let error = IsoSource::open(&Fixture::new(&bytes)?.0, 65536)
+        .err()
+        .ok_or_else(|| io::Error::other("missing boot executable must not open"))?;
+    assert_eq!(error.to_string(), "expected one SLUS/SLPM boot executable");
     Ok(())
 }
 #[test]
@@ -128,46 +111,18 @@ fn rejects_directory_truncation_duplicates_and_bad_extents() {
     assert!(parse_root_directory(&a, 2048).is_err());
     assert!(parse_root_directory(&[1], 65536).is_err());
 }
-#[test]
-fn toc_scan_and_transform_are_bounded() -> io::Result<()> {
-    assert_eq!(find_toc_lba(&elf(24))?, 24);
-    let mut ambiguous = elf(24);
-    ambiguous.extend_from_slice(&elf(25));
-    assert!(find_toc_lba(&ambiguous).is_err());
-    for n in 0..28 {
-        assert!(find_toc_lba(&elf(24)[..n]).is_err());
-    }
-    assert!(transform_toc(&mut [0; 3]).is_err());
-    let mut words: Vec<_> = (0..TOC_ENTRIES * 3).map(|i| i as u32).collect();
-    let original = words.clone();
-    transform_toc(&mut words)?;
-    assert_ne!(words, original);
-    transform_toc(&mut words)?;
-    assert_eq!(words, original);
-    Ok(())
-}
-#[test]
-fn rejects_truncated_image_and_corrupt_pvd() -> io::Result<()> {
-    let mut bytes = disc()?;
-    bytes[16 * 2048 + 1] = b'X';
-    assert!(IsoSource::open(&Fixture::new(&bytes)?.0, 65536).is_err());
-    assert!(IsoSource::open(&Fixture::new(&[0; 128])?.0, 65536).is_err());
-    let bytes = disc()?;
-    assert!(IsoSource::open(&Fixture::new(&bytes[..52 * 2048])?.0, 65536).is_err());
-    Ok(())
-}
 
 #[test]
 fn image_change_requires_reopen_before_reusing_toc() -> io::Result<()> {
     let fixture = Fixture::new(&disc()?)?;
-    let source = IsoSource::open(&fixture.0, 65536)?;
+    let source = IsoSource::open_with_toc_lba(&fixture.0, 65536, 24)?;
     let revision = source.revision()?;
     source.validate_revision(&revision)?;
     let mut file = fs::OpenOptions::new().append(true).open(&fixture.0)?;
     std::io::Write::write_all(&mut file, &[0])?;
     assert!(source.revision().is_err());
     assert!(source.validate_revision(&revision).is_err());
-    let reopened = IsoSource::open(&fixture.0, 65536)?;
+    let reopened = IsoSource::open_with_toc_lba(&fixture.0, 65536, 24)?;
     assert_ne!(reopened.revision()?, revision);
     Ok(())
 }

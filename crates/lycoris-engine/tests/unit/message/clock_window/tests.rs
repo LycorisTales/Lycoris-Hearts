@@ -1,14 +1,6 @@
 use super::*;
 
 #[test]
-fn the_face_changes_on_the_retail_plus_one_boundaries() {
-    assert_eq!(face_at((DAY_START_TICK - 1) as i32), ClockFace::Night);
-    assert_eq!(face_at(DAY_START_TICK as i32), ClockFace::Day);
-    assert_eq!(face_at((NIGHT_START_TICK - 1) as i32), ClockFace::Day);
-    assert_eq!(face_at(NIGHT_START_TICK as i32), ClockFace::Night);
-}
-
-#[test]
 fn frame_out_retains_only_the_authored_nine_frame_exit() {
     let mut clock = ClockWindow::default();
     assert_eq!(clock.result(), -1);

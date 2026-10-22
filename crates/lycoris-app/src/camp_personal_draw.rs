@@ -265,7 +265,7 @@ impl CampPersonalPage {
             },
             command_drop: member(298)?,
             thresholds: camp_dynamic_draw::load_experience_thresholds(source)?,
-            queer_icons: camp_dynamic_draw::QueerIcons::load(source)?,
+            queer_icons: camp_dynamic_draw::QueerIcons::builtin(),
             technique_archive: TechniqueArchive::load(source)?,
             build,
         })

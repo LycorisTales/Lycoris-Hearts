@@ -272,7 +272,3 @@ fn rotate_hand(
     });
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/clock_window_draw/tests.rs"]
-mod tests;

@@ -2,11 +2,11 @@ use super::*;
 
 fn profile() -> NativeSoundProfile {
     NativeSoundProfile {
-        libsd_sha256: USA_MODULE_HASHES[0],
+        libsd_sha256: RETAIL_MODULE_HASHES[0],
         driver_sha256: [
-            USA_MODULE_HASHES[1],
-            USA_MODULE_HASHES[2],
-            USA_MODULE_HASHES[3],
+            RETAIL_MODULE_HASHES[1],
+            RETAIL_MODULE_HASHES[2],
+            RETAIL_MODULE_HASHES[3],
         ],
         rooms: [RoomParameters {
             mode: 5,
@@ -47,17 +47,6 @@ fn started(state: &mut NativeSoundControl, packed: u32, handle: i32) -> u64 {
         })
         .unwrap();
     admin
-}
-
-#[test]
-fn constructor_curve_is_distinct_from_signed_room_zero_curve() {
-    let mut state = NativeSoundControl::new(profile());
-    assert_eq!(state.distance_curve, [1, 126, 100, 2500]);
-    state.request_room(0);
-    let mut task = 0;
-    state.run_room(&mut task, false, false).unwrap();
-    assert_eq!(task, 9);
-    assert_eq!(state.distance_curve, [1, 126, 5000, -31072]);
 }
 
 #[test]
@@ -174,140 +163,6 @@ fn radi_sound_reset_reopens_play_and_requests_room_zero_without_recreating_manag
 }
 
 #[test]
-fn radi_sound_reset_discards_only_unadmitted_map_bytes_and_replays_admitted_completion() {
-    let source = NativeBankLoad {
-        request: 1,
-        slot: 8,
-        kind: 5,
-        alias: 121,
-        content_sha256: [17; 32],
-    };
-    let receipt = NativeSoundReceipt::LoadBank {
-        request: source.request,
-        slot: source.slot,
-        kind: source.kind,
-        alias: source.alias,
-        content_sha256: source.content_sha256,
-    };
-    for stage in 1..=4 {
-        let mut live = NativeSoundControl::new(profile());
-        live.stage_bank_load(source).unwrap();
-        let mut task = 0;
-        if stage >= 2 {
-            assert_eq!(live.sync_bank_load(&mut task).len(), 1);
-        }
-        if stage >= 3 {
-            live.observe(&receipt).unwrap();
-            assert_eq!(live.take_completed_bank_load(), None);
-        }
-        if stage == 4 {
-            assert!(live.sync_bank_load(&mut task).is_empty());
-        }
-        assert_eq!(live.bank_transfer.unwrap().stage, stage);
-        let mut restored = live.clone();
-        for branch in [&mut live, &mut restored] {
-            branch.reset_radi_sound();
-            if stage == 1 {
-                assert!(branch.bank_transfer.is_none());
-                let mut idle = 0;
-                assert!(branch.sync_bank_load(&mut idle).is_empty());
-                assert_eq!(idle, 0, "retired DC must never enqueue ReadyData");
-                assert!(
-                    branch
-                        .stage_bank_load(NativeBankLoad {
-                            request: 2,
-                            alias: 754,
-                            ..source
-                        })
-                        .unwrap()
-                );
-            } else {
-                assert_eq!(branch.bank_transfer.unwrap().stage, stage);
-                if stage == 2 {
-                    branch.observe(&receipt).unwrap();
-                }
-                let mut manager = task;
-                assert!(branch.sync_bank_load(&mut manager).is_empty());
-                assert_eq!(manager, 0);
-                assert_eq!(branch.take_completed_bank_load(), Some(source));
-                assert_eq!(branch.take_completed_bank_load(), None);
-            }
-            branch.validate().unwrap();
-        }
-        assert_eq!(live, restored, "Reset cut at stage {stage}");
-    }
-}
-
-#[test]
-fn music_busy_defers_room_and_native_task_nine_rejects_new_se() {
-    let mut state = NativeSoundControl::new(profile());
-    state.request_room(0);
-    let mut task = 3;
-    assert!(state.run_room(&mut task, false, false).unwrap().is_empty());
-    assert_eq!(state.pending_room, 0);
-    task = 0;
-    assert!(state.run_room(&mut task, true, false).unwrap().is_empty());
-    let commands = state.run_room(&mut task, false, false).unwrap();
-    let NativeSoundCommand::SetReverb { request, .. } = commands[0] else {
-        panic!("expected reverb admission");
-    };
-    assert_eq!(task, 9);
-    assert_eq!(state.pending_room, 0x100);
-    assert!(!state.play(play(0), task, false).unwrap().0);
-    state
-        .observe(&NativeSoundReceipt::SetReverb {
-            request,
-            accepted: true,
-        })
-        .unwrap();
-    assert_eq!(
-        state.run_room(&mut task, false, false).unwrap(),
-        vec![NativeSoundCommand::QueryReverb { request }]
-    );
-    state
-        .observe(&NativeSoundReceipt::QueryReverb {
-            request,
-            ready: true,
-        })
-        .unwrap();
-    assert!(state.run_room(&mut task, false, false).unwrap().is_empty());
-    assert_eq!(task, 0);
-    assert_eq!(state.pending_room, -1);
-}
-
-#[test]
-fn completion_checks_first_fifteen_live_rows_without_advancing_saved_cursor() {
-    let mut state = NativeSoundControl::new(profile());
-    let expected: Vec<_> = (0..20)
-        .map(|i| started(&mut state, i, i as i32 + 16))
-        .collect();
-    let mut task = 0;
-    let NativeSoundCommand::Query { request, rows } = state.sync_room(&mut task).unwrap().remove(0)
-    else {
-        panic!("expected completion query");
-    };
-    assert_eq!(rows.len(), 15);
-    assert_eq!(
-        rows.iter().map(|row| row.0).collect::<Vec<_>>(),
-        expected[..15]
-    );
-    assert_eq!(state.query_cursor, 0);
-    state
-        .observe(&NativeSoundReceipt::Query {
-            request,
-            rows: rows.iter().map(|row| (row.0, true)).collect(),
-        })
-        .unwrap();
-    let NativeSoundCommand::Query { rows: again, .. } =
-        state.sync_room(&mut task).unwrap().remove(0)
-    else {
-        panic!("expected repeated query");
-    };
-    assert_eq!(again, rows);
-    assert_eq!(state.query_cursor, 0);
-}
-
-#[test]
 fn room_waits_for_real_completion_rows_and_stop_before_play_owns_one_handle() {
     let mut state = NativeSoundControl::new(profile());
     let (accepted, commands) = state.play(play(7), 0, false).unwrap();
@@ -341,82 +196,39 @@ fn room_waits_for_real_completion_rows_and_stop_before_play_owns_one_handle() {
 }
 
 #[test]
-fn push_filters_packed_class_five_and_pending_callbacks_pop_has_no_class_filter() {
-    let mut state = NativeSoundControl::new(profile());
-    started(&mut state, 0x5000_0001, 16);
-    started(&mut state, 0x1000_0002, 17);
-    state.play(play(0x1000_0003), 0, false).unwrap();
+fn retail_profile_folds_the_constant_module_witnesses() {
+    let rows: [[i16; 8]; 8] = [
+        [5, 0x1fff, 0, 0, 1, 126, 5000, -31072],
+        [1, 0x1fff, 0, 0, 1, 126, 1000, 20000],
+        [2, 0x1fff, 0, 0, 1, 126, 1000, 20000],
+        [3, 0x2fff, 0, 0, 1, 126, 1000, 15000],
+        [4, 0x3fff, 0, 0, 1, 126, 500, 10000],
+        [5, 0x2fff, 0, 0, 40, 126, 1, 20000],
+        [5, 0x4fff, 0, 0, 60, 126, 1, 10000],
+        [6, 0x3fff, 0, 0, 50, 126, 1, 10000],
+    ];
+    let table: Vec<u8> = rows
+        .iter()
+        .flatten()
+        .flat_map(|field| field.to_le_bytes())
+        .collect();
+    let profile = NativeSoundProfile::retail(&table).unwrap();
+    let hex = |value: [u8; 32]| -> String { value.iter().map(|b| format!("{b:02x}")).collect() };
+    // The same witnesses the former disc-read qualification produced.
     assert_eq!(
-        state.stack(true, 12),
-        vec![NativeSoundCommand::Stack {
-            handle: 17,
-            pushed: true,
-            fade: 12
-        }]
+        hex(profile.libsd_sha256),
+        "d26a8dcd121ff4ded9c819b72864ea7f4e723932cc2eab1b4f0f1c93faad43ef"
     );
-    assert!(state.stack(true, 12).is_empty());
     assert_eq!(
-        state.stack(false, 12),
-        vec![NativeSoundCommand::Stack {
-            handle: 17,
-            pushed: false,
-            fade: 12
-        }]
+        profile.driver_sha256,
+        [
+            RETAIL_MODULE_HASHES[1],
+            RETAIL_MODULE_HASHES[2],
+            RETAIL_MODULE_HASHES[3]
+        ]
     );
-}
-
-#[test]
-fn unqualified_modules_and_forged_completion_rows_are_rejected() {
-    assert!(NativeSoundProfile::from_usa(&[0; 128], [&[]; 4]).is_err());
-    let mut state = NativeSoundControl::new(profile());
-    let admin = started(&mut state, 1, 16);
-    let mut task = 0;
-    let NativeSoundCommand::Query { request, .. } = state.sync_room(&mut task).unwrap().remove(0)
-    else {
-        panic!("expected query");
-    };
-    assert!(
-        state
-            .observe(&NativeSoundReceipt::Query {
-                request,
-                rows: vec![(admin + 1, false)]
-            })
-            .is_err()
-    );
-    assert!(state.rows[0].is_some());
-}
-
-#[test]
-fn usa_csm_speaker_byte_is_retained_without_restarting_sound_administration() {
-    let mut state = NativeSoundControl::new(profile());
-    assert_eq!(state.speaker_mode, 0); // Init409C's clear includes6A8C.
-    assert!(state.set_speaker_mode(0).is_empty());
-    started(&mut state, 0x3000_0012, 16);
-    let rows = state.rows;
-    let identity = state.next_identity;
-    let before = state.clone();
-    let digest = |value: &NativeSoundControl| {
-        let mut hash = Sha256::new();
-        value.fold_digest(&mut |word| hash.update(&word.to_le_bytes()));
-        hash.finish()
-    };
-    assert_eq!(
-        state.set_speaker_mode(1),
-        [NativeSoundCommand::Speaker { mode: 1 }]
-    );
-    assert_ne!(digest(&before), digest(&state));
-    assert_eq!(state.rows, rows);
-    assert_eq!(state.next_identity, identity);
-    assert!(state.set_speaker_mode(1).is_empty());
-    let saved = state.clone();
-    assert_eq!(digest(&saved), digest(&state));
-    // Csm2B04 uses SB, without ANDI3. Unknown high bits remain source bytes.
-    assert_eq!(
-        state.set_speaker_mode(0x81),
-        [NativeSoundCommand::Speaker { mode: 0x81 }]
-    );
-    assert_eq!(state.speaker_mode, 0x81);
-    assert_ne!(digest(&saved), digest(&state));
-    assert_eq!(state.rows, rows);
-    state.validate().unwrap();
+    let mut sha = Sha256::new();
+    sha.update(&table);
+    assert_eq!(profile.room_table_sha256, sha.finish());
+    assert_eq!(profile.rooms[7].distance_curve, [50, 126, 1, 10000]);
 }

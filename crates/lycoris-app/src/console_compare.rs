@@ -2859,10 +2859,6 @@ pub fn message_box_window(memory: &Path, run: u32) -> io::Result<Option<ConsoleM
     }))
 }
 
-#[cfg(test)]
-#[path = "../tests/unit/console_compare/tests.rs"]
-mod tests;
-
 // ---------------------------------------------------------------------------
 // The console's own palette-morph state
 // ---------------------------------------------------------------------------

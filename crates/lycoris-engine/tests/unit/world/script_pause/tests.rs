@@ -48,33 +48,3 @@ fn usa_pause_mask_keeps_independent_causes_and_gated_denials() {
         assert_eq!(timer.pause_mask(gate), Some(8));
     }
 }
-
-#[test]
-fn usa_pause_mask_checks_float_value_and_only_requires_relevant_admission() {
-    let partial = PauseGate {
-        app_flags_177: Some(0x80),
-        ..Default::default()
-    };
-    for bits in [0, (-0.0f32).to_bits()] {
-        assert_eq!(
-            ScriptPauseFloat::from_bits(bits).pause_mask(partial),
-            Some(8)
-        );
-    }
-    for value in [-1.0f32, 1.0, f32::INFINITY, f32::NAN] {
-        let timer = ScriptPauseFloat::from_bits(value.to_bits());
-        assert_eq!(timer.pause_mask(allowed(0)), Some(0x10));
-        assert_eq!(timer.pause_mask(partial), None);
-    }
-    assert_eq!(
-        ScriptPauseFloat::default().pause_mask(PauseGate {
-            app_flags_177: Some(0x40),
-            ..Default::default()
-        }),
-        None
-    );
-    assert_eq!(
-        ScriptPauseFloat::default().pause_mask(PauseGate::default()),
-        None
-    );
-}

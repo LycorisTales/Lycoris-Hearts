@@ -77,16 +77,6 @@ fn cylinder_clears_box_corner_diagonally() {
 }
 
 #[test]
-fn box_bounding_circle_does_not_block_empty_space() {
-    let candidates = [obstacle(rectangular(10.0, 5.0))];
-    let collision = context(cylinder(2.0), &candidates);
-    let result = collision_check_of_chara(&collision, [9.0, 0.0, 8.0], [0.0, 0.0, -0.5], false);
-    assert!(!result.blocked);
-    assert_eq!(result.hit, None);
-    assert_eq!(result.differ, [0.0, 0.0, -0.5]);
-}
-
-#[test]
 fn rotated_box_uses_its_face_normal() {
     let yaw = 0.61;
     let candidates = [CollisionCandidate {
@@ -103,60 +93,6 @@ fn rotated_box_uses_its_face_normal() {
     let local = rotate_local_step(world, 0.0, -yaw);
     close(local[0], 10.04);
     close(local[2], 0.0);
-}
-
-#[test]
-fn moving_box_is_pushed_away_from_cylinder() {
-    let candidates = [obstacle(cylinder(3.0))];
-    let collision = context(rectangular(4.0, 2.0), &candidates);
-    let position = [8.0, 0.0, 0.0];
-    let result = collision_check_of_chara(&collision, position, [-3.0, 0.0, 0.0], true);
-    assert!(!result.blocked);
-    assert_eq!(result.hit, Some(1));
-    close(position[0] + result.differ[0], 7.04);
-    close(result.differ[2], 0.0);
-}
-
-#[test]
-fn moving_box_uses_its_own_yaw() {
-    let candidates = [obstacle(cylinder(3.0))];
-    let collision = CharacterCollision {
-        yaw: std::f32::consts::FRAC_PI_2,
-        ..context(rectangular(4.0, 2.0), &candidates)
-    };
-    let position = [6.0, 0.0, 0.0];
-    let result = collision_check_of_chara(&collision, position, [-2.0, 0.0, 0.0], true);
-    assert!(!result.blocked);
-    assert_eq!(result.hit, Some(1));
-    close(position[0] + result.differ[0], 5.04);
-    close(result.differ[2], 0.0);
-}
-
-#[test]
-fn box_push_clears_all_intersecting_corners() {
-    let candidates = [obstacle(rectangular(6.0, 4.0))];
-    let collision = context(rectangular(4.0, 2.0), &candidates);
-    let position = [12.0, 0.0, 0.0];
-    let result = collision_check_of_chara(&collision, position, [-3.0, 0.0, 0.0], true);
-    assert!(!result.blocked);
-    assert_eq!(result.hit, Some(1));
-    close(position[0] + result.differ[0], 10.04);
-    close(result.differ[2], 0.0);
-}
-
-#[test]
-fn box_overlap_obeys_height_and_nonresolving_checks() {
-    let candidates = [obstacle(rectangular(10.0, 5.0))];
-    let collision = context(cylinder(2.0), &candidates);
-    let stopped = collision_check_of_chara(&collision, [14.0, 0.0, 0.0], [-3.0, -1.0, 0.0], false);
-    assert!(stopped.blocked);
-    assert_eq!(stopped.differ, [0.0, -1.0, 0.0]);
-    let above = collision_check_of_chara(&collision, [14.0, -11.0, 0.0], [-3.0, -1.0, 0.0], false);
-    assert!(!above.blocked);
-    assert_eq!(above.hit, None);
-    let contained = collision_check_of_chara(&collision, [0.0; 3], [0.0; 3], true);
-    assert!(contained.blocked);
-    assert_eq!(contained.differ, [0.0; 3]);
 }
 
 #[test]

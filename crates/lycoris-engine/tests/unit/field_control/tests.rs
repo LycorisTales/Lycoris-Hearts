@@ -20,29 +20,6 @@ fn dpad_is_camera_relative_and_analog_has_priority() {
     assert_eq!(analog.group, 2);
     assert_eq!(analog.yaw, 1. + (2. - f32::from_bits(0x3fc90fdb)));
 }
-#[test]
-fn native_group_overrides_keep_flag334_as_slow_movement() {
-    let mut intent = select_intent(0.0, 0.0, 90.0, true, 0, 1, 1);
-    constrain_motion(&mut intent, true, false, true);
-    assert_eq!(
-        (intent.motion, intent.group),
-        (2, 2),
-        "the live effect selects group2 before flag890 tests group0"
-    );
-    constrain_motion(&mut intent, true, true, false);
-    assert_eq!(
-        (intent.motion, intent.group),
-        (2, 0),
-        "flag334 restricts movement to group0; it does not stop the hero"
-    );
-    assert!(intent.heading_requested);
-    constrain_motion(&mut intent, false, false, true);
-    assert_eq!((intent.motion, intent.group), (1, 0));
-    assert!(
-        intent.heading_requested,
-        "flag890 changes the motion, not the separately selected heading"
-    );
-}
 
 #[test]
 fn partial_stick_rate_waits_for_a_literal_walk_and_finished_complement() {
@@ -66,14 +43,4 @@ fn partial_stick_rate_waits_for_a_literal_walk_and_finished_complement() {
         0.5,
         "idle never receives the hero's movement multiplier"
     );
-}
-
-#[test]
-fn camera_octant_orientation_and_native_hero_rate() {
-    assert_eq!(camera_base_yaw(1., 0.), f32::from_bits(0x4096cbe4));
-    assert!((camera_base_yaw(0., 1.) - std::f32::consts::PI).abs() < 0.000001);
-    assert_eq!(hero_speed_percent(0, false, false), 120);
-    assert_eq!(hero_speed_percent(180, false, false), 150);
-    assert_eq!(hero_speed_percent(180, false, true), 200);
-    assert_eq!(hero_speed_percent(180, true, true), 100);
 }

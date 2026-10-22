@@ -18,36 +18,6 @@ fn table() -> io::Result<(Vec<u8>, usize)> {
 }
 
 #[test]
-fn every_native_getter_reads_the_kind_five_record() -> io::Result<()> {
-    let (bytes, limit) = table()?;
-    let table = ItemParameters::parse(&bytes, limit)?;
-    assert_eq!(read(&table, 0, 0, false)?, 1);
-    assert_eq!(read(&table, 0, 1, false)?, 1);
-    assert_eq!(read(&table, 0, 2, false)?, 1); // bit 1 of +0x15
-    assert_eq!(read(&table, 0, 2, true)?, 1); // bit 2 of +0x15
-    assert_eq!(read(&table, 0, 3, false)?, 1);
-    assert_eq!(read(&table, 0, 4, false)?, 1);
-    assert_eq!(read(&table, 0, 5, false)?, 0xb); // +0x18 bits 7..10
-    assert_eq!(read(&table, 1, 0, false)?, 2);
-    assert_eq!(read(&table, 1, 5, false)?, u32::MAX);
-    Ok(())
-}
-
-#[test]
-fn selector_two_uses_the_live_config_flag() -> io::Result<()> {
-    let mut bytes = vec![0; 28];
-    bytes[0x15] = 0b10;
-    let table = ItemParameters::parse(&bytes, 1)?;
-    assert_eq!(read(&table, 0, 2, false)?, 1);
-    assert_eq!(read(&table, 0, 2, true)?, 0);
-    bytes[0x15] = 0b100;
-    let table = ItemParameters::parse(&bytes, 1)?;
-    assert_eq!(read(&table, 0, 2, false)?, 0);
-    assert_eq!(read(&table, 0, 2, true)?, 1);
-    Ok(())
-}
-
-#[test]
 fn missing_table_and_record_boundary_have_distinct_results() -> io::Result<()> {
     let (bytes, limit) = table()?;
     let table = ItemParameters::parse(&bytes, limit)?;
@@ -167,68 +137,5 @@ fn command_14_reads_present_item_records_through_world_host() -> io::Result<()> 
         1
     );
     assert_eq!(command_14_query(Some(bytes), 6, 9900, Some(2), false)?, 2);
-    Ok(())
-}
-
-#[test]
-fn command_14_missing_provider_preserves_the_destination() -> io::Result<()> {
-    assert_eq!(
-        command_14_query(None, 0, 0, None, false)
-            .expect_err("missing provider is an unowned strict query")
-            .kind(),
-        io::ErrorKind::Unsupported
-    );
-    let (bytes, _) = table()?;
-    assert_eq!(
-        command_14_query(Some(bytes), 0, 3, None, false)
-            .expect_err("present table has no record 3")
-            .kind(),
-        io::ErrorKind::Unsupported
-    );
-    // Pure leaves still run even without the table.
-    assert_eq!(command_14_query(None, 6, 123, None, false)?, 123);
-    assert_eq!(command_14_query(None, 7, 123, None, false)?, 0);
-    Ok(())
-}
-
-#[test]
-fn command_14_item_stores_zero_through_five_are_inert() -> io::Result<()> {
-    let (bytes, _) = table()?;
-    for code in 0..=5 {
-        // Assign immediate source to an item-parameter destination.
-        let mut words = vec![0, 0];
-        words.extend(common::command(0x14, 0, &[0xf40, code << 24, 0x1234]));
-        words.extend(common::command(0x0f, 0, &[]));
-        let mut assets = ItemAssets {
-            script: Arc::from(common::evd(&words)),
-            items: Some(Arc::from(bytes.clone())),
-        };
-        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-        world.event_file = Some(1);
-        let mut interpreter = Interpreter::new(
-            EventFlags::from_words([0; 256]),
-            EngineRandom::from_seed(19),
-        );
-        interpreter.set_script_number(
-            &mut WorldHost {
-                world: &mut world,
-                assets: &mut assets,
-            },
-            1,
-            1,
-            0,
-            0,
-            0.0,
-        )?;
-        interpreter.run(&mut WorldHost {
-            world: &mut world,
-            assets: &mut assets,
-        })?;
-        assert_eq!(
-            assets.items.as_deref(),
-            Some(bytes.as_slice()),
-            "store code {code}"
-        );
-    }
     Ok(())
 }

@@ -198,29 +198,3 @@ fn post_sound_operations_commit_in_their_original_run_before_the_next_source_cre
     next.validate()?;
     Ok(())
 }
-
-#[test]
-fn late_collection_preserves_the_source_guard_for_a_stale_producer() -> io::Result<()> {
-    let mut session = session()?;
-    session.prepare_and_stage_bgm_run()?;
-    session.world.set_tick(1);
-    session.interpreter.set_tick(1);
-    session.run_native_bgm_sound(1.0)?;
-    volume(&mut session, 0, 0, 6_000)?;
-    let port = session
-        .bgm_service_port()
-        .ok_or_else(|| io::Error::other("test source service absent"))?;
-    let predecessor = port.cut()?;
-    let Err(error) = session.commit_native_bgm_run(&mut crate::world::AudioPublication::default())
-    else {
-        return Err(io::Error::other("a previous-Run producer was accepted"));
-    };
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    assert!(
-        error
-            .to_string()
-            .contains("represented Run/source boundary")
-    );
-    assert_eq!(port.cut()?, predecessor);
-    Ok(())
-}

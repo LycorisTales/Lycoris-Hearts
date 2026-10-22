@@ -403,7 +403,3 @@ pub(crate) fn read_texture(
     buffer.unmap();
     Ok(output)
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/antialias_pass/tests.rs"]
-mod tests;

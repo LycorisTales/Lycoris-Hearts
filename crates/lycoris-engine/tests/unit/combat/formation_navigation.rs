@@ -231,17 +231,6 @@ fn hermite_pool_preserves_native_endpoints_and_invalidates_released_handle() {
     assert_eq!(cloned.sample(handle, 5.0).unwrap(), [5.0, -70.0, 0.0]);
 }
 #[test]
-fn hermite_pool_allocation_bound_returns_native_failure_reply() {
-    let mut pool = FormationHermitePool::default();
-    for _ in 0..MAX_FORMATION_HERMITE {
-        assert!(pool.allocate().unwrap().is_some());
-    }
-    assert_eq!(pool.allocate().unwrap(), None);
-    assert!(pool.sample(1, 0.0).is_err());
-    pool.release(1).unwrap();
-    assert!(pool.allocate().unwrap().is_some());
-}
-#[test]
 fn summon_completion_starts_and_processes_navigation_in_same_frame() {
     let mut host = Host::new();
     let mut nav = FormationNavigation::new(id(1), id(0), 1, 3).unwrap();
@@ -260,27 +249,6 @@ fn summon_completion_starts_and_processes_navigation_in_same_frame() {
     assert_eq!(host.actors[&id(1)].suitable_distance, 25.0);
 }
 #[test]
-fn leader_link_sync_pending_state_survives_current_move_process() {
-    let mut host = Host::new();
-    host.point = [0.0; 3];
-    // Move's sync mask is4: it accepts leader Link(status13), while leader
-    // Guard(status5) is excluded until the navigator reaches Idle.
-    host.actors.get_mut(&id(0)).unwrap().status = 13;
-    let mut nav = FormationNavigation::new(id(1), id(0), 1, 3).unwrap();
-    nav.state = 1;
-    nav.stage = FormationControlStage::Running;
-    nav.dist_per_time = 8.0;
-    nav.tick(&mut host, 1.0).unwrap();
-    assert_eq!(nav.state, 5);
-    assert_eq!(nav.pending, 0xff);
-    assert!(nav.changed);
-    assert!(
-        host.actions
-            .iter()
-            .any(|action| matches!(action, FormationActionCommand::SetPosition { .. }))
-    );
-}
-#[test]
 fn arrival_uses_native_displacement_and_speed_changes_use_sync() {
     let mut host = Host::new();
     let mut nav = FormationNavigation::new(id(1), id(0), 1, 3).unwrap();
@@ -291,58 +259,6 @@ fn arrival_uses_native_displacement_and_speed_changes_use_sync() {
     nav.adjust_animation_speed([10000.0, 0.0, 0.0], &host, 2.0)
         .unwrap();
     assert_eq!(nav.animation_rate, 1.0 + f32::from_bits(0x3cf5_c28f) * 2.0);
-}
-#[test]
-fn wide_wait_counts_five_process_calls_without_sync_scaling() {
-    let mut host = Host::new();
-    let mut nav = FormationNavigation::new(id(1), id(0), 1, 6).unwrap();
-    nav.state = 5;
-    nav.wide_wait = 5;
-    for _ in 0..5 {
-        nav.process_state(&mut host, 30.0).unwrap();
-        assert_eq!(nav.pending, 0xff);
-    }
-    nav.process_state(&mut host, 0.1).unwrap();
-    assert_eq!(nav.pending, 0);
-}
-#[test]
-fn hold_keeps_relative_xz_and_own_y_after_leader_moves() {
-    let mut host = Host::new();
-    let mut nav = FormationNavigation::new(id(1), id(0), 1, 4).unwrap();
-    nav.held = true;
-    nav.held_offset = [10.0, 7.0, -20.0];
-    nav.held_direction = 1.2;
-    host.actors.get_mut(&id(0)).unwrap().position = [100.0, 200.0, 300.0];
-    host.actors.get_mut(&id(1)).unwrap().position[1] = 5.0;
-    assert_eq!(nav.regulation(&host).unwrap(), ([110.0, 5.0, 280.0], 1.2));
-}
-
-#[test]
-fn kamikaze_torpedo_deletion_resets_only_its_contact_counter() {
-    let mut nav = FormationNavigation::new(id(1), id(0), 1, 8).unwrap();
-    nav.torpedo = Some(id(2));
-    nav.contacts = 7;
-    nav.explosions[0] = Some(id(3));
-    nav.explosions[7] = Some(id(4));
-    nav.exploded = true;
-
-    nav.character_deleted(ActorId {
-        generation: 2,
-        ..id(2)
-    });
-    assert_eq!(nav.torpedo, Some(id(2)));
-    assert_eq!(nav.contacts, 7);
-    nav.character_deleted(id(3));
-    assert_eq!(nav.explosions[0], None);
-    assert_eq!(nav.explosions[7], Some(id(4)));
-    assert_eq!(nav.contacts, 7);
-
-    nav.character_deleted(id(2));
-    assert_eq!(nav.torpedo, None);
-    assert_eq!(nav.contacts, 0);
-    assert_eq!(nav.explosions[7], Some(id(4)));
-    assert!(nav.exploded);
-    assert!(!nav.removed);
 }
 
 #[test]

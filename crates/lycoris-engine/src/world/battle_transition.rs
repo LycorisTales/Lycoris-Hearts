@@ -317,11 +317,12 @@ impl World {
         command: &DecodedCommand,
     ) -> bool {
         if command.opcode == 0x0a && command.argument & 0x3f == 1 && self.battle.active() {
-            if self.build != lycoris_core::GameBuild::Usa
-                || !self.application.installed
-                || self.session_seed.is_none()
-            {
-                self.refuse_accuracy("FL02", "battle field return requires the installed USA application and persistent scene".to_owned());
+            if !self.application.installed || self.session_seed.is_none() {
+                self.refuse_accuracy(
+                    "FL02",
+                    "battle field return requires the installed application and persistent scene"
+                        .to_owned(),
+                );
                 return true;
             }
             // ChangeGameMode2C2E64 first rejects an existing Scene+28

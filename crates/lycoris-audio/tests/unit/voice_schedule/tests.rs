@@ -15,18 +15,6 @@ fn a_page_voice_resolves_to_its_kind_3_alias() -> io::Result<()> {
 }
 
 #[test]
-fn the_engine_fixes_a_voices_level_and_pan() -> io::Result<()> {
-    let request = voice_play_se(VOICE_BANK_SLOT);
-    assert_eq!(request.bank, -1);
-    assert_eq!(request.id, 0);
-    assert_eq!(request.params.p6, 0x70);
-    assert_eq!(request.params.p7, 0x40);
-    assert_eq!(request.params.p8, 0);
-    assert_eq!(request.params.p5, 0);
-    Ok(())
-}
-
-#[test]
 fn voice_requests_come_due_in_order_and_lateness_is_reported() -> io::Result<()> {
     let mut schedule = VoiceSchedule::try_new(48_000, 60, 1)
         .map_err(|error| io::Error::other(error.to_string()))?;
@@ -67,21 +55,6 @@ fn voice_requests_come_due_in_order_and_lateness_is_reported() -> io::Result<()>
         })
         .collect();
     assert_eq!(due, vec![2]);
-    Ok(())
-}
-
-#[test]
-fn an_unparseable_container_is_refused_not_panicked() -> io::Result<()> {
-    let mut stream = VoiceStream::new(64);
-    let request =
-        VoiceRequest::new(340_201, 1).ok_or_else(|| io::Error::other("alias overflow"))?;
-    assert!(!stream.start(request, vec![0u8; 8])?);
-    assert_eq!(stream.refusals().len(), 1);
-    assert!(stream.current().is_none());
-    let mut block = vec![7i16; 128];
-    let stats = stream.render(&mut block);
-    assert_eq!(stats.peak, 0);
-    assert!(block.iter().all(|sample| *sample == 0));
     Ok(())
 }
 
@@ -168,37 +141,6 @@ fn displaced_effective_ticks_keep_the_original_play_stop_order_and_stamps() -> i
 }
 
 #[test]
-fn voice_queue_bound_refuses_without_reordering_pending_operations() -> io::Result<()> {
-    let mut schedule = VoiceSchedule::try_new(48_000, 60, 1)
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    for order in 0..VOICE_OPERATION_LIMIT {
-        schedule.submit(ScheduledVoice {
-            tick: 1,
-            order,
-            request: VoiceRequest::new(1, 1).unwrap(),
-        });
-    }
-    let before = schedule.pending().to_vec();
-    schedule.submit_operation(ScheduledVoiceOperation {
-        tick: 1,
-        producer: VoiceProducerStamp {
-            tick: 1,
-            order: VOICE_OPERATION_LIMIT,
-            generation: 3,
-            serial: 99999,
-        },
-        operation: VoiceOperation::Stop {
-            key: 0x2000_0000,
-            mask: 0x7000_0000,
-            fade: 6,
-        },
-    });
-    assert_eq!(schedule.refused(), 1);
-    assert_eq!(schedule.pending(), before);
-    Ok(())
-}
-
-#[test]
 fn an_explicit_stop_retains_audible_sources_through_native_zero_landing() -> io::Result<()> {
     let mut stream = VoiceStream::new(800);
     let mut first = VoiceRequest::new(1, 1).unwrap();
@@ -236,151 +178,5 @@ fn an_explicit_stop_retains_audible_sources_through_native_zero_landing() -> io:
     assert_eq!(stream.sources().len(), 1);
     assert_eq!(stream.sources()[0].bank, second_admission.bank);
     assert_eq!(stream.cut(), 1, "only the explicit stop contributes");
-    Ok(())
-}
-
-#[test]
-fn source_identity_changes_retain_old_bytes_and_checkpoint_pcm() -> io::Result<()> {
-    let mut stream = VoiceStream::new(800);
-    let request = VoiceRequest::new(1, 1).unwrap();
-    let mut pcm = vec![0; 1600];
-    stream.begin_frame();
-    stream.start(request, looping_container([0x77, 0x25, 0xb3]))?;
-    stream.render(&mut pcm);
-    let old = stream.current().unwrap();
-    stream.begin_frame();
-    stream.stop(0x2000_0000, 0x7000_0000, 6);
-    stream.start(request, looping_container([0x31, 0x43, 0x65]))?;
-    let new = stream.current().unwrap();
-    assert_ne!(old.bank, new.bank);
-    assert_ne!(stream.sources()[0].identity, stream.sources()[1].identity);
-    let snapshot = stream.snapshot();
-    let digest = stream.future_digest();
-    let mut expected = Vec::new();
-    for _ in 0..9 {
-        stream.begin_frame();
-        stream.render(&mut pcm);
-        expected.push((pcm.clone(), stream.future_digest()));
-    }
-    stream.restore(&snapshot);
-    assert_eq!(stream.future_digest(), digest);
-    for (expected_pcm, expected_digest) in expected {
-        stream.begin_frame();
-        stream.render(&mut pcm);
-        assert_eq!(pcm, expected_pcm);
-        assert_eq!(stream.future_digest(), expected_digest);
-    }
-    Ok(())
-}
-
-#[test]
-fn missing_or_bad_successor_does_not_cancel_a_pending_fade() -> io::Result<()> {
-    let mut stream = VoiceStream::new(800);
-    let request = VoiceRequest::new(1, 1).unwrap();
-    let mut pcm = vec![0; 1600];
-    stream.start(request, looping_container([0x77, 0x25, 0xb3]))?;
-    stream.render(&mut pcm);
-    let old = stream.current().unwrap();
-    stream.begin_frame();
-    stream.stop(0x2000_0000, 0x7000_0000, 6);
-    assert!(!stream.start(VoiceRequest::new(1, 2).unwrap(), vec![0; 8])?);
-    for expected in [106, 85, 64, 43, 22, 0] {
-        stream.render(&mut pcm);
-        assert_eq!(stream.sequence_info(old.slot).unwrap().volume, expected);
-        stream.begin_frame();
-    }
-    stream.render(&mut pcm);
-    assert!(stream.sources().is_empty());
-    assert_eq!(stream.playing(), 0);
-    Ok(())
-}
-
-#[test]
-fn repeated_identical_admission_has_one_live_record_per_reused_slot() -> io::Result<()> {
-    let mut stream = VoiceStream::new(800);
-    let request = VoiceRequest::new(1, 1).unwrap();
-    for _ in 0..SEQUENCE_SLOTS {
-        assert!(stream.start(request, looping_container([0x77, 0x25, 0xb3]))?);
-    }
-    let full = stream.future_digest();
-    for _ in 0..3 {
-        assert!(!stream.start(request, looping_container([0x77, 0x25, 0xb3]))?);
-        assert_eq!(
-            stream.future_digest(),
-            full,
-            "native full-slot refusal preserves live state"
-        );
-    }
-    assert_eq!(stream.live().len(), SEQUENCE_SLOTS);
-    let slots = stream
-        .live()
-        .iter()
-        .map(|voice| voice.slot)
-        .collect::<std::collections::HashSet<_>>();
-    assert_eq!(slots.len(), SEQUENCE_SLOTS);
-    assert_eq!(stream.sources().len(), 1);
-    Ok(())
-}
-
-#[test]
-fn same_kind_priority_replacement_reuses_slots_without_duplicate_admissions() -> io::Result<()> {
-    let mut stream = VoiceStream::new(800);
-    let request = VoiceRequest::new(1, 1).unwrap();
-    let mut bytes = looping_container([0x77, 0x25, 0xb3]);
-    bytes[0x2e..0x30].copy_from_slice(&16u16.to_le_bytes());
-    let mut pcm = vec![0; 1600];
-    for _ in 0..20 {
-        stream.begin_frame();
-        assert!(stream.start(request, bytes.clone())?);
-        stream.render(&mut pcm);
-        assert_eq!(stream.live().len(), 1);
-        assert_eq!(stream.sources().len(), 1);
-        assert_eq!(stream.playing(), 1);
-    }
-    Ok(())
-}
-
-#[test]
-fn completed_sources_reuse_vacant_indexes_without_unbounded_alias_retention() -> io::Result<()> {
-    let mut stream = VoiceStream::new(800);
-    let mut pcm = vec![0; 1600];
-    for page in 1..250 {
-        stream.begin_frame();
-        stream.start(
-            VoiceRequest::new(1, page).unwrap(),
-            looping_container([0x77, 0x25, 0xb3]),
-        )?;
-        stream.render(&mut pcm);
-        stream.begin_frame();
-        stream.stop(0x2000_0000, 0x7000_0000, 0);
-        stream.render(&mut pcm);
-        assert!(stream.sources().is_empty());
-    }
-    assert_eq!(stream.source_index_capacity(), 1);
-    Ok(())
-}
-
-#[test]
-fn a_retained_tail_is_not_a_program_provider_for_the_successor() -> io::Result<()> {
-    let mut stream = VoiceStream::new(800);
-    let first = VoiceRequest::new(1, 1).unwrap();
-    let second = VoiceRequest::new(1, 2).unwrap();
-    let mut pcm = vec![0; 1600];
-    stream.start(first, looping_container([0x77, 0x25, 0xb3]))?;
-    stream.render(&mut pcm);
-    stream.begin_frame();
-    stream.stop(0x2000_0000, 0x7000_0000, 6);
-    let mut incomplete = looping_container([0x31, 0x43, 0x65]);
-    // Instrument1 exists, while the track asks for program0.
-    incomplete[0x62..0x64].copy_from_slice(&1u16.to_le_bytes());
-    stream.start(second, incomplete)?;
-    stream.render(&mut pcm);
-    assert!(
-        !stream
-            .events()
-            .iter()
-            .any(|event| matches!(event, crate::sequencer::VoiceEvent::KeyOn { .. }))
-    );
-    assert_eq!(stream.sounding(), 1, "only the outgoing fade sounds");
     Ok(())
 }

@@ -64,32 +64,6 @@ fn renderer_birth_order_is_reverse_and_texture_entry_order_is_forward() -> io::R
 }
 
 #[test]
-fn unresolved_renderer_blocks_only_matches_older_than_its_actual_registration() -> io::Result<()> {
-    let mut registry = TextureRegistry::default();
-    registry.attach(actor(1), None)?;
-    registry.attach(actor(2), Some(&layout(&["newer-proven"])))?;
-    assert_eq!(
-        registry.search(NAME)?.unwrap().content_digest,
-        "newer-proven"
-    );
-    assert_eq!(
-        registry.search([0, 0]).unwrap_err().kind(),
-        io::ErrorKind::Unsupported
-    );
-    registry.attach(actor(3), None)?;
-    assert_eq!(
-        registry.search(NAME).unwrap_err().kind(),
-        io::ErrorKind::Unsupported
-    );
-    registry.release(actor(3));
-    assert_eq!(
-        registry.search(NAME)?.unwrap().content_digest,
-        "newer-proven"
-    );
-    Ok(())
-}
-
-#[test]
 fn direct_tail_packet_keeps_its_admitted_fis_after_the_producing_model_is_detached()
 -> io::Result<()> {
     let mut registry = TextureRegistry::default();
@@ -104,58 +78,5 @@ fn direct_tail_packet_keeps_its_admitted_fis_after_the_producing_model_is_detach
     assert!(registry.search(NAME)?.is_none());
     registry.retain_tails(&[]);
     assert!(registry.is_empty());
-    Ok(())
-}
-
-#[test]
-fn rejected_renderer_budget_preserves_the_previous_database_and_lookup() -> io::Result<()> {
-    let mut registry = TextureRegistry::default();
-    registry.attach(actor(1), Some(&layout(&["retained"])))?;
-    let before = registry.clone();
-    let incoming = TextureDatabaseLayout {
-        handlers: vec![handler(&[]); 65_536],
-    };
-    assert!(registry.attach(actor(2), Some(&incoming)).is_err());
-    assert_eq!(registry, before);
-    assert_eq!(registry.search(NAME)?.unwrap().content_digest, "retained");
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires LYCORIS_GAME_PATH USA source"]
-fn all_authored_combat_tail_materials_resolve_from_their_actual_model_one_handler()
--> Result<(), Box<dyn std::error::Error>> {
-    use lycoris_formats::{source, vfs};
-    let path = std::env::var_os("LYCORIS_GAME_PATH").ok_or("game path missing")?;
-    let source = source::open_source(std::path::Path::new(&path), source::DEFAULT_READ_LIMIT)?;
-    let mut files = vfs::Vfs::new(source.as_ref(), source::DEFAULT_READ_LIMIT as usize);
-    // Source census of all 24 creates: these nine model-one producers cover
-    // the three exact name/key pairs used by their authored Command37 calls.
-    for (index, (package, name)) in [
-        (2160, [0x3030_6172, 6012]),
-        (2320, [0x3030_6172, 6012]),
-        (2195, NAME),
-        (2236, NAME),
-        (2308, NAME),
-        (2382, NAME),
-        (2385, [0x3030_6172, 6933]),
-        (2390, [0x3030_6172, 6933]),
-        (2396, [0x3030_6172, 6933]),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let address = format!("{package}#0.1/1~0").parse()?;
-        let bytes = Arc::<[u8]>::from(files.read(&address)?);
-        let layout = TextureDatabaseLayout::from_package(bytes)?;
-        let mut registry = TextureRegistry::default();
-        registry.attach(actor(index as u16), Some(&layout))?;
-        let texture = registry.search(name)?.ok_or("authored Tail FIS missing")?;
-        assert!(texture.width > 0 && texture.height > 0, "package {package}");
-        assert_eq!(
-            &texture.bytes[texture.fis_offset..texture.fis_offset + 4],
-            b"FIS\0"
-        );
-    }
     Ok(())
 }

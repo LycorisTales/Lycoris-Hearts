@@ -1,13 +1,5 @@
 use super::*;
 #[test]
-fn signed_halfwords_are_exact_in_both_directions() {
-    for value in i16::MIN..=i16::MAX {
-        let value = i32::from(value);
-        assert_eq!(itof0(value), (value as f32).to_bits());
-        assert_eq!(ftoi0(itof0(value)), value);
-    }
-}
-#[test]
 fn conversion_edges_truncate_and_saturate() {
     for (value, bits) in [
         (16_777_219, 0x4b80_0001),

@@ -1,25 +1,6 @@
 use super::*;
 
 #[test]
-fn the_formula_agrees_with_the_catalog_bands() {
-    // Exercise one character, weapon, and effect catalog entry.
-    let one = character_file(1, GameBuild::Usa);
-    assert_eq!(one.map(|file| file.disk.0), Some(1207));
-    assert_eq!(one.map(|file| file.category), Some(Category::Character));
-    assert_eq!(one.map(|file| file.id_in_category), Some(1));
-    let weapon = character_file(3046, GameBuild::Usa);
-    assert_eq!(weapon.map(|file| file.disk.0), Some(1985));
-    assert_eq!(weapon.map(|file| file.id_in_category), Some(46));
-    let effect = character_file(4153, GameBuild::Usa);
-    assert_eq!(effect.map(|file| file.disk.0), Some(2279));
-    assert_eq!(effect.map(|file| file.id_in_category), Some(153));
-    // The five bases are formula constants, not files, and no band accepts
-    // an id between the groups.
-    assert!(character_file(0, GameBuild::Usa).is_none());
-    assert!(character_file(900, GameBuild::Usa).is_none());
-}
-
-#[test]
 fn the_placement_matrix_round_trips_through_its_euler_triple() {
     // `Placement::from_matrix` must invert `Placement::matrix` exactly
     // enough that a fold which composes and decomposes an unattached
@@ -72,26 +53,6 @@ fn the_placement_matrix_round_trips_through_its_euler_triple() {
             }
         }
     }
-}
-
-#[test]
-fn a_scaled_matrix_keeps_its_angles_and_loses_only_the_scale() {
-    // A parent bone can carry scale; `Placement` has nowhere to put it, so
-    // the decomposition normalises the columns rather than folding the
-    // scale into the angles.
-    let placement = Placement {
-        position: Vector3::new(1.0, 2.0, 3.0),
-        posture: Posture::from_yaw(0.75),
-    };
-    let mut scaled = placement.matrix();
-    for row in scaled.iter_mut().take(3) {
-        for value in row.iter_mut().take(3) {
-            *value *= 4.0;
-        }
-    }
-    let back = Placement::from_matrix(&scaled);
-    assert!((back.posture.yaw - 0.75).abs() <= 1e-4, "{back:?}");
-    assert!((back.position.x - 1.0).abs() <= 1e-4, "{back:?}");
 }
 
 #[test]

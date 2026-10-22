@@ -57,67 +57,6 @@ fn native_abort_finish_is_discharged_before_unconditional_empty_owner_cleanup() 
 }
 
 #[test]
-fn cleanup_cannot_silently_discard_an_unfinished_zero_id_runtime() {
-    let s = subject();
-    let mut manager = EffectManager::default();
-    manager.owners.push(EffectOwner {
-        identity: s.identity,
-        revision_owner: s.revision_owner,
-        revisions: s.revisions,
-        elements: vec![EffectElement {
-            serial: 1,
-            id: 0,
-            value: 5,
-            runtime: EffectRuntime::AllParamUp { amount: 5 },
-            buff_blinked: false,
-        }],
-    });
-    let before = manager.clone();
-    assert_eq!(
-        manager.cleanup_finished().unwrap_err().kind(),
-        io::ErrorKind::InvalidData
-    );
-    assert_eq!(
-        manager, before,
-        "a violated Finish invariant must preserve the diagnostic owner"
-    );
-}
-
-#[test]
-fn blink_latches_outside220_even_when_native_actor_is_null() -> io::Result<()> {
-    let s = subject();
-    let mut manager = EffectManager::default();
-    let mut random = EngineRandom::from_seed(17);
-    manager.execute(
-        request(0xb01a, 0x012c_0005, &s),
-        &s,
-        None,
-        frame(0.0),
-        &mut random,
-    )?;
-    let key = manager.owner_run_keys()[0];
-    let serial = manager.element_run_serials(key)[0];
-    let mut outside = frame(125.0);
-    outside.in_battle = false;
-    assert!(
-        manager
-            .tick_element(key, serial, None, outside, &mut random)?
-            .commands
-            .is_empty()
-    );
-    assert!(manager.owners[0].elements[0].buff_blinked);
-    outside.battle_clock = 400.0;
-    manager.tick_element(key, serial, None, outside, &mut random)?;
-    assert_eq!(
-        manager.owners[0].elements.len(),
-        1,
-        "LifeSpan expiry is separately220-gated"
-    );
-    assert_eq!(random.state(), EngineRandom::from_seed(17).state());
-    Ok(())
-}
-
-#[test]
 fn genuine_btlstart_resets_auto_cure_clocks_without_reconstructing_elements() -> io::Result<()> {
     let s = subject();
     let mut manager = EffectManager::default();

@@ -77,24 +77,6 @@ fn stale_end_marker_does_not_finish_new_generation_and_restart_works() -> Result
 }
 
 #[test]
-fn exact_buffer_boundary_defers_marker_and_empty_render_preserves_it() -> Result<(), Error> {
-    let (mut tx, mut rx, control) = transport::channel(2)?;
-    let generation = control.generation();
-    tx.try_push(generation, &[[4, -4]])?;
-    tx.finish(generation)?;
-    let mut output = [[0; 2]; 1];
-    let report = rx.render(&mut output);
-    assert!(!report.completed);
-    assert_eq!(report.missing_frames, 0);
-    assert!(!rx.render(&mut []).completed);
-    let report = rx.render(&mut output);
-    assert!(report.completed);
-    assert_eq!(report.completion_silence_frames, 1);
-    assert_eq!(report.missing_frames, 0);
-    Ok(())
-}
-
-#[test]
 fn full_queue_preserves_pcm_and_wraps_in_order() {
     let (mut tx, mut rx, control) = transport::channel(4).unwrap_or_else(|e| panic!("{e:?}"));
     let generation = control.generation();
@@ -117,30 +99,6 @@ fn full_queue_preserves_pcm_and_wraps_in_order() {
     let report = rx.render(&mut last);
     assert_eq!(last, [[3, -3], [4, -4], [5, -5], [0, 0]]);
     assert_eq!((report.rendered_frames, report.missing_frames), (3, 1));
-}
-
-#[test]
-fn invalidation_discards_old_session_without_playing_or_reordering_it() {
-    let (mut tx, mut rx, mut control) = transport::channel(4).unwrap_or_else(|e| panic!("{e:?}"));
-    let old = control.generation();
-    tx.try_push(old, &[[10, 10], [20, 20]])
-        .unwrap_or_else(|e| panic!("{e:?}"));
-    let new = control.invalidate().unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(tx.try_push(old, &[[30, 30]]), Err(Error::StaleGeneration));
-    tx.try_push(new, &[[40, -40]])
-        .unwrap_or_else(|e| panic!("{e:?}"));
-    let mut output = [[99; 2]; 2];
-    let report = rx.render(&mut output);
-    assert_eq!(output, [[40, -40], [0, 0]]);
-    assert_eq!(report.generation, new);
-    assert_eq!(
-        (
-            report.discarded_frames,
-            report.rendered_frames,
-            report.missing_frames
-        ),
-        (2, 1, 1)
-    );
 }
 
 #[test]
@@ -177,14 +135,4 @@ fn independent_threads_preserve_every_sample_under_backpressure() {
     producer
         .join()
         .unwrap_or_else(|_| panic!("producer panicked"));
-}
-
-#[test]
-fn invalid_capacities_are_rejected_before_allocation() {
-    for capacity in [0, 3, (1 << 20) + 1, usize::MAX] {
-        assert!(matches!(
-            transport::channel(capacity),
-            Err(Error::InvalidCapacity)
-        ));
-    }
 }

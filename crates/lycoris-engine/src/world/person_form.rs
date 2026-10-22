@@ -2,12 +2,30 @@ use super::{EventAssets, World};
 use crate::equipment::{EquipmentEffect, set_equipped_index};
 use std::io;
 
-// Original fullwidth Shift-JIS literals: debug3A4170/3A4158,
-// USA372FE0/372FC8 (identical bytes in these two builds).
-const CORNELIA: &[u16] = &[
+// The step0_00 Shift-JIS literals CSEElement_ForConeria writes into person
+// 45's name, as little-endian byte pairs. USA 372FE0/372FC8 (debug
+// 3A4170/3A4158 holds the same bytes) are fullwidth Cornelia/Rachel; Japan
+// 372D50/372D48 are コーネリア and ナミ, the second form's Japanese name.
+const USA_CORNELIA: &[u16] = &[
     0x6282, 0x8f82, 0x9282, 0x8e82, 0x8582, 0x8c82, 0x8982, 0x8182,
 ];
-const RACHEL: &[u16] = &[0x7182, 0x8182, 0x8382, 0x8882, 0x8582, 0x8c82];
+const USA_RACHEL: &[u16] = &[0x7182, 0x8182, 0x8382, 0x8882, 0x8582, 0x8c82];
+const JAPAN_CORNELIA: &[u16] = &[0x5283, 0x5b81, 0x6c83, 0x8a83, 0x4183];
+const JAPAN_NAMI: &[u16] = &[0x6983, 0x7e83];
+
+/// Form `value`'s armor model, its item and the name this build writes.
+pub(super) fn person_form(
+    build: lycoris_core::GameBuild,
+    value: u32,
+) -> Option<(u8, u32, &'static [u16])> {
+    let japan = build == lycoris_core::GameBuild::Japan;
+    match value {
+        1 => Some((1, 383, if japan { JAPAN_CORNELIA } else { USA_CORNELIA })),
+        2 => Some((3, 547, if japan { JAPAN_NAMI } else { USA_RACHEL })),
+        _ => None,
+    }
+}
+
 impl World {
     /// USA2E5720..2E5A94: the controller always targets literal45, regardless
     /// of its owner. Same-model Runs leave both name and inventory untouched.
@@ -40,10 +58,8 @@ impl World {
         value: u32,
     ) -> io::Result<()> {
         // USA2E4020/2E4200 always use literal45, without DEBUG's executor diagnostic.
-        let (model, item, name) = match value {
-            1 => (1, 383, CORNELIA),
-            2 => (3, 547, RACHEL),
-            _ => return Ok(()),
+        let Some((model, item, name)) = person_form(self.build, value) else {
+            return Ok(());
         };
         if self.session_seed.is_none() {
             return Ok(());

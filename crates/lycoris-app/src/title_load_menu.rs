@@ -64,7 +64,7 @@ impl TitleLoadMenu {
             ));
         }
         let font = Font::load(source.as_ref(), build, &Limits::default())?;
-        let mut page = SaveLoadPage::load(source.as_ref())?;
+        let mut page = SaveLoadPage::load(source.as_ref(), build)?;
         page.adapt_platform_text(&font)?;
         let mut io = SaveLoadIo::new(store);
         io.start(1, Operation::Catalog)?;

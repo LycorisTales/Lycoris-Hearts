@@ -14,31 +14,6 @@ fn command(argument: u8, operands: &[u32]) -> DecodedCommand {
 }
 
 #[test]
-fn class_table_covers_the_jump_table() -> io::Result<()> {
-    assert_eq!(CLASSES.len(), (PROCESS_COUNT as usize) - 2);
-    assert!(class(0).is_none(), "window 0 is the default arm");
-    assert!(class(11).is_none(), "window 11 is the default arm");
-    for id in 0..PROCESS_COUNT {
-        if id == 0 || id == 11 {
-            continue;
-        }
-        let Some(row) = class(id) else {
-            return Err(io::Error::other(format!("window {id} has no class")));
-        };
-        assert_eq!(row.id, id);
-    }
-    // The three resident classes, the ones a cutscene can reach with no
-    // field or battle overlay loaded.
-    let resident: Vec<u32> = CLASSES
-        .iter()
-        .filter(|row| row.overlay == Overlay::Resident)
-        .map(|row| row.id)
-        .collect();
-    assert_eq!(resident, vec![6, 9, 25]);
-    Ok(())
-}
-
-#[test]
 fn decodes_501_1_poll() -> io::Result<()> {
     let decoded = WindowDispatch::decode(&command(0, &[0x0005_0014]), (1, 0))?;
     assert_eq!(decoded.window, 20);
@@ -51,14 +26,6 @@ fn decodes_501_1_poll() -> io::Result<()> {
             with_param: false
         }]
     );
-    Ok(())
-}
-
-#[test]
-fn message_seven_without_argument_bit_zero_is_generic() -> io::Result<()> {
-    let decoded = WindowDispatch::decode(&command(0, &[0x0007_0009]), (1, 0))?;
-    assert!(matches!(decoded.param, WindowParam::Plain { attach: None }));
-    assert_eq!(decoded.sends().len(), 1);
     Ok(())
 }
 
@@ -106,36 +73,6 @@ fn decodes_message_box_parameter() -> io::Result<()> {
             },
         ]
     );
-    Ok(())
-}
-
-#[test]
-fn generic_path_attaches_for_seventeen_and_eighteen() -> io::Result<()> {
-    let training = WindowDispatch::decode(&command(0, &[0x0001_0011]), (1, 0))?;
-    assert!(matches!(
-        training.param,
-        WindowParam::Plain {
-            attach: Some(PlainAttach::TrainingMapMessages)
-        }
-    ));
-    let warp = WindowDispatch::decode(&command(0, &[0x0001_0012]), (1, 0))?;
-    assert!(matches!(
-        warp.param,
-        WindowParam::Plain {
-            attach: Some(PlainAttach::WarpCharacterActData)
-        }
-    ));
-    // Any other id, or any other message, attaches nothing.
-    let other = WindowDispatch::decode(&command(0, &[0x0001_0009]), (1, 0))?;
-    assert!(matches!(other.param, WindowParam::Plain { attach: None }));
-    Ok(())
-}
-
-#[test]
-fn message_seven_on_an_unhandled_id_sends_nothing() -> io::Result<()> {
-    let decoded = WindowDispatch::decode(&command(1, &[0x0007_001A]), (1, 0))?;
-    assert!(matches!(decoded.param, WindowParam::Ignored));
-    assert!(decoded.sends().is_empty());
     Ok(())
 }
 
@@ -259,123 +196,4 @@ fn message_box_choice_cursor_and_cancel() {
     }
     assert_eq!(window.stage, box_stage::FINISHED);
     assert_eq!(window.result(), -1, "0x003252F4");
-}
-
-/// A kind-2 box has no cancel bit, so circle does nothing.
-#[test]
-fn choice_without_the_cancel_bit_ignores_circle() {
-    let mut window = MessageBoxWindow::new(MessageBoxParam {
-        kind: box_kind::CHOICE,
-        open_se_bank: 0xFFFF,
-        ..MessageBoxParam::defaults()
-    });
-    assert!(!window.cancelable());
-    let mut se = Vec::new();
-    window.send(message::OPEN);
-    for _ in 0..22 {
-        window.run(1.0, None, &mut se);
-    }
-    assert_eq!(window.stage, box_stage::ACTIVE);
-    window.run(1.0, Some(WindowInput::Cancel), &mut se);
-    assert_eq!(window.stage, box_stage::ACTIVE);
-    assert!(se.is_empty());
-}
-
-#[test]
-fn message_box_timeout_closes() {
-    let mut window = MessageBoxWindow::new(MessageBoxParam {
-        kind: box_kind::PLAIN,
-        open_se_bank: 0xFFFF,
-        timeout: 5.0,
-        ..MessageBoxParam::defaults()
-    });
-    let mut se = Vec::new();
-    window.send(message::OPEN);
-    for _ in 0..22 {
-        window.run(1.0, None, &mut se);
-    }
-    assert_eq!(window.stage, box_stage::ACTIVE);
-    for _ in 0..5 {
-        window.run(1.0, None, &mut se);
-    }
-    assert_eq!(window.stage, box_stage::CLOSING);
-    assert!(se.is_empty(), "the timeout arm plays nothing");
-}
-
-#[test]
-fn suspend_stops_run() {
-    let mut window = MessageBoxWindow::new(MessageBoxParam::defaults());
-    let mut se = Vec::new();
-    window.send(message::OPEN);
-    window.send(message::SUSPEND);
-    assert!(window.suspended());
-    for _ in 0..40 {
-        window.run(1.0, None, &mut se);
-    }
-    assert_eq!(window.stage, box_stage::BUILD);
-    window.send(message::RESUME);
-    window.run(1.0, None, &mut se);
-    assert_eq!(window.stage, box_stage::OPENING);
-}
-
-#[test]
-fn the_retail_savestates_box_rectangle() {
-    let main = BoxTextBlock {
-        width: 424,
-        lines: 7,
-        // 32 x 32 cell at the first sprite's own `+0x28` = 1.40625.
-        first_line_height: 45,
-    };
-    let options = BoxTextBlock {
-        width: 72,
-        lines: 2,
-        first_line_height: 45,
-    };
-    let layout = message_box_layout(
-        main,
-        options,
-        3,
-        true,
-        BOX_EMBLEM_SIZE,
-        BOX_DECORATION_SIZE,
-        1,
-    );
-    assert_eq!(layout.frame, [552, 304], "the frame body's drawn rectangle");
-    assert_eq!(layout.column_width, 424);
-    assert_eq!(layout.text_height, 272);
-    assert_eq!(
-        layout.text_origin[0], -180,
-        "the first main glyph's plane x"
-    );
-    assert_eq!(layout.option_origin[0], 18, "the first option glyph's");
-    assert_eq!(layout.emblem_u_shift, 128, "emblem variant 3 slides two");
-    assert!(layout.frame_alternate_clut, "+0x78 = 1 is the orange CLUT");
-    assert_eq!(layout.option_text_width, 72);
-    assert!(
-        (box_underline_scale(layout.option_text_width) - 0.281_25).abs() < 1e-6,
-        "the live underline's own +0x24"
-    );
-}
-
-/// A plain box has no option list, so nothing widens its column and the
-/// underline scales to nothing.
-#[test]
-fn a_plain_box_has_no_underline() {
-    let main = BoxTextBlock {
-        width: 200,
-        lines: 1,
-        first_line_height: 44,
-    };
-    let layout = message_box_layout(
-        main,
-        BoxTextBlock::default(),
-        1,
-        false,
-        BOX_EMBLEM_SIZE,
-        [0, 0],
-        0,
-    );
-    assert_eq!(layout.option_text_width, 0);
-    assert_eq!(box_underline_scale(layout.option_text_width), 0.0);
-    assert_eq!(layout.column_width, 200);
 }

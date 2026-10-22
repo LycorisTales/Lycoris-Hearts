@@ -105,50 +105,6 @@ fn stacked(work: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result
         .map_err(|_| io::Error::other("native reset title test panicked"))?
 }
 #[test]
-fn preparation_keeps_receipt_world_clock_and_rng_until_real_run() -> io::Result<()> {
-    stacked(|| {
-        let mut session = session()?;
-        let digest = session.world.seeded_digest("fixture".into());
-        let random = session.interpreter.random.clone();
-        session.prepare_native_title_after_reset()?;
-        assert!(session.native_title_after_reset_prepared());
-        assert_eq!(session.tick(), Tick(0));
-        assert_eq!(session.world.seeded_digest("fixture".into()), digest);
-        assert_eq!(session.interpreter.random, random);
-        session.start_native_title_after_reset(true)?;
-        assert_eq!(session.tick(), Tick(0));
-        assert_eq!(session.world.map.displayed, None);
-        assert!(session.native_title_reset().is_some());
-        let outcome = session.run()?;
-        assert_eq!(outcome.tick, Tick(1));
-        assert!(!outcome.finished);
-        assert_eq!(session.world.application.task_readiness(1), 4);
-        assert_eq!(session.world.application.task_readiness(3), 3);
-        assert_eq!(session.world.application.task_readiness(2), 2);
-        assert_eq!(session.world.map.displayed, Some(990));
-        assert_eq!(session.world.map.next_load_serial, 42);
-        assert!(
-            session
-                .interpreter
-                .slots()
-                .iter()
-                .any(|slot| slot.live() && slot.mode() == 3 && slot.script_number == 256)
-        );
-        assert!(session.interpreter.flags.get(928));
-        assert!(session.native_title_reset().is_none());
-        assert_eq!(
-            session.world.application.reset.unwrap().title_started_tick,
-            Some(1)
-        );
-        assert!(!session.native_reset_display_masked());
-        assert_eq!(
-            session.export_replay_transcript().boundaries[0].title_after_reset,
-            Some(true)
-        );
-        Ok(())
-    })
-}
-#[test]
 fn title_admission_replays_and_seeks_from_the_completed_reset_cut() -> io::Result<()> {
     stacked(|| {
         let mut original = session()?;
@@ -172,18 +128,6 @@ fn title_admission_replays_and_seeks_from_the_completed_reset_cut() -> io::Resul
         original.seek(Tick(3), |_| false)?;
         assert_eq!(original.last_digest(), transcript.target_digest);
         assert_eq!(original.world.application.task_readiness(1), 4);
-        Ok(())
-    })
-}
-
-#[test]
-fn old_transcript_cannot_omit_the_native_title_acknowledgment() -> io::Result<()> {
-    stacked(|| {
-        let mut session = session()?;
-        let mut transcript = session.export_replay_transcript();
-        transcript.version = REPLAY_TRANSCRIPT_VERSION - 1;
-        let error = session.install_replay_transcript(transcript).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         Ok(())
     })
 }

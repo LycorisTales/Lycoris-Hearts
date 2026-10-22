@@ -5,7 +5,7 @@
 //! projected back onto disk preferences. Both existing preference files are
 //! staged together; a small journal and backups survive interrupted writes.
 use crate::{
-    config::{self, AppSettings, DepthOfFieldSetting, MovieDecoderSetting},
+    config::{self, AppSettings, DepthOfFieldSetting},
     game_settings::{AspectRatio, ControllerDeviceView, GameSettings},
     live_message::MessageFontRequest,
     materials::{TextureFilter, TextureFiltering},
@@ -92,14 +92,12 @@ pub(crate) enum SettingId {
     SecondVoiceSource,
     SecondAudioOutput,
     DualVoiceWait,
-    MovieDecoder,
-    SacTables,
     PreloadTriggerMap,
     AccuracyPreview,
 }
 
 impl SettingId {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 28] = [
         Self::AspectRatio,
         Self::Fullscreen,
         Self::TextureFilter,
@@ -126,8 +124,6 @@ impl SettingId {
         Self::SecondVoiceSource,
         Self::SecondAudioOutput,
         Self::DualVoiceWait,
-        Self::MovieDecoder,
-        Self::SacTables,
         Self::PreloadTriggerMap,
         Self::AccuracyPreview,
     ];
@@ -160,8 +156,6 @@ impl SettingId {
             Self::SecondVoiceSource => "application.second_voice_source",
             Self::SecondAudioOutput => "application.second_audio_output",
             Self::DualVoiceWait => "application.dual_voice_wait",
-            Self::MovieDecoder => "application.movie_decoder",
-            Self::SacTables => "application.sac_tables",
             Self::PreloadTriggerMap => "application.preload_trigger_map",
             Self::AccuracyPreview => "application.accuracy_preview",
         }
@@ -265,7 +259,6 @@ pub(crate) struct SettingsOverrides {
     /// Outer None means no override; Some(None) explicitly selects default.
     pub audio_device: Option<Option<String>>,
     pub message_font: Option<MessageFontRequest>,
-    pub movie_decoder: Option<MovieDecoderSetting>,
     pub preload_trigger_map: Option<bool>,
     pub accuracy_preview: Option<bool>,
     pub excluded_font_fields: BTreeSet<SettingId>,
@@ -324,9 +317,6 @@ impl SettingsOverrides {
                 bundle.app.message_font.path = value.path.clone();
             }
         }
-        if let Some(value) = &self.movie_decoder {
-            bundle.app.movie_decoder = value.clone();
-        }
         if let Some(value) = self.preload_trigger_map {
             bundle.app.preload_trigger_map = value;
         }
@@ -352,7 +342,6 @@ impl SettingsOverrides {
             | SettingId::MessageFontPath => {
                 self.excluded_font_fields.insert(id);
             }
-            SettingId::MovieDecoder => self.movie_decoder = None,
             SettingId::PreloadTriggerMap => self.preload_trigger_map = None,
             SettingId::AccuracyPreview => self.accuracy_preview = None,
             _ => {}
@@ -1537,8 +1526,6 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
         SettingId::DualVoiceWait => {
             target.app.audio.dual_voice_wait = source.app.audio.dual_voice_wait
         }
-        SettingId::MovieDecoder => target.app.movie_decoder = source.app.movie_decoder.clone(),
-        SettingId::SacTables => target.app.audio.tables = source.app.audio.tables.clone(),
         SettingId::PreloadTriggerMap => {
             target.app.preload_trigger_map = source.app.preload_trigger_map
         }
@@ -1572,9 +1559,7 @@ fn default_capability(id: SettingId) -> SettingCapability {
             reason: "This preference currently affects the cutscene viewer.".into(),
             preview: false,
         },
-        SettingId::MovieDecoder
-        | SettingId::SacTables
-        | SettingId::MessageFont
+        SettingId::MessageFont
         | SettingId::MessageFontCut
         | SettingId::MessageFontScale
         | SettingId::MessageFontPath => SettingCapability::deferred(
@@ -1680,16 +1665,6 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
             "None",
         ),
         SettingId::DualVoiceWait => ("AppSettings.audio.dual_voice_wait", "On / Off", "Off"),
-        SettingId::MovieDecoder => (
-            "AppSettings.movie_decoder",
-            "Search-path program / executable path",
-            "ffmpeg",
-        ),
-        SettingId::SacTables => (
-            "AppSettings.audio.tables",
-            "Automatic / three verified SAC table paths",
-            "Automatic",
-        ),
         SettingId::PreloadTriggerMap => ("AppSettings.preload_trigger_map", "On / Off", "On"),
         SettingId::AccuracyPreview => ("AppSettings.accuracy_preview", "On / Off", "Off"),
         SettingId::Vibration => (
@@ -1732,10 +1707,6 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::SecondVoiceSource => "settings.txt: audio_voice_source_2",
         SettingId::SecondAudioOutput => "settings.txt: audio_device_2",
         SettingId::DualVoiceWait => "settings.txt: audio_dual_voice_wait",
-        SettingId::MovieDecoder => {
-            "settings.txt: movie_decoder_path_name / movie_decoder_executable"
-        }
-        SettingId::SacTables => "settings.txt: audio_table_0, audio_table_1, audio_table_2",
         SettingId::PreloadTriggerMap => "settings.txt: preload_trigger_map",
         SettingId::AccuracyPreview => "settings.txt: accuracy_preview",
         SettingId::Vibration => "None; unavailable row cannot edit/save",
@@ -1813,12 +1784,6 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
         SettingId::DualVoiceWait => {
             "Prepare PlayRequest.dual_voice_wait -> PlaybackPolicy at next session"
         }
-        SettingId::MovieDecoder => {
-            "Prepare movie decoder executable/program for the next movie/session"
-        }
-        SettingId::SacTables => {
-            "Verify all three SAC payload identities; AudioOptions::from_settings at next session"
-        }
         SettingId::PreloadTriggerMap => {
             "Viewer prepares trigger-entry starting map before Play; game always uses native map lifecycle"
         }
@@ -1872,7 +1837,6 @@ fn inventory_entry(id: SettingId, capability: SettingCapability) -> SettingInven
             SettingId::AudioLanguage | SettingId::AlternateAudioSource => {
                 "Next fresh game/playback session; development restore retains recorded spoken sources"
             }
-            SettingId::MovieDecoder => "Game: next prepared game session; viewer: next movie",
             _ => "Next prepared game/playback session",
         },
         SettingSupport::Live => match id {
@@ -1943,23 +1907,6 @@ fn validate_bundle(bundle: &SettingsBundle) -> io::Result<()> {
     .flatten()
     {
         validate_text(&path.to_string_lossy())?;
-    }
-    if let Some(paths) = &bundle.app.audio.tables {
-        for path in paths {
-            validate_text(&path.to_string_lossy())?;
-        }
-    }
-    match &bundle.app.movie_decoder {
-        MovieDecoderSetting::SearchPath(program) => {
-            validate_text(program)?;
-            if program.trim().is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "The movie decoder program cannot be empty.",
-                ));
-            }
-        }
-        MovieDecoderSetting::Explicit(path) => validate_text(&path.to_string_lossy())?,
     }
     let game = serde_json::to_vec_pretty(&bundle.game).map_err(io::Error::other)?;
     let app = bundle.app.serialized()?;

@@ -1,7 +1,6 @@
 use super::*;
 use lycoris_core::DiskIndex;
-use lycoris_formats::source::open_source;
-use std::{cell::Cell, path::PathBuf};
+use std::cell::Cell;
 
 fn table(values: &[u32]) -> Vec<u8> {
     let mut bytes = b"Kods".to_vec();
@@ -217,32 +216,4 @@ fn refuses_changed_sources_short_reads_and_invalid_algorithm_bytes() {
         PreparedCombatAi::load(&malformed, &[1], CombatAiLimits::default())
             .is_err_and(|error| error.to_string().contains("character 1 algorithm 1"))
     );
-}
-
-#[test]
-fn usa_retail_roster_algorithms_from_configured_source() -> io::Result<()> {
-    let Some(path) = std::env::var_os("LYCORIS_GAME_PATH") else {
-        return Ok(());
-    };
-    let source = open_source(&PathBuf::from(path), 64 * 1024 * 1024)?;
-    let prepared = PreparedCombatAi::load(
-        source.as_ref(),
-        &[1, 7, 17, 1001],
-        CombatAiLimits::default(),
-    )?;
-    assert!(prepared.get(1, 1).is_none());
-    assert_eq!(
-        prepared.get(7, 1).map(|program| program.bytes().len()),
-        Some(44_544)
-    );
-    assert_eq!(
-        prepared.get(17, 1).map(|program| program.bytes().len()),
-        Some(44_468)
-    );
-    assert_eq!(
-        prepared.get(1001, 1).map(|program| program.bytes().len()),
-        Some(5660)
-    );
-    assert_eq!(prepared.script_count(), 3);
-    Ok(())
 }

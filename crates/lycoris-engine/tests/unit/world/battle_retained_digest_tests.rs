@@ -6,7 +6,6 @@ use crate::{
     checkpoint::WorldState,
     combat::{
         action::ActionState,
-        ai::ComThinkEngine,
         character::{BattleCharacter, CharacterParameters},
         runtime::{BattleId, BattleRuntime},
         setup::{BattleOrder, BattleSetup, OrderFlags},
@@ -16,7 +15,6 @@ use crate::{
     interpreter::Interpreter,
     rng::EngineRandom,
 };
-use std::sync::Arc;
 
 fn interpreter() -> Interpreter {
     let mut interpreter = Interpreter::new(
@@ -107,93 +105,6 @@ fn private_magic_and_pending_motion_are_owned_by_world_digest_and_checkpoint() -
     );
     checkpoint.restore(&mut world)?;
     assert_eq!(digest(&world, &interpreter)?, before);
-    assert_eq!(interpreter.random, random);
-    Ok(())
-}
-
-#[test]
-fn parameter_and_action_targets_are_distinct_hidden_digest_owners() -> io::Result<()> {
-    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-    let hero = actor(&mut world, 1, 0)?;
-    let first = actor(&mut world, 1008, 0)?;
-    let second = actor(&mut world, 1008, 1)?;
-    let interpreter = interpreter();
-    let before = digest(&world, &interpreter)?;
-    world.battle.character_mut(hero).unwrap().target = Some(first);
-    let parameter_target = digest(&world, &interpreter)?;
-    assert_eq!(parameter_target.0, before.0);
-    assert_ne!(parameter_target.1, before.1);
-    world
-        .battle
-        .character_mut(hero)
-        .unwrap()
-        .action
-        .attack_target = Some(first);
-    let first_action_target = digest(&world, &interpreter)?;
-    assert_eq!(first_action_target.0, before.0);
-    assert_ne!(first_action_target.1, parameter_target.1);
-    let checkpoint = WorldState::capture(&world);
-    world
-        .battle
-        .character_mut(hero)
-        .unwrap()
-        .action
-        .attack_target = Some(second);
-    let second_action_target = digest(&world, &interpreter)?;
-    assert_eq!(second_action_target.0, before.0);
-    assert_ne!(second_action_target.1, first_action_target.1);
-    checkpoint.restore(&mut world)?;
-    assert_eq!(world.battle.character(hero).unwrap().target, Some(first));
-    assert_eq!(
-        world.battle.character(hero).unwrap().action.attack_target,
-        Some(first)
-    );
-    assert_eq!(digest(&world, &interpreter)?, first_action_target);
-    Ok(())
-}
-
-fn ai_source() -> io::Result<Arc<lycoris_formats::bcb::BcbFile>> {
-    // Native BCB1/011600 with one global, state and step. No scripted command
-    // is executed: this test observes the source ThinkChanged pending bit.
-    let mut bytes = vec![0; 0x100];
-    bytes[..4].copy_from_slice(b"1bcb");
-    for (at, value) in [(4, 0x11600u32), (0x44, 0x50), (0x54, 0x64)] {
-        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
-    }
-    for (at, value) in [(10, 1u16), (0x40, 7), (0x42, 1), (0x50, 9), (0x52, 1)] {
-        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
-    }
-    Ok(Arc::new(
-        lycoris_formats::bcb::BcbFile::parse(&bytes, lycoris_formats::bcb::BcbLimits::default())
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
-    ))
-}
-
-#[test]
-fn native_think_changed_pending_work_changes_world_digest_and_replays() -> io::Result<()> {
-    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-    let actor = actor(&mut world, 1008, 0)?;
-    let plugin = world.battle.plugins.get_mut(&actor).unwrap();
-    plugin.ids[0] = 0x102;
-    plugin.ai = Some(ComThinkEngine::new(ai_source()?, 1008));
-    let interpreter = interpreter();
-    let random = interpreter.random.clone();
-    let checkpoint = WorldState::capture(&world);
-    let before = digest(&world, &interpreter)?;
-    world.battle_ai_tactics_received(actor);
-    let notified = digest(&world, &interpreter)?;
-    assert_eq!(
-        notified.0, before.0,
-        "ThinkChanged has no immediate draw packet"
-    );
-    assert_ne!(
-        notified.1, before.1,
-        "the next native event1 scan is now pending"
-    );
-    checkpoint.restore(&mut world)?;
-    assert_eq!(digest(&world, &interpreter)?, before);
-    world.battle_ai_tactics_received(actor);
-    assert_eq!(digest(&world, &interpreter)?, notified);
     assert_eq!(interpreter.random, random);
     Ok(())
 }

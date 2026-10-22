@@ -27,6 +27,8 @@ pub(super) struct TestReceipt {
     pub triangles: usize,
     pub initializations: usize,
     pub commits: usize,
+    pub projected_spans: usize,
+    pub projected_triangles: usize,
 }
 
 pub(super) struct OrderedAlpha {
@@ -34,6 +36,8 @@ pub(super) struct OrderedAlpha {
     test_receipt: TestReceipt,
     gpu: Option<gpu::Gpu>,
     owner: super::ordered_alpha_admission::Owner,
+    /// The class110 collectors failed to build; projected shadows stay layered.
+    projected_failed: bool,
     warned_target: bool,
     probe: bool,
     pictures: u64,
@@ -79,6 +83,7 @@ impl OrderedAlpha {
             test_receipt: TestReceipt::default(),
             gpu: Some(gpu),
             owner: owner.clone(),
+            projected_failed: false,
             warned_target: false,
             probe: std::env::var_os("LYCORIS_ORDERED_ALPHA_PROBE").is_some(),
             pictures: 0,
@@ -113,43 +118,11 @@ impl OrderedAlpha {
         if scene.feedback_reference_per_triangle {
             return Ok(false);
         }
-        if !self.owner.supports(scene.sample_count) {
-            self.gpu = None;
+        if !self.admits(scene, target)? {
             return Ok(false);
         }
-        let Some(gpu) = self.gpu.as_mut() else {
-            return Ok(false);
-        };
-        let texture = target.colour.texture();
-        let extent = texture.size();
-        let size = [extent.width, extent.height];
-        let depth = target.depth.texture();
-        let depth_extent = depth.size();
-        let compatible = gpu.supports_target(size)
-            && texture.format() == COLOUR_FORMAT
-            && texture.sample_count() == scene.sample_count
-            && texture.dimension() == wgpu::TextureDimension::D2
-            && extent.depth_or_array_layers == 1
-            && texture.usage().contains(
-                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            )
-            && depth.format() == DEPTH_FORMAT
-            && depth.sample_count() == scene.sample_count
-            && depth_extent == extent
-            && depth.dimension() == wgpu::TextureDimension::D2
-            && depth
-                .usage()
-                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT);
-        if !compatible {
-            if !self.warned_target {
-                eprintln!(
-                    "ORDEREDALPHA legacy target: incompatible attachments or accumulator exceeds device limits"
-                );
-                self.warned_target = true;
-            }
-            return Ok(false);
-        }
-        validate_target_region(target, size)?;
+        let size = target_size(target);
+        let gpu = self.gpu.as_mut().expect("admitted engine");
         let mut units = plan(scene, state, target, ranges, size)?;
         if !units.iter().any(|unit| matches!(unit, Unit::Alpha(_))) {
             return Ok(false);
@@ -277,9 +250,130 @@ impl OrderedAlpha {
         Ok(true)
     }
 
-    #[cfg(test)]
-    pub(super) fn test_receipt(&self) -> TestReceipt {
-        self.test_receipt
+    /// Whether this engine may draw on `target`: owner, engine and
+    /// attachments qualify. Validates the target region when they do.
+    fn admits(&mut self, scene: &ScenePass, target: &SceneColourTarget<'_>) -> io::Result<bool> {
+        if !self.owner.supports(scene.sample_count) {
+            self.gpu = None;
+            return Ok(false);
+        }
+        let Some(gpu) = self.gpu.as_ref() else {
+            return Ok(false);
+        };
+        let texture = target.colour.texture();
+        let extent = texture.size();
+        let size = target_size(target);
+        let depth = target.depth.texture();
+        let depth_extent = depth.size();
+        let compatible = gpu.supports_target(size)
+            && texture.format() == COLOUR_FORMAT
+            && texture.sample_count() == scene.sample_count
+            && texture.dimension() == wgpu::TextureDimension::D2
+            && extent.depth_or_array_layers == 1
+            && texture.usage().contains(
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            )
+            && depth.format() == DEPTH_FORMAT
+            && depth.sample_count() == scene.sample_count
+            && depth_extent == extent
+            && depth.dimension() == wgpu::TextureDimension::D2
+            && depth
+                .usage()
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT);
+        if !compatible {
+            if !self.warned_target {
+                eprintln!(
+                    "ORDEREDALPHA legacy target: incompatible attachments or accumulator exceeds device limits"
+                );
+                self.warned_target = true;
+            }
+            return Ok(false);
+        }
+        validate_target_region(target, size)?;
+        Ok(true)
+    }
+
+    /// The engine for class110 projected shadows on `target`, with their
+    /// collectors built from `transform`; `None` keeps them on the layered
+    /// feedback path. A collector failure affects only projected shadows.
+    pub(super) fn projected(
+        &mut self,
+        scene: &ScenePass,
+        target: &SceneColourTarget<'_>,
+        transform: impl FnOnce(String) -> io::Result<String>,
+    ) -> io::Result<Option<&gpu::Gpu>> {
+        #[cfg(test)]
+        if scene.feedback_reference_per_triangle {
+            return Ok(None);
+        }
+        if self.projected_failed || !self.admits(scene, target)? {
+            return Ok(None);
+        }
+        let gpu = self.gpu.as_mut().expect("admitted engine");
+        let device = gpu.device().clone();
+        let built = super::ordered_alpha_admission::scoped_attempt(&device, || {
+            gpu.ensure_projected(transform)
+                .map_err(|error| error.to_string())
+        });
+        if let Err(error) = built {
+            self.projected_failed = true;
+            eprintln!("ORDEREDALPHA projected shadows layered: collector creation failed: {error}");
+            return Ok(None);
+        }
+        Ok(self.gpu.as_ref())
+    }
+
+    /// Prepare every projected span before any is encoded. `None` returns
+    /// them all to the layered path with nothing yet written, as `encode`
+    /// does for its whole call.
+    pub(super) fn prepare_projected(
+        &mut self,
+        colour: &wgpu::TextureView,
+        spans: &[(Vec<gpu::BatchPlan>, Vec<Vec<[[f32; 4]; 4]>>)],
+    ) -> Option<Vec<gpu::PreparedSpan>> {
+        let gpu = self.gpu.as_mut()?;
+        let device = gpu.device().clone();
+        let prepared = super::ordered_alpha_admission::scoped_attempt(&device, || {
+            spans
+                .iter()
+                .map(|(plans, rows)| gpu.prepare_projected(colour, plans, rows))
+                .collect::<io::Result<Vec<_>>>()
+                .map_err(|error| error.to_string())
+        });
+        match prepared {
+            Ok(prepared) => Some(prepared),
+            Err(error) => {
+                self.gpu = None;
+                self.owner.revoke();
+                eprintln!("ORDEREDALPHA legacy: optional resource preparation failed: {error}");
+                None
+            }
+        }
+    }
+
+    pub(super) fn gpu(&self) -> Option<&gpu::Gpu> {
+        self.gpu.as_ref()
+    }
+
+    /// Account one encoded projected span.
+    pub(super) fn projected_span(&mut self, batches: &[gpu::BatchPlan], triangles: usize) {
+        #[cfg(test)]
+        {
+            self.test_receipt.projected_spans += 1;
+            self.test_receipt.projected_triangles += triangles;
+        }
+        if self.probe {
+            self.spans += 1;
+            self.batches += batches.len();
+            self.triangles += triangles;
+            self.max_source_bytes = self.max_source_bytes.max(
+                batches
+                    .iter()
+                    .map(|batch| batch.source_bytes)
+                    .max()
+                    .unwrap_or(0),
+            );
+        }
     }
 
     pub(super) fn finish_picture(&mut self) {
@@ -296,6 +390,11 @@ impl OrderedAlpha {
         self.triangles = 0;
         self.max_source_bytes = 0;
     }
+}
+
+fn target_size(target: &SceneColourTarget<'_>) -> [u32; 2] {
+    let extent = target.colour.texture().size();
+    [extent.width, extent.height]
 }
 
 fn validate_target_region(target: &SceneColourTarget<'_>, size: [u32; 2]) -> io::Result<()> {

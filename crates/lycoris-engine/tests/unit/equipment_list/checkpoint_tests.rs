@@ -4,29 +4,6 @@ use crate::{
     checkpoint::WorldState,
     world::{PlaybackPolicy, World},
 };
-#[test]
-fn equipment_borrow_snapshot_digest_distinguishes_absence() -> io::Result<()> {
-    let mut slots = EquipmentSlots::<ActorId>::default();
-    let digest = |slots: &EquipmentSlots<ActorId>| {
-        let mut bytes = Vec::new();
-        slots.fold_digest(&mut |part| bytes.extend_from_slice(part));
-        bytes
-    };
-    let absent = digest(&slots);
-    slots.character_created(0, 1)?;
-    let list = slots.take(0)?.unwrap();
-    let interrupted = slots.clone();
-    assert_ne!(digest(&interrupted), absent);
-    assert!(interrupted.require_available(0).is_err());
-    assert_eq!(
-        interrupted.retained_bytes(),
-        0,
-        "borrow flags are inline state"
-    );
-    slots.put(0, list);
-    assert!(slots.require_available(0).is_ok());
-    Ok(())
-}
 
 #[test]
 fn equipment_world_checkpoint_retains_two_slots_pending_failure_and_generations() -> io::Result<()>

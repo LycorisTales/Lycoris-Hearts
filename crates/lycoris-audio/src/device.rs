@@ -140,6 +140,9 @@ pub struct DeviceStats {
     /// Last generation whose predicted drain was confirmed by wait_for_drain.
     pub drained_generation: AtomicU64,
     pub completion_silence_frames: AtomicU64,
+    /// Frames rendered for one transport generation: its low 16 bits in the
+    /// top 16, the count in the low 48. Written by the callback alone.
+    generation_frames: AtomicU64,
     pub timestamp_observations: AtomicU64,
     pub playback_delay_micros: AtomicU64,
     pub invalid_timestamps: AtomicU64,
@@ -155,6 +158,8 @@ pub struct DeviceStats {
     drain_fence: DrainFence,
 }
 
+const GENERATION_FRAMES_MASK: u64 = (1 << 48) - 1;
+
 impl DeviceStats {
     /// Stats with room for `capacity` per-callback timestamp observations. The
     /// log is allocated here, off the callback, and never grows.
@@ -168,6 +173,18 @@ impl DeviceStats {
     /// The recorded observations, oldest first.
     pub fn timestamp_samples(&self) -> Vec<TimestampSample> {
         self.timestamps.snapshot()
+    }
+
+    /// Frames the callback has rendered for `generation`; zero before its
+    /// first render. A queue invalidated in place keeps one device, so the
+    /// session counts its position from these, not from every generation.
+    pub fn generation_rendered(&self, generation: Generation) -> u64 {
+        let packed = self.generation_frames.load(Ordering::Acquire);
+        if packed >> 48 == generation.value() & 0xFFFF {
+            packed & GENERATION_FRAMES_MASK
+        } else {
+            0
+        }
     }
 
     /// What the error callback last reported, if anything.
@@ -905,6 +922,17 @@ fn fill_with_completion<T: DeviceSample>(
             target[0] = T::from_pcm(frame[0]);
             target[1] = T::from_pcm(frame[1]);
         }
+        let tag = report.generation.value() & 0xFFFF;
+        let packed = stats.generation_frames.load(Ordering::Relaxed);
+        let before = if packed >> 48 == tag {
+            packed & GENERATION_FRAMES_MASK
+        } else {
+            0
+        };
+        stats.generation_frames.store(
+            (tag << 48) | (before + report.rendered_frames as u64),
+            Ordering::Release,
+        );
         stats
             .rendered_frames
             .fetch_add(report.rendered_frames as u64, Ordering::Relaxed);

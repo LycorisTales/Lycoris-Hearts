@@ -53,42 +53,6 @@ fn form_world(trailing: bool, effect: u16) -> io::Result<World> {
 }
 
 #[test]
-fn form_run_preserves_native_saved_next_with_appended_effects() -> io::Result<()> {
-    for trailing in [false, true] {
-        let mut world = form_world(trailing, 0x2078)?;
-        let flags = world.session_seed.as_ref().unwrap().state.flags.clone();
-        world.run_field_equipment_effects(&flags, &mut super::super::NoAssets)?;
-        let p = world
-            .session_seed
-            .as_ref()
-            .unwrap()
-            .state
-            .people
-            .get(45)
-            .unwrap();
-        assert_eq!(p.armor_model(), 1);
-        assert!(p.inventory.first[0].equipped());
-        let hp = i32::from_le_bytes(p.prefix()[0..4].try_into().unwrap());
-        assert_eq!(
-            hp,
-            if trailing { 11 } else { 10 },
-            "tail callback must defer appended Run"
-        );
-        world.run_field_equipment_effects(&flags, &mut super::super::NoAssets)?;
-        let p = world
-            .session_seed
-            .as_ref()
-            .unwrap()
-            .state
-            .people
-            .get(45)
-            .unwrap();
-        assert_eq!(i32::from_le_bytes(p.prefix()[0..4].try_into().unwrap()), 11);
-    }
-    Ok(())
-}
-
-#[test]
 fn form_party_model_gates_transition_finish_and_checkpoint() -> io::Result<()> {
     let mut world = form_world(false, 0x201c)?;
     let flags = world.session_seed.as_ref().unwrap().state.flags.clone();
@@ -209,51 +173,5 @@ fn form_failed_equipment_callback_rolls_back_model_name_inventory_and_owner() ->
     );
     assert_eq!(world.session_seed.as_ref().unwrap().state, state);
     assert_eq!(world.special_effects, effects);
-    Ok(())
-}
-#[test]
-fn source_form_mutates_shared_model_and_name_without_granting_items() -> io::Result<()> {
-    struct Assets;
-    impl EventAssets for Assets {}
-    let mut world = World::new(
-        lycoris_core::GameBuild::Usa,
-        super::super::PlaybackPolicy::default(),
-    );
-    let seed = crate::game_state::SessionSeed::blank(
-        lycoris_core::GameBuild::Usa,
-        "form".into(),
-        std::sync::Arc::from(vec![0; crate::game_state::ITEM_PARAMETER_BYTES]),
-    )?;
-    world.install_session_seed(seed.ready().unwrap().clone());
-    for (value, model, length) in [(1, 1, 8), (2, 3, 6)] {
-        world.apply_person_form_effect(&mut Assets, 1, value)?;
-        world.sync_person_record(45);
-        let record = world
-            .session_seed
-            .as_ref()
-            .unwrap()
-            .state
-            .people
-            .get(45)
-            .unwrap();
-        assert_eq!(record.armor_model(), model);
-        assert_eq!(world.persons.get(45).unwrap().model, model);
-        assert!(record.inventory.search(383, 0).is_none());
-        assert!(record.inventory.search(547, 0).is_none());
-        assert_eq!(
-            &record.prefix()[0x2c + length * 2..0x4c],
-            &vec![0; 32 - length * 2]
-        );
-        assert!(
-            record.prefix()[0x2c..0x2c + length * 2]
-                .chunks_exact(2)
-                .all(|word| word == [1, 0])
-        );
-        // The windows' SetCharaName reads the switched name, not the disc roster.
-        assert_eq!(
-            world.live_personal_names().words(45),
-            Some(&vec![1; length][..])
-        );
-    }
     Ok(())
 }

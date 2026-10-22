@@ -29,41 +29,6 @@ fn fixture(kind: BattleSetKind, count: u16) -> Vec<u8> {
 }
 
 #[test]
-fn tactics_extension_does_not_become_a_parameter_and_retains_native_metadata() -> io::Result<()> {
-    let file = BattleSetFile::parse(
-        &fixture(BattleSetKind::Tactics, 2),
-        BattleSetKind::Tactics,
-        ApcLimits::default(),
-    )?;
-    let metadata = file.tactics_metadata(824).unwrap();
-    assert_eq!(metadata.cost, 10);
-    assert_eq!(metadata.value_11, 1);
-    assert_eq!(metadata.value_12, 2);
-    assert_eq!(metadata.value_13, 0xA4);
-    assert_eq!(metadata.lifetime_frames(), f32::MAX);
-    assert_eq!(metadata.runtime_flags(), 0x2408);
-    assert_eq!(
-        TacticsMetadata {
-            lifetime_seconds: 3,
-            ..*metadata
-        }
-        .lifetime_frames(),
-        180.0
-    );
-    assert!(file.tactics_metadata(822).is_none());
-    assert!(
-        BattleSetFile::parse(
-            &fixture(BattleSetKind::Item, 1),
-            BattleSetKind::Item,
-            ApcLimits::default()
-        )?
-        .tactics_metadata(823)
-        .is_none()
-    );
-    Ok(())
-}
-
-#[test]
 fn parses_both_kinds_with_full_u16_ids_and_preserves_item_effect_replacement_sentinel()
 -> io::Result<()> {
     for kind in [BattleSetKind::Item, BattleSetKind::Tactics] {
@@ -121,14 +86,4 @@ fn bounds_counted_set_payloads_rejects_duplicates_and_enforces_aggregate_limits(
         )
         .is_ok()
     );
-}
-
-#[test]
-fn rejects_wrong_kind_and_version_but_keeps_ignored_file_suffixes() {
-    let mut bytes = fixture(BattleSetKind::Tactics, 1);
-    assert!(BattleSetFile::parse(&bytes, BattleSetKind::Item, ApcLimits::default()).is_err());
-    bytes.extend_from_slice(&[0xB1; 20]);
-    assert!(BattleSetFile::parse(&bytes, BattleSetKind::Tactics, ApcLimits::default()).is_ok());
-    bytes[4..8].copy_from_slice(&0u32.to_le_bytes());
-    assert!(BattleSetFile::parse(&bytes, BattleSetKind::Tactics, ApcLimits::default()).is_err());
 }

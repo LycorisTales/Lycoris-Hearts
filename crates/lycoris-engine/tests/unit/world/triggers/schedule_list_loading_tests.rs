@@ -36,11 +36,3 @@ fn resident_schedule_lists_settle_bit_ten_in_strict_mode() {
     assert_eq!(history.policy_settled_bits, 0);
     assert_eq!(history.settled_tick, Some(19));
 }
-
-#[test]
-fn absent_schedule_assets_keep_the_strict_refusal() {
-    let mut world = strict_world();
-    assert!(world.persons.assets.is_none());
-    assert_eq!(loading_mask(&mut world, &mut wait()), 0x0400);
-    assert!(world.accuracy_fault.is_some());
-}

@@ -93,7 +93,7 @@ impl CampDynamicPage {
             faces: FaceIcons::load(source)?,
             skills: CampSkillMessages::load(source, build)?,
             thresholds: load_experience_thresholds(source)?,
-            queer_icons: QueerIcons::load(source)?,
+            queer_icons: QueerIcons::builtin(),
         })
     }
 
@@ -120,63 +120,9 @@ impl CampDynamicPage {
 pub(crate) struct QueerIcons(Vec<(u32, [u16; 2], u32)>);
 
 impl QueerIcons {
-    pub(crate) fn load(source: &dyn AssetSource) -> io::Result<Self> {
-        const LIMIT: usize = 16 * 1024 * 1024;
-        const BASE: u32 = 0x1a2380;
-        const TABLE: u32 = 0x351510;
-        let invalid =
-            |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_owned());
-        let size = source.size(DiskIndex(2))?;
-        if size > LIMIT as u64 {
-            return Err(invalid("camp resident overlay read budget exceeded"));
-        }
-        let bytes = source.read_range(DiskIndex(2), 0, size)?;
-        let decoded;
-        let overlay = if matches!(bytes.get(..3), Some(b"SLZ" | b"SLE")) {
-            let mut blocks = lycoris_formats::slz::decode_chain(&bytes, LIMIT, 1)?;
-            if blocks.len() != 1 {
-                return Err(invalid("camp resident overlay is not a single block"));
-            }
-            decoded = blocks.remove(0);
-            &decoded[..]
-        } else {
-            &bytes[..]
-        };
-        let word = |offset: usize| -> io::Result<u32> {
-            overlay
-                .get(offset..offset + 4)
-                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                .ok_or_else(|| invalid("camp resident overlay header truncated"))
-        };
-        if word(0)? != 0 || word(4)? != 1 || word(8)? != BASE {
-            return Err(invalid(
-                "camp resident overlay is not the qualified USA layout",
-            ));
-        }
-        let text_end = 0x40usize.saturating_add(word(12)? as usize);
-        let data_end = text_end.saturating_add(word(16)? as usize);
-        let start = (TABLE - BASE) as usize;
-        if start < text_end || start + 0x84 > data_end || data_end > overlay.len() {
-            return Err(invalid(
-                "camp QUEERICONINFO lies outside native data segment",
-            ));
-        }
-        let mut rows = Vec::new();
-        for record in overlay[start..start + 0x84].chunks_exact(12) {
-            let state = u32::from_le_bytes([record[0], record[1], record[2], record[3]]);
-            if state == u32::MAX {
-                break;
-            }
-            rows.push((
-                state,
-                [
-                    u16::from_le_bytes([record[4], record[5]]),
-                    u16::from_le_bytes([record[6], record[7]]),
-                ],
-                u32::from_le_bytes([record[8], record[9], record[10], record[11]]),
-            ));
-        }
-        Ok(Self(rows))
+    /// The built-in rows before the terminator; USA and Japan share them.
+    pub(crate) fn builtin() -> Self {
+        Self(crate::embedded::QUEER_ICONS.to_vec())
     }
 
     fn find(&self, state: u8) -> Option<([u16; 2], u32)> {

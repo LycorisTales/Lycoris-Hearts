@@ -47,20 +47,12 @@ pub(crate) mod draw_tests;
 mod interpolation_tests;
 
 #[cfg(test)]
-#[path = "../tests/unit/scene_gs_blend_tests.rs"]
-mod gs_blend_tests;
-
-#[cfg(test)]
 #[path = "../tests/unit/scene_feedback_coverage_tests.rs"]
 mod feedback_coverage_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/scene_alpha_discard_tests.rs"]
 mod alpha_discard_tests;
-
-#[cfg(all(test, feature = "step2-debug"))]
-#[path = "../tests/unit/debug_free_camera/content_tests.rs"]
-mod debug_free_camera_content_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/scene_pass_bundle.rs"]
@@ -2083,6 +2075,11 @@ struct TriangleCoverage {
     // the selected main/SubCamera and the actual pass viewport. No hash.
     projection_rows: [[u32; 4]; 4],
     projection_viewport: [u32; 4],
+    /// Rows of any transform the shader applies before `projection_rows`:
+    /// a projected shadow's flatten matrix, zero for ordinary scene items.
+    /// Identical source positions share a raster position only under the
+    /// same rows, so the shared-edge proof requires them to be equal too.
+    source_rows: [[u32; 4]; 4],
 }
 
 impl TriangleCoverage {
@@ -2143,6 +2140,7 @@ impl TriangleCoverage {
     fn has_disjoint_shared_edge(self, other: Self) -> bool {
         if self.projection_rows != other.projection_rows
             || self.projection_viewport != other.projection_viewport
+            || self.source_rows != other.source_rows
         {
             return false;
         }
@@ -2277,6 +2275,7 @@ fn triangle_coverage(
         corners,
         projection_rows: clip_rows.map(|row| row.map(f32::to_bits)),
         projection_viewport: frame.viewport,
+        source_rows: [[0; 4]; 4],
     })
 }
 
@@ -2403,8 +2402,6 @@ pub struct ScenePass {
     bundles: RefCell<bundle::BundleCache>,
     #[cfg(test)]
     bundle_reference: Cell<bool>,
-    #[cfg(test)]
-    reference_encoding: Cell<bool>,
     /// Independent research pixel oracle: one full-target snapshot per
     /// triangle, without the optimized path's coverage or alpha proofs.
     #[cfg(test)]
@@ -3208,8 +3205,6 @@ impl ScenePass {
             bundles: RefCell::new(bundle::BundleCache::default()),
             #[cfg(test)]
             bundle_reference: Cell::new(true),
-            #[cfg(test)]
-            reference_encoding: Cell::new(true),
             #[cfg(test)]
             feedback_reference_per_triangle: std::env::var_os("LYCORIS_RESEARCH_FEEDBACK_BASELINE")
                 .is_some_and(|value| value == "1"),
@@ -5264,37 +5259,6 @@ impl ScenePass {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub fn encode_bustup(&self, pass: &mut wgpu::RenderPass<'_>, slot: u8) -> io::Result<()> {
-        let state = self.bustup_clip[usize::from(slot)].borrow();
-        self.encode_draws(
-            pass,
-            &state.draws,
-            &self.bustup_camera_bind[usize::from(slot)],
-            false,
-            None,
-        )
-    }
-
-    /// Record the colour pass for one span of the prepared submission order.
-    /// [`Self::prepare`] must have run for this camera first.
-    #[cfg(test)]
-    pub fn encode_span(&self, pass: &mut wgpu::RenderPass<'_>, span: SceneSpan) -> io::Result<()> {
-        #[cfg(test)]
-        if self.list.items.iter().any(|item| item.screen_locked) {
-            return self.encode_span_reference(pass, span);
-        }
-        #[cfg(test)]
-        if !self.reference_encoding.get() {
-            return self.encode_span_coalesced_candidate(pass, span);
-        }
-        #[cfg(test)]
-        if self.bundles.borrow().encode(self, pass, span) {
-            return Ok(());
-        }
-        self.encode_span_reference(pass, span)
-    }
-
     pub(crate) fn bundle_stats(&self) -> BundleStats {
         #[cfg(test)]
         {
@@ -5603,85 +5567,6 @@ impl ScenePass {
             }
         }
         Ok(ranges)
-    }
-
-    /// Encode one unit returned by [`Self::ordered_pass_ranges`].
-    #[cfg(test)]
-    pub(crate) fn encode_pass_range(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        range: &ScenePassRange,
-    ) -> io::Result<()> {
-        let started = self.pass_probe.as_ref().map(|_| Instant::now());
-        let result = (|| {
-            let Some(indices) = &range.indices else {
-                return self.encode_range(pass, range.submissions.clone());
-            };
-            if range.submissions.end != range.submissions.start.saturating_add(1) {
-                return Err(other("triangle pass does not name one submission"));
-            }
-            let state = self.clip.borrow();
-            let &(item, start, count) = state
-                .draws
-                .get(range.submissions.start)
-                .ok_or_else(|| other("triangle pass submission is outside the prepared order"))?;
-            let end = start
-                .checked_add(count)
-                .ok_or_else(|| other("submission index range overflow"))?;
-            let triangle_count = indices.end.checked_sub(indices.start);
-            let triangle_offset = indices.start.checked_sub(start);
-            if triangle_count.is_none_or(|count| count == 0 || count % 3 != 0)
-                || triangle_offset.is_none_or(|offset| offset % 3 != 0)
-                || indices.end > end
-            {
-                return Err(other("triangle pass is outside its prepared submission"));
-            }
-            let count = triangle_count.ok_or_else(|| other("triangle pass range underflow"))?;
-            self.encode_draws(
-                pass,
-                &[(item, indices.start, count)],
-                &self.camera_bind,
-                true,
-                None,
-            )
-        })();
-        if let (Some(started), Some(probe)) = (started, &self.pass_probe) {
-            let mut probe = probe.borrow_mut();
-            probe.encode_calls = probe.encode_calls.saturating_add(1);
-            probe.encode += started.elapsed();
-        }
-        result
-    }
-
-    /// Original per-item encoding, retained as the production path.
-    #[cfg(test)]
-    fn encode_span_reference(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        span: SceneSpan,
-    ) -> io::Result<()> {
-        let range = {
-            let state = self.clip.borrow();
-            span.range(state.draws.len(), state.resolve_at)
-        };
-        self.encode_range(pass, range)
-    }
-
-    /// Manager0x00205E34 inserts the shared source capture immediately before
-    /// bucket8. Explicit ranges let the frame owner interleave filter objects
-    /// with ordinary objects without changing their creation order.
-    #[cfg(test)]
-    pub(crate) fn encode_range(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        range: std::ops::Range<usize>,
-    ) -> io::Result<()> {
-        let state = self.clip.borrow();
-        let draws = state
-            .draws
-            .get(range)
-            .ok_or_else(|| other("submission span is outside the prepared order"))?;
-        self.encode_draws(pass, draws, &self.camera_bind, true, None)
     }
 
     /// One prepared order, recorded against one camera bind group.
@@ -7050,36 +6935,17 @@ struct ProjectedVertexAlpha {
     rate: [f32; 4],
     cap: bool,
     renderer: f32,
-    base: f32,
-    limit: Option<f32>,
 }
 
 impl ProjectedVertexAlpha {
     fn prepare(bindings: &materials::LightBindings, rate: [f32; 4], cap: bool) -> io::Result<Self> {
-        let base = lycoris_render::lighting::base_colour(rate, bindings.manager_340)?[3];
+        // The base colour is still validated: an unusable manager refuses here.
+        lycoris_render::lighting::base_colour(rate, bindings.manager_340)?;
         Ok(Self {
             rate,
             cap,
             renderer: rate[3],
-            base,
-            // SetPersistenceAll always clears class110's FBA bit. PrepareLight
-            // reads the live global; its cap follows the projected rate product.
-            limit: (cap || bindings.limit_alpha)
-                .then_some(lycoris_render::lighting::PREPARED_ALPHA_LIMIT),
         })
-    }
-
-    #[cfg(test)]
-    fn byte(self, stored: u8, projected: f32) -> io::Result<u8> {
-        let mut rate = self.base * projected;
-        if let Some(limit) = self.limit {
-            rate = rate.min(limit);
-        }
-        let alpha = f32::from(stored) * rate;
-        if alpha.is_nan() {
-            return Err(other("nonfinite projected vertex alpha"));
-        }
-        Ok(alpha.clamp(0.0, 255.0).trunc() as u8)
     }
 }
 

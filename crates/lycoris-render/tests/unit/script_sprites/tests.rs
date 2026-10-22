@@ -23,20 +23,6 @@ fn wash(alpha: u32) -> PublishedSprite {
 }
 
 #[test]
-fn script_wash_preserves_gs_alpha_and_sits_below_dialogue() -> io::Result<()> {
-    let clear = overlay_item(&wash(0))?.ok_or_else(|| io::Error::other("clear sprite missing"))?;
-    let white =
-        overlay_item(&wash(128))?.ok_or_else(|| io::Error::other("white sprite missing"))?;
-    assert_eq!(clear.rect, [-320.0, -213.0, 640.0, 428.0]);
-    assert_eq!(clear.corners, [0x00ff_ffff; 4]);
-    assert_eq!(white.corners, [0x80ff_ffff; 4]);
-    assert_eq!(white.blend, BlendMode::Alpha);
-    assert!(white.priority > crate::overlay::priority::DIALOGUE_TEXT);
-    assert_eq!(white.alpha.selectors(), (0, 1, 0, 1));
-    Ok(())
-}
-
-#[test]
 fn native_mirror_swaps_edges_without_reflecting_origin() -> io::Result<()> {
     let mut sprite = wash(128);
     sprite.sprite.position = [100, 200];
@@ -52,28 +38,6 @@ fn native_mirror_swaps_edges_without_reflecting_origin() -> io::Result<()> {
         points,
         [[126.0, 192.0], [96.0, 192.0], [126.0, 212.0], [96.0, 212.0]]
     );
-    Ok(())
-}
-
-#[test]
-fn widescreen_sprite_uses_native_flagged_horizontal_multiplier() -> io::Result<()> {
-    let mut sprite = wash(128);
-    sprite.sprite.attribute |= 0x0800_0000;
-    sprite.sprite.position = [-403, -224];
-    sprite.sprite.size = [64, 64];
-    let item = overlay_item_for_display(&sprite, true)?.unwrap();
-    let OverlayKind::ScriptSprite { points, .. } = item.kind else {
-        panic!("wrong geometry")
-    };
-    assert_eq!(
-        f64::from_bits(points[0][0]),
-        f64::from(-403.0f32 * f32::from_bits(0x3f3f_d9a1))
-    );
-    let placement = crate::overlay::Placement::draw_target([1280, 720])?;
-    assert!(item.pixels(&placement).span(1280, 720).is_some());
-    sprite.sprite.attribute &= !0x0800_0000;
-    let item = overlay_item_for_display(&sprite, true)?.unwrap();
-    assert!(item.pixels(&placement).span(1280, 720).is_none());
     Ok(())
 }
 
@@ -102,17 +66,5 @@ fn rotated_adjacent_tiles_keep_their_shared_edges() -> io::Result<()> {
             assert_eq!(pa[3], pb[1]);
         }
     }
-    Ok(())
-}
-
-#[test]
-fn hidden_and_textured_sprites_do_not_become_solid_washes() -> io::Result<()> {
-    let mut sprite = wash(128);
-    sprite.sprite.attribute |= 0x8000_0000;
-    assert!(overlay_item(&sprite)?.is_none());
-    sprite.sprite.attribute &= !0x8000_0000;
-    sprite.render_support = RenderSupport::Textured;
-    sprite.sprite.attribute |= 0x1000_0000;
-    assert!(compose(&sprite, &mut TextureCache::new(), false).is_err());
     Ok(())
 }

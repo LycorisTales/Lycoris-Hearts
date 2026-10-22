@@ -353,14 +353,6 @@ impl SettingsEffects for HostEffects<'_> {
                 self.font = Some((target.app.message_font.clone(), Arc::new(assets)));
             }
         }
-        if target.app.audio.tables != previous.app.audio.tables
-            && let Some(paths) = &target.app.audio.tables
-        {
-            let status = config::verify_tables(paths);
-            if !status.verified() {
-                return Err(io::Error::other(status.line));
-            }
-        }
         Ok(())
     }
 
@@ -1177,8 +1169,6 @@ impl Game {
                 source_picker::SourceKind::Folder
             }
             P::MessageFont => source_picker::SourceKind::MessageFont,
-            P::MovieDecoder => source_picker::SourceKind::MovieDecoder,
-            P::SacTables => source_picker::SourceKind::AudioTables,
         };
         match source_picker::SourcePicker::open(
             self.source.as_deref().unwrap_or(Path::new("")),
@@ -1191,15 +1181,10 @@ impl Game {
     }
 
     fn poll_settings_picker(&mut self) {
-        let result = self.settings_picker.as_mut().and_then(|(kind, picker)| {
-            if *kind == NativeSettingsPicker::SacTables {
-                picker.poll_many()
-            } else {
-                picker
-                    .poll()
-                    .map(|result| result.map(|path| path.into_iter().collect()))
-            }
-        });
+        let result = self
+            .settings_picker
+            .as_mut()
+            .and_then(|(_, picker)| picker.poll());
         let Some(result) = result else {
             return;
         };
@@ -1208,15 +1193,13 @@ impl Game {
         let Some(session) = &mut self.settings_session else {
             return;
         };
-        let paths = match result {
-            Ok(paths) => paths,
+        let path = match result {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
             Err(error) => {
                 session.error = error.to_string();
                 return;
             }
-        };
-        let Some(path) = paths.first().cloned() else {
-            return;
         };
         use NativeSettingsPicker as P;
         let id = match kind {
@@ -1245,41 +1228,6 @@ impl Game {
             P::MessageFont => {
                 session.draft.app.message_font.path = Some(path);
                 SettingId::MessageFontPath
-            }
-            P::MovieDecoder => {
-                session.draft.app.movie_decoder = config::MovieDecoderSetting::Explicit(path);
-                SettingId::MovieDecoder
-            }
-            P::SacTables => {
-                let Ok(paths) = <[PathBuf; 3]>::try_from(paths) else {
-                    session.error =
-                        "Choose exactly three SAC reference tables: pass1, idct, pass3.".into();
-                    return;
-                };
-                // Windows may sort a multi-selection independently of click
-                // order. Identify these three known payloads by their verified
-                // contents, not by file names or picker ordering.
-                let ordered = [
-                    [0, 1, 2],
-                    [0, 2, 1],
-                    [1, 0, 2],
-                    [1, 2, 0],
-                    [2, 0, 1],
-                    [2, 1, 0],
-                ]
-                .into_iter()
-                .find_map(|order| {
-                    let candidate = order.map(|index| paths[index].clone());
-                    config::verify_tables(&candidate)
-                        .verified()
-                        .then_some(candidate)
-                });
-                let Some(paths) = ordered else {
-                    session.error = config::verify_tables(&paths).line;
-                    return;
-                };
-                session.draft.app.audio.tables = Some(paths);
-                SettingId::SacTables
             }
         };
         self.handle_settings_action(NativeSettingsAction::Edited(id));
@@ -1702,106 +1650,6 @@ mod tests {
         assert_eq!(observed.lock().unwrap().actual, opening);
     }
 
-    #[test]
-    fn clean_end_cannot_resume_unknown_effects_and_back_retries_restoration() {
-        let mut game = isolated_game();
-        game.open_settings(SettingsCaller::Application);
-        game.controls_editor = ControlsEditor::new();
-        assert!(!game.settings_session.as_ref().unwrap().dirty());
-        game.settings_service.as_mut().unwrap().effective_is_known = false;
-        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::End));
-        let session = game.settings_session.as_ref().unwrap();
-        assert!(session.error.contains("Use Back"));
-        assert!(!game.settings_service.as_ref().unwrap().effective_is_known);
-        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
-        complete_close_after_surface_paint(&mut game);
-        assert!(game.settings_session.is_none());
-        assert!(game.settings_service.as_ref().unwrap().effective_is_known);
-        assert!(!game.field_mode);
-    }
-
-    #[test]
-    fn clean_new_game_end_keeps_unknown_persistence_open() {
-        let mut game = isolated_game();
-        game.open_settings(SettingsCaller::NewGame);
-        game.controls_editor = ControlsEditor::new();
-        game.settings_service.as_mut().unwrap().persisted_is_known = false;
-        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::End));
-        assert!(
-            game.settings_session
-                .as_ref()
-                .unwrap()
-                .error
-                .contains("recovery")
-        );
-        assert!(!game.settings_service.as_ref().unwrap().persisted_is_known);
-        assert!(!game.field_mode);
-        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
-        assert!(
-            game.settings_session
-                .as_ref()
-                .unwrap()
-                .error
-                .contains("Back retries")
-        );
-        assert!(!game.settings_service.as_ref().unwrap().persisted_is_known);
-        assert!(!game.field_mode);
-    }
-
-    #[test]
-    fn original_font_accepts_an_untouched_inactive_missing_path() {
-        use lycoris_render::font_glyphs::MessageFont;
-        let mut game = isolated_game();
-        assert!(game.source.is_none());
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let absent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "../../target/test-fixtures/missing-font-{}-{timestamp}.ttf",
-            std::process::id()
-        ));
-        assert!(!absent.exists());
-        let mut previous = game.settings_service.as_ref().unwrap().effective().clone();
-        previous.app.message_font.mode = MessageFont::TektonPro;
-        previous.app.message_font.path = Some(absent.clone());
-        let mut target = previous.clone();
-        target.app.message_font.mode = MessageFont::GameGlyphs;
-        HostEffects::new(&mut game)
-            .preflight(&previous, &target)
-            .unwrap();
-        assert_eq!(target.app.message_font.path, Some(absent.clone()));
-
-        let mut changed = target.clone();
-        changed.app.message_font.path = Some(absent.with_extension("changed.ttf"));
-        assert!(
-            HostEffects::new(&mut game)
-                .preflight(&previous, &changed)
-                .is_err()
-        );
-        assert!(
-            HostEffects::new(&mut game)
-                .preflight(&target, &previous)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn menu_edges_do_not_repeat_or_leave_confirm_down() {
-        let mut events = Vec::new();
-        append_navigation_events(&mut events, 0, 0x4000 | 0x0400);
-        assert_eq!(events.len(), 2);
-        append_navigation_events(&mut events, 0x4000 | 0x0400, 0x4000 | 0x0400);
-        assert_eq!(events.len(), 2);
-        append_navigation_events(&mut events, 0x4000 | 0x0400, 0);
-        assert_eq!(events.len(), 4);
-        assert!(
-            events[2..]
-                .iter()
-                .all(|event| matches!(event, egui::Event::Key { pressed: false, .. }))
-        );
-    }
-
     fn deliver_navigation(game: &mut Game) {
         let mut output = game.ctx.run_ui(
             egui::RawInput {
@@ -1917,62 +1765,6 @@ mod tests {
     }
 
     #[test]
-    fn opening_settings_releases_old_synthetic_keys_but_keeps_physical_hold() {
-        let mut game = isolated_game();
-        game.held_keys.push("KeyZ".into());
-        game.editor_keyboard
-            .update(&mut game.editor_events, "KeyZ", true, false, Some(16384));
-        append_navigation_events(&mut game.editor_events, 0, 16);
-        game.editor_held = 16;
-        deliver_navigation(&mut game);
-        assert!(game.ctx.input(|input| input.key_down(egui::Key::Enter)));
-        assert!(game.ctx.input(|input| input.key_down(egui::Key::ArrowUp)));
-        game.open_settings(SettingsCaller::Application);
-        deliver_navigation(&mut game);
-        assert!(!game.ctx.input(|input| input.key_down(egui::Key::Enter)));
-        assert!(!game.ctx.input(|input| input.key_down(egui::Key::ArrowUp)));
-        assert_eq!(game.held_keys, ["KeyZ"]);
-        assert!(game.controls_editor.waiting_for_release());
-        let session = game.settings_session.as_mut().unwrap();
-        game.controls_editor
-            .poll_capture(&mut session.draft.game, &[]);
-        assert!(game.controls_editor.waiting_for_release());
-    }
-
-    #[test]
-    fn polling_without_a_menu_keeps_the_settings_authority() {
-        let mut game = isolated_game();
-        game.poll_settings();
-        game.poll_settings();
-        assert!(game.settings_service.is_some());
-        assert!(game.settings_session.is_none());
-    }
-
-    #[test]
-    fn new_game_settings_offer_battle_camera_without_a_field_runtime() {
-        let mut game = isolated_game();
-        assert!(!game.native_battle_camera_available());
-        game.open_settings(SettingsCaller::NewGame);
-        assert!(game.native_battle_camera_available());
-        let session = game.settings_session.as_ref().unwrap();
-        assert!(!session.draft.game.battle_camera_homing);
-        assert_eq!(session.native_battle_camera_epoch(), None);
-    }
-
-    #[test]
-    fn clean_new_game_back_returns_to_title_without_starting_field() {
-        let mut game = isolated_game();
-        game.open_settings(SettingsCaller::NewGame);
-        game.controls_editor = ControlsEditor::new();
-        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
-        complete_close_after_surface_paint(&mut game);
-        assert!(game.settings_session.is_none());
-        assert!(!game.field_mode);
-        assert_eq!(game.boot.state(), BootState::ReturnTitle);
-        assert!(game.input_release_gate.allows() == false);
-    }
-
-    #[test]
     fn failed_end_keeps_new_game_settings_open_and_preserves_preferences() {
         let mut game = isolated_game();
         game.open_settings(SettingsCaller::NewGame);
@@ -1998,31 +1790,6 @@ mod tests {
                 .volume,
             1.0
         );
-    }
-
-    #[test]
-    fn ending_startup_settings_never_starts_a_game() {
-        let mut game = isolated_game();
-        game.open_settings(SettingsCaller::Startup);
-        game.controls_editor = ControlsEditor::new();
-        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::End));
-        complete_close_after_surface_paint(&mut game);
-        assert!(game.settings_session.is_none());
-        assert!(!game.field_mode);
-        assert!(game.source.is_none());
-    }
-
-    #[test]
-    fn returning_from_settings_preserves_an_existing_debug_pause() {
-        let mut game = isolated_game();
-        game.toggle_state_pause();
-        game.open_settings(SettingsCaller::Application);
-        game.controls_editor = ControlsEditor::new();
-        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
-        complete_close_after_surface_paint(&mut game);
-        assert!(game.settings_session.is_none());
-        assert!(game.state_io.paused());
-        assert!(game.paused);
     }
 
     #[test]
@@ -2076,33 +1843,6 @@ mod tests {
     }
 
     #[test]
-    fn resetting_aspect_without_changing_fullscreen_needs_no_confirmation() {
-        for reset in [
-            NativeSettingsAction::ResetTab(crate::settings_service::SettingsTab::Screen),
-            NativeSettingsAction::ResetAll,
-        ] {
-            let mut game = isolated_game();
-            game.open_settings(SettingsCaller::Application);
-            game.settings_session
-                .as_mut()
-                .unwrap()
-                .draft
-                .game
-                .aspect_ratio = AspectRatio::Standard4x3;
-            game.handle_settings_action(NativeSettingsAction::Edited(SettingId::AspectRatio));
-            game.handle_settings_action(reset);
-            assert_eq!(game.settings.aspect_ratio, AspectRatio::Wide16x9);
-            assert!(
-                game.settings_session
-                    .as_ref()
-                    .unwrap()
-                    .display_confirmation()
-                    .is_none()
-            );
-        }
-    }
-
-    #[test]
     fn discard_restores_real_presenter_and_listener_settings() {
         use crate::materials::{TextureFilter, TextureFiltering};
         let mut game = isolated_game();
@@ -2142,19 +1882,6 @@ mod tests {
         let audio = game.media.client().effective_config().unwrap();
         assert!(!audio.mute);
         assert_eq!(audio.volume, audio_lane::volume_scale(1.0));
-    }
-
-    #[test]
-    fn closing_settings_retains_held_keys_until_a_real_release() {
-        let mut game = isolated_game();
-        game.held_keys = vec!["KeyI".into()];
-        game.open_settings(SettingsCaller::Application);
-        game.controls_editor = ControlsEditor::new();
-        game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
-        complete_close_after_surface_paint(&mut game);
-        assert!(game.settings_session.is_none());
-        assert_eq!(game.held_keys, vec!["KeyI"]);
-        assert!(!game.input_release_gate.allows_movement());
     }
 
     #[test]

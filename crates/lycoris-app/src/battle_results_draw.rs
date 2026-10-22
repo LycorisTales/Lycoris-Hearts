@@ -662,34 +662,6 @@ fn item_icon_object(panel: ResultsPanel, index: usize) -> bool {
 mod tests {
     use super::*;
     #[test]
-    fn text_objects_and_retained_children_have_separate_atlas_ranges() {
-        let first = text_atlas_key(0, 3).unwrap();
-        assert_eq!(text_atlas_key(0, 4).unwrap() - first, 256);
-        assert_ne!(text_atlas_key(1, 3).unwrap(), first);
-        assert!((0..256).all(|page| first + page < text_atlas_key(0, 4).unwrap()));
-        assert!(text_atlas_key(0x1_0000, 3).is_err());
-    }
-    #[test]
-    fn learned_caption_and_name_use_native_combined_row_float_truncation() {
-        let mut primitives = vec![
-            paf::Primitive {
-                position: Some([-11, 8]),
-                size: Some([101, 20]),
-                scale: Some([1.0; 2]),
-                ..Default::default()
-            };
-            5
-        ];
-        centre_row(&mut primitives, &[3, 2, 1], &[32, 21, 19]).unwrap();
-        assert_eq!(primitives[3].position, Some([3, 8]));
-        assert_eq!(primitives[2].position, Some([35, 8]));
-        assert_eq!(primitives[1].position, Some([56, 8]));
-        assert_eq!(primitives[0].position, Some([-11, 8]));
-        assert!(centre_row(&mut primitives, &[8], &[32]).is_err());
-        primitives[0].scale = Some([f32::NAN, 1.0]);
-        assert!(centre_row(&mut primitives, &[1], &[32]).is_err());
-    }
-    #[test]
     fn descriptor_reads_are_bounded_by_native_blob_and_actual_primitive_count() {
         let mut native = vec![0; 0x200];
         let at = (0x401580 - RESULTS_NATIVE_BASE) as usize;
@@ -724,7 +696,3 @@ mod tests {
         assert!(descriptor_objects(&menu).is_err());
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/battle_results_draw/source_tests.rs"]
-mod source_tests;

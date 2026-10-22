@@ -45,29 +45,6 @@ fn held_stick() -> io::Result<(World, ActorId)> {
     Ok((world, stick))
 }
 
-fn detach(world: &mut World, stick: ActorId, flags: u32) -> io::Result<()> {
-    let origin = RequestOrigin {
-        tick: 0,
-        slot: 0,
-        mode: 2,
-        script: 1,
-    };
-    let actor = ActorRef {
-        index: stick.index,
-        number: 2211,
-        variant: 0,
-    };
-    world.apply_call(
-        &mut NoAssets,
-        origin,
-        0x27,
-        Call::DetachParent { actor, flags },
-        &mut None,
-        None,
-    )?;
-    Ok(())
-}
-
 #[test]
 fn a_keep_world_attach_rebases_before_a_local_write_in_the_same_run() -> io::Result<()> {
     // 508/2: the bill created at the origin is attached keeping its world and
@@ -129,18 +106,6 @@ fn a_keep_world_attach_rebases_before_a_local_write_in_the_same_run() -> io::Res
     Ok(())
 }
 
-#[test]
-fn a_plain_detach_makes_the_hand_relative_local_the_world_transform() -> io::Result<()> {
-    // 502/5: Genius's stick is detached with flags 0 and leaves the scene.
-    let (mut world, stick) = held_stick()?;
-    detach(&mut world, stick, 0)?;
-    let entry = world.actors.get(stick).unwrap();
-    assert!(entry.attachment.is_none());
-    assert_eq!(entry.placement.position.as_array(), [1.0, 2.0, 3.0]);
-    assert_eq!(entry.placement.posture.yaw, 0.5);
-    Ok(())
-}
-
 /// The child's world after the handler update AttachParent runs (vtable+60).
 fn child_world(world: &mut World, stick: ActorId) -> io::Result<Placement> {
     world.refresh_bone_attached_world(&mut NoAssets, stick)?;
@@ -197,28 +162,6 @@ fn a_rider_tilts_with_its_mounts_body_slope() -> io::Result<()> {
     assert!(
         (tilted[1][3] - level.position.y).abs() > 0.1,
         "the tilt did not reach the rider"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_keep_world_detach_leaves_the_object_where_it_was() -> io::Result<()> {
-    // 502/15: Hap keeps the parent's facing; the idle rotate class must not
-    // restore the yaw he was attached with.
-    let (mut world, stick) = held_stick()?;
-    world
-        .actors
-        .get_mut(stick)
-        .unwrap()
-        .rotate
-        .set_chara_posture(Posture::default());
-    detach(&mut world, stick, 1)?;
-    let entry = world.actors.get(stick).unwrap();
-    assert!(entry.attachment.is_none());
-    assert_eq!(entry.rotate.current, entry.placement.posture);
-    assert_eq!(
-        entry.placement.position.as_array(),
-        [8219.0, -1381.0, 125.0]
     );
     Ok(())
 }

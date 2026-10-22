@@ -34,6 +34,7 @@ debug-ui = []
 lycoris-core.workspace = true
 lycoris-formats.workspace = true
 lycoris-movie.workspace = true
+lycoris-mpeg2.workspace = true
 lycoris-assets.workspace = true
 lycoris-engine.workspace = true
 lycoris-session-assets.workspace = true
@@ -48,9 +49,13 @@ raw-window-handle = "0.6.2"
 lycoris-input-windows = { path = "../lycoris-input-windows" }
 egui = "=0.36.1"
 egui-winit = "=0.36.1"
-egui-wgpu = { version = "=0.36.1", features = ["winit"] }
+# Only the two backends the game selects between (Direct3D 12, Vulkan); the
+# defaults would also build GLES, Metal and the web backends.
+egui-wgpu = { version = "=0.36.1", default-features = false, features = ["winit"] }
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"] }
 pollster = "0.4"
 png = "=0.18.1"
+zune-jpeg = "0.5.15"
 
 [lints]
 workspace = true

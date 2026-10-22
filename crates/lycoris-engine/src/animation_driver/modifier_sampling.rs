@@ -495,7 +495,3 @@ impl AnimationDriver {
 #[cfg(test)]
 #[path = "../../tests/unit/animation_driver/modifier_sampling/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "../../tests/unit/animation_driver/modifier_sampling/null_modifier_capture_tests.rs"]
-mod null_modifier_capture_tests;

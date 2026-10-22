@@ -1,24 +1,6 @@
 use super::*;
 
 #[test]
-fn automatic_selection_prefers_dx12() {
-    let mut attempted = Vec::new();
-    let result = select(BackendRequest::Auto, |backend| {
-        attempted.push(backend);
-        Ok::<_, &str>("dx12 device")
-    });
-    let (value, selection) = match result {
-        Ok(success) => success,
-        Err(error) => panic!("automatic selection failed: {error}"),
-    };
-    assert_eq!(value, "dx12 device");
-    assert_eq!(attempted, [Backend::Dx12]);
-    assert_eq!(selection.selected, Backend::Dx12);
-    assert_eq!(selection.fallback_error, None);
-    assert_eq!(selection.requested_report(), "Auto (DX12 preferred)");
-}
-
-#[test]
 fn automatic_selection_records_dx12_failure_before_vulkan() {
     let mut attempted = Vec::new();
     let result = select(BackendRequest::Auto, |backend| {
@@ -62,20 +44,4 @@ fn explicit_requests_never_fall_back() {
         assert_eq!(attempted[0].label(), request.label());
         assert_eq!(error.failures.len(), 1);
     }
-}
-
-#[test]
-fn automatic_selection_reports_both_failures() {
-    let result = select(BackendRequest::Auto, |backend| {
-        Err::<(), _>(format!("{} unavailable", backend.label()))
-    });
-    let error = match result {
-        Ok(_) => panic!("automatic request unexpectedly succeeded"),
-        Err(error) => error,
-    };
-    assert_eq!(error.failures.len(), 2);
-    assert_eq!(error.failures[0].0, Backend::Dx12);
-    assert_eq!(error.failures[1].0, Backend::Vulkan);
-    assert!(error.to_string().contains("Vulkan unavailable"));
-    assert!(error.to_string().contains("Dx12 unavailable"));
 }

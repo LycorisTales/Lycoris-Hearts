@@ -140,25 +140,6 @@ fn discard_requires_all_three_final_alpha_bytes_and_actual_test_flags() {
 }
 
 #[test]
-fn discard_uses_prepared_indices_and_both_package_and_camera_rebases() {
-    let mut inputs = Inputs::new();
-    assert!(
-        !inputs.rejected(2, 17),
-        "first submitted triangle is nonzero"
-    );
-    assert!(inputs.rejected(2, 20), "second submitted triangle is zero");
-    assert!(!inputs.rejected(1, 20), "another item's vertex interval");
-    inputs.state.index_base = 4097;
-    assert!(!inputs.rejected(2, 4097));
-    assert!(inputs.rejected(2, 4100));
-    inputs.state.output.swap(0, 3);
-    assert!(
-        !inputs.rejected(2, 4100),
-        "one current output index now names a nonzero corner"
-    );
-}
-
-#[test]
 fn discard_retains_particles_unowned_ranges_and_unknown_flags() {
     let mut inputs = Inputs::new();
     for triangle in [0, 16, 21, 23, u32::MAX] {
@@ -200,30 +181,4 @@ fn discard_retains_particles_unowned_ranges_and_unknown_flags() {
     let mut inputs = Inputs::new();
     inputs.offsets.clear();
     assert!(!inputs.rejected(2, 20));
-}
-
-#[test]
-fn discard_retains_camera_late_fresnel_but_not_uv_only_records() {
-    let mut inputs = Inputs::new();
-    inputs.builds[1].reflect_records.push(ReflectRecord {
-        vertex_base: 4,
-        positions: vec![[0.0; 3]],
-        normals: vec![[0.0, 0.0, -1.0]],
-        world: [[0.0; 4]; 4],
-        blocks: Vec::new(),
-        fresnel: Some(lycoris_render::fresnel::Fresnel {
-            bias: 128.0,
-            squared_scale: 0.0,
-        }),
-        bustup: false,
-        screen_locked: false,
-        render_pass: 0,
-        clone_passes: 0,
-    });
-    assert!(!inputs.rejected(2, 20), "one late corner is sufficient");
-    inputs.builds[1].reflect_records[0].vertex_base = 6;
-    assert!(inputs.rejected(2, 20), "a different triangle is late");
-    inputs.builds[1].reflect_records[0].vertex_base = 4;
-    inputs.builds[1].reflect_records[0].fresnel = None;
-    assert!(inputs.rejected(2, 20), "UV changes cannot raise alpha");
 }

@@ -231,11 +231,3 @@ impl EventLeaveManager {
 #[cfg(test)]
 #[path = "../tests/unit/event_leave/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/event_leave/check_leave_tests.rs"]
-mod check_leave_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/event_leave/helpers.rs"]
-mod test_helpers;

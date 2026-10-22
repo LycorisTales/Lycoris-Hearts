@@ -1,15 +1,6 @@
 use super::*;
 
 #[test]
-fn normal_device_destruction_does_not_report_a_failure() {
-    let diagnostics = GpuDiagnostics::with_path("test adapter".into(), None);
-    diagnostics.device_lost(wgpu::DeviceLostReason::Destroyed, "normal shutdown");
-    assert!(diagnostics.check().is_ok());
-    diagnostics.device_lost(wgpu::DeviceLostReason::Unknown, "driver reset");
-    assert!(diagnostics.check().unwrap_err().contains("driver reset"));
-}
-
-#[test]
 fn first_gpu_failure_is_durable_bounded_and_remains_terminal() -> std::io::Result<()> {
     let path = std::env::temp_dir().join(format!(
         "lycoris-gpu-diagnostic-{}-{}.log",

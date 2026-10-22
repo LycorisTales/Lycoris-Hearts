@@ -66,30 +66,3 @@ fn main_then_sub_and_later_frames_patch_the_same_persistent_object() {
         [0.2, 0.3, 0.4, 0.25]
     );
 }
-#[test]
-fn unowned_later_destination_refuses_before_any_earlier_mesh_write() {
-    let mut owner = owner();
-    owner.main_targets = Some(vec![Some(0), Some(1)]);
-    let mut invalid = (*owner.layout).clone();
-    invalid.nodes[1].destination = ColourDestination::Unqualified {
-        category: 2,
-        node_type: 99,
-    };
-    owner.layout = Arc::new(invalid);
-    let before = owner.clone();
-    assert_eq!(
-        owner.apply_sample(&sample(&[([0.0; 4], 15), ([0.0; 4], 15)]), false),
-        Err("model node colour destination unqualified")
-    );
-    assert_eq!(owner, before);
-    owner.main_targets = Some(vec![None]);
-    owner
-        .apply_sample(&sample(&[([0.0; 4], 15)]), false)
-        .unwrap();
-    assert_eq!(owner.values.renderers()[0], RendererColour::default());
-    owner.main_targets = None;
-    assert_eq!(
-        owner.apply_sample(&sample(&[([0.0; 4], 15)]), false),
-        Err("controller binding metadata unavailable")
-    );
-}

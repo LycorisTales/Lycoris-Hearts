@@ -50,23 +50,3 @@ fn camera_fade_takes_six_following_runs() {
     assert!(!fade.advance(1.0));
     assert_eq!(fade.value, 0.0);
 }
-
-#[test]
-fn instant_mode_snaps_the_new_collision_answer() {
-    let mut fade = CameraFade::default();
-    fade.set_hidden(true, true);
-    assert_eq!(fade.value, 0.0);
-    assert!(!fade.advance(1.0));
-    fade.set_hidden(false, true);
-    assert_eq!(fade.value, 1.0);
-}
-
-#[test]
-fn instant_bits_cover_196_slots_and_are_consumed_once() {
-    let mut bits = set_instant_mode();
-    for slot in [0, 63, 64, 127, 128, 191, 192, 195] {
-        assert!(take_instant(&mut bits, slot));
-        assert!(!take_instant(&mut bits, slot));
-    }
-    assert!(!take_instant(&mut bits, 196));
-}

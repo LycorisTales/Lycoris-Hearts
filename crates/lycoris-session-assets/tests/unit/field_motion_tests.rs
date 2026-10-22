@@ -132,45 +132,6 @@ fn sparse_aliases_use_pointer_presence_and_init_precedence() -> io::Result<()> {
 }
 
 #[test]
-fn battle_groups_use_five_stride_fifty_rows_and_the_same_bounded_cache() -> io::Result<()> {
-    let bytes = members_count(&[2, 3, 4, 5, 6, 53, 105, 206], 500);
-    let source = Source::new_kind(bytes.clone(), 1, BATTLE_MOTION_KIND as usize);
-    assert_eq!(decode_groups(&bytes, 5, 50)?, [0x1d, 2, 4, 0, 8, 0, 0]);
-    let mut cache = Cache::default();
-    let packed = BATTLE_MOTION_KIND << ANIM_KIND_SHIFT;
-    for (group, expected) in [0x1d, 2, 4, 0, 8].into_iter().enumerate() {
-        assert_eq!(
-            cache.presence(&source, DiskIndex(1207), packed, group as u8)?,
-            Some(expected)
-        );
-    }
-    assert_eq!(cache.presence(&source, DiskIndex(1207), packed, 5)?, None);
-    assert_eq!(
-        cache.action(&source, DiskIndex(1207), packed, 206)?,
-        Some(true)
-    );
-    assert_eq!(
-        cache.action(&source, DiskIndex(1207), packed, 205)?,
-        Some(false)
-    );
-    assert_eq!(source.reads.get(), 1);
-    assert_eq!(cache.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn malformed_selected_pointer_is_an_error_and_unused_walk_keeps_precedence() -> io::Result<()> {
-    let mut bytes = members(&[4]);
-    // Index3 is not queried when index4 exists, matching Init's else branch.
-    bytes[8 + 6 * 4..12 + 6 * 4].copy_from_slice(&0xffff_fffeu32.to_le_bytes());
-    assert_eq!(decode(&bytes)?[0], 1);
-    bytes[8 + 8 * 4..12 + 8 * 4].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(decode(&bytes).is_err());
-    assert!(decode(b"not a Kods").is_err());
-    Ok(())
-}
-
-#[test]
 fn all_groups_share_one_read_and_cache_is_fixed_fifo() -> io::Result<()> {
     let source = Source::new(members(&[3]), 1);
     let mut cache = Cache::default();

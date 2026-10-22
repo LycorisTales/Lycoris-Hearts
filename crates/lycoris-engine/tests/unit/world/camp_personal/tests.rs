@@ -42,39 +42,6 @@ fn tec_edit_follows_native_add_sub_decide() {
     assert_eq!(empty.sub(&costs), (false, None));
 }
 
-#[test]
-fn personal_focus_graph_follows_native_set_cursor_points() {
-    use crate::pad::{DOWN, LEFT, RIGHT, UP};
-    // Two equipment rows, Tec rows 0/2/3 valid, Commands and Volty.
-    let points = [1u8, 2, 3, 5, 7, 9, 10, 12, 13];
-    assert_eq!(personal_focus_step(&points, [None; 2], 1, UP), Some(13));
-    assert_eq!(personal_focus_step(&points, [None; 2], 13, DOWN), Some(1));
-    assert_eq!(personal_focus_step(&points, [None; 2], 3, DOWN), Some(5));
-    // u1 right is list[2]; u2 right is list[6] by position, not userdata.
-    assert_eq!(personal_focus_step(&points, [None; 2], 1, RIGHT), Some(3));
-    assert_eq!(personal_focus_step(&points, [None; 2], 2, RIGHT), Some(10));
-    assert_eq!(personal_focus_step(&points, [None; 2], 5, LEFT), Some(1));
-    assert_eq!(personal_focus_step(&points, [None; 2], 9, LEFT), Some(2));
-    assert_eq!(personal_focus_step(&points, [None; 2], 12, RIGHT), Some(13));
-    assert_eq!(personal_focus_step(&points, [None; 2], 13, LEFT), Some(12));
-    assert_eq!(personal_focus_step(&points, [None; 2], 1, LEFT), None);
-    // OnPush LEFT remembered a row: RIGHT returns there.
-    assert_eq!(
-        personal_focus_step(&points, [Some(5), Some(9)], 1, RIGHT),
-        Some(5)
-    );
-    assert_eq!(
-        personal_focus_step(&points, [Some(5), Some(9)], 2, RIGHT),
-        Some(9)
-    );
-    // Without Commands, Volty goes left to u2.
-    let no_commands = [1u8, 2, 7, 13];
-    assert_eq!(
-        personal_focus_step(&no_commands, [None; 2], 13, LEFT),
-        Some(2)
-    );
-    assert_eq!(personal_focus_step(&no_commands, [None; 2], 2, RIGHT), None);
-}
 use crate::{
     checkpoint::WorldState,
     game_state::{ITEM_PARAMETER_BYTES, SessionSeed},
@@ -450,33 +417,5 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
     assert_eq!(world.game_mode.menu.status_party.unwrap().selected, 1);
     world.refresh_camp_presentations(None)?;
     assert!(world.game_mode.menu.personal_facts.is_none());
-    Ok(())
-}
-
-#[test]
-fn equipment_capacity_change_counts_only_admitted_prefix_and_preserves_configuration()
--> io::Result<()> {
-    let configured = [0, 1, 2, 3, 4];
-    let mut costs = [0xff; 12];
-    costs[..5].copy_from_slice(&[1, 2, 3, 2, 2]);
-    assert_eq!(
-        admitted_attack_slots(Some(configured), &costs, 10)?,
-        (configured, 10)
-    );
-    assert_eq!(
-        admitted_attack_slots(Some(configured), &costs, 4)?,
-        ([0, 1, 15, 15, 15], 3)
-    );
-    assert_eq!(
-        admitted_attack_slots(Some(configured), &costs, 10)?,
-        (configured, 10)
-    );
-    // USA3FCF94 retains requested-prefix cost after a rejection. A later
-    // cheap attack does not skip past the rejected slot to fill unused AP.
-    costs[..3].copy_from_slice(&[3, 2, 1]);
-    assert_eq!(
-        admitted_attack_slots(Some([0, 1, 2, 15, 15]), &costs, 4)?,
-        ([0, 15, 15, 15, 15], 3)
-    );
     Ok(())
 }

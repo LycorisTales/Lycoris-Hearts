@@ -37,10 +37,21 @@ struct Shared {
     head: AtomicUsize,
     tail: AtomicUsize,
     generation: AtomicU64,
+    /// Ring index of the first slot the producer wrote for `first_generation`.
+    /// Every earlier slot belongs to an older generation, so the consumer can
+    /// pass them all at once after an in-place invalidation.
+    first_head: AtomicUsize,
+    first_generation: AtomicU64,
+    /// End markers written in total, and before `first_head`: a skip passes
+    /// the difference without counting it as discarded PCM.
+    ends: AtomicUsize,
+    first_ends: AtomicUsize,
 }
 
-pub struct Producer(Arc<Shared>, Option<Generation>);
-pub struct Consumer(Arc<Shared>, Option<Generation>);
+/// The producer, its finished generation, and the generation it last opened.
+pub struct Producer(Arc<Shared>, Option<Generation>, Option<Generation>);
+/// The consumer, its completed generation, and the end markers it has passed.
+pub struct Consumer(Arc<Shared>, Option<Generation>, usize);
 pub struct Control(Arc<Shared>);
 
 pub(crate) struct GenerationObserver(Arc<Shared>);
@@ -68,10 +79,14 @@ pub fn channel(capacity: usize) -> Result<(Producer, Consumer, Control), Error> 
         head: AtomicUsize::new(0),
         tail: AtomicUsize::new(0),
         generation: AtomicU64::new(1),
+        first_head: AtomicUsize::new(0),
+        first_generation: AtomicU64::new(0),
+        ends: AtomicUsize::new(0),
+        first_ends: AtomicUsize::new(0),
     });
     Ok((
-        Producer(Arc::clone(&shared), None),
-        Consumer(Arc::clone(&shared), None),
+        Producer(Arc::clone(&shared), None, None),
+        Consumer(Arc::clone(&shared), None, 0),
         Control(shared),
     ))
 }
@@ -130,6 +145,7 @@ impl Producer {
                 available,
             });
         }
+        open_generation(shared, &mut self.2, generation, head);
         for (offset, frame) in frames.iter().enumerate() {
             let slot = &shared.slots[head.wrapping_add(offset) & (shared.slots.len() - 1)];
             let packed = u32::from(frame[0] as u16) | (u32::from(frame[1] as u16) << 16);
@@ -164,12 +180,34 @@ impl Producer {
                 available: 0,
             });
         }
+        open_generation(shared, &mut self.2, generation, head);
         let slot = &shared.slots[head & (shared.slots.len() - 1)];
         slot.generation.store(generation.0, Ordering::Relaxed);
         slot.end.store(true, Ordering::Relaxed);
+        shared.ends.fetch_add(1, Ordering::Relaxed);
         shared.head.store(head.wrapping_add(1), Ordering::Release);
         self.1 = Some(generation);
         Ok(())
+    }
+}
+
+/// Record where `generation`'s first slot goes, before that slot is
+/// published. The release store orders the index before the tag.
+fn open_generation(
+    shared: &Shared,
+    opened: &mut Option<Generation>,
+    generation: Generation,
+    head: usize,
+) {
+    if *opened != Some(generation) {
+        shared.first_head.store(head, Ordering::Relaxed);
+        shared
+            .first_ends
+            .store(shared.ends.load(Ordering::Relaxed), Ordering::Relaxed);
+        shared
+            .first_generation
+            .store(generation.0, Ordering::Release);
+        *opened = Some(generation);
     }
 }
 
@@ -225,6 +263,7 @@ impl Consumer {
             }
             if slot_generation == generation.0 {
                 if slot.end.load(Ordering::Relaxed) {
+                    self.2 = self.2.wrapping_add(1);
                     self.1 = Some(generation);
                     report.completed = true;
                     tail = tail.wrapping_add(1);
@@ -235,11 +274,28 @@ impl Consumer {
                     [packed as u16 as i16, (packed >> 16) as u16 as i16];
                 report.rendered_frames += 1;
             } else {
+                // Every slot before this generation's first one is older:
+                // pass them at once, so an in-place invalidation costs no
+                // silence. A first index read for a newer generation only
+                // passes slots that generation has already made stale.
+                if shared.first_generation.load(Ordering::Acquire) == generation.0 {
+                    let first = shared.first_head.load(Ordering::Relaxed);
+                    let skip = first.wrapping_sub(tail);
+                    if skip != 0 && skip <= head.wrapping_sub(tail) {
+                        let ends = shared.first_ends.load(Ordering::Relaxed);
+                        report.discarded_frames += skip.saturating_sub(ends.wrapping_sub(self.2));
+                        self.2 = ends;
+                        tail = first;
+                        continue;
+                    }
+                }
                 if stale_slots == MAX_STALE_FRAMES_PER_RENDER {
                     break;
                 }
                 stale_slots += 1;
-                if !slot.end.load(Ordering::Relaxed) {
+                if slot.end.load(Ordering::Relaxed) {
+                    self.2 = self.2.wrapping_add(1);
+                } else {
                     report.discarded_frames += 1;
                 }
             }

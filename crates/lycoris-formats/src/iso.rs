@@ -5,7 +5,7 @@ use crate::{
 };
 use lycoris_core::DiskIndex;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::File,
     io,
     path::{Path, PathBuf},
@@ -57,34 +57,6 @@ pub fn transform_toc(words: &mut [u32]) -> io::Result<()> {
         key ^= key.wrapping_shl(2) ^ TOC_SEED;
     }
     Ok(())
-}
-
-pub fn find_toc_lba(elf: &[u8]) -> io::Result<u32> {
-    if !elf.starts_with(b"\x7fELF") {
-        return Err(invalid("boot executable is not ELF"));
-    }
-    let mut candidates = BTreeSet::new();
-    for (index, bytes) in elf.windows(12).enumerate().step_by(4) {
-        if bytes.get(2..4) == Some(&[0x02, 0x3c][..])
-            && bytes.get(4..8) == Some(&[0x2d, 0x20, 0x20, 0x02][..])
-            && bytes.get(10..12) == Some(&[0x42, 0x34][..])
-        {
-            let reader = Reader::new(elf);
-            let hi = reader.u16(index).map_err(|e| invalid(e.to_string()))?;
-            let lo = reader.u16(index + 8).map_err(|e| invalid(e.to_string()))?;
-            candidates.insert((u32::from(hi) << 16) | u32::from(lo));
-        }
-    }
-    if candidates.len() != 1 {
-        return Err(invalid(format!(
-            "expected one TOC LUI/ORI value, found {}",
-            candidates.len()
-        )));
-    }
-    candidates
-        .into_iter()
-        .next()
-        .ok_or_else(|| invalid("missing TOC LBA"))
 }
 
 fn record_extent(record: &[u8], file_size: u64) -> io::Result<Extent> {
@@ -176,6 +148,14 @@ pub struct TocEntry {
 }
 impl IsoSource {
     pub fn open(path: &Path, read_limit: u64) -> io::Result<Self> {
+        // Every supported release keeps its TOC at the same LBA.
+        Self::open_with_toc_lba(path, read_limit, crate::embedded::TOC_LBA)
+    }
+
+    /// [`Self::open`] with the TOC at `toc_lba` instead of the supported
+    /// releases' [`crate::embedded::TOC_LBA`], for small synthetic images.
+    #[doc(hidden)]
+    pub fn open_with_toc_lba(path: &Path, read_limit: u64, toc_lba: u32) -> io::Result<Self> {
         let opened_revision = crate::revision::FileRevision::capture(path)?;
         let path = opened_revision.path.as_path();
         let file_size = File::open(path)?.metadata()?.len();
@@ -193,14 +173,13 @@ impl IsoSource {
             .map_err(|e| invalid(e.to_string()))?;
         let root = record_extent(record, file_size)?;
         let root_files = parse_root_directory(&read(root.offset, root.length)?, file_size)?;
-        let executables: Vec<_> = root_files
-            .iter()
-            .filter(|(name, _)| name.starts_with("SLUS_") || name.starts_with("SLPM_"))
-            .collect();
-        let [(_, executable)] = executables.as_slice() else {
+        let executables = root_files
+            .keys()
+            .filter(|name| name.starts_with("SLUS_") || name.starts_with("SLPM_"))
+            .count();
+        if executables != 1 {
             return Err(invalid("expected one SLUS/SLPM boot executable"));
-        };
-        let toc_lba = find_toc_lba(&read(executable.offset, executable.length)?)?;
+        }
         let toc_extent = Extent::checked(u64::from(toc_lba) * SECTOR, TOC_BYTES as u64, file_size)?;
         let raw = read(toc_extent.offset, toc_extent.length)?;
         let mut words: Vec<u32> = raw

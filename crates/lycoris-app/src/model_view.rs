@@ -2700,7 +2700,3 @@ fn root_travel(
         after.get(axis).copied().unwrap_or_default() - before.get(axis).copied().unwrap_or_default()
     }))
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/model_view/tests.rs"]
-mod tests;

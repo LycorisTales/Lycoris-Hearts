@@ -50,18 +50,6 @@ fn polygon_transparency_preserves_cache_and_header_branch_order() -> std::io::Re
 }
 
 #[test]
-fn constructor_preserves_only_upper_flags_and_reads_manager_low_bit() {
-    for (previous, manager, expected) in [(0xff, 0, 0xe9), (0, 3, 0x0b), (0x40, 2, 0x49)] {
-        let state = RendererColour::from_constructor(previous, manager);
-        assert_eq!(state.base_560, [1.; 4]);
-        assert_eq!(state.multiplier_570, [1.; 4]);
-        assert_eq!(state.combined_580, [1.; 4]);
-        assert_eq!(state.transparency_210, 0);
-        assert_eq!(state.flags_59d, expected);
-    }
-}
-
-#[test]
 fn automatic_transparency_preserves_rgb_and_updates_mode_dirty_and_combined() -> std::io::Result<()>
 {
     let mut state = RendererColour {

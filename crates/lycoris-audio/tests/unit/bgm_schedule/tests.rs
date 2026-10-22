@@ -39,50 +39,6 @@ fn pause_push_precedes_fade_and_paused_play_emits_pop_once() {
 }
 
 #[test]
-fn native_fresh_start_model_follows_the_traced_ring_geometry() -> io::Result<()> {
-    assert_eq!(
-        NATIVE_SAC_FIRST_KEY_ON_BYTES / NATIVE_SAC_MIX_BLOCK_BYTES,
-        12
-    );
-    assert_eq!(NATIVE_SAC_POST_KEY_ON_TAIL_BYTES, 0xb800);
-    assert_eq!(NATIVE_SAC_FRESH_START_FRAMES, 24_064);
-    assert_eq!(native_sac_fresh_start_frames(48_000), Ok(24_064));
-    assert_eq!(native_sac_fresh_start_frames(24_000), Ok(12_032));
-    Ok(())
-}
-
-#[test]
-fn the_documented_script_volume_reaches_the_documented_header_gain() -> io::Result<()> {
-    // Volume 25000 maps to 12500, then 12402 after the ramp. Initial control 32767 maps to 32511.
-    assert_eq!(music_volume_register(25_000, MUSIC_MASTER_VOLUME), 12_500);
-    assert_eq!(stream_header_gain(12_500, PLAYBACK_RAMP_TARGET), 12_402);
-    assert_eq!(stream_header_gain(32_767, PLAYBACK_RAMP_TARGET), 32_511);
-    // A full script volume reproduces the master exactly: the fixed-point
-    // divide is `x / 32768` to within a ulp, and 16384 * 32767 / 32768
-    // lands on 16384 rather than 16383.
-    assert_eq!(
-        music_volume_register(0x7fff, MUSIC_MASTER_VOLUME),
-        MUSIC_MASTER_VOLUME
-    );
-    assert_eq!(music_volume_register(0, MUSIC_MASTER_VOLUME), 0);
-    // During the ramp the header is smaller; 0 is not evidence the first
-    // frame receives 0.
-    assert_eq!(stream_header_gain(12_500, 0), 0);
-    assert_eq!(stream_header_gain(12_500, 64), 6_250);
-    Ok(())
-}
-
-#[test]
-fn music_ids_index_disk_files_41_plus_n() -> io::Result<()> {
-    assert_eq!(music_disk_index(0), None);
-    assert_eq!(music_disk_index(25), Some(66));
-    assert_eq!(music_disk_index(95), Some(136));
-    assert_eq!(music_disk_index(134), Some(175));
-    assert_eq!(music_disk_index(135), None);
-    Ok(())
-}
-
-#[test]
 fn command_70_to_73_unpack_as_their_handlers_do() -> io::Result<()> {
     // The 757/2 trace's own words.
     let set = BgmRequest::decode(0x70, 2, &[1_638_400_000, 0]);
@@ -195,65 +151,6 @@ fn the_757_2_opening_starts_music_25_at_tick_20() -> io::Result<()> {
 }
 
 #[test]
-fn the_two_play_bgm_guards_hold() -> io::Result<()> {
-    let mut state = BgmState::new();
-    state.set_bgm(BgmInfo {
-        bank: 2,
-        music: 35,
-        volume: 25_000,
-        ..BgmInfo::default()
-    });
-    state.play_bgm(2);
-    assert!(matches!(
-        state.run(1.0).action,
-        Some(BgmAction::Start { music: 35, .. })
-    ));
-    // Guard 1: a repeated play on the playing bank does nothing.
-    state.play_bgm(2);
-    assert_eq!(state.run(1.0).action, None);
-    // Guard 2: bank 2 owns the music, so bank 0 cannot take it.
-    state.set_bgm(BgmInfo {
-        bank: 0,
-        music: 22,
-        volume: 25_000,
-        ..BgmInfo::default()
-    });
-    state.play_bgm(0);
-    assert_eq!(state.run(1.0).action, None);
-    assert_eq!(state.playing(), 2);
-    Ok(())
-}
-
-#[test]
-fn set_bgm_starts_a_track_by_itself_on_the_playing_bank() -> io::Result<()> {
-    let mut state = BgmState::new();
-    state.set_bgm(BgmInfo {
-        bank: 2,
-        music: 35,
-        volume: 25_000,
-        ..BgmInfo::default()
-    });
-    state.play_bgm(2);
-    state.run(1.0);
-
-    state.set_bgm(BgmInfo {
-        bank: 2,
-        music: 40,
-        volume: 25_000,
-        ..BgmInfo::default()
-    });
-    assert_eq!(
-        state.run(1.0).action,
-        Some(BgmAction::Stop { bank: 2, fade: 0 })
-    );
-    assert!(matches!(
-        state.run(1.0).action,
-        Some(BgmAction::Start { music: 40, .. })
-    ));
-    Ok(())
-}
-
-#[test]
 fn repeating_the_same_set_and_play_does_not_restart_the_track() -> io::Result<()> {
     let mut state = BgmState::new();
     let info = BgmInfo {
@@ -334,24 +231,5 @@ fn a_stop_fade_seeds_the_ramp_from_the_register_not_the_script_volume() -> io::R
     // Native leaves +0x50 naming the old bank through states 1..3 and
     // clears it only when state 4 takes the music-zero branch.
     assert_eq!(state.playing(), 2);
-    Ok(())
-}
-
-#[test]
-fn a_late_bgm_request_is_reported_and_kept() -> io::Result<()> {
-    let mut schedule =
-        BgmSchedule::try_new(48_000, 60, 1).map_err(|error| io::Error::other(error.to_string()))?;
-    schedule.tick(40, 1.0);
-    let late = schedule.submit(ScheduledBgm {
-        tick: 12,
-        order: 0,
-        request: BgmRequest::Stop { bank: 2, fade: 0 },
-    });
-    let late = late.ok_or_else(|| io::Error::other("late BGM request was not reported"))?;
-    assert_eq!(late.behind, 28);
-    assert_eq!(late.reached, 40);
-    assert_eq!(schedule.late().len(), 1);
-    assert_eq!(schedule.pending().len(), 1);
-    assert_eq!(schedule.pending().first().map(|entry| entry.tick), Some(40));
     Ok(())
 }

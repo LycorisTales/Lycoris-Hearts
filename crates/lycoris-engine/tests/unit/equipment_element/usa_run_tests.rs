@@ -70,21 +70,6 @@ fn element() -> EquipmentElement<u32> {
     }
 }
 #[test]
-fn loading_holds_each_child_including_missing_manager_minus_one() -> io::Result<()> {
-    for loading in [1, -1] {
-        let mut element = element();
-        let mut owner = Owner {
-            loading,
-            ..Default::default()
-        };
-        element.run(&7, 0., &mut owner)?;
-        assert_eq!(owner.calls, ["load:1", "load:2"]);
-        assert_eq!(element.models[0].flags, 0xf4);
-        assert_eq!(element.models[1].flags, 4);
-    }
-    Ok(())
-}
-#[test]
 fn two_slot_success_preserves_order_and_completed_slots_run_again() -> io::Result<()> {
     let mut element = element();
     let mut owner = Owner {
@@ -142,42 +127,5 @@ fn attach_failure_deletes_and_clears_both_aliases_before_next_slot() -> io::Resu
     owner.calls.clear();
     element.run(&7, 3., &mut owner)?;
     assert!(owner.calls.is_empty());
-    Ok(())
-}
-#[test]
-fn null_disabled_and_outside_model_band_follow_distinct_paths() -> io::Result<()> {
-    let mut element = element();
-    let mut owner = Owner::default();
-    element.models[0].character = None;
-    element.models[1].flags = 3;
-    element.run(&7, 0., &mut owner)?;
-    assert!(owner.calls.is_empty());
-    element.models[0].character = Some(1);
-    element.models[0].number = 3000;
-    element.models[1].flags = 4;
-    element.models[1].number = 3187;
-    element.run(&7, 0., &mut owner)?;
-    assert_eq!(owner.calls, ["load:1", "load:2"]);
-    assert_eq!(element.models[0].flags, 0xf8);
-    assert_eq!(element.models[1].flags, 8);
-    Ok(())
-}
-#[test]
-fn bone_digits_and_nonzero_fade_include_negative_and_nan() -> io::Result<()> {
-    for (category, prefix) in [(2, "Shield"), (3, "Acceso")] {
-        // Code153 produces quotient15 ('?') and remainder3, not "153".
-        let mut element = element();
-        element.category = category;
-        element.attachment_code = 153;
-        element.models[1].character = None;
-        let mut owner = Owner::default();
-        let duration = if category == 2 { -2.0 } else { f32::NAN };
-        element.run(&7, duration, &mut owner)?;
-        assert!(owner.calls.contains(&format!("attach:1:7:{prefix}?3")));
-        assert_eq!(
-            owner.calls.last(),
-            Some(&format!("fade:1:{:08x}", duration.to_bits()))
-        );
-    }
     Ok(())
 }

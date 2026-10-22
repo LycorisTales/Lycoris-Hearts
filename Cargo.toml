@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/lycoris-core", "crates/lycoris-formats", "crates/lycoris-movie", "crates/lycoris-assets", "crates/lycoris-engine", "crates/lycoris-session-assets", "crates/lycoris-audio", "crates/lycoris-render", "crates/lycoris-validation", "crates/lycoris-cli", "crates/lycoris-app", "crates/lycoris-input-windows"]
+members = ["crates/lycoris-core", "crates/lycoris-formats", "crates/lycoris-movie", "crates/lycoris-mpeg2", "crates/lycoris-assets", "crates/lycoris-engine", "crates/lycoris-session-assets", "crates/lycoris-audio", "crates/lycoris-render", "crates/lycoris-validation", "crates/lycoris-cli", "crates/lycoris-app", "crates/lycoris-input-windows"]
 resolver = "3"
 
 [workspace.package]
@@ -12,6 +12,7 @@ publish = false
 lycoris-core = { path = "crates/lycoris-core" }
 lycoris-formats = { path = "crates/lycoris-formats" }
 lycoris-movie = { path = "crates/lycoris-movie" }
+lycoris-mpeg2 = { path = "crates/lycoris-mpeg2" }
 lycoris-assets = { path = "crates/lycoris-assets" }
 lycoris-engine = { path = "crates/lycoris-engine" }
 lycoris-session-assets = { path = "crates/lycoris-session-assets" }
@@ -21,6 +22,80 @@ lycoris-validation = { path = "crates/lycoris-validation" }
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Final builds: `cargo build --profile dist -p lycoris-app --bin lycoris-game`
+# (output in target/dist). One codegen unit with whole-program LTO trims the
+# game binary by about 1.7 MB but takes roughly three times as long to build,
+# so day-to-day release builds leave it off.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
+# Code that runs once or off the per-frame path is optimised for size: shader
+# translation at pipeline creation, argument parsing, JSON state files, the
+# optional outline font's shaping and rasteriser (cells are cached), the egui
+# settings UI, the window layer and image decoding. The engine, renderer,
+# audio, MPEG-2 and wgpu stay at full speed.
+[profile.release.package.naga]
+opt-level = "s"
+[profile.release.package.clap]
+opt-level = "s"
+[profile.release.package.clap_builder]
+opt-level = "s"
+[profile.release.package.serde_json]
+opt-level = "s"
+[profile.release.package.skrifa]
+opt-level = "s"
+[profile.release.package.harfrust]
+opt-level = "s"
+[profile.release.package."read-fonts"]
+opt-level = "s"
+[profile.release.package.vello_cpu]
+opt-level = "s"
+[profile.release.package.vello_common]
+opt-level = "s"
+[profile.release.package.fearless_simd]
+opt-level = "s"
+[profile.release.package.kurbo]
+opt-level = "s"
+[profile.release.package."ttf-parser"]
+opt-level = "s"
+[profile.release.package.ab_glyph]
+opt-level = "s"
+[profile.release.package.ab_glyph_rasterizer]
+opt-level = "s"
+[profile.release.package.egui]
+opt-level = "s"
+[profile.release.package.epaint]
+opt-level = "s"
+[profile.release.package.emath]
+opt-level = "s"
+[profile.release.package.ecolor]
+opt-level = "s"
+[profile.release.package."egui-winit"]
+opt-level = "s"
+[profile.release.package.winit]
+opt-level = "s"
+[profile.release.package.arboard]
+opt-level = "s"
+[profile.release.package.image]
+opt-level = "s"
+[profile.release.package.accesskit]
+opt-level = "s"
+[profile.release.package.url]
+opt-level = "s"
+[profile.release.package.png]
+opt-level = "s"
+[profile.release.package."zune-jpeg"]
+opt-level = "s"
+[profile.release.package."zune-core"]
+opt-level = "s"
+
+# The MPEG-2 decoder runs 30 pictures a second on the movie worker; unoptimised
+# it takes ~40 ms a picture, so debug builds optimise this one crate.
+[profile.dev.package.lycoris-mpeg2]
+opt-level = 3
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

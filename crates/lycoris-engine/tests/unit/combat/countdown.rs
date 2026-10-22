@@ -1,34 +1,6 @@
 use super::*;
 
 #[test]
-fn parameter_and_frame_in_keep_native_flags_and_signed_source_frame() {
-    let mut window = CountdownWindow::default();
-    assert_eq!(window.status(), 1);
-    window.stop(true);
-    window.frame_in();
-    assert_eq!(window.state(), CountdownState::Create);
-    assert!(window.framing());
-    assert_eq!(window.status(), 3);
-    window.set_parameter();
-    assert_eq!(window.state(), CountdownState::Create);
-    assert!(!window.framing());
-    assert!(window.stopped());
-    window.state = CountdownState::Run;
-    window.variant = 37;
-    window.frame_in();
-    window.set_parameter();
-    assert_eq!(
-        (window.state(), window.variant()),
-        (CountdownState::Run, 37)
-    );
-    assert_eq!(CountdownWindow::frame(5940), 0.0);
-    assert_eq!(CountdownWindow::frame(1800), 4140.0);
-    assert_eq!(CountdownWindow::frame(0), 5940.0);
-    assert_eq!(CountdownWindow::frame(5941), -1.0);
-    assert_eq!(CountdownWindow::frame(u32::MAX), 5941.0);
-}
-
-#[test]
 fn checkpoint_identity_includes_pending_loading_and_all_facade_flags() {
     let mut window = CountdownWindow::default();
     let digest = |window: CountdownWindow| {

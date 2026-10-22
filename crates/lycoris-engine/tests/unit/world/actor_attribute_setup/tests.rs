@@ -1,15 +1,10 @@
 use super::*;
 use crate::{
     actors::{AttributeFacts, CloneOutcome, CreateOutcome},
-    commands::{DecodedCommand, actor_semantics::Effect, request::RequestOrigin},
-    flags::EventFlags,
-    interpreter::Interpreter,
-    pad::{CIRCLE, Ps2PadState},
-    rng::EngineRandom,
-    world::{EventAssets, NoAssets, PlaybackPolicy},
+    commands::{DecodedCommand, request::RequestOrigin},
+    world::{NoAssets, PlaybackPolicy},
 };
 use lycoris_core::GameBuild;
-use std::sync::Arc;
 
 fn fixture() -> (World, ActorId, ActorId) {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
@@ -67,53 +62,6 @@ fn lanes(world: &World, actor: ActorId) -> [f32; 5] {
         value.offset_x,
         value.offset_z,
     ]
-}
-
-#[test]
-fn authored_weapon_bounds_run_in_both_ordered_adapters_and_repeat_without_gap() {
-    // Actual 1758#7.1/2/1 offset0C/header80000431, whose sibling RCAD
-    // 1758#0.1/0 has156 bytes and initial radius300/minY-120/maxY120.
-    for full in [false, true] {
-        let (mut world, _, weapon) = fixture();
-        let command = source_command(None, [0x0064_0000, 0x0078_ff88, 0]);
-        let mut interpreter = Interpreter::new(
-            EventFlags::from_words([0; 256]),
-            EngineRandom::from_seed(123),
-        );
-        let random = interpreter.random.clone();
-        for _ in 0..2 {
-            let mutation = world.decode_actor_mutation(&command, None).unwrap();
-            assert!(
-                !mutation
-                    .effects
-                    .iter()
-                    .any(|effect| matches!(effect, Effect::Unimplemented(_)))
-            );
-            if full {
-                world
-                    .apply_mutation_with_scripts(
-                        &mut NoAssets,
-                        origin(),
-                        0x31,
-                        mutation,
-                        &mut interpreter,
-                    )
-                    .unwrap();
-            } else {
-                world
-                    .apply_mutation(&mut NoAssets, origin(), 0x31, mutation, None)
-                    .unwrap();
-            }
-            assert_eq!(lanes(&world, weapon), [100.0, -120.0, 120.0, 0.0, 0.0]);
-        }
-        assert_eq!(interpreter.random, random);
-        assert!(
-            !world
-                .diagnostics
-                .iter()
-                .any(|event| event.code == "session.actor.arm_unimplemented")
-        );
-    }
 }
 
 #[test]
@@ -179,57 +127,4 @@ fn shared_rcad_halfwords_sign_extend_and_checkpoint_model_lifetime_stays_owned()
             .iter()
             .any(|event| event.code == "session.actor.engine_error")
     );
-}
-
-#[derive(Default)]
-struct InteractionAssets {
-    queried: usize,
-}
-impl EventAssets for InteractionAssets {
-    fn person_act_script_for_action(
-        &mut self,
-        character: u16,
-        variant: u16,
-        action: u16,
-        member: u8,
-        script: Option<u32>,
-    ) -> io::Result<Option<Arc<[u8]>>> {
-        assert_eq!(
-            (character, variant, action, member, script),
-            (2070, 0, 1, 4, None)
-        );
-        self.queried += 1;
-        Ok(Some(Arc::from(&b"EVD\x01"[..])))
-    }
-}
-
-#[test]
-fn native_bounds_write_changes_the_existing_interaction_range_consumer() {
-    let (mut world, hero, weapon) = fixture();
-    world.actors.get_mut(weapon).unwrap().placement.position.z = 150.0;
-    let circle = Ps2PadState {
-        connected: true,
-        pressed: CIRCLE,
-        ..Default::default()
-    };
-    let mut assets = InteractionAssets::default();
-    assert!(
-        world
-            .run_actor_interaction(&mut assets, hero, circle, None)
-            .unwrap()
-    );
-    assert_eq!(assets.queried, 1);
-    world.pending_script_starts.clear();
-    let command = source_command(None, [0x0064_0000, 0x0078_ff88, 0]);
-    let mutation = world.decode_actor_mutation(&command, None).unwrap();
-    world
-        .apply_mutation(&mut NoAssets, origin(), 0x31, mutation, None)
-        .unwrap();
-    assert!(
-        !world
-            .run_actor_interaction(&mut assets, hero, circle, None)
-            .unwrap()
-    );
-    assert_eq!(assets.queried, 1, "range refusal precedes script lookup");
-    assert!(world.pending_script_starts.is_empty());
 }

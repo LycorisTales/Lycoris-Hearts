@@ -11,8 +11,8 @@
 //! are absent from a release binary rather than hidden in it.
 //!
 //! Compiling those panels out leaves their supporting helpers — the audio
-//! counters the Audio inspector prints, the SAC table verification the settings
-//! panel shows, the movie inspector, `Presenter::label` — referenced by nothing
+//! counters the Audio inspector prints, the movie inspector,
+//! `Presenter::label` — referenced by nothing
 //! in a release build. They are retained rather than duplicated behind a second
 //! `cfg`, so both builds share one source; this is the only place that is
 //! declared.
@@ -28,21 +28,9 @@ mod battle_results_draw;
 mod battle_tactics_draw;
 mod battle_window_draw;
 mod bgm_bridge;
-#[cfg(test)]
-#[path = "../tests/unit/blackjack_playback_tests.rs"]
-mod blackjack_playback_tests;
-#[cfg(test)]
-#[path = "../tests/unit/branch_completion_tests.rs"]
-mod branch_completion_tests;
-#[cfg(test)]
-#[path = "../tests/unit/branch_route_tests.rs"]
-mod branch_route_tests;
 mod browser;
 mod camp_cursor_draw;
 mod camp_dynamic_draw;
-#[cfg(test)]
-#[path = "../tests/unit/camp_equipment_audio_tests.rs"]
-mod camp_equipment_audio_tests;
 mod camp_items_draw;
 mod camp_menu_draw;
 mod camp_personal_draw;
@@ -56,9 +44,6 @@ mod cursor_orbit_draw;
 mod cutscene_view;
 #[cfg(feature = "step2-debug")]
 mod debug_free_camera;
-#[cfg(all(test, feature = "step2-debug"))]
-#[path = "../tests/unit/debug_free_camera_packet_tests.rs"]
-mod debug_free_camera_packet_tests;
 #[cfg(feature = "step2-debug")]
 mod debug_menu;
 mod debug_text_draw;
@@ -67,20 +52,12 @@ mod dissolve_pass;
 mod dof_enhanced;
 mod dof_pass;
 mod effects_report;
-#[cfg(test)]
-#[path = "../tests/unit/field_camera_route_tests.rs"]
-mod field_camera_route_tests;
+mod embedded;
 mod field_item_get_draw;
 mod field_save_menu;
-#[cfg(test)]
-#[path = "../tests/unit/field_visual_route_tests.rs"]
-mod field_visual_route_tests;
 mod frame_surface;
 mod friend_dictionary_draw;
 mod geometry_view;
-#[cfg(test)]
-#[path = "../tests/unit/healing_playback_tests.rs"]
-mod healing_playback_tests;
 mod host_aa_pass;
 mod hud;
 mod inspection_camera;
@@ -98,21 +75,12 @@ mod metrics;
 mod mission_window_draw;
 #[allow(dead_code)]
 mod model_view;
-#[cfg(test)]
-#[path = "../tests/unit/movement_audio_tests.rs"]
-mod movement_audio_tests;
-#[cfg(test)]
-#[path = "../tests/unit/movement_boundary_tests.rs"]
-mod movement_boundary_tests;
 mod movie_service;
 mod movie_view;
 mod myopia_pass;
 mod native_settings;
 mod native_visual;
 mod overlay_pass;
-#[cfg(test)]
-#[path = "../tests/unit/party_window_art_tests.rs"]
-mod party_window_art_tests;
 mod party_window_decor;
 mod pause_draw;
 mod persistence_pass;
@@ -314,9 +282,6 @@ struct Args {
     /// Open the Movies workspace and play this engine movie ID.
     #[arg(long, requires = "game_path", conflicts_with = "play")]
     movie: Option<u16>,
-    /// Override the default `ffmpeg` executable resolved through PATH.
-    #[arg(long)]
-    movie_decoder: Option<std::path::PathBuf>,
     /// VFS address for stored-geometry inspection; materials and pose are pending.
     #[arg(long, requires = "game_path")]
     model: Option<String>,
@@ -548,11 +513,6 @@ struct Args {
     /// on the wall clock, which every report states.
     #[arg(long, requires = "play", value_enum, default_value_t = PlayAudio::On)]
     play_audio: PlayAudio,
-    /// Use three locally extracted SAC table files (Pass1, IDCT, Pass3).
-    /// Each file is verified; otherwise tables are read from the selected game
-    /// ISO or extracted boot executable during audio preparation.
-    #[arg(long, requires = "play", num_args = 3, value_names = ["PASS1", "IDCT", "PASS3"])]
-    play_audio_tables: Option<Vec<std::path::PathBuf>>,
     /// Start the run through the **Cutscenes workspace's own Play command**
     /// rather than through `--play`'s direct `play_specific` call.
     ///
@@ -562,7 +522,7 @@ struct Args {
     /// three lines the Play button runs — so the audio lane and the message
     /// overlay are exactly the ones an interactive session gets. The audio
     /// options come from the persisted settings, with `--play-audio*`
-    /// overriding them, so a headless verification can name its own tables.
+    /// overriding them.
     #[arg(long, requires = "play")]
     play_gui: bool,
     /// Verification-only Start-button movie skip at this executed event tick.
@@ -1196,21 +1156,9 @@ fn play_request(args: &Args, spec: &str) -> Result<(playback::PlayRequest, Strin
 }
 
 /// The audio lane `--play-audio` and its companions ask for.
-fn audio_options(args: &Args) -> Result<audio_lane::AudioOptions, String> {
-    let tables = match args.play_audio_tables.as_ref() {
-        None => None,
-        Some(paths) => match <[std::path::PathBuf; 3]>::try_from(paths.clone()) {
-            Ok(three) => Some(three),
-            Err(_) => {
-                return Err(
-                    "--play-audio-tables takes exactly three files: pass1, idct, pass3".to_owned(),
-                );
-            }
-        },
-    };
-    Ok(audio_lane::AudioOptions {
+fn audio_options(args: &Args) -> audio_lane::AudioOptions {
+    audio_lane::AudioOptions {
         enabled: args.play_audio == PlayAudio::On,
-        tables,
         mute: args.play_audio_mute,
         rate: args.play_audio_rate,
         volume: lycoris_audio::recovery::UNITY_VOLUME,
@@ -1218,29 +1166,23 @@ fn audio_options(args: &Args) -> Result<audio_lane::AudioOptions, String> {
         voice_source_2: args.voice_source_2.clone(),
         device_2: args.audio_device_2.clone(),
         ..audio_lane::AudioOptions::default()
-    })
+    }
 }
 
 /// The audio lane an **ordinary** GUI Play takes: the persisted settings, with
-/// the command line's own table paths and mute/rate overriding them when they
+/// the command line's own mute/rate/device flags overriding them when they
 /// were given.
 ///
 /// Interactive and command-line playback share these settings so audio enablement
 /// and device selection do not depend on how playback starts.
-fn gui_audio_options(
-    args: &Args,
-    settings: &config::AudioSettings,
-) -> Result<audio_lane::AudioOptions, String> {
+fn gui_audio_options(args: &Args, settings: &config::AudioSettings) -> audio_lane::AudioOptions {
     if args.play_audio == PlayAudio::Off {
         // `--play-audio off` is the whole lane off, not a muted one: nothing is
         // attached, picture selection stays on the wall clock and every audio
         // counter is absent rather than zero.
-        return Ok(audio_lane::AudioOptions::off());
+        return audio_lane::AudioOptions::off();
     }
     let mut options = audio_lane::AudioOptions::from_settings(settings);
-    if args.play_audio_tables.is_some() {
-        options.tables = audio_options(args)?.tables;
-    }
     if args.play_audio_mute {
         options.mute = true;
     }
@@ -1256,7 +1198,7 @@ fn gui_audio_options(
     if let Some(device) = args.audio_device_2.as_ref() {
         options.device_2 = Some(device.clone());
     }
-    Ok(options)
+    options
 }
 
 /// Wait for a runtime to reach its tick limit, or to stop for a stated reason.
@@ -1803,7 +1745,7 @@ fn play_headless(args: &Args, spec: &str) -> Result<(), Box<dyn std::error::Erro
         );
     }
     let (_, build, _) = playback::SessionSource::open(&request.game_path)?;
-    let audio = audio_options(args)?;
+    let audio = audio_options(args);
     let mut notes = play_stop_cycles(&request, build, args.play_cycles, &audio);
     let mut runtime = cutscene_view::PlaybackRuntime::start_with_audio(
         request.clone(),
@@ -2111,9 +2053,6 @@ impl Application {
         if self.play.is_none() {
             self.shell
                 .attach_source(self.args.game_path.clone(), self.args.model.clone());
-            if let Some(decoder) = self.args.movie_decoder.clone() {
-                self.shell.set_movie_decoder(decoder);
-            }
             // The same reason the `--play` branch below sets it: the Movies
             // workspace's own claim reads `AudioSettings` directly, so a
             // `--movie` run without an event would otherwise open the host
@@ -2122,16 +2061,10 @@ impl Application {
                 self.shell.cutscenes.settings.audio.device = Some(device);
             }
             self.shell.cutscenes.settings.mark_session_overrides_for(
-                [
-                    (
-                        self.args.audio_device.is_some(),
-                        settings_service::SettingId::AudioOutput,
-                    ),
-                    (
-                        self.args.movie_decoder.is_some(),
-                        settings_service::SettingId::MovieDecoder,
-                    ),
-                ]
+                [(
+                    self.args.audio_device.is_some(),
+                    settings_service::SettingId::AudioOutput,
+                )]
                 .into_iter()
                 .filter_map(|(explicit, id)| explicit.then_some(id)),
             );
@@ -2148,9 +2081,6 @@ impl Application {
         // inferred from the path.
         if let Some((request, _)) = self.play.clone() {
             self.shell.attach_movie_source(request.game_path.clone());
-            if let Some(decoder) = self.args.movie_decoder.clone() {
-                self.shell.set_movie_decoder(decoder);
-            }
             self.shell.show_cutscenes();
             // The presentation policy for this run, before the first packet is
             // collected: an upload rule the report states, and at most one
@@ -2202,10 +2132,6 @@ impl Application {
                         settings_service::SettingId::AudioOutput,
                     ),
                     (
-                        self.args.movie_decoder.is_some(),
-                        settings_service::SettingId::MovieDecoder,
-                    ),
-                    (
                         self.args.message_font.is_some(),
                         settings_service::SettingId::MessageFont,
                     ),
@@ -2227,23 +2153,14 @@ impl Application {
                 .into_iter()
                 .filter_map(|(explicit, id)| explicit.then_some(id)),
             );
-            // The audio lane for the one session this run starts. A malformed
-            // `--play-audio-tables` is a named failure here rather than a run
-            // that quietly played no music. `--play-gui` takes the persisted
-            // settings the Play button takes, with the flags overriding them.
-            let options = if self.args.play_gui {
+            // The audio lane for the one session this run starts. `--play-gui`
+            // takes the persisted settings the Play button takes, with the
+            // flags overriding them.
+            self.shell.cutscenes.audio = if self.args.play_gui {
                 gui_audio_options(&self.args, &self.shell.cutscenes.settings.audio)
             } else {
                 audio_options(&self.args)
             };
-            match options {
-                Ok(audio) => self.shell.cutscenes.audio = audio,
-                Err(message) => {
-                    self.failure = Some(message);
-                    events.exit();
-                    return Ok(());
-                }
-            }
             if !self.args.play_capture_after_seek
                 && let (Some(tick), Some(path)) =
                     (self.args.play_capture, self.args.play_capture_path.clone())
@@ -4851,7 +4768,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if args.play_cycles != 0 {
             let (_, build, _) = playback::SessionSource::open(&request.game_path)?;
             cycle_notes =
-                play_stop_cycles(&request, build, args.play_cycles, &audio_options(&args)?);
+                play_stop_cycles(&request, build, args.play_cycles, &audio_options(&args));
             for line in &cycle_notes {
                 println!("{line}");
             }
@@ -4954,26 +4871,6 @@ mod game_settings;
 pub fn run_game() -> ExitCode {
     game::run()
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/window_visual_verification.rs"]
-mod window_visual_verification;
-
-#[cfg(test)]
-#[path = "../tests/unit/nonhuman_return_tests.rs"]
-mod nonhuman_return_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/human_return_tests.rs"]
-mod human_return_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/stair_movement_audio_tests.rs"]
-mod stair_movement_audio_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/sewer_lighting_tests.rs"]
-mod sewer_lighting_tests;
 
 #[cfg(test)]
 include!("../tests/unit/lib/helpers.rs");

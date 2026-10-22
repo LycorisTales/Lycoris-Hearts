@@ -95,10 +95,7 @@ pub fn command_gap_in_world(
 ) -> Option<(&'static str, &'static str)> {
     if command.opcode == 0x67 {
         let first = command.operands.first().copied()?;
-        if command.argument >> 4 == 2
-            && world.build == lycoris_core::GameBuild::Usa
-            && world.global_visual.native_dimensions().is_some()
-        {
+        if command.argument >> 4 == 2 && world.global_visual.native_dimensions().is_some() {
             // USA2D7FB0 forwards flags/duration to the concrete BattleIn
             // owner. Native display dimensions are admitted by main-loop
             // source proof; an unqualified provider keeps the catalogue gap.
@@ -144,10 +141,9 @@ pub fn command_gap_in_world(
         && command.argument & 1 == 0
         && (command.argument & 2 == 0
             || crate::world::global_visual::command_persistence_is_noop(command)
-            || (world.build == lycoris_core::GameBuild::Usa
-                && world
-                    .global_visual
-                    .persistence_command_is_qualified(command)))
+            || world
+                .global_visual
+                .persistence_command_is_qualified(command))
     {
         return None; // No AA write; CPP selectors require their separate owner.
     }
@@ -158,7 +154,6 @@ pub fn command_gap_in_world(
             || world
                 .global_visual
                 .persistence_command_is_qualified(command))
-        && world.build == lycoris_core::GameBuild::Usa
         && world.global_visual.source_qualified_aa()
         && command.operands.len() >= 2
         && world.global_visual.config.is_some_and(|config| {

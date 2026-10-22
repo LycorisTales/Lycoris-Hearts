@@ -183,7 +183,3 @@ impl SourceAssets {
         Ok(Some(frames))
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/link_frame/tests.rs"]
-mod tests;

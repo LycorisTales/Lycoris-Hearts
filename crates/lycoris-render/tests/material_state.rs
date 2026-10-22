@@ -1,7 +1,6 @@
 //! The per-frame material bindings the scene pass consumes.
 use lycoris_assets::material_animation::{
-    MaterialAnimationState, MaterialTarget, MaterialWrite, SPECIAL_PROJECTOR, SPECIAL_UV_SHIFT,
-    material_write,
+    MaterialAnimationState, MaterialTarget, MaterialWrite, material_write,
 };
 use lycoris_formats::texture_order::{OrderRecord, ScrollRecord, TextureOrder};
 use lycoris_render::material_state::MaterialFrame;
@@ -101,32 +100,6 @@ fn published_frame_binds_texture_uv_and_colour_per_slot() -> io::Result<()> {
     assert_eq!(scroll.uv_offset(), [8, 8]);
     assert_eq!(frame.colour_scale(), [1.0, 1.0, 1.0, 0.5]);
     assert!(frame.extends_transparent());
-    Ok(())
-}
-
-/// The UV shift reaches VU1 only under `[obj+0x78C]+0x54` bit 2.
-#[test]
-fn uv_shift_publishes_only_under_the_special_flag() -> io::Result<()> {
-    let mut state = MaterialAnimationState::from_records(&[], &[], &[], |_| Ok(None), 12)?;
-    for type_id in [249i16, 252, 255, 258] {
-        let Some(write) = material_write(type_id, 0, 0.5, 0, 0, 0, 0.0)? else {
-            return Err(io::Error::other("type is a UV shift write"));
-        };
-        state.apply(MaterialTarget::Object, write)?;
-    }
-    let mut frame = MaterialFrame::new();
-    frame.publish(&state, |_| Ok(false))?;
-    assert_eq!(frame.uv_shift(), None);
-    assert_eq!(frame.special_flags(), 0);
-
-    state.set_special_flags(SPECIAL_PROJECTOR);
-    frame.publish(&state, |_| Ok(false))?;
-    assert_eq!(frame.uv_shift(), None);
-
-    state.set_special_flags(SPECIAL_PROJECTOR | SPECIAL_UV_SHIFT);
-    frame.publish(&state, |_| Ok(false))?;
-    assert_eq!(frame.uv_shift(), Some([0.5; 4]));
-    assert_eq!(frame.special_flags(), SPECIAL_PROJECTOR | SPECIAL_UV_SHIFT);
     Ok(())
 }
 

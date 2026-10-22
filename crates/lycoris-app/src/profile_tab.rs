@@ -1686,7 +1686,3 @@ fn parse_flag(text: &str) -> Result<u32, String> {
     }
     Ok(parsed)
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/profile_tab/tests.rs"]
-mod tests;

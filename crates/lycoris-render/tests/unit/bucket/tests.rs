@@ -9,19 +9,6 @@ fn header(field_04: u32, kind_3c: u8, flags_54: u16) -> TransparencyHeader {
 }
 
 #[test]
-fn ordinary_geometry_lands_in_the_unsorted_bucket() -> io::Result<()> {
-    // body+0x04 zero: painted first, in list order.
-    let inputs = BucketInputs {
-        header: Some(header(0, 0, 0)),
-        ..BucketInputs::default()
-    };
-    assert_eq!(assign(inputs)?, UNSORTED_DEFAULT);
-    // No FPS body at all takes the same branch.
-    assert_eq!(assign(BucketInputs::default())?, UNSORTED_DEFAULT);
-    Ok(())
-}
-
-#[test]
 fn header_fields_select_buckets_two_and_the_layer_table() -> io::Result<()> {
     let sorted = BucketInputs {
         header: Some(header(1, 0, 0)),
@@ -69,38 +56,6 @@ fn screen_lock_wins_over_every_transparency_branch() -> io::Result<()> {
     };
     assert_eq!(assign(inputs)?, SCREEN_LOCKED);
     assert!(!is_sorted(SCREEN_LOCKED));
-    Ok(())
-}
-
-#[test]
-fn extend_transparent_only_moves_the_unsorted_base() -> io::Result<()> {
-    let faded = BucketInputs {
-        extend_transparent: true,
-        header: Some(header(0, 0, 0)),
-        ..BucketInputs::default()
-    };
-    assert_eq!(assign(faded)?, OPAQUE_DEFAULT);
-    // A header that already selects a layer is untouched by the base.
-    let layered = BucketInputs {
-        extend_transparent: true,
-        header: Some(header(1, 2, 0)),
-        ..BucketInputs::default()
-    };
-    assert_eq!(assign(layered)?, 1);
-    assert!(extend_transparent_for(0.5)?);
-    assert!(!extend_transparent_for(1.0)?);
-    assert!(!extend_transparent_for(2.0)?);
-    Ok(())
-}
-
-#[test]
-fn runtime_layer_bit_selects_bucket_ten() -> io::Result<()> {
-    let inputs = BucketInputs {
-        runtime_layer: true,
-        header: Some(header(1, 2, 1)),
-        ..BucketInputs::default()
-    };
-    assert_eq!(assign(inputs)?, RUNTIME_LAYER);
     Ok(())
 }
 

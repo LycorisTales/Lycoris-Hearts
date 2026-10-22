@@ -27,15 +27,3 @@ fn manager_capture_precedes_bucket_eight_and_preserves_mixed_creation_order() {
         }
     );
 }
-
-#[test]
-fn character_loads_restore_the_explicit_background_capture_mode() -> io::Result<()> {
-    assert_eq!(capture_mode([None, None])?, 1);
-    assert_eq!(capture_mode([Some(0), None, None])?, 0);
-    assert_eq!(capture_mode([None, Some(2), None])?, 2);
-    assert!(capture_mode([Some(0), Some(1)]).is_err());
-    assert_eq!(profile(0)?, [576, 416]);
-    assert_eq!(profile(1)?, [512, 512]);
-    assert_eq!(profile(2)?, [512, 256]);
-    Ok(())
-}

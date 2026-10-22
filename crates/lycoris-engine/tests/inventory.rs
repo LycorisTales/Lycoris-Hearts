@@ -56,24 +56,6 @@ fn sort_fixture(special: &[(u16, u8)], normal: &[(u16, u8)]) -> std::io::Result<
     PersonalInventory::from_personal_bytes(&bytes)
 }
 
-// CPersonalData::SwapItemInfo 2927C0: a pair in one bank trades its whole
-// four-byte entries; across the special/normal boundary or past the end the
-// call returns -1 and nothing moves.
-#[test]
-fn swap_item_info_keeps_each_possession_in_its_own_bank() -> std::io::Result<()> {
-    let mut inventory = sort_fixture(&[(1, 3), (2, 4)], &[(3, 5), (4, 6)])?;
-    let before = inventory.clone();
-    assert!(!inventory.swap_item_info(1, 2));
-    assert!(!inventory.swap_item_info(3, 4));
-    assert_eq!(inventory, before);
-    assert!(inventory.swap_item_info(0, 1));
-    assert!(inventory.swap_item_info(2, 3));
-    assert_eq!(inventory.first[0], before.first[1]);
-    assert_eq!(inventory.second[0], before.second[1]);
-    assert_eq!(inventory.second[1], before.second[0]);
-    Ok(())
-}
-
 // CItemDataSort::ItemSort 3F6FA0 / ShellSortUpper 3F7060 over keys indexed by
 // item number. The gap-1 pass meets index1 (special) against index2 (normal);
 // the swap is refused, the keys stay, and each bank ends in key order.

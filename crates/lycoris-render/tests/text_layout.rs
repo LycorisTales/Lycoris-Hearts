@@ -1,7 +1,5 @@
 use lycoris_engine::message::{Dimensions, FixedPitch, LaidPage, MessagePacket, PageStyle};
-use lycoris_render::overlay::{
-    self, Aspect, OverlayKind, Placement, PlaneRect, TextureKey, TextureRef,
-};
+use lycoris_render::overlay::{self, OverlayKind, PlaneRect, TextureKey, TextureRef};
 use lycoris_render::text_layout::{
     self, AtlasSet, DialogueFurniture, PageAtlas, TALK_CURSOR_KEYFRAMES,
 };
@@ -130,19 +128,6 @@ fn the_reveal_limit_selects_a_prefix_of_the_drawn_tokens() -> io::Result<()> {
     Ok(())
 }
 
-/// A page this frame did not upload is reported, never substituted.
-#[test]
-fn an_unuploaded_page_is_reported_rather_than_drawn() -> io::Result<()> {
-    let page = laid_page()?;
-    let atlases = AtlasSet::default();
-    let mut missing = Vec::new();
-    let quads = text_layout::page_quads(&page, &atlases, usize::MAX, &mut missing)?;
-    assert!(quads.is_empty());
-    assert_eq!(missing.len(), 4);
-    assert!(missing.iter().all(|(_, slot)| slot.is_some()));
-    Ok(())
-}
-
 #[test]
 fn a_file_local_glyph_routes_to_page_zero_half_zero() -> io::Result<()> {
     let mut stream = Vec::new();
@@ -198,40 +183,6 @@ fn the_talk_cursor_steps_two_units_every_five_frames() -> io::Result<()> {
     );
     assert_eq!(text_layout::talk_cursor_offset(35.0), -2);
     assert_eq!(TALK_CURSOR_KEYFRAMES.len(), 7);
-    Ok(())
-}
-
-/// A 24x24 sprite at (300, 220) with origin (12, 12) occupies x 608..632 and y 448..472 in 640x480
-/// output.
-#[test]
-fn the_talk_cursor_lands_where_the_savestate_puts_it() -> io::Result<()> {
-    let rect = text_layout::talk_cursor_rect(0.0);
-    assert_eq!(
-        rect,
-        PlaneRect {
-            x: 288,
-            y: 208,
-            width: 24,
-            height: 24
-        }
-    );
-    let placement = Placement::new([640, 480], Aspect::NARROW)?;
-    let pixels = placement.plane_rect(rect);
-
-    for (value, want) in [
-        (pixels.x0, 608.0),
-        (pixels.y0, 448.0),
-        (pixels.x1, 632.0),
-        (pixels.y1, 472.0),
-    ] {
-        assert!(
-            (value - want).abs() < 1.0 / 32.0,
-            "{value} is not {want} within a GS subtexel"
-        );
-    }
-    // The savestate caught the marker at the top of its bob, sprite y 208.
-    let top = text_layout::talk_cursor_rect(29.0);
-    assert_eq!(top.y, 208 - 12);
     Ok(())
 }
 

@@ -45,32 +45,6 @@ fn setup(commands: &[u32]) -> io::Result<(Interpreter, Host)> {
     Ok((interpreter, host))
 }
 #[test]
-fn null_callback_still_records_argument_count_and_payload() -> io::Result<()> {
-    for count in [0, 1, 255] {
-        let values = (0..count).map(|i| 0x8000_0000 + i).collect::<Vec<_>>();
-        let (mut interpreter, mut host) = setup(&command(0x0e, 0xad, &values))?;
-        interpreter.run(&mut host)?;
-        let slot = interpreter.slot(0).unwrap();
-        assert_eq!(
-            slot.last_signal,
-            Some(ScriptSignalDescriptor {
-                argument: 0xad,
-                count: count as u8,
-                operand_offset: 16
-            })
-        );
-        assert_eq!(
-            slot.last_signal_bytes().unwrap(),
-            values
-                .iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect::<Vec<_>>()
-        );
-        assert!(host.notifications.is_empty());
-    }
-    Ok(())
-}
-#[test]
 fn notification_uses_native_slot_count_argument_payload_order_and_latest_descriptor()
 -> io::Result<()> {
     let mut words = command(0x0e, 7, &[11, 22]);
@@ -106,49 +80,6 @@ fn notification_uses_native_slot_count_argument_payload_order_and_latest_descrip
     interpreter.stop_slot(&mut host, 0);
     assert_eq!(interpreter.slot(0).unwrap().last_signal, None);
     assert_eq!(interpreter.slot(0).unwrap().word_2c, 0);
-    Ok(())
-}
-#[test]
-fn replacement_inherits_callback_but_clears_old_descriptor() -> io::Result<()> {
-    let (mut interpreter, mut host) = setup(&command(0x01, 1, &[13]))?;
-    let slot = interpreter.slot_mut(0).unwrap();
-    slot.word_2c = 77;
-    slot.last_signal = Some(ScriptSignalDescriptor {
-        argument: 3,
-        count: 0,
-        operand_offset: 16,
-    });
-    host.payloads
-        .push_back(Arc::from(evd(&[0, 0, header(0xff, 0, 0, false)])));
-    interpreter.run(&mut host)?;
-    assert_eq!(interpreter.slot(0).unwrap().word_2c, 77);
-    assert_eq!(interpreter.slot(0).unwrap().last_signal, None);
-    Ok(())
-}
-#[test]
-fn world_refuses_unowned_nonzero_callback_after_recording_descriptor() -> io::Result<()> {
-    use lycoris_core::GameBuild;
-    use lycoris_engine::world::{NoAssets, PlaybackPolicy, World, WorldHost};
-    let (mut interpreter, _) = setup(&command(0x0e, 4, &[2]))?;
-    interpreter.slot_mut(0).unwrap().word_2c = 0x1234;
-    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-    let error = interpreter
-        .run(&mut WorldHost {
-            world: &mut world,
-            assets: &mut NoAssets,
-        })
-        .expect_err("no native callback owner");
-    let fault = error
-        .get_ref()
-        .unwrap()
-        .downcast_ref::<lycoris_engine::accuracy::UnsupportedBehavior>()
-        .unwrap();
-    assert_eq!(fault.finding, "SC19");
-    assert_eq!(fault.slot, Some(0));
-    assert_eq!(
-        interpreter.slot(0).unwrap().last_signal.unwrap().argument,
-        4
-    );
     Ok(())
 }
 

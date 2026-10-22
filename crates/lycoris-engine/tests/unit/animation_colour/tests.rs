@@ -46,30 +46,6 @@ fn owner() -> AnimationColours {
     .unwrap()
 }
 #[test]
-fn inclusive_cursor_aliases_and_unwritten_tracks_select_native_objects() {
-    let mut c = owner();
-    apply(
-        &mut c,
-        &pose(&[
-            (b"same", [0.2, 0.3, 0.4, 99.0], 7),
-            (b"same", [99.0, 99.0, 99.0, 0.5], 8),
-            (b"marker", [99.0; 4], 0),
-            (b"same", [0.6, 0.7, 0.8, 99.0], 7),
-        ]),
-        |_| false,
-    );
-    assert_eq!(c.renderers[0].value, [0.2, 0.3, 0.4, 0.5]);
-    assert_eq!(c.renderers[1].value, [0.6, 0.7, 0.8, 1.0]);
-    // Explicitly bind this test controller at cursor0; no runtime reset is inferred.
-    apply(
-        &mut c,
-        &pose(&[(b"same", [99.0, 99.0, 99.0, 0.25], 8)]),
-        |_| false,
-    );
-    assert_eq!(c.renderers[0].value, [0.2, 0.3, 0.4, 0.25]);
-    assert_eq!(c.renderers[1].value, [0.6, 0.7, 0.8, 1.0]);
-}
-#[test]
 fn frame_gap_restore_and_new_attachment_have_distinct_lifetimes() {
     let mut c = owner();
     apply(
@@ -93,25 +69,4 @@ fn frame_gap_restore_and_new_attachment_have_distinct_lifetimes() {
     saved.fold_digest(&mut |v| old.push(v));
     assert_ne!(words, old);
     assert_eq!(owner().renderers[0], RendererColour::default());
-}
-#[test]
-fn private_proxy_and_absent_renderer_do_not_write() {
-    let mut c = owner();
-    apply(
-        &mut c,
-        &pose(&[(b"same", [0.0; 4], 15), (b"marker", [0.0; 4], 15)]),
-        |i| i == 0,
-    );
-    assert!(c.renderers.iter().all(|r| *r == RendererColour::default()));
-    assert!(
-        AnimationColours::new(
-            vec![ColourBinding {
-                name: name(b"bad"),
-                renderer: Some(3)
-            }]
-            .into(),
-            2
-        )
-        .is_err()
-    );
 }

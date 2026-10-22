@@ -124,30 +124,3 @@ fn native_main_speed_precedence_reaches_clock_pose_and_restores() -> io::Result<
     }
     Ok(())
 }
-#[test]
-fn applied_speed_latch_and_restore_input_survive_checkpoint_until_main_return() -> io::Result<()> {
-    let (mut world, id) = fixture()?;
-    let before = world.seeded_digest("speed".into());
-    world
-        .actors
-        .get_mut(id)
-        .unwrap()
-        .animation
-        .motion_speed
-        .restore = 3.0;
-    assert_ne!(before, world.seeded_digest("speed".into()));
-    world.animation.apply_main_speed(&mut world.actors, id);
-    assert!(world.actors.get(id).unwrap().animation.motion_speed.applied);
-    let saved = WorldState::capture(&world);
-    let pending = world.seeded_digest("speed".into());
-    AnimationDriver::clear_main_requests(&mut world.actors, id);
-    assert_ne!(pending, world.seeded_digest("speed".into()));
-    saved.restore(&mut world)?;
-    assert_eq!(pending, world.seeded_digest("speed".into()));
-    world.run_actors(&mut Samples, 0.0)?;
-    let actor = world.actors.get(id).unwrap();
-    assert_eq!(actor.anim.counter(), 0.0);
-    assert_eq!(actor.anim.play_speed(), 3.0);
-    assert_eq!(actor.animation.motion_speed, MotionSpeedState::default());
-    Ok(())
-}

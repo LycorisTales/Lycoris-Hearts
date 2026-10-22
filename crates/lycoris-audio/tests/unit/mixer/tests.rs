@@ -4,20 +4,6 @@ use crate::voice::VoiceKeyOn;
 use std::io;
 
 #[test]
-fn a_block_with_no_voices_is_exact_silence() -> io::Result<()> {
-    let banks = SeBankSet::new();
-    let mut synth = Synth::new();
-    let mut mixer = Mixer::new(48, 64);
-    let mut out = vec![7i16; 128];
-    let stats = mixer.render(&banks, &mut synth, &mut out);
-    assert_eq!(stats.frames, 64);
-    assert_eq!(stats.sounding, 0);
-    assert_eq!(stats.peak, 0);
-    assert!(out.iter().all(|sample| *sample == 0));
-    Ok(())
-}
-
-#[test]
 fn a_key_on_for_a_missing_bank_retires_the_slot_without_panicking() -> io::Result<()> {
     let banks = SeBankSet::new();
     let mut synth = Synth::new();

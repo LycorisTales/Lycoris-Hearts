@@ -88,24 +88,8 @@ fn install_hook() {
 }
 
 thread_local! {
-    /// Slowest individual reader call of the run in flight, when the target is
-    /// a composite probe that reports its calls through [`timed`].
+    /// Slowest individual reader call of the run in flight.
     static SLOWEST: Cell<Option<(Duration, &'static str)>> = const { Cell::new(None) };
-}
-
-/// Time one reader call inside a composite probe, so the wall-clock check
-/// bounds a single parse rather than a whole battery of them.
-fn timed<T>(name: &'static str, call: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
-    let value = call();
-    let elapsed = start.elapsed();
-    if SLOWEST
-        .with(Cell::get)
-        .is_none_or(|(previous, _)| elapsed > previous)
-    {
-        SLOWEST.with(|slot| slot.set(Some((elapsed, name))));
-    }
-    value
 }
 
 struct Outcome {
@@ -184,11 +168,6 @@ impl Case {
     /// Lower the seeded sample size for readers whose every call is expensive.
     fn samples(mut self, samples: usize) -> Self {
         self.samples = samples;
-        self
-    }
-    /// Lower the multi-byte corruption count for the same reason.
-    fn random(mut self, random: usize) -> Self {
-        self.random = random;
         self
     }
 }
@@ -1940,172 +1919,6 @@ fn seqw_reader_survives_mutation() -> io::Result<()> {
 #[test]
 fn save_readers_survive_mutation() -> io::Result<()> {
     sweep_all("save", save_cases())
-}
-
-// --------------------------------------------------------------- game data --
-
-/// Representative VFS members. Disk indexes 518, 630, 712 and 960 contain map archives.
-const GAME_MEMBERS: &[&str] = &[
-    "1209#0.1/1~0",
-    "518/3~0",
-    "630/3~0",
-    "712/3~0",
-    "960/3~0",
-    "960/8~0",
-    "184",
-    "185",
-    "3",
-];
-
-/// Bytes of each member the game sweep holds. Members are well under this; it
-/// exists so an unexpected VFS result cannot pull an arbitrary amount into the
-/// sweep. A larger member is cut to its first window, which is still shipped
-/// bytes, and truncation is one of the mutations anyway.
-const GAME_WINDOW: usize = 8 * 1024 * 1024;
-
-const GAME_INVENTORY_PREFIX: usize = 64 * 1024;
-/// Seeded sample size and multi-byte corruption count per game member.
-const GAME_SAMPLES: usize = 2048;
-const GAME_RANDOM: usize = 512;
-
-/// Every reader this sweep tries against a real member, ignoring the ones that
-/// reject it. A member is game bytes, so no fixture assertion applies: the
-/// requirement is only that nothing panics or hangs.
-fn probe_member(bytes: &[u8]) -> bool {
-    use lycoris_formats::{evd, fps, kods::Kods, package::Inventory, rmf, seqw::Seqw, slz};
-    // Every limit here is the smallest that still admits the pristine member,
-    // so the probe stays inside the runtime budget on a mutated one.
-    let census = bytes
-        .get(..bytes.len().min(GAME_INVENTORY_PREFIX))
-        .unwrap_or(bytes);
-    let _ = timed("package::Inventory::read", || Inventory::read(census, 4096));
-    let _ = timed("kods::Kods::parse", || Kods::parse(bytes, 0));
-    let _ = timed("slz::decode_chain", || {
-        slz::decode_chain(bytes, 4 << 20, 16)
-    });
-    let _ = timed("seqw::Seqw::parse", || Seqw::parse(bytes));
-    let _ = timed("evd::survey_markers", || evd::survey_markers(bytes, 1024));
-    let glyphs = rmf::GlyphTable::empty();
-    let limits = rmf::Limits {
-        max_payload_bytes: 4 << 20,
-        max_packets: 1024,
-        max_table_entries: 1024,
-        max_tokens: 4096,
-        max_sentence_depth: 4,
-    };
-    let _ = timed("rmf::Rmf::parse", || {
-        rmf::Rmf::parse(bytes, rmf::Options::default(), limits, &glyphs)
-    });
-    let Ok(list) = timed("chain::segments", || chain::segments(bytes, 65536)) else {
-        return true;
-    };
-    for segment in list.iter().take(64) {
-        match &segment.magic {
-            b"FPS\0" => {
-                let _ = timed("fps::records", || fps::records(segment, 64));
-                let _ = timed("fps::draw_records", || fps::draw_records(segment, 64));
-                let _ = timed("palette_morph::records", || {
-                    lycoris_formats::palette_morph::records(segment, 64)
-                });
-                let _ = timed("texture::entries", || {
-                    lycoris_formats::texture::entries(bytes, segment, 64)
-                });
-            }
-            b"FSS\0" => {
-                let _ = timed("ssf::parse", || {
-                    lycoris_formats::ssf::parse(segment, 512, 512)
-                });
-            }
-            b"DNAL" => {
-                let _ = timed("dnal::from_segment", || {
-                    lycoris_formats::dnal::from_segment(segment, 1 << 20)
-                });
-            }
-            b"IDOM" => {
-                let _ = timed("physique::parse_header", || {
-                    lycoris_formats::physique::parse_header(segment, 512, 512)
-                });
-            }
-            b"RTA\0" => {
-                let _ = timed("rta::parse", || {
-                    lycoris_formats::rta::parse(segment.payload(), 4096, 4096)
-                });
-            }
-            _ => {}
-        }
-    }
-    true
-}
-
-/// Optional real-asset sweep. Skips with a printed reason when
-/// `LYCORIS_GAME_PATH` is unset; a skip is not a pass, and no game bytes are
-/// copied into the repository. Seeded samples only, to stay inside roughly two
-/// minutes.
-#[test]
-fn shipped_members_survive_sampled_mutation() -> io::Result<()> {
-    use lycoris_formats::{
-        source::{DEFAULT_READ_LIMIT, open_source},
-        vfs::Vfs,
-    };
-    let Some(path) = std::env::var_os("LYCORIS_GAME_PATH") else {
-        println!("skipped: LYCORIS_GAME_PATH is not set");
-        return Ok(());
-    };
-    let path = std::path::PathBuf::from(path);
-    if !path.exists() {
-        println!(
-            "skipped: LYCORIS_GAME_PATH {} does not exist",
-            path.display()
-        );
-        return Ok(());
-    }
-    let source = open_source(&path, DEFAULT_READ_LIMIT)?;
-    let revision = source.revision()?;
-    let mut vfs = Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
-    let mut findings = Vec::new();
-    let mut total = 0usize;
-    let mut swept = 0usize;
-    for locator in GAME_MEMBERS {
-        let address = match locator.parse() {
-            Ok(address) => address,
-            Err(error) => {
-                println!("skipped {locator}: {error}");
-                continue;
-            }
-        };
-        let mut bytes = match vfs.read(&address) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                println!("skipped {locator}: {error}");
-                continue;
-            }
-        };
-        let whole = bytes.len();
-        bytes.truncate(GAME_WINDOW);
-        // The locator is leaked so a finding can name it; there are nine.
-        let name: &'static str = Box::leak(locator.to_string().into_boxed_str());
-        let case = Case::new(name, bytes, probe_member)
-            .samples(GAME_SAMPLES)
-            .random(GAME_RANDOM);
-        let counts = sweep(&case, &mut findings);
-        total += counts.total();
-        swept += 1;
-        println!(
-            "game/{name}: {} of {whole} B swept, {} mutations",
-            case.fixture.len(),
-            counts.total()
-        );
-    }
-    source.validate_revision(&revision)?;
-    println!("game data: {swept} members, {total} mutations");
-    if findings.is_empty() {
-        return Ok(());
-    }
-    let mut report = format!("{} robustness finding(s) in game data:\n", findings.len());
-    for finding in &findings {
-        let _ = writeln!(report, "  {finding}");
-    }
-    Err(io::Error::other(report))
 }
 
 // -------------------------------------------------------------- regressions --

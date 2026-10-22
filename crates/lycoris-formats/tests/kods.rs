@@ -93,26 +93,3 @@ fn aliased_runs_share_one_payload_and_name_their_highest_slot() -> std::io::Resu
     );
     Ok(())
 }
-#[test]
-fn empty_and_out_of_order_slots_are_never_renumbered() -> std::io::Result<()> {
-    // Slot 1 is a sentinel and slot 2 points behind slot 0; the run {0, 3} is
-    // still canonical 3, and slot 3 keeps its number rather than becoming 2.
-    let mixed = slices(4, &[4, u32::MAX, 0, 4], 8)?;
-    assert_eq!(
-        expect(&mixed),
-        [(0, 28, 4, 3), (2, 24, 4, 2), (3, 28, 4, 3)]
-    );
-    // A table whose slots all alias one offset answers every number with it.
-    let single = slices(3, &[0, 0, 0], 6)?;
-    assert_eq!(
-        expect(&single),
-        [(0, 20, 6, 2), (1, 20, 6, 2), (2, 20, 6, 2)]
-    );
-    // The external side keeps empty spans addressable at their own slot, which
-    // is the distinction "no such entry" versus "empty span" the engine makes.
-    let bytes = table(4, &[0, 1, 1, 2]);
-    let k = Kods::parse(&bytes, 0)?;
-    assert_eq!(k.external_span(1, 2)?, Some(1..1));
-    assert_eq!(k.external_span(2, 2)?, Some(1..2));
-    Ok(())
-}

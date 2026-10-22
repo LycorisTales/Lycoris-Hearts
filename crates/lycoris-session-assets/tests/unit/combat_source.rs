@@ -93,82 +93,6 @@ impl AssetSource for Source {
 }
 
 fn source(attack_padding: u8) -> Source {
-    let mut battle_overlay = vec![0u8; 0x74c00];
-    for (offset, value) in [(4, 4u32), (8, 0x381180), (12, 0x709c0), (16, 0x4200)] {
-        battle_overlay[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-    }
-    let window_offset = 0x3f3d60 - 0x381180;
-    battle_overlay[window_offset..window_offset + 8].copy_from_slice(b"Native\0\0");
-    for (index, word) in [0x3c04003fu32, 0x3c03003f, 0x24843410, 0x24633414]
-        .into_iter()
-        .enumerate()
-    {
-        let offset = 0x39dc00 - 0x381180 + index * 4;
-        battle_overlay[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
-    }
-    for (index, word) in [0x03e00008u32, 0x24020004].into_iter().enumerate() {
-        let offset = 0x3f0f80 - 0x381180 + index * 4;
-        battle_overlay[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
-    }
-    let mut results_overlay = vec![0u8; 0xbe80];
-    for (offset, value) in [(4, 6u32), (8, 0x3f5800), (12, 0xbc40), (16, 0x200)] {
-        results_overlay[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-    }
-    for (index, word) in [
-        0x27bdffe0u32,
-        0x24050002,
-        0xffbf0010,
-        0x7fb00000,
-        0x0080802d,
-        0x8e190304,
-        0x8f390014,
-        0x0320f809,
-        0x260402f0,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let offset = 0x3f6220 - 0x3f5800 + index * 4;
-        results_overlay[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
-    }
-    results_overlay[0xbc80..0xbc88].copy_from_slice(b"Results\0");
-    // Both a normal coefficient and the native adjacent-data row are retained.
-    for (index, word) in [(2, 0x3fc00000u32), (3, 0x3f6b851f), (22, 0), (23, 0x47)] {
-        let offset = 0x3f3410 - 0x381180 + index * 4;
-        battle_overlay[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
-    }
-    let mut resident = vec![0u8; 0x1d7b00];
-    for (offset, value) in [(4, 1u32), (8, 0x1a2380), (12, 0x1865f0), (16, 0x514d0)] {
-        resident[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-    }
-    let binding = 0x2acfe0 - 0x1a2380;
-    resident[binding..binding + 12].copy_from_slice(&[
-        0x37, 0x00, 0x01, 0x3c, 0x2d, 0x40, 0x40, 0x02, 0x30, 0x26, 0x23, 0x94,
-    ]);
-    for (row, values) in [
-        [4014u16, 1, 0, 0],
-        [4014, 2, 5122, 0],
-        [4014, 3, 5123, 0],
-        [4014, 4, 0, 0],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        for (column, value) in values.into_iter().enumerate() {
-            let offset = 0x372630 - 0x1a2380 + row * 8 + column * 2;
-            resident[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-        }
-    }
-    for (index, value) in [
-        146u16, 150, 154, 158, 162, 166, 170, 174, 178, 182, 186, 190, 194, 198, 202, 206, 222,
-        226, 230, 234,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let offset = 0x372680 - 0x1a2380 + index * 2;
-        resident[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-    }
     let mut thresholds = b"0DTH".to_vec();
     thresholds.extend_from_slice(&0x0001_0001u32.to_le_bytes());
     thresholds.extend_from_slice(&[0; 4 * 11 * 2]);
@@ -221,9 +145,6 @@ fn source(attack_padding: u8) -> Source {
     other.extend_from_slice(&growth);
     Source {
         files: BTreeMap::from([
-            (DiskIndex(2), resident),
-            (DiskIndex(29), battle_overlay),
-            (DiskIndex(31), results_overlay),
             (DiskIndex(5), internal(&root)),
             (DiskIndex(206), other),
             (DiskIndex(18), stored(&vec![0; 2 * PERSONAL_STRIDE])),
@@ -261,13 +182,18 @@ fn tables_preserve_native_slots_and_aliases_and_cached_admission_performs_no_io(
 {
     let source = source(0);
     let mut cache = Cache::default();
-    let prepared = cache.prepare_tables(&source, None)?;
+    let prepared = cache.prepare_tables(&source, GameBuild::Usa, None)?;
     assert_eq!(prepared.fall_coefficients[1], [0x3fc00000, 0x3f6b851f]);
     assert_eq!(prepared.fall_coefficients[11], [0, 0x47]);
-    assert_eq!(prepared.battle_window_native.len(), 0x10a8);
-    assert_eq!(&prepared.battle_window_native[0x10a0..], b"Native\0\0");
-    assert_eq!(prepared.results_window_native.len(), 0x200);
-    assert_eq!(&prepared.results_window_native[..8], b"Results\0");
+    assert_eq!(
+        *prepared.battle_window_native,
+        crate::embedded::BATTLE_WINDOW_NATIVE[..]
+    );
+    assert_eq!(prepared.battle_window_descriptors.len(), 0x118);
+    assert_eq!(
+        *prepared.results_window_native,
+        crate::embedded::RESULTS_WINDOW_NATIVE[..]
+    );
     assert_eq!(
         prepared.results_skill_names.as_ref(),
         b"RMF1skill-names\0\0"
@@ -296,7 +222,7 @@ fn tables_preserve_native_slots_and_aliases_and_cached_admission_performs_no_io(
     for _ in 0..8 {
         assert!(Arc::ptr_eq(
             &prepared,
-            &cache.prepare_tables(&source, None)?
+            &cache.prepare_tables(&source, GameBuild::Usa, None)?
         ));
     }
     assert_eq!(source.reads.get(), reads);
@@ -306,39 +232,9 @@ fn tables_preserve_native_slots_and_aliases_and_cached_admission_performs_no_io(
 }
 
 #[test]
-fn resident_tables_reject_debug_layout_and_changed_native_binding() -> io::Result<()> {
-    let mut source = source(0);
-    let resident = source.files.get_mut(&DiskIndex(2)).unwrap();
-    resident[8..12].copy_from_slice(&0x1b4280u32.to_le_bytes());
-    assert!(ResidentTables::decode(resident).is_err());
-    resident[8..12].copy_from_slice(&0x1a2380u32.to_le_bytes());
-    resident[0x2acfe0 - 0x1a2380] ^= 1;
-    assert!(ResidentTables::decode(resident).is_err());
-    Ok(())
-}
-
-#[test]
-fn results_overlay_rejects_wrong_overlay_binding_and_data_extent() -> io::Result<()> {
-    let source = source(0);
-    let original = &source.files[&DiskIndex(31)];
-    assert_eq!(ResultsOverlay::decode(original)?.len(), 0x200);
-    let mut changed = original.clone();
-    changed[4..8].copy_from_slice(&5u32.to_le_bytes());
-    assert!(ResultsOverlay::decode(&changed).is_err());
-    changed.clone_from(original);
-    changed[0x3f6224 - 0x3f5800] ^= 1; // member2 must not become member3
-    assert!(ResultsOverlay::decode(&changed).is_err());
-    changed.clone_from(original);
-    changed[16..20].copy_from_slice(&0x1ffu32.to_le_bytes());
-    assert!(ResultsOverlay::decode(&changed).is_err());
-    assert!(ResultsOverlay::decode(&original[..original.len() - 1]).is_err());
-    Ok(())
-}
-
-#[test]
 fn results_native_and_skill_bytes_are_retained_and_folded_independently() -> io::Result<()> {
     let mut cache = Cache::default();
-    let original = cache.prepare_tables(&source(0), None)?;
+    let original = cache.prepare_tables(&source(0), GameBuild::Usa, None)?;
     let digest = |tables: &BattleSourceTables| {
         let mut words = Vec::new();
         tables.fold_digest(&mut |word| words.push(word));
@@ -408,8 +304,8 @@ fn prepared_technique_names_use_only_the_admitted_archive() -> io::Result<()> {
 fn table_provenance_hashes_exact_source_bytes_including_unparsed_apc_padding() -> io::Result<()> {
     let mut a = Cache::default();
     let mut b = Cache::default();
-    let a = a.prepare_tables(&source(0), None)?;
-    let b = b.prepare_tables(&source(0xa5), None)?;
+    let a = a.prepare_tables(&source(0), GameBuild::Usa, None)?;
+    let b = b.prepare_tables(&source(0xa5), GameBuild::Usa, None)?;
     assert_eq!(a.attacks[0], b.attacks[0]);
     assert_eq!(a.person_parameters, b.person_parameters);
     assert_ne!(a.content_digest, b.content_digest);
@@ -421,18 +317,26 @@ fn failed_or_mixed_revision_preparation_never_publishes_a_partial_table() -> io:
     let mut broken_source = source(0);
     broken_source.files.remove(&DiskIndex(183));
     let mut cache = Cache::default();
-    assert!(cache.prepare_tables(&broken_source, None).is_err());
+    assert!(
+        cache
+            .prepare_tables(&broken_source, GameBuild::Usa, None)
+            .is_err()
+    );
     assert!(cache.tables.is_none());
     assert!(cache.experience_thresholds.is_none());
     assert!(cache.revision.is_none());
     let mut changing = source(0);
     changing.changes_after_read = Some(8);
-    assert!(cache.prepare_tables(&changing, None).is_err());
+    assert!(
+        cache
+            .prepare_tables(&changing, GameBuild::Usa, None)
+            .is_err()
+    );
     assert!(cache.tables.is_none());
     assert!(cache.revision.is_none());
     assert!(
         cache
-            .prepare_tables(&source(0), Some("wrong session revision"))
+            .prepare_tables(&source(0), GameBuild::Usa, Some("wrong session revision"))
             .is_err()
     );
     assert!(cache.tables.is_none());
@@ -468,4 +372,22 @@ fn algorithm_lists_and_absent_characters_are_retained_without_replay_reads() -> 
     assert_eq!(cache.character_count(), 2);
     assert_eq!(cache.algorithm_count(), 1);
     Ok(())
+}
+
+#[test]
+fn japan_battle_window_keeps_the_usa_layout_with_japanese_names() {
+    let usa = crate::embedded::battle_window_native(GameBuild::Usa);
+    let japan = crate::embedded::battle_window_native(GameBuild::Japan);
+    // Everything before the name strings is the same once relocated.
+    assert_eq!(usa[..0xf08], japan[..0xf08]);
+    let name = |native: &[u8], address: usize| {
+        let at = address - 0x3f2cc0;
+        let end = native[at..].iter().position(|&b| b == 0).unwrap();
+        native[at..at + end].to_vec()
+    };
+    assert_eq!(name(japan, 0x3f3bd0), [0x83, 0x7d, 0x83, 0x71]); // マヒ
+    assert_eq!(name(japan, 0x3f3cc8), [0x92, 0x6e]); // 地
+    assert_eq!(name(japan, 0x3f3d20), [0x82, 0xc8, 0x82, 0xb5]); // なし
+    assert_eq!(name(usa, 0x3f3d18), name(japan, 0x3f3d18)); // ／
+    assert_eq!(usa[0x1070..], japan[0x1070..]);
 }

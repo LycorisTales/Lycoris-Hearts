@@ -1385,6 +1385,19 @@ pub trait BlockSink: Send {
     /// Re-prime at an explicit timeline sample, discarding what is queued for
     /// the outgoing generation and bumping the session generation.
     fn reprime_at(&mut self, timeline_sample: u64) -> io::Result<SinkGap>;
+    /// Whether [`Self::rebase`] can renumber this sink's timeline.
+    fn can_rebase(&self) -> bool {
+        false
+    }
+    /// Renumber the timeline so the next submitted sample is `timeline_sample`,
+    /// keeping everything queued and the generation unchanged: one stream
+    /// handed to an owner that counts in other units, without a gap.
+    fn rebase(&mut self, timeline_sample: u64) -> io::Result<()> {
+        let _ = timeline_sample;
+        Err(io::Error::other(
+            "this audio sink cannot renumber its timeline",
+        ))
+    }
     fn totals(&self) -> SinkTotals;
     fn device_rate(&self) -> u32;
     /// The device's last predicted callback-to-playback delay, in microseconds.
@@ -1457,14 +1470,16 @@ impl BlockSink for DeviceSession {
         Ok(DeviceSession::recover(self, cause, Resume::RealTime)?.into())
     }
     fn reprime_at(&mut self, timeline_sample: u64) -> io::Result<SinkGap> {
-        // A seek is not a device loss, and `LossCause` has no seek variant —
-        // `recovery.rs` is not this module's to widen. The recovery path is
-        // nonetheless the *only* one that invalidates the transport generation
-        // and discards what the outgoing queue still holds, which is exactly
-        // what plan §3's "invalidate old queued work using session generations"
-        // asks a seek to do. The service reports the event as a seek and
-        // carries these numbers; `LossCause::Simulated` never reaches a report.
-        Ok(DeviceSession::recover(self, LossCause::Simulated, Resume::At(timeline_sample))?.into())
+        // A seek or owner switch is not a device loss: invalidate the queue's
+        // generation in place instead of closing and reopening the stream,
+        // which would cut what the endpoint already holds and add an outage.
+        Ok(DeviceSession::reprime_in_place(self, timeline_sample)?.into())
+    }
+    fn can_rebase(&self) -> bool {
+        true
+    }
+    fn rebase(&mut self, timeline_sample: u64) -> io::Result<()> {
+        DeviceSession::rebase(self, timeline_sample)
     }
     fn totals(&self) -> SinkTotals {
         let totals = DeviceSession::totals(self);
@@ -1636,6 +1651,17 @@ impl BlockSink for SimulatedSink {
     fn consumed_timeline_sample(&self) -> u64 {
         let source = self.ratio.source_at(self.consumed).unwrap_or(0);
         self.origin + source
+    }
+    fn can_rebase(&self) -> bool {
+        true
+    }
+    fn rebase(&mut self, timeline_sample: u64) -> io::Result<()> {
+        self.origin = (i128::from(self.origin) + i128::from(timeline_sample)
+            - i128::from(self.cursor))
+        .try_into()
+        .map_err(|_| io::Error::other("timeline rebase would precede sample zero"))?;
+        self.cursor = timeline_sample;
+        Ok(())
     }
     fn submit(&mut self, generation: u64, block: &[StereoFrame]) -> io::Result<SinkSubmit> {
         if generation != self.generation {

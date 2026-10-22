@@ -23,43 +23,6 @@ impl EventAssets for StandAssets {
 }
 
 #[test]
-fn original_usa_760_5_hermite_command_reaches_world_controller_in_strict_mode() -> io::Result<()> {
-    let policy = super::super::PlaybackPolicy {
-        accuracy: crate::accuracy::AccuracyPolicy::Strict,
-        ..super::super::PlaybackPolicy::default()
-    };
-    let mut world = World::new(GameBuild::Usa, policy);
-    world.slot_defaults = (3, 0);
-    let CreateOutcome::Created(id) = world.actors.create(3, 0, None, 0)? else {
-        unreachable!()
-    };
-    let command = DecodedCommand {
-        offset: 0x29e4,
-        header: 0,
-        opcode: 0x2d,
-        argument: 1,
-        operand_count: 4,
-        keep_going: true,
-        operands: vec![3, 0x0028_00b8, 0, 0x40ac_9402],
-    };
-    let origin = RequestOrigin {
-        tick: 0,
-        slot: 0,
-        mode: 0,
-        script: 5,
-    };
-    world.actor_semantics_command_with_values(&mut StandAssets, origin, &command, None)?;
-    let actor = world.actors.get(id).unwrap();
-    assert!(
-        actor.rotate.capture.is_none(),
-        "SetMovePosture replaces the capture"
-    );
-    assert!(actor.rotate.active);
-    assert!(actor.rotate.target.yaw.abs() > 0.0);
-    Ok(())
-}
-
-#[test]
 fn command_2d_rotates_stand_offset_before_capture_and_interpolation() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, super::super::PlaybackPolicy::default());
     world.map.displayed = Some(123);

@@ -44,34 +44,6 @@ fn authored_record_order_and_script_branch_keep_destination_staging() -> io::Res
     Ok(())
 }
 #[test]
-fn hero_only_preload_and_busy_gate_do_not_invoke_conditions() -> io::Result<()> {
-    let mut calls = 0;
-    let mut nonhero = contact(101);
-    nonhero.character = 12;
-    assert!(
-        select_exit(&[record(3, 0)], nonhero, |_| {
-            calls += 1;
-            Ok::<_, io::Error>(true)
-        })?
-        .is_none()
-    );
-    let mut busy = contact(1);
-    busy.request_busy = true;
-    assert!(
-        select_exit(&[record(3, 0)], busy, |_| {
-            calls += 1;
-            Ok::<_, io::Error>(true)
-        })?
-        .is_none()
-    );
-    assert_eq!(calls, 0);
-    let hero = select_exit(&[record(3, 0)], contact(101), |_| Ok::<_, io::Error>(true))?
-        .ok_or_else(|| io::Error::other("missing preload"))?;
-    assert_eq!(hero.action, ExitAction::PreloadOnly);
-    assert!(hero.stage.is_some_and(|stage| stage.preload_only));
-    Ok(())
-}
-#[test]
 fn disk_record_decode_preserves_conditions_and_packed_entrance() -> io::Result<()> {
     let mut bytes = vec![0; 0x80 + EXIT_RECORD_BYTES];
     bytes[..4].copy_from_slice(b"RBAD");

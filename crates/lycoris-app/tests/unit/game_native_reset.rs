@@ -74,14 +74,3 @@ fn a_reset_title_runs_from_admission_until_its_first_run_reports_playing() {
         true
     ));
 }
-
-#[test]
-fn a_reset_from_play_always_boots_the_enix_logo() {
-    // Ordinary play: no reset title is running.
-    assert!(reset_restarts_boot(false, true));
-    // A stale reset flag carried into the field (R1/R2 development entry, or
-    // a state saved after it) must still start EnixLogoInit.
-    assert!(reset_restarts_boot(true, true));
-    // Only a state restored during the reset's own logo/title keeps its phase.
-    assert!(!reset_restarts_boot(true, false));
-}

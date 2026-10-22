@@ -66,15 +66,6 @@ fn binding(csa: u8) -> PageBinding {
 }
 
 #[test]
-fn csm1_palette_mapping_preserves_a_sixteen_wide_upload() -> io::Result<()> {
-    assert_eq!(
-        csm1_palette_sources(&transfer(16, 16), &binding(0), 256)?,
-        [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23,]
-    );
-    Ok(())
-}
-
-#[test]
 fn csm1_palette_mapping_uses_the_actual_thirty_two_wide_rows() -> io::Result<()> {
     assert_eq!(
         csm1_palette_sources(&transfer(32, 16), &binding(0), 512)?,

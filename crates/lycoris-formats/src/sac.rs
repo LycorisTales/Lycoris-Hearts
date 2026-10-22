@@ -2,6 +2,7 @@
 //! state. arithmetic::Portable provides the host arithmetic profile.
 use std::io::{self, ErrorKind};
 pub mod arithmetic;
+pub mod builtin;
 pub mod comparison;
 pub mod conversion;
 pub mod decoder;

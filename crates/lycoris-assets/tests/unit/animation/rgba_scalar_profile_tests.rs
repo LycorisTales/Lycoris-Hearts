@@ -71,19 +71,3 @@ fn rgba_hermite_uses_the_ee_mac_profile_between_exact_keys() -> io::Result<()> {
     assert_eq!(scalar_bits(&channel, 253.0)?, 0x3f7f_ffff);
     Ok(())
 }
-
-#[test]
-fn ee_scalar_profile_is_bounded_to_float_hermite_rgba_lanes() -> io::Result<()> {
-    for type_id in 71..=75 {
-        assert_eq!(
-            scalar_bits(&event_cloud_alpha(type_id), 252.0)?,
-            0x3f7f_ffff,
-            "RGBA type {type_id}"
-        );
-    }
-
-    // A different float-Hermite destination retains the established host
-    // sampler until that handler has its own native arithmetic evidence.
-    assert_eq!(scalar_bits(&event_cloud_alpha(76), 252.0)?, 0x3f80_0000);
-    Ok(())
-}

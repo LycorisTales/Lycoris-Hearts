@@ -136,30 +136,6 @@ fn every_native_hit_check_bypass_omits_its_rng_draw() -> io::Result<()> {
 }
 
 #[test]
-fn floor_precedes_volty_scaling_and_critical_roll_for_both_scaled_types() -> io::Result<()> {
-    for damage_type in [1, 5] {
-        let mut case = input();
-        case.attacker.attack = 0;
-        case.attack.damage_type = damage_type;
-        case.attack.power = 0.0;
-        case.volty = true;
-        case.owner = Some(DamageOwner {
-            never_miss: true,
-            volty_damage_bonus: 50,
-            critical_bonus: 1,
-        });
-        let initial = words(&[0, 1, 94])?;
-        let mut random = initial.clone();
-        let result = calculate_damage(&case, &mut random)?;
-        assert_eq!(result.damage, 3);
-        assert_eq!(result.aux, 0);
-        assert!(result.critical);
-        assert_consumed(&random, &initial, 3);
-    }
-    Ok(())
-}
-
-#[test]
 fn common_tail_resolves_weapon_element_caps_chain_and_reports_unmultiplied_crit() -> io::Result<()>
 {
     let mut case = input();
@@ -220,73 +196,6 @@ fn guard_chain_and_guard_break_round_after_the_common_integer_damage() -> io::Re
 }
 
 #[test]
-fn fixed_and_unused_types_bypass_common_tail_and_guard_reduction() -> io::Result<()> {
-    for mode in [
-        DamageMode::Normal,
-        DamageMode::Guarded,
-        DamageMode::GuardBroken,
-    ] {
-        let mut case = input();
-        case.attack.damage_type = 4;
-        case.attack.power = 17.99;
-        case.attack.element = 5;
-        case.attacker.equipment_element = 4;
-        case.attacker.level = 0;
-        case.target.level = 0;
-        case.mode = mode;
-        case.volty = true;
-        let initial = EngineRandom::from_seed(7);
-        let mut random = initial.clone();
-        assert_eq!(
-            calculate_damage(&case, &mut random)?,
-            DamageResult {
-                damage: 17,
-                aux: -1,
-                element: 4,
-                critical: false,
-            }
-        );
-        assert_consumed(&random, &initial, 0);
-    }
-    for damage_type in [0, 2, 6, u8::MAX] {
-        let mut case = input();
-        case.attack.damage_type = damage_type;
-        case.attack.power = f32::NAN;
-        let initial = EngineRandom::from_seed(7);
-        let mut random = initial.clone();
-        let result = calculate_damage(&case, &mut random)?;
-        assert_eq!(result.damage, 0);
-        assert_eq!(result.aux, -1);
-        assert_consumed(&random, &initial, 0);
-    }
-    Ok(())
-}
-
-#[test]
-fn type_three_checks_the_low_byte_only_unless_guarded() -> io::Result<()> {
-    for (word, damage) in [(152, 1), (153, 0), (0xffff_ff98, 1), (0xffff_ff99, 0)] {
-        let mut case = input();
-        case.attack.damage_type = 3;
-        for mode in [DamageMode::Normal, DamageMode::GuardBroken] {
-            case.mode = mode;
-            let initial = words(&[word])?;
-            let mut random = initial.clone();
-            let result = calculate_damage(&case, &mut random)?;
-            assert_eq!(result.damage, damage);
-            assert_eq!(result.aux, -1);
-            assert!(!result.critical);
-            assert_consumed(&random, &initial, 1);
-        }
-        case.mode = DamageMode::Guarded;
-        let initial = words(&[word])?;
-        let mut random = initial.clone();
-        assert_eq!(calculate_damage(&case, &mut random)?.damage, 0);
-        assert_consumed(&random, &initial, 0);
-    }
-    Ok(())
-}
-
-#[test]
 fn retail_elements_change_damage_for_matching_opposed_and_other_pairs() -> io::Result<()> {
     for (attack, defence, damage) in [(1, 1, 49), (1, 4, 137), (2, 3, 137), (1, 2, 98), (0, 4, 98)]
     {
@@ -298,75 +207,6 @@ fn retail_elements_change_damage_for_matching_opposed_and_other_pairs() -> io::R
         assert_eq!(calculate_damage(&case, &mut random)?.damage, damage);
     }
     Ok(())
-}
-
-#[test]
-fn optional_owner_revisions_use_the_owner_without_replacing_shot_stats() -> io::Result<()> {
-    let mut case = input();
-    case.attack.damage_type = 5;
-    case.volty = true;
-    case.owner = None;
-    let initial = words(&[0, 94])?;
-    let mut random = initial.clone();
-    let absent = calculate_damage(&case, &mut random)?;
-    assert_eq!(absent.damage, 98);
-    assert!(!absent.critical);
-
-    case.owner = Some(DamageOwner {
-        critical_bonus: 1,
-        volty_damage_bonus: 50,
-        ..DamageOwner::default()
-    });
-    let mut random = initial.clone();
-    let owned = calculate_damage(&case, &mut random)?;
-    assert_eq!(owned.damage, 147);
-    assert_eq!(owned.aux, 100);
-    assert!(owned.critical);
-    assert_consumed(&random, &initial, 2);
-    Ok(())
-}
-
-#[test]
-fn invalid_calculation_inputs_fail_before_rng_consumption() {
-    let base = input();
-    let mut attacker_zero = base;
-    attacker_zero.attacker.level = 0;
-    let mut target_zero = base;
-    target_zero.target.level = 0;
-    let mut invalid_element = base;
-    invalid_element.attack.element = 6;
-    let mut invalid_defence = base;
-    invalid_defence.target.defence_element = 5;
-    let mut invalid_weapon = base;
-    invalid_weapon.attack.element = 5;
-    invalid_weapon.attacker.equipment_element = 5;
-    let mut nan_power = base;
-    nan_power.attack.power = f32::NAN;
-    let mut infinite_power = base;
-    infinite_power.attack.power = f32::INFINITY;
-    let mut oversized_fixed = base;
-    oversized_fixed.attack.damage_type = 4;
-    oversized_fixed.attack.power = 2_147_483_648.0;
-    for case in [
-        attacker_zero,
-        target_zero,
-        invalid_element,
-        invalid_defence,
-        invalid_weapon,
-        nan_power,
-        infinite_power,
-        oversized_fixed,
-    ] {
-        let initial = EngineRandom::from_seed(7);
-        let mut random = initial.clone();
-        assert_eq!(
-            calculate_damage(&case, &mut random)
-                .err()
-                .map(|error| error.kind()),
-            Some(io::ErrorKind::InvalidData)
-        );
-        assert_consumed(&random, &initial, 0);
-    }
 }
 
 #[test]

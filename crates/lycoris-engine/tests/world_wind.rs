@@ -137,24 +137,3 @@ fn dynamics_001cdfd8_checkpointed_rig_and_shared_rng_replay_the_same_wind() -> i
     );
     Ok(())
 }
-
-#[test]
-fn dynamics_001cdf80_empty_force_list_preserves_existing_solver_and_random_stream() -> io::Result<()>
-{
-    let mut baseline = rig(1., false)?;
-    let mut live = baseline.clone();
-    let mut random = ParticleRandom::new(13, 0);
-    let initial = random.parts();
-    for tick in 1..=4 {
-        let tick = Tick {
-            tick,
-            ..Default::default()
-        };
-        baseline.advance(tick);
-        live.advance_with_world_wind(tick, &[], &mut random);
-        assert_eq!(baseline.joint_position(0, 0), live.joint_position(0, 0));
-        assert_eq!(baseline.outputs(), live.outputs());
-    }
-    assert_eq!(random.parts(), initial);
-    Ok(())
-}

@@ -699,9 +699,6 @@ impl super::World {
         &mut self,
         assets: &dyn super::EventAssets,
     ) -> io::Result<bool> {
-        if self.build != lycoris_core::GameBuild::Usa {
-            return Ok(false);
-        }
         let mut candidate = self.global_visual.clone();
         let mut installed = false;
         if let Some(identity) = assets.persistence_main_loop_identity() {

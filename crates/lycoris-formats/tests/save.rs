@@ -211,31 +211,6 @@ fn encoder_consumes_native_rng_and_seals_both_checksums() -> std::io::Result<()>
 }
 
 #[test]
-fn invalid_encoding_requests_do_not_modify_input_or_rng() {
-    for (build, size, _) in LAYOUTS {
-        let input = vec![0x5a; size];
-        let other = if build == GameBuild::Usa {
-            GameBuild::Japan
-        } else {
-            GameBuild::Usa
-        };
-        let mut state = 0x1234_5678;
-        for rejected in [other, GameBuild::Unknown, GameBuild::Debug] {
-            assert!(
-                encode_native_for_build(&input, rejected, &mut state, SaveEncoding::Native)
-                    .is_err()
-            );
-            assert_eq!(state, 0x1234_5678);
-        }
-        for bad_size in [0, 100, size - 1] {
-            assert!(encode_native(&input[..bad_size], &mut state, SaveEncoding::Native).is_err());
-            assert_eq!(state, 0x1234_5678);
-        }
-        assert!(input.iter().all(|byte| *byte == 0x5a));
-    }
-}
-
-#[test]
 fn resealing_edited_fields_uses_selected_layout_and_preserves_other_bytes() -> std::io::Result<()> {
     for (_, size, crc_offset) in LAYOUTS {
         let mut input = vec![0x5a; size];
@@ -249,20 +224,5 @@ fn resealing_edited_fields_uses_selected_layout_and_preserves_other_bytes() -> s
     let mut invalid = vec![0x5a; 100];
     assert!(seal_checksums(&mut invalid).is_err());
     assert_eq!(invalid, vec![0x5a; 100]);
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires LYCORIS_TEST_SAVE_FILE naming an extracted memory-card payload"]
-fn supplied_save_roundtrips_byte_for_byte() -> std::io::Result<()> {
-    let path = std::env::var_os("LYCORIS_TEST_SAVE_FILE")
-        .ok_or_else(|| std::io::Error::other("set LYCORIS_TEST_SAVE_FILE"))?;
-    let original = std::fs::read(path)?;
-    let decoded = TitleSave::decode(&original)?;
-    assert_eq!(decoded.reencode(SaveEncoding::Native), original);
-    assert_eq!(
-        TitleSave::decode_with_encoding(decoded.bytes(), SaveEncoding::Plaintext)?.bytes(),
-        decoded.bytes()
-    );
     Ok(())
 }

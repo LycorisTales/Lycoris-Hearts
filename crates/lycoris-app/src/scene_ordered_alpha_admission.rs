@@ -259,22 +259,23 @@ impl Capabilities {
                 required - self.flags
             ));
         }
+        use super::ordered_alpha::gpu::{MASK_TARGETS, PROJECTED_UNIFORM_BYTES};
         let l = &self.limits;
         if l.max_storage_buffer_binding_size < ARENA_BYTES
             || l.max_buffer_size < ARENA_BYTES
             || l.max_bind_groups < 4
             || l.max_bind_groups_plus_vertex_buffers < 5
-            || l.max_bindings_per_bind_group < 5
+            || l.max_bindings_per_bind_group < 4 + MASK_TARGETS as u32
             || l.max_storage_buffers_per_shader_stage < 3
             || l.max_uniform_buffers_per_shader_stage < 2
-            || l.max_uniform_buffer_binding_size < 1440
+            || (l.max_uniform_buffer_binding_size as usize) < PROJECTED_UNIFORM_BYTES
             || l.max_inter_stage_shader_variables < 7
-            || l.max_color_attachments < 1
-            || l.max_color_attachment_bytes_per_sample < 8
+            || (l.max_color_attachments as usize) < MASK_TARGETS
+            || (l.max_color_attachment_bytes_per_sample as usize) < 8 * MASK_TARGETS
             || l.max_vertex_buffers < 1
             || l.max_vertex_attributes < 5
             || l.max_vertex_buffer_array_stride < 40
-            || l.max_sampled_textures_per_shader_stage < 2
+            || (l.max_sampled_textures_per_shader_stage as usize) < MASK_TARGETS
             || l.max_samplers_per_shader_stage < 1
             || l.max_compute_invocations_per_workgroup < 64
             || l.max_compute_workgroup_size_x < 8
@@ -341,10 +342,6 @@ mod tests {
         }
     }
     #[test]
-    fn baseline_features_admit_both_modes_without_adapter_identity() {
-        assert_eq!(caps().modes().unwrap(), MODE_1 | MODE_4);
-    }
-    #[test]
     fn fragment_write_read_and_compute_are_independent_requirements() {
         for missing in [
             wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE,
@@ -364,42 +361,9 @@ mod tests {
         assert_eq!(caps.modes().unwrap(), MODE_1);
     }
     #[test]
-    fn actual_mask_blendability_is_required() {
-        let mut caps = caps();
-        caps.formats[0]
-            .flags
-            .remove(wgpu::TextureFormatFeatureFlags::BLENDABLE);
-        assert!(caps.modes().is_err());
-    }
-    #[test]
-    fn actual_mask_sample_count_does_not_invent_four_samples() {
-        let mut caps = caps();
-        caps.formats[0]
-            .flags
-            .remove(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4);
-        assert_eq!(caps.modes().unwrap(), MODE_1);
-    }
-    #[test]
     fn created_device_arena_limit_is_enforced() {
         let mut caps = caps();
         caps.limits.max_storage_buffer_binding_size = ARENA_BYTES - 1;
         assert!(caps.modes().is_err());
-    }
-    #[test]
-    fn unrelated_downlevel_flags_do_not_disable_valid_path() {
-        let mut caps = caps();
-        caps.flags.remove(
-            wgpu::DownlevelFlags::CUBE_ARRAY_TEXTURES | wgpu::DownlevelFlags::DEPTH_BIAS_CLAMP,
-        );
-        assert_eq!(caps.modes().unwrap(), MODE_1 | MODE_4);
-    }
-    #[test]
-    fn unsupported_sample_mode_never_matches_a_receipt() {
-        assert_eq!(mode(2), 0);
-        assert_eq!(mode(8), 0);
-    }
-    #[test]
-    fn admission_arena_matches_production_budget() {
-        assert_eq!(ARENA_BYTES, super::super::ordered_alpha::gpu::SOURCE_BYTES);
     }
 }

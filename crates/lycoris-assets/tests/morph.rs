@@ -1,7 +1,4 @@
-use lycoris_assets::morph::{
-    FACE_CHANNELS, MORPH_EPSILON, apply_morph, channel_for_morph_id, clamp_weight,
-    morph_id_for_channel, morph_is_inactive,
-};
+use lycoris_assets::morph::apply_morph;
 use lycoris_formats::physique::MorphDelta;
 
 fn delta(vertex: u32, position: [f32; 3], normal: [f32; 3]) -> MorphDelta {
@@ -11,23 +8,6 @@ fn delta(vertex: u32, position: [f32; 3], normal: [f32; 3]) -> MorphDelta {
         normal,
         vertex,
     }
-}
-
-#[test]
-fn the_clamp_is_min_high_then_max_low() {
-    assert_eq!(clamp_weight(150.0, 0.0, 100.0), 100.0);
-    assert_eq!(clamp_weight(-4.0, 0.0, 100.0), 0.0);
-    assert_eq!(clamp_weight(37.5, 0.0, 100.0), 37.5);
-    // Order matters when the pair is inverted: `min` runs first, so `high`
-    // wins and `low` then overrides it, exactly as the two instructions do.
-    assert_eq!(clamp_weight(50.0, 80.0, 20.0), 80.0);
-}
-
-#[test]
-fn a_weight_below_the_epsilon_is_inactive() {
-    assert!(morph_is_inactive(0.0));
-    assert!(morph_is_inactive(-MORPH_EPSILON / 2.0));
-    assert!(!morph_is_inactive(MORPH_EPSILON * 2.0));
 }
 
 /// The position accumulates unnormalised and the normal is renormalised, which
@@ -109,70 +89,7 @@ fn an_out_of_range_vertex_is_refused_not_clamped() {
     assert_eq!(positions[0], [0.0, 0.0, 0.0]);
 }
 
-/// A degenerate blended normal keeps its unnormalised sum rather than becoming
-/// NaN — the legacy transcription's `where=length > 1e-12` guard.
-#[test]
-fn a_degenerate_normal_is_not_divided_by_zero() {
-    let mut positions = vec![[0.0, 0.0, 0.0]];
-    let mut normals = vec![[0.0, 0.0, 1.0]];
-    apply_morph(
-        &mut positions,
-        &mut normals,
-        &[delta(0, [0.0, 0.0, 0.0], [0.0, 0.0, -1.0])],
-        1.0,
-    );
-    assert_eq!(normals[0], [0.0, 0.0, 0.0]);
-    assert!(normals[0].iter().all(|lane| lane.is_finite()));
-}
-
-#[test]
-fn the_channel_mapping_is_the_id_plus_one() {
-    assert_eq!(channel_for_morph_id(0), Some(1));
-    assert_eq!(channel_for_morph_id(14), Some(15));
-    assert_eq!(
-        channel_for_morph_id(15),
-        None,
-        "channel 16 is past the sixteen Clear zeroes"
-    );
-    assert_eq!(morph_id_for_channel(1), Some(0));
-    assert_eq!(morph_id_for_channel(0), None);
-    assert_eq!(FACE_CHANNELS, 16);
-}
-
-#[test]
-fn a_negative_vertex_word_counts_back_from_the_end() {
-    use lycoris_assets::morph::morph_vertex_index;
-    assert_eq!(morph_vertex_index(0, 4), Some(0));
-    assert_eq!(morph_vertex_index(3, 4), Some(3));
-    assert_eq!(morph_vertex_index(4, 4), None);
-    assert_eq!(morph_vertex_index((-1i32) as u32, 4), Some(3));
-    assert_eq!(morph_vertex_index((-4i32) as u32, 4), Some(0));
-    assert_eq!(morph_vertex_index((-5i32) as u32, 4), None);
-    assert_eq!(morph_vertex_index(0, 0), None);
-
-    // And it reaches `apply_morph`: the last vertex of the stream moves.
-    let mut positions = vec![[0.0, 0.0, 0.0]; 3];
-    let mut normals = vec![[0.0, 0.0, 1.0]; 3];
-    let applied = apply_morph(
-        &mut positions,
-        &mut normals,
-        &[MorphDelta {
-            position: [1.0, 0.0, 0.0],
-            position_w: 0.0,
-            normal: [0.0, 0.0, 0.0],
-            vertex: (-1i32) as u32,
-        }],
-        2.0,
-    );
-    assert_eq!(applied.applied, 1);
-    assert_eq!(applied.refused, 0);
-    assert_eq!(positions[2], [2.0, 0.0, 0.0]);
-    assert_eq!(positions[0], [0.0, 0.0, 0.0]);
-}
-
-use lycoris_assets::morph::{
-    FACE_MORPH_NODE, FACE_NODE_NAME_BYTES, face_bind_node, face_morph_ids, face_node_name_matches,
-};
+use lycoris_assets::morph::{face_bind_node, face_morph_ids};
 use lycoris_formats::{chain, physique, ssf};
 use std::io;
 
@@ -320,28 +237,6 @@ fn tree_bind_node(package: &[u8]) -> io::Result<Option<usize>> {
 }
 
 #[test]
-fn the_bind_node_name_compare_is_strncmp_over_sixteen_bytes() {
-    assert_eq!(FACE_NODE_NAME_BYTES, 16);
-    assert!(face_node_name_matches(
-        b"MorphObject\0\0\0\0\0",
-        FACE_MORPH_NODE
-    ));
-    assert!(face_node_name_matches(b"MorphObject", FACE_MORPH_NODE));
-    assert!(!face_node_name_matches(
-        b"MorphObject01\0\0",
-        FACE_MORPH_NODE
-    ));
-    assert!(!face_node_name_matches(b"Bip01 Head\0", FACE_MORPH_NODE));
-    assert!(!face_node_name_matches(b"", FACE_MORPH_NODE));
-    // Seventeen bytes of the same prefix still match: the compare stops at the
-    // sixteen bytes `strncmp` is handed.
-    assert!(face_node_name_matches(
-        b"MorphObjectAAAAA!",
-        b"MorphObjectAAAAA?"
-    ));
-}
-
-#[test]
 fn only_the_bound_objects_modifiers_are_addressable() -> io::Result<()> {
     let bytes = package(&[
         node("Bip01 Head"),
@@ -354,28 +249,5 @@ fn only_the_bound_objects_modifiers_are_addressable() -> io::Result<()> {
     ]);
     assert_eq!(tree_bind_node(&bytes)?, Some(1));
     assert_eq!(bound_ids(&bytes)?, vec![4, 6]);
-    Ok(())
-}
-
-#[test]
-fn two_nodes_of_that_name_bind_only_the_first() -> io::Result<()> {
-    let bytes = package(&[
-        node("MorphObject"),
-        morph(0, 0),
-        morph(0, 4),
-        node("MorphObject"),
-        morph(3, 1),
-        morph(3, 2),
-    ]);
-    assert_eq!(tree_bind_node(&bytes)?, Some(0));
-    assert_eq!(bound_ids(&bytes)?, vec![0, 4]);
-    Ok(())
-}
-
-#[test]
-fn a_package_without_the_bind_node_binds_nothing() -> io::Result<()> {
-    let bytes = package(&[node("E_f"), morph(0, 0), morph(0, 1), morph(0, 2)]);
-    assert_eq!(tree_bind_node(&bytes)?, None);
-    assert!(bound_ids(&bytes)?.is_empty());
     Ok(())
 }

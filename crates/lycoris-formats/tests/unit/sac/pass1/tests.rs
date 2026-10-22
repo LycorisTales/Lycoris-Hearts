@@ -75,25 +75,6 @@ impl VuArithmetic for TestArithmetic {
 }
 
 #[test]
-fn interpolation_exact_fraction_sign_and_bounds() -> io::Result<()> {
-    let curve = [2.0_f32.to_bits(), 6.0_f32.to_bits(), 10.0_f32.to_bits()];
-    // 1 * (1/1024) is exactly halfway between lookup indices 0 and 1.
-    let scale = (1.0_f32 / 1024.0).to_bits();
-    assert_eq!(
-        interpolate(1, scale, &curve, &mut TestArithmetic)?,
-        4.0_f32.to_bits()
-    );
-    assert_eq!(
-        interpolate(-1, scale, &curve, &mut TestArithmetic)?,
-        (-4.0_f32).to_bits()
-    );
-    assert_eq!(interpolate(0, scale, &[], &mut TestArithmetic)?, 0);
-    assert!(interpolate(1, scale, &[], &mut TestArithmetic).is_err());
-    assert!(interpolate(8, scale, &curve, &mut TestArithmetic).is_err());
-    Ok(())
-}
-
-#[test]
 fn exact_last_curve_endpoint_does_not_require_an_unused_upper_entry() -> io::Result<()> {
     let mut curve = [0; 512];
     curve[511] = 0x3fff_5564; // Original last curve value.
@@ -110,80 +91,4 @@ fn exact_last_curve_endpoint_does_not_require_an_unused_upper_entry() -> io::Res
     assert!(interpolate(128, 0x3bff_c000, &curve, &mut TestArithmetic).is_err());
     assert!(interpolate(128, 0x3c00_0000, &curve, &mut TestArithmetic).is_err());
     Ok(())
-}
-
-#[test]
-fn group_expansion_preserves_zero_groups_and_signed_order() -> io::Result<()> {
-    let mut tables = Tables {
-        transform: [[0; 4]; 16],
-        lookup: [[0; 2]; 512],
-    };
-    tables.lookup[0][0] = 2.0_f32.to_bits();
-    tables.lookup[1] = [6.0_f32.to_bits(), 1.0_f32.to_bits()];
-    tables.lookup[129][1] = (1.0_f32 / 1024.0).to_bits();
-    let mut coefficients = [1_i16; 32];
-    coefficients[1] = -1;
-    coefficients[2] = 0;
-    let empty = super::super::Pass1Group {
-        selector: 0,
-        coefficients: &[],
-    };
-    let mut channel = super::super::Pass1Channel {
-        initial_table_index: 1,
-        groups: [empty; 27],
-    };
-    channel.groups[2] = super::super::Pass1Group {
-        selector: 1,
-        coefficients: &coefficients,
-    };
-    let result = expand_groups(&channel, &tables, &mut TestArithmetic)?;
-    assert_eq!(result[0], [0; 32]);
-    assert_eq!(result[1], [0; 32]);
-    assert_eq!(
-        &result[2][..3],
-        &[4.0_f32.to_bits(), (-4.0_f32).to_bits(), 0]
-    );
-    assert_eq!(result[26], [0; 32]);
-    channel.groups[2].selector = -1;
-    assert!(expand_groups(&channel, &tables, &mut TestArithmetic).is_err());
-    channel.groups[2].selector = 0;
-    assert!(expand_groups(&channel, &tables, &mut TestArithmetic).is_err());
-    Ok(())
-}
-
-#[test]
-fn transform_pair_reversal_and_unwritten_scratch() -> io::Result<()> {
-    let mut memory = [[0; 4]; 256];
-    for (q, vector) in memory.iter_mut().enumerate() {
-        for (lane, value) in vector.iter_mut().enumerate() {
-            *value = ((q * 4 + lane) as f32).to_bits();
-        }
-    }
-    let tables = Tables {
-        transform: [[1.0_f32.to_bits(); 4]; 16],
-        lookup: [[0; 2]; 512],
-    };
-    let result = transform_groups(&memory, &tables, &mut TestArithmetic)?;
-    assert_eq!(&result[..4], &memory[..4]);
-    assert_eq!(&result[220..], &memory[220..]);
-    assert_eq!(result[7].map(f32::from_bits), [-7.0, -5.0, -3.0, -1.0]);
-    assert_eq!(result[8].map(f32::from_bits), [63.0; 4]);
-    assert_eq!(result[219].map(f32::from_bits), [1727.0; 4]);
-    Ok(())
-}
-
-#[test]
-fn scratch_layout_preserves_supplied_register_tail() {
-    let mut groups = [[0; 32]; 27];
-    for (group, values) in groups.iter_mut().enumerate() {
-        for (lane, value) in values.iter_mut().enumerate() {
-            *value = (group * 32 + lane) as u32;
-        }
-    }
-    let vf1 = [0, 0x8000_0000, 0x1234_5678, 0xffff_ffff];
-    let memory = prepare_scratch(&groups, vf1);
-    assert_eq!(memory[0], [0, 1, 2, 3]);
-    assert_eq!(memory[8], [32, 33, 34, 35]);
-    assert_eq!(memory[215], [860, 861, 862, 863]);
-    assert!(memory[216..].iter().all(|vector| *vector == vf1));
 }

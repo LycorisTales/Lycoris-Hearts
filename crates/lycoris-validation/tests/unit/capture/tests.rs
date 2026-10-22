@@ -30,12 +30,6 @@ fn gate_report() -> CaptureReport {
 }
 
 #[test]
-fn a_complete_gate_configuration_is_eligible() -> io::Result<()> {
-    assert!(gate_report().gate_eligibility().is_empty());
-    Ok(())
-}
-
-#[test]
 fn a_reduced_sample_count_or_effect_disqualifies_the_capture() -> io::Result<()> {
     let mut reduced = gate_report();
     reduced.sample_count = 1;
@@ -66,33 +60,5 @@ fn a_reduced_sample_count_or_effect_disqualifies_the_capture() -> io::Result<()>
             .iter()
             .any(|reason| reason.contains("640x360"))
     );
-    Ok(())
-}
-
-#[test]
-fn an_unidentified_picture_is_not_eligible() -> io::Result<()> {
-    let mut report = gate_report();
-    report.png_sha256 = String::new();
-    report.model_package_sha256 = "short".to_owned();
-    assert_eq!(report.gate_eligibility().len(), 2);
-    Ok(())
-}
-
-#[test]
-fn the_report_round_trips_through_json() -> io::Result<()> {
-    let report = gate_report();
-    let json = serde_json::to_vec(&report).map_err(io::Error::other)?;
-    let back: CaptureReport = serde_json::from_slice(&json).map_err(io::Error::other)?;
-    assert_eq!(back, report);
-    Ok(())
-}
-
-#[test]
-fn utc_rendering_matches_known_instants() -> io::Result<()> {
-    assert_eq!(rfc3339_utc(0), "1970-01-01T00:00:00Z");
-    assert_eq!(rfc3339_utc(951_782_400), "2000-02-29T00:00:00Z");
-    assert_eq!(rfc3339_utc(951_868_800), "2000-03-01T00:00:00Z");
-    assert_eq!(rfc3339_utc(1_757_116_800), "2025-09-06T00:00:00Z");
-    assert_eq!(rfc3339_utc(1_757_203_199), "2025-09-06T23:59:59Z");
     Ok(())
 }

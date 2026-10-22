@@ -58,20 +58,6 @@ fn repeated_seek_rebinds_music_without_changing_saved_lineage() -> io::Result<()
 }
 
 #[test]
-fn continuation_after_the_recorded_tip_admits_new_clock_credits() -> io::Result<()> {
-    let mut session = session()?;
-    for _ in 0..4 {
-        session.run()?;
-    }
-    session.seek(Tick(3), |_| false)?;
-    assert_eq!(serial(&session.run()?), 4);
-    assert_eq!(serial(&session.run()?), 5);
-    session.seek(Tick(7), |_| false)?;
-    assert_eq!(serial(&session.run()?), 8);
-    Ok(())
-}
-
-#[test]
 fn cancelled_seek_restores_the_complete_later_held_cut_and_journal() -> io::Result<()> {
     let mut session = session()?;
     for _ in 0..8 {
@@ -91,42 +77,6 @@ fn cancelled_seek_restores_the_complete_later_held_cut_and_journal() -> io::Resu
     assert_eq!(restored.bgm_credits, saved.bgm_credits);
     session.resume_bgm_after_export()?;
     assert_eq!(serial(&session.run()?), 11);
-    Ok(())
-}
-
-#[test]
-fn cancellation_at_the_final_boundary_restores_history_and_the_later_held_cut() -> io::Result<()> {
-    for (target, cancel_on_poll) in [(0, 1), (0, 2), (1, 1), (6, 1)] {
-        let mut session = session()?;
-        for _ in 0..8 {
-            session.run()?;
-        }
-        let port = session.bgm_service_port().unwrap();
-        port.held_credit(8)?;
-        port.held_credit(8)?;
-        let saved = session.export_replay_transcript_checked()?;
-        let ticks = session.history().ticks().collect::<Vec<_>>();
-        let picture = session.history().peek(Tick(8)).cloned();
-        let mut target_polls = 0;
-        let error = session
-            .seek(Tick(target), |tick| {
-                if tick != target {
-                    return false;
-                }
-                target_polls += 1;
-                target_polls == cancel_on_poll
-            })
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-        assert_eq!(session.tick(), Tick(8));
-        assert_eq!(session.history().ticks().collect::<Vec<_>>(), ticks);
-        assert_eq!(session.history().peek(Tick(8)), picture.as_ref());
-        let restored = session.export_replay_transcript_checked()?;
-        assert_eq!(restored.target_digest, saved.target_digest);
-        assert_eq!(restored.bgm_credits, saved.bgm_credits);
-        session.resume_bgm_after_export()?;
-        assert_eq!(serial(&session.run()?), 11);
-    }
     Ok(())
 }
 

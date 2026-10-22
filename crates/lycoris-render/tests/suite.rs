@@ -5,15 +5,10 @@
 mod test_support;
 
 mod ambient;
-mod common;
 mod depth_of_field;
-mod floor_morph;
 mod fog;
-mod kamikaze_sources;
 mod lighting;
-mod link_parent;
 mod map_material;
-mod map_pose;
 mod map_scene;
 mod material_state;
 mod near_clip;
@@ -25,7 +20,6 @@ mod published;
 mod scene_preparation;
 mod sprites;
 mod text_layout;
-mod transparent_override;
 mod uv_shift;
 mod view;
 mod wave_filter;

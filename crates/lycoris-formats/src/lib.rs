@@ -10,6 +10,7 @@ pub mod chain;
 pub mod compare;
 pub mod datacenter;
 pub mod dnal;
+pub mod embedded;
 pub mod evd;
 pub mod fas;
 pub mod filter_texture;

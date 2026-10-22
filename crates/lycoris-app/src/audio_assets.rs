@@ -104,21 +104,6 @@ fn push_unique(list: &mut Vec<u32>, value: u32) {
     }
 }
 
-/// Validate locally extracted SAC reference files in Pass1, IDCT, Pass3 order.
-#[allow(dead_code)]
-pub fn read_sac_tables(paths: &[PathBuf; 3]) -> io::Result<lycoris_formats::sac::decoder::Tables> {
-    lycoris_audio::sac_tables::read_files(paths)
-}
-
-/// Prefer verified local table files, otherwise load from the user's game source.
-/// Preparation is cached and shared with movie audio; callbacks never do I/O.
-pub fn resolve_sac_tables(
-    setting: Option<&[PathBuf; 3]>,
-    game: Option<&std::path::Path>,
-) -> io::Result<lycoris_audio::sac_tables::Resolved> {
-    lycoris_audio::sac_tables::resolve(setting, game)
-}
-
 fn read_sound_entry(
     source: &dyn AssetSource,
     index: &SoundIndex,
@@ -188,18 +173,16 @@ impl AssetLoader {
     /// from it: BGM and SE stay with `game_path`.
     pub fn spawn_with_second_voice_source(
         game_path: PathBuf,
-        tables: Option<[PathBuf; 3]>,
         voice_source_2: Option<PathBuf>,
         delivery: AssetDelivery,
     ) -> io::Result<Self> {
-        Self::spawn_with_voice_sources(game_path, tables, None, voice_source_2, delivery)
+        Self::spawn_with_voice_sources(game_path, None, voice_source_2, delivery)
     }
 
     /// Primary language and explicit recording source have separate routing.
     /// Only speech follows primary; music and ordinary effects stay active.
     pub fn spawn_with_voice_sources(
         game_path: PathBuf,
-        tables: Option<[PathBuf; 3]>,
         primary_voice_source: Option<PathBuf>,
         voice_source_2: Option<PathBuf>,
         delivery: AssetDelivery,
@@ -214,7 +197,6 @@ impl AssetLoader {
             .spawn(move || {
                 run_loader(
                     &game_path,
-                    tables.as_ref(),
                     primary_voice_source.as_deref(),
                     voice_source_2.as_deref(),
                     &delivery,
@@ -277,10 +259,8 @@ fn amend(report: &Mutex<LoaderReport>, edit: impl FnOnce(&mut LoaderReport)) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_loader(
     game_path: &std::path::Path,
-    table_paths: Option<&[PathBuf; 3]>,
     primary_voice_source: Option<&std::path::Path>,
     voice_source_2: Option<&std::path::Path>,
     delivery: &AssetDelivery,
@@ -337,12 +317,10 @@ fn run_loader(
                     None
                 }
             });
-    let tables = match resolve_sac_tables(table_paths, Some(game_path)) {
-        Ok(resolved) => {
-            let notes = resolved.notes;
-            amend(report, |held| held.facts.notes.extend(notes));
-            Some(resolved.tables)
-        }
+    // The tables are built in; preparation is cached and shared with movie
+    // audio, so callbacks never do this work.
+    let tables = match lycoris_audio::sac_tables::tables() {
+        Ok(tables) => Some(tables),
         Err(error) => {
             amend(report, |held| {
                 held.facts
@@ -694,7 +672,3 @@ fn load_one_with_primary(
 #[cfg(test)]
 #[path = "../tests/unit/audio_assets/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/audio_assets/file_se_tests.rs"]
-mod file_se_tests;

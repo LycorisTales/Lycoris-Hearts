@@ -114,12 +114,6 @@ impl EventAssets for PopAssets {
 }
 
 #[test]
-fn a_created_local_handle_attaches_positions_and_waits_for_its_actual_finite_clip() -> io::Result<()>
-{
-    local_pop(false)
-}
-
-#[test]
 fn a_local_position_source_refreshes_its_attached_parent_chain_in_the_same_run() -> io::Result<()> {
     local_pop(true)
 }

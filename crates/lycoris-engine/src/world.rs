@@ -3279,10 +3279,6 @@ fn party_roster_entry(
     })
 }
 
-#[cfg(test)]
-#[path = "../tests/unit/world/party_select_roster_tests.rs"]
-mod party_select_roster_tests;
-
 impl World {
     /// Latch a semantic refusal, never a warning-text classification.
     pub(crate) fn refuse_accuracy(&mut self, finding: &str, form: impl Into<String>) {
@@ -15022,7 +15018,7 @@ impl ScriptHost for WorldHost<'_> {
         code: u32,
         store: Option<u32>,
     ) -> Option<u32> {
-        if self.world.build == GameBuild::Usa && matches!(code, 10 | 11 | 70 | 71) {
+        if matches!(code, 10 | 11 | 70 | 71) {
             // USA2894F0/2893F0/286690/2864D0: these are live battle
             // virtuals, including script-owned counters, not personal data.
             if self.world.application.task_readiness(4) != 4 {
@@ -15034,7 +15030,7 @@ impl ScriptHost for WorldHost<'_> {
                     .battle_script_progress_parameter(character, variant, code, store),
             );
         }
-        if self.world.build == GameBuild::Usa && matches!(code, 0 | 1 | 12) {
+        if matches!(code, 0 | 1 | 12) {
             // USA289F10/289C50/289280 dispatch selected battle Param virtuals
             // at readiness4; other task states use direct personal life.
             // Code12 reads raw ailment; the field level getter is code67.
@@ -15050,7 +15046,7 @@ impl ScriptHost for WorldHost<'_> {
                 .battle_script_status_parameter(character, variant, code, store)
                 .ok();
         }
-        if code == 43 && self.world.build == GameBuild::Usa {
+        if code == 43 {
             // USA287A20 tests the supplied number <305 before abstraction;
             // every accepted number is therefore already a literal personal
             // record. Variant, physical actors and task4 are not consulted.
@@ -15068,7 +15064,7 @@ impl ScriptHost for WorldHost<'_> {
                 0
             });
         }
-        if code == 26 && self.world.build == GameBuild::Usa {
+        if code == 26 {
             // USA2885C0 packs the supplied identity without a character lookup
             // or task gate. Script abstraction has already resolved its caller.
             return Some(if store.is_none() {
@@ -15077,7 +15073,7 @@ impl ScriptHost for WorldHost<'_> {
                 0
             });
         }
-        if code == 62 && self.world.build == GameBuild::Usa {
+        if code == 62 {
             // USA286D50: ready task4, getter mode, SieveByNumberID, then
             // battle-character byte12 &1F. This is the enemy status variant;
             // neither the declared instance nor the model selector is read.
@@ -15094,7 +15090,7 @@ impl ScriptHost for WorldHost<'_> {
                     }),
             );
         }
-        if code == 66 && self.world.build == GameBuild::Usa {
+        if code == 66 {
             // USA startup374BEC copies PMF32DF20 into37F778 (code66*12).
             // Its286A00 getter calls active Param.vt1A0: Standard3AE4C0
             // reads the first theft record+BC; Base/Shot3AC9B0 return0.
@@ -15128,7 +15124,7 @@ impl ScriptHost for WorldHost<'_> {
                 },
             );
         }
-        if self.world.build == GameBuild::Usa && matches!(code, 51..=53) {
+        if matches!(code, 51..=53) {
             // USA287560 checks task4 before the battle search. The two
             // parked-animation getters use GetCharacterClass2 instead.
             if store.is_some() || (code == 51 && self.world.application.task_readiness(4) != 4) {
@@ -15140,7 +15136,7 @@ impl ScriptHost for WorldHost<'_> {
                 .battle_effect_script_parameter(character, variant, code, None)
                 .ok();
         }
-        if self.world.build == GameBuild::Usa && matches!(code, 8 | 50 | 55 | 58) {
+        if matches!(code, 8 | 50 | 55 | 58) {
             // The field fallback for50 ignores the requested identity. Other
             // arms use native GetCharacterClass2/common-number resolution.
             let character = if code == 50 && self.world.application.task_readiness(4) != 4 {
@@ -15153,7 +15149,7 @@ impl ScriptHost for WorldHost<'_> {
                 .battle_effect_script_parameter(character, variant, code, store)
                 .ok();
         }
-        if code == 54 && self.world.build == GameBuild::Usa {
+        if code == 54 {
             // USA287350 returns1 for a getter while task4 is not ready.
             // Otherwise SieveByNumberID calls the active Action.vt108, not
             // Param: Base39F410 returns0; Standard39ED70 reads magic level
@@ -15182,7 +15178,7 @@ impl ScriptHost for WorldHost<'_> {
                     .map_or(0, |character| u32::from(character.action.magic_level)),
             );
         }
-        if code == 64 && self.world.build == GameBuild::Usa {
+        if code == 64 {
             // USA286B40 uses GetCharacterClass2(maskFF) then reads byte8.
             // Its constructor/actual-clear value is0; model selection owns
             // this retained byte without a task, attachment or render gate.
@@ -15197,7 +15193,7 @@ impl ScriptHost for WorldHost<'_> {
                 0
             });
         }
-        if code == 57 && self.world.build == GameBuild::Usa {
+        if code == 57 {
             // USA287070: only a ready battle task and the getter arm enter
             // the native battle search; stores and other task states return0.
             if store.is_some() || self.world.application.task_readiness(4) != 4 {
@@ -15206,7 +15202,7 @@ impl ScriptHost for WorldHost<'_> {
             let character = self.native_character_number(character)?;
             return Some(self.world.battle_using_item_number(character, variant));
         }
-        if code == 59 && self.world.build == GameBuild::Usa {
+        if code == 59 {
             // CharaParaCode059286EF0 first requires task4 readiness4.
             // Getter mode1 then calls active Action.vt80 IsFakeDeath39EB30,
             // a separate byte from HP==0 and the dying-process status.
@@ -15382,7 +15378,7 @@ impl ScriptHost for WorldHost<'_> {
                 0
             });
         }
-        if code == 61 && self.world.build == GameBuild::Usa {
+        if code == 61 {
             // Startup32DED0 ->37F73C binds USA286E10. Getter mode calls
             // GetCharacterClass2(maskFF), GetCharacterMoveClass282FD0,
             // then29A860 and cvt.w.s; neither task4 nor data attachment

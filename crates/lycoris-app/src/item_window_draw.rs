@@ -2921,10 +2921,6 @@ fn draw_select_icon(
     Ok(())
 }
 
-#[cfg(test)]
-#[path = "../tests/unit/item_window_draw/native_window_art_tests.rs"]
-mod native_window_art_tests;
-
 pub(crate) fn draw_select_cursor(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -3015,10 +3011,3 @@ fn draw_select_line(
     }
     Ok(())
 }
-
-#[cfg(test)]
-include!("../tests/unit/item_window_draw/helpers.rs");
-
-#[cfg(test)]
-#[path = "../tests/unit/item_window_draw/reward_exit_tests.rs"]
-mod reward_exit_tests;

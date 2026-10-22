@@ -1389,34 +1389,17 @@ impl TexturePageImage {
     }
 }
 
-/// Read `ucSystemTextureDat` - 2-D texture slot [`SYSTEM_TEXTURE_SLOT`], the
-/// page the message window's cursor and the script sprites sample - out of
-/// decompressed disc file 2 at [`crate::font::ui_page0_offset`].
+/// `ucSystemTextureDat` - 2-D texture slot [`SYSTEM_TEXTURE_SLOT`], the page
+/// the message window's cursor and the script sprites sample - from the
+/// built-in copy. The game keeps it in decompressed disc file 2 at
+/// [`crate::font::ui_page0_offset`].
 pub fn read_system_page(
-    source: &dyn crate::source::AssetSource,
     build: lycoris_core::GameBuild,
     budget: usize,
 ) -> io::Result<TexturePageImage> {
-    let offset = crate::font::ui_page0_offset(build)
+    crate::font::ui_page0_offset(build)
         .ok_or_else(|| invalid("no ucSystemTextureDat offset for this build"))?;
-    let index = crate::font::CLUT_FILE;
-    let size = source.size(index)?;
-    if size > budget as u64 {
-        return Err(invalid(format!(
-            "disc file {} is {size} bytes, above the {budget} byte budget",
-            index.0
-        )));
-    }
-    let raw = source.read_range(index, 0, size)?;
-    let image = if raw.starts_with(b"SLZ") || raw.starts_with(b"SLE") {
-        crate::slz::decode_chain(&raw, budget, 1)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| invalid("disc file 2 decompressed to no blocks"))?
-    } else {
-        raw
-    };
-    TexturePageImage::new(image, offset, budget)
+    TexturePageImage::new(crate::embedded::SYSTEM_PAGE.to_vec(), 0, budget)
 }
 
 #[cfg(test)]

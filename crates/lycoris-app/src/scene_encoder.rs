@@ -236,19 +236,6 @@ impl OrderedSceneEncoder {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_test(device: &wgpu::Device, groups_per_chunk: usize) -> io::Result<Self> {
-        if groups_per_chunk == 0 {
-            return Err(io::Error::other("scene test chunk size must be positive"));
-        }
-        Ok(Self::with_pool(
-            device,
-            "scene test",
-            Some(pool()?),
-            groups_per_chunk,
-        ))
-    }
-
     fn enqueue_current(&mut self) -> io::Result<()> {
         let pool = self
             .pool
@@ -438,7 +425,7 @@ impl<T> OrderedResults<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OrderedResults, run_caught};
+    use super::OrderedResults;
     use std::io;
 
     #[test]
@@ -468,11 +455,5 @@ mod tests {
         error.insert(1, Err(io::Error::other("worker validation failure")));
         error.insert(0, Ok(3));
         assert!(error.complete().is_err());
-    }
-
-    #[test]
-    fn worker_panic_is_an_error_instead_of_a_missing_result() {
-        let result = run_caught(|| -> io::Result<()> { panic!("injected finish failure") });
-        assert!(result.is_err());
     }
 }

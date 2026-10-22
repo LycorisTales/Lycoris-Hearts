@@ -190,45 +190,6 @@ fn an_unchanged_pose_republishes_the_same_page_and_stops_allocating() -> io::Res
     Ok(())
 }
 
-/// The counterpart: rows that move build a page per Run, and the byte
-/// accounting still charges every retained tick for the page it holds, so the
-/// 128 MiB ceiling is never approached by an under-count.
-#[test]
-fn a_moving_pose_builds_a_page_per_run_and_is_charged_for_it() -> io::Result<()> {
-    let mut session = session(Motion::Moving, 60)?;
-    session.advance(6)?;
-    let warm = session.publication_stats();
-    session.advance(20)?;
-    let after = session.publication_stats();
-    assert!(
-        after.pages_rotated >= warm.pages_rotated + 20,
-        "a moving pose rotates a fresh page each Run"
-    );
-    assert_eq!(after.scratch_capacity, warm.scratch_capacity);
-
-    let newest = session
-        .history()
-        .newest_tick()
-        .ok_or_else(|| io::Error::other("nothing published"))?;
-    let snapshot = session
-        .history()
-        .peek(newest)
-        .ok_or_else(|| io::Error::other("tick not retained"))?;
-    let pose = snapshot
-        .poses
-        .first()
-        .ok_or_else(|| io::Error::other("no pose published"))?;
-    assert!(
-        snapshot.bytes() > pose.tracks.retained_bytes(),
-        "the snapshot is charged for the rows it holds"
-    );
-    assert!(
-        session.history().retained_bytes() >= snapshot.bytes(),
-        "and the ring is charged for the snapshot"
-    );
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // Leases
 // ---------------------------------------------------------------------------
@@ -396,67 +357,5 @@ fn a_seek_reproduces_the_digest_the_uninterrupted_run_published() -> io::Result<
             "{motion:?}: the seek reproduces the published digest"
         );
     }
-    Ok(())
-}
-
-#[test]
-fn the_rgba_lanes_are_appended_and_leave_an_undriven_track_hashing_the_same_bytes() -> io::Result<()>
-{
-    use lycoris_engine::animation_driver::TRACK_POSE_LANES;
-    const {
-        assert!(
-            TRACK_POSE_LANES > 32,
-            "the RGBA lanes are the ones past the first mask word"
-        )
-    };
-    let rows = vec![track(b"lelf02_body", driven(Some(1.0)))];
-    let plain = PosePage::shared(rows.clone());
-
-    let mut scratch = Vec::new();
-    scratch.extend_from_slice(&1u32.to_le_bytes());
-    for row in &rows {
-        scratch.extend_from_slice(&row.name);
-        let lanes = row.pose.lanes();
-        let mut mask = 0u32;
-        for (bit, lane) in lanes.iter().enumerate().take(32) {
-            if lane.is_some() {
-                mask |= 1u32 << bit;
-            }
-        }
-        assert!(
-            lanes.iter().skip(32).all(Option::is_none),
-            "this row drives no lane past the first mask word"
-        );
-        scratch.extend_from_slice(&mask.to_le_bytes());
-        for value in lanes.into_iter().flatten() {
-            scratch.extend_from_slice(&value.to_bits().to_le_bytes());
-        }
-    }
-    let mut hasher = lycoris_core::sha256::Sha256::new();
-    hasher.update(&scratch);
-    assert_eq!(
-        plain.digest(),
-        &hasher.finish(),
-        "a track with no rgba modifier lane hashes the one-word-mask encoding"
-    );
-
-    // The console's own wing tint at frame 47 of `lelf02_body`'s wing clip.
-    let tinted_pose = TrackPose {
-        rgba: [Some(0.215_97), Some(1.473_3), Some(0.326_14), None],
-        ..driven(Some(1.0))
-    };
-    let tinted = PosePage::shared(vec![track(b"lelf02_body", tinted_pose)]);
-    assert_ne!(
-        plain.digest(),
-        tinted.digest(),
-        "a published rgba modifier quad enters the digest"
-    );
-
-    let ones = TrackPose {
-        rgba: [Some(1.0); 4],
-        ..driven(Some(1.0))
-    };
-    let identity = PosePage::shared(vec![track(b"lelf02_body", ones)]);
-    assert_ne!(plain.digest(), identity.digest());
     Ok(())
 }

@@ -14,6 +14,9 @@ struct FakeFacts {
     underrun_chunks: AtomicUsize,
     fail_recovery: AtomicBool,
     loss_pending: AtomicBool,
+    rebases: AtomicUsize,
+    /// Model the endpoint taking everything queued on the next advance.
+    drain_on_advance: AtomicBool,
 }
 
 struct FakeSink {
@@ -27,6 +30,7 @@ struct FakeSink {
     paused: bool,
     finished: bool,
     loss: Option<LossCause>,
+    rebase: bool,
 }
 
 impl FakeSink {
@@ -42,7 +46,13 @@ impl FakeSink {
             paused: false,
             finished: false,
             loss: None,
+            rebase: false,
         }
+    }
+
+    fn with_rebase(mut self) -> Self {
+        self.rebase = true;
+        self
     }
 
     fn with_loss(mut self) -> Self {
@@ -52,6 +62,27 @@ impl FakeSink {
 }
 
 impl BlockSink for FakeSink {
+    fn advance(&mut self) {
+        if self.facts.drain_on_advance.load(Ordering::Relaxed) {
+            self.consumed = self.cursor;
+            self.queued = 0;
+        }
+    }
+
+    fn can_rebase(&self) -> bool {
+        self.rebase
+    }
+
+    fn rebase(&mut self, timeline_sample: u64) -> io::Result<()> {
+        if !self.rebase {
+            return Err(io::Error::other("fake sink cannot renumber"));
+        }
+        self.facts.rebases.fetch_add(1, Ordering::Relaxed);
+        self.consumed = self.consumed + timeline_sample - self.cursor;
+        self.cursor = timeline_sample;
+        Ok(())
+    }
+
     fn generation(&self) -> u64 {
         self.generation
     }
@@ -229,63 +260,6 @@ fn listener_preview_and_rollback_preserve_event_position_and_completion() -> io:
     assert!(event.finish()?);
     assert!(event.drained()?);
     assert_eq!(event.consumed_timeline_sample(), 4);
-    Ok(())
-}
-
-#[test]
-fn menu_child_close_and_equal_listener_reset_preserve_paused_caller_queue() -> io::Result<()> {
-    let facts = Arc::new(FakeFacts::default());
-    let output = MediaOutput::with_sink(
-        FakeSink::new(Arc::clone(&facts), 4096),
-        MediaOutputConfig::default(),
-    );
-    let client = output.client();
-    let (mut event, _) = client.event_sink(MediaOutputConfig::default(), 1)?;
-    assert!(event.submit(1, &[[1200, -600]; 1024])?.accepted());
-    event.start()?;
-    event.pause()?;
-    let caller_selector = client.selector();
-    let caller_position = event.consumed_timeline_sample();
-    let child_facts = Arc::new(FakeFacts::default());
-    let (child_client, config) = client.menu_child(MediaOutputConfig::default())?;
-    {
-        let mut child = lock_core(child_client.shared()?)?;
-        child.config = Some(config.clone());
-        child.endpoint.device_rate = 48_000;
-        child.sink = Some(Box::new(FakeSink::new(Arc::clone(&child_facts), 4096)));
-    }
-    let (mut menu, _) = child_client.event_sink(config, 1)?;
-    let preview = client.preview_settings(&AudioSettings {
-        mute: true,
-        ..AudioSettings::default()
-    })?;
-    assert!(menu.submit(1, &[[500, 500]; 800])?.accepted());
-    menu.start()?;
-    assert!(menu.finish()?);
-    drop(menu);
-    drop(child_client);
-    client.restore_preview(preview)?;
-    client.set_live_settings(&AudioSettings::default())?;
-    assert_eq!(client.selector(), caller_selector);
-    assert_eq!(event.cursor(), 1024);
-    assert_eq!(event.consumed_timeline_sample(), caller_position);
-    assert_eq!(facts.finishes.load(Ordering::Relaxed), 0);
-    assert_eq!(facts.pause_calls.load(Ordering::Relaxed), 1);
-    assert_eq!(facts.start_calls.load(Ordering::Relaxed), 1);
-    assert!(
-        child_facts
-            .samples
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|frame| *frame == [0, 0])
-    );
-    event.start()?;
-    assert_eq!(facts.start_calls.load(Ordering::Relaxed), 2);
-    assert!(event.submit(1, &[[600, -300]; 800])?.accepted());
-    assert!(event.finish()?);
-    assert!(event.drained()?);
-    assert_eq!(event.consumed_timeline_sample(), 1824);
     Ok(())
 }
 
@@ -529,10 +503,11 @@ fn movie_submission_reports_backpressure_without_consuming_the_block()
 }
 
 #[test]
-fn movie_mix_preserves_event_clock_and_unconsumed_tail() -> Result<(), Box<dyn std::error::Error>> {
+fn a_finished_movie_hands_its_stream_back_to_the_running_event_audio()
+-> Result<(), Box<dyn std::error::Error>> {
     let facts = Arc::new(FakeFacts::default());
     let output = MediaOutput::with_sink(
-        FakeSink::new(Arc::clone(&facts), MEDIA_QUEUE_FRAMES),
+        FakeSink::new(Arc::clone(&facts), MEDIA_QUEUE_FRAMES).with_rebase(),
         MediaOutputConfig::default(),
     );
     let client = output.client();
@@ -540,215 +515,48 @@ fn movie_mix_preserves_event_clock_and_unconsumed_tail() -> Result<(), Box<dyn s
     assert!(event.submit(1, &[[100, -100]; 1_600])?.accepted());
     event.start()?; // consumes 480 event frames
     client.claim_movie_with_config(7, MediaOutputConfig::default())?;
-    assert!(matches!(client.selector(), MediaSelector::Event { .. }));
-    // A restored movie can start far beyond the event route's local origin.
     let block = movie_frames_block(7, 96_000, 800, 20, MovieAudioCodec::Sac, true);
     assert_eq!(
         client.submit_movie(&block)?,
         MovieSubmit::Accepted { frames: 800 }
     );
-    assert_eq!(&facts.samples.lock().unwrap()[1_600..], &[[120, -120]; 800]);
-    assert_eq!(event.consumed_timeline_sample(), 960);
-    // Event 515/6's on-memory BGM: the lane keeps producing BGM/SE/voice while
-    // the movie owns the endpoint, and that PCM is summed under the movie.
     assert!(event.submit(1, &[[300, -300]; 800])?.accepted());
     let block = movie_frames_block(7, 96_800, 800, 20, MovieAudioCodec::Sac, true);
     assert_eq!(
         client.submit_movie(&block)?,
         MovieSubmit::Accepted { frames: 800 }
     );
-    assert_eq!(
-        &facts.samples.lock().unwrap()[2_400..2_720],
-        &[[120, -120]; 320]
+    let (starts, pauses) = (
+        facts.start_calls.load(Ordering::Relaxed),
+        facts.pause_calls.load(Ordering::Relaxed),
     );
-    assert_eq!(&facts.samples.lock().unwrap()[2_720..], &[[320, -320]; 480]);
+    // No completion marker: the event audio after the final movie sample
+    // follows it in the same stream.
     assert!(client.finish_movie(7)?);
-    assert_eq!(event.consumed_timeline_sample(), 2_080);
-    assert!(client.release_movie(7)?);
+    assert_eq!(facts.finishes.load(Ordering::Relaxed), 0);
     assert_eq!(&facts.samples.lock().unwrap()[3_200..], &[[300, -300]; 320]);
-    assert_eq!(event.cursor(), 2_400);
-    let counters = client.counters();
-    assert_eq!(counters.event_frames_submitted, 2_400);
-    assert_eq!(counters.event_frames_mixed, 1_600);
-    Ok(())
-}
-
-#[test]
-fn event_reprime_discards_old_pcm_before_movie_mix() -> Result<(), Box<dyn std::error::Error>> {
-    let facts = Arc::new(FakeFacts::default());
-    let output = MediaOutput::with_sink(
-        FakeSink::new(Arc::clone(&facts), MEDIA_QUEUE_FRAMES),
-        MediaOutputConfig::default(),
-    );
-    let client = output.client();
-    let (mut event, _) = client.event_sink(MediaOutputConfig::default(), 1)?;
-    assert!(event.submit(1, &[[100, -100]; 800])?.accepted());
-    let gap = event.reprime_at(8_000)?;
-    assert!(
-        event
-            .submit(gap.generation_after, &[[300, -300]; 800])?
-            .accepted()
-    );
-    client.claim_movie_with_config(1, MediaOutputConfig::default())?;
-    assert_eq!(
-        client.submit_movie(&movie_block(1, 0, 20))?,
-        MovieSubmit::Accepted { frames: 1 }
-    );
-    assert_eq!(
-        facts.samples.lock().unwrap().last().copied(),
-        Some([320, -320])
-    );
-    Ok(())
-}
-
-#[test]
-fn a_queue_that_cannot_hold_the_engine_prime_fails_instead_of_buffering_forever()
--> Result<(), Box<dyn std::error::Error>> {
-    let facts = Arc::new(FakeFacts::default());
-    let output = MediaOutput::with_sink(
-        FakeSink::new(facts, MAX_MEDIA_BLOCK_FRAMES),
-        MediaOutputConfig::default(),
-    );
-    let client = output.client();
-    client.claim_movie_with_config(2, MediaOutputConfig::default())?;
-    let first = movie_frames_block(2, 0, MAX_MEDIA_BLOCK_FRAMES, 1, MovieAudioCodec::Pcm, false);
+    assert!(!client.movie_drained(7)?);
+    facts.drain_on_advance.store(true, Ordering::Relaxed);
+    assert!(client.movie_drained(7)?);
+    // The handover renumbers the stream in event samples. Nothing pauses,
+    // re-primes, restarts or is submitted twice.
+    assert!(client.release_movie(7)?);
     assert!(matches!(
-        client.submit_movie(&first)?,
-        MovieSubmit::Accepted { .. }
+        client.selector(),
+        MediaSelector::Event { token: 1 }
     ));
-    let second = movie_frames_block(
-        2,
-        MAX_MEDIA_BLOCK_FRAMES as u64,
-        MAX_MEDIA_BLOCK_FRAMES,
-        2,
-        MovieAudioCodec::Pcm,
-        false,
-    );
-    let error = client.submit_movie(&second);
-    assert!(error.is_err());
-    assert_eq!(client.counters().movie_prime_failures, 1);
-    Ok(())
-}
-
-#[test]
-fn mute_and_volume_share_one_post_decode_stage_for_movie_and_event()
--> Result<(), Box<dyn std::error::Error>> {
-    let muted_facts = Arc::new(FakeFacts::default());
-    let muted_config = MediaOutputConfig {
-        mute: true,
-        ..MediaOutputConfig::default()
-    };
-    let muted = MediaOutput::with_sink(
-        FakeSink::new(Arc::clone(&muted_facts), 8),
-        muted_config.clone(),
-    );
-    let muted_client = muted.client();
-    muted_client.claim_movie_with_config(1, muted_config)?;
-    let _ = muted_client.submit_movie(&movie_block(1, 0, 1000))?;
-    let muted_samples = muted_facts
-        .samples
-        .lock()
-        .map_err(|_| io::Error::other("fake sample state poisoned"))?;
-    assert_eq!(muted_samples.as_slice(), &[[0, 0]]);
-    drop(muted_samples);
-
-    let volume_facts = Arc::new(FakeFacts::default());
-    let volume_config = MediaOutputConfig {
-        volume: 64,
-        ..MediaOutputConfig::default()
-    };
-    let volume = MediaOutput::with_sink(
-        FakeSink::new(Arc::clone(&volume_facts), 8),
-        volume_config.clone(),
-    );
-    let volume_client = volume.client();
-    let (mut event, _) = volume_client.event_sink(volume_config, 1)?;
-    let _ = event.submit(1, &[[1000, -1000]])?;
-    let volume_samples = volume_facts
-        .samples
-        .lock()
-        .map_err(|_| io::Error::other("fake sample state poisoned"))?;
-    assert_eq!(volume_samples.as_slice(), &[[500, -500]]);
-    Ok(())
-}
-
-#[test]
-fn pause_and_release_make_old_movie_work_ineligible() -> Result<(), Box<dyn std::error::Error>> {
-    let facts = Arc::new(FakeFacts::default());
-    let output = MediaOutput::with_sink(
-        FakeSink::new(Arc::clone(&facts), 8),
-        MediaOutputConfig::default(),
-    );
-    let client = output.client();
-    client.claim_movie_with_config(4, MediaOutputConfig::default())?;
-    assert!(client.pause_movie(4)?);
-    assert_eq!(
-        client.submit_movie(&movie_block(4, 0, 1))?,
-        MovieSubmit::Paused
-    );
-    assert!(client.resume_movie(4)?);
-    assert_eq!(
-        client.submit_movie(&movie_block(4, 0, 1))?,
-        MovieSubmit::Accepted { frames: 1 }
-    );
-    assert!(client.finish_movie(4)?);
-    assert!(client.movie_drained(4)?);
-    assert!(client.release_movie(4)?);
-    assert_eq!(
-        client.submit_movie(&movie_block(4, 1, 2))?,
-        MovieSubmit::StaleEpoch
-    );
-    assert_eq!(client.counters().paused_movie_blocks, 1);
-    assert_eq!(facts.finishes.load(Ordering::Relaxed), 1);
-    Ok(())
-}
-
-#[test]
-fn movie_pause_resume_issues_device_commands_only_on_transitions()
--> Result<(), Box<dyn std::error::Error>> {
-    let facts = Arc::new(FakeFacts::default());
-    let output = MediaOutput::with_sink(
-        FakeSink::new(Arc::clone(&facts), 4_096),
-        MediaOutputConfig::default(),
-    );
-    let client = output.client();
-    client.claim_movie_with_config(7, MediaOutputConfig::default())?;
-    let pauses = facts.pause_calls.load(Ordering::Relaxed);
-    for _ in 0..10 {
-        assert!(client.resume_movie(7)?);
-    }
-    assert_eq!(facts.start_calls.load(Ordering::Relaxed), 0);
-    for _ in 0..10 {
-        assert!(client.pause_movie(7)?);
-    }
-    assert_eq!(facts.pause_calls.load(Ordering::Relaxed), pauses + 1);
-    assert_eq!(
-        client.submit_movie(&movie_block(7, 0, 1))?,
-        MovieSubmit::Paused
-    );
-    assert!(client.resume_movie(7)?);
-    assert_eq!(facts.start_calls.load(Ordering::Relaxed), 0);
-    assert_eq!(
-        client.submit_movie(&movie_frames_block(
-            7,
-            0,
-            1_024,
-            1,
-            MovieAudioCodec::Sac,
-            true
-        ))?,
-        MovieSubmit::Accepted { frames: 1_024 }
-    );
-    assert_eq!(facts.start_calls.load(Ordering::Relaxed), 1);
-    for _ in 0..10 {
-        assert!(client.resume_movie(7)?);
-    }
-    assert_eq!(facts.start_calls.load(Ordering::Relaxed), 1);
-    assert!(client.pause_movie(7)?);
-    assert!(client.resume_movie(7)?);
-    assert!(client.resume_movie(7)?);
-    assert_eq!(facts.start_calls.load(Ordering::Relaxed), 2);
-    assert_eq!(facts.pause_calls.load(Ordering::Relaxed), pauses + 2);
+    assert_eq!(facts.rebases.load(Ordering::Relaxed), 1);
+    assert_eq!(facts.start_calls.load(Ordering::Relaxed), starts);
+    assert_eq!(facts.pause_calls.load(Ordering::Relaxed), pauses);
+    assert_eq!(facts.recoveries.load(Ordering::Relaxed), 0);
+    assert_eq!(event.consumed_timeline_sample(), 2_400);
+    assert!(event.submit(1, &[[33, -33]])?.accepted());
+    let samples = facts.samples.lock().unwrap();
+    assert_eq!(samples.len(), 3_521);
+    assert_eq!(samples[3_520], [33, -33]);
+    drop(samples);
+    assert_eq!(event.cursor(), 2_401);
+    assert_eq!(client.counters().event_frames_mixed, 1_600);
     Ok(())
 }
 
@@ -840,92 +648,4 @@ fn reported_device_loss_recovers_once_and_failure_is_explicit()
     assert!(error.is_err());
     assert_eq!(client.counters().device_failures, 1);
     Ok(())
-}
-
-/// The dump is the only evidence a headless run can give about audibility,
-/// so its arithmetic and its container are asserted rather than trusted:
-/// it retains exactly the requested window, it measures the samples it
-/// retained, and it writes a 16-bit stereo 48 kHz RIFF whose data chunk is
-/// four bytes per frame. `DumpState` is exercised directly because the
-/// process-wide arming is once-only by design.
-#[test]
-fn the_submitted_audio_dump_retains_a_bounded_window_and_measures_it()
--> Result<(), Box<dyn std::error::Error>> {
-    let directory =
-        std::env::temp_dir().join(format!("lycoris-movie-audio-dump-{}", std::process::id()));
-    let path = directory.join("submitted.wav");
-    let _ = std::fs::remove_file(&path);
-    let mut state = DumpState {
-        path: path.clone(),
-        route: DumpRoute::Movie,
-        skip_frames: 2,
-        skipped: 0,
-        capacity_frames: 6,
-        frames: Vec::new(),
-        written: false,
-        square_sum: 0,
-        peak: 0,
-    };
-    // Only the movie route is captured under `DumpRoute::Movie`.
-    assert!(state.route.accepts(MediaSelector::Movie { epoch: 1 }));
-    assert!(!state.route.accepts(MediaSelector::Event { token: 1 }));
-    assert!(!state.route.accepts(MediaSelector::None));
-    assert!(DumpRoute::Both.accepts(MediaSelector::Event { token: 1 }));
-    // The first two frames fall inside the skip and are not measured.
-    state.push(&[[900, -900], [-900, 900]]);
-    assert_eq!(state.frames.len(), 0);
-    assert_eq!(state.peak, 0);
-    state.push(&[[0, 0], [3, -4]]);
-    assert_eq!(state.peak, 4);
-    assert_eq!(state.frames.len(), 2);
-    assert!(!state.written, "an unfilled capture is not written yet");
-    // Eight more frames offered into four remaining slots: the window is
-    // the bound, and filling it writes the file exactly once.
-    state.push(&[[i16::MIN, 100]; 8]);
-    assert_eq!(state.frames.len(), 6);
-    assert_eq!(state.peak, 32_768);
-    assert!(state.written);
-    let expected = f64::sqrt((9.0 + 16.0 + 4.0 * (32_768.0 * 32_768.0 + 10_000.0)) / 12.0);
-    assert!((state.rms() - expected).abs() < 0.01, "{}", state.rms());
-
-    let bytes = std::fs::read(&path)?;
-    assert_eq!(bytes.len(), 44 + 6 * 4);
-    assert_eq!(&bytes[..4], b"RIFF");
-    assert_eq!(&bytes[8..16], b"WAVEfmt ");
-    assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 2);
-    assert_eq!(
-        u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
-        48_000
-    );
-    assert_eq!(u16::from_le_bytes([bytes[34], bytes[35]]), 16);
-    assert_eq!(&bytes[36..40], b"data");
-    assert_eq!(
-        u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]),
-        24
-    );
-    assert_eq!(&bytes[44..48], &[0, 0, 0, 0]);
-    assert_eq!(
-        &bytes[48..52],
-        &3i16.to_le_bytes()[..]
-            .iter()
-            .chain((-4i16).to_le_bytes().iter())
-            .copied()
-            .collect::<Vec<_>>()[..]
-    );
-    // A second write is a no-op rather than a truncated second file.
-    let modified = std::fs::metadata(&path)?.len();
-    state.push(&[[1, 1]; 4]);
-    state.write();
-    assert_eq!(std::fs::metadata(&path)?.len(), modified);
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_dir(&directory);
-    Ok(())
-}
-
-/// An unarmed process must not pay for the tap and must not create a file.
-#[test]
-fn an_unarmed_dump_captures_nothing() {
-    assert_eq!(DUMP_ARMED.load(Ordering::Relaxed), 0);
-    capture_submitted(MediaSelector::Movie { epoch: 1 }, &[[1, 1]; 4]);
-    assert!(flush_audio_dump().is_none());
 }

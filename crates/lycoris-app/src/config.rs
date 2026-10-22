@@ -4,10 +4,9 @@
 //! Nothing here reads game data; it only remembers the paths the
 //! user already chose, and a path is never used to infer a build.
 //!
-//! [`AppSettings`] holds ordinary GUI playback settings. Optional
-//! [`AudioSettings::tables`] paths select three locally extracted SAC tables;
-//! [`verify_tables`] validates their payload identities. Without an override,
-//! audio preparation reads the tables from the selected game source.
+//! [`AppSettings`] holds ordinary GUI playback settings. The SAC decoder's
+//! reference tables are built in (`lycoris_audio::sac_tables::tables`), so no
+//! setting names them.
 use std::{
     collections::BTreeSet,
     fs,
@@ -155,159 +154,6 @@ impl RecentSources {
 // Application settings
 // ---------------------------------------------------------------------------
 
-/// Expected length and digest for a SAC coefficient payload supplied by the
-/// user. Payloads are checked in decoder order: pass1, idct, then pass3.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TableIdentity {
-    /// Decoder table label.
-    pub label: &'static str,
-    /// Required payload length.
-    pub bytes: u64,
-    pub sha256: &'static str,
-}
-
-/// Supported SAC coefficient payload identities, in decoder order.
-pub const SAC_TABLES: [TableIdentity; 3] = [
-    TableIdentity {
-        label: "table_reference_0 (pass1)",
-        bytes: 4400,
-        sha256: "921984646e3696dff1266295d486f66f374b1169cdc2bb9b4999d5c99355d01d",
-    },
-    TableIdentity {
-        label: "table_reference_1 (idct)",
-        bytes: 4144,
-        sha256: "8fef4fc68763381e638183d7dfa815669f91816c166ae76569561b4f486d2f4a",
-    },
-    TableIdentity {
-        label: "table_reference_2 (pass3)",
-        bytes: 2208,
-        sha256: "3d48c858430d3a98da799f66c136cd3f83140229d82f5ae11d4e9aeb75e350f9",
-    },
-];
-
-/// What one configured table file is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TableCheck {
-    /// The file matches the supported payload's length and digest.
-    Verified,
-    /// The file was read and is not that payload. The digest is kept so the
-    /// report can say what was found rather than only that it was wrong.
-    Mismatch { bytes: u64, sha256: String },
-    /// The file could not be read at all.
-    Unreadable { reason: String },
-}
-
-impl TableCheck {
-    #[must_use]
-    pub fn verified(&self) -> bool {
-        matches!(self, Self::Verified)
-    }
-}
-
-/// The three checks, and the one sentence the workspace shows for them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TablesStatus {
-    pub checks: [TableCheck; 3],
-    pub line: String,
-}
-
-impl TablesStatus {
-    #[must_use]
-    pub fn verified(&self) -> bool {
-        self.checks.iter().all(TableCheck::verified)
-    }
-}
-
-/// The sentence shown when no table path is configured at all.
-///
-/// Without an override the decoder reads verified tables from the selected
-/// game ISO or extracted boot executable during audio preparation.
-pub const TABLES_UNSET_LINE: &str =
-    "automatic: SAC tables are loaded from the selected game source";
-
-/// Check three configured files against [`SAC_TABLES`].
-///
-/// Reading is bounded by the expected length plus one byte: a file that is
-/// longer is a mismatch and is never fully read into memory.
-#[must_use]
-pub fn verify_tables(paths: &[PathBuf; 3]) -> TablesStatus {
-    let checks = [
-        check_table(&paths[0], &SAC_TABLES[0]),
-        check_table(&paths[1], &SAC_TABLES[1]),
-        check_table(&paths[2], &SAC_TABLES[2]),
-    ];
-    let verified = checks.iter().all(TableCheck::verified);
-    let line = if verified {
-        format!(
-            "BGM tables: {} verified against the supported payload identities",
-            paths[0].parent().map_or_else(
-                || paths[0].display().to_string(),
-                |dir| dir.display().to_string()
-            ),
-        )
-    } else {
-        let mut parts = Vec::new();
-        for (index, check) in checks.iter().enumerate() {
-            let identity = &SAC_TABLES[index];
-            match check {
-                TableCheck::Verified => {}
-                TableCheck::Mismatch { bytes, sha256 } => parts.push(format!(
-                    "{} at {} is {bytes} byte(s) with SHA-256 {sha256}, expected {} byte(s) \
-                     / {}",
-                    identity.label,
-                    paths[index].display(),
-                    identity.bytes,
-                    identity.sha256,
-                )),
-                TableCheck::Unreadable { reason } => parts.push(format!(
-                    "{} at {} could not be read: {reason}",
-                    identity.label,
-                    paths[index].display()
-                )),
-            }
-        }
-        format!(
-            "BGM tables: payload verification failed — {}. The \
-             override is ignored; tables will be requested from the selected game source.",
-            parts.join("; ")
-        )
-    };
-    TablesStatus { checks, line }
-}
-
-fn check_table(path: &Path, identity: &TableIdentity) -> TableCheck {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            return TableCheck::Unreadable {
-                reason: error.to_string(),
-            };
-        }
-    };
-    if metadata.len() != identity.bytes {
-        return TableCheck::Mismatch {
-            bytes: metadata.len(),
-            sha256: "not computed: the length already differs".to_owned(),
-        };
-    }
-    match fs::read(path) {
-        Ok(bytes) => {
-            let digest = lycoris_core::sha256::Sha256::digest_hex(&bytes);
-            if digest == identity.sha256 {
-                TableCheck::Verified
-            } else {
-                TableCheck::Mismatch {
-                    bytes: bytes.len() as u64,
-                    sha256: digest,
-                }
-            }
-        }
-        Err(error) => TableCheck::Unreadable {
-            reason: error.to_string(),
-        },
-    }
-}
-
 /// What the audio lane of an ordinary GUI Play is asked to do.
 ///
 /// `enabled` defaults to **true**: the console plays sound, so an ordinary Play
@@ -320,10 +166,6 @@ pub struct AudioSettings {
     /// Listener volume applied after conversion, `0.0..=1.0`. Exactly 1.0 is
     /// the unscaled path and is bit-identical to no volume control at all.
     pub volume: f32,
-    /// The three SAC reference tables, in `sac-decode` order. They stay outside
-    /// the repository; this only remembers where the user put them.
-    pub tables: Option<[PathBuf; 3]>,
-
     pub device: Option<String>,
     /// The dual-language recording mode's **second** voice asset source: the
     /// other release, as an extracted folder or an ISO. Only kind-3 dialogue
@@ -356,7 +198,6 @@ impl Default for AudioSettings {
             enabled: true,
             mute: false,
             volume: 1.0,
-            tables: None,
             device: None,
             voice_source_2: None,
             device_2: None,
@@ -416,27 +257,6 @@ impl AudioSettings {
             }
         }
     }
-
-    /// The status sentence the Cutscenes/Audio workspace shows.
-    #[must_use]
-    pub fn tables_line(&self) -> String {
-        match &self.tables {
-            None => TABLES_UNSET_LINE.to_owned(),
-            Some(paths) => verify_tables(paths).line,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MovieDecoderSetting {
-    SearchPath(String),
-    Explicit(PathBuf),
-}
-
-impl Default for MovieDecoderSetting {
-    fn default() -> Self {
-        Self::SearchPath("ffmpeg".to_owned())
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -480,7 +300,6 @@ impl DepthOfFieldSetting {
 pub struct AppSettings {
     pub audio: AudioSettings,
     pub dialogue_mode: lycoris_engine::game_state::DialogueMode,
-    pub movie_decoder: MovieDecoderSetting,
     /// Filtering for ordinary 3-D map, actor and particle materials.
     pub texture_filter: crate::materials::TextureFilter,
     /// Minification anti-aliasing for ordinary 3-D map and actor materials.
@@ -516,7 +335,6 @@ impl PartialEq for AppSettings {
     fn eq(&self, other: &Self) -> bool {
         self.audio == other.audio
             && self.dialogue_mode == other.dialogue_mode
-            && self.movie_decoder == other.movie_decoder
             && self.texture_filter == other.texture_filter
             && self.texture_filtering == other.texture_filtering
             && self.depth_of_field == other.depth_of_field
@@ -534,7 +352,6 @@ impl Default for AppSettings {
         Self {
             audio: AudioSettings::default(),
             dialogue_mode: lycoris_engine::game_state::DialogueMode::VoiceAndText,
-            movie_decoder: MovieDecoderSetting::default(),
             texture_filter: crate::materials::TextureFilter::default(),
             texture_filtering: crate::materials::TextureFiltering::default(),
             depth_of_field: DepthOfFieldSetting::default(),
@@ -560,7 +377,6 @@ impl AppSettings {
             return Self {
                 audio: AudioSettings::default(),
                 dialogue_mode: lycoris_engine::game_state::DialogueMode::VoiceAndText,
-                movie_decoder: MovieDecoderSetting::default(),
                 texture_filter: crate::materials::TextureFilter::default(),
                 texture_filtering: crate::materials::TextureFiltering::default(),
                 depth_of_field: DepthOfFieldSetting::default(),
@@ -577,7 +393,6 @@ impl AppSettings {
         let mut result = Self {
             audio: AudioSettings::default(),
             dialogue_mode: lycoris_engine::game_state::DialogueMode::VoiceAndText,
-            movie_decoder: MovieDecoderSetting::default(),
             texture_filter: crate::materials::TextureFilter::default(),
             texture_filtering: crate::materials::TextureFiltering::default(),
             depth_of_field: DepthOfFieldSetting::default(),
@@ -597,7 +412,6 @@ impl AppSettings {
             Ok(settings) => {
                 result.audio = settings.audio;
                 result.dialogue_mode = settings.dialogue_mode;
-                result.movie_decoder = settings.movie_decoder;
                 result.texture_filter = settings.texture_filter;
                 result.texture_filtering = settings.texture_filtering;
                 result.depth_of_field = settings.depth_of_field;
@@ -748,14 +562,6 @@ impl AppSettings {
         if let Some(path) = &self.audio.alternate_voice_source {
             writeln!(handle, "audio_alternate_voice_source = {}", path.display())?;
         }
-        match &self.movie_decoder {
-            MovieDecoderSetting::SearchPath(program) => {
-                writeln!(handle, "movie_decoder_path_name = {program}")?;
-            }
-            MovieDecoderSetting::Explicit(path) => {
-                writeln!(handle, "movie_decoder_executable = {}", path.display())?;
-            }
-        }
         writeln!(handle, "texture_filter = {}", self.texture_filter.setting())?;
         writeln!(
             handle,
@@ -795,11 +601,6 @@ impl AppSettings {
         if let Some(path) = &self.message_font.path {
             writeln!(handle, "message_font_file = {}", path.display())?;
         }
-        if let Some(paths) = &self.audio.tables {
-            for (index, path) in paths.iter().enumerate() {
-                writeln!(handle, "audio_table_{index} = {}", path.display())?;
-            }
-        }
         handle.flush()
     }
 }
@@ -809,14 +610,12 @@ impl AppSettings {
 pub fn parse_app_settings(text: &str) -> AppSettings {
     let mut audio = AudioSettings::default();
     let mut dialogue_mode = lycoris_engine::game_state::DialogueMode::VoiceAndText;
-    let mut movie_decoder = MovieDecoderSetting::default();
     let mut texture_filter = crate::materials::TextureFilter::default();
     let mut texture_filtering = crate::materials::TextureFiltering::default();
     let mut depth_of_field = DepthOfFieldSetting::default();
     let mut preload_trigger_map = true;
     let mut accuracy_preview = false;
     let mut message_font = crate::live_message::MessageFontRequest::default();
-    let mut tables: [Option<PathBuf>; 3] = [None, None, None];
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -879,16 +678,6 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
                     audio.volume = parsed.clamp(0.0, 1.0);
                 }
             }
-            "audio_table_0" | "audio_table_1" | "audio_table_2" => {
-                let index = match key.as_bytes().last() {
-                    Some(b'0') => 0,
-                    Some(b'1') => 1,
-                    _ => 2,
-                };
-                if !value.is_empty() {
-                    tables[index] = Some(PathBuf::from(value));
-                }
-            }
             "texture_filter" => {
                 if let Some(parsed) = crate::materials::TextureFilter::parse(value) {
                     texture_filter = parsed;
@@ -932,25 +721,17 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
             "message_font_file" if !value.is_empty() => {
                 message_font.path = Some(PathBuf::from(value));
             }
-            "movie_decoder_path_name" if !value.is_empty() => {
-                movie_decoder = MovieDecoderSetting::SearchPath(value.to_owned());
-            }
-            "movie_decoder_executable" if !value.is_empty() => {
-                movie_decoder = MovieDecoderSetting::Explicit(PathBuf::from(value));
-            }
+            // Retired keys, among them the old movie-decoder rows
+            // (`movie_decoder`, `movie_decoder_path_name`,
+            // `movie_decoder_executable`) and the old SAC table overrides
+            // (`audio_table_0`, `audio_table_1`, `audio_table_2`; the tables
+            // are now built in), are ignored and not written back.
             _ => {}
         }
     }
-    // Two of three is not a usable set: the decoder needs all three, so a
-    // partial file leaves the setting unset rather than half-applied.
-    audio.tables = match (tables[0].take(), tables[1].take(), tables[2].take()) {
-        (Some(first), Some(second), Some(third)) => Some([first, second, third]),
-        _ => None,
-    };
     AppSettings {
         audio,
         dialogue_mode,
-        movie_decoder,
         texture_filter,
         texture_filtering,
         depth_of_field,

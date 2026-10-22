@@ -74,41 +74,6 @@ fn the_block_shader_is_the_per_vertex_shader() -> io::Result<()> {
     Ok(())
 }
 
-/// The hoisted refusals are the same refusals. A record with one nonfinite
-/// normal is refused by name, and so is one whose accumulated colour leaves
-/// the finite range.
-#[test]
-fn the_block_shader_refuses_what_the_per_vertex_shader_refuses() {
-    let state = LightState {
-        directions: [[1.0, 0.0, 0.0]; 4],
-        colours: [[1.0; 4]; 4],
-        ambient: [0.0; 4],
-        base_colour: [1.0; 4],
-        rows: 4,
-    };
-    let mut out = Vec::new();
-    let refusal = state
-        .shade_block_into(true, &[[f32::NAN, 0.0, 0.0]], &[[128; 4]], &mut out)
-        .map_or_else(|error| error.to_string(), |()| "accepted".to_owned());
-    assert_eq!(refusal, "nonfinite vertex normal");
-    // Four finite colour rows against a finite but enormous intensity: the
-    // accumulation leaves the finite range, which is the lit-colour refusal.
-    let refusal = state
-        .shade_block_into(true, &[[f32::MAX, 0.0, 0.0]], &[[128; 4]], &mut out)
-        .map_or_else(|error| error.to_string(), |()| "accepted".to_owned());
-    assert_eq!(refusal, "nonfinite lit vertex colour");
-    // A direction whose product with the normal overflows is the earlier
-    // refusal, and it is still named first.
-    let overflowing = LightState {
-        directions: [[f32::MAX, 0.0, 0.0]; 4],
-        ..state
-    };
-    let refusal = overflowing
-        .shade_block_into(true, &[[f32::MAX, 0.0, 0.0]], &[[128; 4]], &mut out)
-        .map_or_else(|error| error.to_string(), |()| "accepted".to_owned());
-    assert_eq!(refusal, "nonfinite Lambert intensity");
-}
-
 #[test]
 fn column_lanes_preserve_float_bits_at_cancellation_and_zero() -> io::Result<()> {
     let state = LightState {

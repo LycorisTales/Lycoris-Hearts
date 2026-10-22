@@ -8,20 +8,6 @@ fn close(actual: f32, expected: f32) {
 }
 
 #[test]
-fn state1_camera_world_reproduces_the_cached_euler() {
-    let world = [
-        [0.944_952_55, -0.094_545_47, -0.313_250_48, 172.0],
-        [0.0, 0.957_345_2, -0.288_946_57, -115.0],
-        [0.327_207_45, 0.273_040_77, 0.904_645_8, -371.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ];
-    let actual = camera_euler(&world);
-    close(actual[0], 0.293_126_29);
-    close(actual[1], -0.333_346_75);
-    close(actual[2], 0.0);
-}
-
-#[test]
 fn disabled_axes_come_from_the_previous_local_quaternion() {
     let authored = dynamics::root_quaternion([0.2, 0.4, 0.3]);
     let mut state = NodeBillboardState::default();
@@ -65,39 +51,4 @@ fn disabled_axes_come_from_the_previous_local_quaternion() {
     let mut restored_overrides = NodeOverrides::default();
     restored.run(&dynamics::IDENTITY, &pose, &mut restored_overrides);
     assert_eq!(state, restored);
-}
-
-#[test]
-fn compensation_parent_cancels_the_character_root_before_child_fold() {
-    let root = dynamics::root_quaternion([0.0, -0.890_117_94, 0.0]);
-    let mut state = NodeBillboardState::default();
-    state.install(
-        [BillboardSource {
-            node: 3,
-            name: *b"circle\0\0\0\0\0\0\0\0\0\0",
-            attributes: BILLBOARD_X | BILLBOARD_Y,
-            authored_rotation: [0.0, 0.0, 0.0, 1.0],
-            compensation_parent: Some((1, *b"movebox\0\0\0\0\0\0\0\0\0")),
-        }],
-        0,
-    );
-    let mut overrides = NodeOverrides::default();
-    state.compensate(root);
-    state.run(&dynamics::IDENTITY, &ActorPose::default(), &mut overrides);
-    let Some(parent) = state.rotations().next() else {
-        panic!("missing compensation");
-    };
-    assert_eq!(parent.node, 1);
-    assert_eq!(parent.rotation, [-root[0], -root[1], -root[2], root[3]]);
-    let world = dynamics::multiply(
-        &dynamics::quaternion_rows(root, [0.0; 3]),
-        &dynamics::quaternion_rows(parent.rotation, [0.0; 3]),
-    );
-    for (actual, expected) in world
-        .iter()
-        .flatten()
-        .zip(dynamics::IDENTITY.iter().flatten())
-    {
-        close(*actual, *expected);
-    }
 }

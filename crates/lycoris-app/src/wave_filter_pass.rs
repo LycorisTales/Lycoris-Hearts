@@ -2,10 +2,6 @@ use egui_wgpu::wgpu::{self, util::DeviceExt};
 use lycoris_render::wave_filter::{Instance, Mesh};
 use std::{io, ops::Range};
 
-#[cfg(test)]
-#[path = "../tests/unit/wave_filter_pass_tests.rs"]
-mod gpu_tests;
-
 #[derive(Clone, Copy)]
 pub(crate) struct Filter<'a> {
     pub model: u32,
@@ -798,6 +794,3 @@ impl WaveFilterPass {
 #[cfg(test)]
 #[path = "../tests/unit/wave_filter_pass/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-include!("../tests/unit/wave_filter_pass/helpers.rs");

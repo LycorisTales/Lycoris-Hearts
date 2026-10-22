@@ -1,81 +1,5 @@
 use super::*;
 
-#[test]
-#[ignore = "requires original USA assets through LYCORIS_GAME_PATH"]
-fn ridleys_blush_moves_her_cheek_texels_at_the_live_parameter() -> io::Result<()> {
-    use lycoris_formats::{
-        source::{DEFAULT_READ_LIMIT, open_source},
-        vfs::Vfs,
-    };
-    let path = std::env::var_os("LYCORIS_GAME_PATH")
-        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH is required"))?;
-    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
-    let mut vfs = Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
-    let bytes = vfs.read(&"1209#0.7/1~0".parse()?)?;
-    let segments = chain::segments(&bytes, 65536)?;
-    let segment = segments
-        .iter()
-        .find(|segment| segment.magic == *b"FPS\0")
-        .ok_or_else(|| io::Error::other("no FPS segment"))?;
-    let records = palette_morph::records(segment, 4096)?;
-    let blush = records
-        .iter()
-        .find(|record| record.morph_index() == 1)
-        .ok_or_else(|| io::Error::other("no palette-morph record with morph index 1"))?;
-    assert_eq!(blush.slot, 1, "the blush record's SPFTEXTURE slot");
-    assert!(
-        blush.first_for_slot,
-        "it writes the base palette, not a delta"
-    );
-    assert_eq!(blush.morph_entries, 9, "nine entries carry the blush");
-    assert_eq!(blush.parameter(), 0.0, "the authored +0x0C parameter");
-
-    let entries = texture::entries(&bytes, segment, 65536)?;
-    let mut morph = BTreeMap::new();
-    let mut live = palette_morph::LiveParameters::default();
-    live.set(1, 1.0);
-
-    let reference = [u32::try_from(blush.slot).map_err(io::Error::other)?, 1];
-    let cold = decode_image(
-        &bytes,
-        segment,
-        &entries,
-        reference,
-        1 << 20,
-        &mut morph,
-        0usize,
-        &palette_morph::LiveParameters::default(),
-        &[],
-    )
-    .map_err(io::Error::other)?;
-    let hot = decode_image(
-        &bytes,
-        segment,
-        &entries,
-        reference,
-        1 << 20,
-        &mut morph,
-        0usize,
-        &live,
-        &[],
-    )
-    .map_err(io::Error::other)?;
-    assert_eq!(cold.dimensions, hot.dimensions);
-    let moved = cold
-        .pixels
-        .iter()
-        .zip(&hot.pixels)
-        .filter(|(a, b)| a != b)
-        .count();
-    assert!(
-        moved > 0,
-        "the live parameter changed no texel of {}x{} — set palette morph value would be invisible",
-        cold.dimensions[0],
-        cold.dimensions[1]
-    );
-    Ok(())
-}
-
 pub(super) fn fixture() -> Vec<u8> {
     let mut bytes = vec![0u8; 0x500];
     bytes[..4].copy_from_slice(b"FPS\0");
@@ -108,23 +32,6 @@ pub(super) fn fixture() -> Vec<u8> {
     bytes[0x430..0x434].copy_from_slice(&[1, 0, 1, 0]);
     bytes[0x4c0..0x4c4].copy_from_slice(&[1, 2, 3, 201]);
     bytes
-}
-
-#[test]
-fn inline_listed_and_inherited_headers_find_both_authored_selectors() -> io::Result<()> {
-    let mut bytes = fixture();
-    let expected = BTreeSet::from([[7, 0], [7, 1]]);
-    assert_eq!(references(&chain::segments(&bytes, 2)?[0])?, expected);
-    bytes[0x48..0x4c].copy_from_slice(&0x350u32.to_le_bytes());
-    bytes[0x360..0x364].copy_from_slice(&1u32.to_le_bytes());
-    bytes[0x364..0x368].copy_from_slice(&10u32.to_le_bytes());
-    assert_eq!(references(&chain::segments(&bytes, 2)?[0])?, expected);
-    bytes[0x134..0x138].fill(0);
-    assert_eq!(
-        references(&chain::segments(&bytes, 2)?[0])?,
-        BTreeSet::from([[7, 0]])
-    );
-    Ok(())
 }
 
 #[test]

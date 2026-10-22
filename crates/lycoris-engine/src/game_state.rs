@@ -939,7 +939,7 @@ fn title_seed(
     character_parameters: &[u8],
     item_parameters: Arc<[u8]>,
 ) -> io::Result<SessionSeed> {
-    if !matches!(build, GameBuild::Usa | GameBuild::Debug) {
+    if !matches!(build, GameBuild::Usa | GameBuild::Japan | GameBuild::Debug) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Invalid game source",

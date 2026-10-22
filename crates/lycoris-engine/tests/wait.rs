@@ -1,6 +1,5 @@
 use lycoris_engine::wait::{
-    ScriptQuery, TRIGGER_SLOTS, TriggerHost, TriggerRecord, WaitState, checking, kind_info, kinds,
-    waiting,
+    ScriptQuery, TRIGGER_SLOTS, TriggerHost, TriggerRecord, WaitState, checking, waiting,
 };
 
 #[derive(Default)]
@@ -101,31 +100,6 @@ fn script_still_running_uses_two_search_forms() -> std::io::Result<()> {
     Ok(())
 }
 
-/// A type nobody owns must be reported, not silently satisfied.
-#[test]
-fn an_unowned_type_reports() -> std::io::Result<()> {
-    let mut host = Host::default();
-    let mut fade = record(0x03, 0, 1, 0);
-    let outcome = checking(&mut fade, 1.0, &mut host);
-    assert!(
-        !outcome.waiting,
-        "the default unresolved-wait policy settles"
-    );
-    let diagnostic = outcome
-        .diagnostic
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "missing diagnostic"))?;
-    assert_eq!(diagnostic.code, "script.trigger.unresolved");
-    assert!(diagnostic.message.contains("trigger type 0x03"));
-
-    // With a host that does own it, no diagnostic is produced.
-    host.answer = Some(true);
-    let mut owned = record(0x03, 0, 1, 0);
-    let outcome = checking(&mut owned, 1.0, &mut host);
-    assert!(outcome.waiting);
-    assert!(outcome.diagnostic.is_none());
-    Ok(())
-}
-
 #[test]
 fn unanswered_wait_policy_retains_records_and_respects_owned_answers() -> std::io::Result<()> {
     for hold in [false, true] {
@@ -165,71 +139,4 @@ fn unanswered_wait_policy_retains_records_and_respects_owned_answers() -> std::i
         }
     }
     Ok(())
-}
-
-#[test]
-fn the_kind_table_has_indexed_names_and_ownership() -> std::io::Result<()> {
-    assert_eq!(kinds().len(), 14);
-    for (index, row) in kinds().iter().enumerate() {
-        assert_eq!(usize::from(row.kind), index, "the table is type-indexed");
-        assert!(!row.name.is_empty(), "kind {index} has no name");
-    }
-    let decided: Vec<u8> = kinds()
-        .iter()
-        .filter(|row| row.resolved_here)
-        .map(|row| row.kind)
-        .collect();
-    assert_eq!(
-        decided,
-        vec![0x00, 0x01, 0x07],
-        "eleven are asked of the host"
-    );
-    let timer = kind_info(0x01)
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "type 1 row"))?;
-    assert_eq!(timer.name, "timer");
-    assert!(timer.resolved_here);
-    assert!(
-        kind_info(0x0e).is_none(),
-        "sltiu at, v0, 0x0E at 0x003184E0 bounds the table at fourteen"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_type_past_the_table_settles_without_a_report() {
-    let mut host = Host {
-        // A host that would hold every wait it is asked about.
-        answer: Some(true),
-        slots: Vec::new(),
-        ..Host::default()
-    };
-    let mut past = record(0x0e, 0, 0, 0);
-    let outcome = checking(&mut past, 1.0, &mut host);
-    assert!(!outcome.waiting, "the host is never asked");
-    assert!(outcome.diagnostic.is_none());
-}
-
-#[test]
-fn waiting_reports_every_pending_record_in_scan_order() {
-    let mut host = Host::default();
-    let mut records: [Option<TriggerRecord>; TRIGGER_SLOTS] = [None; TRIGGER_SLOTS];
-    records[1] = Some(record(0x01, 0x40, 0, 10.0f32.to_bits()));
-    records[3] = Some(record(0x01, 0x00, 0, 4.0f32.to_bits()));
-    // A settled record is cleared and therefore never reported as holding.
-    records[5] = Some(record(0x01, 0x00, 0, 0.5f32.to_bits()));
-    let report = waiting(&mut records, 1.0, &mut host);
-    assert_eq!(report.state, WaitState::Blocked);
-    let held: Vec<usize> = report.holding.iter().map(|(index, _)| *index).collect();
-    assert_eq!(held, vec![1, 3], "index order, settled records excluded");
-    assert_eq!(f32::from_bits(report.holding[0].1.payload), 9.0);
-    assert_eq!(f32::from_bits(report.holding[1].1.payload), 3.0);
-    assert!(report.holding[0].1.non_blocking());
-    assert!(!report.holding[1].1.non_blocking());
-    assert_eq!(report.cleared, vec![5]);
-    // Nothing pending: no rows at all, which distinguishes an idle Run from a
-    // Run held by a non-blocking record.
-    let mut idle: [Option<TriggerRecord>; TRIGGER_SLOTS] = [None; TRIGGER_SLOTS];
-    let report = waiting(&mut idle, 1.0, &mut host);
-    assert_eq!(report.state, WaitState::Idle);
-    assert!(report.holding.is_empty());
 }

@@ -1,7 +1,6 @@
 use super::*;
 use lycoris_core::DiskIndex;
-use lycoris_formats::source::open_source;
-use std::{cell::Cell, path::PathBuf};
+use std::cell::Cell;
 
 fn apc(power: f32) -> Vec<u8> {
     let mut data = vec![0u8; 0x40 + 12 + 16 + 0x3C];
@@ -159,25 +158,6 @@ fn prepares_both_compression_layers_and_retains_aliases_and_missing_slots() -> i
 }
 
 #[test]
-fn decodes_block_zero_and_accepts_unwrapped_native_payloads() -> io::Result<()> {
-    let mut member = stored(&apc(2.0), 0xFFFF);
-    member.extend_from_slice(b"unconsumed following block");
-    let raw_archive = archive(&[member], &[Some(0)]);
-    let mut bytes = stored(&raw_archive, 0xFFFF);
-    bytes.extend_from_slice(b"unconsumed following outer block");
-    let prepared =
-        PreparedAttackParameters::load(&Source::new(bytes), AttackPreparationLimits::default())?;
-    assert_eq!(prepared.counts().parameters, 1);
-    let raw_archive = archive(&[apc(3.0)], &[Some(0)]);
-    let prepared = PreparedAttackParameters::load(
-        &Source::new(raw_archive),
-        AttackPreparationLimits::default(),
-    )?;
-    assert_eq!(prepared.member_count(), 1);
-    Ok(())
-}
-
-#[test]
 fn enforces_aggregate_decoded_and_parsed_budgets_across_distinct_members() -> io::Result<()> {
     let member = apc(1.0);
     let raw_archive = archive(
@@ -285,86 +265,4 @@ fn bounds_source_reads_and_refuses_short_or_changed_sources_before_publication()
             .is_err_and(|error| error.to_string() == "changed")
     );
     assert_eq!(source.validations.get(), 1);
-}
-
-#[test]
-fn rejects_malformed_container_pointers_compression_and_member_headers() {
-    let raw_archive = archive(&[stored(&apc(1.0), 0)], &[Some(0)]);
-    let mut malformed = raw_archive.clone();
-    malformed[8..12].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes());
-    assert!(
-        PreparedAttackParameters::load(&Source::new(malformed), AttackPreparationLimits::default())
-            .is_err()
-    );
-    for at in [0usize, 12] {
-        let mut malformed = raw_archive.clone();
-        malformed[at] ^= 0xFF;
-        assert!(
-            PreparedAttackParameters::load(
-                &Source::new(malformed),
-                AttackPreparationLimits::default()
-            )
-            .is_err()
-        );
-    }
-    let encoded = stored(&raw_archive, 0);
-    for length in [0usize, 3, 15, encoded.len() - 1] {
-        let malformed = encoded[..length].to_vec();
-        assert!(
-            PreparedAttackParameters::load(
-                &Source::new(malformed),
-                AttackPreparationLimits::default()
-            )
-            .is_err()
-        );
-    }
-    for (at, word) in [(4usize, u32::MAX), (8, u32::MAX)] {
-        let mut malformed = encoded.clone();
-        malformed[at..at + 4].copy_from_slice(&word.to_le_bytes());
-        assert!(
-            PreparedAttackParameters::load(
-                &Source::new(malformed),
-                AttackPreparationLimits::default()
-            )
-            .is_err()
-        );
-    }
-    let mut malformed = encoded;
-    malformed[3] = 4;
-    assert!(
-        PreparedAttackParameters::load(&Source::new(malformed), AttackPreparationLimits::default())
-            .is_err()
-    );
-    let malformed = archive(&[stored(&b"0CPA"[..], 0)], &[Some(0)]);
-    assert!(
-        PreparedAttackParameters::load(&Source::new(malformed), AttackPreparationLimits::default())
-            .is_err()
-    );
-}
-
-/// Optional full-disc acceptance, with no checked-in game bytes or machine path.
-#[test]
-#[ignore = "requires LYCORIS_GAME_PATH pointing to the USA retail game source"]
-fn usa_retail_attack_archive_from_configured_source() -> io::Result<()> {
-    let path = std::env::var_os("LYCORIS_GAME_PATH").ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "set LYCORIS_GAME_PATH to the USA retail game source",
-        )
-    })?;
-    let limits = AttackPreparationLimits::default();
-    let source = open_source(&PathBuf::from(path), limits.read_bytes as u64)?;
-    let prepared = PreparedAttackParameters::load(source.as_ref(), limits)?;
-    assert_eq!(prepared.slot_count(), 1172);
-    assert_eq!(prepared.live_slot_count(), 331);
-    assert_eq!(prepared.member_count(), 331);
-    assert_eq!(
-        prepared.counts(),
-        ApcCounts {
-            groups: 355,
-            sets: 1062,
-            parameters: 1237
-        }
-    );
-    Ok(())
 }

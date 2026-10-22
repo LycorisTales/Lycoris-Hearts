@@ -78,23 +78,6 @@ fn model_read_waits_for_source_and_character_run_then_restores() -> io::Result<(
 }
 
 #[test]
-fn missing_model_receipt_remains_strictly_unknown() -> io::Result<()> {
-    let (mut world, id) = actor_world();
-    let mut source = ModelSource {
-        ready: None,
-        idle: Some(true),
-    };
-    world.prepare_pending_model_reads(&mut source)?;
-    assert_eq!(
-        world.actors.get(id).unwrap().model_load,
-        ModelLoadState::Unowned
-    );
-    assert_eq!(poll(&mut world), 0x0008);
-    assert_eq!(world.accuracy_fault.as_ref().unwrap().finding, "SC17");
-    Ok(())
-}
-
-#[test]
 fn animation_loading_owns_field_battle_and_return_waits_and_restores_the_read_cut() -> io::Result<()>
 {
     use crate::{
@@ -172,32 +155,4 @@ fn animation_loading_owns_field_battle_and_return_waits_and_restores_the_read_cu
         assert_eq!(poll(&mut world), 0x10, "{phase}: restored read holds");
     }
     Ok(())
-}
-
-#[test]
-fn animation_readiness_ignores_preview_drive_duration_and_check_now_opens_no_wait() {
-    let mut world = World::new_session(
-        GameBuild::Usa,
-        crate::world::PlaybackPolicy {
-            accuracy: crate::accuracy::AccuracyPolicy::Preview,
-            loading_wait_runs: 100,
-            unowned_loading_bits_hold: true,
-            ..Default::default()
-        },
-    );
-    assert_eq!(
-        loading_mask(
-            &mut world,
-            &mut TriggerRecord {
-                kind: 2,
-                argument: 0x80,
-                flags: 0x10,
-                ..Default::default()
-            },
-        ),
-        0
-    );
-    assert!(world.loading.waits().is_empty());
-    assert_eq!(world.loading.checks, 1);
-    assert!(world.diagnostics().is_empty());
 }

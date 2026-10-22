@@ -269,7 +269,11 @@ fn raw_snapshots_reuse_person_item_layouts_and_native_enemy_variant_fallback() -
 #[test]
 fn prepares_real_directory_member_addresses_once_and_lookups_do_not_read() -> io::Result<()> {
     let source = source();
-    let prepared = PreparedCombatData::load(&source, CombatDataLimits::default())?;
+    let prepared = PreparedCombatData::load(
+        &source,
+        lycoris_core::GameBuild::Usa,
+        CombatDataLimits::default(),
+    )?;
     assert_eq!(prepared.thresholds()[2][7], 207);
     assert_eq!(prepared.skills()[0], [0x1A, 3, 6, 10, 15, 20]);
     assert_eq!(prepared.experience_thresholds()[99], 99);
@@ -356,6 +360,7 @@ fn rejects_source_changes_short_reads_and_output_limits_before_publication() {
     assert!(
         PreparedCombatData::load(
             &source,
+            lycoris_core::GameBuild::Usa,
             CombatDataLimits {
                 read_bytes: 1,
                 ..limits
@@ -367,6 +372,7 @@ fn rejects_source_changes_short_reads_and_output_limits_before_publication() {
     assert!(
         PreparedCombatData::load(
             &source,
+            lycoris_core::GameBuild::Usa,
             CombatDataLimits {
                 decoded_bytes: 1,
                 ..limits
@@ -376,20 +382,20 @@ fn rejects_source_changes_short_reads_and_output_limits_before_publication() {
     );
     source.changed = true;
     assert!(
-        PreparedCombatData::load(&source, limits)
+        PreparedCombatData::load(&source, lycoris_core::GameBuild::Usa, limits)
             .is_err_and(|error| error.to_string() == "changed")
     );
     source.changed = false;
     source.short = Some(DiskIndex(5));
     assert_eq!(
-        PreparedCombatData::load(&source, limits)
+        PreparedCombatData::load(&source, lycoris_core::GameBuild::Usa, limits)
             .err()
             .map(|error| error.kind()),
         Some(io::ErrorKind::UnexpectedEof)
     );
     source.short = None;
     source.files.remove(&DiskIndex(206));
-    assert!(PreparedCombatData::load(&source, limits).is_err());
+    assert!(PreparedCombatData::load(&source, lycoris_core::GameBuild::Usa, limits).is_err());
 }
 
 #[test]
@@ -398,7 +404,11 @@ fn usa_retail_battle_tables_from_configured_source() -> io::Result<()> {
         return Ok(());
     };
     let source = open_source(&PathBuf::from(path), 32 * 1024 * 1024)?;
-    let prepared = PreparedCombatData::load(source.as_ref(), CombatDataLimits::default())?;
+    let prepared = PreparedCombatData::load(
+        source.as_ref(),
+        lycoris_core::GameBuild::Usa,
+        CombatDataLimits::default(),
+    )?;
     assert_eq!(prepared.person_parameters().len(), 305 * PERSONAL_STRIDE);
     assert_eq!(prepared.enemy_parameters().len(), 206 * 0x6C);
     assert_eq!(prepared.skills().len(), 50);

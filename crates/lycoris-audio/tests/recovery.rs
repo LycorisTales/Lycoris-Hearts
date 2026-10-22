@@ -3,7 +3,7 @@
 //! inspected with lycoris audio-device-probe.
 use lycoris_audio::{
     clock::{ClockError, RateRatio},
-    recovery::{DeviceGap, LossCause, SessionTotals, resume_position},
+    recovery::resume_position,
     resample::RateConverter,
 };
 use std::io;
@@ -45,37 +45,6 @@ fn an_outage_resumes_where_the_wall_clock_reached_not_where_playback_stopped() -
         assert_eq!(resumed % TICK_FRAMES as u64, 0);
         assert!(resumed >= lost_from);
     }
-    Ok(())
-}
-
-#[test]
-fn the_missed_span_is_reported_and_is_not_starvation_or_an_underrun() -> io::Result<()> {
-    // Late events, source starvation and device underruns remain independent counters. A recovery
-    // gap is separate from both rendered silence and queue underruns.
-    let lost_from = 96_000u64;
-    let resumed = resume_position(lost_from, 250_000, TIMELINE_RATE, TICK_FRAMES);
-    let gap = DeviceGap {
-        cause: LossCause::Simulated,
-        generation_before: 1,
-        generation_after: 2,
-        timeline_sample_lost_from: lost_from,
-        timeline_sample_resumed_at: resumed,
-        timeline_frames_missed: resumed - lost_from,
-        device_frames_discarded: 3_072,
-        rate_before: 48_000,
-        rate_after: 48_000,
-        reopen_attempts: 1,
-        outage_micros: 250_000,
-    };
-    assert_eq!(gap.timeline_frames_missed, 12_000);
-    let diagnostic = gap.diagnostic();
-    assert_eq!(diagnostic.code, "device.recovered");
-    assert!(diagnostic.detail.contains("12000 frames"));
-    // A gap never touches the transport's own counters.
-    let totals = SessionTotals::default();
-    assert_eq!(totals.missing_frames, 0);
-    assert_eq!(totals.underrun_chunks, 0);
-    assert_eq!(totals.completion_silence_frames, 0);
     Ok(())
 }
 

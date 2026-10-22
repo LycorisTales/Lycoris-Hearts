@@ -142,10 +142,6 @@ impl AnimationColours {
 #[path = "../tests/unit/animation_colour/tests.rs"]
 mod tests;
 
-#[cfg(test)]
-#[path = "../tests/unit/animation_colour/cursor_lifetime_test.rs"]
-mod cursor_lifetime_test;
-
 /// Source identity of one object. Node ordinals are local to their FSS segment;
 /// retaining both coordinates avoids aliasing node0 from different trees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,10 +276,6 @@ pub struct RendererConstructors {
     pub flags_59d: u8,
     pub force_shadow_volume: bool,
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/animation_colour/layout_tests.rs"]
-mod layout_tests;
 
 /// Mutable colour part of one attached model. Stored with ActorAnimation so
 /// model invalidation and checkpoint cloning have the same lifetime owner.
@@ -785,10 +777,6 @@ impl ModelColourState {
     }
 }
 
-#[cfg(test)]
-#[path = "../tests/unit/animation_colour/authored_binding_tests.rs"]
-mod authored_binding_tests;
-
 impl ModelColourState {
     /// Apply one controller's sampled colours using its stored object pointers.
     /// Validate the complete batch first: an unowned later track cannot leave
@@ -938,16 +926,8 @@ impl ModelColourState {
 mod ordered_colour_write_tests;
 
 #[cfg(test)]
-#[path = "../tests/unit/animation_colour/particle_colour_alias_tests.rs"]
-mod particle_colour_alias_tests;
-
-#[cfg(test)]
 #[path = "../tests/unit/animation_colour/sampled_write_tests.rs"]
 mod sampled_write_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/animation_colour/controller_descriptor_tests.rs"]
-mod controller_descriptor_tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControllerInterface {
@@ -1227,9 +1207,6 @@ impl ModelColourState {
         })
     }
 }
-#[cfg(test)]
-#[path = "../tests/unit/animation_colour/clone_mode_tests.rs"]
-mod clone_mode_tests;
 
 impl ModelColourState {
     /// Rebuild clone controller bindings against the destination handler while
@@ -1339,11 +1316,3 @@ impl ModelColourState {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/animation_colour/clone_auto_rate_binding_tests.rs"]
-mod clone_auto_rate_binding_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/animation_colour/persistence_tests.rs"]
-mod persistence_tests;

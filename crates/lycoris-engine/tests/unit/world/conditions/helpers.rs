@@ -48,8 +48,3 @@ pub(super) fn map_number(world: &mut World, word0: u32, word1: u32) -> Option<Ba
     };
     map_number_resolved(world, number, word1)
 }
-
-pub(super) fn character_present(world: &mut World, word0: u32) -> Option<BaseResult> {
-    let (number, variant) = resolve(world, word0 & 0xffff, (word0 >> 16) & 0xff)?;
-    character_present_resolved(world, number, variant)
-}

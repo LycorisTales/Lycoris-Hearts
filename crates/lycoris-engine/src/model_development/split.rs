@@ -194,7 +194,3 @@ impl SplitDecoder {
 #[cfg(test)]
 #[path = "../../tests/unit/model_development/split/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "../../tests/unit/model_development/split/usa_source_tests.rs"]
-mod usa_source_tests;

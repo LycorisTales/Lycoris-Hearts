@@ -1,6 +1,6 @@
 //! Bounded retention of the exact original per-span draw commands.
 //! Buffer contents are dynamic; handles, ranges and command order are not.
-use super::{BundleStats, PipelineKey, SceneDrawStats, ScenePass, SceneSpan, wgpu};
+use super::{BundleStats, PipelineKey, ScenePass, SceneSpan, wgpu};
 
 const MAX_SPAN_DRAWS: usize = 8192;
 
@@ -19,7 +19,6 @@ struct CachedSpan {
     draws: Vec<Draw>,
     bundle: Option<wgpu::RenderBundle>,
     ready: bool,
-    stats: SceneDrawStats,
 }
 
 #[derive(Default)]
@@ -108,8 +107,6 @@ impl BundleCache {
             self.stats.fallback += 1;
             return;
         }
-        let mut stats = SceneDrawStats::default();
-        let mut current = None;
         for &(item_index, start, count) in draws {
             if count == 0 {
                 continue;
@@ -133,13 +130,6 @@ impl BundleCache {
                 self.stats.fallback += 1;
                 return;
             };
-            if current != Some(item.key) {
-                stats.pipeline_sets += 1;
-                current = Some(item.key);
-            }
-            stats.logical_draws += 1;
-            stats.draw_calls += 1;
-            stats.material_sets += 1;
             entries.push(Draw {
                 key: item.key,
                 pipeline: pipeline.clone(),
@@ -155,34 +145,8 @@ impl BundleCache {
             draws: entries,
             bundle: None,
             ready: false,
-            stats,
         });
         self.stats.fallback += 1;
-    }
-
-    pub(super) fn encode(
-        &self,
-        scene: &ScenePass,
-        pass: &mut wgpu::RenderPass<'_>,
-        span: SceneSpan,
-    ) -> bool {
-        let Some(cached) = self.spans[slot(span)]
-            .as_ref()
-            .filter(|cached| cached.ready)
-        else {
-            return false;
-        };
-        let Some(bundle) = &cached.bundle else {
-            return false;
-        };
-        pass.execute_bundles([bundle]);
-        let mut stats = scene.draw_stats.get();
-        stats.logical_draws += cached.stats.logical_draws;
-        stats.draw_calls += cached.stats.draw_calls;
-        stats.pipeline_sets += cached.stats.pipeline_sets;
-        stats.material_sets += cached.stats.material_sets;
-        scene.draw_stats.set(stats);
-        true
     }
 }
 

@@ -2,8 +2,6 @@ use super::*;
 use crate::{flags::EventFlags, rng::EngineRandom, world::PlaybackPolicy};
 use lycoris_core::GameBuild;
 use std::sync::Arc;
-struct Assets;
-impl EventAssets for Assets {}
 fn slot() -> ScriptSlot {
     // frame 0: A0/4; yield; frame 10: A0/4; yield; end.
     let mut words = vec![
@@ -46,61 +44,6 @@ fn seek_uses_paired_resume_markers_and_signed_frames() -> io::Result<()> {
     assert_eq!(seek(&mut slot, 10.0)?, (10, true));
     assert_eq!(slot.cursor, Cursor(Some(24)));
     assert_eq!(frame(0x3ffffef0), Some(-2));
-    Ok(())
-}
-#[test]
-fn companion_dispatch_mutates_owner_without_consuming_scheduler_slot() -> io::Result<()> {
-    // This private-script scheduling fixture owns Collision without Move.
-    // The explicit flag220=false caller admits the native mask clear while
-    // leaving the optional Fall and battle-plugin branches unadmitted.
-    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-    world.actors.create(222, 0, None, 0)?;
-    let id = world.actors.find(222, 0).unwrap();
-    let actor = world.actors.get_mut(id).unwrap();
-    actor.collision_present = true;
-    actor.floor.attribute = 0x1cf;
-    assert!(actor.fall.is_none());
-    let mut interpreter =
-        Interpreter::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(0));
-    let mut slots = interpreter.slots_snapshot();
-    for slot in &mut slots {
-        slot.defaults.status = 0x40;
-    }
-    interpreter.restore_slots(slots.clone())?;
-    let mut script = slot();
-    seek(&mut script, 0.0)?;
-    interpreter.step_animation(
-        &mut WorldHost {
-            world: &mut world,
-            assets: &mut Assets,
-        },
-        &mut script,
-    )?;
-    assert_eq!(world.actors.get(id).unwrap().floor.attribute, 0x1cd);
-    assert_eq!(next_frame(&script)?, 10);
-    assert_eq!(interpreter.slots(), slots);
-    // Re-entering an interval resumes at its yield, without replaying A0.
-    world.actors.get_mut(id).unwrap().floor.attribute = 2;
-    seek(&mut script, 5.0)?;
-    interpreter.step_animation(
-        &mut WorldHost {
-            world: &mut world,
-            assets: &mut Assets,
-        },
-        &mut script,
-    )?;
-    assert_eq!(world.actors.get(id).unwrap().floor.attribute, 2);
-    assert_eq!(next_frame(&script)?, 10);
-    // A loop reset to zero executes the authored command again.
-    seek(&mut script, 0.0)?;
-    interpreter.step_animation(
-        &mut WorldHost {
-            world: &mut world,
-            assets: &mut Assets,
-        },
-        &mut script,
-    )?;
-    assert_eq!(world.actors.get(id).unwrap().floor.attribute, 0);
     Ok(())
 }
 

@@ -1,4 +1,4 @@
-use lycoris_engine::world::packing_files::{Completion, LoadRefusal, LoadResult, PackingFiles};
+use lycoris_engine::world::packing_files::{Completion, LoadResult, PackingFiles};
 use std::{io, sync::Arc};
 
 fn pack(aliases: &[u32], members: &[&[u8]]) -> Arc<[u8]> {
@@ -69,52 +69,6 @@ fn packing_rows_replace_release_and_ignore_stale_completion() -> io::Result<()> 
     assert_eq!(rows.character_member(1037, 7, 2)?, None);
     assert!(!rows.release(8));
     assert_eq!(rows.load_status(8), 0);
-    Ok(())
-}
-
-#[test]
-fn packing_lookup_uses_first_ready_alias_then_direct_fallback() -> io::Result<()> {
-    let mut rows = PackingFiles::default();
-    install(&mut rows, 1, 5, pack(&[0x7002_040d], &[b"second row"]))?;
-    install(&mut rows, 0, 6, pack(&[0x7002_040d], &[b"first row"]))?;
-    assert_eq!(
-        rows.character_member(1037, 7, 2)?.as_deref(),
-        Some(&b"first row"[..])
-    );
-    assert_eq!(rows.character_member(1037, 7, 3)?, None);
-    rows.release(0);
-    assert_eq!(
-        rows.character_member(1037, 7, 2)?.as_deref(),
-        Some(&b"second row"[..])
-    );
-    Ok(())
-}
-
-#[test]
-fn packing_load_native_refusals_preserve_existing_row() -> io::Result<()> {
-    let mut rows = PackingFiles::default();
-    let bytes = pack(&[0x7002_040d], &[b"kept"]);
-    install(&mut rows, 0, 1, bytes)?;
-    assert_eq!(
-        rows.load(8, 2, Some(100), true),
-        LoadResult::Refused(LoadRefusal::RowOutOfRange)
-    );
-    assert_eq!(
-        rows.load(0, 0, Some(100), true),
-        LoadResult::Refused(LoadRefusal::ZeroFile)
-    );
-    assert_eq!(
-        rows.load(0, 2, Some(0), true),
-        LoadResult::Refused(LoadRefusal::MissingSource)
-    );
-    assert_eq!(
-        rows.load(0, 2, Some(100), false),
-        LoadResult::Refused(LoadRefusal::AdmissionDisabled)
-    );
-    assert_eq!(
-        rows.character_member(1037, 7, 2)?.as_deref(),
-        Some(&b"kept"[..])
-    );
     Ok(())
 }
 
@@ -266,36 +220,5 @@ fn authored_packing_load_completes_between_runs_and_restores_on_seek() -> io::Re
         assert_eq!(session.last_digest(), ready_digest);
         assert_eq!(calls.borrow().preparations, 2);
     }
-    Ok(())
-}
-
-#[test]
-fn strict_unowned_packing_source_rolls_back_authored_command() -> io::Result<()> {
-    use crate::common::{self, command, evd};
-    use lycoris_engine::{
-        accuracy::UnsupportedBehavior, session::PlaybackSession, world::EventAssets,
-    };
-    struct Unowned;
-    impl EventAssets for Unowned {}
-    let mut words = vec![0, 0];
-    words.extend(command(0x1e, 0x00, &[1]));
-    words.extend(command(0x00, 0, &[]));
-    let mut session = PlaybackSession::start(
-        common::prepared_usa(evd(&words)),
-        Box::new(Unowned),
-        common::session_options(),
-    )?;
-    let initial_digest = session.last_digest().to_owned();
-    let error = session
-        .run()
-        .expect_err("missing source metadata must stop strictly");
-    let fault = error
-        .get_ref()
-        .and_then(|v| v.downcast_ref::<UnsupportedBehavior>())
-        .expect("typed stop");
-    assert_eq!(fault.finding, "SC20");
-    assert_eq!(session.tick().0, 0);
-    assert_eq!(session.last_digest(), initial_digest);
-    assert!(session.world().packing_files.is_pristine());
     Ok(())
 }

@@ -240,6 +240,17 @@ pub fn debug_menu_enabled() -> bool {
     DEBUG_MENU_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether sessions defer the seeded digest of ordinary live Runs
+/// ([`lycoris_engine::session::PlaybackSession::defer_unread_live_digests`]).
+/// The game reads a Run's digest only when it saves a state, so it opts in;
+/// the viewer shows every digest and verification tools compare them.
+static DEFER_LIVE_DIGESTS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_defer_live_digests(defer: bool) {
+    DEFER_LIVE_DIGESTS.store(defer, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// [`PlaybackPolicy::window_auto_confirm`] for one request.
 ///
 /// `None` — wait for a real button, forever if need be — whenever a player is
@@ -665,6 +676,8 @@ pub fn start_session_with_preparation(
     };
     mark_phase("session-install");
     session.set_debug_menu_enabled(debug_menu_enabled());
+    session
+        .defer_unread_live_digests(DEFER_LIVE_DIGESTS.load(std::sync::atomic::Ordering::Relaxed));
     session.configure_entry_dialogue_mode(request.dialogue_mode)?;
     session.configure_entry_sound_output(request.sound_output)?;
     if let Some(flags) = request.title_resume_flags {

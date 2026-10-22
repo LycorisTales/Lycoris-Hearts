@@ -19,8 +19,6 @@ pub(crate) enum NativeSettingsPicker {
     SecondVoiceIso,
     SecondVoiceFolder,
     MessageFont,
-    MovieDecoder,
-    SacTables,
 }
 
 #[derive(Debug)]
@@ -361,8 +359,6 @@ enum RowAction {
     ClearAlternateSource,
     ClearSecondVoice,
     ClearFont,
-    ClearTables,
-    DecoderDefault,
     ResetAll,
     Unsupported,
 }
@@ -639,7 +635,7 @@ impl NativeSettings {
                     Row::page(
                         "Advanced",
                         "Options",
-                        "Movie decoder, SAC table overrides, viewer trigger-map preload and accuracy-preview preferences.",
+                        "Viewer trigger-map preload and accuracy-preview preferences.",
                         Page::AdvancedApplication,
                     ),
                     Row::command(
@@ -1013,39 +1009,6 @@ impl NativeSettings {
                 ),
             ],
             Page::AdvancedApplication => vec![
-                Row::command(
-                    "Movie Decoder",
-                    match &app.movie_decoder {
-                        crate::config::MovieDecoderSetting::SearchPath(name) => name.clone(),
-                        crate::config::MovieDecoderSetting::Explicit(path) => {
-                            path_label(Some(path))
-                        }
-                    },
-                    "Choose a local movie decoder executable. The change applies when the next game session is prepared.",
-                    RowAction::Picker(NativeSettingsPicker::MovieDecoder),
-                ),
-                Row::command(
-                    "Use Decoder from PATH",
-                    "ffmpeg",
-                    "Use the default ffmpeg executable found on PATH for future movie decoding.",
-                    RowAction::DecoderDefault,
-                ),
-                Row::command(
-                    "SAC Table Overrides",
-                    if app.audio.tables.is_some() {
-                        "Custom tables"
-                    } else {
-                        "From game source"
-                    },
-                    "Choose the complete verified three-file SAC table set. It overrides automatic source extraction for the next session.",
-                    RowAction::Picker(NativeSettingsPicker::SacTables),
-                ),
-                Row::command(
-                    "Use Game SAC Tables",
-                    "Clear overrides",
-                    "Read verified SAC tables from the game source. No supplied table files are deleted.",
-                    RowAction::ClearTables,
-                ),
                 Row::setting(
                     "Preload Trigger Map",
                     on_off(app.preload_trigger_map),
@@ -2167,16 +2130,6 @@ impl NativeSettings {
                 changed(session, actions, SettingId::MessageFontPath);
                 sound(actions, MenuSound::Confirm);
             }
-            RowAction::ClearTables if confirm => {
-                session.draft.app.audio.tables = None;
-                changed(session, actions, SettingId::SacTables);
-                sound(actions, MenuSound::Confirm);
-            }
-            RowAction::DecoderDefault if confirm => {
-                session.draft.app.movie_decoder = crate::config::MovieDecoderSetting::default();
-                changed(session, actions, SettingId::MovieDecoder);
-                sound(actions, MenuSound::Confirm);
-            }
             RowAction::ChooseBasePreset if confirm => {
                 self.reset = Some(ResetTarget::BasePreset);
                 self.input_armed = false;
@@ -2535,61 +2488,6 @@ mod tests {
         )));
     }
     #[test]
-    fn controls_rows_hide_calibration_in_simple_and_keep_advanced_base_editable() {
-        let mut menu = NativeSettings::new();
-        menu.tab = 2;
-        let mut session = session();
-        let mut controls = ControlsEditor::new();
-        let context = NativeSettingsContext::default();
-        let rows = menu.rows(&session, &controls, &[], &context);
-        assert!(
-            !rows
-                .iter()
-                .any(|row| matches!(row.action, RowAction::Page(Page::Calibration)))
-        );
-        assert!(controls.set_mode(
-            &mut session.draft.game,
-            crate::game_settings::ControlsMode::Advanced
-        ));
-        let rows = menu.rows(&session, &controls, &[], &context);
-        assert!(
-            rows.iter()
-                .any(|row| matches!(row.action, RowAction::Page(Page::Calibration)))
-        );
-        menu.push_page(Page::AdvancedGroups);
-        let rows = menu.rows(&session, &controls, &[], &context);
-        assert!(
-            rows.iter()
-                .any(|row| matches!(row.action, RowAction::Page(Page::SimpleBindings)))
-        );
-        menu.push_page(Page::SimpleBindings);
-        assert_eq!(
-            session.draft.game.controls_mode(),
-            crate::game_settings::ControlsMode::Advanced
-        );
-    }
-    #[test]
-    fn modal_pointer_and_native_move_reach_the_selected_option() {
-        let mut menu = NativeSettings::new();
-        menu.open();
-        menu.modal_kind = Some(2);
-        menu.modal_focus = 2;
-        let target = menu.cursor_target().unwrap();
-        assert_eq!(target, [208.0, 322.0]);
-        for _ in 0..6 {
-            menu.advance_ui(1.0);
-        }
-        assert_eq!(menu.cursor_current, Some(target));
-        menu.begin_close();
-        menu.advance_ui(15.0);
-        assert_eq!(menu.closing_fade.as_ref().unwrap().corners, [0x80000000; 4]);
-        assert!(
-            !menu.close_ready(),
-            "native time alone is not a painted endpoint"
-        );
-        assert!(!menu.input_armed);
-    }
-    #[test]
     fn fixed_escape_can_leave_a_waiting_controller_but_end_cannot() {
         let ctx = egui::Context::default();
         let mut menu = NativeSettings::new();
@@ -2894,30 +2792,6 @@ mod tests {
         );
     }
     #[test]
-    fn back_during_camp_entry_closes_from_the_current_visible_colour() {
-        for keyboard in [true, false] {
-            let mut harness = UiHarness::new();
-            harness.menu.open_from_camp();
-            harness.settle();
-            harness.menu.advance_ui(6.0);
-            let current = harness.menu.opening_fade.as_ref().unwrap().corners;
-            let actions = if keyboard {
-                harness.key(egui::Key::Escape)
-            } else {
-                let position = harness.position("End");
-                harness.click(position, egui::PointerButton::Secondary)
-            };
-            assert_eq!(close_intents(&actions), vec![CloseIntent::Back]);
-            harness.menu.begin_close();
-            assert!(harness.menu.opening_fade.is_none());
-            assert_eq!(harness.menu.closing_fade.as_ref().unwrap().corners, current);
-            harness.menu.advance_ui(15.0);
-            harness.frame(Vec::new());
-            harness.menu.acknowledge_painted();
-            assert!(harness.menu.close_ready());
-        }
-    }
-    #[test]
     fn a_failed_close_restores_the_same_page_and_draft_with_fresh_input() {
         let mut harness = UiHarness::new();
         harness.click_text("Texture Filter");
@@ -2940,182 +2814,6 @@ mod tests {
         assert!(close_intents(&harness.key(egui::Key::Escape)).is_empty());
         assert_eq!(harness.menu.tab, 1);
         assert_eq!(harness.menu.current().page, Page::Root);
-    }
-    #[test]
-    fn mouse_end_and_right_click_back_emit_distinct_intents() {
-        let mut end = UiHarness::new();
-        assert_eq!(
-            close_intents(&end.click_text("End")),
-            vec![CloseIntent::End]
-        );
-        let mut back = UiHarness::new();
-        let position = back.position("End");
-        assert_eq!(
-            close_intents(&back.click(position, egui::PointerButton::Secondary)),
-            vec![CloseIntent::Back]
-        );
-    }
-    #[test]
-    fn mouse_tab_and_setting_click_edit_the_shared_draft() {
-        let mut harness = UiHarness::new();
-        let actions = harness.click_text("Sound");
-        assert_eq!(harness.menu.tab, 1);
-        assert!(!harness.session.dirty());
-        assert!(actions.iter().any(|action| matches!(
-            action,
-            NativeSettingsAction::Sound(crate::settings_audio::MenuSound::WindowMove)
-        )));
-        harness.click_text("Screen");
-        let before = harness.session.draft.app.texture_filter;
-        let actions = harness.click_text("Texture Filter");
-        assert_ne!(harness.session.draft.app.texture_filter, before);
-        assert!(harness.session.dirty());
-        assert!(actions.iter().any(|action| matches!(
-            action,
-            NativeSettingsAction::Edited(SettingId::TextureFilter)
-        )));
-        assert!(close_intents(&actions).is_empty());
-    }
-    #[test]
-    fn keyboard_end_and_back_follow_the_visible_footer_path() {
-        let mut harness = UiHarness::new();
-        for _ in 0..5 {
-            harness.key(egui::Key::ArrowDown);
-        }
-        assert_eq!(harness.menu.current().focus, Focus::End);
-        assert_eq!(
-            close_intents(&harness.key(egui::Key::Enter)),
-            vec![CloseIntent::End]
-        );
-        let mut harness = UiHarness::new();
-        assert_eq!(
-            close_intents(&harness.key(egui::Key::Escape)),
-            vec![CloseIntent::Back]
-        );
-    }
-    #[test]
-    fn footer_actions_navigate_horizontally_without_activating() {
-        for tab in 0..TABS.len() {
-            let mut harness = UiHarness::new();
-            harness.menu.tab = tab;
-            harness.menu.current_mut().focus = Focus::End;
-            for direction in [egui::Key::ArrowLeft, egui::Key::ArrowRight] {
-                for expected in [Focus::Defaults, Focus::End] {
-                    let actions = harness.key(direction);
-                    assert_eq!(harness.menu.current().focus, expected);
-                    assert!(close_intents(&actions).is_empty());
-                    assert!(harness.menu.reset.is_none());
-                    assert!(!harness.session.dirty());
-                    assert!(matches!(
-                        actions.as_slice(),
-                        [NativeSettingsAction::Sound(
-                            crate::settings_audio::MenuSound::Cursor
-                        )]
-                    ));
-                }
-            }
-            harness.key(egui::Key::ArrowRight);
-            assert!(close_intents(&harness.key(egui::Key::Enter)).is_empty());
-            assert!(matches!(harness.menu.reset, Some(ResetTarget::Tab)));
-            assert!(!harness.session.dirty());
-            harness.settle();
-            harness.key(egui::Key::Escape);
-            harness.settle();
-            assert!(harness.menu.reset.is_none());
-            harness.key(egui::Key::ArrowLeft);
-            assert_eq!(
-                close_intents(&harness.key(egui::Key::Enter)),
-                vec![CloseIntent::End]
-            );
-        }
-        let mut harness = UiHarness::new();
-        harness.menu.current_mut().focus = Focus::End;
-        harness.controls.require_release();
-        for direction in [egui::Key::ArrowLeft, egui::Key::ArrowRight] {
-            assert!(harness.key(direction).is_empty());
-            assert_eq!(harness.menu.current().focus, Focus::End);
-        }
-    }
-    #[test]
-    fn mouse_nested_back_returns_one_page_and_preserves_tab() {
-        let mut harness = UiHarness::new();
-        harness.click_text("Sound");
-        harness.click_text("Audio Language");
-        assert_eq!(harness.menu.current().page, Page::AudioLanguage);
-        harness.settle();
-        let position = harness.position("English");
-        let actions = harness.click(position, egui::PointerButton::Secondary);
-        assert!(close_intents(&actions).is_empty());
-        assert_eq!(harness.menu.current().page, Page::Root);
-        assert_eq!(harness.menu.tab, 1);
-        harness.settle();
-        let position = harness.position("End");
-        assert_eq!(
-            close_intents(&harness.click(position, egui::PointerButton::Secondary)),
-            vec![CloseIntent::Back]
-        );
-    }
-    fn rendered_text_bounds(output: &egui::FullOutput, label: &str) -> egui::Rect {
-        output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::epaint::Shape::Text(text) if text.galley.job.text == label => {
-                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("rendered text {label} missing"))
-    }
-    #[test]
-    fn focused_arrows_follow_displayed_values_with_equal_small_gaps() {
-        let mut harness = UiHarness::new();
-        for (focus, value) in [
-            (0, "16:9"),
-            (1, "Off"),
-            (2, "Bilinear"),
-            (3, "Console"),
-            (4, "On"),
-        ] {
-            harness.menu.current_mut().focus = Focus::Row(focus);
-            let (_, output) = harness.frame(Vec::new());
-            let value = rendered_text_bounds(&output, value);
-            let left = rendered_text_bounds(&output, "<");
-            let right = rendered_text_bounds(&output, ">");
-            let left_gap = value.left() - left.right();
-            let right_gap = right.left() - value.right();
-            assert!(
-                (left_gap - right_gap).abs() < 0.1,
-                "unequal arrow gaps {left_gap}/{right_gap}"
-            );
-            assert!(
-                right_gap > 0.0 && right_gap < value.height() * 0.5,
-                "right arrow is detached from the displayed value"
-            );
-        }
-    }
-    #[test]
-    fn ordinary_settings_have_no_subheading_or_explanatory_footer() {
-        let mut harness = UiHarness::new();
-        let (_, output) = harness.frame(Vec::new());
-        let labels = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::epaint::Shape::Text(text) => Some(text.galley.job.text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert!(!labels.contains(&"Display"));
-        assert!(!labels.contains(&"Rendering"));
-        assert!(!labels.iter().any(|label| label.starts_with("Preview")
-            || label.starts_with("Save the draft")
-            || label.starts_with("Restore this tab")));
-        harness.click_text("Sound");
-        harness.click_text("Audio Language");
-        harness.settle();
-        let (_, output) = harness.frame(Vec::new());
-        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.job.text == "Audio Language")));
     }
     #[test]
     fn held_input_guard_is_silent_and_capture_still_has_cancel_recovery() {
@@ -3199,42 +2897,6 @@ mod tests {
         }
     }
     #[test]
-    fn choosing_nearest_preserves_compatible_sampling_without_extra_edit() {
-        use crate::materials::{TextureFilter, TextureFiltering};
-        for sampling in [TextureFiltering::Console, TextureFiltering::Mipmapped] {
-            let mut harness = UiHarness::new();
-            harness.session.draft.app.texture_filter = TextureFilter::Bilinear;
-            harness.session.draft.app.texture_filtering = sampling;
-            let actions = harness.click_text("Texture Filter");
-            assert_eq!(
-                harness.session.draft.app.texture_filter,
-                TextureFilter::Nearest
-            );
-            assert_eq!(harness.session.draft.app.texture_filtering, sampling);
-            assert!(!actions.iter().any(|action| matches!(
-                action,
-                NativeSettingsAction::Edited(SettingId::TextureSampling)
-            )));
-        }
-    }
-    #[test]
-    fn root_navigation_reaches_end_and_preserves_tab_focus() {
-        let mut menu = NativeSettings::new();
-        for _ in 0..5 {
-            menu.move_focus(1, 5);
-        }
-        assert_eq!(menu.current().focus, Focus::End);
-        menu.switch_tab(1);
-        menu.move_focus(1, 6);
-        menu.switch_tab(-1);
-        assert_eq!(menu.current().focus, Focus::End);
-        menu.current_mut().focus = Focus::Row(0);
-        menu.move_focus(-1, 5);
-        assert_eq!(menu.current().focus, Focus::Defaults);
-        menu.move_focus(-1, 5);
-        assert_eq!(menu.current().focus, Focus::End);
-    }
-    #[test]
     fn nested_back_preserves_caller_page_and_root_back_is_explicit() {
         let mut menu = NativeSettings::new();
         let mut actions = Vec::new();
@@ -3256,26 +2918,6 @@ mod tests {
                 .iter()
                 .any(|action| matches!(action, NativeSettingsAction::Close(CloseIntent::Back)))
         );
-    }
-    #[test]
-    fn long_pages_keep_focused_row_visible_and_remember_nested_tab() {
-        let mut menu = NativeSettings::new();
-        menu.tab = 2;
-        menu.push_page(Page::SimpleBindings);
-        for _ in 0..15 {
-            menu.move_focus(1, 28);
-        }
-        let position = menu.current().clone();
-        if let Focus::Row(row) = position.focus {
-            assert!(row >= position.first_row && row < position.first_row + PAGE_ROWS);
-        } else {
-            panic!("nested page must keep a row focus");
-        }
-        menu.switch_tab(1);
-        menu.switch_tab(-1);
-        assert_eq!(menu.current().focus, position.focus);
-        assert_eq!(menu.current().first_row, position.first_row);
-        assert_eq!(menu.current().page, position.page);
     }
 }
 

@@ -90,14 +90,13 @@ impl World {
         if command.opcode != 0x0a || command.argument & 0x3f != 5 {
             return false;
         }
-        if self.build != GameBuild::Usa
-            || !self.application.installed
+        if !self.application.installed
             || !self.global_visual.source_qualified_persistence()
             || self.session_seed.is_none()
         {
             self.refuse_accuracy(
                 "SC03",
-                "native title reset requires the USA application and MainLoop owners",
+                "native title reset requires the application and MainLoop owners",
             );
             return true;
         }

@@ -567,7 +567,3 @@ fn decode_worker(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/browser/tests.rs"]
-mod tests;

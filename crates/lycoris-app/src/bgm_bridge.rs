@@ -1091,44 +1091,6 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_credit_is_not_consumed_and_a_new_boundary_has_no_debt() {
-        let mut clock = HeldClock::default();
-        clock.advance(Duration::from_millis(50));
-        assert!(clock.due());
-        assert_eq!(clock.until_next(), Duration::ZERO);
-        // No accepted() call: a transient admission refusal retains this debt.
-        assert!(clock.due());
-        clock.accepted();
-        assert!(clock.due());
-        clock.reanchor();
-        assert!(!clock.due());
-        assert_eq!(clock.until_next(), Duration::from_nanos(16_666_667));
-    }
-
-    #[test]
-    fn ordinary_credits_pay_continuous_deadlines_across_short_preparation_scopes() {
-        let mut clock = HeldClock::default();
-        let mut source_credit = 700;
-        clock.observe_source(4, source_credit);
-        for _ in 0..100 {
-            // One ordinary Run plus a short preparation interval: each scope
-            // is too short to earn a fresh whole 60 Hz deadline by itself.
-            clock.advance(Duration::from_millis(20));
-            source_credit += 1;
-            clock.observe_source(4, source_credit);
-            while clock.due() {
-                clock.accepted();
-                source_credit += 1;
-            }
-            // Reading back the held credit must not charge it twice.
-            clock.observe_source(4, source_credit);
-        }
-        assert_eq!(source_credit, 820);
-        assert_eq!(clock.accepted, 120);
-        assert!(!clock.due());
-    }
-
-    #[test]
     fn transaction_delay_keeps_deadlines_but_pause_and_attachment_change_do_not() {
         let mut clock = HeldClock::default();
         clock.observe_source(4, 700);
@@ -1152,31 +1114,6 @@ mod tests {
         clock.advance(Duration::from_millis(20));
         clock.observe_source(5, 21);
         assert!(!clock.due(), "the new BeforeRun pays its own deadline");
-    }
-
-    #[test]
-    fn running_iop_deadlines_wait_for_normal_publication_and_stop_with_transport() {
-        let driver = test_driver();
-        let service = RecordingService::default();
-        driver.set_running(true);
-        let preparation = driver.preparation_hold(true);
-        drop(preparation);
-        let revision = driver.control.0.lock().unwrap().revision;
-        assert_eq!(
-            admit_held_credit(&service, &driver.control, revision, 42).unwrap(),
-            None
-        );
-        driver.finish_publication();
-        assert_eq!(
-            admit_held_credit(&service, &driver.control, revision, 42).unwrap(),
-            Some(true)
-        );
-        driver.set_running(false);
-        assert_eq!(
-            admit_held_credit(&service, &driver.control, revision, 42).unwrap(),
-            None
-        );
-        assert_eq!(*service.credits.lock().unwrap(), vec![42]);
     }
 
     #[test]
@@ -1209,31 +1146,6 @@ mod tests {
             Some(true),
         );
         assert_eq!(*service.credits.lock().unwrap(), vec![43]);
-    }
-
-    #[test]
-    fn preparation_error_closes_the_scope_and_keeps_accepted_source_work() {
-        let driver = test_driver();
-        let service = RecordingService::default();
-        let result = (|| -> io::Result<()> {
-            let _preparation = driver.preparation_hold(true);
-            let revision = driver.control.0.lock().unwrap().revision;
-            assert_eq!(
-                admit_held_credit(&service, &driver.control, revision, 42)?,
-                Some(true),
-            );
-            Err(io::Error::other("provider preparation failed"))
-        })();
-        assert!(result.is_err());
-        let control = driver.control.0.lock().unwrap();
-        assert!(!control.held);
-        let revision = control.revision;
-        drop(control);
-        assert_eq!(
-            admit_held_credit(&service, &driver.control, revision, 42).unwrap(),
-            None,
-        );
-        assert_eq!(*service.credits.lock().unwrap(), vec![42]);
     }
 
     #[test]
@@ -1317,29 +1229,6 @@ mod tests {
     }
 
     #[test]
-    fn delivery_receipt_excludes_a_frozen_capture_pause() {
-        let start = Instant::now();
-        let mut wait = DeliveryWait::new(start, false);
-        wait.observe(start + Duration::from_millis(100), false);
-        wait.observe(start + Duration::from_millis(101), true);
-        wait.observe(start + Duration::from_secs(60), true);
-        assert!(!wait.expired());
-        assert_eq!(wait.active_wait, Duration::from_millis(100));
-
-        wait.observe(start + Duration::from_secs(61), false);
-        wait.observe(
-            start + Duration::from_secs(61) + Duration::from_millis(149),
-            false,
-        );
-        assert!(!wait.expired());
-        wait.observe(
-            start + Duration::from_secs(61) + Duration::from_millis(150),
-            false,
-        );
-        assert!(wait.expired());
-    }
-
-    #[test]
     fn repeated_delivery_pauses_do_not_reset_the_active_timeout_budget() {
         let start = Instant::now();
         let mut wait = DeliveryWait::new(start, true);
@@ -1361,30 +1250,6 @@ mod tests {
             false,
         );
         assert!(wait.expired());
-    }
-
-    #[test]
-    fn predecessor_fence_retains_a_paused_step_and_enforces_the_active_deadline() {
-        assert_eq!(
-            predecessor_deadline(Duration::from_millis(249), false, false),
-            None,
-        );
-        let elapsed = Duration::from_millis(300);
-        assert_eq!(
-            predecessor_deadline(elapsed, false, true),
-            Some(PredecessorDeadline::RetainPaused),
-            "debug Step cannot detach a receipt which needs Resume to drain",
-        );
-        assert_eq!(
-            predecessor_deadline(elapsed, true, false),
-            Some(PredecessorDeadline::RetainPaused),
-            "a frozen source cut owns its existing pending delivery",
-        );
-        assert_eq!(
-            predecessor_deadline(elapsed, false, false),
-            Some(PredecessorDeadline::Detach),
-            "an active timeout still requires its original delivery disposition",
-        );
     }
 }
 

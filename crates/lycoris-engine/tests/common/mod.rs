@@ -8,7 +8,6 @@
 pub mod animation;
 pub mod background;
 pub mod equipment;
-pub mod references;
 
 use lycoris_core::GameBuild;
 use lycoris_engine::{
@@ -38,10 +37,6 @@ pub fn header(opcode: u8, count: u8, argument: u8, keep_going: bool) -> u32 {
         | (u32::from(count) << 8)
         | (u32::from(argument) << 16)
         | (u32::from(keep_going) << 31)
-}
-
-pub fn yielding_header(opcode: u8, count: u8, argument: u8) -> u32 {
-    header(opcode, count, argument, false)
 }
 
 /// One command per Run: keep-going is clear, as in the original fixtures.

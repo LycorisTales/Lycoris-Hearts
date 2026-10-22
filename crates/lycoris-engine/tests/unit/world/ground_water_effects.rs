@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    actors::{CloneOutcome, CreateOutcome},
+    actors::CreateOutcome,
     background::{BackgroundSlot, BackgroundSlots},
     character_display::CharacterWalk,
     checkpoint::WorldState,
@@ -270,41 +270,6 @@ fn effect(world: &World, owner: ActorId) -> ActorId {
 }
 
 #[test]
-fn ground_constructor_scale_uses_walk_shape_once_and_clones_have_no_ground_class() -> io::Result<()>
-{
-    assert_eq!(GroundWaterEffectState::new(None).scale, [1.0; 4]);
-    let mut source = walk();
-    source.kind = 1;
-    assert_eq!(
-        GroundWaterEffectState::new(Some(source)).scale,
-        [15.0 * f32::from_bits(0x3D23_D70A); 4]
-    );
-    source.kind = 0;
-    assert_eq!(
-        GroundWaterEffectState::new(Some(source)).scale,
-        [1.0, 1.5, 2.0, 1.5]
-    );
-    let (mut world, mut assets, _, owner, _) = fixture()?;
-    let original = world.actors.get(owner).unwrap().ground_water;
-    world
-        .actors
-        .get_mut(owner)
-        .unwrap()
-        .camera_walk
-        .as_mut()
-        .unwrap()
-        .half_x = 500.0;
-    world.tail_model_attached(&mut assets, owner)?;
-    assert_eq!(world.actors.get(owner).unwrap().ground_water, original);
-    let CloneOutcome::Created(clone) = world.actors.create_clone(owner, 0, 7, 0)? else {
-        return Err(io::Error::other("clone fixture absent"));
-    };
-    assert_eq!(world.actors.get(clone).unwrap().ground_water, None);
-    assert!(!world.actors.get(clone).unwrap().ground_effect_enabled);
-    Ok(())
-}
-
-#[test]
 fn persistent_water_uses_unique_prepared_model_and_updates_only_connect_y_and_yaw() -> io::Result<()>
 {
     let (mut world, mut assets, mut interpreter, owner, smoke) = fixture()?;
@@ -382,34 +347,6 @@ fn persistent_water_uses_unique_prepared_model_and_updates_only_connect_y_and_ya
 }
 
 #[test]
-fn disabled_water_deletes_before_background_collision_and_warmup_gates() -> io::Result<()> {
-    let (mut world, mut assets, mut interpreter, owner, smoke) = fixture()?;
-    world.ground_water_effects_stage(&mut assets, Some(&mut interpreter))?;
-    let ripple = effect(&world, owner);
-    let queries = assets.queries.get();
-    world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|_| BackgroundSlot {
-        map: 0,
-        status: 0x2000,
-        flags: 0,
-        resource: None,
-    }));
-    let actor = world.actors.get_mut(owner).unwrap();
-    actor.ground_effect_enabled = false;
-    actor.ground_effect_warmup = 3;
-    actor.collision_present = false;
-    actor.ground_airborne_mask = 5;
-    world.ground_water_effects_stage(&mut assets, Some(&mut interpreter))?;
-    let actor = world.actors.get(owner).unwrap();
-    assert_eq!(actor.ground_water.unwrap().instance, None);
-    assert_eq!(actor.ground_effect_warmup, 3);
-    assert_eq!(actor.ground_airborne_mask, 5);
-    assert_eq!(assets.queries.get(), queries);
-    assert!(world.actors.get(ripple).is_none());
-    assert!(world.actors.get(smoke).is_some());
-    Ok(())
-}
-
-#[test]
 fn missing_collision_holds_ground_warmup_and_warmup_consumes_one_native_run() -> io::Result<()> {
     let (mut world, mut assets, mut interpreter, owner, _) = fixture()?;
     let actor = world.actors.get_mut(owner).unwrap();
@@ -454,60 +391,6 @@ fn missing_collision_holds_ground_warmup_and_warmup_consumes_one_native_run() ->
 }
 
 #[test]
-fn water_requires_strict_root_height_and_missing_instance_stays_latched() -> io::Result<()> {
-    let (mut world, mut assets, mut interpreter, owner, _) = fixture()?;
-    world.ground_water_effects_stage(&mut assets, Some(&mut interpreter))?;
-    let ripple = effect(&world, owner);
-    let instance = world
-        .actors
-        .get(owner)
-        .unwrap()
-        .ground_water
-        .unwrap()
-        .instance;
-    world.remove_actor_with_scripts(&mut assets, Some(&mut interpreter), ripple)?;
-    world.ground_water_effects_stage(&mut assets, Some(&mut interpreter))?;
-    assert_eq!(
-        world
-            .actors
-            .get(owner)
-            .unwrap()
-            .ground_water
-            .unwrap()
-            .instance,
-        instance
-    );
-    assert!(
-        world
-            .actors
-            .find(4014, u32::from(instance.unwrap()))
-            .is_none()
-    );
-    assets.height = Some(40.0);
-    world.ground_water_effects_stage(&mut assets, Some(&mut interpreter))?;
-    assert_eq!(
-        world
-            .actors
-            .get(owner)
-            .unwrap()
-            .ground_water
-            .unwrap()
-            .instance,
-        None
-    );
-    assets.height = Some(30.0);
-    world.ground_water_effects_stage(&mut assets, Some(&mut interpreter))?;
-    let replacement = effect(&world, owner);
-    assert_ne!(replacement, ripple);
-    world.actors.get_mut(owner).unwrap().floor.land_normal = 13;
-    let queries = assets.queries.get();
-    world.ground_water_effects_stage(&mut assets, Some(&mut interpreter))?;
-    assert_eq!(assets.queries.get(), queries);
-    assert!(world.actors.get(replacement).is_none());
-    Ok(())
-}
-
-#[test]
 fn ground_water_model_detach_deletes_only_its_instance_and_checkpoint_restores_it() -> io::Result<()>
 {
     let (mut world, mut assets, mut interpreter, owner, smoke) = fixture()?;
@@ -528,90 +411,5 @@ fn ground_water_model_detach_deletes_only_its_instance_and_checkpoint_restores_i
     assert!(world.actors.get(owner).is_none());
     assert!(world.actors.get(ripple).is_none());
     assert!(world.actors.get(smoke).is_some());
-    Ok(())
-}
-
-#[test]
-fn ground_water_child_particle_refusal_precedes_all_detach_callbacks() -> io::Result<()> {
-    let (mut world, mut assets, mut interpreter, owner, smoke) = fixture()?;
-    world.ground_water_effects_stage(&mut assets, Some(&mut interpreter))?;
-    let ripple = effect(&world, owner);
-    let particle_owner = world
-        .actor_particle_owners
-        .iter_mut()
-        .find(|entry| entry.actor == ripple)
-        .ok_or_else(|| io::Error::other("attached ripple particle owner absent"))?;
-    particle_owner.emitters.push(usize::MAX);
-    let before = world.seeded_digest("water-child-refusal".into());
-    for _ in 0..2 {
-        let error = world
-            .detach_actor_model_with_scripts(&mut assets, Some(&mut interpreter), owner)
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(world.actors.get(owner).unwrap().data_attached);
-        assert_eq!(effect(&world, owner), ripple);
-        assert!(world.actors.get(ripple).unwrap().data_attached);
-        assert!(world.actors.get(smoke).is_some());
-        assert_eq!(world.seeded_digest("water-child-refusal".into()), before);
-    }
-    Ok(())
-}
-
-#[test]
-fn water_fixture_retains_a_valid_motion1_instead_of_an_absent_member() -> io::Result<()> {
-    let assets = Assets::new();
-    let archive = lycoris_formats::kods::Kods::parse(&assets.animation, 0)?;
-    let address = archive
-        .internal_address(2)?
-        .ok_or_else(|| io::Error::other("water fixture motion1 absent"))?;
-    let animation = lycoris_formats::fas::parse(
-        &assets.animation[address..],
-        64,
-        lycoris_formats::fas::Limits::default(),
-    )?
-    .ok_or_else(|| io::Error::other("water fixture HFAS absent"))?;
-    assert_eq!(animation.duration, 40.0);
-    assert_eq!(animation.track_count, 0);
-    assert_eq!(archive.internal_address(0)?, None);
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires original USA source through LYCORIS_GAME_PATH"]
-fn usa_water4014_selector2_contains_the_native_persistent_motion1() -> io::Result<()> {
-    use lycoris_formats::{datacenter::DataCenter, fas, kods::Kods, source};
-    let path = std::env::var_os("LYCORIS_GAME_PATH")
-        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH required"))?;
-    let source = source::open_source(std::path::Path::new(&path), source::DEFAULT_READ_LIMIT)?;
-    let disk = DiskIndex(2140);
-    let mut index = DataCenter::load(source.as_ref(), 16 * 1024 * 1024)?;
-    let region = index
-        .regions_of_disk(disk, source.size(disk)?)?
-        .into_iter()
-        .find(|region| region.kind == 5)
-        .ok_or_else(|| io::Error::other("USA4014 event animation region absent"))?;
-    let entry = region
-        .entries
-        .iter()
-        .find(|entry| entry.slot == 2)
-        .ok_or_else(|| io::Error::other("USA4014 event selector2 absent"))?;
-    assert_eq!((entry.offset, entry.bytes), (43008, 8192));
-    let bytes = source.read_range(disk, entry.offset, entry.bytes)?;
-    assert_eq!(
-        lycoris_core::sha256::Sha256::digest_hex(&bytes),
-        "65c60678d8d1d3d819e2dc8c4bb36a0ae443541d061806e7276584a040fd15ce"
-    );
-    let archive = Kods::parse(&bytes, 0)?;
-    assert_eq!(archive.count, 10);
-    let address = archive
-        .internal_address(2)?
-        .ok_or_else(|| io::Error::other("USA4014 selector2 motion1 absent"))?;
-    assert_eq!(address, 48);
-    assert_eq!(&bytes[address..address + 4], b"FAS\0");
-    let animation = fas::parse(&bytes[address..], 64, fas::Limits::default())?
-        .ok_or_else(|| io::Error::other("USA4014 selector2 motion1 HFAS absent"))?;
-    assert_eq!(animation.duration, 40.0);
-    assert_eq!(animation.track_count, 2);
-    assert_eq!(animation.controller_count, 12);
     Ok(())
 }

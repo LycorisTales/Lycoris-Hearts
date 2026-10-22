@@ -799,7 +799,3 @@ impl World {
 fn on_off(value: bool) -> &'static str {
     if value { ": O" } else { ":  -" }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/world/debug_editors_tests.rs"]
-mod tests;

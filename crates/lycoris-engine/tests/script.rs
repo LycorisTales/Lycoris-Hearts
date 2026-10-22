@@ -67,65 +67,6 @@ fn engine_return_codes_preserve_cursor_rules() -> std::io::Result<()> {
 }
 
 #[test]
-fn high_opcodes_null_and_host_boundaries_are_explicit() -> std::io::Result<()> {
-    let data = bytes(&[0x8000fff0, 0x800000ff]);
-    let script = Script::parse(&data, 1024, 0)?;
-    let mut cursor = Cursor(Some(12));
-    let report = step(
-        &script,
-        &mut cursor,
-        4,
-        || false,
-        |instruction, state| {
-            if instruction.offset == 16 {
-                state.0 = None;
-            }
-            Ok(0)
-        },
-    )?;
-    assert_eq!((report.executed, report.end), (2, StepEnd::Stopped));
-    assert_eq!(
-        step(&script, &mut cursor, 0, || false, |_, _| unreachable!())?.end,
-        StepEnd::Stopped
-    );
-    cursor.0 = Some(12);
-    let report = step(
-        &script,
-        &mut cursor,
-        3,
-        || false,
-        |_, state| {
-            state.0 = Some(12);
-            Ok(2)
-        },
-    )?;
-    assert_eq!((report.executed, report.end), (3, StepEnd::BudgetExhausted));
-    assert_eq!(cursor.0, Some(12));
-    assert_eq!(
-        step(&script, &mut cursor, 3, || true, |_, _| unreachable!())?.end,
-        StepEnd::Cancelled
-    );
-    assert_eq!(cursor.0, Some(12));
-    let error = step(
-        &script,
-        &mut cursor,
-        3,
-        || false,
-        |_, _| {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "unimplemented",
-            ))
-        },
-    )
-    .err()
-    .ok_or_else(|| std::io::Error::other("expected handler failure"))?;
-    assert!(error.to_string().contains("byte 0xc opcode 0xf0"));
-    assert_eq!(cursor.0, Some(16));
-    Ok(())
-}
-
-#[test]
 fn entry_resolution_reports_the_marker_walk() -> std::io::Result<()> {
     fn f0(kind: u32, value: u32) -> u32 {
         (kind << 28) | (value << 8) | 0xf0

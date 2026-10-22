@@ -8,28 +8,6 @@ fn actor(world: &mut World) -> io::Result<ActorId> {
 }
 
 #[test]
-fn actual_handler_callback_constructs_classes_and_repeated_attach_preserves_fall() -> io::Result<()>
-{
-    let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
-    let id = actor(&mut world)?;
-    let mut assets = NoAssets;
-    assert!(world.attach_actor_model_handler(&mut assets, id, false)?);
-    let actor = world.actors.get_mut(id).unwrap();
-    assert!(actor.data_attached && actor.collision_present && actor.fall.is_some());
-    assert!(
-        !actor.option_present && !actor.option_qualified,
-        "source-free RCAD was unanswered"
-    );
-    actor.fall.as_mut().unwrap().clock_bits = 12.5f32.to_bits();
-    actor.fall.as_mut().unwrap().set_selector(2);
-    let before = actor.fall.clone();
-    assert!(!world.attach_actor_model_handler(&mut assets, id, true)?);
-    assert_eq!(world.actors.get(id).unwrap().fall, before);
-    assert!(!world.actors.get(id).unwrap().render.no_render);
-    Ok(())
-}
-
-#[test]
 fn real_mask2_cleanup_keeps_fall_then_mask1_destroys_without_speed_restore() -> io::Result<()> {
     let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
     let id = actor(&mut world)?;

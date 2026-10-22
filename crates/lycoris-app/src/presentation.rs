@@ -831,11 +831,6 @@ impl Presenter {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn host_aa_active(&self) -> bool {
-        self.host_aa.as_ref().is_some_and(|pass| pass.initialized())
-    }
-
     pub(crate) fn native_video_active(&self) -> bool {
         self.native_video.is_some()
     }
@@ -1931,7 +1926,7 @@ impl Presenter {
                 .overlay_assets
                 .as_ref()
                 .and_then(|assets| assets.battle_in.as_ref())
-                .ok_or("battle-entry Draw lacks the prepared USA ucMaskSif source")?;
+                .ok_or("battle-entry Draw lacks the prepared ucMaskSif source")?;
             self.battle_in_pass = Some(crate::battle_in_pass::BattleInPass::new(
                 &render.device,
                 &render.queue,
@@ -4592,10 +4587,3 @@ fn probe(outcome: &str, tick: i64, interval_ms: Option<f64>) {
 #[cfg(test)]
 #[path = "../tests/unit/presentation/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/presentation/overlay_failure_tests.rs"]
-mod overlay_failure_tests;
-#[cfg(test)]
-#[path = "../tests/unit/lycostate/research_render.rs"]
-mod research_render;

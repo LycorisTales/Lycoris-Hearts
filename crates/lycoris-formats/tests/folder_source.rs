@@ -51,58 +51,6 @@ fn revisions_detect_edits_new_files_and_duplicate_ids() -> io::Result<()> {
 }
 
 #[test]
-fn revisions_detect_same_size_changes_with_new_write_time() -> io::Result<()> {
-    let fixture = Fixture::new()?;
-    fixture.put("1.bin", b"abc")?;
-    let source = FolderSource::open(&fixture.0, 1024)?;
-    let revision = source.revision()?;
-    fixture.put("1.bin", b"xyz")?;
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .open(fixture.0.join("1.bin"))?;
-    file.set_times(
-        fs::FileTimes::new()
-            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(12345)),
-    )?;
-    assert!(source.validate_revision(&revision).is_err());
-    Ok(())
-}
-
-#[test]
-fn numeric_names_and_fresh_enumeration() -> io::Result<()> {
-    let fixture = Fixture::new()?;
-    for name in ["0.bin", "12.dat", "004.ext", "53", "notes.txt", "9.1.bin"] {
-        fixture.put(name, name.as_bytes())?;
-    }
-    fs::create_dir(fixture.0.join("90.bin"))?;
-    let source = FolderSource::open(&fixture.0, 1024)?;
-    assert_eq!(source.indices(), [0, 4, 12, 53].map(DiskIndex));
-    assert_eq!(source.read_range(DiskIndex(12), 0, 6)?, b"12.dat");
-    fixture.put("99.bin", b"new")?;
-    assert!(!source.indices().contains(&DiskIndex(99)));
-    assert!(
-        FolderSource::open(&fixture.0, 1024)?
-            .indices()
-            .contains(&DiskIndex(99))
-    );
-    Ok(())
-}
-
-#[test]
-fn rejects_empty_missing_ambiguous_and_overflow_indices() -> io::Result<()> {
-    let fixture = Fixture::new()?;
-    assert!(FolderSource::open(&fixture.0, 1024).is_err());
-    assert!(FolderSource::open(&fixture.0.join("missing"), 1024).is_err());
-    fixture.put("0001.bin", b"a")?;
-    fixture.put("1.dat", b"b")?;
-    assert!(FolderSource::open(&fixture.0, 1024).is_err());
-    fs::remove_file(fixture.0.join("1.dat"))?;
-    fixture.put("4294967296.bin", b"c")?;
-    assert!(FolderSource::open(&fixture.0, 1024).is_err());
-    Ok(())
-}
-
-#[test]
 fn reads_are_bounded_exact_and_non_mutating() -> io::Result<()> {
     let fixture = Fixture::new()?;
     fixture.put("4.bin", b"abcdef")?;

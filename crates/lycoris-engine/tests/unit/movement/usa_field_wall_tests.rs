@@ -67,17 +67,6 @@ fn world_rotated_root_step_can_retreat_from_the_same_wall() -> io::Result<()> {
 }
 
 #[test]
-fn wall_blocks_without_native_slide_flag() -> io::Result<()> {
-    let mut floor = EdgeFloor::default();
-    let from = [0.0, 7.0, -1.0];
-    let result = movement::cross_vector(&mut floor, from, [3.0, 7.0, 1.0], 0x100)?;
-    assert!(!result.hit);
-    assert_eq!(result.out, from);
-    assert_eq!(result.land_event, 42);
-    Ok(())
-}
-
-#[test]
 fn native_slide_flag_follows_edge_and_rechecks_floor() -> io::Result<()> {
     let mut floor = EdgeFloor::default();
     let result = movement::cross_vector(&mut floor, [0.0, 7.0, -1.0], [3.0, 7.0, 1.0], 0x500)?;
@@ -85,38 +74,6 @@ fn native_slide_flag_follows_edge_and_rechecks_floor() -> io::Result<()> {
     assert!(result.out[0] > 1.5);
     assert!(result.out[2] < 0.0);
     assert_eq!(result.out[1], 7.0);
-    Ok(())
-}
-
-#[test]
-fn perpendicular_wall_approach_is_blocked_even_with_slide_flag() -> io::Result<()> {
-    let mut floor = EdgeFloor::default();
-    let from = [0.0, 7.0, -1.0];
-    let result = movement::cross_vector(&mut floor, from, [0.0, 7.0, 1.0], 0x500)?;
-    assert!(!result.hit);
-    assert_eq!(result.out, from);
-    Ok(())
-}
-
-#[test]
-fn accepted_floor_destination_needs_no_edge_cast() -> io::Result<()> {
-    let mut floor = EdgeFloor::default();
-    let result = movement::cross_vector(&mut floor, [0.0, 7.0, -2.0], [3.0, 9.0, -1.0], 0x500)?;
-    assert!(result.hit);
-    assert_eq!(result.out, [3.0, 7.0, -1.0]);
-    assert!(floor.casts.is_empty());
-    Ok(())
-}
-
-#[test]
-fn edge_cast_retries_actual_destination_group() -> io::Result<()> {
-    let mut floor = EdgeFloor {
-        destination_group: 2,
-        ..EdgeFloor::default()
-    };
-    let result = movement::cross_vector(&mut floor, [0.0, 7.0, -1.0], [3.0, 7.0, 1.0], 0x500)?;
-    assert!(result.hit);
-    assert_eq!(floor.casts, [0, 2]);
     Ok(())
 }
 

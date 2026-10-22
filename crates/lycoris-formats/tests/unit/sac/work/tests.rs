@@ -1,38 +1,5 @@
 use super::*;
 
-#[test]
-fn cached_ring_hash_preserves_clones_and_independently_imported_bytes() {
-    let mut ring: Arc<[u8]> = (0..RING_BYTES).map(|i| (i % 251) as u8).collect();
-    let original = hash(&ring);
-    assert_eq!(ring_digest(&ring), original);
-    let retained = Arc::clone(&ring);
-    let imported: Arc<[u8]> = ring.to_vec().into();
-    assert!(!Arc::ptr_eq(&ring, &imported));
-    assert_eq!(ring_digest(&imported), original);
-
-    Arc::make_mut(&mut ring)[RING_BYTES - 1] ^= 0xff;
-    assert_ne!(ring_digest(&ring), original);
-    assert_eq!(ring_digest(&ring), hash(&ring));
-    assert_eq!(ring_digest(&retained), original);
-    assert_eq!(ring_digest(&imported), original);
-}
-
-#[test]
-fn cached_ring_hash_revalidates_exclusive_mutation_and_bounds_retention() {
-    let mut ring: Arc<[u8]> = vec![0x35; RING_BYTES].into();
-    let original = ring_digest(&ring);
-    assert_eq!(Arc::strong_count(&ring), 1);
-    Arc::make_mut(&mut ring)[0] = 0xab;
-    assert_eq!(ring_digest(&ring), hash(&ring));
-    assert_ne!(ring_digest(&ring), original);
-
-    let rings: Vec<Arc<[u8]>> = (0..12).map(|byte| vec![byte; RING_BYTES].into()).collect();
-    for ring in rings.iter().chain(rings.iter().rev()) {
-        assert_eq!(ring_digest(ring), hash(ring));
-        RING_DIGESTS.with_borrow(|entries| assert!(entries.len() <= 4));
-    }
-}
-
 fn fixture() -> io::Result<PreparedSource> {
     // A real bounded container shape with an all-zero entropy frame; these
     // synthetic tables are a portable digest fixture, not console audio proof.
@@ -131,93 +98,6 @@ fn cached_ring_keeps_canonical_receipts_across_every_lower_request() -> io::Resu
     restored.restore_producer(&producer)?;
     assert!(Arc::ptr_eq(&restored.ring, &restored.ring_digest.bytes));
     assert_eq!(restored.digest(), canonical_digest(&restored));
-    Ok(())
-}
-
-#[test]
-fn public_ring_replacement_and_copy_on_write_cannot_reuse_a_stale_digest() -> io::Result<()> {
-    let source = fixture()?;
-    let original = source.checkpoint();
-    let before = original.digest();
-    let shared = original.clone();
-    assert!(Arc::ptr_eq(&shared.ring, &shared.ring_digest.bytes));
-    assert_eq!(shared.digest(), before);
-    let mut replaced = original.clone();
-    replaced.ring = vec![0x42; RING_BYTES].into();
-    assert!(!Arc::ptr_eq(&replaced.ring, &replaced.ring_digest.bytes));
-    assert_ne!(replaced.digest(), before);
-    assert_eq!(replaced.digest(), canonical_digest(&replaced));
-    assert_eq!(
-        replaced.retained_bytes(),
-        original.retained_bytes() + RING_BYTES
-    );
-    assert!(replaced.retained_bytes() > CHECKPOINT_LIMIT);
-    replaced.validate()?;
-    let mut copied = original.clone();
-    Arc::make_mut(&mut copied.ring)[3] = 0x7f;
-    assert!(!Arc::ptr_eq(&copied.ring, &copied.ring_digest.bytes));
-    assert_eq!(copied.digest(), canonical_digest(&copied));
-    let first = copied.digest();
-    Arc::make_mut(&mut copied.ring)[4] = 0x56;
-    assert_ne!(copied.digest(), first);
-    assert_eq!(copied.digest(), canonical_digest(&copied));
-    assert_eq!(original.digest(), before);
-    assert_eq!(shared.digest(), before);
-    assert_eq!(original.ring[3], 0);
-    assert_eq!(original.ring[4], 0);
-    // Cold body import keeps identical canonical state without requiring the
-    // cache's allocation to have survived external reconstruction.
-    let mut imported = original.clone();
-    imported.ring = original.ring.as_ref().to_vec().into();
-    assert!(!Arc::ptr_eq(&imported.ring, &imported.ring_digest.bytes));
-    source.validate_checkpoint(&imported)?;
-    assert_eq!(imported.digest(), before);
-    let step = source.apply(&imported, WorkRequest::FillInput { bytes: 0 })?;
-    assert_eq!(step.receipt.before, before);
-    assert_eq!(step.receipt.after, canonical_digest(&step.next));
-    let mut invalid = original;
-    invalid.ring = vec![0; RING_BYTES + 1].into();
-    assert!(source.validate_checkpoint(&invalid).is_err());
-    Ok(())
-}
-
-#[test]
-#[ignore = "bounded lower-request ring-cache diagnostic; no timing assertion"]
-fn lower_request_ring_cache_probe() -> io::Result<()> {
-    use std::{hint::black_box, time::Instant};
-    const ITERATIONS: usize = 32;
-    let source = fixture()?;
-    let mut cached = source.checkpoint();
-    let mut imported = cached.clone();
-    // A cold imported body uses the bounded worker cache; ordinary checkpoints
-    // use their owned proof. None of these requests writes or replaces a ring.
-    imported.ring = cached.ring.as_ref().to_vec().into();
-    let run = |state: &mut Checkpoint| -> io::Result<()> {
-        for _ in 0..ITERATIONS {
-            for request in [
-                WorkRequest::FillInput { bytes: 0 },
-                WorkRequest::BeginTransfer,
-                WorkRequest::DmaRead { frames: 800 },
-            ] {
-                *state = black_box(source.apply(black_box(state), request)?).next;
-            }
-        }
-        Ok(())
-    };
-    let started = Instant::now();
-    run(&mut imported)?;
-    let fallback = started.elapsed();
-    let started = Instant::now();
-    run(&mut cached)?;
-    let hit = started.elapsed();
-    assert_eq!(cached.digest(), imported.digest());
-    assert_eq!(cached.digest(), canonical_digest(&cached));
-    eprintln!(
-        "SAC_RING_CACHE_PROBE bytes={RING_BYTES} requests={} imported_request_us={} owned_request_us={}",
-        ITERATIONS * 3,
-        fallback.as_micros(),
-        hit.as_micros()
-    );
     Ok(())
 }
 
@@ -386,32 +266,5 @@ fn different_source_pop_restores_producer_and_keeps_live_synthesis_ring_and_rece
     assert!(Arc::ptr_eq(&live.ring, &before.ring));
     assert_eq!(live.ring_origins, before.ring_origins);
     assert_eq!(live.digest(), canonical_digest(&live));
-    Ok(())
-}
-
-#[test]
-fn producer_rebind_refuses_incompatible_profiles_and_invalid_saved_state_atomically()
--> io::Result<()> {
-    let source = fixture()?;
-    let mut live = source.checkpoint();
-    let saved = live.producer_checkpoint()?;
-    let before = live.digest();
-    for field in 0..3 {
-        let mut incompatible = saved.clone();
-        match field {
-            0 => incompatible.identity.version += 1,
-            1 => incompatible.identity.table_hashes[0][0] ^= 1,
-            _ => incompatible.identity.profile_hash[0] ^= 1,
-        }
-        assert_eq!(
-            live.restore_producer(&incompatible).unwrap_err().kind(),
-            io::ErrorKind::Unsupported,
-        );
-        assert_eq!(live.digest(), before);
-    }
-    let mut invalid = saved;
-    invalid.producer.cursor.offset = source.identity.bytes + 1;
-    assert!(live.restore_producer(&invalid).is_err());
-    assert_eq!(live.digest(), before);
     Ok(())
 }

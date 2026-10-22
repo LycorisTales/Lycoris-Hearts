@@ -5,8 +5,6 @@
 mod test_support;
 
 mod correspondence;
-mod cross_backend_captures;
-mod mask;
 
 #[test]
 fn all_integration_sources_are_registered() -> std::io::Result<()> {

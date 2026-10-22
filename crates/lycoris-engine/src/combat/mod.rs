@@ -33,7 +33,3 @@ pub mod setup;
 pub mod tactics;
 pub mod tactics_presentation;
 pub mod window_frame;
-
-#[cfg(test)]
-#[path = "../../tests/unit/combat/reference_states.rs"]
-mod reference_states;

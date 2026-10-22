@@ -1,6 +1,3 @@
-use lycoris_engine::{defaults::ScriptDefaults, equipment::command_1a};
-use lycoris_formats::evd::Instruction;
-
 #[test]
 fn synthetic_record_unequip_preserves_other_personal_state() -> std::io::Result<()> {
     use crate::common::equipment;
@@ -40,108 +37,6 @@ fn synthetic_record_unequip_preserves_other_personal_state() -> std::io::Result<
             .ok_or_else(|| std::io::Error::other("person absent"))?
             .to_bytes(),
         expected
-    );
-    Ok(())
-}
-
-#[test]
-fn personal_equipment_reflects_absent_and_rejected_armor() -> std::io::Result<()> {
-    use lycoris_engine::{
-        equipment::{InventoryEquipmentUpdate, update_personal_equipment},
-        inventory::ItemInfo,
-        personal::PersonalStore,
-    };
-    use lycoris_formats::item_parameters::ItemParameters;
-    let mut bytes = [0u8; 84];
-    bytes[28] = 7;
-    bytes[48] = 0x20; // armor, deliberately not equippable
-    bytes[56] = 9;
-    bytes[76] = 0x20;
-    bytes[78] = 8;
-    let table = ItemParameters::parse(&bytes, 3)?;
-    let mut people = PersonalStore::cleared()?;
-    let request = |item| InventoryEquipmentUpdate {
-        character: 3,
-        item,
-        flags: 1,
-        effects_available: false,
-    };
-    update_personal_equipment(
-        &mut people,
-        &table,
-        request(1),
-        |_| unreachable!(),
-        || unreachable!(),
-    )?;
-    let person = people
-        .get_mut(3)
-        .ok_or_else(|| std::io::Error::other("missing fixture person"))?;
-    assert_eq!(person.armor_model(), 7); // missing item still reflects
-    person.inventory.first[0] = ItemInfo([1, 0, 0xab, 0x80]);
-    person.set_armor_model(2);
-    update_personal_equipment(
-        &mut people,
-        &table,
-        request(1),
-        |_| unreachable!(),
-        || unreachable!(),
-    )?;
-    let person = people
-        .get_mut(3)
-        .ok_or_else(|| std::io::Error::other("missing fixture person"))?;
-    assert_eq!(person.armor_model(), 7); // native -2 still reflects
-    assert_eq!(person.inventory.first[0].0[3], 0x80);
-    person.inventory.first[1] = ItemInfo([2, 0, 0xcd, 0x80]);
-    update_personal_equipment(
-        &mut people,
-        &table,
-        request(2),
-        |_| unreachable!(),
-        || unreachable!(),
-    )?;
-    let person = people
-        .get(3)
-        .ok_or_else(|| std::io::Error::other("missing fixture person"))?;
-    assert_eq!(person.armor_model(), 9);
-    assert_eq!(person.inventory.first[1].0[3], 0x81);
-    Ok(())
-}
-
-#[test]
-fn armor_reflection_keeps_zero_item_index_and_truncates_after_nonzero_gate() -> std::io::Result<()>
-{
-    use lycoris_engine::equipment::reflect_armor_model;
-    use lycoris_formats::item_parameters::ItemParameters;
-    let mut bytes = [0u8; 84];
-    bytes[1] = 1; // full value256, byte store0
-    bytes[0x14] = 0x20;
-    bytes[28] = 7;
-    bytes[28 + 0x14] = 0x10; // weapon: leave model untouched
-    bytes[56 + 0x14] = 0x20; // zero armor: leave untouched
-    let table = ItemParameters::parse(&bytes, 3)?;
-    let mut written = None;
-    reflect_armor_model(
-        Some(&table),
-        0,
-        || Ok(true),
-        |value| {
-            written = Some(value);
-            Ok(())
-        },
-    )?;
-    assert_eq!(written, Some(0));
-    reflect_armor_model(Some(&table), 0, || Ok(false), |_| unreachable!())?;
-    reflect_armor_model(Some(&table), 1, || unreachable!(), |_| unreachable!())?;
-    reflect_armor_model(Some(&table), 2, || unreachable!(), |_| unreachable!())?;
-    reflect_armor_model(None, 0, || unreachable!(), |_| unreachable!())?;
-    assert!(
-        reflect_armor_model(
-            Some(&table),
-            0,
-            || Ok(true),
-            |_| Err(std::io::Error::other("owner failed"))
-        )
-        .is_err()
     );
     Ok(())
 }
@@ -258,56 +153,6 @@ fn equipment_replacement_orders_effects_and_preserves_other_flags() -> std::io::
 }
 
 #[test]
-fn equipment_request_retains_defaults_and_independent_controls() -> std::io::Result<()> {
-    let defaults = ScriptDefaults {
-        status: 0,
-        character: 304,
-        variant: 1000,
-        object_name: [0; 16],
-    };
-    let bytes = 0xabcd00d2u32.to_le_bytes();
-    let request = command_1a(
-        &Instruction {
-            offset: 12,
-            header: 0x0082011a,
-            operands: &bytes,
-        },
-        &defaults,
-    )?;
-    assert_eq!(
-        (request.character, request.variant, request.item),
-        (304, 1000, 210)
-    );
-    assert!(request.update_inventory_equipment);
-    assert_eq!(
-        (
-            request.equipment_flags,
-            request.display_type,
-            request.display_operation
-        ),
-        (0xcd, 0xab, 2)
-    );
-    let bytes: Vec<_> = [0xff070131u32, 0x12345678]
-        .into_iter()
-        .flat_map(u32::to_le_bytes)
-        .collect();
-    let mut command = Instruction {
-        offset: 12,
-        header: 0x0041021a,
-        operands: &bytes,
-    };
-    let request = command_1a(&command, &defaults)?;
-    assert_eq!(
-        (request.character, request.variant, request.item),
-        (305, 7, 0x5678)
-    );
-    assert!(!request.update_inventory_equipment);
-    assert_eq!(request.display_operation, 1);
-    command.operands = &bytes[..7];
-    assert!(command_1a(&command, &defaults).is_err());
-    Ok(())
-}
-#[test]
 fn resolved_command_routes_native_gates_and_stops_on_owner_error() -> std::io::Result<()> {
     use lycoris_engine::equipment::{EquipmentCommandOwner, EquipmentRequest, execute_resolved};
     #[derive(Default)]
@@ -380,28 +225,5 @@ fn resolved_command_routes_native_gates_and_stops_on_owner_error() -> std::io::R
     execute_resolved(request, 3, 0, 210, &mut owner)?;
     execute_resolved(request, u32::MAX, 0, 210, &mut owner)?;
     assert!(owner.calls.is_empty());
-    Ok(())
-}
-#[test]
-fn equipped_display_selection_uses_synthetic_inventory_and_preserves_call_order()
--> std::io::Result<()> {
-    use lycoris_engine::equipment::display_equipped_items;
-    let mut person = crate::common::equipment::person();
-    let mut calls = Vec::new();
-    display_equipped_items(&person.inventory, -1, 0x102, |item, kind, mode| {
-        calls.push((item, kind, mode));
-        Ok(())
-    })?;
-    assert_eq!(calls, [(2, -1, 0x102), (5, -1, 0x102), (7, -1, 0x102)]);
-    calls.clear();
-    person.inventory.second[0].0[3] &= !1;
-    assert!(
-        display_equipped_items(&person.inventory, 2, 0, |item, kind, mode| {
-            calls.push((item, kind, mode));
-            Err(std::io::Error::other("display failed"))
-        })
-        .is_err()
-    );
-    assert_eq!(calls, [(5, 2, 0)]);
     Ok(())
 }

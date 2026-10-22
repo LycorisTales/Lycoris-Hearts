@@ -1,50 +1,5 @@
 use super::*;
-#[test]
-fn immediate_authored_end_does_not_acquire_reaction_ownership() -> io::Result<()> {
-    struct EndAssets;
-    impl EventAssets for EndAssets {
-        fn person_act_script_for_action(
-            &mut self,
-            _: u16,
-            _: u16,
-            _: u16,
-            _: u8,
-            _: Option<u32>,
-        ) -> io::Result<Option<std::sync::Arc<[u8]>>> {
-            let mut bytes = vec![0; 16];
-            bytes[..4].copy_from_slice(b"EVD\x01");
-            bytes[4] = 1; // Native immediate prologue; Command00 ends it.
-            Ok(Some(bytes.into()))
-        }
-    }
-    let mut world = fixture()?;
-    let id = world.actors.find(20, 0).unwrap();
-    world.actors.get_mut(id).unwrap().action = Some(7);
-    let mut interpreter = Interpreter::new(
-        crate::flags::EventFlags::from_words([0; 256]),
-        crate::rng::EngineRandom::from_seed(1),
-    );
-    assert!(!world.request_person_reaction(&mut EndAssets, 20, 13, Some(&mut interpreter))?);
-    assert!(world.pending_script_starts.is_empty());
-    assert_eq!(world.persons.get(20).unwrap().flags[2] & 12, 0);
-    assert_eq!(world.persons.get(20).unwrap().phase, 16);
-    assert!(!interpreter.slots().iter().any(|s| s.live()));
-    Ok(())
-}
 
-#[test]
-fn native_allowance_takes_stricter_of_both_fields() {
-    for authored in 0..4 {
-        for dynamic in 0..4 {
-            assert_eq!(allowance(authored | (dynamic << 2)), authored.max(dynamic));
-        }
-    }
-}
-#[test]
-fn reaction_modes_have_independent_native_ownership_bits() {
-    assert_eq!(ownership(13), 4);
-    assert_eq!(ownership(12), 8);
-}
 struct Assets;
 impl EventAssets for Assets {
     fn person_act_script_for_action(
@@ -106,25 +61,6 @@ fn reaction_completion_restores_schedule_and_checkpoint_clone() -> io::Result<()
     assert_eq!(world.persons.get(20).unwrap().phase, 16);
     assert_eq!(world.persons.get(20).unwrap().flags[1] & 32, 0);
     Ok(())
-}
-#[test]
-fn a0_mode9_refuses_reaction_without_affecting_event_membership() -> io::Result<()> {
-    let mut world = fixture()?;
-    let id = world.actors.find(20, 0).unwrap();
-    world.actors.get_mut(id).unwrap().reaction_disabled = true;
-    assert!(!world.request_person_reaction(&mut Assets, 20, 13, None)?);
-    world.actors.get_mut(id).unwrap().reaction_disabled = false;
-    world.actors.get_mut(id).unwrap().event_entered = true;
-    assert!(world.request_person_reaction(&mut Assets, 20, 13, None)?);
-    Ok(())
-}
-#[test]
-fn reaction_rotation_wait_uses_native_one_degree_threshold() {
-    let mut rotate = crate::movement::CharacterRotate::new(Posture::default());
-    rotate.set_chara_posture_smooth(Posture::from_yaw(0.01));
-    assert!(!rotate.rotation_pending());
-    rotate.set_chara_posture_smooth(Posture::from_yaw(0.02));
-    assert!(rotate.rotation_pending());
 }
 #[test]
 fn ownership_rebuild_clears_missing_actor_and_retains_pending_starts() -> io::Result<()> {

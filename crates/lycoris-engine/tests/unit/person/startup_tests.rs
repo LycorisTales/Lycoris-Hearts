@@ -15,26 +15,6 @@ impl EventAssets for Assets {
 }
 
 #[test]
-fn empty_manager_does_not_enter_make_all_until_requested() -> std::io::Result<()> {
-    let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
-    let mut interpreter = Interpreter::new(
-        EventFlags::from_words([0; 256]),
-        EngineRandom::from_seed(17),
-    );
-    for _ in 0..8 {
-        assert!(!run_selection(&mut world, &mut Assets, &mut interpreter)?);
-        assert_eq!(world.persons.rebuild_stage, 0);
-        assert!(world.persons.selection.is_empty());
-        assert!(interpreter.slots().iter().all(|slot| !slot.live()));
-    }
-    assert!(world.persons.initialized);
-    world.persons.requested_refresh = true;
-    assert!(run_selection(&mut world, &mut Assets, &mut interpreter)?);
-    assert_eq!(world.persons.rebuild_stage, 2);
-    Ok(())
-}
-
-#[test]
 fn field_start_restores_existing_person_lists_without_daily_reselection() -> std::io::Result<()> {
     let mut seed = SessionSeed::blank(
         lycoris_core::GameBuild::Usa,

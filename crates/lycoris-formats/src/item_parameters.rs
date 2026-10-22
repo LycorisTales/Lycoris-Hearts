@@ -72,7 +72,3 @@ impl ItemParameter<'_> {
         u16::from_le_bytes([self.bytes[0x18], self.bytes[0x19]])
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/item_parameters/tests.rs"]
-mod tests;

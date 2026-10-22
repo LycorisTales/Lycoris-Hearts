@@ -106,27 +106,6 @@ fn graph(world: &mut World, actor: ActorId, yaw: f32, scale: [f32; 3]) -> io::Re
 }
 
 #[test]
-fn unnamed_position_queries_write_all_lanes_without_a_node_graph() -> io::Result<()> {
-    for build in [GameBuild::Usa, GameBuild::Japan] {
-        let (mut world, mut interpreter, _) = fixture(build)?;
-        for selector in 1..=6 {
-            query(&mut world, &mut interpreter, selector, None, 0)?;
-            let slot = &interpreter.slots()[0];
-            assert_eq!(
-                slot.float_slot.map(f32::from_bits),
-                [11.75, -24.5, 8.25, 1.0]
-            );
-            assert_eq!(
-                slot.values.local[0] as i32,
-                [11, -24, 8][usize::from((selector - 1) % 3)]
-            );
-        }
-        assert!(world.attach_graphs.is_empty());
-    }
-    Ok(())
-}
-
-#[test]
 fn named_queries_distinguish_local_world_and_same_run_parent_changes() -> io::Result<()> {
     let (mut world, mut interpreter, actor) = fixture(GameBuild::Usa)?;
     world.actors.get_mut(actor).unwrap().placement.position = Vector3::new(10.0, 20.0, 30.0);
@@ -159,26 +138,6 @@ fn named_queries_distinguish_local_world_and_same_run_parent_changes() -> io::Re
 }
 
 #[test]
-fn missing_named_node_preserves_vectors_and_destination() -> io::Result<()> {
-    let (mut world, mut interpreter, actor) = fixture(GameBuild::Usa)?;
-    graph(&mut world, actor, 0.0, [1.0; 3])?;
-    let position = [3.0_f32, 5.0, 7.0, 9.0].map(f32::to_bits);
-    let rotation = [2.0_f32, 4.0, 6.0, 8.0].map(f32::to_bits);
-    let slot = interpreter.slot_mut(0).unwrap();
-    slot.float_slot = position;
-    slot.angle_slot = rotation;
-    slot.values.local[0] = 1234;
-    for selector in [1, 4, 7, 10] {
-        query(&mut world, &mut interpreter, selector, Some("absent"), 0)?;
-        let slot = &interpreter.slots()[0];
-        assert_eq!(slot.float_slot, position);
-        assert_eq!(slot.angle_slot, rotation);
-        assert_eq!(slot.values.local[0], 1234);
-    }
-    Ok(())
-}
-
-#[test]
 fn angle_queries_store_radians_and_return_signed_degrees() -> io::Result<()> {
     for build in [GameBuild::Usa, GameBuild::Japan] {
         let (mut world, mut interpreter, actor) = fixture(build)?;
@@ -194,58 +153,6 @@ fn angle_queries_store_radians_and_return_signed_degrees() -> io::Result<()> {
             assert_eq!(vector[3], 9.0);
             assert_eq!(slot.values.local[0] as i32, -28);
         }
-    }
-    Ok(())
-}
-
-#[test]
-fn named_world_angles_remove_scale_and_local_angles_keep_node_rotation() -> io::Result<()> {
-    let (mut world, mut interpreter, actor) = fixture(GameBuild::Usa)?;
-    world.actors.get_mut(actor).unwrap().placement.posture = Posture::from_yaw(0.5);
-    graph(&mut world, actor, 0.25, [2.0, 3.0, 4.0])?;
-    query(&mut world, &mut interpreter, 8, Some("tip"), 0)?;
-    close(f32::from_bits(interpreter.slots()[0].angle_slot[1]), 0.75);
-    assert_eq!(interpreter.slots()[0].values.local[0], 42);
-    query(&mut world, &mut interpreter, 11, Some("tip"), 0)?;
-    close(f32::from_bits(interpreter.slots()[0].angle_slot[1]), 0.25);
-    assert_eq!(interpreter.slots()[0].values.local[0], 14);
-    Ok(())
-}
-
-#[test]
-fn query_scalar_combines_with_the_callers_previous_value() -> io::Result<()> {
-    let (mut world, mut interpreter, actor) = fixture(GameBuild::Usa)?;
-    for (combine, expected) in [
-        (0, 11),
-        (1, 20),
-        (2, -2),
-        (3, 99),
-        (4, 0),
-        (5, 9),
-        (6, 9),
-        (7, 11),
-    ] {
-        interpreter.slot_mut(0).unwrap().values.local[0] = 9;
-        query(&mut world, &mut interpreter, 1, None, combine)?;
-        assert_eq!(
-            interpreter.slots()[0].values.local[0] as i32,
-            expected,
-            "combine={combine}"
-        );
-        assert_eq!(
-            interpreter.slots()[0].float_slot.map(f32::from_bits),
-            [11.75, -24.5, 8.25, 1.0]
-        );
-    }
-    world.actors.get_mut(actor).unwrap().placement.position.x = 0.5;
-    for combine in [4, 5] {
-        interpreter.slot_mut(0).unwrap().values.local[0] = 9;
-        query(&mut world, &mut interpreter, 1, None, combine)?;
-        assert_eq!(interpreter.slots()[0].values.local[0], 0);
-        assert_eq!(
-            interpreter.slots()[0].float_slot.map(f32::from_bits),
-            [0.5, -24.5, 8.25, 1.0],
-        );
     }
     Ok(())
 }

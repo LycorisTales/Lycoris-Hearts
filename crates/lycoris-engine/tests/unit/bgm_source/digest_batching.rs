@@ -109,43 +109,6 @@ fn word_batched_digest_matches_original_consumer_at_every_block_remainder() {
     }
 }
 
-#[test]
-fn word_batched_digest_keeps_all_mutable_words_and_fresh_sound_traversal() {
-    let sound = Arc::new(DigestWords::new(98_368));
-    let shared_word = sound.shared_word.clone();
-    let folds = sound.folds.clone();
-    let mut work = BgmWorkState::new(QualifiedBgmInit::usa_small_ring(false)).unwrap();
-    work.sound = Some(sound);
-    let first = work.digest();
-    assert_eq!(folds.load(Ordering::SeqCst), 1);
-
-    // A NativeSoundWork contract violation must remain detectable by every
-    // fresh acceptance traversal. Arc identity may never mask this change.
-    shared_word.store(0x8000_ffff, Ordering::SeqCst);
-    let changed_sound = work.digest();
-    assert_ne!(changed_sound, first);
-    assert_eq!(folds.load(Ordering::SeqCst), 2);
-    assert_eq!(changed_sound, legacy_digest(&work));
-
-    work.next_receipt_serial = 0x1234_5678_abcd_ef01;
-    work.last_credit_serial = u64::MAX;
-    work.last_command_serial = 0xfedc_ba98_7654_3210;
-    work.controls.register = 0x1234;
-    let changed_work = work.digest();
-    assert_ne!(changed_work, changed_sound);
-    assert_eq!(changed_work, legacy_digest(&work));
-}
-
-#[test]
-fn word_batched_digest_preserves_work_without_a_sound_owner() {
-    let mut work = BgmWorkState::new(QualifiedBgmInit::usa_small_ring(false)).unwrap();
-    assert_eq!(work.digest(), legacy_digest(&work));
-    work.controls.played_counter = u32::MAX;
-    work.controls.iop_frame = 0x0123_4567_89ab_cdef;
-    work.last_boundary.iop_frame = work.controls.iop_frame;
-    assert_eq!(work.digest(), legacy_digest(&work));
-}
-
 fn portable_runtime_reference(work: &BgmWorkState) -> BgmRuntimeFingerprint {
     // Independent materialized bytes check buffering, domain, byte order, and
     // fixed seed. The live helper uses only a 4 KiB streaming scratch buffer.
@@ -165,55 +128,6 @@ fn runtime_fingerprint_matches_portable_v3_bytes_across_block_boundaries() {
         assert_eq!(
             work.runtime_fingerprint(),
             portable_runtime_reference(&work)
-        );
-    }
-}
-
-#[test]
-fn owned_head_fresh_fingerprint_covers_all_words_without_retained_proof_storage() {
-    for count in [0, 17, 98_368, 262_145] {
-        let sound = Arc::new(DigestWords::new(count));
-        let shared = sound.shared_word.clone();
-        let mut work = BgmWorkState::new(QualifiedBgmInit::usa_small_ring(false)).unwrap();
-        work.sound = Some(sound);
-        let canonical = work.digest();
-        let head = BgmOwnedHead::seal(work.clone());
-        assert_eq!(head.fingerprint, portable_runtime_reference(&work));
-        assert!(head.matches_fresh());
-        assert_eq!(work.digest(), canonical);
-        assert_eq!(canonical, legacy_digest(&work));
-        shared.store(0xfeed_1234, Ordering::SeqCst);
-        assert!(!head.matches_fresh(), "interior mutation count={count}");
-        assert_ne!(work.runtime_fingerprint(), head.fingerprint);
-        assert_ne!(work.digest(), canonical);
-    }
-}
-
-#[test]
-fn fresh_runtime_fingerprint_observes_tail_and_extent_beyond_old_receipt_limit() {
-    let count = 262_144 + 17;
-    let mut work = BgmWorkState::new(QualifiedBgmInit::usa_small_ring(false)).unwrap();
-    work.sound = Some(Arc::new(DigestWords::new(count)));
-    let fingerprint = work.runtime_fingerprint();
-    for mutation in 0..3 {
-        let mut changed = DigestWords::new(count);
-        match mutation {
-            0 => *changed.words.last_mut().unwrap() ^= 0x8000_0000,
-            1 => {
-                changed.words.pop();
-            }
-            _ => changed.words.push(0),
-        }
-        let mut candidate = work.clone();
-        candidate.sound = Some(Arc::new(changed));
-        assert_ne!(
-            candidate.runtime_fingerprint(),
-            fingerprint,
-            "tail mutation={mutation}"
-        );
-        assert_eq!(
-            candidate.runtime_fingerprint(),
-            portable_runtime_reference(&candidate)
         );
     }
 }

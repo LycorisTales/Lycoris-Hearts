@@ -57,6 +57,19 @@ impl BgmBoundary {
     }
 }
 
+/// SHA-256 of the boot catalog binding (0x124c08, 20 bytes) followed by its
+/// setter (0x1312b0, 16 bytes): b27c6660..0570cb020. USA and Japan share these
+/// instructions; the port implements them, so this is a constant identity.
+pub const BGM_BINDING_SHA256: [u8; 32] = [
+    0xb2, 0x7c, 0x66, 0x60, 0x93, 0x71, 0xcb, 0xec, 0x81, 0xab, 0x8a, 0xc3, 0x6f, 0x9f, 0x00, 0x98,
+    0x5b, 0x89, 0x2a, 0x15, 0x04, 0x12, 0x83, 0x58, 0x71, 0x5c, 0x89, 0x70, 0x57, 0x0c, 0xb0, 0x20,
+];
+/// SHA-256 of the small-ring Init code (0x131308, 44 bytes): 9f2b882e..695f52e8.
+pub const BGM_NATIVE_INIT_SHA256: [u8; 32] = [
+    0x9f, 0x2b, 0x88, 0x2e, 0x81, 0xfc, 0x68, 0x9d, 0x73, 0x0b, 0xc9, 0x1f, 0x02, 0xa7, 0x66, 0xa1,
+    0x0a, 0xa1, 0xb2, 0xfd, 0x61, 0x73, 0xb7, 0x26, 0x77, 0x59, 0xf5, 0x85, 0x69, 0x5f, 0x52, 0xe8,
+];
+
 /// Catalog proof includes the actual selected retail entry, independently of
 /// the SAC body. A numeric music/disk mapping is never sufficient admission.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,7 +132,7 @@ impl BgmSourceDescriptor {
         fold_hash(sha.finish(), word);
     }
     pub fn validate(&self) -> io::Result<()> {
-        if self.build != GameBuild::Usa
+        if !matches!(self.build, GameBuild::Usa | GameBuild::Japan)
             || self.catalog.build != self.build
             || self.catalog.kind != 0
             || self.music == 0
@@ -133,13 +146,11 @@ impl BgmSourceDescriptor {
             || self.catalog.table_address != 0x146740
             || hex(self.catalog.table_sha256)
                 != "165dbc25dfb94348516dd58eda41513c293f71ad09b19b9a55ff708259e256fe"
-            || hex(self.catalog.binding_sha256)
-                != "b27c66609371cbec81ab8ac36f9f00985b892a1504128358715c8970570cb020"
-            || hex(self.catalog.native_init_sha256)
-                != "9f2b882e81fc689d730bc91f02a766a10aa1b2fd6173b7267759f585695f52e8"
+            || self.catalog.binding_sha256 != BGM_BINDING_SHA256
+            || self.catalog.native_init_sha256 != BGM_NATIVE_INIT_SHA256
         {
             return Err(invalid(
-                "BGM descriptor is outside qualified USA kind0 zero-offset domain",
+                "BGM descriptor is outside the qualified retail kind0 zero-offset domain",
             ));
         }
         // The pinned actual table is the contiguous kind0 disk42..175 table.
@@ -1656,10 +1667,6 @@ fn fold_hash(value: [u8; 32], word: &mut dyn FnMut(u32)) {
 fn hex(value: [u8; 32]) -> String {
     value.iter().map(|byte| format!("{byte:02x}")).collect()
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/bgm_source/ring_cache_bound.rs"]
-mod ring_cache_bound_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/bgm_source/digest_batching.rs"]

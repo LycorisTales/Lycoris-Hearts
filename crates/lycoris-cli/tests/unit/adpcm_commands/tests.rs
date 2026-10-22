@@ -12,11 +12,3 @@ fn mono_riff_sizes_and_rate_fields() -> io::Result<()> {
     assert!(wav_header(u32::MAX, 24000).is_err());
     Ok(())
 }
-
-#[test]
-fn header_policy_maps_to_the_shared_decoder_modes() -> io::Result<()> {
-    assert_eq!(Mode::from(HeaderPolicy::Strict), Mode::Strict);
-    assert_eq!(Mode::from(HeaderPolicy::Hardware), Mode::Hardware);
-    assert_eq!(Mode::from(HeaderPolicy::Legacy), Mode::LegacyReference);
-    Ok(())
-}

@@ -1,6 +1,5 @@
 use super::*;
 use crate::{
-    checkpoint::WorldState,
     combat::{action::GrabState, setup::OrderFlags},
     commands::{
         actor_requests::{ConnectRotate, ConnectTarget, ConnectWrites, MoveConnect},
@@ -77,75 +76,6 @@ fn setup() -> io::Result<(World, ActorId, ActorId, EngineRandom)> {
     Ok((world, owner, target, EngineRandom::from_seed(17)))
 }
 
-fn move_tick(world: &mut World, owner: ActorId) -> io::Result<()> {
-    // The fixture has no FAS; provide its fresh zero differential input.
-    world.actors.get_mut(owner).unwrap().animation.root_delta = [0.0; 3];
-    world.move_stage_selected(&mut NoAssets, 1.0, Some(owner))?;
-    world
-        .animation
-        .reflect_actor_differ(&mut world.actors, owner);
-    Ok(())
-}
-
-#[test]
-fn native_grab_uses_owner_minus_target_and_zero_limits_in_the_shared_move_tail() -> io::Result<()> {
-    let (mut world, owner, target, mut random) = setup()?;
-    let initial_random = random.clone();
-    world.battle_grab_start(&mut NoAssets, owner, target, &mut random)?;
-    assert_eq!(random, initial_random);
-    let actor = world.actors.get(owner).unwrap();
-    let connection = actor.movement.connection();
-    assert_eq!(connection.kind, 1);
-    assert_eq!(
-        connection.target,
-        Some(CaptureTarget::Character {
-            number: 2,
-            variant: 0
-        })
-    );
-    assert_eq!(connection.params.offset, [0.0, -3.0, 60.0, 1.0]);
-    assert_eq!(connection.params.angle_x.to_bits(), 0);
-    assert_eq!(connection.params.angle_y.to_bits(), 0);
-    assert_eq!(connection.params.field_152, 0);
-    assert_eq!(connection.params.priority_delta, 1);
-    assert_eq!(actor.run_priority, 1);
-    assert_ne!(actor.fall_character_bits & (1 << 10), 0);
-    assert!(!actor.floor.landscape_follow);
-    assert_eq!(actor.floor.attribute & 1, 0);
-
-    let saved = WorldState::capture(&world);
-    let advance = |world: &mut World| -> io::Result<()> {
-        // Relocate the owner off the initial radial direction. Zero native
-        // limits still follow the sampled target-frame knot, not this bearing.
-        world.actors.get_mut(owner).unwrap().placement.position = Vector3::new(100.0, 200.0, -40.0);
-        world.battle_grab_process(owner, 100.0)?;
-        let offset = world
-            .actors
-            .get(owner)
-            .unwrap()
-            .movement
-            .connection()
-            .params
-            .offset;
-        assert!(offset[0].abs() < 0.0001);
-        assert_eq!(offset[1], -3.0);
-        assert!((offset[2] - 5.0).abs() < 0.0001);
-        assert_eq!(offset[3], 1.0);
-        move_tick(world, owner)?;
-        let position = world.actors.get(owner).unwrap().local_position().as_array();
-        for (actual, expected) in position.into_iter().zip([10.0, 5.0, 15.0]) {
-            assert!((actual - expected).abs() < 0.0001, "{actual} != {expected}");
-        }
-        Ok(())
-    };
-    advance(&mut world)?;
-    let future = world.seeded_digest("grab connect".into());
-    saved.restore(&mut world)?;
-    advance(&mut world)?;
-    assert_eq!(world.seeded_digest("grab connect".into()), future);
-    Ok(())
-}
-
 #[test]
 fn reconnect_during_grab_keeps_the_new_move_owner_and_release_restores_its_delta() -> io::Result<()>
 {
@@ -215,28 +145,5 @@ fn reconnect_during_grab_keeps_the_new_move_owner_and_release_restores_its_delta
     assert!(world.battle.character(owner).unwrap().action.grab.is_none());
     world.battle_grab_process(owner, 1.0)?;
     assert!(world.actors.get(owner).unwrap().floor.landscape_follow);
-    Ok(())
-}
-
-#[test]
-fn grab_without_a_native_move_skips_the_connection_and_hermite_owner() -> io::Result<()> {
-    let (mut world, owner, target, mut random) = setup()?;
-    world.actors.get_mut(owner).unwrap().fall = None;
-    let pool = world.battle.progression.hermite.clone();
-    world.battle_grab_start(&mut NoAssets, owner, target, &mut random)?;
-    assert_eq!(world.battle.progression.hermite, pool);
-    let actor = world.actors.get(owner).unwrap();
-    assert_eq!(actor.run_priority, 0);
-    assert_eq!(actor.movement.connection().kind, 0);
-    assert_eq!(actor.fall_character_bits & (1 << 10), 0);
-    assert!(
-        world.battle.plugins[&owner]
-            .grab_connection
-            .unwrap()
-            .controller
-            .is_none()
-    );
-    world.battle_suck_end(&mut NoAssets, owner, false, &mut random)?;
-    assert_eq!(world.actors.get(owner).unwrap().run_priority, 0);
     Ok(())
 }

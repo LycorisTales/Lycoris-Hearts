@@ -531,8 +531,8 @@ pub struct NativeSoundDriver {
 }
 
 impl NativeSoundDriver {
-    pub fn new(profile: NativeSoundProfile, libsd: &[u8], secondary: bool) -> io::Result<Self> {
-        let effect = Arc::new(QualifiedReverbProfile::from_usa_libsd(libsd)?);
+    pub fn new(profile: NativeSoundProfile, secondary: bool) -> io::Result<Self> {
+        let effect = Arc::new(QualifiedReverbProfile::usa_libsd()?);
         if profile.libsd_sha256 != effect.source_identity() {
             return Err(invalid("native sound profile and DSP source differ"));
         }

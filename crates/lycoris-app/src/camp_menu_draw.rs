@@ -58,11 +58,6 @@ impl CampTextureCache {
         images.push(image);
         Ok(rgba.dimensions)
     }
-
-    #[cfg(test)]
-    pub(crate) fn clear(&self) {
-        self.images.lock().expect("Camp cache test lock").clear();
-    }
 }
 
 pub struct CampMenuPage {
@@ -140,18 +135,6 @@ impl CampMenuPage {
             )));
         }
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn poison_texture_cache_for_test(&self) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = self
-                .texture_cache
-                .images
-                .lock()
-                .expect("Camp cache test lock");
-            panic!("Camp source page publication test fault");
-        }));
     }
 
     pub(crate) fn alias(&self, id: u16, mode: view::DisplayMode) -> i16 {
@@ -1060,7 +1043,3 @@ fn draw_pages(
 #[cfg(test)]
 #[path = "../tests/unit/camp_menu_draw/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/camp_menu_draw/gpu_tests.rs"]
-mod gpu_tests;

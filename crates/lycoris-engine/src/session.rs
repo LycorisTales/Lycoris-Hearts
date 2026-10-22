@@ -731,8 +731,9 @@ fn collect(
             }
         }
         // Native Start/SetParameter/FrameIn for CountDown carries no actor
-        // operand, but the USA factory always loads character4174 MODEL1.
-        0x1b if build == GameBuild::Usa => {
+        // operand, but the factory (USA and Japan alike) always loads character4174
+        // MODEL1; catalog bands are build-independent.
+        0x1b => {
             if command.operands.first().is_some_and(|word| {
                 word & 0xffff == u32::from(crate::combat::countdown::WINDOW)
                     && matches!(word >> 16, 1 | 7 | 11)
@@ -3012,6 +3013,11 @@ pub struct PlaybackSession {
     /// Transcript Runs short of the target skip their digest; callers that
     /// read only the target's (restore, research replays) opt in.
     skip_unread_replay_digests: bool,
+    /// Ordinary live Runs defer their seeded digest until something reads it.
+    defer_unread_live_digests: bool,
+    /// The latest live Run's snapshot digest when its seeded fold was
+    /// deferred. Valid only until the next Run.
+    deferred_digest: Option<String>,
     replay_accuracy_stop: Option<crate::accuracy::UnsupportedBehavior>,
     replay_boundary_cursor: usize,
     replay_pad_state: Option<crate::pad::Ps2PadState>,
@@ -3281,6 +3287,8 @@ impl PlaybackSession {
             replaying_recorded_inputs: false,
             replay_target: None,
             skip_unread_replay_digests: false,
+            defer_unread_live_digests: false,
+            deferred_digest: None,
             replay_accuracy_stop: None,
             replay_boundary_cursor: 0,
             replay_pad_state: None,
@@ -4004,6 +4012,7 @@ impl PlaybackSession {
     /// Install source-qualified ordinary virtual video before the first Run.
     /// It changes no pad, audio, timer or physical host cadence input.
     pub fn configure_native_visual(&mut self, identity: [u8; 32]) -> io::Result<()> {
+        self.resolve_deferred_digest();
         if self.interpreter.tick() != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -4016,6 +4025,7 @@ impl PlaybackSession {
     }
     /// Install ordinary game playtime before the first Run; retained in replay.
     pub fn set_initial_playtime(&mut self, seconds: u32) -> io::Result<()> {
+        self.resolve_deferred_digest();
         if self.interpreter.tick() != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -4072,6 +4082,7 @@ impl PlaybackSession {
         request: crate::world::game_mode::CampSettingsRequest,
         outcome: crate::world::game_mode::CampSettingsOutcome,
     ) -> io::Result<()> {
+        self.resolve_deferred_digest();
         self.complete_camp_settings_with_vibration(request, outcome, None)
     }
 
@@ -4124,6 +4135,7 @@ impl PlaybackSession {
     }
 
     pub fn set_config_event_flag(&mut self, index: u32, value: bool) -> bool {
+        self.resolve_deferred_digest();
         if index > crate::debug_block::LAST_EVENT_FLAG {
             return false;
         }
@@ -4138,6 +4150,7 @@ impl PlaybackSession {
     }
 
     pub fn set_title_return_state(&mut self) -> io::Result<()> {
+        self.resolve_deferred_digest();
         if self.interpreter.tick() != 0
             || self.prepared.entry.mode != 3
             || self.prepared.entry.script != u32::from(crate::boot::TITLE_SCRIPT)
@@ -4189,6 +4202,7 @@ impl PlaybackSession {
     }
 
     pub fn set_title_save_available(&mut self, available: bool) -> io::Result<()> {
+        self.resolve_deferred_digest();
         if self.interpreter.tick() != 0
             || self.prepared.entry.mode != 3
             || self.prepared.entry.script != u32::from(crate::boot::TITLE_SCRIPT)
@@ -4223,6 +4237,7 @@ impl PlaybackSession {
     /// Bound the diagnostic command trace for a host that never reads it.
     /// Nothing simulated, digested or checkpointed depends on the trace.
     pub fn set_command_trace_limit(&mut self, entries: usize) {
+        self.resolve_deferred_digest();
         self.interpreter.set_trace_limit(entries);
     }
     /// Read host-only provider accounting without changing simulation state.
@@ -4287,6 +4302,8 @@ impl PlaybackSession {
             .and_then(|start| self.diagnostics.get(start..))
             .unwrap_or(&[])
     }
+    /// The latest computed Run digest: empty while a live Run's digest is
+    /// deferred (see [`Self::resolved_digest`]).
     pub fn last_digest(&self) -> &str {
         &self.last_digest
     }
@@ -4365,6 +4382,7 @@ impl PlaybackSession {
     /// Host launch choice: the development Select menu and its processing
     /// overlay. Without the debug feature there is no menu to enable.
     pub fn set_debug_menu_enabled(&mut self, enabled: bool) {
+        self.resolve_deferred_digest();
         #[cfg(feature = "step2-debug")]
         {
             self.world.debug_menu_enabled = enabled;
@@ -4388,6 +4406,7 @@ impl PlaybackSession {
     /// Host Settings keeps the same native bit owner as Camp. Its accepted
     /// edit is journaled at Sync so pauses, seeks, and portable replay agree.
     pub fn set_battle_camera_homing(&mut self, homing: bool) -> io::Result<()> {
+        self.resolve_deferred_digest();
         if self.world.session_seed.is_none()
             || self.transcript_replay
             || self.silent
@@ -4403,6 +4422,7 @@ impl PlaybackSession {
     }
 
     pub fn configure_entry_sound_output(&mut self, mode: u8) -> io::Result<()> {
+        self.resolve_deferred_digest();
         if mode > 3
             || self.interpreter.tick() != 0
             || self.transcript_replay
@@ -4631,6 +4651,9 @@ impl PlaybackSession {
         if self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Preview {
             let result = self.run_once_inner();
             if result.is_err() {
+                // Nothing rolls a failed Preview Run back, so World may differ
+                // from the tick a deferred digest belongs to.
+                self.deferred_digest = None;
                 self.abort_native_bgm_run()?;
             } else {
                 self.finish_native_bgm_run()?;
@@ -4698,8 +4721,17 @@ impl PlaybackSession {
                     .iter()
                     .any(|tick| *tick > self.tick().0)))
         .then(|| self.checkpoints.clone());
+        let digest_before = self
+            .defer_unread_live_digests
+            .then(|| (self.deferred_digest.clone(), self.last_digest.clone()));
         match self.run_once_inner() {
             Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                // The rollback below returns World to the previous tick, so its
+                // (possibly deferred) digest is current again.
+                if let Some((deferred, last)) = digest_before {
+                    self.deferred_digest = deferred;
+                    self.last_digest = last;
+                }
                 let fault = error
                     .get_ref()
                     .and_then(|e| e.downcast_ref::<crate::accuracy::UnsupportedBehavior>())
@@ -4771,6 +4803,8 @@ impl PlaybackSession {
                 Ok((outcome, timings))
             }
             result => {
+                // No rollback: World may no longer match a deferred digest.
+                self.deferred_digest = None;
                 self.abort_native_bgm_run()?;
                 result
             }
@@ -4787,6 +4821,12 @@ impl PlaybackSession {
         let title_after_reset = self
             .pending_title_after_reset
             .or_else(|| self.recorded_title_after_reset(self.tick().0.saturating_add(1)));
+        // Title admission changes World before the camp-settings wait below
+        // can still refuse this Run, and the host may save during that wait.
+        // Fold the previous tick's deferred digest while World is unchanged.
+        if title_after_reset.is_some() || self.world.camp_settings_request().is_some() {
+            self.resolve_deferred_digest();
+        }
         if let Some(save_available) = title_after_reset {
             // A tick-zero fixture/portable origin still owns the pre-admission
             // World. OpeningTitleInit belongs to Run1, not that checkpoint.
@@ -5939,14 +5979,33 @@ impl PlaybackSession {
                             .as_ref()
                             .is_some_and(|(target, _)| tick < *target)
                         && !self.checkpoints.is_capture_tick(tick);
+                    // An ordinary live Run's digest is read only if the host
+                    // saves this tick before the next Run. The seeded fold is
+                    // most of a field Run's publication cost, so a host that
+                    // opts in keeps the snapshot digest and folds it on demand
+                    // from this Run's unchanged world (see
+                    // `resolve_deferred_digest`).
+                    let defer_seeded = !digest_unread
+                        && self.defer_unread_live_digests
+                        && !self.transcript_replay
+                        && !self.silent
+                        && !self.replaying_recorded_inputs
+                        && !self.checkpoints.is_capture_tick(tick);
                     let snapshot_digest = (!digest_unread).then(|| snapshot.digest());
                     if let Some(probe) = &mut publication_probe {
                         probe.mark(8);
                     }
-                    digest = snapshot_digest.map_or_else(String::new, |snapshot_digest| {
-                        self.interpreter
-                            .signal_digest(self.world.seeded_digest(snapshot_digest))
-                    });
+                    self.deferred_digest = None;
+                    digest = match snapshot_digest {
+                        Some(snapshot_digest) if defer_seeded => {
+                            self.deferred_digest = Some(snapshot_digest);
+                            String::new()
+                        }
+                        Some(snapshot_digest) => self
+                            .interpreter
+                            .signal_digest(self.world.seeded_digest(snapshot_digest)),
+                        None => String::new(),
+                    };
                     if let Some(probe) = &mut publication_probe {
                         probe.mark(9);
                     }
@@ -6476,6 +6535,7 @@ impl PlaybackSession {
     /// [`Self::replay_transcript_step`] then advances one normally published Run
     /// at a time, allowing host audio and presentation services to rebuild too.
     pub fn install_replay_transcript(&mut self, transcript: ReplayTranscript) -> io::Result<()> {
+        self.resolve_deferred_digest();
         if transcript.version != REPLAY_TRANSCRIPT_VERSION {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -6644,6 +6704,34 @@ impl PlaybackSession {
         self.skip_unread_replay_digests = skip;
     }
 
+    /// Opt in to deferring the seeded digest of ordinary live Runs, the
+    /// largest part of a Run's publication cost. Their outcomes then carry an
+    /// empty digest. A save, a seek and every other entry point that can
+    /// change digested state between Runs completes the deferred digest
+    /// first, so saved states carry exactly the digest replay reproduces.
+    /// Checkpoint ticks, replays and silent Runs always compute theirs.
+    pub fn defer_unread_live_digests(&mut self, defer: bool) {
+        self.resolve_deferred_digest();
+        self.defer_unread_live_digests = defer;
+    }
+
+    /// The latest Run's digest, completing a deferred one.
+    pub fn resolved_digest(&mut self) -> &str {
+        self.resolve_deferred_digest();
+        &self.last_digest
+    }
+
+    /// Fold the latest live Run's deferred seeded digest. Nothing the digest
+    /// covers has changed since that Run's publication: Runs clear the
+    /// deferral before they mutate, and between-Run mutators call this first.
+    fn resolve_deferred_digest(&mut self) {
+        if let Some(snapshot_digest) = self.deferred_digest.take() {
+            self.last_digest = self
+                .interpreter
+                .signal_digest(self.world.seeded_digest(snapshot_digest));
+        }
+    }
+
     #[must_use]
     pub fn replay_transcript_target(&self) -> Option<u64> {
         self.replay_target.as_ref().map(|(tick, _)| *tick)
@@ -6661,6 +6749,7 @@ impl PlaybackSession {
     /// `cancel` is polled at replay boundaries, including after the final Run's
     /// finite service work, before replacing the visible timeline.
     pub fn seek(&mut self, tick: Tick, cancel: impl FnMut(u64) -> bool) -> io::Result<SeekReport> {
+        self.resolve_deferred_digest();
         if let Some(fault) = &self.accuracy_stop
             && !(tick.0 == 0 && self.tick().0 == 0)
         {

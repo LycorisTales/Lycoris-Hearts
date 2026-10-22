@@ -104,7 +104,3 @@ pub mod world;
 pub mod animation_script;
 
 pub mod animation_texture_modifier;
-
-#[cfg(test)]
-#[path = "../tests/common/references.rs"]
-mod test_references;

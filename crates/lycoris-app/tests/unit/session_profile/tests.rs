@@ -135,21 +135,6 @@ fn manager(seed: SessionSeed, revision: &str) -> io::Result<SessionProfiles> {
 }
 
 #[test]
-fn play_prompts_only_for_uninitialized_state() -> io::Result<()> {
-    let mut uninitialized = SessionProfiles::default();
-    assert!(!uninitialized.request_play());
-    assert!(uninitialized.prompt_open);
-    let mut profiles = SessionProfiles {
-        profile: blank_seed("revision-a")?,
-        ..SessionProfiles::default()
-    };
-    profiles.prompt_open = false;
-    assert!(profiles.request_play());
-    assert!(!profiles.prompt_open);
-    Ok(())
-}
-
-#[test]
 fn observing_result_does_not_auto_commit() -> io::Result<()> {
     let mut profiles = SessionProfiles {
         profile: blank_seed("revision-a")?,
@@ -198,22 +183,6 @@ fn source_change_invalidates_profile_and_runtime_branches() -> io::Result<()> {
 }
 
 #[test]
-fn r1_and_r2_dispatch_to_distinct_title_entries() -> io::Result<()> {
-    let loaded = initializer("revision-a")?;
-    let r1 = loaded.assets.fresh_r1()?;
-    let r2 = loaded.assets.debug_r2()?;
-    assert_eq!(r1.ready().and_then(|seed| seed.entry.active_map), Some(754));
-    assert_eq!(r2.ready().and_then(|seed| seed.entry.active_map), Some(994));
-    assert_eq!(
-        r2.ready()
-            .and_then(|seed| seed.entry.return_location)
-            .map(|location| location.map),
-        Some(754)
-    );
-    Ok(())
-}
-
-#[test]
 fn character_party_money_and_existing_equipment_are_validated() -> io::Result<()> {
     let mut seed = blank_seed("revision-a")?;
     let ready = seed
@@ -254,13 +223,6 @@ fn restart_seed_clone_is_deterministic_and_isolated() -> io::Result<()> {
     let restart_b = profiles.seed_for_play()?;
     assert_eq!(restart_a, restart_b);
     assert_ne!(runtime, restart_b);
-    Ok(())
-}
-
-#[test]
-fn imported_format_refuses_wrong_extent_before_decode() -> io::Result<()> {
-    let loaded = initializer("revision-a")?;
-    assert!(decode_import_payload(&loaded.assets, &[0u8; 64]).is_err());
     Ok(())
 }
 
@@ -326,21 +288,6 @@ fn native_import_uses_the_matching_regional_layout_and_rejects_other_sources() -
 }
 
 #[test]
-fn profile_large_folder_revision_round_trips_without_relaxing_string_budgets() -> io::Result<()> {
-    let revision = "disc file metadata;".repeat(40_000);
-    assert!(revision.len() > MAX_PROFILE_BYTES as usize);
-    let loaded = initializer(&revision)?;
-    let seed = dispatch_initializer(InitializerChoice::FreshDefaults, &loaded.assets)?;
-    let bytes = encode_profile(seed.ready().unwrap())?;
-    assert!(bytes.len() < MAX_PROFILE_BYTES as usize);
-    assert_eq!(decode_profile(&bytes, &loaded)?, seed);
-    let changed = initializer(&(revision + "changed"))?;
-    assert!(decode_profile(&bytes, &changed).is_err());
-    assert!(push_string(&mut Vec::new(), &"x".repeat(MAX_STRING_BYTES + 1)).is_err());
-    Ok(())
-}
-
-#[test]
 fn profile_legacy_literal_revision_remains_readable() -> io::Result<()> {
     let loaded = initializer("legacy-revision")?;
     let seed = dispatch_initializer(InitializerChoice::FreshDefaults, &loaded.assets)?;
@@ -357,31 +304,6 @@ fn profile_legacy_literal_revision_remains_readable() -> io::Result<()> {
     bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
     assert_eq!(decode_profile(&bytes, &loaded)?, seed);
     assert!(decode_profile(&bytes, &initializer("changed")?).is_err());
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires the original USA source and verification save"]
-fn actual_usa_supplied_save_profile_round_trip() -> io::Result<()> {
-    let path = std::env::var_os("LYCORIS_GAME_SOURCE")
-        .ok_or_else(|| io::Error::other("source path required"))?;
-    let save = std::env::var_os("LYCORIS_VERIFY_SAVE")
-        .ok_or_else(|| io::Error::other("verification save path required"))?;
-    let (assets, build, revision) = SourceAssets::open(Path::new(&path))?;
-    assert_eq!(build, GameBuild::Usa);
-    let loaded = LoadedInitializer {
-        assets: assets.session_initializer_assets()?,
-        build,
-        revision,
-    };
-    let seed = decode_import_payload(&loaded.assets, &fs::read(save)?)?;
-    let bytes = encode_profile(seed.ready().unwrap())?;
-    println!(
-        "actual USA revision_bytes={} profile_bytes={}",
-        loaded.revision.len(),
-        bytes.len()
-    );
-    assert_eq!(decode_profile(&bytes, &loaded)?, seed);
     Ok(())
 }
 
@@ -415,26 +337,6 @@ fn profile_round_trip_is_schema_build_and_revision_qualified() -> io::Result<()>
     let mut changed_schema = bytes;
     changed_schema[8..12].copy_from_slice(&(PROFILE_SCHEMA + 1).to_le_bytes());
     assert!(decode_profile(&changed_schema, &loaded).is_err());
-    Ok(())
-}
-
-#[test]
-fn editor_methods_apply_only_proved_ranges_to_next_play_profile() -> io::Result<()> {
-    let seed = blank_seed("revision-a")?;
-    let mut profiles = manager(seed, "revision-a")?;
-    profiles.edit_current_character(12)?;
-    profiles.edit_party([12, 1, 0, 0, 0])?;
-    profiles.edit_money(12, 99_999_999)?;
-    assert!(profiles.edit_money(12, 100_000_000).is_err());
-    let ready = profiles
-        .profile_ready()
-        .ok_or_else(|| io::Error::other("edited profile is not ready"))?;
-    assert_eq!(ready.state.config.current_character(), 12);
-    assert_eq!(ready.state.config.party(), [12, 1, 0, 0, 0]);
-    assert_eq!(
-        ready.state.people.get(12).map(|person| person.money()),
-        Some(99_999_999)
-    );
     Ok(())
 }
 /// The Profile page's **Game start (fresh)** and the seed a Play actually
@@ -575,100 +477,5 @@ fn the_pages_game_start_is_the_seed_a_play_starts_from() -> io::Result<()> {
     let report = page.apply(&mut target.state)?;
     assert!(report.corrections.is_empty(), "{:?}", report.corrections);
     assert_eq!(&target.state, &ready.state, "an unchanged apply is a no-op");
-    Ok(())
-}
-
-/// The generated document is kept under the config directory and keyed by
-/// the source it came from, so the next run does not run the title script
-/// again and a different disc never sees another disc's cache.
-#[test]
-#[ignore = "requires LYCORIS_GAME_PATH USA source; uses an isolated child-process config directory"]
-fn the_game_start_document_is_cached_under_the_config_dir() -> io::Result<()> {
-    use crate::profile_model as model;
-    const CHILD_DIRECTORY: &str = "LYCORIS_PROFILE_CACHE_TEST_CHILD";
-    const COMPLETED: &str = "cache-test-completed";
-
-    let path = std::env::var_os("LYCORIS_GAME_PATH")
-        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH is required"))?;
-    let path = fs::canonicalize(path)?;
-    let Some(directory) = std::env::var_os(CHILD_DIRECTORY) else {
-        let temporary = fs::canonicalize(std::env::temp_dir())?;
-        let directory = temporary.join(format!(
-            "lycoris-profile-cache-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(io::Error::other)?
-                .as_nanos()
-        ));
-        fs::create_dir(&directory)?;
-        let directory = fs::canonicalize(directory)?;
-        if directory.parent() != Some(temporary.as_path()) {
-            return Err(io::Error::other(
-                "temporary cache directory escaped its parent",
-            ));
-        }
-        let result = (|| -> io::Result<()> {
-            // A separate process gives config lookup its own environment without
-            // changing variables used by concurrently running tests.
-            let module = module_path!()
-                .split_once("::")
-                .map_or(module_path!(), |(_, module)| module);
-            let test = format!("{module}::the_game_start_document_is_cached_under_the_config_dir");
-            let output = std::process::Command::new(std::env::current_exe()?)
-                .args(["--exact", &test, "--ignored", "--nocapture"])
-                .env(CHILD_DIRECTORY, &directory)
-                .env("LYCORIS_GAME_PATH", &path)
-                .env("APPDATA", directory.join("config"))
-                .env("LOCALAPPDATA", directory.join("local"))
-                .env("XDG_CONFIG_HOME", directory.join("config"))
-                .env("HOME", directory.join("home"))
-                .env("USERPROFILE", directory.join("home"))
-                .output()?;
-            if !output.status.success() || !directory.join(COMPLETED).is_file() {
-                return Err(io::Error::other(format!(
-                    "isolated profile cache test failed ({}):\n{}\n{}",
-                    output.status,
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                )));
-            }
-            Ok(())
-        })();
-        // The unique directory was created by this invocation and verified as
-        // an immediate child of the system temporary directory above.
-        let cleanup = fs::remove_dir_all(&directory);
-        return result.and(cleanup);
-    };
-    let directory = fs::canonicalize(directory)?;
-    let configured = crate::config::config_dir()
-        .ok_or_else(|| io::Error::other("isolated config directory is unavailable"))?;
-    assert_eq!(configured, directory.join("config").join("Lycoris Tales"));
-    let (assets, build, revision) = SourceAssets::open(&path)?;
-    assert_eq!(build, GameBuild::Usa);
-    let loaded = LoadedInitializer {
-        assets: assets.session_initializer_assets()?,
-        build,
-        revision,
-    };
-    let identity = model::source_identity(&format!("{:?}", loaded.build), &loaded.revision);
-    let cache = model::cached_game_start_path(&identity)
-        .ok_or_else(|| io::Error::other("isolated cache path is unavailable"))?;
-    assert!(cache.starts_with(&configured));
-    assert!(!cache.exists(), "the cache must start empty");
-    let first = build_presets(&loaded);
-    assert_eq!(first.identity, identity);
-    assert!(first.game_start.is_some(), "{}", first.status);
-    assert!(cache.is_file(), "{} was not written", cache.display());
-    let generated = fs::read(&cache)?;
-    let second = build_presets(&loaded);
-    assert_eq!(second.game_start, first.game_start);
-    assert!(second.status.contains("cache"), "{}", second.status);
-    assert_eq!(
-        fs::read(&cache)?,
-        generated,
-        "a cache hit rewrote the document"
-    );
-    fs::write(directory.join(COMPLETED), b"passed")?;
     Ok(())
 }

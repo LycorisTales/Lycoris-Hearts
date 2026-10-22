@@ -1,17 +1,4 @@
 use super::*;
-#[test]
-fn packing_keeps_low_halfwords_without_reordering_or_saturating() {
-    let words = std::array::from_fn(|q| {
-        std::array::from_fn(|lane| (0x1234_8000_u32 + (q * 4 + lane) as u32) as i32)
-    });
-    let bytes = pack_channel(&words);
-    for (index, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
-        assert_eq!(
-            u16::from_le_bytes([pair[0], pair[1]]),
-            0x8000 + index as u16
-        );
-    }
-}
 // Ordinary finite cases only. This is not a console arithmetic backend.
 struct FiniteTest;
 impl VuArithmetic for FiniteTest {

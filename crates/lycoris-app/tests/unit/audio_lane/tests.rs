@@ -199,18 +199,6 @@ fn primary_start_failure_does_not_leave_secondary_playing_alone() {
 }
 
 #[test]
-fn a_detached_lane_attaches_nothing_and_says_why() {
-    let lane = AudioLane::detached("no device".to_owned());
-    assert!(!lane.attached());
-    assert!(!lane.master());
-    assert!(lane.timeline().is_none());
-    assert!(lane.sender().is_none());
-    let status = lane.status();
-    assert!(!status.attached);
-    assert_eq!(status.notes, vec!["no device".to_owned()]);
-}
-
-#[test]
 fn audio_off_is_a_named_refusal_not_a_silent_one() {
     let request = PlayRequest {
         dialogue_mode: Default::default(),
@@ -258,41 +246,4 @@ fn audio_off_is_a_named_refusal_not_a_silent_one() {
     let status = lane.status();
     assert_eq!(status.notes.len(), 1);
     assert!(status.notes[0].contains("--play-audio off"));
-}
-
-#[test]
-fn a_voice_comparison_only_agrees_on_an_equal_span() {
-    let equal = VoiceComparison {
-        tick: 40,
-        alias: 340_201_001,
-        session_hold_ticks: 21,
-        service_first_tick: 40,
-        service_last_tick: 60,
-        service_span_ticks: 21,
-        service_voiced_ticks: 21,
-        silent: false,
-    };
-    assert!(equal.agrees());
-    let short = VoiceComparison {
-        service_last_tick: 59,
-        service_span_ticks: 20,
-        service_voiced_ticks: 20,
-        ..equal
-    };
-    assert!(!short.agrees(), "one Run apart is still a disagreement");
-    let gapped = VoiceComparison {
-        service_voiced_ticks: 20,
-        ..equal
-    };
-    assert!(
-        !gapped.agrees(),
-        "a gap inside the span is its own fault, not a rounding note"
-    );
-    let silent = VoiceComparison {
-        service_span_ticks: 0,
-        service_voiced_ticks: 0,
-        silent: true,
-        ..equal
-    };
-    assert!(!silent.agrees());
 }

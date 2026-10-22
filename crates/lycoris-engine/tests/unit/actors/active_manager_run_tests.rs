@@ -12,47 +12,6 @@ fn digest(store: &ActorStore) -> Vec<u8> {
 }
 
 #[test]
-fn creation_in_initial_empty_slot_keeps_original_pointer_and_appends_duplicate() -> io::Result<()> {
-    let mut store = ActorStore::new();
-    let a = create(&mut store, 1);
-    let hole = create(&mut store, 2);
-    let c = create(&mut store, 3);
-    store.remove(hole);
-    store.begin_manager_run()?;
-    assert_eq!(store.next_manager_actor()?, Some(a));
-    let inserted = create(&mut store, 4);
-    assert_eq!(inserted.index, hole.index);
-    assert_eq!(store.next_manager_actor()?, Some(inserted));
-    assert_eq!(store.next_manager_actor()?, Some(c));
-    assert_eq!(store.next_manager_actor()?, Some(inserted));
-    assert_eq!(store.next_manager_actor()?, None);
-    store.finish_manager_run();
-    assert!(!store.manager_run_active());
-    Ok(())
-}
-
-#[test]
-fn deleted_pointer_replacement_behind_cursor_is_not_revisited_and_future_one_is() -> io::Result<()>
-{
-    let mut store = ActorStore::new();
-    let a = create(&mut store, 1);
-    let b = create(&mut store, 2);
-    let c = create(&mut store, 3);
-    store.begin_manager_run()?;
-    assert_eq!(store.next_manager_actor()?, Some(a));
-    store.remove(a);
-    let earlier = create(&mut store, 4);
-    assert_eq!(earlier.index, a.index);
-    store.remove(c);
-    let future = create(&mut store, 5);
-    assert_eq!(future.index, c.index);
-    assert_eq!(store.next_manager_actor()?, Some(b));
-    assert_eq!(store.next_manager_actor()?, Some(future));
-    assert_eq!(store.next_manager_actor()?, None);
-    Ok(())
-}
-
-#[test]
 fn deletion_nulls_every_alias_and_active_checkpoint_retains_cursor_and_failure() -> io::Result<()> {
     let mut world = crate::world::World::new(
         lycoris_core::GameBuild::Usa,

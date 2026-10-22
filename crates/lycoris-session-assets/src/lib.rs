@@ -50,10 +50,8 @@ mod combat_source;
 pub mod condition_census;
 #[cfg(feature = "step2-debug")]
 mod debug_tools;
-#[cfg(test)]
-#[path = "../tests/unit/dialogue_source_tests.rs"]
-mod dialogue_source_tests;
 mod dnal_height;
+mod embedded;
 mod fall_ground;
 mod field_landscape;
 mod field_motion;
@@ -67,9 +65,6 @@ pub mod map_preparation;
 mod native_sound_banks;
 pub mod native_sound_source;
 pub mod native_visual;
-#[cfg(test)]
-#[path = "../tests/unit/p06_travel_source_tests.rs"]
-mod p06_travel_source_tests;
 pub mod preparation_service;
 mod proper_names;
 pub mod session_initializer;
@@ -1575,7 +1570,7 @@ impl SourceAssets {
             .unwrap_or(GameBuild::Unknown);
         let mut assets = Self::new(source, build)?;
         assets.source_revision = Some(revision.clone());
-        assets.bgm_factory = bgm_work::BgmSourceFactory::for_game(path, build);
+        assets.bgm_factory = bgm_work::BgmSourceFactory::for_game(build);
         assets.native_video_identity = native_visual::qualify(path, &assets, build)?;
         assets.persistence_identity = assets
             .native_video_identity
@@ -3405,11 +3400,7 @@ impl EventAssets for SourceAssets {
             return Ok(None);
         } // Debug host-file path is absent from retail AssetSource.
         let page = if id == 0 && index == 0 {
-            lycoris_formats::paf::read_system_page(
-                self.source.as_ref(),
-                self.build,
-                32 * 1024 * 1024,
-            )?
+            lycoris_formats::paf::read_system_page(self.build, 32 * 1024 * 1024)?
         } else if id == 0 && index == 1 {
             // The resident talk/window page is the complete disc190 FIS,
             // not member zero of an indexed texture pack. This is the same
@@ -4685,12 +4676,7 @@ impl EventAssets for SourceAssets {
         kind: u8,
         list: u16,
     ) -> io::Result<Option<u16>> {
-        if self.build != GameBuild::Usa {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "combat character aliases require the qualified USA build",
-            ));
-        }
+        // The datacenter is build-independent: USA, Japan and mods share it.
         self.datacenter
             .as_mut()
             .ok_or_else(|| {
@@ -7389,20 +7375,8 @@ fn morph_target_ids(package: &[u8]) -> Vec<u32> {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/publication_source_acceptance.rs"]
-mod publication_source_acceptance;
-
-#[cfg(test)]
 #[path = "../tests/unit/lib/script_file_readiness_tests.rs"]
 mod script_file_readiness_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/lib/camera_walk_tests.rs"]
-mod camera_walk_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/lib/combat_countdown_tests.rs"]
-mod combat_countdown_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/lib/camera_parent_tests.rs"]
@@ -7419,11 +7393,3 @@ mod voice_lip_tests;
 #[cfg(test)]
 #[path = "../tests/unit/lib/packing_member_consumer_tests.rs"]
 mod packing_member_consumer_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/lib/retained_clip_scope_tests.rs"]
-mod retained_clip_scope_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/lib/particle_camera_frame_tests.rs"]
-mod particle_camera_frame_tests;

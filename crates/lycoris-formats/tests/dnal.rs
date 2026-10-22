@@ -1,4 +1,4 @@
-use lycoris_formats::{chain, dnal};
+use lycoris_formats::dnal;
 
 fn grid(stride: i32, rows: i32, samples: &[i16], padding: usize) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -9,15 +9,6 @@ fn grid(stride: i32, rows: i32, samples: &[i16], padding: usize) -> Vec<u8> {
         bytes.extend_from_slice(&sample.to_le_bytes());
     }
     bytes.extend(std::iter::repeat_n(0xabu8, padding));
-    bytes
-}
-
-fn segment(magic: &[u8; 4], payload: &[u8]) -> Vec<u8> {
-    let mut bytes = magic.to_vec();
-    bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(&0u32.to_le_bytes());
-    bytes.extend_from_slice(&0u32.to_le_bytes());
-    bytes.extend_from_slice(payload);
     bytes
 }
 
@@ -59,23 +50,5 @@ fn rejects_short_payloads_negative_counts_and_budget() -> std::io::Result<()> {
     // A grid whose declared extent cannot fit in the payload is rejected, not
     // truncated to what is there.
     assert!(dnal::parse(&grid(1000, 1000, &[0; 4], 0), 4_000_000).is_err());
-    Ok(())
-}
-
-#[test]
-fn segment_reader_requires_the_dnal_tag() -> std::io::Result<()> {
-    let payload = grid(2, 1, &[7, 8], 0);
-    let good = segment(b"DNAL", &payload);
-    let bad = segment(b"TGIL", &payload);
-    let segments = chain::segments(&good, 4)?;
-    let [only] = segments.as_slice() else {
-        return Err(std::io::Error::other("expected one segment"));
-    };
-    assert_eq!(dnal::from_segment(only, 64)?.sample(1, 0).ok(), Some(8));
-    let segments = chain::segments(&bad, 4)?;
-    let [only] = segments.as_slice() else {
-        return Err(std::io::Error::other("expected one segment"));
-    };
-    assert!(dnal::from_segment(only, 64).is_err());
     Ok(())
 }

@@ -2,7 +2,6 @@ use crate::{
     game_state::{ConfigState, PersistentGameState},
     normal_save::SaveGame,
 };
-use lycoris_core::GameBuild;
 use lycoris_formats::item_parameters::ItemParameters;
 use std::io;
 
@@ -11,7 +10,7 @@ pub fn apply(
     saved: &SaveGame,
     item_bytes: &[u8],
 ) -> io::Result<PersistentGameState> {
-    if saved.build != GameBuild::Usa || !saved.state.flags.get(458) {
+    if !saved.state.flags.get(458) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Invalid save data",

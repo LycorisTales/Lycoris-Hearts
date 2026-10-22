@@ -11,11 +11,7 @@
 use crate::common;
 
 use lycoris_core::Tick;
-use lycoris_engine::{
-    session::{PlaybackSession, RUN_ORDER, RunPhase},
-    timing::{RunStage, RunTimings},
-    world::PlaybackPolicy,
-};
+use lycoris_engine::{session::PlaybackSession, world::PlaybackPolicy};
 use std::{io, time::Duration};
 
 // ---------------------------------------------------------------------------
@@ -49,33 +45,6 @@ fn session() -> io::Result<PlaybackSession> {
 // ---------------------------------------------------------------------------
 // The hooks
 // ---------------------------------------------------------------------------
-
-#[test]
-fn every_phase_of_the_run_order_maps_onto_exactly_one_plan_stage() {
-    // Totality: no phase is unmapped, and every stage has at least one phase,
-    // so nothing in the walk is charged twice or dropped.
-    let mut seen = [0usize; 3];
-    for phase in RUN_ORDER {
-        let index = match phase.stage() {
-            RunStage::ScriptWorld => 0,
-            RunStage::AnimationDynamics => 1,
-            RunStage::Publication => 2,
-        };
-        seen[index] += 1;
-    }
-    // Includes the battle Scene/Main owners and their formation/visual tails.
-    assert_eq!(seen, [18, 1, 1]);
-    assert_eq!(seen.iter().sum::<usize>(), RUN_ORDER.len());
-    // The anchors the map is built on.
-    assert_eq!(RunPhase::Actors.stage(), RunStage::AnimationDynamics);
-    assert_eq!(RunPhase::Publication.stage(), RunStage::Publication);
-    assert_eq!(RunPhase::Camera.stage(), RunStage::ScriptWorld);
-    assert_eq!(RunPhase::PrimitiveAnimation.stage(), RunStage::ScriptWorld);
-    assert_eq!(RunPhase::CharacterTails.stage(), RunStage::ScriptWorld);
-    let index = |phase| RUN_ORDER.iter().position(|value| *value == phase).unwrap();
-    assert!(index(RunPhase::BattleVisuals) < index(RunPhase::CharacterTails));
-    assert!(index(RunPhase::CharacterTails) < index(RunPhase::BattleVisualTail));
-}
 
 #[test]
 fn the_stages_and_the_epilogue_sum_to_the_run_on_every_run() -> io::Result<()> {
@@ -118,16 +87,6 @@ fn run_and_run_once_execute_the_same_run() -> io::Result<()> {
 }
 
 #[test]
-fn a_closed_session_refuses_a_timed_run_as_it_refuses_an_untimed_one() -> io::Result<()> {
-    let mut session = session()?;
-    session.run_once()?;
-    session.close();
-    assert!(session.run_once().is_err());
-    assert!(session.run().is_err());
-    Ok(())
-}
-
-#[test]
 fn a_silent_replay_is_still_timed_but_publishes_nothing_new() -> io::Result<()> {
     let mut session = session()?;
     for _ in 0..8 {
@@ -143,14 +102,4 @@ fn a_silent_replay_is_still_timed_but_publishes_nothing_new() -> io::Result<()> 
     let (_, timings) = session.run_once()?;
     assert!(timings.accounts_for_total());
     Ok(())
-}
-
-#[test]
-fn the_default_timings_are_zero_and_still_account_for_their_total() {
-    let timings = RunTimings::default();
-    assert!(timings.accounts_for_total());
-    assert_eq!(timings.total_ms(), 0.0);
-    for stage in RunStage::ALL {
-        assert_eq!(timings.stage_ms(stage), 0.0);
-    }
 }

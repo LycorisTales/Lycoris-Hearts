@@ -20,10 +20,6 @@ pub enum SourceKind {
     /// One extracted current-format title payload. Validation remains in the
     /// session-profile importer; the dialog only chooses a path.
     TitleSave,
-    /// Three locally extracted SAC reference files, chosen together as an
-    /// override of automatic game-source extraction. Each file is verified.
-    AudioTables,
-    MovieDecoder,
     /// Optional replacement message font; rendering validates the selected file.
     MessageFont,
     /// Destination for one native save-state container. The suggested path is
@@ -48,8 +44,6 @@ impl SourcePicker {
                     SourceKind::Iso => "iso",
                     SourceKind::Folder => "folder",
                     SourceKind::TitleSave => "title-save",
-                    SourceKind::AudioTables => "audio-tables",
-                    SourceKind::MovieDecoder => "movie-decoder",
                     SourceKind::MessageFont => "message-font",
                     SourceKind::LycoStateSave => "lycostate-save",
                     SourceKind::LycoStateLoad => "lycostate-load",
@@ -117,40 +111,6 @@ impl SourcePicker {
                 let path = String::from_utf8(bytes)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
                 Ok((!path.is_empty()).then(|| PathBuf::from(path)))
-            }),
-        }
-    }
-
-    /// The multi-selection form: one path per line, in the dialog's own order.
-    ///
-    /// `Ok(empty)` is an ordinary cancel, exactly as [`Self::poll`]'s `None`
-    /// path is. Only [`SourceKind::AudioTables`] ever returns more than one.
-    pub fn poll_many(&mut self) -> Option<io::Result<Vec<PathBuf>>> {
-        if self.received.is_none() {
-            match self.reply.try_recv() {
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => {
-                    return Some(Err(io::Error::other("source picker reply worker stopped")));
-                }
-                Ok(Err(error)) => return Some(Err(error)),
-                Ok(Ok(bytes)) => self.received = Some(bytes),
-            }
-        }
-        match self.child.try_wait() {
-            Ok(None) => None,
-            Err(error) => Some(Err(error)),
-            Ok(Some(status)) if !status.success() => Some(Err(io::Error::other(
-                "Windows could not open the source picker",
-            ))),
-            Ok(Some(_)) => self.received.take().map(|bytes| {
-                let text = String::from_utf8(bytes)
-                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                Ok(text
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .map(PathBuf::from)
-                    .collect())
             }),
         }
     }

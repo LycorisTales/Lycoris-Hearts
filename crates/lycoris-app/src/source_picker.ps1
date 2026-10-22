@@ -4,9 +4,7 @@ try {
     Add-Type -AssemblyName System.Windows.Forms
     [System.Windows.Forms.Application]::EnableVisualStyles()
     $folder = $env:LYCORIS_SOURCE_PICKER_KIND -eq 'folder'
-    $tables = $env:LYCORIS_SOURCE_PICKER_KIND -eq 'audio-tables'
     $titleSave = $env:LYCORIS_SOURCE_PICKER_KIND -eq 'title-save'
-    $movieDecoder = $env:LYCORIS_SOURCE_PICKER_KIND -eq 'movie-decoder'
     $messageFont = $env:LYCORIS_SOURCE_PICKER_KIND -eq 'message-font'
     $lycostateSave = $env:LYCORIS_SOURCE_PICKER_KIND -eq 'lycostate-save'
     $lycostateLoad = $env:LYCORIS_SOURCE_PICKER_KIND -eq 'lycostate-load'
@@ -65,32 +63,9 @@ try {
                 $dialog.InitialDirectory = [System.IO.Path]::GetDirectoryName($initial)
                 $dialog.FileName = [System.IO.Path]::GetFileName($initial)
             }
-        } elseif ($tables) {
-            $dialog.Title = 'Choose the three SAC reference tables (pass1, idct, pass3)'
-            $dialog.Filter = 'All files (*.*)|*.*'
-            $dialog.CheckFileExists = $true
-            $dialog.Multiselect = $true
-            $dialog.RestoreDirectory = $true
-            if ([System.IO.Directory]::Exists($initial)) {
-                $dialog.InitialDirectory = $initial
-            } elseif ([System.IO.File]::Exists($initial)) {
-                $dialog.InitialDirectory = [System.IO.Path]::GetDirectoryName($initial)
-            }
         } elseif ($messageFont) {
             $dialog.Title = 'Choose a message font'
             $dialog.Filter = 'Font files (*.ttf;*.otf)|*.ttf;*.otf|All files (*.*)|*.*'
-            $dialog.CheckFileExists = $true
-            $dialog.Multiselect = $false
-            $dialog.RestoreDirectory = $true
-            if ([System.IO.Directory]::Exists($initial)) {
-                $dialog.InitialDirectory = $initial
-            } elseif ([System.IO.File]::Exists($initial)) {
-                $dialog.InitialDirectory = [System.IO.Path]::GetDirectoryName($initial)
-                $dialog.FileName = [System.IO.Path]::GetFileName($initial)
-            }
-        } elseif ($movieDecoder) {
-            $dialog.Title = 'Choose an FFmpeg-compatible MPEG-2 decoder executable'
-            $dialog.Filter = 'Executables (*.exe)|*.exe|All files (*.*)|*.*'
             $dialog.CheckFileExists = $true
             $dialog.Multiselect = $false
             $dialog.RestoreDirectory = $true
@@ -127,7 +102,6 @@ try {
         }
         if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
             if ($folder) { [Console]::Write($dialog.SelectedPath) }
-            elseif ($tables) { [Console]::Write(($dialog.FileNames -join "`n")) }
             else { [Console]::Write($dialog.FileName) }
         }
     } finally {

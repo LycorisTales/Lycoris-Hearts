@@ -1,10 +1,6 @@
 //! Native captured-image dissolve. All capture and blending stays on the GPU.
 use egui_wgpu::wgpu;
 
-#[cfg(test)]
-#[path = "../tests/unit/dissolve_pass/tests.rs"]
-mod tests;
-
 pub(crate) struct DissolvePass {
     snapshot: wgpu::Texture,
     snapshot_view: wgpu::TextureView,

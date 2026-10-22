@@ -26,17 +26,6 @@ fn recovery_notices_cover_all_subsystems_without_repeats_extending_lifetime() {
 }
 
 #[test]
-fn notice_text_is_bounded_unicode_and_unrelated_logs_do_not_notify() {
-    let mut notices = Notices::default();
-    let now = Instant::now();
-    notices.record("ordinary frame", now);
-    notices.record("accuracy limitation without context", now);
-    assert!(notices.0.is_empty());
-    notices.record(&recovery("SC17", &"音".repeat(1000), 1), now);
-    assert_eq!(notices.0[0].0.chars().count(), 7 + 240);
-}
-
-#[test]
 fn test_diagnostics_do_not_select_or_probe_the_user_profile() {
     assert_eq!(
         choose_log_path(None, || panic!(

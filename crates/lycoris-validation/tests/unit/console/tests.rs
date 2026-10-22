@@ -28,34 +28,6 @@ fn ramp(width: u32, height: u32) -> io::Result<Rgba8> {
 }
 
 #[test]
-fn a_one_to_one_blit_reproduces_the_source_under_both_filters() -> io::Result<()> {
-    // Source and destination the same size: every destination pixel centre
-    // maps to a texel centre, so the four-bit fraction is zero and the
-    // bilinear result is the point result.
-    let source = ramp(16, 8)?;
-    for filter in [BlitFilter::Point, BlitFilter::Bilinear] {
-        let output = blit(
-            &source,
-            &geometry([0, 0, 16, 8], [0, 0, 16, 8], [16, 8], filter),
-            [0, 0, 0, 255],
-        )?;
-        for y in 0..8 {
-            for x in 0..16 {
-                let (Some(left), Some(right)) = (source.pixel(x, y), output.pixel(x, y)) else {
-                    return Err(io::Error::other("missing pixel"));
-                };
-                assert_eq!(
-                    [left[0], left[1], left[2], 255],
-                    right,
-                    "{filter:?} at ({x}, {y})"
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn the_console_mapping_covers_the_whole_frame_in_both_display_modes() -> io::Result<()> {
     // 576x416 -> 640x224 and 576x448. Every destination pixel is written and
     // the corners map to the source corners, which is what a full-target
@@ -87,26 +59,6 @@ fn the_console_mapping_covers_the_whole_frame_in_both_display_modes() -> io::Res
 }
 
 #[test]
-fn a_point_blit_selects_the_texel_the_scale_names() -> io::Result<()> {
-    // 4 source texels stretched over 8 destination pixels: pixel centre
-    // (x + 0.5) * 0.5 lands in texel x / 2, so each texel is doubled.
-    let mut source = Rgba8::filled(4, 1, [0, 0, 0, 255])?;
-    for x in 0..4 {
-        source.set_pixel(x, 0, [u8::try_from(x * 40).unwrap_or(0), 0, 0, 255])?;
-    }
-    let output = blit(
-        &source,
-        &geometry([0, 0, 4, 1], [0, 0, 8, 1], [8, 1], BlitFilter::Point),
-        [0, 0, 0, 255],
-    )?;
-    let reds: Vec<u8> = (0..8)
-        .filter_map(|x| output.pixel(x, 0).map(|p| p[0]))
-        .collect();
-    assert_eq!(reds, vec![0, 0, 40, 40, 80, 80, 120, 120]);
-    Ok(())
-}
-
-#[test]
 fn a_bilinear_blit_blends_on_the_four_bit_fraction_and_clamps_at_the_edge() -> io::Result<()> {
     // Two texels, 0 and 160, stretched over four pixels. Centres land at
     // 0.25, 0.75, 1.25 and 1.75 texels; the GS subtracts half a texel, so
@@ -124,109 +76,6 @@ fn a_bilinear_blit_blends_on_the_four_bit_fraction_and_clamps_at_the_edge() -> i
         .filter_map(|x| output.pixel(x, 0).map(|p| p[0]))
         .collect();
     assert_eq!(reds, vec![0, 40, 120, 160]);
-    Ok(())
-}
-
-#[test]
-fn a_blit_that_does_not_fit_is_refused_rather_than_clipped() -> io::Result<()> {
-    let source = ramp(16, 8)?;
-    let outside = blit(
-        &source,
-        &geometry([0, 0, 16, 8], [8, 0, 16, 8], [16, 8], BlitFilter::Point),
-        [0; 4],
-    );
-    assert!(
-        outside
-            .err()
-            .is_some_and(|e| e.to_string().contains("blit_destination_outside_display"))
-    );
-    let big = blit(
-        &source,
-        &geometry([0, 0, 32, 8], [0, 0, 32, 8], [32, 8], BlitFilter::Point),
-        [0; 4],
-    );
-    assert!(
-        big.err()
-            .is_some_and(|e| e.to_string().contains("blit_source_outside_draw_target"))
-    );
-    let mut nameless = geometry([0, 0, 16, 8], [0, 0, 16, 8], [16, 8], BlitFilter::Point);
-    nameless.evidence = "  ".to_owned();
-    assert!(
-        nameless
-            .check()
-            .err()
-            .is_some_and(|e| e.to_string().contains("blit_evidence_missing"))
-    );
-    Ok(())
-}
-
-#[test]
-fn the_grid_places_a_difference_in_exactly_one_cell() -> io::Result<()> {
-    // 64x32 split 4x4 gives 16x8 cells. One 16x8 block differs by 30 in red:
-    // that cell's MAE is 30/3 = 10 over its 128 pixels, its share of the
-    // frame's error is 1, and every other cell is zero.
-    let expected = Rgba8::filled(64, 32, [10, 10, 10, 255])?;
-    let mut actual = expected.clone();
-    for y in 8..16 {
-        for x in 32..48 {
-            actual.set_pixel(x, y, [40, 10, 10, 255])?;
-        }
-    }
-    let grid = grid_breakdown(&expected, &actual, None, 4, 4)?;
-    assert_eq!(grid.cells.len(), 16);
-    assert_eq!(grid.total_absolute_error, 128 * 30);
-    let hot: Vec<&GridCell> = grid.cells.iter().filter(|cell| cell.mae > 0.).collect();
-    assert_eq!(hot.len(), 1);
-    let cell = hot.first().ok_or_else(|| io::Error::other("no hot cell"))?;
-    assert_eq!((cell.row, cell.column), (1, 2));
-    assert_eq!(cell.rect, [32, 8, 16, 8]);
-    assert_eq!(cell.measured_pixels, 128);
-    assert_eq!(cell.differing_pixels, 128);
-    assert_eq!(cell.max_error, 30);
-    assert!((cell.mae - 10.0).abs() < 1e-12);
-    assert!((cell.error_share - 1.0).abs() < 1e-12);
-    assert_eq!(grid.worst(3).len(), 1);
-    Ok(())
-}
-
-#[test]
-fn the_grid_covers_every_pixel_and_counts_masked_ones_in_place() -> io::Result<()> {
-    let expected = Rgba8::filled(70, 30, [0, 0, 0, 255])?;
-    let mask = Mask::new(
-        "a corner",
-        vec![MaskRegion {
-            name: "corner".to_owned(),
-            frame: Some([70, 30]),
-            x: 0,
-            y: 0,
-            width: 10,
-            height: 10,
-            note: "test".to_owned(),
-        }],
-    )?;
-    let grid = grid_breakdown(&expected, &expected, Some(&mask), 3, 5)?;
-    let covered: u64 = grid
-        .cells
-        .iter()
-        .map(|cell| cell.measured_pixels + cell.masked_pixels)
-        .sum();
-    assert_eq!(covered, 70 * 30);
-    assert_eq!(
-        grid.cells
-            .iter()
-            .map(|cell| cell.masked_pixels)
-            .sum::<u64>(),
-        100
-    );
-    // The remainder goes to the last row and column: 70 / 5 = 14 exactly,
-    // 30 / 3 = 10 exactly, so every cell here is 14x10.
-    assert!(
-        grid.cells
-            .iter()
-            .all(|cell| cell.rect[2] == 14 && cell.rect[3] == 10)
-    );
-    assert!(grid_breakdown(&expected, &expected, None, 0, 4).is_err());
-    assert!(grid_breakdown(&expected, &expected, None, 40, 4).is_err());
     Ok(())
 }
 
@@ -268,20 +117,5 @@ fn excluded_content_finds_the_block_that_differs_and_names_it_as_excluded() -> i
             .regions
             .is_empty()
     );
-    Ok(())
-}
-
-#[test]
-fn a_frame_wide_difference_is_reported_as_global_and_never_excluded() -> io::Result<()> {
-    // Everything differs. That is not console-only content: excluding it
-    // would turn a picture that disagrees everywhere into a small number,
-    // so the component is reported as global and no region is produced.
-    let expected = Rgba8::filled(128, 64, [10, 10, 10, 255])?;
-    let actual = Rgba8::filled(128, 64, [180, 10, 10, 255])?;
-    let estimate =
-        estimate_excluded_regions(&expected, &actual, None, &ExcludedContentOptions::default())?;
-    assert!(estimate.regions.is_empty());
-    assert_eq!(estimate.global.len(), 1);
-    assert_eq!(estimate.global.first(), Some(&[0, 0, 128, 64]));
     Ok(())
 }

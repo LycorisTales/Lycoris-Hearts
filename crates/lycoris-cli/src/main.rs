@@ -15,6 +15,7 @@ mod glyph_commands;
 mod kods_commands;
 mod map_scene_commands;
 mod modifier_commands;
+mod mpeg2_commands;
 mod paf_commands;
 mod profile_commands;
 mod rmf_commands;
@@ -42,12 +43,6 @@ enum Command {
     SacDecode {
         input: PathBuf,
         output: PathBuf,
-        /// Previously extracted reference tables; otherwise supply --game-path.
-        #[arg(long, num_args = 3, required_unless_present = "game_path", value_names = ["PASS1", "IDCT", "PASS3"])]
-        tables: Vec<PathBuf>,
-        /// Game ISO or directory containing its boot executable.
-        #[arg(long)]
-        game_path: Option<PathBuf>,
         #[arg(
             long,
             default_value_t = 32511,
@@ -59,12 +54,6 @@ enum Command {
     /// Play SAC through a native 48 kHz device using the portable research profile.
     SacPlay {
         input: PathBuf,
-        /// Previously extracted reference tables; otherwise supply --game-path.
-        #[arg(long, num_args = 3, required_unless_present = "game_path", value_names = ["PASS1", "IDCT", "PASS3"])]
-        tables: Vec<PathBuf>,
-        /// Game ISO or directory containing its boot executable.
-        #[arg(long)]
-        game_path: Option<PathBuf>,
         #[arg(
             long,
             default_value_t = 32511,
@@ -79,12 +68,39 @@ enum Command {
         #[arg(long, default_value_t = 3600)]
         timeout_seconds: u64,
     },
-    /// Extract validated SAC tables for later use without reopening the game source.
-    SacExtractTables {
+    /// Header-level census of each retail movie's MPEG-2 video; decodes and writes nothing.
+    Mpeg2Survey {
+        /// Game ISO or directory containing its boot executable.
         #[arg(long)]
         game_path: PathBuf,
-        /// Local output directory; existing table files are never overwritten.
-        output: PathBuf,
+        /// Movie id 1-10; repeat for several. Default: every movie.
+        #[arg(long = "movie")]
+        movies: Vec<u16>,
+    },
+    /// Decode every retail movie with the built-in MPEG-2 decoder and check the output
+    /// against the committed golden hashes.
+    Mpeg2Verify {
+        /// Game ISO or directory containing its boot executable.
+        #[arg(long)]
+        game_path: PathBuf,
+        /// Movie id 1-10; repeat for several. Default: every movie.
+        #[arg(long = "movie")]
+        movies: Vec<u16>,
+        /// Golden hash file.
+        #[arg(long, default_value = "test-support/mpeg2/corpus-hashes.txt")]
+        hashes: PathBuf,
+        /// Record the hashes instead of checking them; never overwrites the file.
+        #[arg(long)]
+        write: bool,
+    },
+    /// Decode-only timing of the built-in MPEG-2 decoder over each retail movie.
+    Mpeg2Bench {
+        /// Game ISO or directory containing its boot executable.
+        #[arg(long)]
+        game_path: PathBuf,
+        /// Movie id 1-10; repeat for several. Default: every movie.
+        #[arg(long = "movie")]
+        movies: Vec<u16>,
     },
     /// Probe bounded script steps with explicit zero flags; not event playback.
     EvdProbe {
@@ -494,8 +510,7 @@ enum Command {
         report: PathBuf,
     },
     /// Render an `event-trace` report's SE, BGM and dialogue voice onto one
-    /// audio timeline (never overwrites). BGM needs the three original SAC
-    /// tables; without them it is reported, not rendered.
+    /// audio timeline (never overwrites).
     AudioTraceRender {
         #[arg(long)]
         game_path: PathBuf,
@@ -504,9 +519,6 @@ enum Command {
         trace: PathBuf,
         #[arg(long, default_value_t = 300)]
         ticks: u64,
-        /// The three original SAC reference tables, as `sac-decode` takes them.
-        #[arg(long, num_args = 3, value_names = ["PASS1", "IDCT", "PASS3"])]
-        tables: Vec<PathBuf>,
         /// `TICK:PAGE`, repeatable. An operator-supplied page voice; the script
         /// itself requests voices through RMF pages, which this port does not
         /// run, and the report says so.
@@ -536,9 +548,6 @@ enum Command {
         trace: PathBuf,
         #[arg(long, default_value_t = 600)]
         ticks: u64,
-        /// The three original SAC reference tables, as `sac-decode` takes them.
-        #[arg(long, num_args = 3, value_names = ["PASS1", "IDCT", "PASS3"])]
-        tables: Vec<PathBuf>,
         /// Device rate to ask for. A refusal is reported, not a crash.
         #[arg(long)]
         rate: Option<u32>,
@@ -1134,29 +1143,28 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         Command::SacDecode {
             input,
             output,
-            tables,
-            game_path,
             gain,
-        } => sac_commands::decode(input, output, tables, game_path, gain)?,
+        } => sac_commands::decode(input, output, gain)?,
         Command::SacPlay {
             input,
-            tables,
-            game_path,
             gain,
             start_sample,
             mute,
             timeout_seconds,
-        } => sac_commands::play(
-            input,
-            tables,
+        } => sac_commands::play(input, gain, start_sample, mute, timeout_seconds)?,
+        Command::Mpeg2Survey { game_path, movies } => {
+            mpeg2_commands::survey(&game_path, &movies)?;
+        }
+        Command::Mpeg2Verify {
             game_path,
-            gain,
-            start_sample,
-            mute,
-            timeout_seconds,
-        )?,
-        Command::SacExtractTables { game_path, output } => {
-            sac_commands::extract_tables(&game_path, &output)?;
+            movies,
+            hashes,
+            write,
+        } => {
+            mpeg2_commands::verify(&game_path, &movies, &hashes, write)?;
+        }
+        Command::Mpeg2Bench { game_path, movies } => {
+            mpeg2_commands::bench(&game_path, &movies)?;
         }
         Command::EvdProbe {
             path,
@@ -2529,7 +2537,6 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             game_path,
             trace,
             ticks,
-            tables,
             voice,
             output,
             report,
@@ -2539,7 +2546,6 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             game_path,
             trace,
             ticks,
-            tables,
             voice,
             output,
             report,
@@ -2556,7 +2562,6 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             game_path,
             trace,
             ticks,
-            tables,
             rate,
             seek_at,
             seek_to,
@@ -2568,7 +2573,6 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             game_path,
             trace,
             ticks,
-            tables,
             rate,
             seek_at,
             seek_to,

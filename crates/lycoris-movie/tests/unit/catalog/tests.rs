@@ -34,16 +34,3 @@ fn ids_use_the_manager_count_and_toc_mapping() {
         })
     );
 }
-
-#[test]
-fn descriptor_reproduces_the_installed_movie_row() -> Result<(), MovieIdError> {
-    let MovieSelection::File(row) = resolve_movie(5)? else {
-        panic!("nonzero installed movie must resolve to a file");
-    };
-    assert_eq!((row.width, row.height), (640, 448));
-    assert_eq!((row.scale_x, row.scale_y), (0.9, 1.0));
-    assert_eq!(row.table_value_18, 100);
-    assert!(row.install_decode_callback);
-    assert!(row.skippable);
-    Ok(())
-}

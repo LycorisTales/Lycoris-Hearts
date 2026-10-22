@@ -186,7 +186,3 @@ pub fn draw_training(
     ));
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/training_window_draw/tests.rs"]
-mod tests;

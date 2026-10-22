@@ -45,7 +45,7 @@ pub struct SaveLoadPage {
     prompt_overrides: BTreeMap<u16, Vec<u8>>,
 }
 impl SaveLoadPage {
-    pub fn load(source: &dyn AssetSource) -> io::Result<Self> {
+    pub fn load(source: &dyn AssetSource, build: lycoris_core::GameBuild) -> io::Result<Self> {
         let archive = paf::read_archive(source, 3, MAX_PAGE_BYTES)?
             .ok_or_else(|| io::Error::other("Save/Load PAF3 absent"))?;
         let table = archive.kods()?;
@@ -78,7 +78,7 @@ impl SaveLoadPage {
                 read_texture_page(source, 1, 1)?,
             ],
             menu: read_message_data(source, 4)?,
-            places: load_save_places(source)?,
+            places: load_save_places(build)?,
             faces: FaceIcons::load(source)?,
             prompt_overrides: BTreeMap::new(),
         })
@@ -111,53 +111,15 @@ impl SaveLoadPage {
         ]
     }
 }
-fn load_save_places(source: &dyn AssetSource) -> io::Result<Vec<u8>> {
-    let build = lycoris_formats::build::identify(source)
-        .map_err(|error| io::Error::new(error.kind(), "Invalid game source"))?
-        .build;
-    let location_address: u32 = match build {
-        lycoris_core::GameBuild::Usa => 0x003c_0080,
-        lycoris_core::GameBuild::Japan => 0x003b_fc80,
+/// The decoded RMF1 location names the field overlay step1_01 (disc file 28)
+/// keeps SLZ-compressed, built in per release.
+fn load_save_places(build: lycoris_core::GameBuild) -> io::Result<Vec<u8>> {
+    let places: &[u8] = match build {
+        lycoris_core::GameBuild::Usa => crate::embedded::SAVE_PLACES_USA,
+        lycoris_core::GameBuild::Japan => crate::embedded::SAVE_PLACES_JAPAN,
         _ => return Err(io::Error::other("Invalid game source")),
     };
-    let disk = lycoris_core::DiskIndex(28);
-    let size = source.size(disk)?;
-    if size > 16 * 1024 * 1024 {
-        return Err(io::Error::other("Save/Load field overlay exceeds bound"));
-    }
-    let raw = source.read_range(disk, 0, size)?;
-    let decoded = if matches!(raw.get(..3), Some(b"SLZ" | b"SLE")) {
-        lycoris_formats::slz::decode_chain(&raw, 16 * 1024 * 1024, 4)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| io::Error::other("Save/Load field overlay absent"))?
-    } else {
-        raw
-    };
-    let base = u32::from_le_bytes(
-        decoded
-            .get(8..12)
-            .ok_or_else(|| io::Error::other("Save/Load overlay header short"))?
-            .try_into()
-            .unwrap(),
-    );
-    let offset = location_address
-        .checked_sub(base)
-        .ok_or_else(|| io::Error::other("Save/Load location RMF outside overlay"))?
-        as usize;
-    let tail = decoded
-        .get(offset..)
-        .ok_or_else(|| io::Error::other("Save/Load location RMF absent"))?;
-    let rmf = lycoris_formats::slz::decode_chain(tail, 1024 * 1024, 1)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| io::Error::other("Save/Load location RMF empty"))?;
-    if !rmf.starts_with(b"RMF1") {
-        return Err(io::Error::other(
-            "Save/Load embedded location source is not RMF1",
-        ));
-    }
-    Ok(rmf)
+    Ok(places.to_vec())
 }
 
 fn window_attribute_seed(mode: DisplayMode) -> u32 {

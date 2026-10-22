@@ -53,5 +53,6 @@ Bitstream Vera notices in addition to the OFL, Ubuntu, and emoji MIT terms.
 
 The dependency inventory does not determine which DLLs or external programs
 will be included in a release. Any bundled DXC, Microsoft/native runtimes,
-FFmpeg build, other fonts, or separately sourced assets need their own exact
-redistribution inventory. No complete release-bundle audit is implied.
+other fonts, or separately sourced assets need their own exact
+redistribution inventory. FMV playback uses the in-tree MPEG-2 decoder and
+needs no external program. No complete release-bundle audit is implied.

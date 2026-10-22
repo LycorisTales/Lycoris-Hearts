@@ -407,10 +407,6 @@ pub fn draw(
     Ok(items.len() - before)
 }
 
-#[cfg(test)]
-#[path = "../tests/unit/warp_window_draw/tests.rs"]
-mod tests;
-
 const MAP_CAMP_CLUT_NUM: u8 = 0;
 
 /// USA DrawMapName3A6150 mode2/3 takes the hovered map's RMF packet and

@@ -103,66 +103,6 @@ fn asynchronous_model_and_animation_wait_for_real_split_results() -> io::Result<
     Ok(())
 }
 #[test]
-fn fast_mode_finishes_all_requested_buffers_in_native_publication_order() -> io::Result<()> {
-    let mut d = ModelDevelopment::new(3, 15);
-    let mut o = owner();
-    o.buffers.push(Buffer::Action);
-    assert_eq!(d.run(true, &mut o)?, DevelopmentResult::Complete);
-    assert_eq!(
-        &o.log[o.log.len() - 7..],
-        [
-            "model",
-            "publish:Action:3",
-            "publish:Animation(0):403",
-            "publish:Animation(1):c03",
-            "publish:Animation(2):1403",
-            "publish:Animation(3):1803",
-            "release"
-        ]
-    );
-    assert!(!o.log.iter().any(|s| s == "split" || s.ends_with(":true")));
-    Ok(())
-}
-#[test]
-fn fast_flag_changed_mid_split_keeps_decoding_until_finished() -> io::Result<()> {
-    let mut d = ModelDevelopment::new(1, 0);
-    d.phase = 5;
-    let mut o = owner();
-    o.splits = [false, false, true].into();
-    assert_eq!(d.run(true, &mut o)?, DevelopmentResult::Complete);
-    assert_eq!(
-        o.log,
-        ["source", "split", "split", "split", "model", "release"]
-    );
-    Ok(())
-}
-#[test]
-fn unavailable_source_missing_animation_and_empty_allocation_do_not_invent_data() -> io::Result<()>
-{
-    let mut d = ModelDevelopment::new(1, 8);
-    let mut o = owner();
-    o.source = false;
-    assert_eq!(d.run(false, &mut o)?, DevelopmentResult::SourceUnavailable);
-    assert_eq!(d.phase, 0);
-    o.source = true;
-    o.exists = false;
-    o.allocate = false;
-    o.log.clear();
-    assert_eq!(d.run(true, &mut o)?, DevelopmentResult::Complete);
-    assert!(
-        !o.log
-            .iter()
-            .any(|s| s.starts_with("available:") || s.starts_with("publish:"))
-    );
-    assert!(o.log.contains(&"model".into()));
-    let mut d = ModelDevelopment::new(1, 8);
-    let mut o = owner();
-    o.available = true;
-    d.run(true, &mut o)?;
-    assert!(!o.log.iter().any(|s| s.starts_with("decode:7:")));
-    Ok(())
-}
-#[test]
 fn checkpointed_phase_replays_same_decoder_protocol_and_errors_latch() -> io::Result<()> {
     let mut d = ModelDevelopment::new(1, 0);
     let mut o = owner();

@@ -251,7 +251,3 @@ pub(crate) fn lighting(
         })
     })
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/debug_free_camera/tests.rs"]
-mod tests;

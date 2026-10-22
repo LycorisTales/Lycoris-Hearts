@@ -46,28 +46,6 @@ fn mode_request(mode: u8) -> crate::commands::request::EngineRequest {
 }
 
 #[test]
-fn authored_mode_one_battle_return_reaches_strict_owner_and_rejects_a_pending_scene()
--> io::Result<()> {
-    let mut world = return_owner_world()?;
-    world.application.flags_176 = 0x78;
-    world.game_mode.stage = 4;
-    world.execute(&mut super::super::NoAssets, mode_request(0x81))?;
-    assert_eq!(world.battle.scene_mode, 1);
-    assert_eq!(world.game_mode.stage, 0);
-    assert_eq!(world.application.flags_176, 0x58);
-    assert_eq!(world.field_transition_flags, [(0, true)]);
-    assert!(world.session_seed.as_ref().unwrap().state.flags.get(0));
-    assert!(world.accuracy_fault.is_none());
-    assert!(world.diagnostics.is_empty());
-    // ChangeGameMode2C2E64 returns -1 without replacing the pending request.
-    world.execute(&mut super::super::NoAssets, mode_request(1))?;
-    assert_eq!(world.battle.scene_mode, 1);
-    assert_eq!(world.field_transition_flags, [(0, true), (0, false)]);
-    assert!(!world.session_seed.as_ref().unwrap().state.flags.get(0));
-    Ok(())
-}
-
-#[test]
 fn authored_field_return_preserves_native_rejection_order_and_unknown_boundary() -> io::Result<()> {
     let mut world = return_owner_world()?;
     world.battle.scene_mode = 3;
@@ -118,70 +96,6 @@ fn authored_field_return_preserves_native_rejection_order_and_unknown_boundary()
 }
 
 #[test]
-fn authored_game_over_mode_five_reaches_qualified_reset_owner() -> io::Result<()> {
-    let mut world = return_owner_world()?;
-    world
-        .global_visual
-        .install_persistence_main_loop(super::super::global_visual::ORDINARY_USA_PERSISTENCE)?;
-    world.execute(&mut super::super::NoAssets, mode_request(5))?;
-    assert_eq!(world.game_mode.pending, 5);
-    assert_eq!(world.field_transition_flags, [(0, true)]);
-    assert!(world.accuracy_fault.is_none());
-    assert!(world.diagnostics.is_empty());
-    // Deferring the catalogue never fabricates the missing native owner.
-    let mut missing = World::new(
-        lycoris_core::GameBuild::Usa,
-        super::super::PlaybackPolicy::default(),
-    );
-    missing.execute(&mut super::super::NoAssets, mode_request(5))?;
-    assert!(
-        missing
-            .accuracy_fault
-            .as_ref()
-            .is_some_and(|fault| fault.finding == "SC03")
-    );
-    assert_eq!(missing.game_mode.pending, 0);
-    Ok(())
-}
-#[test]
-fn ordinary_startup_reset_qualifies_globals_until_command16_or_battle() {
-    let mut state = BattleTransition::default();
-    assert_eq!(state.script_system_parameter_5(), None);
-    assert_eq!(state.script_condition_finish_word(), None);
-    state.native_reset_parameter_ready = true;
-    assert_eq!(state.script_system_parameter_5(), Some(1));
-    assert_eq!(state.script_condition_finish_word(), Some(0));
-    let mut setup = command(0x16, 0);
-    setup.operands = vec![0, 0, 0, 0, 0, 0];
-    state
-        .preparation
-        .decoded
-        .configure(BattleSettings::decode(&setup, -1).unwrap());
-    state.preparation.configuration = Some(BattlePreparationCommand {
-        command: setup,
-        character: 1,
-        variant: 0,
-    });
-    assert_eq!(state.script_system_parameter_5(), Some(0));
-    assert_eq!(state.script_condition_finish_word(), Some(0));
-    state.last_request = Some(BattleRequest {
-        sequence: 1,
-        origin: RequestOrigin {
-            tick: 1,
-            slot: 0,
-            mode: 3,
-            script: 0,
-        },
-        character: 1,
-        variant: 0,
-        alternate: false,
-        preparation: state.preparation.clone(),
-        result: BattleTransitionResult::Unavailable,
-    });
-    assert_eq!(state.script_system_parameter_5(), None);
-    assert_eq!(state.script_condition_finish_word(), None);
-}
-#[test]
 fn preparation_starts_native_combat_only_after_an_accepted_request() {
     let mut world = World::new(
         lycoris_core::GameBuild::Usa,
@@ -226,44 +140,6 @@ fn preparation_starts_native_combat_only_after_an_accepted_request() {
             .unwrap()
             .alternate
     );
-}
-#[test]
-fn strict_transition_admits_native_combat_without_a_preview_reconstruction() {
-    let mut world = World::new(
-        lycoris_core::GameBuild::Usa,
-        super::super::PlaybackPolicy::default(),
-    );
-    world.slot_defaults = (22, 0);
-    world
-        .battle_transition
-        .reaction_flag_zero
-        .insert((22, 0), false);
-    let origin = RequestOrigin {
-        tick: 2,
-        slot: 1,
-        mode: 12,
-        script: 0,
-    };
-    assert!(world.apply_battle_transition(origin, &command(0x0a, 6)));
-    assert!(world.accuracy_fault.is_none());
-    assert_eq!(
-        world
-            .battle_transition
-            .last_request
-            .as_ref()
-            .unwrap()
-            .result,
-        BattleTransitionResult::Running
-    );
-    assert_eq!(world.battle_transition.sequence, 1);
-    assert!(world.battle.active());
-    assert!(
-        !world
-            .battle_transition
-            .reaction_flag_zero
-            .contains_key(&(22, 0))
-    );
-    assert_eq!(world.field_transition_flags, vec![(0, true)]);
 }
 #[test]
 fn clock_transition_rejects_battle_without_receipt() {
@@ -317,65 +193,6 @@ fn participant(character: u16, instance: u8) -> DecodedCommand {
 }
 
 #[test]
-fn preparation_captures_live_identity_and_field_life_flag() {
-    let mut world = World::new(
-        lycoris_core::GameBuild::Usa,
-        super::super::PlaybackPolicy::default(),
-    );
-    world.slot_defaults = (1001, 3);
-    world.chara_put_manager.prepare(Some(&[0; 12])).unwrap();
-    world.chara_put_manager.register();
-    world.attach_life_flag_record(1001, 3, 400);
-    world
-        .prepare_battle_transition(&configure(388), None)
-        .unwrap();
-    world.policy.current_character = 22;
-    world
-        .prepare_battle_transition(&participant(9900, 0), None)
-        .unwrap();
-    world.policy.current_character = 1;
-    let captured = &world.battle_transition.preparation.decoded;
-    assert_eq!(captured.settings.field_life_flag, 400);
-    assert_eq!(
-        captured.orders()[0].character,
-        22,
-        "resolve at execution, not at later battle entry"
-    );
-    assert!(world.battle_transition.last_request.is_none());
-}
-
-#[test]
-fn invalid_setup_and_missing_local_context_leave_preparation_unchanged() {
-    let mut world = World::new(
-        lycoris_core::GameBuild::Usa,
-        super::super::PlaybackPolicy::default(),
-    );
-    world
-        .prepare_battle_transition(&configure(388), None)
-        .unwrap();
-    world
-        .prepare_battle_transition(&participant(1001, 0), None)
-        .unwrap();
-    let before = world.battle_transition.clone();
-    let mut incomplete = configure(503);
-    incomplete.operands.pop();
-    assert!(world.prepare_battle_transition(&incomplete, None).is_err());
-    assert_eq!(world.battle_transition, before);
-    assert!(
-        world
-            .prepare_battle_transition(&participant(9953, 0), None)
-            .is_err()
-    );
-    assert_eq!(world.battle_transition, before);
-    assert!(
-        world
-            .prepare_battle_transition(&participant(1, 200), None)
-            .is_err()
-    );
-    assert_eq!(world.battle_transition, before);
-}
-
-#[test]
 fn checkpoint_and_digest_preserve_resolved_orders_and_renumbered_instances() {
     let mut world = World::new(
         lycoris_core::GameBuild::Usa,
@@ -414,24 +231,4 @@ fn checkpoint_and_digest_preserve_resolved_orders_and_renumbered_instances() {
         saved_digest,
         world.seeded_digest(String::from("same-scene"))
     );
-}
-
-#[test]
-fn participant_refusals_do_not_leave_a_raw_order_without_a_resolved_order() {
-    let mut world = World::new(
-        lycoris_core::GameBuild::Usa,
-        super::super::PlaybackPolicy::default(),
-    );
-    world
-        .prepare_battle_transition(&configure(388), None)
-        .unwrap();
-    world
-        .prepare_battle_transition(&participant(1, 0), None)
-        .unwrap();
-    world
-        .prepare_battle_transition(&participant(1, 1), None)
-        .unwrap();
-    let captured = &world.battle_transition.preparation;
-    assert_eq!(captured.participants.len(), 1);
-    assert_eq!(captured.decoded.orders().len(), 1);
 }

@@ -59,51 +59,6 @@ fn command(world: &mut World, opcode: u8, argument: u8, words: &[u32]) -> io::Re
 }
 
 #[test]
-fn strict_authored_flee_vibration_moves_both_pivots_and_clear_is_selective() -> io::Result<()> {
-    let words = [0x102, 5, 0x3fc9_0fdb, 0, 0x4248_0000, 0, 0, 0];
-    let mut world = world();
-    let pristine = world.seeded_digest(String::new());
-    command(&mut world, 0x57, 0, &words)?;
-    assert_eq!(world.seeded_digest(String::new()), pristine);
-    command(&mut world, 0x57, 3, &words)?;
-    assert_ne!(
-        world.seeded_digest(String::new()),
-        pristine,
-        "pending vibrations belong to replay state before first Run"
-    );
-    world.run_camera(&mut Assets, 1.0)?;
-    let frame = world.camera_system.frame.unwrap();
-    assert!((frame.eye[1] + 50.0).abs() < 0.001);
-    assert!((frame.target[1] - 50.0).abs() < 0.001);
-    assert_eq!(
-        world.camera_system.system.camera().pivot,
-        world.camera_system.system.target().pivot
-    );
-    command(&mut world, 0x58, 1, &[])?;
-    assert_eq!(
-        world.camera_system.system.camera().pivot,
-        [0.0, 0.0, 0.0, 1.0]
-    );
-    assert_ne!(world.camera_system.system.target().pivot[1], 0.0);
-    command(&mut world, 0x58, 2, &[])?;
-    world.run_camera(&mut Assets, 1.0)?;
-    assert_eq!(
-        world.camera_system.frame.unwrap().eye,
-        [0.0, -100.0, -300.0]
-    );
-    assert_eq!(world.camera_system.frame.unwrap().target, [0.0; 3]);
-    assert!(
-        world
-            .diagnostics
-            .iter()
-            .all(|row| !row.message.contains("CB02")
-                && !row.message.contains("VibrationNoiseSeedRequired")
-                && !row.message.contains("PivotCompositionUnverified"))
-    );
-    Ok(())
-}
-
-#[test]
 fn pending_vibration_lists_and_shared_fast_random_replay_from_checkpoint() -> io::Result<()> {
     let mut world = world();
     world

@@ -159,8 +159,8 @@ impl World {
     /// same rows (battle_field_return).
     fn load_always_data(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         self.initialize_ground_water_resources(assets)?;
-        // The resident table comes with the USA-qualified combat source.
-        if self.build != GameBuild::Usa || !assets.character_file_source_owned() {
+        // The resident table comes with the combat source.
+        if !assets.character_file_source_owned() {
             return Ok(());
         }
         let Some(tables) = assets.prepare_battle_tables()? else {

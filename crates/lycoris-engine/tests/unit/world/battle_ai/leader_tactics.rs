@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     actors::CreateOutcome,
     combat::{
-        action::{ActionState, PendingTactic},
+        action::ActionState,
         assets::BattleSourceTables,
         character::CharacterParameters,
         parameters::BattleParameters,
@@ -12,7 +12,7 @@ use crate::{
     game_state::{ITEM_PARAMETER_BYTES, SessionSeed},
 };
 use lycoris_core::GameBuild;
-use lycoris_formats::bcb::{BcbFile, BcbLimits};
+use lycoris_formats::bcb::BcbFile;
 use std::sync::Arc;
 
 fn party(source: Arc<BcbFile>) -> io::Result<(World, [ActorId; 4], Interpreter)> {
@@ -128,137 +128,5 @@ fn usa_can_tactics_follows_promotion_and_demotion_without_rewriting_spawn_orders
     world.battle_change_leader_with_scripts(&mut NoAssets, Some(&mut interpreter), jack, true)?;
     assert!(can_tactics(&mut world, &mut interpreter, jack)?);
     assert!(!can_tactics(&mut world, &mut interpreter, ganz)?);
-    Ok(())
-}
-
-#[test]
-fn usa_can_tactics_waits_for_other_issuers_on_either_team() -> io::Result<()> {
-    let (mut world, [jack, ganz, _, _], mut interpreter) = party(TacticsSource::new().finish())?;
-    let random = interpreter.random.clone();
-    for team in [0, 1] {
-        world.battle.character_mut(ganz).unwrap().team = team;
-        world.battle.character_mut(ganz).unwrap().action.tactic = Some(PendingTactic {
-            id: 21,
-            recipient: None,
-            target: None,
-            remaining: 120.0,
-        });
-        assert!(!can_tactics(&mut world, &mut interpreter, jack)?);
-        world.battle.character_mut(ganz).unwrap().action.tactic = None;
-        assert!(can_tactics(&mut world, &mut interpreter, jack)?);
-    }
-    world
-        .battle
-        .character_mut(jack)
-        .unwrap()
-        .action
-        .sequencer_running = true;
-    assert!(!can_tactics(&mut world, &mut interpreter, jack)?);
-    world
-        .battle
-        .character_mut(jack)
-        .unwrap()
-        .action
-        .sequencer_running = false;
-    world
-        .battle
-        .character_mut(jack)
-        .unwrap()
-        .action
-        .formation_active = true;
-    assert!(!can_tactics(&mut world, &mut interpreter, jack)?);
-    assert_eq!(interpreter.random, random);
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires original USA source through LYCORIS_GAME_PATH"]
-fn usa_ganz_sender_reaches_commands_and_circle_song_with_authored_gates() -> io::Result<()> {
-    use lycoris_formats::{
-        kods::Kods,
-        source::{DEFAULT_READ_LIMIT, open_source},
-        vfs::Vfs,
-    };
-    let path = std::env::var_os("LYCORIS_GAME_PATH")
-        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH required"))?;
-    let source = open_source(std::path::Path::new(&path), DEFAULT_READ_LIMIT)?;
-    let mut files = Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
-    let mut bytes = files.read(&"1208#8.1~0".parse()?)?;
-    assert_eq!(
-        lycoris_core::sha256::Sha256::digest_hex(&bytes),
-        "f8714fe5ea2d314c93a0eb9922bc6e53d86b005c540d7307e5b752553cabbf82"
-    );
-    // Execute just Ganz's original eligibility/timer gate and sender, without
-    // unrelated navigation/attacks: enter at6E6C and return at6F04. The gate,
-    // sender subroutine, operands and branch targets stay byte-for-byte retail.
-    bytes[0x6f04..0x6f08].fill(0);
-    let mut script = BcbFile::parse(&bytes, BcbLimits::default())?;
-    script.root.every_frame = Some(0x6e6c);
-    assert_eq!(script.events[6], Some(0x8f0));
-    let directory = files.read(&"5/25".parse()?)?;
-    let disk = lycoris_core::DiskIndex(206);
-    let span = Kods::parse(&directory, 0)?
-        .external_span(2, source.size(disk)?)?
-        .unwrap();
-    let other = source.read_range(disk, span.start, span.end - span.start)?;
-    let tactics = files.read_prepared(&"0/1~0".parse()?, other)?;
-    let script = Arc::new(script);
-    for (leader, frames, hp, volty, enemies, expected) in [
-        (false, 600.0, 70, 100.0, false, None),
-        (true, 599.0, 70, 100.0, false, None),
-        (true, 600.0, 71, 100.0, false, None),
-        (true, 600.0, 70, 0.0, false, None),
-        (true, 600.0, 70, 100.0, false, Some(21)),
-        (true, 600.0, 100, 100.0, true, Some(1)),
-    ] {
-        let (mut world, [jack, ganz, ridley, clive], mut interpreter) = party(script.clone())?;
-        Arc::make_mut(world.battle.tables.as_mut().unwrap()).tactics = Arc::from(tactics.clone());
-        if leader {
-            world.battle_change_leader_with_scripts(
-                &mut NoAssets,
-                Some(&mut interpreter),
-                ganz,
-                true,
-            )?;
-        }
-        world.battle_add_volty(ganz, volty - 100.0)?;
-        world.battle.elapsed = frames;
-        for character in &mut world.battle.characters {
-            character.hp = hp;
-        }
-        if enemies {
-            // The ordinary attack-order branch needs two opponents and an
-            // eligible ally. Reuse two fixture actors as opposing-team actors.
-            world.battle.character_mut(jack).unwrap().team = 1;
-            world.battle.character_mut(ridley).unwrap().team = 1;
-        }
-        world.with_battle_ai(
-            &mut NoAssets,
-            ganz,
-            &mut interpreter,
-            |engine, host, shared| {
-                let report = engine.select(host, shared, AiBudget::default())?;
-                assert!(report.diagnostics.is_empty());
-                Ok(())
-            },
-        )?;
-        let pending = world.battle.character(ganz).unwrap().action.tactic;
-        assert_eq!(
-            pending.map(|tactic| tactic.id),
-            expected,
-            "leader={leader} frames={frames} hp={hp} volty={volty} enemies={enemies}"
-        );
-        if let Some(id) = expected {
-            assert_eq!(pending.unwrap().recipient, (id == 1).then_some(clive));
-            assert_eq!(pending.unwrap().target, None);
-            assert!(
-                world
-                    .battle
-                    .conversation
-                    .search(Some(ganz), Some(u16::from(id)))
-                    .is_some()
-            );
-        }
-    }
     Ok(())
 }

@@ -1,18 +1,8 @@
 use super::{
-    Args, AudioPresentPacer, BackendRequest, PacingPhase, RedrawAdmission,
-    configured_picture_policy, finish, paced_redraw_admission, play_request,
+    Args, AudioPresentPacer, PacingPhase, RedrawAdmission, paced_redraw_admission,
     presentation_work_state, request_redraw_from_event, retry_picture_before_acquire,
-    simulation_worker::SimulationStatus,
 };
 use clap::Parser;
-
-#[test]
-fn cutscene_picture_policy_defaults_and_control_overrides() {
-    assert_eq!(configured_picture_policy("policy", None), Ok(true));
-    assert_eq!(configured_picture_policy("policy", Some("1")), Ok(true));
-    assert_eq!(configured_picture_policy("policy", Some("0")), Ok(false));
-    assert!(configured_picture_policy("policy", Some("2")).is_err());
-}
 
 #[test]
 fn an_empty_preacquire_retries_without_a_surface_slot_only_for_picture_work() {
@@ -264,142 +254,20 @@ fn paused_step_and_completed_drain_poll_until_their_picture_is_painted() {
 }
 
 #[test]
-fn backend_cli_defaults_to_auto_and_named_requests_remain_exact() -> Result<(), clap::Error> {
-    let automatic = Args::try_parse_from(["lycoris-viewer"])?;
-    assert_eq!(automatic.backend, BackendRequest::Auto);
-    assert!(automatic.console_frames.is_none());
-
-    let vulkan = Args::try_parse_from(["lycoris-viewer", "--backend", "vulkan"])?;
-    assert_eq!(vulkan.backend, BackendRequest::Vulkan);
-
-    let dx12 = Args::try_parse_from(["lycoris-viewer", "--backend", "dx12"])?;
-    assert_eq!(dx12.backend, BackendRequest::Dx12);
-    Ok(())
-}
-
-#[test]
-fn static_palette_diagnostic_requires_a_model_session() -> Result<(), clap::Error> {
-    let args = Args::try_parse_from([
-        "lycoris-viewer",
-        "--game-path",
-        "source",
-        "--model",
-        "1696#0.1/1~0",
-        "--model-session",
-        "--model-static-palette",
-    ])?;
-    assert!(args.model_static_palette);
+fn movie_cli_needs_no_decoder_and_has_no_decoder_option() -> Result<(), clap::Error> {
+    let args = Args::try_parse_from(["lycoris-viewer", "--game-path", "source", "--movie", "7"])?;
+    assert_eq!(args.movie, Some(7));
     assert!(
         Args::try_parse_from([
             "lycoris-viewer",
             "--game-path",
             "source",
-            "--model",
-            "1696#0.1/1~0",
-            "--model-static-palette",
+            "--movie",
+            "7",
+            "--movie-decoder",
+            "decoder.exe",
         ])
         .is_err()
     );
     Ok(())
-}
-
-#[test]
-fn movie_cli_uses_path_ffmpeg_without_requiring_an_override() -> Result<(), clap::Error> {
-    let args = Args::try_parse_from(["lycoris-viewer", "--game-path", "source", "--movie", "7"])?;
-    assert_eq!(args.movie, Some(7));
-    assert_eq!(args.movie_decoder, None);
-    Ok(())
-}
-
-#[test]
-fn window_capture_cli_is_bounded_ordered_and_builds_one_hold_schedule()
--> Result<(), Box<dyn std::error::Error>> {
-    let args = Args::try_parse_from([
-        "lycoris-viewer",
-        "--game-path",
-        "source",
-        "--play",
-        "500/1",
-        "--ticks",
-        "5660",
-        "--play-gui",
-        "--play-audio",
-        "off",
-        "--play-window-capture-ticks",
-        "5517,5520,5600,5660",
-        "--play-window-capture-dir",
-        "captures",
-    ])?;
-    let (request, _) = play_request(&args, "500/1").map_err(std::io::Error::other)?;
-    assert_eq!(request.window_capture_holds, [5517, 5520, 5600, 5660]);
-    assert_eq!(request.window_capture_fast_forward_lead, Some(30));
-    assert_eq!(request.fast_forward, None);
-
-    let unordered = Args::try_parse_from([
-        "lycoris-viewer",
-        "--game-path",
-        "source",
-        "--play",
-        "500/1",
-        "--ticks",
-        "5660",
-        "--play-gui",
-        "--play-audio",
-        "off",
-        "--play-window-capture-ticks",
-        "5520,5517",
-        "--play-window-capture-dir",
-        "captures",
-    ])?;
-    assert!(play_request(&unordered, "500/1").is_err());
-    Ok(())
-}
-
-#[test]
-fn final_report_retains_playback_rows_but_uses_live_cache_ownership() {
-    let cache = lycoris_engine::world::ParsedClipCacheStats {
-        retained_bytes: 128,
-        clips: 1,
-        fallbacks: 0,
-        allocation_refusals: 0,
-        budget_bytes: 1024,
-    };
-    let particle_cache = lycoris_engine::world::ParticleCacheStats {
-        maps: 1,
-        active_bytes: 256,
-        evictable_bytes: 128,
-    };
-    let latched = SimulationStatus {
-        particle_cache: Some(particle_cache),
-        runs_executed: 300,
-        parsed_clip_cache: Some(cache),
-        ..SimulationStatus::default()
-    };
-    let larger = lycoris_engine::world::ParsedClipCacheStats {
-        retained_bytes: 256,
-        clips: 2,
-        ..cache
-    };
-    for (live_cache, live_particles) in [
-        (
-            Some(larger),
-            Some(lycoris_engine::world::ParticleCacheStats {
-                active_bytes: 0,
-                evictable_bytes: 384,
-                ..particle_cache
-            }),
-        ),
-        (None, None),
-    ] {
-        let live = SimulationStatus {
-            runs_executed: 180,
-            parsed_clip_cache: live_cache,
-            particle_cache: live_particles,
-            ..SimulationStatus::default()
-        };
-        let report = finish(Some(latched.clone()), live);
-        assert_eq!(report.runs_executed, 300);
-        assert_eq!(report.parsed_clip_cache, live_cache);
-        assert_eq!(report.particle_cache, live_particles);
-    }
 }

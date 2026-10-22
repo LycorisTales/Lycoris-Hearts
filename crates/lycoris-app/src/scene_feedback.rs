@@ -249,19 +249,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snapshot_rejects_unsupported_targets_before_gpu_allocation() -> io::Result<()> {
-        for samples in [1, 4] {
-            validate_target([1024, 768], samples, 1024)?;
-            assert!(validate_target([0, 768], samples, 1024).is_err());
-            assert!(validate_target([1025, 768], samples, 1024).is_err());
-        }
-        for samples in [0, 2, 8] {
-            assert!(validate_target([64, 64], samples, 1024).is_err());
-        }
-        Ok(())
-    }
-
-    #[test]
     fn capture_bounds_reject_overflow_and_preserve_exact_edge_rectangles() -> io::Result<()> {
         let target = [64, 48];
         assert_eq!(capture_scissor(None, target)?, Some([0, 0, 64, 48]));

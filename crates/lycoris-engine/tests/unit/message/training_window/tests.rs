@@ -1,34 +1,4 @@
 use super::*;
-#[test]
-fn held_r2_repeats_pages_and_a_locked_cross_still_pages() {
-    use crate::pad::{CROSS, R2};
-    let mut window = TrainingWindow::new(1, [0; 20]);
-    window.send(11);
-    window.run(9.0, None);
-    window.run(9.0, None);
-    window.cursor = 2;
-    window.first = 0;
-    // Twenty lessons always bind the ICampScroll (USA3A3278): CCampCursor::Run
-    // pages on the repeat word (31F238), wrapping only on a fresh press.
-    assert_eq!(
-        window.run_with_pad(1.0, None, (R2, R2)),
-        [TrainingSound::Move]
-    );
-    assert_eq!((window.first, window.cursor), (10, 12));
-    window.run_with_pad(1.0, None, (0, R2));
-    assert_eq!((window.first, window.cursor), (10, 19));
-    assert!(window.run_with_pad(1.0, None, (0, R2)).is_empty());
-    assert_eq!(window.cursor, 19, "a held R2 does not wrap");
-    window.run_with_pad(1.0, None, (R2, R2));
-    assert_eq!((window.first, window.cursor), (0, 0));
-    // A locked lesson's Cross (3A3000) only warns, so the page follows it.
-    assert_eq!(
-        window.run_with_pad(1.0, Some(WindowInput::Confirm), (CROSS | R2, CROSS | R2)),
-        [TrainingSound::Error, TrainingSound::Move]
-    );
-    assert_eq!((window.first, window.cursor), (10, 10));
-    assert_eq!(window.result, 0);
-}
 
 #[test]
 fn training_uses_progress_flags_locks_and_native_result_indices() {

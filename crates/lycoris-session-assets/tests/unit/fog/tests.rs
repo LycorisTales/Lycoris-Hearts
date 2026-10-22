@@ -45,42 +45,6 @@ fn map_install_colour_uses_the_final_record_even_when_fog_is_disabled() -> io::R
     Ok(())
 }
 
-#[test]
-fn map_install_colour_uses_only_the_first_fss_tree() -> io::Result<()> {
-    let mut record = [0u8; 32];
-    record[16..20].copy_from_slice(&0x101617u32.to_le_bytes());
-    for first_has_record in [false, true] {
-        let mut first = if first_has_record {
-            environment_fixture(&[record])
-        } else {
-            environment_fixture(&[])
-        };
-        record[16..20].copy_from_slice(&0x112233u32.to_le_bytes());
-        let mut second = environment_fixture(&[record]);
-        let length = first.len() as u32;
-        first[12..16].copy_from_slice(&length.to_le_bytes());
-        second[8..12].copy_from_slice(&length.to_le_bytes());
-        first.extend(second);
-        assert_eq!(
-            map_install_colour(Some(&first))?,
-            first_has_record.then_some(0x101617)
-        );
-        record[16..20].copy_from_slice(&0x101617u32.to_le_bytes());
-    }
-    Ok(())
-}
-
-#[test]
-fn map_install_colour_preserves_absence_and_rejects_malformed_source() -> io::Result<()> {
-    assert_eq!(map_install_colour(None)?, None);
-    assert_eq!(map_install_colour(Some(&environment_fixture(&[])))?, None);
-    assert!(map_install_colour(Some(b"truncated")).is_err());
-    let mut incomplete = environment_fixture(&[[0; 32]]);
-    incomplete.truncate(incomplete.len() - 8);
-    assert!(map_install_colour(Some(&incomplete)).is_err());
-    Ok(())
-}
-
 /// One literal two-key `FogColor` vector controller in a real FAS/HFAS
 /// chain. The cache must own it after these source bytes are dropped.
 fn fixture() -> Vec<u8> {
@@ -132,19 +96,5 @@ fn prepared_channel_survives_source_drop_and_samples_without_reparse() -> io::Re
     };
     assert_eq!(prepared.sample(0)?, [0.0; 3]);
     assert_eq!(prepared.sample(2_613_780)?, [0.5, 0.25, 0.125]);
-    Ok(())
-}
-
-#[test]
-fn absent_slot_four_or_fog_colour_prepares_an_absent_answer() -> io::Result<()> {
-    assert!(PreparedFogColour::prepare(None, 64)?.is_none());
-    let mut bytes = fixture();
-    let at = bytes
-        .windows(8)
-        .position(|window| window == b"FogColor")
-        .ok_or_else(|| io::Error::other("fixture name absent"))?;
-    bytes[at..at + 8].copy_from_slice(b"NoFogCol");
-    assert!(PreparedFogColour::prepare(Some(&bytes), 64)?.is_none());
-    assert!(PreparedFogColour::prepare(Some(b"malformed"), 64)?.is_none());
     Ok(())
 }

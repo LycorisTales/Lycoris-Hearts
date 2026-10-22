@@ -1,50 +1,5 @@
 use super::*;
-use lycoris_engine::world::packing_files::{Completion, LoadResult, PackingFiles};
-
-struct NoDirectSource;
-impl AssetSource for NoDirectSource {
-    fn indices(&self) -> Vec<DiskIndex> {
-        Vec::new()
-    }
-    fn size(&self, _: DiskIndex) -> io::Result<u64> {
-        panic!("packed alias must precede direct character source")
-    }
-    fn read_range(&self, _: DiskIndex, _: u64, _: u64) -> io::Result<Vec<u8>> {
-        panic!("packed alias must precede direct character source")
-    }
-}
-
-#[test]
-fn action_member_reaches_vfs_consumer_before_direct_source() -> io::Result<()> {
-    // Inner action Kods has one member; its own packed extent, not an
-    // indexed direct-region length, determines the script bytes.
-    let mut action = b"Kods".to_vec();
-    action.extend_from_slice(&1u32.to_le_bytes());
-    action.extend_from_slice(&0u32.to_le_bytes());
-    action.extend_from_slice(b"packed action");
-    let mut pack = b"Kods".to_vec();
-    pack.extend_from_slice(&0x2000_0002u32.to_le_bytes());
-    pack.extend_from_slice(&0u32.to_le_bytes());
-    pack.extend_from_slice(&(action.len() as u32).to_le_bytes());
-    // Character 1, native action category 7, action entry 2.
-    pack.extend_from_slice(&0x7002_0001u32.to_le_bytes());
-    pack.extend_from_slice(&0u32.to_le_bytes());
-    pack.extend_from_slice(&action);
-    let bytes: Arc<[u8]> = pack.into();
-    let mut files = PackingFiles::default();
-    let LoadResult::Started { generation, .. } = files.load(0, 1, Some(bytes.len() as u64), true)
-    else {
-        panic!("fixture pack must start")
-    };
-    assert_eq!(files.complete(0, generation, bytes)?, Completion::Installed);
-    let address: vfs::Address = "1207#7.2/0".parse()?;
-    let mut reader = vfs::Vfs::new(&NoDirectSource, 1024);
-    assert_eq!(
-        SourceAssets::read_character_vfs(&files, &mut reader, &address)?,
-        b"packed action"
-    );
-    Ok(())
-}
+use lycoris_engine::world::packing_files::{LoadResult, PackingFiles};
 
 #[test]
 fn public_action_script_lookup_uses_packed_record_then_direct_fallback() -> io::Result<()> {

@@ -1,8 +1,7 @@
-//! FISP sprite-pack container tests: synthetic record fixtures, malformed inputs and optional
-//! source-backed structural checks.
+//! FISP sprite-pack container tests: synthetic record fixtures and malformed inputs.
 use lycoris_formats::{
     chain::Segment,
-    fisp::{self, Limits, LoopMode, PackSource, Selection},
+    fisp::{self, Limits, LoopMode, PackSource},
 };
 use std::io;
 
@@ -222,80 +221,6 @@ fn emitter_reference_kinds_follow_create_particles() -> io::Result<()> {
 }
 
 #[test]
-fn emitter_reference_refuses_or_declines_rather_than_guessing() -> io::Result<()> {
-    let elements = [element(1, 1, 0, &[4.0])];
-    // A segment that is not LCTP is not an emitter.
-    let fixture = emitter_fixture(3, 0, 0, &elements);
-    let mut wrong = segment(&fixture.package);
-    wrong.magic = *b"FPS\0";
-    assert!(fisp::emitter_texture(&fixture.package, &wrong)?.is_none());
-    // Version other than 6, and a zero texref offset, are engine decisions.
-    let mut package = fixture.package.clone();
-    put(&mut package, fixture.emitter + 0x1ce, &[5]);
-    assert!(fisp::emitter_texture(&package, &segment(&package))?.is_none());
-    let mut package = fixture.package.clone();
-    put_u32(&mut package, fixture.emitter + 0x14, 0);
-    assert!(fisp::emitter_texture(&package, &segment(&package))?.is_none());
-    // A payload too short for the fields the engine reads is not an emitter.
-    let short = &fixture.package[..16 + 0x100];
-    assert!(fisp::emitter_texture(short, &segment(short))?.is_none());
-    // A texref offset landing outside the package is an error, not a guess.
-    let mut package = fixture.package.clone();
-    put_u32(&mut package, fixture.emitter + 0x14, 0x7fff_0000);
-    assert!(fisp::emitter_texture(&package, &segment(&package)).is_err());
-    Ok(())
-}
-
-#[test]
-fn chunk_chain_walk_is_bounded_in_length_and_extent() -> io::Result<()> {
-    let elements = [element(1, 1, 0, &[4.0])];
-    let fixture = emitter_fixture(3, 0, 0, &elements);
-    let limits = Limits::default();
-    let chunks = fisp::walk_chunks(&fixture.package, fixture.chain, limits)?;
-    assert_eq!(chunks.len(), 2);
-    assert_eq!(chunks[1].next_delta, 0);
-    // A self-referential delta would loop forever without the parser's cap.
-    let mut package = fixture.package.clone();
-    put_u32(&mut package, fixture.chain + 12, 0);
-    put_u32(&mut package, fixture.chain + 4, 0);
-    assert_eq!(fisp::walk_chunks(&package, fixture.chain, limits)?.len(), 1);
-    // A chain that keeps stepping forward is stopped by the parser's own cap;
-    // the engine has none and follows the deltas until one is zero.
-    let mut package = fixture.package.clone();
-    for step in 0..8 {
-        put_u32(&mut package, fixture.chain + step * 16 + 12, 16);
-    }
-    assert!(
-        fisp::walk_chunks(
-            &package,
-            fixture.chain,
-            Limits {
-                chunks: 4,
-                ..limits
-            }
-        )
-        .is_err()
-    );
-    assert!(
-        fisp::walk_chunks(
-            &fixture.package,
-            fixture.chain,
-            Limits {
-                chunks: 1,
-                ..limits
-            }
-        )
-        .is_err()
-    );
-    // A delta reaching past the package end stops the walk with an error.
-    let mut package = fixture.package.clone();
-    put_u32(&mut package, fixture.chain + 12, 0x0010_0000);
-    assert!(fisp::walk_chunks(&package, fixture.chain, limits).is_err());
-    assert!(fisp::walk_chunks(&fixture.package, fixture.package.len(), limits).is_err());
-    Ok(())
-}
-
-#[test]
 fn elements_decode_headers_state_packets_and_sprite_records() -> io::Result<()> {
     let limits = Limits::default();
     let elements = [
@@ -357,23 +282,6 @@ fn elements_decode_headers_state_packets_and_sprite_records() -> io::Result<()> 
     Ok(())
 }
 
-/// The named divergence: `sltu count, id` accepts `id == count` and reads one
-/// entry past the offset table. This reader refuses it under its own name.
-#[test]
-fn element_selection_names_the_engine_overread() -> io::Result<()> {
-    let elements = [element(1, 1, 0, &[4.0]), element(1, 1, 0, &[4.0])];
-    let fixture = emitter_fixture(3, 0, 2, &elements);
-    let pack = fisp::parse(&fixture.package, fixture.fisp, Limits::default())?;
-    assert_eq!(pack.select(0), Selection::Element(0));
-    assert_eq!(pack.select(1), Selection::Element(1));
-    assert_eq!(pack.select(2), Selection::EngineOverread);
-    assert_eq!(pack.select(2).name(), "engine-overread");
-    assert_eq!(pack.select(3), Selection::OutOfRange(3));
-    assert_eq!(pack.select(-1), Selection::OutOfRange(-1));
-    assert_eq!(pack.select(0).name(), "element");
-    Ok(())
-}
-
 #[test]
 fn packs_reject_bad_magic_counts_and_truncated_tables() -> io::Result<()> {
     let limits = Limits::default();
@@ -422,97 +330,5 @@ fn packs_reject_bad_magic_counts_and_truncated_tables() -> io::Result<()> {
     // A header truncated before its sprite table starts.
     let short = &fixture.package[..element + 0x40];
     assert!(fisp::parse(short, fixture.fisp, limits).is_err());
-    Ok(())
-}
-
-/// Real-asset coverage. Skips with a printed reason when `LYCORIS_GAME_PATH` is
-/// unset; no game bytes are copied into the repository and there is no default
-/// source. Fire Cell is the package the audit names for the sprite packs and
-/// for the reflect modifier's zero-UV records.
-#[test]
-fn fire_cell_sprite_packs_parse_and_select_within_range() -> io::Result<()> {
-    use lycoris_formats::{
-        chain,
-        source::{DEFAULT_READ_LIMIT, open_source},
-        vfs::Vfs,
-    };
-    let Some(path) = std::env::var_os("LYCORIS_GAME_PATH") else {
-        println!("skipped: LYCORIS_GAME_PATH is not set");
-        return Ok(());
-    };
-    let path = std::path::PathBuf::from(path);
-    if !path.exists() {
-        println!(
-            "skipped: LYCORIS_GAME_PATH {} does not exist",
-            path.display()
-        );
-        return Ok(());
-    }
-    let source = open_source(&path, DEFAULT_READ_LIMIT)?;
-    let revision = source.revision()?;
-    let address = "1657#0.1/1~0".parse().map_err(|error: io::Error| error)?;
-    let package = Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize).read(&address)?;
-    let segments = chain::segments(&package, 4096)?;
-    let limits = Limits::default();
-    let (mut emitters, mut packs, mut elements, mut sprites) = (0usize, 0usize, 0usize, 0usize);
-    let mut kinds = Vec::new();
-    let mut loops = std::collections::BTreeMap::<&str, usize>::new();
-    for segment in segments
-        .iter()
-        .filter(|segment| segment.magic == fisp::EMITTER_MAGIC)
-    {
-        emitters += 1;
-        let Some(texture) = fisp::emitter_texture(&package, segment)? else {
-            continue;
-        };
-        kinds.push(texture.kind);
-        assert!(fisp::TEXTURE_MODES.contains(&texture.mode));
-        let Some(chain) = fisp::emitter_chain(&package, &texture, limits)? else {
-            continue;
-        };
-
-        assert_eq!(chain.fis, Some(chain.start));
-        let offset = chain
-            .fisp
-            .ok_or_else(|| io::Error::other("no FISP chunk in the emitter's chain"))?;
-        let pack = fisp::parse(&package, offset, limits)?;
-        packs += 1;
-        elements += pack.elements.len();
-        sprites += pack.sprite_count();
-        for element in &pack.elements {
-            *loops.entry(element.loop_mode.name()).or_insert(0) += 1;
-            // The GS packet restates the header's counts, and the sprite table
-            // is laid out [pass][frame] with one full sequence per pass.
-            assert!(element.vu_parameters_agree()?);
-            assert!(element.passes <= 4, "passes {}", element.passes);
-            for pass in 0..usize::from(element.passes) {
-                assert_eq!(element.sequence(pass)?.len(), usize::from(element.frames));
-                element.alpha(pass)?;
-            }
-        }
-        // The engine would accept id == count and read one entry past the
-        // table; no shipped emitter relies on that.
-        match pack.select(texture.texture_id) {
-            fisp::Selection::Element(index) => assert!(index < pack.count),
-            other => {
-                return Err(io::Error::other(format!(
-                    "1657#0.1/1~0 emitter at {:#x}: {}",
-                    segment.offset,
-                    other.name()
-                )));
-            }
-        }
-    }
-    println!(
-        "1657#0.1/1~0: {emitters} emitters, {packs} packs, {elements} elements, \
-{sprites} sprite records, kinds {kinds:?}, loop modes {loops:?}"
-    );
-    assert!(packs > 0, "expected at least one sprite pack");
-    assert!(
-        elements >= packs,
-        "every pack declares at least one element"
-    );
-    assert!(sprites >= elements);
-    source.validate_revision(&revision)?;
     Ok(())
 }

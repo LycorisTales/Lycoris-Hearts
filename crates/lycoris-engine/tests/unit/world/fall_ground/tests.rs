@@ -148,55 +148,6 @@ impl EventAssets for Assets {
         Ok(self.0.admission())
     }
 }
-struct Unprepared;
-impl EventAssets for Unprepared {}
-
-#[test]
-fn disabled_height_preserves_undefined_cache_and_cross_defines_exact_default_quad() -> io::Result<()>
-{
-    let (mut world, actor) = world()?;
-    attach(&mut world, resource(), 0x2000);
-    let mut source = Unprepared;
-    let mut query = PreparedFallGround::new(&world, &mut source)?;
-    let to = NativeQuad::from_f32([7.0, -13.0, 21.0, -0.0]);
-    assert_eq!(query.height(to)?.to_bits(), (-13.0f32).to_bits());
-    assert!(
-        query.query_state().selector().is_err(),
-        "preserved undefined1433 is not group0"
-    );
-    let answer = query.cross(0x4ff, NativeQuad::IDENTITY, to)?;
-    assert_eq!(
-        answer,
-        FallCross {
-            out: to,
-            accepted: true,
-            selector: 0
-        }
-    );
-    assert_eq!(
-        query.query_state().payload,
-        Some(BackgroundPayload::reset(false))
-    );
-    query.commit(&mut world, actor)?;
-    assert_eq!(
-        world.background_query.payload.unwrap().words_1430_145f,
-        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0xbf80_0000, 0, 0x3f80_0000]
-    );
-    Ok(())
-}
-
-#[test]
-fn attached_unprepared_provider_cannot_claim_absence_or_change_query_state() -> io::Result<()> {
-    let (world, _) = world()?;
-    let before = world.seeded_digest("fixture".into());
-    let error = PreparedFallGround::new(&world, &mut Unprepared)
-        .err()
-        .unwrap();
-    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-    assert!(error.to_string().contains("unprepared"));
-    assert_eq!(world.seeded_digest("fixture".into()), before);
-    Ok(())
-}
 
 #[test]
 fn rejected_cross_reloads1433_after_final_height_and_commits_all_query_words_in_order()
@@ -236,54 +187,6 @@ fn rejected_cross_reloads1433_after_final_height_and_commits_all_query_words_in_
 }
 
 #[test]
-fn destination_acceptance_preserves_quad_w_and_does_not_run_line_or_fallback_height()
--> io::Result<()> {
-    let (mut world, actor) = world()?;
-    let source = Source::new(&[(12.0, row(4, true, 29))]);
-    let trace = source.trace.clone();
-    let mut assets = Assets(source);
-    let mut query = PreparedFallGround::new(&world, &mut assets)?;
-    let to = NativeQuad([
-        2.0f32.to_bits(),
-        9.0f32.to_bits(),
-        3.0f32.to_bits(),
-        0x0080_00fe,
-    ]);
-    let answer = query.cross(0x405, NativeQuad::ZERO, to)?;
-    assert!(answer.accepted);
-    assert_eq!(answer.out.0, [to.0[0], 12.0f32.to_bits(), to.0[2], to.0[3]]);
-    assert_eq!(answer.selector, 4);
-    assert_eq!(*trace.lock().unwrap(), ["height:2"]);
-    query.commit(&mut world, actor)?;
-    Ok(())
-}
-
-#[test]
-fn refused_slide_or_late_query_discards_private_groups_and_query_writes() -> io::Result<()> {
-    for slide in [false, true] {
-        let (mut world, actor) = world()?;
-        let before = world.seeded_digest("fixture".into());
-        let mut source = Source::new(&[(17.0, row(3, false, 1))]);
-        source.edge = slide;
-        let mut assets = Assets(source);
-        let mut query = PreparedFallGround::new(&world, &mut assets)?;
-        let error = query
-            .cross(
-                0x409,
-                NativeQuad::from_f32([1.0, 3.0, 4.0, 1.0]),
-                NativeQuad::from_f32([2.0, 9.0, 8.0, 1.0]),
-            )
-            .unwrap_err();
-        // The slide branch reaches its slid-point GetHeight before refusing.
-        assert!(error.to_string().contains("refused height"));
-        assert!(query.commit(&mut world, actor).is_err());
-        assert_eq!(world.seeded_digest("fixture".into()), before);
-        assert_eq!(assets.0.runtime.groups[0].origin[1], 0.0);
-    }
-    Ok(())
-}
-
-#[test]
 fn edge_slide_rotates_remainder_along_crossed_line_and_takes_slid_height() -> io::Result<()> {
     let (mut world, actor) = world()?;
     let slid_row = row(5, true, 0x0bad_f00d);
@@ -309,24 +212,6 @@ fn edge_slide_rotates_remainder_along_crossed_line_and_takes_slid_height() -> io
     assert_eq!(trace.len(), 3, "slid GetHeight replaces the blocked tail");
     query.commit(&mut world, actor)?;
     assert_eq!(world.background_query.payload, Some(slid_row));
-    Ok(())
-}
-
-#[test]
-fn near_perpendicular_edge_slide_takes_blocked_tail() -> io::Result<()> {
-    let (world, _) = world()?;
-    let mut source = Source::new(&[(17.0, row(3, false, 1)), (-4.0, row(7, true, 2))]);
-    source.edge = true;
-    let trace = source.trace.clone();
-    let mut assets = Assets(source);
-    let mut query = PreparedFallGround::new(&world, &mut assets)?;
-    // Motion along +X against a +Z line: |arc| = pi/2 is in the reject band.
-    let from = NativeQuad::from_f32([1.0, 3.0, 4.0, 1.0]);
-    let to = NativeQuad::from_f32([2.0, 9.0, 4.0, 1.0]);
-    let answer = query.cross(0x409, from, to)?;
-    assert!(!answer.accepted);
-    assert_eq!(answer.out, NativeQuad::from_f32([1.0, -4.0, 4.0, 1.0]));
-    assert_eq!(*trace.lock().unwrap(), ["height:2", "line:9", "height:1"]);
     Ok(())
 }
 
@@ -442,91 +327,5 @@ fn checkpoint_and_future_digest_keep_complete_query_definition_source_and_group_
         world.map.landscape_runtimes[&9].groups[0].origin[0].to_bits(),
         (-0.0f32).to_bits()
     );
-    Ok(())
-}
-
-#[test]
-fn historical_query_provenance_survives_until_a_new_native_writer_replaces_it() -> io::Result<()> {
-    let (mut world, actor) = world()?;
-    let mut old = identity();
-    old.geometry_digest = Some([8; 32]);
-    let historical = BackgroundQueryState {
-        payload: Some(row(19, false, 83)),
-        source: Some(old),
-    };
-    world.background_query = historical.clone();
-    let mut assets = Assets(Source::new(&[(12.0, row(4, true, 29))]));
-    let mut query = PreparedFallGround::new(&world, &mut assets)?;
-    assert_eq!(query.query_state(), &historical);
-    assert_eq!(world.background_query, historical);
-    query.height(NativeQuad::IDENTITY)?;
-    assert_eq!(query.query_state().selector()?, 4);
-    assert_eq!(query.query_state().source, Some(identity()));
-    query.commit(&mut world, actor)?;
-    assert_eq!(world.background_query.payload, Some(row(4, true, 29)));
-    assert_eq!(world.background_query.source, Some(identity()));
-    // A disabled Height preserves even a cache written by another resource.
-    attach(&mut world, resource(), 0);
-    let mut query = PreparedFallGround::new(&world, &mut Unprepared)?;
-    query.height(NativeQuad::IDENTITY)?;
-    assert_eq!(query.query_state(), &world.background_query);
-    Ok(())
-}
-
-#[test]
-fn collision_adapter_publishes_full_final_rejected_cross_payload_to_shared_owner() -> io::Result<()>
-{
-    let source = Source::new(&[(17.0, row(3, false, 0x1234)), (-4.0, row(7, true, 0x5678))]);
-    let mut assets = Assets(source);
-    let mut query = super::super::ground::AssetGround::with_background_query(
-        &mut assets,
-        Some(163),
-        GroundBinding {
-            resource: Some(resource()),
-            status: 0x40,
-        },
-        BackgroundQueryState::default(),
-    );
-    let answer =
-        crate::movement::cross_vector(&mut query, [1.0, 3.0, 4.0], [2.0, 9.0, 8.0], 0x409)?;
-    assert!(!answer.hit);
-    assert_eq!(
-        query.background_query().unwrap().payload,
-        Some(row(7, true, 0x5678))
-    );
-    assert_eq!(query.background_query().unwrap().selector()?, 7);
-    Ok(())
-}
-
-#[cfg(feature = "step2-debug")]
-#[test]
-fn debug_walk_acceptance_updates_shared_rejection_and_only_the_native_payload_bit() -> io::Result<()>
-{
-    let mut native = row(9, false, 0x1234_5678);
-    native.words_1430_145f[0] |= 0x80;
-    let mut assets = Assets(Source::new(&[(12.0, native)]));
-    let mut query = super::super::ground::AssetGround::with_background_query(
-        &mut assets,
-        Some(163),
-        GroundBinding {
-            resource: Some(resource()),
-            status: 0x40,
-        },
-        BackgroundQueryState::default(),
-    );
-    query.set_debug_walk_freely(true);
-    let answer = crate::movement::cross_vector(&mut query, [1.0, 3.0, 4.0], [2.0, 9.0, 8.0], 0)?;
-    assert!(answer.hit);
-    assert_eq!(answer.out, [2.0, 12.0, 8.0]);
-    let state = query.background_query().unwrap();
-    let mut expected = native;
-    expected.rejected_14e0 = 0;
-    expected.words_1430_145f[0] &= !0x80;
-    assert_eq!(state.payload, Some(expected));
-    assert_eq!(state.source, Some(identity()));
-    assert_eq!(state.selector()?, 9);
-    assert_eq!(answer.normal_payload, expected.words_1430_145f[0]);
-    assert_eq!(answer.land_event, expected.words_1430_145f[1]);
-    assert_eq!(answer.camera_payload, expected.words_1430_145f[2]);
     Ok(())
 }

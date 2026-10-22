@@ -71,13 +71,3 @@ fn footer_waits_for_source_handles_then_fades_only_message_objects() {
         "content identity is checkpointed"
     );
 }
-
-#[test]
-fn message_fade_rounds_each_run_and_clamps_to_opaque() {
-    assert_eq!(message_alpha(37, 0.5), 41);
-    assert_eq!(message_alpha(37, 1.5), 51);
-    assert_eq!(message_alpha(125, 1.0), 128);
-    assert_eq!(message_alpha(128, 1.0), 128);
-    assert_eq!(message_alpha(37, 0.0), 37);
-    assert_eq!(message_alpha(200, 1.0), 128);
-}

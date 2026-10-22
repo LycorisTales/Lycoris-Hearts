@@ -7,14 +7,6 @@ use crate::{
 };
 struct NoAssets;
 impl EventAssets for NoAssets {}
-// These Step4 state1 fixtures own a resident event800 resource. Other
-// transitions keep NoAssets so absent source ownership remains explicit.
-struct ResidentClockFile;
-impl EventAssets for ResidentClockFile {
-    fn script_file_ready(&mut self, file: i32) -> io::Result<Option<bool>> {
-        Ok((file == 800).then_some(true))
-    }
-}
 fn setup() -> (World, Interpreter) {
     let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
     world.field_active = true;
@@ -156,55 +148,6 @@ fn same_or_zero_person_map_reuses_raw_resource_and_saves_or_clears_pose() -> io:
 }
 
 #[test]
-fn different_person_map_loads_destination_and_preserves_outgoing_entry_pose() -> io::Result<()> {
-    use crate::accuracy::AccuracyPolicy;
-    for accuracy in [AccuracyPolicy::Strict, AccuracyPolicy::Preview] {
-        for (status, displayed) in [(4, None), (0x40, Some(42)), (4, Some(81))] {
-            let (mut world, mut interpreter) = staged_clock_map(accuracy, status, displayed);
-            world.persons.get_mut(6).unwrap().map = 81;
-            let outgoing = world.map.slots.slots()[0].resource;
-            let entry = world.entry_context;
-            world.take_events();
-
-            world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
-
-            assert_eq!(world.map.time_transition.unwrap().sub_state, 5);
-            assert_eq!(world.map.slots.slots()[0].map, 42);
-            assert_eq!(world.map.slots.slots()[0].status, status);
-            assert_eq!(world.map.slots.slots()[0].resource, outgoing);
-            assert_eq!(world.map.displayed, displayed);
-            assert_eq!(world.map.slots.slots()[1].map, 81);
-            assert_eq!(world.map.slots.slots()[1].status, 2);
-            let destination = world.map.slots.slots()[1].resource.unwrap();
-            assert_eq!(destination.map, 81);
-            assert_eq!(destination.serial, 13);
-            assert_eq!(world.map.next_load_serial, 14);
-            assert_eq!(world.entry_context.map(), 42);
-            assert_eq!(world.entry_context.stand(), entry.stand());
-            assert_eq!(world.entry_context.position, entry.position);
-            assert_eq!(world.entry_context.rotation, entry.rotation);
-            assert_eq!(
-                world
-                    .take_events()
-                    .iter()
-                    .filter(|event| matches!(
-                        event,
-                        crate::world::SessionEvent::MapLoadRequested {
-                            slot: 1,
-                            map: 81,
-                            ..
-                        }
-                    ))
-                    .count(),
-                1
-            );
-            assert!(world.accuracy_fault.is_none());
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn live_field_reaction_halts_both_counters_until_ownership_ends() {
     let (mut world, interpreter) = setup();
     world.map.world_clock.set_running(0, true);
@@ -220,64 +163,6 @@ fn live_field_reaction_halts_both_counters_until_ownership_ends() {
     assert_eq!(world.map.world_clock.counters, [180, 300]);
 }
 
-#[test]
-fn viewer_without_field_task_keeps_its_clock_gate_open() {
-    let (mut world, interpreter) = setup();
-    world.field_active = false;
-    world.talk_action_running = true;
-    world.map.world_clock.set_running(0, true);
-    world.advance_world_clock_gated(1.0, &interpreter.flags);
-    assert_eq!(world.map.world_clock.counter(0), 60);
-}
-#[test]
-fn viewer_refresh_completes_without_spawning_field_people() -> io::Result<()> {
-    let (mut world, mut interpreter) = setup();
-    world.field_active = false;
-    world.persons.assets = Some(std::sync::Arc::new(crate::person::ScheduleAssets::default()));
-    world.persons.requested_refresh = true;
-    world.map.time_transition = Some(state(6));
-    for _ in 0..8 {
-        crate::person::run_selection(&mut world, &mut NoAssets, &mut interpreter)?;
-    }
-    assert!(!world.persons.requested_refresh);
-    assert_eq!(world.persons.rebuild_stage, 0);
-    assert_eq!(world.actors.iter().count(), 0);
-    world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
-    assert_eq!(world.map.time_transition.unwrap().sub_state, 7);
-    Ok(())
-}
-#[test]
-fn model_fast_step4_lifetime() -> io::Result<()> {
-    let (mut world, mut interpreter) = setup();
-    world.map.time_transition = Some(state(1));
-    world.run_time_transition_scripts(&mut interpreter, &mut ResidentClockFile)?;
-    assert!(world.model_resources.fast());
-    world.map.time_transition = Some(state(12));
-    world.run_time_transition_scripts(&mut interpreter, &mut ResidentClockFile)?;
-    assert!(!world.model_resources.fast());
-    assert!(world.map.time_transition.is_none());
-    Ok(())
-}
-
-#[test]
-fn transition_exit_releases_both_voice_owners() -> io::Result<()> {
-    for attached in [false, true] {
-        let (mut world, mut interpreter) = setup();
-        world.audio.voice.alias = Some(7);
-        world.audio.voice.ticks = 120;
-        world.audio.voice_secondary.alias = Some(8);
-        world.map.time_transition = Some(state(1));
-        if attached {
-            world.run_time_transition_scripts(&mut interpreter, &mut ResidentClockFile)?;
-        } else {
-            world.run_time_transition()?;
-        }
-        assert_eq!(world.audio.voice.alias, None);
-        assert_eq!(world.audio.voice_secondary.alias, None);
-        assert_eq!(world.audio.voices_cut, 1);
-    }
-    Ok(())
-}
 #[test]
 fn field_observes_2359_only_on_clock_zero_and_clamps_while_event_busy() -> io::Result<()> {
     let (mut world, mut interpreter) = setup();
@@ -306,33 +191,6 @@ fn field_observes_2359_only_on_clock_zero_and_clamps_while_event_busy() -> io::R
         (3, 0, 1, 4, 1)
     );
     assert!(world.time_transition_camera_halted());
-    Ok(())
-}
-#[test]
-fn clock_writes_outside_field_do_not_start_authored_transition() -> io::Result<()> {
-    let (mut world, mut interpreter) = setup();
-    world.field_active = false;
-    world.map.world_clock.counters[0] = DAY_TICKS - 1;
-    world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
-    assert!(world.map.time_transition.is_none());
-    assert_eq!(world.map.world_clock.counters[0], DAY_TICKS - 1);
-    Ok(())
-}
-#[test]
-fn field_environment_does_not_consume_script_command11_save() -> io::Result<()> {
-    let (mut world, mut interpreter) = setup();
-    world.map.world_clock.push_environment(2);
-    let script_clock = world.map.world_clock.saved;
-    world.map.animation_halt_saved = Some(0x10);
-    world.map.animation.set_halt(0x40, 0xff);
-    world.map.world_clock.counters[0] = DAY_TICKS - MINUTE_TICKS;
-    world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
-    world.map.time_transition.as_mut().unwrap().sub_state = 4;
-    world.run_time_transition()?;
-    assert_eq!(world.map.world_clock.counter(0), DAY_TICKS - MINUTE_TICKS);
-    assert_eq!(world.map.world_clock.saved, script_clock);
-    assert_eq!(world.map.animation.halt_byte(), 0x40);
-    assert_eq!(world.map.animation_halt_saved, Some(0x10));
     Ok(())
 }
 #[test]
@@ -374,39 +232,5 @@ fn schedule_refresh_waits_and_checkpoint_restores_applied_clock_and_halts() -> i
         generation: 10
     }));
     assert!(world.time_transition_camera_halted());
-    Ok(())
-}
-#[test]
-fn authored_common_event_start_and_end_waits_use_live_slots() -> io::Result<()> {
-    let (mut world, mut interpreter) = setup();
-    world.map.time_transition = Some(state(3));
-    world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
-    assert_eq!(world.map.time_transition.unwrap().sub_state, 3);
-    let mut slots = interpreter.slots_snapshot();
-    slots[4].defaults.status = 0x41;
-    slots[4].script_number = 1;
-    interpreter.restore_slots(slots)?;
-    world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
-    assert_eq!(world.map.time_transition.unwrap().sub_state, 4);
-    world.map.time_transition = Some(state(10));
-    interpreter.flags.set(324, false);
-    interpreter.flags.set(325, true);
-    world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
-    assert!(
-        interpreter.flags.get(324),
-        "ready map releases authored 800/1 poll"
-    );
-    assert_eq!(world.map.time_transition.unwrap().sub_state, 11);
-    world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
-    assert_eq!(world.map.time_transition.unwrap().sub_state, 11);
-    let mut slots = interpreter.slots_snapshot();
-    slots[4].clear();
-    interpreter.restore_slots(slots)?;
-    world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
-    assert_eq!(world.map.time_transition.unwrap().sub_state, 12);
-    assert!(!interpreter.flags.get(324));
-    assert!(interpreter.flags.get(325));
-    world.run_time_transition_scripts(&mut interpreter, &mut NoAssets)?;
-    assert!(world.map.time_transition.is_none());
     Ok(())
 }

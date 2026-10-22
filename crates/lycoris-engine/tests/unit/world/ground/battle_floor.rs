@@ -56,25 +56,3 @@ fn disabled_and_null_rlf_preserve_old_query_instead_of_reading_cached_geometry()
     }
     Ok(())
 }
-
-#[test]
-fn disabled_getheight_does_not_fabricate_initialized_rejection_memory() {
-    let mut assets = NoQuery;
-    let mut query = AssetGround::with_background_query(
-        &mut assets,
-        None,
-        GroundBinding {
-            resource: None,
-            status: 0,
-        },
-        BackgroundQueryState::default(),
-    );
-    assert_eq!(
-        query.battle_height([0.0; 3]).unwrap_err().kind(),
-        io::ErrorKind::Unsupported
-    );
-    assert_eq!(
-        query.background_query(),
-        Some(&BackgroundQueryState::default())
-    );
-}

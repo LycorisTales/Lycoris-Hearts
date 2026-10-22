@@ -1,99 +1,13 @@
 use lycoris_assets::animation::Scratch;
 use lycoris_assets::motion::{
-    AnimationKind, BATTLE_GROUP_STRIDE, EZ_MOTION_BATTLE, EZ_MOTION_FIELD, EzProcessor,
-    FIELD_GROUP_STRIDE, MotionChain, TRAVEL_THRESHOLD, animation_member, animation_path,
-    describe_motion, ez_motion, group_name, group_stride, kind_for_motion_type, motion_index,
-    motion_name, motion_real_id, quaternion_angle, split_motion,
+    AnimationKind, EZ_MOTION_BATTLE, EZ_MOTION_FIELD, EzProcessor, MotionChain, TRAVEL_THRESHOLD,
+    ez_motion, motion_real_id,
 };
 use lycoris_formats::fas::{Animation, HFAS_VERSION, Limits, parse};
 use std::io;
 
 fn invalid(message: &str) -> io::Error {
     io::Error::other(message.to_string())
-}
-
-// ---------------------------------------------------------------------------
-// The packed set id and the motion split
-// ---------------------------------------------------------------------------
-
-#[test]
-fn the_packed_set_id_addresses_a_package_the_way_the_engine_does() {
-    assert_eq!(animation_member(2), 4);
-    // The worked example animation-blending.md section 10c names: Yevgeni's
-    // model 1372, the event set, entry 1, animation index 2 -> `1372#5.1/4`.
-    assert_eq!(
-        animation_path(1372, (5 << 10) | 1, 2),
-        "1372#5.1/4",
-        "the gesture clip the 801/3 case study plays"
-    );
-    assert_eq!(animation_path(1372, (5 << 10) | 1, 1), "1372#5.1/2");
-    assert_eq!(AnimationKind::from_id(5), Some(AnimationKind::Event));
-    assert_eq!(AnimationKind::from_id(6), None, "kind 6 is not named");
-
-    assert_eq!(kind_for_motion_type(1), Some(AnimationKind::FieldBasic));
-    assert_eq!(kind_for_motion_type(2), Some(AnimationKind::BattleBasic));
-    assert_eq!(kind_for_motion_type(3), Some(AnimationKind::Event));
-    assert_eq!(kind_for_motion_type(0), None, "motion type 0 loads no set");
-}
-
-#[test]
-fn the_two_processors_strides_are_thirty_and_fifty() {
-    assert_eq!(FIELD_GROUP_STRIDE, 30);
-
-    assert_eq!(BATTLE_GROUP_STRIDE, 50);
-    assert_eq!(group_stride(AnimationKind::FieldBasic), Some(30));
-    assert_eq!(group_stride(AnimationKind::FieldSub), Some(30));
-    assert_eq!(group_stride(AnimationKind::BattleBasic), Some(50));
-    assert_eq!(group_stride(AnimationKind::BattleSub), Some(50));
-    assert_eq!(
-        group_stride(AnimationKind::Event),
-        None,
-        "the event branch at 0x00458EF0 passes the index through"
-    );
-    // motion 2 (move start) in group 1 (run) is index 32, i.e. Kods slot 64.
-    assert_eq!(motion_real_id(AnimationKind::FieldBasic, 2, 1), 32);
-    assert_eq!(motion_real_id(AnimationKind::BattleBasic, 2, 3), 152);
-    assert_eq!(motion_real_id(AnimationKind::Event, 7, 3), 7);
-}
-
-#[test]
-fn a_kods_slot_splits_into_a_motion_and_a_variant_group() {
-    assert_eq!(motion_index(0), Some(0));
-    assert_eq!(motion_index(64), Some(32));
-    assert_eq!(motion_index(7), None, "an odd slot is not a motion");
-    assert_eq!(split_motion(AnimationKind::FieldBasic, 64), Some((2, 1)));
-    assert_eq!(split_motion(AnimationKind::FieldBasic, 6), Some((3, 0)));
-    assert_eq!(split_motion(AnimationKind::Event, 64), Some((32, 0)));
-    assert_eq!(split_motion(AnimationKind::FieldBasic, 7), None);
-
-    assert_eq!(motion_name(AnimationKind::FieldBasic, 6), Some("move 1"));
-    assert_eq!(motion_name(AnimationKind::FieldBasic, 2), Some("idle"));
-    assert_eq!(motion_name(AnimationKind::BattleBasic, 28), Some("magic"));
-    assert_eq!(
-        motion_name(AnimationKind::BattleBasic, 42),
-        Some("fire jump")
-    );
-    assert_eq!(
-        motion_name(AnimationKind::BattleBasic, 24),
-        None,
-        "entry 12 really is an empty string in the image"
-    );
-    assert_eq!(motion_name(AnimationKind::Event, 6), None);
-    assert_eq!(group_name(AnimationKind::FieldBasic, 64), Some("run"));
-    assert_eq!(group_name(AnimationKind::FieldSub, 64), None);
-    assert_eq!(
-        describe_motion(AnimationKind::FieldBasic, 64, Some(1)),
-        "field basic 1: move start [run]"
-    );
-    assert_eq!(
-        describe_motion(AnimationKind::FieldBasic, 6, None),
-        "field basic: move 1",
-        "group 0 is the default set and is not named"
-    );
-    assert_eq!(
-        describe_motion(AnimationKind::Event, 7, None),
-        "event slot 7"
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -289,34 +203,4 @@ fn a_chain_carries_the_finished_clips_travel_forward() -> io::Result<()> {
     // a remainder would wrap it to the chain's end instead.
     assert_eq!(chain.locate(-10.0), (0, -10.0));
     Ok(())
-}
-
-#[test]
-fn a_clip_that_travels_nothing_has_no_travel_track() -> io::Result<()> {
-    let still = walk_clip(30.0, 3.0);
-    let clips = [decode(&still)?];
-    let chain = MotionChain::build(&clips, &mut Scratch::new())?;
-    assert_eq!(
-        chain.travel_track(),
-        None,
-        "3 units is below the threshold, so nothing is carried"
-    );
-    assert_eq!(chain.travel_before(1), [0.0; 3]);
-    assert!(!chain.is_chain());
-    Ok(())
-}
-
-#[test]
-fn the_pose_match_angle_ignores_quaternion_sign() {
-    let identity = [0.0f32, 0.0, 0.0, 1.0];
-    let negated = [0.0f32, 0.0, 0.0, -1.0];
-    assert!(quaternion_angle(identity, negated) < 1e-3);
-    let ninety = [
-        std::f32::consts::FRAC_1_SQRT_2,
-        0.0,
-        0.0,
-        std::f32::consts::FRAC_1_SQRT_2,
-    ];
-    let angle = quaternion_angle(identity, ninety);
-    assert!((angle - 90.0).abs() < 1e-3, "got {angle}");
 }

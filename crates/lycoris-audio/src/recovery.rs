@@ -399,7 +399,7 @@ impl DeviceSession {
         let Some(live) = self.live.as_ref() else {
             return self.origin;
         };
-        let consumed = live.device.stats.rendered_frames.load(Ordering::Relaxed);
+        let consumed = live.device.stats.generation_rendered(live.generation);
         let source = self.ratio.source_at(consumed).unwrap_or(0);
         self.origin + source.saturating_sub(self.converter.group_delay_frames())
     }
@@ -521,6 +521,57 @@ impl DeviceSession {
         self.device_frames_submitted
     }
 
+    /// Renumber the timeline so the next submitted sample is `cursor`, keeping
+    /// everything queued and playing. Refused when the consumed position would
+    /// fall below zero, which only a re-prime can express.
+    pub fn rebase(&mut self, cursor: u64) -> io::Result<()> {
+        let origin = (i128::from(self.origin) + i128::from(cursor) - i128::from(self.cursor))
+            .try_into()
+            .map_err(|_| io::Error::other("timeline rebase would precede sample zero"))?;
+        self.origin = origin;
+        self.cursor = cursor;
+        Ok(())
+    }
+
+    /// Re-prime at `timeline_sample` on the open device.
+    ///
+    /// A seek or an output-owner switch is not a device loss. Invalidating the
+    /// queue's generation discards what it still holds while the stream stays
+    /// open, so audio the endpoint already took still plays and no reopen
+    /// outage is added. The stream is left paused, as a reopened one is, for
+    /// the caller to prime and start. Without a device this is [`Self::recover`].
+    pub fn reprime_in_place(&mut self, timeline_sample: u64) -> io::Result<DeviceGap> {
+        if self.live.is_none() {
+            return self.recover(LossCause::Simulated, Resume::At(timeline_sample));
+        }
+        let started = Instant::now();
+        let generation_before = self.generation;
+        let consumed_timeline = self.consumed_timeline_sample();
+        let live = self.live.as_mut().expect("checked above");
+        live.device.pause()?;
+        let consumed = live.device.stats.generation_rendered(live.generation);
+        let device_frames_discarded = self.device_frames_submitted.saturating_sub(consumed);
+        live.generation = live.control.invalidate().map_err(transport_error)?;
+        self.converter.reset();
+        self.generation += 1;
+        self.origin = timeline_sample;
+        self.cursor = timeline_sample;
+        self.device_frames_submitted = 0;
+        Ok(DeviceGap {
+            cause: LossCause::Simulated,
+            generation_before,
+            generation_after: self.generation,
+            timeline_sample_lost_from: consumed_timeline,
+            timeline_sample_resumed_at: timeline_sample,
+            timeline_frames_missed: timeline_sample.saturating_sub(consumed_timeline),
+            device_frames_discarded,
+            rate_before: self.device_rate,
+            rate_after: self.device_rate,
+            reopen_attempts: 0,
+            outage_micros: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+        })
+    }
+
     /// Close this device and open another, re-priming at the resume position.
     ///
     /// The caller must render the timeline from [`DeviceGap::timeline_sample_resumed_at`]
@@ -533,7 +584,7 @@ impl DeviceSession {
         let consumed_timeline = self.consumed_timeline_sample();
         let mut device_frames_discarded = 0;
         if let Some(mut live) = self.live.take() {
-            let consumed = live.device.stats.rendered_frames.load(Ordering::Relaxed);
+            let consumed = live.device.stats.generation_rendered(live.generation);
             device_frames_discarded = self.device_frames_submitted.saturating_sub(consumed);
             self.totals.absorb(&live.device.stats);
             // Stop the callback consumer cleanly, then invalidate so nothing

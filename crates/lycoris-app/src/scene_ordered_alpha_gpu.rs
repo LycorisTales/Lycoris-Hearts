@@ -2,8 +2,25 @@
 use egui_wgpu::wgpu::{self, util::DeviceExt};
 use std::io;
 
-pub(crate) const MAX_PRIMITIVES: usize = 44;
+/// Acceptance mask render targets per batch. Each RGBA16Float target holds
+/// four exact 11-bit lanes; four targets are WebGPU's guaranteed 32 bytes of
+/// colour attachments per sample.
+pub(crate) const MASK_TARGETS: usize = 4;
+const PRIMITIVES_PER_TARGET: usize = 44;
+pub(crate) const MAX_PRIMITIVES: usize = PRIMITIVES_PER_TARGET * MASK_TARGETS;
+// The collector's output struct and the replay's texture bindings name each
+// target; keep them in step with this count.
+const _: () = assert!(MASK_TARGETS == 4);
+/// The projected collector's per-primitive flatten rows: the largest uniform.
+pub(crate) const PROJECTED_UNIFORM_BYTES: usize = MAX_PRIMITIVES * 64;
 pub(crate) const SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+/// Per-primitive flatten rows of the projected collector, by its instance
+/// ordinal. A grouped draw's primitives share one record and thus one light.
+pub(crate) const PROJECTED_ROWS: &str = "ordered_projected.rows[instance_ordinal]";
+const PROJECTED: &str = r#"
+struct OrderedProjected { rows: array<array<vec4<f32>, 4>, ORDERED_PRIMITIVES> }
+@group(3) @binding(2) var<uniform> ordered_projected: OrderedProjected;
+"#;
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,10 +127,14 @@ fn specialize(source: &str, samples: u32) -> String {
     } else {
         ("texture_2d<f32>", "", "0")
     };
-    source
+    primitive_count(source)
         .replace("GS_DESTINATION_TEXTURE", texture)
         .replace("GS_SAMPLE_PARAM", parameter)
         .replace("GS_SAMPLE_INDEX", index)
+}
+
+fn primitive_count(source: &str) -> String {
+    source.replace("ORDERED_PRIMITIVES", &MAX_PRIMITIVES.to_string())
 }
 
 pub(crate) fn collector_source(scene: &str, samples: u32) -> io::Result<String> {
@@ -163,14 +184,20 @@ fn grouped_collector_source(scene: &str, samples: u32) -> io::Result<String> {
 
 const PARAMS: &str = r#"
 struct Primitive { rect: vec4<u32>, data: vec4<u32> }
-struct Batch { size: vec4<u32>, region: vec4<u32>, primitives: array<Primitive, 44> }
+struct Batch { size: vec4<u32>, region: vec4<u32>, primitives: array<Primitive, ORDERED_PRIMITIVES> }
 "#;
 const COLLECT: &str = r#"
 struct OrderedPrimitive { rect: vec4<u32>, data: vec4<u32> }
-struct OrderedBatch { size: vec4<u32>, region: vec4<u32>, primitives: array<OrderedPrimitive, 44> }
+struct OrderedBatch { size: vec4<u32>, region: vec4<u32>, primitives: array<OrderedPrimitive, ORDERED_PRIMITIVES> }
+struct OrderedMask {
+    @location(0) target0: vec4<f32>,
+    @location(1) target1: vec4<f32>,
+    @location(2) target2: vec4<f32>,
+    @location(3) target3: vec4<f32>,
+}
 @group(3) @binding(0) var<storage, read_write> ordered_sources: array<vec4<f32>>;
 @group(3) @binding(1) var<uniform> ordered_batch: OrderedBatch;
-@fragment fn fs_ordered_collect(input: VertexOutput GS_SAMPLE_PARAM) -> @location(0) vec4<f32> {
+@fragment fn fs_ordered_collect(input: VertexOutput GS_SAMPLE_PARAM) -> OrderedMask {
     let source = shade_fragment(input);
     let pixel = vec2<u32>(input.clip.xy);
     let ordinal = input.ordinal;
@@ -179,10 +206,19 @@ struct OrderedBatch { size: vec4<u32>, region: vec4<u32>, primitives: array<Orde
     let address = primitive.data.x + (relative.y * primitive.rect.z + relative.x)
         * ordered_batch.size.z + u32(GS_SAMPLE_INDEX);
     ordered_sources[address] = source;
-    let lane = ordinal / 11u;
-    let bit = f32(1u << (ordinal % 11u));
-    return vec4(select(0.0, bit, lane == 0u), select(0.0, bit, lane == 1u),
-                select(0.0, bit, lane == 2u), select(0.0, bit, lane == 3u));
+    // Ordinal = target * 44 + lane * 11 + bit. Every other target adds zero.
+    let slot = ordinal / 44u;
+    let local = ordinal % 44u;
+    let lane = local / 11u;
+    let bit = f32(1u << (local % 11u));
+    let value = vec4(select(0.0, bit, lane == 0u), select(0.0, bit, lane == 1u),
+                     select(0.0, bit, lane == 2u), select(0.0, bit, lane == 3u));
+    var mask: OrderedMask;
+    mask.target0 = select(vec4(0.0), value, slot == 0u);
+    mask.target1 = select(vec4(0.0), value, slot == 1u);
+    mask.target2 = select(vec4(0.0), value, slot == 2u);
+    mask.target3 = select(vec4(0.0), value, slot == 3u);
+    return mask;
 }
 "#;
 const INIT: &str = r#"
@@ -203,11 +239,14 @@ fn initialize(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 const BLEND: &str = r#"
-@group(0) @binding(0) var accepted: GS_DESTINATION_TEXTURE;
-@group(0) @binding(1) var<storage, read> sources: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read_write> colours: array<u32>;
-@group(0) @binding(3) var<storage, read_write> touched: array<u32>;
-@group(0) @binding(4) var<uniform> batch: Batch;
+@group(0) @binding(0) var accepted0: GS_DESTINATION_TEXTURE;
+@group(0) @binding(1) var accepted1: GS_DESTINATION_TEXTURE;
+@group(0) @binding(2) var accepted2: GS_DESTINATION_TEXTURE;
+@group(0) @binding(3) var accepted3: GS_DESTINATION_TEXTURE;
+@group(0) @binding(4) var<storage, read> sources: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> colours: array<u32>;
+@group(0) @binding(6) var<storage, read_write> touched: array<u32>;
+@group(0) @binding(7) var<uniform> batch: Batch;
 @compute @workgroup_size(8, 8)
 fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= batch.region.zw) { return; }
@@ -216,14 +255,19 @@ fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
     var written = touched[pixel_address];
     // One invocation owns this pixel and all stored samples; no touch-bit race.
     for (var gs_sample = 0u; gs_sample < batch.size.z; gs_sample++) {
-        let mask = vec4<u32>(textureLoad(accepted, vec2<i32>(pixel), GS_SAMPLE_INDEX));
-        if all(mask == vec4<u32>(0u)) { continue; }
+        var masks = array<vec4<u32>, 4>(
+            vec4<u32>(textureLoad(accepted0, vec2<i32>(pixel), GS_SAMPLE_INDEX)),
+            vec4<u32>(textureLoad(accepted1, vec2<i32>(pixel), GS_SAMPLE_INDEX)),
+            vec4<u32>(textureLoad(accepted2, vec2<i32>(pixel), GS_SAMPLE_INDEX)),
+            vec4<u32>(textureLoad(accepted3, vec2<i32>(pixel), GS_SAMPLE_INDEX)));
+        if all((masks[0] | masks[1] | masks[2] | masks[3]) == vec4<u32>(0u)) { continue; }
         let address = pixel_address * batch.size.z + gs_sample;
         var previous = unpack4x8unorm(colours[address]);
-        for (var lane = 0u; lane < 4u; lane++) {
-            var bits = mask[lane];
+        // Ascending ordinals: target, then lane, then bit.
+        for (var lane = 0u; lane < 16u; lane++) {
+            var bits = masks[lane / 4u][lane % 4u];
             while bits != 0u {
-                let ordinal = lane * 11u + firstTrailingBit(bits);
+                let ordinal = (lane / 4u) * 44u + (lane % 4u) * 11u + firstTrailingBit(bits);
                 bits &= bits - 1u;
                 let primitive = batch.primitives[ordinal];
                 let relative = pixel - primitive.rect.xy;
@@ -303,9 +347,96 @@ fn compute(
     })
 }
 
+fn collector(
+    device: &wgpu::Device,
+    layouts: &[wgpu::BindGroupLayout; 3],
+    samples: u32,
+    front_face: wgpu::FrontFace,
+    source: String,
+    projected: bool,
+) -> Collector {
+    let buffer = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let mut entries = vec![
+        buffer(
+            0,
+            wgpu::ShaderStages::FRAGMENT,
+            wgpu::BufferBindingType::Storage { read_only: false },
+        ),
+        buffer(
+            1,
+            wgpu::ShaderStages::FRAGMENT,
+            wgpu::BufferBindingType::Uniform,
+        ),
+    ];
+    if projected {
+        entries.push(buffer(
+            2,
+            wgpu::ShaderStages::VERTEX,
+            wgpu::BufferBindingType::Uniform,
+        ));
+    }
+    let gather_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("ordered Alpha source and immutable batch"),
+        entries: &entries,
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("ordered Alpha collector"),
+        bind_group_layouts: &[
+            Some(&layouts[0]),
+            Some(&layouts[1]),
+            Some(&layouts[2]),
+            Some(&gather_layout),
+        ],
+        ..Default::default()
+    });
+    let module = shader(device, source);
+    let addition = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    };
+    let targets: Vec<_> = (0..MASK_TARGETS)
+        .map(|_| {
+            Some(wgpu::ColorTargetState {
+                format: MASK_FORMAT,
+                blend: Some(wgpu::BlendState {
+                    color: addition,
+                    alpha: addition,
+                }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })
+        })
+        .collect();
+    let pipelines = (0..4).map(|key| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("ordered Alpha hardware acceptance"), layout: Some(&layout),
+        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 40, step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint8x4, 3 => Uint32, 4 => Float32x3] })] },
+        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_ordered_collect"), compilation_options: Default::default(),
+            targets: &targets }),
+        primitive: wgpu::PrimitiveState { cull_mode: (key & 2 != 0).then_some(wgpu::Face::Back), front_face, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth24PlusStencil8,
+            depth_write_enabled: Some(key & 1 != 0), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default() }),
+        multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false }, multiview_mask: None, cache: None,
+    })).collect();
+    Collector {
+        gather_layout,
+        pipelines,
+    }
+}
+
 struct Target {
     size: [u32; 2],
-    mask: wgpu::TextureView,
+    masks: Vec<wgpu::TextureView>,
     sources: wgpu::Buffer,
     colours: wgpu::Buffer,
     touched: wgpu::Buffer,
@@ -316,18 +447,27 @@ pub(crate) struct PreparedBatch {
     region: [u32; 4],
 }
 pub(crate) struct PreparedSpan {
-    mask: wgpu::TextureView,
+    masks: Vec<wgpu::TextureView>,
     init: wgpu::BindGroup,
     commit: wgpu::BindGroup,
     region: [u32; 4],
     batches: Vec<PreparedBatch>,
 }
+/// Hardware-acceptance pipelines, by depth write and back culling, and their
+/// group-3 layout.
+struct Collector {
+    gather_layout: wgpu::BindGroupLayout,
+    pipelines: Vec<wgpu::RenderPipeline>,
+}
 pub(crate) struct Gpu {
     device: wgpu::Device,
     samples: u32,
     primitive_index: bool,
-    gather_layout: wgpu::BindGroupLayout,
-    pipelines: Vec<wgpu::RenderPipeline>,
+    front_face: wgpu::FrontFace,
+    layouts: [wgpu::BindGroupLayout; 3],
+    scene_source: String,
+    scene: Collector,
+    projected: Option<Collector>,
     init: wgpu::ComputePipeline,
     blend: wgpu::ComputePipeline,
     commit: wgpu::RenderPipeline,
@@ -359,72 +499,23 @@ impl Gpu {
             || limits.max_buffer_size < SOURCE_BYTES
             || limits.max_bind_groups < 4
             || limits.max_storage_buffers_per_shader_stage < 3
+            || (limits.max_color_attachments as usize) < MASK_TARGETS
+            || (limits.max_color_attachment_bytes_per_sample as usize) < 8 * MASK_TARGETS
+            || (limits.max_sampled_textures_per_shader_stage as usize) < MASK_TARGETS
+            || (limits.max_uniform_buffer_binding_size as usize) < PROJECTED_UNIFORM_BYTES
         {
             return Err(error(
                 "ordered Alpha prototype device limits cannot hold its bounded arena",
             ));
         }
-        let gather_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ordered Alpha source and immutable batch"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ordered Alpha collector"),
-            bind_group_layouts: &[
-                Some(camera),
-                Some(material),
-                Some(feedback),
-                Some(&gather_layout),
-            ],
-            ..Default::default()
-        });
         let primitive_index = device.features().contains(wgpu::Features::PRIMITIVE_INDEX);
-        let module = shader(
-            device,
-            if primitive_index {
-                grouped_collector_source(scene_source, samples)?
-            } else {
-                collector_source(scene_source, samples)?
-            },
-        );
-        let addition = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
+        let layouts = [camera.clone(), material.clone(), feedback.clone()];
+        let source = if primitive_index {
+            grouped_collector_source(scene_source, samples)?
+        } else {
+            collector_source(scene_source, samples)?
         };
-        let pipelines = (0..4).map(|key| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ordered Alpha hardware acceptance"), layout: Some(&layout),
-            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 40, step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint8x4, 3 => Uint32, 4 => Float32x3] })] },
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_ordered_collect"), compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: MASK_FORMAT, blend: Some(wgpu::BlendState { color: addition, alpha: addition }), write_mask: wgpu::ColorWrites::ALL })] }),
-            primitive: wgpu::PrimitiveState { cull_mode: (key & 2 != 0).then_some(wgpu::Face::Back), front_face, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth24PlusStencil8,
-                depth_write_enabled: Some(key & 1 != 0), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default() }),
-            multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false }, multiview_mask: None, cache: None,
-        })).collect();
+        let scene = collector(device, &layouts, samples, front_face, source, false);
         let commit_module = shader(device, specialize(&(PARAMS.to_string() + COMMIT), samples));
         let commit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("ordered Alpha final stored-sample commit"),
@@ -458,8 +549,11 @@ impl Gpu {
             device: device.clone(),
             samples,
             primitive_index,
-            gather_layout,
-            pipelines,
+            front_face,
+            layouts,
+            scene_source: scene_source.to_owned(),
+            scene,
+            projected: None,
             init: compute(device, INIT, samples, "initialize"),
             blend: compute(device, BLEND, samples, "blend"),
             commit,
@@ -503,24 +597,26 @@ impl Gpu {
             return Ok(());
         }
         let pixels = u64::from(size[0]) * u64::from(size[1]);
-        let mask = self
-            .device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("ordered Alpha exact 44-bit hardware mask"),
-                size: wgpu::Extent3d {
-                    width: size[0],
-                    height: size[1],
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: self.samples,
-                dimension: wgpu::TextureDimension::D2,
-                format: MASK_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&Default::default());
+        let mask = || {
+            self.device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("ordered Alpha exact 44-bit hardware mask target"),
+                    size: wgpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: self.samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: MASK_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let masks = (0..MASK_TARGETS).map(|_| mask()).collect();
         let create = |label, size| {
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -531,7 +627,7 @@ impl Gpu {
         };
         self.target = Some(Target {
             size,
-            mask,
+            masks,
             sources: create("ordered Alpha bounded source arena", SOURCE_BYTES),
             colours: create(
                 "ordered Alpha persistent stored colours",
@@ -578,6 +674,61 @@ impl Gpu {
         colour: &wgpu::TextureView,
         plans: &[BatchPlan],
     ) -> io::Result<PreparedSpan> {
+        self.prepare_span(colour, plans, None)
+    }
+
+    /// Class110 collectors: the scene collector source after `transform`,
+    /// which flattens each vertex by `PROJECTED_ROWS`. Built once, on demand.
+    pub(crate) fn ensure_projected(
+        &mut self,
+        transform: impl FnOnce(String) -> io::Result<String>,
+    ) -> io::Result<()> {
+        if self.projected.is_some() {
+            return Ok(());
+        }
+        let source = if self.primitive_index {
+            grouped_collector_source(&self.scene_source, self.samples)?
+        } else {
+            collector_source(&self.scene_source, self.samples)?
+        };
+        self.projected = Some(collector(
+            &self.device,
+            &self.layouts,
+            self.samples,
+            self.front_face,
+            transform(source + &primitive_count(PROJECTED))?,
+            true,
+        ));
+        Ok(())
+    }
+
+    /// `rows` holds each batch's per-primitive flatten rows, in ordinal order.
+    pub(crate) fn prepare_projected(
+        &mut self,
+        colour: &wgpu::TextureView,
+        plans: &[BatchPlan],
+        rows: &[Vec<[[f32; 4]; 4]>],
+    ) -> io::Result<PreparedSpan> {
+        if self.projected.is_none()
+            || rows.len() != plans.len()
+            || rows
+                .iter()
+                .zip(plans)
+                .any(|(rows, plan)| rows.len() != plan.footprints.len())
+        {
+            return Err(error(
+                "ordered Alpha projected rows do not match their batches",
+            ));
+        }
+        self.prepare_span(colour, plans, Some(rows))
+    }
+
+    fn prepare_span(
+        &mut self,
+        colour: &wgpu::TextureView,
+        plans: &[BatchPlan],
+        rows: Option<&[Vec<[[f32; 4]; 4]>]>,
+    ) -> io::Result<PreparedSpan> {
         let texture = colour.texture();
         let extent = texture.size();
         let size = [extent.width, extent.height];
@@ -614,25 +765,46 @@ impl Gpu {
                 params.as_entire_binding(),
             ],
         );
+        let gather_layout = match (rows, &self.projected) {
+            (Some(_), Some(projected)) => &projected.gather_layout,
+            _ => &self.scene.gather_layout,
+        };
         let batches = plans
             .iter()
-            .map(|plan| {
+            .enumerate()
+            .map(|(index, plan)| {
                 let params = self.params(size, plan.region, Some(plan));
+                let flatten = rows.map(|rows| {
+                    let mut bytes = vec![0; PROJECTED_UNIFORM_BYTES];
+                    for (bytes, lane) in bytes
+                        .chunks_exact_mut(4)
+                        .zip(rows[index].iter().flatten().flatten())
+                    {
+                        bytes.copy_from_slice(&lane.to_le_bytes());
+                    }
+                    self.device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("ordered Alpha projected flatten rows"),
+                            contents: &bytes,
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        })
+                });
+                let mut gather = vec![
+                    target.sources.as_entire_binding(),
+                    params.as_entire_binding(),
+                ];
+                gather.extend(flatten.as_ref().map(wgpu::Buffer::as_entire_binding));
                 PreparedBatch {
                     region: plan.region,
-                    gather: make_bind(
-                        &self.device,
-                        &self.gather_layout,
-                        &[
-                            target.sources.as_entire_binding(),
-                            params.as_entire_binding(),
-                        ],
-                    ),
+                    gather: make_bind(&self.device, gather_layout, &gather),
                     blend: make_bind(
                         &self.device,
                         &self.blend.get_bind_group_layout(0),
                         &[
-                            wgpu::BindingResource::TextureView(&target.mask),
+                            wgpu::BindingResource::TextureView(&target.masks[0]),
+                            wgpu::BindingResource::TextureView(&target.masks[1]),
+                            wgpu::BindingResource::TextureView(&target.masks[2]),
+                            wgpu::BindingResource::TextureView(&target.masks[3]),
                             target.sources.as_entire_binding(),
                             target.colours.as_entire_binding(),
                             target.touched.as_entire_binding(),
@@ -643,7 +815,7 @@ impl Gpu {
             })
             .collect();
         Ok(PreparedSpan {
-            mask: target.mask.clone(),
+            masks: target.masks.clone(),
             init,
             commit,
             region,
@@ -656,7 +828,17 @@ impl Gpu {
     }
 
     pub(crate) fn pipeline(&self, depth_write: bool, cull_back: bool) -> &wgpu::RenderPipeline {
-        &self.pipelines[usize::from(depth_write) | (usize::from(cull_back) << 1)]
+        &self.scene.pipelines[usize::from(depth_write) | (usize::from(cull_back) << 1)]
+    }
+
+    pub(crate) fn projected_pipeline(
+        &self,
+        depth_write: bool,
+        cull_back: bool,
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.projected.as_ref().map(|projected| {
+            &projected.pipelines[usize::from(depth_write) | (usize::from(cull_back) << 1)]
+        })
     }
 
     /// Entire span completes on this encoder. A callback records only the original
@@ -684,19 +866,26 @@ impl Gpu {
                 1,
             );
         }
+        let masks: Vec<_> = prepared
+            .masks
+            .iter()
+            .map(|view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            })
+            .collect();
         for (index, batch) in prepared.batches.iter().enumerate() {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("ordered Alpha hardware survivor capture"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &prepared.mask,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
+                    color_attachments: &masks,
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: depth,
                         depth_ops: Some(wgpu::Operations {

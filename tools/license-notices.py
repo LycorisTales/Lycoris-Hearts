@@ -205,9 +205,9 @@ this file when distributing binaries. The Rust inventory is supplied by the
 installed toolchain and includes components across supported targets; it does
 not relicense this project.
 
-This inventory does not identify files in a future release bundle. External
-programs such as FFmpeg, separately shipped DXC/native runtime DLLs, and
-user-supplied game data/fonts are not inventoried by Cargo. If such files are
+This inventory does not identify files in a future release bundle.
+Separately shipped DXC/native runtime DLLs and user-supplied game data/fonts
+are not inventoried by Cargo. If such files are
 included in a release, their exact builds and redistribution terms must also
 be recorded. No complete release-bundle audit is claimed here.
 

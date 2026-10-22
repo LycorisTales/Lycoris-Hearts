@@ -1147,8 +1147,6 @@ mod test_helpers;
 #[cfg(test)]
 use test_helpers::character_parameter;
 #[cfg(test)]
-use test_helpers::character_present;
-#[cfg(test)]
 use test_helpers::facing_orientation;
 #[cfg(test)]
 use test_helpers::map_number;

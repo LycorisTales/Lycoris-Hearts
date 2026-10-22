@@ -361,24 +361,19 @@ fn title_initial_picture_ready(
 }
 /// Bundled startup artwork is available before a game source is opened.
 fn load_startup_splash() -> Result<egui::ColorImage, String> {
-    let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!(
-        "../assets/startup-splash.png"
+    let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(include_bytes!(
+        "../assets/startup-splash.jpg"
     )));
-    let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
-    let size = reader
-        .output_buffer_size()
-        .ok_or_else(|| "Startup splash is too large to decode".to_owned())?;
-    let mut pixels = vec![0; size];
-    let info = reader
-        .next_frame(&mut pixels)
-        .map_err(|error| error.to_string())?;
-    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
-        return Err("Startup splash must be an 8-bit RGBA PNG".to_owned());
+    let pixels = decoder.decode().map_err(|error| error.to_string())?;
+    let (width, height) = decoder
+        .dimensions()
+        .ok_or_else(|| "Startup splash has no dimensions".to_owned())?;
+    let size = [width, height];
+    match pixels.len().checked_div(width * height) {
+        Some(3) => Ok(egui::ColorImage::from_rgb(size, &pixels)),
+        Some(4) => Ok(egui::ColorImage::from_rgba_unmultiplied(size, &pixels)),
+        _ => Err("Startup splash must be an RGB JPEG".to_owned()),
     }
-    Ok(egui::ColorImage::from_rgba_unmultiplied(
-        [info.width as usize, info.height as usize],
-        &pixels[..info.buffer_size()],
-    ))
 }
 
 struct WindowState {
@@ -988,6 +983,8 @@ impl Game {
             self.recover_failed_startup();
             return;
         }
+        // A build without the logo at its known address shows none; the boot
+        // controller's fade and hold timing runs exactly as with it.
         match crate::game_assets::load_logo(&path) {
             Ok(image) => {
                 self.logo = Some(self.ctx.load_texture(
@@ -996,11 +993,7 @@ impl Game {
                     egui::TextureOptions::LINEAR,
                 ))
             }
-            Err(error) => {
-                self.error = Some(error);
-                self.recover_failed_startup();
-                return;
-            }
+            Err(error) => eprintln!("boot logo not shown: {error}"),
         }
 
         self.movies.attach_source(path.clone());
@@ -4003,6 +3996,7 @@ pub(crate) fn run() -> ExitCode {
         return ExitCode::FAILURE;
     }
     crate::playback::set_debug_menu_enabled(args.debug_menu);
+    crate::playback::set_defer_live_digests(true);
     let mut game = Game::new(args);
     if game.scripted_cross.is_some_and(|(start, end)| end <= start) {
         eprintln!("game: --cross-release-tick must exceed --cross-tick");

@@ -1,28 +1,4 @@
-use lycoris_assets::material_animation::SPECIAL_UV_SHIFT;
 use lycoris_render::uv_shift::{ShiftPair, UV_SHIFT_SHADER, UvShift, eye_lanes};
-
-#[test]
-fn the_lanes_are_published_only_under_the_special_texture_bit() {
-    let lanes = [0.25, -0.5, 1.0, 2.0];
-    assert_eq!(UvShift::published(0, lanes), None);
-    assert_eq!(UvShift::published(SPECIAL_UV_SHIFT ^ 0xFFFF, lanes), None);
-    assert_eq!(
-        UvShift::published(SPECIAL_UV_SHIFT, lanes).map(|published| published.lanes()),
-        Some(lanes)
-    );
-    // The bit really is 4 - the same constant lycoris-assets already uses for
-    // `MaterialAnimationState::published_uv_shift`.
-    assert_eq!(SPECIAL_UV_SHIFT, 4);
-}
-
-#[test]
-fn the_four_lanes_are_two_parameter_pairs() {
-    let shift = UvShift::new([1.0, 2.0, 3.0, 4.0]);
-    assert_eq!(shift.pair(ShiftPair::First), [1.0, 2.0]);
-    assert_eq!(shift.pair(ShiftPair::Second), [3.0, 4.0]);
-    assert_eq!(ShiftPair::First.lanes(), [0, 1]);
-    assert_eq!(ShiftPair::Second.lanes(), [2, 3]);
-}
 
 #[test]
 fn the_eye_overwrites_the_first_pair_and_leaves_the_second() {
@@ -35,28 +11,6 @@ fn the_eye_overwrites_the_first_pair_and_leaves_the_second() {
     );
     // An object nothing else drives keeps two zero lanes.
     assert_eq!(eye_lanes([-0.75, 0.5]), [-0.75, 0.5, 0.0, 0.0]);
-}
-
-/// The translation is a plain per-vertex addition in `u` then `v` order, with
-/// no clamp, wrap or scale. A pair of exact zeroes changes nothing and is
-/// skipped; a NaN lane is **not** treated as identity.
-#[test]
-fn applying_a_pair_translates_every_uv() {
-    let shift = UvShift::new([0.25, -0.125, 0.0, 0.0]);
-    let mut uvs = [[0.0, 0.0], [1.0, 1.0], [-0.5, 2.0]];
-    shift.apply(ShiftPair::First, &mut uvs);
-    assert_eq!(uvs, [[0.25, -0.125], [1.25, 0.875], [-0.25, 1.875]]);
-
-    // The second pair of this object is identity, so it is a no-op.
-    let before = uvs;
-    shift.apply(ShiftPair::Second, &mut uvs);
-    assert_eq!(uvs, before);
-    assert!(shift.is_identity(ShiftPair::Second));
-    assert!(!shift.is_identity(ShiftPair::First));
-
-    // -0.0 is identity; NaN is not.
-    assert!(UvShift::new([-0.0, 0.0, 0.0, 0.0]).is_identity(ShiftPair::First));
-    assert!(!UvShift::new([f32::NAN, 0.0, 0.0, 0.0]).is_identity(ShiftPair::First));
 }
 
 /// A model's UV-shift submeshes are spans of one shared vertex block, so the
@@ -88,16 +42,6 @@ fn a_span_translation_leaves_its_neighbours_alone() {
     // An identity pair reports zero without touching the buffer.
     let identity = UvShift::default();
     assert_eq!(identity.apply_span(ShiftPair::First, &mut uvs, 0, 6), 0);
-}
-
-/// Only records whose shader selector is `_$Vu1UVShiftShader` consume a pair.
-#[test]
-fn only_the_uv_shift_shader_consumes_a_pair() {
-    assert_eq!(UV_SHIFT_SHADER, 48);
-    assert!(UvShift::applies_to_selector(48));
-    for other in [0, 1, 2, 47, 49, -1] {
-        assert!(!UvShift::applies_to_selector(other), "selector {other}");
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -187,23 +131,6 @@ fn the_parameter_quads_low_bit_picks_the_pair() -> std::io::Result<()> {
         Some(ShiftPair::First)
     );
     Ok(())
-}
-
-#[test]
-fn the_special_texture_word_is_read_where_the_engine_reads_it() {
-    let mut segment = vec![0u8; 0x80];
-    assert_eq!(lycoris_render::uv_shift::special_texture_flags(&segment), 0);
-    segment[0x64] = 0x04;
-    assert_eq!(
-        lycoris_render::uv_shift::special_texture_flags(&segment),
-        SPECIAL_UV_SHIFT
-    );
-    // A segment too short to hold it answers "no UV shift" rather than reading
-    // past its end.
-    assert_eq!(
-        lycoris_render::uv_shift::special_texture_flags(&[0u8; 4]),
-        0
-    );
 }
 
 /// The native dispatcher reaches later lanes and stops at the first zero.

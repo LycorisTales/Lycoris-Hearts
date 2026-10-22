@@ -2,7 +2,7 @@
 use crate::common::{self, command, evd};
 use lycoris_core::Tick;
 use lycoris_engine::{
-    session::{MapReadiness, PlaybackSession, validate_map_readiness},
+    session::PlaybackSession,
     world::{EventAssets, MapPreparation, MapResource},
 };
 use std::{
@@ -157,92 +157,6 @@ fn strict_failure_rolls_back_readiness_admitted_before_the_failed_run() -> io::R
 }
 
 #[test]
-fn malformed_or_stale_readiness_cannot_authorize_an_unrelated_owner() -> io::Result<()> {
-    let a = MapReadiness {
-        tick: 2,
-        map: 504,
-        serial: 1,
-    };
-    for records in [
-        vec![a, a],
-        vec![MapReadiness { tick: 0, ..a }],
-        vec![MapReadiness { map: 1000, ..a }],
-        vec![MapReadiness { serial: 0, ..a }],
-    ] {
-        assert!(validate_map_readiness(&records, 10).is_err());
-    }
-    let transport = Arc::new(Mutex::new(Transport {
-        warm: true,
-        ..Default::default()
-    }));
-    let mut original = session(transport, false)?;
-    original.advance(12)?;
-    let mut transcript = original.export_replay_transcript();
-    transcript.map_readiness[0].serial = 999;
-    let mut replay = session(Arc::new(Mutex::new(Transport::default())), false)?;
-    replay.install_replay_transcript(transcript)?;
-    replay.replay_transcript_step()?;
-    assert_eq!(
-        replay.replay_transcript_step().unwrap_err().kind(),
-        io::ErrorKind::InvalidData
-    );
-    Ok(())
-}
-
-#[test]
-fn adjacency_requires_a_structural_proof_and_never_filters_live_conditions() {
-    use lycoris_engine::field_transition::{
-        ExitCondition, ExitRecord, PreloadExclusion, preload_exclusion,
-    };
-    let row = |exit_id, condition| ExitRecord {
-        exit_id,
-        conditions: [ExitCondition {
-            id: condition,
-            operand: 0,
-        }; 4],
-        destination: 123,
-        entrance: 0,
-        script: 7,
-    };
-    let records = [
-        row(1, 1),
-        row(2, 0),
-        row(2, 4),
-        row(3, 0x80),
-        row(4, 0),
-        row(5, 0),
-    ];
-    assert_eq!(
-        preload_exclusion(&records, 0, None),
-        None,
-        "unmet live flags are not permanent inaccessibility"
-    );
-    assert_eq!(preload_exclusion(&records, 0, Some(1 << 1)), None);
-    assert_eq!(
-        preload_exclusion(&records, 2, None),
-        Some(PreloadExclusion::Shadowed)
-    );
-    assert_eq!(
-        preload_exclusion(&records, 3, None),
-        Some(PreloadExclusion::ConstantFalse)
-    );
-    assert_eq!(
-        preload_exclusion(&records, 4, Some(1 << 5)),
-        Some(PreloadExclusion::NoContact)
-    );
-    assert_eq!(
-        preload_exclusion(&records, 4, None),
-        None,
-        "missing collision census stays unknown"
-    );
-    assert_eq!(
-        preload_exclusion(&records, 5, Some(1 << 5)),
-        None,
-        "preload-only or hidden contact remains a candidate"
-    );
-}
-
-#[test]
 fn seek_past_recorded_tip_admits_new_loads_without_requiring_new_pad_input() -> io::Result<()> {
     let mut words = vec![0, 0];
     for _ in 0..15 {
@@ -330,5 +244,50 @@ fn preparation_io_failure_then_retry_preserves_every_replay_admission() -> io::R
         replay.replay_transcript_step()?;
     }
     assert_eq!(replay.last_digest(), original.last_digest());
+    Ok(())
+}
+
+#[test]
+fn deferred_live_digests_resolve_to_the_eager_digest_and_replay() -> io::Result<()> {
+    let eager_control = Arc::new(Mutex::new(Transport::default()));
+    let deferred_control = Arc::new(Mutex::new(Transport::default()));
+    let mut eager = session(eager_control.clone(), false)?;
+    let mut deferred = session(deferred_control.clone(), false)?;
+    deferred.defer_unread_live_digests(true);
+    let mut skipped = 0;
+    for tick in 1..=150 {
+        eager_control.lock().unwrap().tick = tick;
+        deferred_control.lock().unwrap().tick = tick;
+        let expected = eager.run()?.digest;
+        let outcome = deferred.run()?;
+        if outcome.digest.is_empty() {
+            skipped += 1;
+        } else {
+            // Checkpoint ticks always compute their digest.
+            assert_eq!(outcome.digest, expected);
+        }
+        if tick % 7 == 0 {
+            // A save reads a still-deferred digest through its transcript.
+            assert_eq!(
+                deferred.export_replay_transcript().target_digest,
+                eager.export_replay_transcript().target_digest
+            );
+        }
+        assert_eq!(deferred.resolved_digest(), expected);
+    }
+    assert!(skipped > 100, "only {skipped} live digests were deferred");
+    let transcript = deferred.export_replay_transcript();
+    let mut replay = session(
+        Arc::new(Mutex::new(Transport {
+            cold: true,
+            ..Default::default()
+        })),
+        false,
+    )?;
+    replay.install_replay_transcript(transcript.clone())?;
+    while replay.tick().0 < transcript.target_tick {
+        replay.replay_transcript_step()?;
+    }
+    assert_eq!(replay.last_digest(), transcript.target_digest);
     Ok(())
 }

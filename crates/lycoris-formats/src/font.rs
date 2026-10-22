@@ -189,8 +189,6 @@ pub struct Limits {
     pub max_file_bytes: usize,
     /// Cap on one decompressed `Kods` member.
     pub max_member_bytes: usize,
-
-    pub max_clut_file_bytes: usize,
     /// Cap on the compressed-block chain of any one member.
     pub max_blocks: usize,
     /// Cap on the tiles one page may hold.
@@ -202,7 +200,6 @@ impl Default for Limits {
         Self {
             max_file_bytes: 32 * 1024 * 1024,
             max_member_bytes: 8 * 1024 * 1024,
-            max_clut_file_bytes: 64 * 1024 * 1024,
             max_blocks: 16,
             max_tiles_per_page: 65536,
         }
@@ -265,26 +262,15 @@ impl Clut {
         Ok(Self::from_words(words))
     }
 
-    pub fn load(
-        source: &dyn AssetSource,
-        build: GameBuild,
-        limits: &Limits,
-    ) -> io::Result<(Self, usize)> {
+    /// The built-in text CLUT and the decoded disc file 2 offset this build
+    /// keeps it at.
+    pub fn builtin(build: GameBuild) -> io::Result<(Self, usize)> {
         let offset = clut_offset(build).ok_or_else(|| {
             invalid(format!(
                 "no CLUT offset is recorded for build {build:?}; the build is an explicit input"
             ))
         })?;
-        let image = read_disc_file(source, CLUT_FILE, limits.max_clut_file_bytes)?;
-        let image = if matches!(image.get(..3), Some(b"SLZ" | b"SLE")) {
-            slz::decode_chain(&image, limits.max_clut_file_bytes, limits.max_blocks)?
-                .into_iter()
-                .next()
-                .ok_or_else(|| invalid("disc file 2 decoded to no blocks"))?
-        } else {
-            image
-        };
-        Ok((Self::parse(&image, offset)?, offset))
+        Ok((Self::from_words(crate::embedded::TEXT_CLUT_WORDS), offset))
     }
 
     /// The stored word, before unswizzling. Preserved so a writer can be exact.
@@ -322,7 +308,7 @@ pub enum TileOrigin {
     MessageLocalBlock,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct TilePage {
     pub page: u8,
     pub half: u8,
@@ -332,7 +318,23 @@ pub struct TilePage {
     /// Bytes past the last whole tile. Preserved rather than dropped: no font
     /// member on either disc has any, so a non-empty tail is a finding.
     trailing: Vec<u8>,
+    /// SHA-256 of `bytes`, taken on first use; see [`Self::fingerprint`].
+    fingerprint: std::sync::OnceLock<[u8; 32]>,
 }
+
+// The fingerprint is a cache of `bytes`, not part of the page's value.
+impl PartialEq for TilePage {
+    fn eq(&self, other: &Self) -> bool {
+        self.page == other.page
+            && self.half == other.half
+            && self.origin == other.origin
+            && self.bytes == other.bytes
+            && self.tile_count == other.tile_count
+            && self.trailing == other.trailing
+    }
+}
+
+impl Eq for TilePage {}
 
 impl TilePage {
     /// Split a raw block into 512-byte tiles. A partial tail is retained.
@@ -366,6 +368,18 @@ impl TilePage {
             bytes,
             tile_count,
             trailing,
+            fingerprint: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// SHA-256 of the whole tiles, computed once per page. Two pages with the
+    /// same fingerprint hold the same tiles, so it can key anything derived
+    /// from them across frames without rehashing.
+    pub fn fingerprint(&self) -> &[u8; 32] {
+        self.fingerprint.get_or_init(|| {
+            let mut hash = lycoris_core::sha256::Sha256::new();
+            hash.update(&self.bytes);
+            hash.finish()
         })
     }
 
@@ -669,7 +683,7 @@ impl Font {
     pub fn load(source: &dyn AssetSource, build: GameBuild, limits: &Limits) -> io::Result<Self> {
         let file = read_disc_file(source, FONT_FILE, limits.max_file_bytes)?;
         let mut font = Self::parse(&file, build, limits)?;
-        let (clut, offset) = Clut::load(source, build, limits)?;
+        let (clut, offset) = Clut::builtin(build)?;
         font.clut = Some(clut);
         font.clut_offset = Some(offset);
         Ok(font)

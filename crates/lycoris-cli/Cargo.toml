@@ -10,6 +10,8 @@ path = "src/main.rs"
 [dependencies]
 lycoris-core.workspace = true
 lycoris-formats.workspace = true
+lycoris-movie.workspace = true
+lycoris-mpeg2.workspace = true
 lycoris-assets.workspace = true
 lycoris-engine.workspace = true
 lycoris-session-assets.workspace = true

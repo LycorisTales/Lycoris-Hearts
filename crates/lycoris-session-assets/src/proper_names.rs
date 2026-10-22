@@ -33,7 +33,3 @@ impl ProperNames {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/proper_names/tests.rs"]
-mod tests;

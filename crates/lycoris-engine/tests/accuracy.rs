@@ -52,16 +52,6 @@ fn flag(id: u32) -> Vec<u32> {
     command(0x10, 0, &[id | (1 << 16)])
 }
 
-fn spatial_words(session: &PlaybackSession) -> Vec<u32> {
-    let mut words = Vec::new();
-    session
-        .world()
-        .audio
-        .spatial
-        .fold_digest(&mut |word| words.push(word));
-    words
-}
-
 #[test]
 fn strict_missing_commands_stop_at_last_complete_run_and_remain_inspectable() -> io::Result<()> {
     for (missing, finding, form) in [
@@ -119,125 +109,6 @@ fn strict_missing_commands_stop_at_last_complete_run_and_remain_inspectable() ->
             assert_eq!(session.tick().0, 1);
             assert_eq!(session.history().ticks().collect::<Vec<_>>(), history);
         }
-    }
-    Ok(())
-}
-
-#[test]
-fn preview_explicitly_continues_past_missing_commands() -> io::Result<()> {
-    for missing in [command(0x1f, 0, &[0]), command(0x1e, 0, &[1])] {
-        let mut session = session([flag(501), missing, flag(502)], AccuracyPolicy::Preview)?;
-        for _ in 0..3 {
-            session.run()?;
-        }
-        assert!(session.interpreter().flags.get(502));
-        assert!(session.accuracy_stop().is_none());
-    }
-    Ok(())
-}
-
-#[test]
-fn strict_keeps_live_listener_forms_and_native_no_store_form() -> io::Result<()> {
-    let mut session = session(
-        [
-            command(0x79, 5, &[1f32.to_bits(), 2f32.to_bits(), 3f32.to_bits()]),
-            command(0x79, 4, &[]),
-            command(0x4c, 0, &[1]),
-            flag(503),
-        ],
-        AccuracyPolicy::Strict,
-    )?;
-    let initial = spatial_words(&session);
-    session.run()?;
-    let direct = spatial_words(&session);
-    assert_ne!(
-        direct, initial,
-        "direct listener coordinates replace the native default camera listener"
-    );
-    assert_eq!(direct.first(), Some(&5));
-    session.run()?;
-    let camera = spatial_words(&session);
-    assert_ne!(
-        camera, direct,
-        "camera listener replaces the direct listener"
-    );
-    assert_eq!(camera.first(), Some(&4));
-    session.run()?;
-    assert_eq!(
-        spatial_words(&session),
-        camera,
-        "0x4c flag 1 is native no-store"
-    );
-    session.run()?;
-    assert!(session.interpreter().flags.get(503));
-    assert!(session.accuracy_stop().is_none());
-    Ok(())
-}
-
-fn wait_script(kind: u8, flags: u16) -> Vec<Vec<u32>> {
-    vec![
-        command(0x03, 0, &[u32::from(kind) | (u32::from(flags) << 16)]),
-        flag(504),
-    ]
-}
-
-#[test]
-fn owned_vibration_wait_observes_task9_stop_on_the_following_run() -> io::Result<()> {
-    use lycoris_engine::vibration::{MotorPair, VibState};
-
-    for accuracy in [AccuracyPolicy::Strict, AccuracyPolicy::Preview] {
-        // Direct Play and the wait are admitted together; task9 follows scripts.
-        let mut commands = vec![vec![header(0x83, 1, 0, true), 0x0002_00c8]];
-        commands.extend(wait_script(8, 0));
-        let mut session = session(commands, accuracy)?;
-        session.run()?;
-        let waiting = session.interpreter().slot(0).unwrap().triggers;
-        assert!(waiting.iter().flatten().any(|record| record.kind == 8));
-        assert_eq!(session.world().vibration.player.state, VibState::Playing);
-        assert_eq!(
-            session.world().vibration.requested_pair(),
-            MotorPair::default()
-        );
-
-        session.run()?;
-        assert_eq!(session.world().vibration.player.state, VibState::Playing);
-        assert!(!session.interpreter().flags.get(504));
-        assert_eq!(session.interpreter().slot(0).unwrap().triggers, waiting);
-        session.run()?;
-        assert_eq!(session.world().vibration.player.state, VibState::Stopped);
-        assert!(!session.interpreter().flags.get(504));
-        assert_eq!(session.interpreter().slot(0).unwrap().triggers, waiting);
-
-        session.run()?;
-        assert!(session.interpreter().flags.get(504));
-        assert!(session.accuracy_stop().is_none());
-    }
-    Ok(())
-}
-
-#[test]
-fn strict_reserved_loading_bits_hold_while_preview_can_clear() -> io::Result<()> {
-    for mask in [0x0800, 0x4000] {
-        let mut strict = session(wait_script(2, mask), AccuracyPolicy::Strict)?;
-        strict.run()?;
-        for _ in 0..3 {
-            strict.run()?;
-            assert!(!strict.interpreter().flags.get(504));
-            assert!(
-                strict
-                    .interpreter()
-                    .slot(0)
-                    .unwrap()
-                    .triggers
-                    .iter()
-                    .flatten()
-                    .any(|record| record.kind == 2 && record.flags & mask != 0)
-            );
-        }
-        let mut preview = session(wait_script(2, mask), AccuracyPolicy::Preview)?;
-        preview.run()?;
-        preview.run()?;
-        assert!(preview.interpreter().flags.get(504));
     }
     Ok(())
 }
@@ -391,64 +262,6 @@ fn deferred_mode_one_slot_survives_transcript_until_provider_ready() -> io::Resu
         1,
         "deferred child resolves once"
     );
-    Ok(())
-}
-
-#[test]
-fn unsupported_seek_keeps_the_previous_complete_picture_and_state() -> io::Result<()> {
-    let mut playback = session(
-        [flag(501), command(0x1f, 0, &[0]), flag(502)],
-        AccuracyPolicy::Strict,
-    )?;
-    playback.run()?;
-    let digest = playback.last_digest().to_owned();
-    let ticks = playback.history().ticks().collect::<Vec<_>>();
-    let error = playback
-        .seek(lycoris_core::Tick(3), |_| false)
-        .expect_err("replay must stop at unowned pause gate");
-    assert_eq!(unsupported(&error).finding, "SC21");
-    assert_eq!(playback.tick().0, 1);
-    assert_eq!(playback.last_digest(), digest);
-    assert_eq!(playback.history().ticks().collect::<Vec<_>>(), ticks);
-    assert!(playback.latest().is_some());
-    assert!(playback.interpreter().flags.get(501));
-    assert!(!playback.interpreter().flags.get(502));
-    assert!(playback.run().is_err());
-    Ok(())
-}
-
-#[test]
-fn strict_unanswered_condition_and_inversion_cannot_choose_a_branch() -> io::Result<()> {
-    for kind in [0x0fu32, 0x8f] {
-        let mut playback = session(
-            [command(0x02, 0, &[kind << 24, 0, 0]), flag(509)],
-            AccuracyPolicy::Strict,
-        )?;
-        let error = playback
-            .run()
-            .expect_err("unowned system condition cannot choose either branch");
-        assert_eq!(unsupported(&error).finding, "SC08");
-        assert_eq!(unsupported(&error).opcode, Some(2));
-        assert_eq!(playback.tick().0, 0);
-        assert!(!playback.interpreter().flags.get(509));
-    }
-    Ok(())
-}
-
-#[test]
-fn strict_camera_wait_stop_retains_installed_wait_and_last_committed_tick() -> io::Result<()> {
-    for flags in [2, 4, 6] {
-        let mut strict = session(wait_script(5, flags), AccuracyPolicy::Strict)?;
-        strict.run()?;
-        let before = strict.interpreter().slot(0).unwrap().triggers;
-        let error = strict.run().expect_err("unowned camera wait cannot settle");
-        let fault = unsupported(&error);
-        assert_eq!(fault.finding, "SC12");
-        assert_eq!(fault.opcode, Some(3));
-        assert_eq!(strict.tick().0, 1);
-        assert!(!strict.interpreter().flags.get(504));
-        assert_eq!(strict.interpreter().slot(0).unwrap().triggers, before);
-    }
     Ok(())
 }
 

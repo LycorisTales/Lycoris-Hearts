@@ -4,10 +4,10 @@
 
 use crate::{
     catalog::SourceIdentity,
-    config::{AppSettings, MovieDecoderSetting},
+    config::AppSettings,
     movie_service::{
-        BackendDiagnostics, ExternalMpeg2Backend, Histogram, MovieOwner, MoviePhase, MovieService,
-        MovieStartRequest, MovieStatus, MovieVideoFrame, PathMovieSource,
+        BackendDiagnostics, Histogram, MovieOwner, MoviePhase, MovieService, MovieStartRequest,
+        MovieStatus, MovieVideoFrame, PathMovieSource,
     },
 };
 use egui::{Color32, Ui};
@@ -804,7 +804,6 @@ pub struct MovieWorkspace {
     /// while decoded picture indices remain absolute from movie start.
     restored_frame_index_base: u64,
     last_presented: Option<Instant>,
-    decoder_picker: Option<crate::source_picker::SourcePicker>,
     pub fullscreen: bool,
     seek_seconds: f64,
     display: lycoris_render::view::DisplayMode,
@@ -862,7 +861,6 @@ impl Default for MovieWorkspace {
             restored_presented_base: 0,
             restored_frame_index_base: 0,
             last_presented: None,
-            decoder_picker: None,
             fullscreen: false,
             seek_seconds: 0.0,
             display: lycoris_render::view::DisplayMode::FourThree,
@@ -968,17 +966,13 @@ impl MovieWorkspace {
             .source
             .clone()
             .ok_or_else(|| "movie source is not attached".to_owned())?;
-        let backend = configured_backend(&settings.movie_decoder)?;
         if self.movie_active() {
             self.stop_movie();
         }
         let mut request = MovieStartRequest::new(
             state.owner.into(),
             state.movie_id,
-            Arc::new(
-                PathMovieSource::new(source).with_sac_table_files(settings.audio.tables.clone()),
-            ),
-            backend,
+            Arc::new(PathMovieSource::new(source)),
         );
         request.seek_target = Some(lycoris_movie::Timestamp90Khz(state.frame.pts_90khz));
         let epoch = self
@@ -1353,9 +1347,6 @@ impl MovieWorkspace {
         {
             return;
         }
-        if self.decoder_picker.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
         let entered = Instant::now();
         let status = self.service.status();
         // Only a movie that is actually running is measured. Counting the
@@ -1473,7 +1464,7 @@ impl MovieWorkspace {
         };
         // Consuming exactly one ready picture per UI pass made presentation the
         // pipeline's throttle: a pass rate below the movie's rate filled every
-        // ready slot, blocked the decoder's stdout, stopped it reading stdin,
+        // ready slot, blocked the decoder, stopped it taking compressed packets,
         // filled the compressed queue and stopped the one source worker — which
         // is also the only producer of audio. What changed is that every
         // picture the clock has already passed is consumed in the same pass,
@@ -1683,19 +1674,11 @@ impl MovieWorkspace {
                         .clone()
                         .ok_or_else(|| "movie source is not attached".to_owned())
                         .and_then(|source| {
-                            configured_backend(&settings.movie_decoder)
-                                .map(|backend| (source, backend))
-                        })
-                        .and_then(|(source, backend)| {
                             self.service
                                 .start(MovieStartRequest::new(
                                     MovieOwner::Script(token),
                                     play.id,
-                                    Arc::new(
-                                        PathMovieSource::new(source)
-                                            .with_sac_table_files(settings.audio.tables.clone()),
-                                    ),
-                                    backend,
+                                    Arc::new(PathMovieSource::new(source)),
                                 ))
                                 .map_err(|error| error.to_string())
                         });
@@ -1890,20 +1873,10 @@ impl MovieWorkspace {
         let Some(source) = self.source.clone() else {
             return;
         };
-        let backend = match configured_backend(&settings.movie_decoder) {
-            Ok(backend) => backend,
-            Err(message) => {
-                self.notice = Some(message);
-                return;
-            }
-        };
         let request = MovieStartRequest::new(
             MovieOwner::Manual,
             movie_id,
-            Arc::new(
-                PathMovieSource::new(source).with_sac_table_files(settings.audio.tables.clone()),
-            ),
-            backend,
+            Arc::new(PathMovieSource::new(source)),
         );
         match self.service.start(request) {
             Ok(epoch) => {
@@ -2170,8 +2143,6 @@ impl MovieWorkspace {
                             frame_rate_label(metadata.frame_rate),
                             metadata.audio.label()
                         ));
-                        ui.add_space(12.0);
-                        ui.weak("Movie playback requires ffmpeg on PATH or an executable selected below.");
                     }
                     (_, MovieMetadataState::Failed(message)) => {
                         ui.colored_label(Color32::LIGHT_RED, message);
@@ -2184,7 +2155,7 @@ impl MovieWorkspace {
         }
     }
 
-    pub fn inspector(&mut self, ui: &mut Ui, settings: &mut AppSettings) {
+    pub fn inspector(&mut self, ui: &mut Ui) {
         ui.weak("Movie names are not invented; the source and engine expose IDs.");
         let Some(row) = self.selected_row() else {
             ui.weak("No movie selected.");
@@ -2244,28 +2215,6 @@ impl MovieWorkspace {
                 ui.small(notice);
             }
         });
-        ui.collapsing("Decoder", |ui| {
-            ui.label(decoder_setting_label(&settings.movie_decoder));
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Use PATH ffmpeg").clicked() {
-                    settings.movie_decoder = MovieDecoderSetting::SearchPath("ffmpeg".to_owned());
-                    settings.save();
-                }
-                if ui.button("Choose executable…").clicked() {
-                    let initial = match &settings.movie_decoder {
-                        MovieDecoderSetting::Explicit(path) => path.as_path(),
-                        _ => Path::new("."),
-                    };
-                    match crate::source_picker::SourcePicker::open(
-                        initial,
-                        crate::source_picker::SourceKind::MovieDecoder,
-                    ) {
-                        Ok(picker) => self.decoder_picker = Some(picker),
-                        Err(error) => self.notice = Some(error.to_string()),
-                    }
-                }
-            });
-        });
         let status = self.service.status();
 
         let status_line = self.status_line();
@@ -2316,17 +2265,11 @@ impl MovieWorkspace {
                 ui.colored_label(Color32::LIGHT_RED, failure.to_string());
             }
             if let Some(backend) = &status.backend {
-                ui.label(format!("decoder command: {}", backend.command));
                 ui.label(format!(
-                    "decoder exit: {}",
-                    backend.exit_status.as_deref().unwrap_or("running")
+                    "decoder: {} · {}",
+                    backend.command,
+                    backend.outcome.as_deref().unwrap_or("running")
                 ));
-                if !backend.stderr.is_empty() {
-                    ui.colored_label(
-                        Color32::LIGHT_RED,
-                        format!("decoder stderr: {}", backend.stderr),
-                    );
-                }
             }
             let media = self.media.counters();
             ui.label(format!(
@@ -2512,16 +2455,6 @@ impl MovieWorkspace {
             );
             ui.toggle_value(&mut self.fullscreen, "Fullscreen");
         });
-    }
-
-    pub fn take_decoder_choice(&mut self) -> Option<Result<PathBuf, String>> {
-        let result = self.decoder_picker.as_mut()?.poll()?;
-        self.decoder_picker = None;
-        Some(
-            result
-                .map_err(|error| error.to_string())
-                .and_then(|path| path.ok_or_else(|| "decoder selection cancelled".to_owned())),
-        )
     }
 
     fn select(&mut self, movie_id: u16) {
@@ -3042,58 +2975,6 @@ fn format_bytes(bytes: u64) -> String {
     } else {
         format!("{bytes} B")
     }
-}
-
-fn decoder_setting_label(setting: &MovieDecoderSetting) -> String {
-    match setting {
-        MovieDecoderSetting::SearchPath(program) => format!("PATH program: {program}"),
-        MovieDecoderSetting::Explicit(path) => format!("executable: {}", path.display()),
-    }
-}
-
-fn configured_backend(setting: &MovieDecoderSetting) -> Result<ExternalMpeg2Backend, String> {
-    match setting {
-        MovieDecoderSetting::Explicit(path) => {
-            if !path.is_file() {
-                return Err(format!("movie decoder does not exist: {}", path.display()));
-            }
-            ExternalMpeg2Backend::explicit(path.clone()).map_err(|error| error.to_string())
-        }
-        MovieDecoderSetting::SearchPath(program) => {
-            if !program_on_path(program) {
-                return Err(format!("movie decoder {program:?} was not found on PATH"));
-            }
-            ExternalMpeg2Backend::search_path(program.into()).map_err(|error| error.to_string())
-        }
-    }
-}
-
-fn program_on_path(program: &str) -> bool {
-    if program.is_empty() {
-        return false;
-    }
-    let candidate = Path::new(program);
-    if candidate.components().count() > 1 {
-        return candidate.is_file();
-    }
-    let extensions: Vec<String> = std::env::var_os("PATHEXT")
-        .map(|value| {
-            value
-                .to_string_lossy()
-                .split(';')
-                .filter(|part| !part.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_else(|| vec![".EXE".to_owned()]);
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|directory| {
-            directory.join(program).is_file()
-                || extensions
-                    .iter()
-                    .any(|extension| directory.join(format!("{program}{extension}")).is_file())
-        })
-    })
 }
 
 #[cfg(test)]

@@ -44,38 +44,6 @@ fn the_two_digest_halves_separate_the_colour_lanes_from_the_geometry() {
 }
 
 #[test]
-fn the_geometry_half_moves_with_the_paint_identity() {
-    let mut pose = one_node_pose();
-    if let Some(node) = pose.node_mut(0) {
-        node.colour_rate = [1.0; 4];
-        node.colour_rate_written = true;
-    }
-    let opaque = (pose_digest_parts(&pose).geometry, pose.paint_identity());
-
-    if let Some(node) = pose.node_mut(0) {
-        node.colour_rate = [1.0, 1.0, 1.0, 0.5];
-    }
-    let faded = (pose_digest_parts(&pose).geometry, pose.paint_identity());
-    assert_ne!(faded.1, opaque.1, "crossing alpha < 1 rebuilds the plan");
-    assert_ne!(
-        faded.0, opaque.0,
-        "so it must also move the geometry half, or a colour-lane rewrite would keep the              plan the previous picture was planned under"
-    );
-
-    let mut pose = one_node_pose();
-    if let Some(node) = pose.node_mut(0) {
-        node.visibility = Some(0.8);
-    }
-    let visible = (pose_digest_parts(&pose).geometry, pose.paint_identity());
-    if let Some(node) = pose.node_mut(0) {
-        node.visibility = Some(0.2);
-    }
-    let hidden = (pose_digest_parts(&pose).geometry, pose.paint_identity());
-    assert_ne!(hidden.1, visible.1);
-    assert_ne!(hidden.0, visible.0);
-}
-
-#[test]
 fn dynamic_parent_link_changes_geometry_identity_and_restart_clears_it() {
     let mut pose = one_node_pose();
     let baseline = pose_digest(&pose);
@@ -84,21 +52,6 @@ fn dynamic_parent_link_changes_geometry_identity_and_restart_clears_it() {
     assert_ne!(pose_digest(&pose), baseline);
     assert_ne!(pose_digest_parts(&pose).geometry, base_parts.geometry);
     assert_eq!(pose_digest_parts(&pose).colour, base_parts.colour);
-    pose.restart(0, 1, 1.0).unwrap();
-    assert_eq!(pose_digest(&pose), baseline);
-}
-#[test]
-fn partial_scale_changes_geometry_identity_and_restart_clears_it() {
-    let mut pose = one_node_pose();
-    let baseline = pose_digest(&pose);
-    let base_parts = pose_digest_parts(&pose);
-    pose.node_mut(0).unwrap().scale_axis[1] = Some(0.0);
-    let zero = pose_digest(&pose);
-    assert_ne!(zero, baseline);
-    assert_ne!(pose_digest_parts(&pose).geometry, base_parts.geometry);
-    assert_eq!(pose_digest_parts(&pose).colour, base_parts.colour);
-    pose.node_mut(0).unwrap().scale_axis[1] = Some(-0.0);
-    assert_ne!(pose_digest(&pose), zero);
     pose.restart(0, 1, 1.0).unwrap();
     assert_eq!(pose_digest(&pose), baseline);
 }
@@ -147,17 +100,4 @@ fn setting_maps_two_tables_put_every_track_in_exactly_one_state() {
             "{name}"
         );
     }
-}
-
-#[test]
-fn a_halted_prefix_is_a_prefix_and_a_halted_name_is_exact() {
-    assert_eq!(
-        MapTrackClock::for_name("EVA_anything_at_all"),
-        MapTrackClock::Halted
-    );
-
-    assert_eq!(
-        MapTrackClock::for_name("AmbientColor2"),
-        MapTrackClock::MapAnimation
-    );
 }

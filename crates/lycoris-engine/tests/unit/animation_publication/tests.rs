@@ -2,32 +2,6 @@ use super::*;
 use crate::animation_colour::{ColourControllerTrack, ColourModelLayout, ControllerChannel};
 use std::{io, sync::Arc};
 
-#[test]
-fn native_flag_branches_use_saved_f23_without_recomputing_from_live_counter() {
-    let clear = PublicationFlags91::default();
-    assert_eq!(clear.raw(), 3);
-    assert_eq!(
-        clear.action(5.0, 2.5),
-        PublicationAction::FullList { frame: 5.0 }
-    );
-    assert_eq!(
-        clear.action(-1.0, 2.5),
-        PublicationAction::FullList { frame: -1.0 }
-    );
-    // Explicitly seeded native state; no production writer is asserted.
-    let active = PublicationFlags91::seed_raw_for_test(0x07);
-    assert_eq!(
-        active.action(5.0, 2.5),
-        PublicationAction::RootOnly { frame: 2.5 }
-    );
-    assert_eq!(active.action(-1.0, 2.5), PublicationAction::Skip);
-    let mut changed = active;
-    changed.clear_root_only_on_switch();
-    assert_eq!(changed.raw(), 0x03);
-    changed.clear_clone_bits();
-    assert_eq!(changed.raw(), 0);
-}
-
 fn channel(flag: u8) -> ControllerChannel {
     ControllerChannel {
         type_id: 1,

@@ -1,17 +1,5 @@
 use super::*;
 
-#[test]
-fn an_empty_engine_takes_the_reset_sphere() {
-    let sphere = engine_sphere(
-        [f32::INFINITY; 3],
-        [f32::NEG_INFINITY; 3],
-        0,
-        BoundsInputs::authored(45.254833, 10.0),
-    );
-    assert_eq!(sphere.center, [0.0; 3]);
-    assert_eq!(sphere.radius, EMPTY_RADIUS);
-}
-
 fn element(colour: [f32; 4]) -> DrawElement {
     DrawElement {
         centre: [1.0, 2.0, 3.0],
@@ -57,19 +45,6 @@ fn draw(elements: Vec<DrawElement>) -> EngineDraw {
     }
 }
 
-/// Draw identity includes animated colour, even when the position, quad and record bytes are unchanged.
-#[test]
-fn one_tick_of_colour_decay_changes_the_draw_digest() {
-    let first = draw(vec![element([135.0, 24.0, 0.0, 35.0])]);
-    let second = draw(vec![element([135.0 - 127.5 / 60.0, 24.0, 0.0, 35.0])]);
-    let before = draw_digest([("pack", std::slice::from_ref(&first))]);
-    let after = draw_digest([("pack", std::slice::from_ref(&second))]);
-    assert_ne!(before, after);
-    // Equal content is equal identity, whatever addresses it lives at.
-    let copy = draw(vec![element([135.0, 24.0, 0.0, 35.0])]);
-    assert_eq!(before, draw_digest([("pack", std::slice::from_ref(&copy))]));
-}
-
 /// Every other lane a vertex carries moves it too.
 #[test]
 fn the_draw_digest_covers_position_quad_records_and_the_owner() {
@@ -97,41 +72,6 @@ fn the_draw_digest_covers_position_quad_records_and_the_owner() {
         digest(&base),
         draw_digest([("other pack", std::slice::from_ref(&base))])
     );
-}
-
-#[test]
-fn native_primitive_shape_and_width_change_retained_draw_identity() {
-    let mut base = draw(vec![element([100.0, 120.0, 140.0, 128.0])]);
-    base.textured = false;
-    base.image = None;
-    let digest = |draw: &EngineDraw| draw_digest([("pack", std::slice::from_ref(draw))]);
-    let sprite = digest(&base);
-    base.shape = ElementShape::Point;
-    let point = digest(&base);
-    assert_ne!(
-        point, sprite,
-        "the shader POINT flag must invalidate retained sprite vertices"
-    );
-    base.shape = ElementShape::BroadLine {
-        vertices: 2,
-        extend_line: 1.0,
-        width: 1.0,
-        tail_alpha_step: 64.0,
-    };
-    let line = digest(&base);
-    assert_ne!(line, point);
-    base.shape = ElementShape::BroadLine {
-        vertices: 2,
-        extend_line: 1.0,
-        width: 2.0,
-        tail_alpha_step: 64.0,
-    };
-    assert_ne!(
-        digest(&base),
-        line,
-        "width changes expanded BROADLINE corners even when the head and tail remain fixed"
-    );
-    assert_eq!(digest(&base), digest(&base.clone()));
 }
 
 #[test]

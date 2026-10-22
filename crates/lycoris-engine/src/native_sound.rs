@@ -28,14 +28,17 @@ pub struct RoomParameters {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeSoundProfile {
     pub libsd_sha256: [u8; 32],
-    /// Actual USA Csm_, Csd_, Csi_ witnesses, in load order.
+    /// Retail Csm_, Csd_, Csi_ witnesses, in load order.
     pub driver_sha256: [[u8; 32]; 3],
     pub rooms: [RoomParameters; 8],
     pub room_table_sha256: [u8; 32],
 }
 
-// Actual USA libsd/Csm_/Csd_/Csi_ source witnesses, in load order.
-const USA_MODULE_HASHES: [[u8; 32]; 4] = [
+// Retail libsd/Csm_/Csd_/Csi_ source witnesses, in load order. These are
+// constants of the native driver this port implements (sizes 28661, 37605,
+// 30725 and 5717 bytes); they are folded into every sound digest and are
+// never re-derived from the disc, so a mod's IOP modules do not refuse it.
+const RETAIL_MODULE_HASHES: [[u8; 32]; 4] = [
     [
         0xd2, 0x6a, 0x8d, 0xcd, 0x12, 0x1f, 0xf4, 0xde, 0xd9, 0xc8, 0x19, 0xb7, 0x28, 0x64, 0xea,
         0x7f, 0x4e, 0x72, 0x39, 0x32, 0xcc, 0x2e, 0xab, 0x1b, 0x4f, 0x0f, 0x1c, 0x93, 0xfa, 0xad,
@@ -59,17 +62,13 @@ const USA_MODULE_HASHES: [[u8; 32]; 4] = [
 ];
 
 impl NativeSoundProfile {
-    pub fn from_usa(room_table: &[u8], modules: [&[u8]; 4]) -> io::Result<Self> {
-        let expected_hashes = USA_MODULE_HASHES;
-        let expected_sizes = [28661, 37605, 30725, 5717];
-        if room_table.len() != 128
-            || modules.iter().enumerate().any(|(i, bytes)| {
-                bytes.len() != expected_sizes[i]
-                    || lycoris_formats::sac::work::hash(bytes) != expected_hashes[i]
-            })
-        {
+    /// The constant retail driver profile (USA and Japan share the same
+    /// boot room table at 0x146960). Only the built-in room table is checked.
+    pub fn retail(room_table: &[u8]) -> io::Result<Self> {
+        let expected_hashes = RETAIL_MODULE_HASHES;
+        if room_table.len() != 128 {
             return Err(invalid(
-                "native sound requires the qualified USA room table and libsd",
+                "native sound requires the qualified 128-byte room table",
             ));
         }
         let expected = [
@@ -93,7 +92,7 @@ impl NativeSoundProfile {
             let fields: [i16; 8] =
                 std::array::from_fn(|i| i16::from_le_bytes([row[i * 2], row[i * 2 + 1]]));
             if fields != expected[index] {
-                return Err(invalid("USA146960 sound-room table identity mismatch"));
+                return Err(invalid("boot 0x146960 sound-room table identity mismatch"));
             }
             rooms[index] = RoomParameters {
                 mode: fields[0],

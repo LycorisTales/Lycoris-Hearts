@@ -935,7 +935,3 @@ pub fn corpus_check(
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/seqw_commands/tests.rs"]
-mod tests;

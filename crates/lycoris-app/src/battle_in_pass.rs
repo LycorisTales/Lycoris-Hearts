@@ -3,7 +3,6 @@
 //! ucMaskSif supplies the fan's texels; CalcClut supplies its black-alpha CLUT.
 use egui_wgpu::wgpu;
 use lycoris_engine::combat::presentation::BattleInFrame;
-use lycoris_formats::source::AssetSource;
 use std::io;
 
 const WIDTH: u32 = 640;
@@ -21,77 +20,30 @@ fn strip_count(width: u16) -> Option<u64> {
     (1..=MAX_STRIPS).contains(&strips).then_some(strips)
 }
 
-/// The resident mask is read during source preparation, never during Draw.
+/// The resident mask is prepared with the overlay sources, never during Draw.
 pub(crate) struct BattleInArtwork {
     dimensions: [u32; 2],
     /// Original palette alpha for each decoded texel, before CalcClut.
     alpha: Vec<u8>,
 }
 impl BattleInArtwork {
-    pub(crate) fn load(
-        source: &dyn AssetSource,
-        build: lycoris_core::GameBuild,
-    ) -> io::Result<Self> {
-        if build != lycoris_core::GameBuild::Usa {
+    /// SetParam 0x27EF88 addresses ucMaskSif, a 128x128 PSMT8 page, at
+    /// 0x3294E0 in step0_00; the built-in copy holds its texels' palette
+    /// alpha. USA and Japan carry the same mask.
+    pub(crate) fn load(build: lycoris_core::GameBuild) -> io::Result<Self> {
+        if !matches!(
+            build,
+            lycoris_core::GameBuild::Usa | lycoris_core::GameBuild::Japan
+        ) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "battle-entry mask is qualified for USA retail",
+                "battle-entry mask is qualified for USA and Japan retail",
             ));
         }
-        let index = lycoris_core::DiskIndex(2);
-        let budget = crate::live_message::MAX_OVERLAY_ASSET_BYTES;
-        let size = source.size(index)?;
-        if size > budget as u64 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "battle mask resident file exceeds asset budget",
-            ));
-        }
-        let raw = source.read_range(index, 0, size)?;
-        let image = if raw.starts_with(b"SLZ") || raw.starts_with(b"SLE") {
-            lycoris_formats::slz::decode_chain(&raw, budget, 1)?
-                .into_iter()
-                .next()
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "empty resident overlay")
-                })?
-        } else {
-            raw
-        };
-        // SetParam 0x27EF88 addresses ucMaskSif at 0x3294E0 in the
-        // step0_00 overlay loaded at 0x1A2380. This is the source offset,
-        // independent of the host's path or extraction file names.
-        let fis = lycoris_formats::fis::parse(&image, 0x3294e0 - 0x1a2380, budget)?;
-        if fis.psm != 0x13 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "USA battle mask is not its authored PSMT8 page",
-            ));
-        }
-        let dimensions = fis.dimensions()?;
-        if dimensions != [128, 128] {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "USA battle mask dimensions differ from 128x128",
-            ));
-        }
-        let indices = fis.indices(&image, 128 * 128, crate::live_message::MAX_PAGE_BYTES)?;
-        let palette = fis.palette_for_csa(0)?;
-        let alpha = indices
-            .into_iter()
-            .map(|index| {
-                palette
-                    .get(usize::from(index))
-                    .map(|entry| entry[3])
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "battle mask palette index is absent",
-                        )
-                    })
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        Ok(Self { dimensions, alpha })
+        Ok(Self {
+            dimensions: [128, 128],
+            alpha: crate::embedded::BATTLE_IN_MASK_ALPHA.to_vec(),
+        })
     }
 }
 

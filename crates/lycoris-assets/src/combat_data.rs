@@ -1,6 +1,6 @@
 //! Source-prepared USA battle tables. Live persons still come from PersonalStore;
 //! this snapshot preserves native defaults and immutable enemy/item/reward data.
-use lycoris_core::DiskIndex;
+use lycoris_core::{DiskIndex, GameBuild};
 use lycoris_formats::{
     apc::ApcLimits,
     battle_sets::{BattleSetFile, BattleSetKind},
@@ -156,8 +156,40 @@ pub struct PreparedCombatData {
     table_bytes: usize,
 }
 
+/// One native enemy record in the common (sixteen-word name) layout.
+const ENEMY_STRIDE: usize = 0x6C;
+/// Japanese person and enemy records hold eight name words at +0x2C, not
+/// sixteen; every later field sits this many bytes earlier.
+const JAPANESE_NAME_SHORTFALL: usize = 16;
+const NAME_END_JAPAN: usize = 0x3C;
+
+/// Widen Japanese records to the common layout, exactly as
+/// `PersonalData::from_native_bytes` widens a saved person: the name's unused
+/// second half is zero and every later field moves sixteen bytes.
+fn widen_japanese_names(bytes: &[u8], native_stride: usize) -> io::Result<Vec<u8>> {
+    if bytes.is_empty() || bytes.len() % native_stride != 0 {
+        return Err(invalid("Japanese battle record table has a partial record"));
+    }
+    let records = bytes.len() / native_stride;
+    let mut wide = Vec::new();
+    wide.try_reserve_exact(records * (native_stride + JAPANESE_NAME_SHORTFALL))
+        .map_err(io::Error::other)?;
+    for record in bytes.chunks_exact(native_stride) {
+        wide.extend_from_slice(&record[..NAME_END_JAPAN]);
+        wide.extend_from_slice(&[0; JAPANESE_NAME_SHORTFALL]);
+        wide.extend_from_slice(&record[NAME_END_JAPAN..]);
+    }
+    Ok(wide)
+}
+
 impl PreparedCombatData {
-    pub fn load(source: &dyn AssetSource, limits: CombatDataLimits) -> io::Result<Self> {
+    /// `build` selects the native person/enemy record layout; Japanese records
+    /// are widened to the common layout the engine reads.
+    pub fn load(
+        source: &dyn AssetSource,
+        build: GameBuild,
+        limits: CombatDataLimits,
+    ) -> io::Result<Self> {
         let revision = source.revision()?;
         let budget = SourceBudget::new(source, limits.read_bytes);
         let mut output = 0usize;
@@ -177,8 +209,12 @@ impl PreparedCombatData {
                 parameter_file(kind).ok_or_else(|| invalid("invalid battle parameter kind"))?;
             decode(&budget.whole(disk)?)
         };
-        let persons = parameter(0)?;
-        let enemies = parameter(1)?;
+        let mut persons = parameter(0)?;
+        let mut enemies = parameter(1)?;
+        if build == GameBuild::Japan {
+            persons = widen_japanese_names(&persons, PERSONAL_STRIDE - JAPANESE_NAME_SHORTFALL)?;
+            enemies = widen_japanese_names(&enemies, ENEMY_STRIDE - JAPANESE_NAME_SHORTFALL)?;
+        }
         let items = parameter(5)?;
         let index = budget.whole(DiskIndex(5))?;
         let root = Kods::parse(&index, 0)?;
@@ -290,8 +326,10 @@ impl PreparedCombatData {
         {
             return Err(invalid("invalid battle person table extent or budget"));
         }
-        let enemies = data.enemy_parameters.len() / 0x6C;
-        if enemies == 0 || enemies > limits.enemy_records || data.enemy_parameters.len() % 0x6C != 0
+        let enemies = data.enemy_parameters.len() / ENEMY_STRIDE;
+        if enemies == 0
+            || enemies > limits.enemy_records
+            || data.enemy_parameters.len() % ENEMY_STRIDE != 0
         {
             return Err(invalid("invalid battle enemy table extent or budget"));
         }
@@ -391,12 +429,12 @@ impl PreparedCombatData {
 
     pub fn enemy_record(&self, id: u16, variant: u8) -> Option<CombatEnemyRecord<'_>> {
         let variant = variant & 0x1F;
-        let start = usize::from(id.checked_sub(1000)?).checked_mul(0x6C)?;
+        let start = usize::from(id.checked_sub(1000)?).checked_mul(ENEMY_STRIDE)?;
         let scan = |wanted| {
             self.data
                 .enemy_parameters
                 .get(start..)?
-                .chunks_exact(0x6C)
+                .chunks_exact(ENEMY_STRIDE)
                 .map(|bytes| CombatEnemyRecord { bytes })
                 .take_while(|record| record.character() != 0)
                 .find(|record| record.character() == id && record.variant() == wanted)

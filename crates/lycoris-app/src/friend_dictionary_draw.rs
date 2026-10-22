@@ -796,7 +796,3 @@ pub fn draw_friend_dictionary(
     ));
     Ok(items.len() - start)
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/friend_dictionary_draw/tests.rs"]
-mod tests;

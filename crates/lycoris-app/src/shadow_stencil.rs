@@ -60,10 +60,6 @@ pub fn check(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), Box<dyn s
     Ok(())
 }
 
-#[cfg(test)]
-#[path = "../tests/unit/shadow_stencil/gpu_tests.rs"]
-mod gpu_tests;
-
 /// The carry rectangle draws the same picture as a whole-target copy.
 ///
 /// Each batch of an ordered shadow pass copies the previous colour into the slot

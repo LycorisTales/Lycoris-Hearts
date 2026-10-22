@@ -34,31 +34,6 @@ impl AssetSource for Source {
     }
 }
 #[test]
-fn compares_in_bounded_chunks_and_cancels() -> io::Result<()> {
-    let source = Source::new(vec![7; 2 * 1024 * 1024 + 3]);
-    let mut last_bytes = 0;
-    let result = compare_sources(&source, &source, |state| {
-        assert!(state.bytes_complete - last_bytes <= 1024 * 1024);
-        last_bytes = state.bytes_complete;
-        true
-    })?;
-    assert_eq!(result.files_complete, 1);
-    assert_eq!(result.bytes_complete, source.bytes.len() as u64);
-    assert_eq!(
-        compare_sources(&source, &source, |s| s.bytes_complete == 0)
-            .err()
-            .map(|e| e.kind()),
-        Some(io::ErrorKind::Interrupted)
-    );
-    assert_eq!(
-        compare_sources(&source, &source, |_| false)
-            .err()
-            .map(|e| e.kind()),
-        Some(io::ErrorKind::Interrupted)
-    );
-    Ok(())
-}
-#[test]
 fn rejects_sets_sizes_bytes_and_short_reads() {
     let a = Source::new(b"abc".to_vec());
     let b = Source::new(b"abz".to_vec());

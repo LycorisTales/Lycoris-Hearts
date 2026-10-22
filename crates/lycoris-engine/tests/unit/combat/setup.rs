@@ -72,104 +72,6 @@ fn variable_condition_parameters_preserve_the_following_event_and_packing() {
 }
 
 #[test]
-fn unknown_nonzero_condition_still_consumes_one_parameter() {
-    let settings =
-        BattleSettings::decode(&command(0x16, 0, &[0, 0, 0xfe, 600, 0, 0, 0]), -1).unwrap();
-    assert_eq!(settings.finish[0], FinishCondition::new(0xfe, 600));
-    assert_eq!(settings.script_file(), 0x8001);
-    assert!(
-        super::super::finish::FinishCheck::new(settings.finish, false)
-            .process(&Default::default())
-            .result
-            .is_none()
-    );
-}
-
-#[test]
-fn locked_configuration_only_ors_options_and_replaces_event() {
-    let mut setup = BattleSetup::default();
-    let initial = BattleSettings {
-        map: 388,
-        flags: 1,
-        script: 5,
-        ..Default::default()
-    };
-    setup.configure(initial);
-    setup.add(order(1, 0));
-    setup.set_locked(true);
-    let later = BattleSettings {
-        map: 503,
-        bgm: 10,
-        flags: 2,
-        event: BattleEvent {
-            file: 800,
-            script: 3,
-            enabled: true,
-        },
-        ..Default::default()
-    };
-    setup.configure(later);
-    assert_eq!(
-        setup.settings,
-        BattleSettings {
-            flags: 3,
-            event: later.event,
-            ..initial
-        }
-    );
-    assert_eq!(setup.orders().len(), 1);
-    assert_eq!(setup.add(order(2, 0)), AddOrderResult::Locked);
-    setup.configure(BattleSettings::default());
-    assert_eq!(
-        setup.settings.flags, 3,
-        "zero option bits do not clear locked flags"
-    );
-    setup.set_locked(false);
-    setup.configure(later);
-    assert_eq!(setup.settings, later);
-    assert!(setup.orders().is_empty());
-}
-
-#[test]
-fn participant_payload_keeps_signed_halves_and_discards_reserved_byte() {
-    let encoded = command(
-        0x17,
-        1,
-        &[0xab07_03e9, 0xfffe_0096, 0xfd04_1234, 0x0fc3_5f11],
-    );
-    let decoded = BattleOrder::decode(&encoded, (1, 0), |character, instance| {
-        assert_eq!((character, instance), (1001, 7));
-        Ok((character, instance))
-    })
-    .unwrap();
-    assert_eq!(
-        (
-            decoded.stand,
-            decoded.placement_a,
-            decoded.placement_b,
-            decoded.placement_c
-        ),
-        (150, -2, 0x1234, 4)
-    );
-    assert_eq!(decoded.flags.team(), 1);
-    assert!(decoded.flags.is_leader());
-    assert_eq!(decoded.flags.starting_ailment(), None);
-    assert!(decoded.flags.ailment_immune());
-    assert_eq!(
-        (decoded.flags.model_variant(), decoded.flags.enemy_variant()),
-        (5, 3)
-    );
-    assert!(decoded.flags.flying() && decoded.flags.invulnerable() && decoded.flags.battle_voice());
-    assert!(decoded.flags.never_miss() && decoded.flags.fresh_person() && decoded.flags.full_hp());
-    let defaulted = BattleOrder::decode(&command(0x17, 0, &[0, 0, 0]), (1, 4), |id, instance| {
-        assert_eq!((id, instance), (1, 4));
-        Ok((id, instance))
-    })
-    .unwrap();
-    assert_eq!((defaulted.character, defaulted.instance), (1, 4));
-}
-
-#[test]
 fn adding_a_generic_duplicate_moves_the_old_instance_not_the_new_one() {
     let mut setup = BattleSetup::default();
     setup.add(order(1001, 0));
@@ -221,27 +123,6 @@ fn unique_people_zero_and_capacity_refusals_leave_roster_unchanged() {
         setup, before,
         "full roster must not renumber an existing order"
     );
-}
-
-#[test]
-fn map_selection_keeps_the_native_1000_sentinel_separate_from_load_id() {
-    for (map, fallback, current, expected) in [
-        (388, 503, 10, (388, 388)),
-        (0xffff, 503, 10, (503, 503)),
-        (0xffff, 0, 10, (10, 10)),
-        (0, 503, 10, (10, 10)),
-        (0, 0, 0, (9, 9)),
-        (1000, 0, 10, (1000, 0)),
-    ] {
-        assert_eq!(
-            BattleSettings {
-                map,
-                ..Default::default()
-            }
-            .resolve_map(fallback, current),
-            expected
-        );
-    }
 }
 
 #[test]

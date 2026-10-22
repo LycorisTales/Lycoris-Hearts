@@ -298,6 +298,97 @@ pub(crate) fn build_atlases(
     }
 }
 
+/// What decides one atlas's key and texels, short of the tiles themselves:
+/// those enter by the page's fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct AtlasCacheKey {
+    tiles: [u8; 32],
+    page: u8,
+    half: u8,
+    bank: usize,
+    first: usize,
+    count: usize,
+    palette: [[u8; 4]; font::BANK_ENTRIES],
+    source: AtlasSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum AtlasSource {
+    /// A spanning atlas: its `TextureKey::id` and raster tag (0 for the
+    /// shipped glyphs).
+    Spanning { id: u64, raster: u64 },
+    /// A shared outline chunk: the outline font's pixel identity and cell law.
+    SharedOutline {
+        font: [u8; 32],
+        cell_scale: [u32; 2],
+        format: lycoris_render::font_glyphs::CellFormat,
+    },
+}
+
+/// Atlas images already built, for the overlays redrawn every frame. A label's
+/// atlas spans its lowest to highest tile; a Japanese label's kanji span up to
+/// [`MAX_ATLAS_TILES`] tiles, and decoding that span per label per frame held
+/// the camp menus near 30 fps. Pixels are shared, so a hit costs a clone of
+/// the `Arc`; the budget bounds what stays resident.
+struct AtlasCache {
+    entries: std::collections::HashMap<AtlasCacheKey, OverlayImage>,
+    texels: usize,
+}
+
+const ATLAS_CACHE_TEXELS: usize = 24 * 1024 * 1024;
+
+thread_local! {
+    static ATLAS_CACHE: std::cell::RefCell<AtlasCache> = std::cell::RefCell::new(AtlasCache {
+        entries: std::collections::HashMap::new(),
+        texels: 0,
+    });
+}
+
+fn atlas_cache_key(
+    tiles: &lycoris_formats::font::TilePage,
+    clut: &lycoris_formats::font::Clut,
+    bank: usize,
+    first: usize,
+    count: usize,
+    source: AtlasSource,
+) -> io::Result<AtlasCacheKey> {
+    let palette = clut
+        .bank(bank)
+        .and_then(|palette| palette.try_into().ok())
+        .ok_or_else(|| other("live_message_font_clut: requested bank absent"))?;
+    Ok(AtlasCacheKey {
+        tiles: *tiles.fingerprint(),
+        page: tiles.page,
+        half: tiles.half,
+        bank,
+        first,
+        count,
+        palette,
+        source,
+    })
+}
+
+/// The cached atlas for `key`, or `build`'s, which is then retained.
+fn cached_atlas(
+    key: AtlasCacheKey,
+    build: impl FnOnce() -> io::Result<OverlayImage>,
+) -> io::Result<OverlayImage> {
+    if let Some(image) = ATLAS_CACHE.with(|cache| cache.borrow().entries.get(&key).cloned()) {
+        return Ok(image);
+    }
+    let image = build()?;
+    ATLAS_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.texels.saturating_add(image.pixels.len()) > ATLAS_CACHE_TEXELS {
+            cache.entries.clear();
+            cache.texels = 0;
+        }
+        cache.texels = cache.texels.saturating_add(image.pixels.len());
+        cache.entries.insert(key, image.clone());
+    });
+    Ok(image)
+}
+
 fn build_shared_outline_atlases(
     font: &Font,
     local_tiles: Option<&lycoris_formats::font::TilePage>,
@@ -353,22 +444,37 @@ fn build_shared_outline_atlases(
             )));
         }
         let count = (tiles.tile_count() - first).min(ATLAS_COLUMNS as usize);
-        let mut request = lycoris_render::font_glyphs::AtlasRequest {
+        let cache_key = atlas_cache_key(
+            tiles,
+            clut,
             bank,
             first,
             count,
-            columns: ATLAS_COLUMNS,
-            key: TextureKey { id: 0, revision: 0 },
-            cell_scale: raster.cell_scale,
-            format: raster.format,
-        };
-        request.key = shared_outline_atlas_key(tiles, clut, &request, &font_identity)?;
-        let (image, _) = lycoris_render::font_glyphs::font_page_atlas_scaled(
-            tiles,
-            clut,
-            &request,
-            Some(&mut glyphs),
+            AtlasSource::SharedOutline {
+                font: font_identity,
+                cell_scale: raster.cell_scale,
+                format: raster.format,
+            },
         )?;
+        let image = cached_atlas(cache_key, || {
+            let mut request = lycoris_render::font_glyphs::AtlasRequest {
+                bank,
+                first,
+                count,
+                columns: ATLAS_COLUMNS,
+                key: TextureKey { id: 0, revision: 0 },
+                cell_scale: raster.cell_scale,
+                format: raster.format,
+            };
+            request.key = shared_outline_atlas_key(tiles, clut, &request, &font_identity)?;
+            lycoris_render::font_glyphs::font_page_atlas_scaled(
+                tiles,
+                clut,
+                &request,
+                Some(&mut glyphs),
+            )
+            .map(|(image, _)| image)
+        })?;
         set.push(PageAtlas {
             page,
             half,
@@ -502,38 +608,28 @@ fn build_spanning_atlases(
             )));
         }
 
-        let key = TextureKey {
-            id: first_key + index as u64,
-            revision: atlas_revision(tiles, page, half, low, count)
-                ^ raster.map_or(0, GlyphRaster::revision_tag)
-                ^ bank_tag(bank),
-        };
-        // `GameGlyphs` is this exact call and no other: the default mode's
-        // texels, key and revision are the ones this path has always produced.
-        let image = match raster {
-            None => overlay::font_page_atlas(tiles, clut, bank, low, count, ATLAS_COLUMNS, key)?,
-            Some(raster) => {
-                let mut guard = raster
-                    .font
-                    .lock()
-                    .map_err(|_| other("live_message_glyph_font: the raster lock was poisoned"))?;
-                let (image, _sources) = lycoris_render::font_glyphs::font_page_atlas_scaled(
-                    tiles,
-                    clut,
-                    &lycoris_render::font_glyphs::AtlasRequest {
-                        bank,
-                        first: low,
-                        count,
-                        columns: ATLAS_COLUMNS,
-                        key,
-                        cell_scale: raster.cell_scale,
-                        format: raster.format,
-                    },
-                    Some(&mut guard),
-                )?;
-                image
-            }
-        };
+        let raster_tag = raster.map_or(0, GlyphRaster::revision_tag);
+        let cache_key = atlas_cache_key(
+            tiles,
+            clut,
+            bank,
+            low,
+            count,
+            AtlasSource::Spanning {
+                id: first_key + index as u64,
+                raster: raster_tag,
+            },
+        )?;
+        let image = cached_atlas(cache_key, || {
+            let key = TextureKey {
+                id: first_key + index as u64,
+                revision: atlas_revision(tiles, page, half, low, count)
+                    ^ raster_tag
+                    ^ bank_tag(bank),
+            };
+            build_spanning_atlas(tiles, clut, bank, low, count, key, raster)
+        })?;
+        let key = image.key;
         let rows = u32::try_from(count.div_ceil(ATLAS_COLUMNS as usize))
             .map_err(|_| other("live_message_atlas_rows: row count overflows"))?;
         set.push(PageAtlas {
@@ -548,6 +644,43 @@ fn build_spanning_atlases(
         images.push(image);
     }
     Ok((set, images))
+}
+
+fn build_spanning_atlas(
+    tiles: &lycoris_formats::font::TilePage,
+    clut: &lycoris_formats::font::Clut,
+    bank: usize,
+    low: usize,
+    count: usize,
+    key: TextureKey,
+    raster: Option<&GlyphRaster<'_>>,
+) -> io::Result<OverlayImage> {
+    // `GameGlyphs` is this exact call and no other: the default mode's
+    // texels, key and revision are the ones this path has always produced.
+    Ok(match raster {
+        None => overlay::font_page_atlas(tiles, clut, bank, low, count, ATLAS_COLUMNS, key)?,
+        Some(raster) => {
+            let mut guard = raster
+                .font
+                .lock()
+                .map_err(|_| other("live_message_glyph_font: the raster lock was poisoned"))?;
+            let (image, _sources) = lycoris_render::font_glyphs::font_page_atlas_scaled(
+                tiles,
+                clut,
+                &lycoris_render::font_glyphs::AtlasRequest {
+                    bank,
+                    first: low,
+                    count,
+                    columns: ATLAS_COLUMNS,
+                    key,
+                    cell_scale: raster.cell_scale,
+                    format: raster.format,
+                },
+                Some(&mut guard),
+            )?;
+            image
+        }
+    })
 }
 
 #[must_use]
@@ -3112,7 +3245,7 @@ impl CursorPage {
             .find_map(paf::Primitive::page)
             .ok_or_else(|| other("the selection cursor names no texture page"))?
             .binding(paf::PSMT8H);
-        let page = paf::read_system_page(source, build, MAX_PAGE_BYTES)?;
+        let page = paf::read_system_page(build, MAX_PAGE_BYTES)?;
 
         let evaluated = sequence.evaluate(0.0, CURSOR_SEQUENCE_OFFSET);
         let texture_page = evaluated
@@ -3299,7 +3432,7 @@ impl BalloonPage {
         };
         let frame = member(BALLOON_FRAME_MEMBER)?;
         let decoration = member(BALLOON_DECORATION_MEMBER)?;
-        let page = paf::read_system_page(source, build, MAX_PAGE_BYTES)?;
+        let page = paf::read_system_page(build, MAX_PAGE_BYTES)?;
         let binding_of = |sequence: &paf::Paf| -> io::Result<paf::PageBinding> {
             let evaluated = sequence.evaluate(0.0, [0, 0]);
             let word = evaluated
@@ -3907,14 +4040,14 @@ impl OverlayAssets {
                 None
             }
         };
-        let pause = match crate::pause_draw::PauseArtwork::load(source.as_ref(), build) {
+        let pause = match crate::pause_draw::PauseArtwork::load(build) {
             Ok(page) => Some(page),
             Err(error) => {
                 notes.push(format!("overlay.pause-artwork-unreadable: {error}"));
                 None
             }
         };
-        let battle_in = match crate::battle_in_pass::BattleInArtwork::load(source.as_ref(), build) {
+        let battle_in = match crate::battle_in_pass::BattleInArtwork::load(build) {
             Ok(artwork) => Some(artwork),
             Err(error) => {
                 notes.push(format!("overlay.battle-entry-mask-unreadable: {error}"));
@@ -4868,7 +5001,3 @@ include!("../tests/unit/live_message/helpers.rs");
 #[cfg(test)]
 #[path = "../tests/unit/live_message/regional_windows.rs"]
 mod regional_windows;
-
-#[cfg(test)]
-#[path = "../tests/unit/live_message/regional_choices.rs"]
-mod regional_choices;

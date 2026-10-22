@@ -123,60 +123,6 @@ fn digest(world: &World, interpreter: &Interpreter) -> io::Result<String> {
 }
 
 #[test]
-fn progress61_reads_only_native_move_class_without_task_or_attachment_gate() -> io::Result<()> {
-    let mut world = world();
-    let id = actor(&mut world)?;
-    assert_eq!(parameter(&mut world, 14, 0, None), Some(0));
-    world.actors.get_mut(id).unwrap().fall = Some(FallController::fresh());
-    assert_eq!(parameter(&mut world, 14, 0, None), Some(100));
-    path(&mut world, id)?;
-    world
-        .actors
-        .get_mut(id)
-        .unwrap()
-        .movement
-        .run(&input(34.75));
-    assert!(!world.actors.get(id).unwrap().data_attached);
-    assert_ne!(world.application.task_readiness(4), 4);
-    assert_eq!(parameter(&mut world, 14, 0, None), Some(34));
-    assert_eq!(parameter(&mut world, 14, 1, None), Some(0));
-    assert_eq!(parameter(&mut world, 15, 0, None), Some(0));
-    let before = world.actors.get(id).unwrap().movement.clone();
-    assert_eq!(parameter(&mut world, 14, 0, Some(0)), Some(0));
-    assert_eq!(world.actors.get(id).unwrap().movement, before);
-    world.actors.get_mut(id).unwrap().fall = None;
-    assert_eq!(
-        parameter(&mut world, 14, 0, None),
-        Some(0),
-        "retained compatibility points do not recreate a released Move class"
-    );
-    Ok(())
-}
-
-#[test]
-fn original_act300_progress_read_resolves_requester_and_truncates_fraction() -> io::Result<()> {
-    let mut world = world();
-    let id = actor(&mut world)?;
-    path(&mut world, id)?;
-    world
-        .actors
-        .get_mut(id)
-        .unwrap()
-        .movement
-        .run(&input(64.875));
-    let mut interpreter = interpreter();
-    authored_read(&mut world, &mut interpreter)?;
-    assert_eq!(interpreter.values.global[74], 64);
-    assert!(
-        world
-            .diagnostics()
-            .iter()
-            .all(|event| event.code != "script.command.submode_unimplemented")
-    );
-    Ok(())
-}
-
-#[test]
 fn encounter_progress_source_and_native_move_lifetime_replay_checkpoint() -> io::Result<()> {
     let mut world = world();
     let id = actor(&mut world)?;

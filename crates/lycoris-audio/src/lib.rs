@@ -7,6 +7,7 @@ pub mod bgm_output;
 pub mod bgm_schedule;
 pub mod clock;
 pub mod device;
+mod embedded;
 pub mod mixer;
 pub mod movie_pcm;
 pub mod native_sound;

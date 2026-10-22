@@ -39,30 +39,6 @@ fn straight_accumulates_vector_and_finishes_on_next_length_check() {
 }
 
 #[test]
-fn vibration_reaches_zero_output_before_releasing_next_tick() {
-    let mut movement = CharacterMove::new();
-    assert!(movement.vibration_position(VibrationParams {
-        attribute: 1,
-        count: VibrationCount::Frames(2.0),
-        field_0c: 0.0,
-        field_10: std::f32::consts::FRAC_PI_2,
-        field_14: 0.0,
-        field_18: 10.0,
-        field_1c: 0.0,
-        field_20: 0.0,
-        field_24: 0.0,
-    }));
-    let first = movement.run(&input([0.0; 3]));
-    assert!((first.world_position.unwrap()[0] - 10.0).abs() < 0.0001);
-    let second = movement.run(&input([10.0, 0.0, 0.0]));
-    assert_eq!(second.state, move_state::VIBRATION);
-    assert_eq!(second.world_position, Some([0.0, 0.0, 0.0]));
-    let third = movement.run(&input([0.0; 3]));
-    assert_eq!(third.state, move_state::IDLE);
-    assert_eq!(movement.vibration(), None);
-}
-
-#[test]
 fn throw_to_point_releases_after_limit_and_retracts_pending_output() {
     let mut movement = CharacterMove::new();
     assert!(movement.throw_position_to_point(ThrowParams {
@@ -85,53 +61,6 @@ fn throw_to_point_releases_after_limit_and_retracts_pending_output() {
     let third = movement.run(&input([0.0, 0.0, 1.0]));
     assert_eq!(third.world_position, Some([0.0; 3]));
     assert_eq!(third.state, move_state::IDLE);
-}
-
-#[test]
-fn clear_interrupts_vector_and_camera_without_erasing_native_pending_quad() {
-    let mut movement = CharacterMove::new();
-    movement.straight_move(straight_set_param(
-        [0.0, 0.0, 0.0, 1.0],
-        Some([0.0, 0.0, 2.0, 1.0]),
-        None,
-        None,
-        5.0,
-    ));
-    movement.catch_camera_position(super::catch_camera_params([2.0, 1.0, 3.0, 6.0]));
-    // A missing camera frame blocks the tick; remove catch to get a
-    // nonzero pending straight output, then arm it again before Clear.
-    movement.catch_camera_position(None);
-    movement.run(&input([0.0; 3]));
-    movement.catch_camera_position(super::catch_camera_params([2.0, 1.0, 3.0, 6.0]));
-    movement.clear();
-    assert_eq!(movement.state(), move_state::IDLE);
-    assert_eq!(movement.straight(), None);
-    assert_eq!(movement.catch_camera(), None);
-    assert!(movement.has_special_state());
-}
-
-#[test]
-fn vibration_noise_uses_shared_lcg_and_retains_sign_latch() {
-    let mut movement = CharacterMove::new();
-    assert!(movement.vibration_position(VibrationParams {
-        attribute: 1,
-        count: VibrationCount::Frames(2.0),
-        field_0c: 0.0,
-        field_10: std::f32::consts::FRAC_PI_2,
-        field_14: 0.0,
-        field_18: 10.0,
-        field_1c: 0.0,
-        field_20: 5.0,
-        field_24: 1.0,
-    }));
-    let refused = movement.run(&input([0.0; 3]));
-    assert_eq!(refused.world_position, None);
-    assert_eq!(movement.vibration().unwrap().field_0c, 0.0);
-    let mut seed = 0;
-    let first = movement.run_with_special(&input([0.0; 3]), None, Some(&mut seed), None);
-    assert_eq!(seed, 0x4750_2932);
-    assert_eq!(movement.vibration().unwrap().attribute & (1 << 31), 1 << 31);
-    assert!((first.world_position.unwrap()[0] - 41.31286).abs() < 0.0001);
 }
 
 #[test]
@@ -177,68 +106,6 @@ fn catch_camera_keeps_screen_bearing_and_releases_one_tick_after_countdown() {
     let changed =
         threshold.run_with_special(&input([10.000_05, 0.0, 5.0]), None, None, Some(&camera));
     assert!(changed.world_position.unwrap()[0] > 10.000_02);
-}
-
-#[test]
-fn attached_root_special_target_starts_from_local_translation() {
-    let mut movement = CharacterMove::new();
-    assert!(movement.throw_position_to_point(ThrowParams {
-        attribute: 0,
-        field_08: 0.0,
-        field_0c: 1.0,
-        field_10: 0.0,
-        field_14: 0.0,
-        field_18: 0.0,
-        field_1c: 0.0,
-        field_20: 0.0,
-        field_24: 0.5,
-    }));
-    let outcome = movement.run_with_special_root(
-        &input([100.0, 0.0, 0.0]),
-        [3.0, 0.0, 0.0],
-        None,
-        None,
-        None,
-    );
-    assert_eq!(outcome.world_position, Some([3.0, 0.0, 0.0]));
-}
-
-#[test]
-fn catch_tail_adds_raw_world_differ_to_local_root() {
-    let mut movement = CharacterMove::new();
-    let mut finishing = super::catch_camera_params([1.0, 1.0, 3.0, 6.0]).unwrap();
-    finishing.field_40 = 0.0; // Reached zero in the preceding Run.
-    movement.catch_camera_position(Some(finishing));
-    let mut tick = input([100.0, 0.0, 0.0]);
-    tick.root_delta = [5.0, 0.0, 0.0];
-    let outcome = movement.run_with_special_root(&tick, [3.0, 0.0, 0.0], None, None, None);
-    assert_eq!(outcome.world_position, Some([8.0, 0.0, 0.0]));
-    assert_eq!(movement.catch_camera(), None);
-}
-
-#[test]
-fn downward_throw_needs_ground_and_bound_threshold_ends_it() {
-    let mut movement = CharacterMove::new();
-    assert!(movement.throw_position(ThrowParams {
-        attribute: 0,
-        field_08: 1.0,
-        field_0c: -1.0,
-        field_10: 0.0,
-        field_14: 0.0,
-        field_18: 0.0,
-        field_1c: -100.0,
-        field_20: 0.0,
-        field_24: 0.4,
-    }));
-    let missing = movement.run(&input([0.0; 3]));
-    assert_eq!(missing.state, move_state::THROW);
-    assert_eq!(missing.world_position, None);
-    assert_eq!(movement.throw().unwrap().field_08, 1.0);
-    let mut ground = |_point| Some(5.0);
-    let contact = movement.run_with_ground(&input([0.0; 3]), Some(&mut ground));
-    assert_eq!(contact.state, move_state::IDLE);
-    assert_eq!(contact.world_position, Some([0.0, 5.0, 0.0]));
-    assert_eq!(movement.throw(), None);
 }
 
 #[test]

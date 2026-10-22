@@ -76,9 +76,6 @@ pub struct AudioOptions {
     /// Validated primary spoken source. Music/effects remain on game_path.
     pub primary_voice_source: Option<PathBuf>,
     pub primary_movie_policy: crate::audio_language::PrimaryMoviePolicy,
-    /// Optional local SAC reference files in Pass1, IDCT, Pass3 order.
-    /// Otherwise preparation reads verified tables from the selected game source.
-    pub tables: Option<[PathBuf; 3]>,
     /// Zero every converted block between the converter and the queue. The
     /// timeline, the converter and the device path still do their real work at
     /// their real pace; only the samples the endpoint receives are silent.
@@ -110,7 +107,6 @@ impl Default for AudioOptions {
             output_mode: AudioOutputMode::Stereo,
             primary_voice_source: None,
             primary_movie_policy: crate::audio_language::PrimaryMoviePolicy::ActiveSource,
-            tables: None,
             mute: false,
             rate: None,
             volume: lycoris_audio::recovery::UNITY_VOLUME,
@@ -130,8 +126,7 @@ impl AudioOptions {
 
     /// The lane an ordinary GUI Play takes, from the persisted settings.
     ///
-    /// Both interactive and headless sessions use these choices. Explicit
-    /// table files override automatic extraction from the selected game source.
+    /// Both interactive and headless sessions use these choices.
     #[must_use]
     pub fn from_settings(settings: &crate::config::AudioSettings) -> Self {
         Self {
@@ -140,7 +135,6 @@ impl AudioOptions {
             output_mode: settings.output_mode,
             primary_voice_source: None,
             primary_movie_policy: crate::audio_language::PrimaryMoviePolicy::ActiveSource,
-            tables: settings.tables.clone(),
             mute: settings.mute,
             rate: None,
             volume: volume_scale(settings.volume),
@@ -800,7 +794,6 @@ impl AudioLane {
         let (delivery, inbox) = asset_channel();
         let loader = match AssetLoader::spawn_with_voice_sources(
             game_path.to_path_buf(),
-            options.tables.clone(),
             options.primary_voice_source.clone(),
             options.voice_source_2.clone(),
             delivery.clone(),
@@ -814,13 +807,6 @@ impl AudioLane {
                 None
             }
         };
-        if options.tables.is_none() {
-            notes.push(
-                "SAC tables will be loaded and verified from the selected game source during \
-                 audio preparation"
-                    .to_owned(),
-            );
-        }
         let assets = AudioAssets::default();
         let mut inbox = Some(inbox);
         let config = ServiceConfig {
@@ -1235,15 +1221,6 @@ impl AudioLane {
         lane.sender = Some(sender);
         lane.link = Some(link);
         lane
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_host_audio_progress(
-        &self,
-    ) -> Option<lycoris_audio::playback_service::HostAudioProgress> {
-        self.service
-            .as_ref()
-            .map(|service| service.control().host_audio_progress())
     }
 
     #[cfg(test)]
@@ -1750,6 +1727,3 @@ mod option_tests;
 #[cfg(test)]
 #[path = "../tests/unit/audio_lane/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-include!("../tests/unit/audio_lane/helpers.rs");

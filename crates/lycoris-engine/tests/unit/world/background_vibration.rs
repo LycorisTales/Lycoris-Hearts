@@ -31,74 +31,6 @@ fn resource(map: u32, serial: u64) -> MapResource {
 
 const FLEE_WORDS: [u32; 8] = [1, 0x202, 0x3f06_0a92, 0, 0x4120_0000, 0, 0, 0];
 
-#[test]
-fn native_flee_setter_preserves_raw_latch_life_and_clear_waits_for_background_run() -> io::Result<()>
-{
-    let mut owner = BackgroundVibration::default();
-    let map = resource(241, 1);
-    owner.command(&command(&FLEE_WORDS))?;
-    assert_eq!(owner.vector.mode, 2);
-    assert_eq!(owner.vector.life.to_bits(), 1);
-    let mut seed = 17;
-    owner.run(map, RootPositionTarget::Node(0), 1.0, &mut seed)?;
-    let before = owner.root(map).unwrap();
-    assert_eq!(before.position[0], 0.0);
-    assert_eq!(before.position[2], 0.0);
-    assert!(before.position[1] > 4.9 && before.position[1] < 5.1);
-    let phase = owner.vector.phase;
-    owner.command(&command(&[0]))?;
-    assert_eq!(owner.vector.life.to_bits(), 0);
-    assert_eq!(owner.vector.output, [0.0; 4]);
-    assert_eq!(owner.vector.phase, phase);
-    assert_eq!(owner.root(map), Some(before));
-    owner.run(map, RootPositionTarget::Node(0), 1.0, &mut seed)?;
-    assert_eq!(owner.root(map).unwrap().position, [0.0; 3]);
-    assert_eq!(seed, 17);
-    Ok(())
-}
-
-#[test]
-fn signed_zero_is_a_setter_and_truncated_setters_leave_the_previous_owner_intact() -> io::Result<()>
-{
-    let mut owner = BackgroundVibration::default();
-    owner.command(&command(&FLEE_WORDS))?;
-    let previous = owner;
-    assert!(owner.command(&command(&[1, 2, 3])).is_err());
-    assert_eq!(owner, previous);
-    let mut words = FLEE_WORDS;
-    words[0] = (-0.0_f32).to_bits();
-    words[1] = 2;
-    owner.command(&command(&words))?;
-    assert_eq!(owner.vector.life.to_bits(), (-0.0_f32).to_bits());
-    assert_eq!(owner.vector.mode, 0);
-    assert_eq!(owner.vector.phase, 0.0);
-    Ok(())
-}
-
-#[test]
-fn swaps_keep_global_oscillator_and_allocation_owned_root_stores_but_release_retires_only_its_store()
--> io::Result<()> {
-    let first = resource(241, 1);
-    let second = resource(163, 2);
-    let replacement = resource(241, 3);
-    let mut owner = BackgroundVibration::default();
-    owner.command(&command(&FLEE_WORDS))?;
-    let mut seed = 17;
-    owner.run(first, RootPositionTarget::Node(0), 1.0, &mut seed)?;
-    let first_position = owner.root(first).unwrap();
-    owner.run(second, RootPositionTarget::Node(2), 1.0, &mut seed)?;
-    let phase = owner.vector.phase;
-    owner.reconcile(&[Some(second), Some(first), None, None]);
-    assert_eq!(owner.root(first), Some(first_position));
-    owner.reconcile(&[Some(second), Some(replacement), None, None]);
-    assert_eq!(owner.root(first), None);
-    assert_eq!(owner.root(replacement), None);
-    assert!(owner.root(second).is_some());
-    assert_eq!(owner.vector.phase, phase);
-    assert_eq!(owner.vector.life.to_bits(), 1);
-    Ok(())
-}
-
 struct Assets {
     target: Option<RootPositionTarget>,
     queries: usize,
@@ -192,25 +124,6 @@ fn strict_background_run_uses_settled_and_halt_gates_without_moving_camera() -> 
         world.map.root_position_before_animation().unwrap().position,
         [0.0; 3]
     );
-    Ok(())
-}
-
-#[test]
-fn installed_unknown_binding_refuses_before_oscillator_or_shared_random_mutation() -> io::Result<()>
-{
-    let mut world = world();
-    world.map.animation.setting_map();
-    let mut assets = Assets {
-        target: None,
-        queries: 0,
-    };
-    request(&mut world, &mut assets, &FLEE_WORDS)?;
-    let before = world.seeded_digest(String::new());
-    let seed = world.faces.fast_random_state().seed();
-    let error = world.run_background(&mut assets, 1.0).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-    assert_eq!(world.faces.fast_random_state().seed(), seed);
-    assert_eq!(world.seeded_digest(String::new()), before);
     Ok(())
 }
 

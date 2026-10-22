@@ -158,7 +158,3 @@ pub(crate) fn arrange(casters: &[RetainedShadow], plan: &mut SceneShadowPlan) ->
 #[cfg(test)]
 #[path = "../tests/unit/shadow_native/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/shadow_native/gpu_tests.rs"]
-mod gpu_tests;

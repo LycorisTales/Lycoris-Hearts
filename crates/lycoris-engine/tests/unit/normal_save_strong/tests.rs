@@ -1,5 +1,6 @@
 use super::*;
 use crate::inventory::ItemInfo;
+use lycoris_core::GameBuild;
 #[test]
 fn strong_carryover_retains_only_native_domains_and_routes_items() -> io::Result<()> {
     let mut fresh = PersistentGameState::blank()?;

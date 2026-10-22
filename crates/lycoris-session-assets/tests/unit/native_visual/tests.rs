@@ -1,4 +1,5 @@
 use super::*;
+use lycoris_core::DiskIndex;
 use lycoris_engine::world::EventAssets;
 use lycoris_formats::source::AssetSource;
 
@@ -32,36 +33,30 @@ impl AssetSource for Fixture {
 }
 
 #[test]
-fn usa_build_label_and_fixture_provider_do_not_supply_main_loop_proof() -> io::Result<()> {
+fn fixture_provider_without_open_does_not_supply_main_loop_proof() -> io::Result<()> {
     let assets = super::super::SourceAssets::new(Box::new(Fixture), GameBuild::Usa)?;
     assert_eq!(assets.persistence_main_loop_identity(), None);
     assert_eq!(assets.native_video_main_loop_identity(), None);
-    assert_eq!(
-        qualify_persistence(
-            Path::new("not-read-for-other-build"),
-            &assets,
-            GameBuild::Japan
-        )?,
-        None
-    );
     Ok(())
 }
 
 #[test]
-#[ignore = "requires original USA game source"]
-fn retail_open_prepares_both_main_loop_receipts_before_application_startup() -> io::Result<()> {
-    let path = std::env::var_os("LYCORIS_GAME_PATH")
-        .map(std::path::PathBuf::from)
-        .ok_or_else(|| io::Error::other("LYCORIS_GAME_PATH required"))?;
-    let (assets, build, _) = super::super::SourceAssets::open(&path)?;
-    assert_eq!(build, GameBuild::Usa);
-    assert_eq!(
-        assets.persistence_main_loop_identity(),
-        Some(lycoris_engine::world::global_visual::ORDINARY_USA_PERSISTENCE)
-    );
-    assert_eq!(
-        assets.native_video_main_loop_identity(),
-        Some(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)
-    );
+fn usa_and_japan_builds_share_the_fixed_main_loop_labels() -> io::Result<()> {
+    let assets = super::super::SourceAssets::new(Box::new(Fixture), GameBuild::Usa)?;
+    let path = Path::new("not-read");
+    for build in [GameBuild::Usa, GameBuild::Japan] {
+        assert_eq!(
+            qualify(path, &assets, build)?,
+            Some(lycoris_engine::world::global_visual::ORDINARY_USA_VIRTUAL_GS)
+        );
+        assert_eq!(
+            qualify_persistence(path, &assets, build)?,
+            Some(lycoris_engine::world::global_visual::ORDINARY_USA_PERSISTENCE)
+        );
+    }
+    for build in [GameBuild::Debug, GameBuild::Unknown] {
+        assert_eq!(qualify(path, &assets, build)?, None);
+        assert_eq!(qualify_persistence(path, &assets, build)?, None);
+    }
     Ok(())
 }

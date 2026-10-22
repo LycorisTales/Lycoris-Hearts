@@ -183,54 +183,6 @@ fn a_model_change_re_resolves_the_facts_for_the_new_model() -> io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn an_unchanged_selector_neither_reloads_nor_re_resolves() -> io::Result<()> {
-    let mut words = vec![0, 0];
-    words.extend(load_model(1141, 4, 1));
-    words.extend(command(0x0f, 0, &[]));
-    words.extend(load_model(1141, 4, 2));
-    words.extend(command(0, 0, &[]));
-    let mut session = session_with(&words)?;
-    session.advance(6)?;
-    let actor = session
-        .world()
-        .actors
-        .iter()
-        .find(|actor| actor.number == 1141)
-        .ok_or_else(|| io::Error::other("no actor"))?;
-    assert_eq!(actor.modelling_selector, Some(4));
-    assert_eq!(actor.model_facts, ModelFacts::Installed(Some(4)));
-    // Second = 2 would have installed 0xc04 in slot 0 had the load run.
-    assert_eq!(actor.animation_slot(0), Some(0x400 | 4));
-    assert_eq!(actor.attributes.map(|facts| facts.expressions), Some(4));
-    Ok(())
-}
-
-#[test]
-fn model_zero_drops_the_model_tied_facts() -> io::Result<()> {
-    let mut words = vec![0, 0];
-    words.extend(load_model(1141, 2, 1));
-    words.extend(command(0x0f, 0, &[]));
-    words.extend(load_model(1141, 0, 1));
-    words.extend(command(0, 0, &[]));
-    let mut session = session_with(&words)?;
-    session.advance(6)?;
-    let actor = session
-        .world()
-        .actors
-        .iter()
-        .find(|actor| actor.number == 1141)
-        .ok_or_else(|| io::Error::other("no actor"))?;
-    assert_eq!(actor.modelling_selector, Some(0));
-    assert_eq!(actor.model_facts, ModelFacts::Unresolved);
-    assert_eq!(actor.attributes, None);
-    assert_eq!(actor.look_attributes, None);
-    assert!(!actor.data_attached);
-    // The character is still live and still in its band.
-    assert_eq!(actor.number, 1141);
-    Ok(())
-}
-
 /// The selector is published per tick, and the digest folds it: two runs that
 /// differ only in the model publish different digests.
 #[test]

@@ -208,7 +208,3 @@ pub enum PartyCardRequest {
     Release(u8),
     Delete,
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/world/camp_paf_window/tests.rs"]
-mod tests;

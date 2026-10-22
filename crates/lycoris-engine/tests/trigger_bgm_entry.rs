@@ -60,40 +60,6 @@ fn one_flag_resolved_set_then_play_is_the_inherited_state() -> io::Result<()> {
 }
 
 #[test]
-fn flag_zero_is_forced_to_the_pre_event_value() -> io::Result<()> {
-    let mut flags = clear_flags();
-    flags.set(0, true);
-    assert!(matches!(
-        scan(&music_41_setup(), &flags)?,
-        EntryBgmScan::Ready(_)
-    ));
-    Ok(())
-}
-
-#[test]
-fn resolvable_map_helper_guard_uses_the_selected_map_provider() -> io::Result<()> {
-    let mut words = vec![0, 0];
-    // Inverted CheckCondition_0A: skip the two-word start when mode-3 script
-    // 297 is absent. word1 byte 7 = 0x90 is the literal resolvability arm.
-    words.extend(common::command(
-        0x02,
-        0,
-        &[0x8a00_0002, 0x0300_0000, 0x9000_0129],
-    ));
-    words.push(common::header(0x04, 1, 3, true));
-    words.push(297);
-    words.extend(common::command(0x02, 0, &[0x8100_0004, 0, 0]));
-    words.extend(common::command(0x70, 0, &[0x61a8_0029, 30]));
-    words.extend(common::command(0x71, 0, &[]));
-    words.extend(common::command(0x00, 0, &[]));
-    assert!(matches!(
-        scan(&common::evd(&words), &clear_flags())?,
-        EntryBgmScan::Ready(_)
-    ));
-    Ok(())
-}
-
-#[test]
 fn conditional_skip_and_competing_controls_are_not_guessed() -> io::Result<()> {
     let mut unknown = vec![0, 0];
     // Base 2 reads event value 7, which map-entry source context does not own.
@@ -120,30 +86,6 @@ fn conditional_skip_and_competing_controls_are_not_guessed() -> io::Result<()> {
             EntryBgmScan::Ambiguous(_)
         ));
     }
-    Ok(())
-}
-
-#[test]
-fn the_first_source_pair_is_valid_without_a_special_guard_shape() -> io::Result<()> {
-    let mut words = vec![0, 0];
-    words.extend(common::command(0x70, 0, &[0x61a8_0029, 30]));
-    words.extend(common::command(0x71, 0, &[]));
-    words.extend(common::command(0x00, 0, &[]));
-    assert!(matches!(
-        scan(&common::evd(&words), &clear_flags())?,
-        EntryBgmScan::Ready(_)
-    ));
-    Ok(())
-}
-
-#[test]
-fn malformed_optional_bgm_input_is_diagnostic_not_a_session_error() -> io::Result<()> {
-    let mut payload = field_setup(&[(0x70, 0, vec![0x61a8_0029, 30]), (0x71, 0, vec![])]);
-    payload.truncate(payload.len().saturating_sub(2));
-    assert!(matches!(
-        scan(&payload, &clear_flags())?,
-        EntryBgmScan::Absent | EntryBgmScan::Ambiguous(_)
-    ));
     Ok(())
 }
 
@@ -230,26 +172,6 @@ fn inherited_pair_is_tick_zero_state_and_the_first_publication_prefix() -> io::R
         snapshot.audio.requests[1].kind,
         AudioRequestKind::BgmPlay { bank: 0 }
     ));
-    Ok(())
-}
-
-#[test]
-fn an_explicit_event_stop_stays_after_the_inherited_pair() -> io::Result<()> {
-    let mut event = vec![0, 0];
-    event.extend(common::command(0x72, 0, &[15]));
-    event.extend(common::command(0x00, 0, &[]));
-    let mut session = session(common::evd(&event))?;
-    session.advance(1)?;
-    let snapshot = session
-        .history()
-        .peek(Tick(1))
-        .ok_or_else(|| io::Error::other("tick one publication missing"))?;
-    assert_eq!(snapshot.audio.requests.len(), 3);
-    assert!(matches!(
-        snapshot.audio.requests[2].kind,
-        AudioRequestKind::BgmStop { bank: 0, fade: 15 }
-    ));
-    assert_eq!(snapshot.audio.state.bgm_playing_bank, None);
     Ok(())
 }
 

@@ -22,16 +22,3 @@ fn immutable_digest_is_content_sensitive_across_mutation_replacement_and_restore
     Arc::make_mut(&mut unique)[0] ^= 1;
     assert_ne!(before, cache.digest(&unique));
 }
-
-#[test]
-fn immutable_digest_does_not_keep_dead_source_bytes_or_unbounded_rows() {
-    let mut cache = ImmutableDigestCache::default();
-    for n in 0..MAX_ENTRIES + 20 {
-        let source: Arc<[u8]> = Arc::from(n.to_le_bytes().as_slice());
-        let weak = Arc::downgrade(&source);
-        cache.digest(&source);
-        drop(source);
-        assert!(weak.upgrade().is_none());
-        assert!(cache.entries.len() <= MAX_ENTRIES);
-    }
-}

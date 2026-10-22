@@ -82,7 +82,7 @@ impl FieldSaveMenu {
             ));
         }
         let font = Font::load(source.as_ref(), build, &Limits::default())?;
-        let mut page = SaveLoadPage::load(source.as_ref())?;
+        let mut page = SaveLoadPage::load(source.as_ref(), build)?;
         page.adapt_platform_text(&font)?;
         Ok(Self {
             page,

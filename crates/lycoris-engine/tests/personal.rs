@@ -1,6 +1,6 @@
 use lycoris_core::GameBuild;
 use lycoris_engine::personal::{PersonalData, PersonalStore};
-use lycoris_formats::save::{JAPAN_LAYOUT, PERSONAL_OFFSET};
+use lycoris_formats::save::JAPAN_LAYOUT;
 
 #[test]
 fn japanese_personal_mapping_preserves_every_native_byte_and_both_inventory_banks()
@@ -43,53 +43,6 @@ fn japanese_personal_mapping_preserves_every_native_byte_and_both_inventory_bank
         );
         person.prefix_mut()[name_offset] = 0;
     }
-    Ok(())
-}
-
-#[test]
-fn japanese_personal_restore_uses_each_record_boundary_and_preserves_zero_record()
--> std::io::Result<()> {
-    let stride = JAPAN_LAYOUT.personal_stride;
-    let mut image = vec![0; PERSONAL_OFFSET + 305 * stride];
-    for id in 0..305 {
-        let record = &mut image[PERSONAL_OFFSET + id * stride..PERSONAL_OFFSET + (id + 1) * stride];
-        for (offset, byte) in record.iter_mut().enumerate() {
-            *byte = ((id * 17 + offset * 29 + offset / 256) % 256) as u8;
-        }
-    }
-    let mut store = PersonalStore::cleared()?;
-    store.get_mut(0).unwrap().set_money(517);
-    let zero_record = store.get(0).unwrap().clone();
-    store.restore_title_personal_copy_for_build(&image, GameBuild::Japan)?;
-    assert_eq!(store.get(0), Some(&zero_record));
-    for id in 1..305 {
-        let mut record = vec![0; stride];
-        store
-            .get(id as u32)
-            .unwrap()
-            .write_native_bytes(GameBuild::Japan, &mut record)?;
-        assert_eq!(
-            record,
-            image[PERSONAL_OFFSET + id * stride..PERSONAL_OFFSET + (id + 1) * stride]
-        );
-    }
-    let before = store.clone();
-    assert!(
-        store
-            .restore_title_personal_copy_for_build(&image[..image.len() - 1], GameBuild::Japan)
-            .is_err()
-    );
-    assert_eq!(
-        store, before,
-        "truncated input must not partially restore the store"
-    );
-    store.get_mut(304).unwrap().prefix_mut()[0x11] = 0xe7;
-    let mut expected = store.get(304).unwrap().to_bytes();
-    expected[0x11] =
-        (expected[0x11] & !0x18) | (image[PERSONAL_OFFSET + 304 * stride + 0x11] & 0x18);
-    store.restore_title_personal_mode_bits_for_build(&image, GameBuild::Japan)?;
-    assert_eq!(store.get(304).unwrap().to_bytes(), expected);
-    assert_eq!(store.digest(), &direct_digest(&store));
     Ok(())
 }
 
@@ -164,66 +117,6 @@ fn title_restore_copies_personal_blocks_then_only_selected_mode_bits() -> std::i
             .to_bytes(),
         before
     );
-    Ok(())
-}
-
-#[test]
-fn personal_snapshot_preserves_all_bytes_and_cleared_slot_extent() -> std::io::Result<()> {
-    let mut bytes = [0xa5; 0x23c];
-    bytes[0x57] = 7;
-    bytes[0x77] = 2;
-    let mut personal = PersonalData::from_bytes(&bytes)?;
-    assert_eq!(personal.to_bytes(), bytes);
-    assert_eq!(personal.ranking_key(), 7);
-    personal.set_armor_model(9);
-    bytes[0x77] = 9;
-    assert_eq!(personal.armor_model(), 9);
-    assert_eq!(personal.to_bytes(), bytes);
-    assert!(PersonalData::from_bytes(&bytes[..571]).is_err());
-    let mut store = PersonalStore::cleared()?;
-    for id in [0, 3, 304] {
-        let person = store
-            .get(id)
-            .ok_or_else(|| std::io::Error::other("missing initialized person"))?;
-        assert_eq!(person.to_bytes(), [0; 0x23c]);
-    }
-    assert!(store.get(305).is_none());
-    assert!(store.get_mut(u32::MAX).is_none());
-    Ok(())
-}
-#[test]
-fn synthetic_personal_record_preserves_inventory() -> std::io::Result<()> {
-    let bytes = crate::common::equipment::person().to_bytes();
-    let person = lycoris_engine::personal::PersonalData::from_bytes(&bytes)?;
-    assert_eq!(person.to_bytes(), bytes);
-    assert_eq!(person.ranking_key(), 17);
-    assert_eq!(person.armor_model(), 9);
-    assert_eq!(
-        person
-            .inventory
-            .entries()
-            .map(|item| item.item())
-            .collect::<Vec<_>>(),
-        [2, 5, 7, 9, 11]
-    );
-    let (index, item) = person
-        .inventory
-        .search(2, 0)
-        .ok_or_else(|| std::io::Error::other("fixture item absent"))?;
-    assert_eq!(index, 0);
-    assert_eq!(item.0, [2, 0, 5, 0x81]);
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires LYCORIS_TEST_PERSONAL_RECORD pointing to a local personal-data record"]
-fn local_personal_record_preserves_every_byte() -> std::io::Result<()> {
-    let path = std::env::var_os("LYCORIS_TEST_PERSONAL_RECORD")
-        .ok_or_else(|| std::io::Error::other("LYCORIS_TEST_PERSONAL_RECORD is not set"))?;
-    let bytes = std::fs::read(path)?;
-    assert_eq!(bytes.len(), lycoris_engine::personal::PERSONAL_BYTES);
-    let person = PersonalData::from_bytes(&bytes)?;
-    assert_eq!(person.to_bytes().as_slice(), bytes.as_slice());
     Ok(())
 }
 

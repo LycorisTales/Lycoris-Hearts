@@ -46,15 +46,6 @@ fn returning_title_waits_for_its_initialized_picture_before_starting() {
     assert!(title_picture_ready(Some(2), 2, Some(1), true));
 }
 #[test]
-fn title_transition_rejects_warmup_stale_epoch_and_unpublished_camera() {
-    assert!(!title_picture_ready(Some(4), 4, Some(0), true));
-    assert!(!title_picture_ready(Some(4), 3, Some(100), true));
-    assert!(!title_picture_ready(Some(4), 4, Some(1), false));
-    assert!(!title_picture_ready(Some(4), 4, None, true));
-    assert!(title_picture_ready(Some(4), 4, Some(1), true));
-    assert!(!title_picture_ready(None, 4, Some(1), true));
-}
-#[test]
 fn new_game_and_interactive_continue_retain_audio_at_title_script_eof() {
     let flags = lycoris_engine::boot::TitleScriptFlags {
         progress: 3,

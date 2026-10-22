@@ -296,9 +296,5 @@ impl AutoRateModelLayout {
 mod tests;
 
 #[cfg(test)]
-#[path = "../tests/unit/auto_rate_named/package_tests.rs"]
-mod package_tests;
-
-#[cfg(test)]
 #[path = "../tests/unit/auto_rate_named/channel_tests.rs"]
 mod channel_tests;

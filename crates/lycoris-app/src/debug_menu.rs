@@ -46,10 +46,6 @@ pub(crate) struct DebugFont {
     image: OverlayImage,
 }
 impl DebugFont {
-    #[cfg(test)]
-    pub(crate) fn test_image(image: OverlayImage) -> Self {
-        Self { image }
-    }
     pub(crate) fn image(&self) -> &OverlayImage {
         &self.image
     }
@@ -422,16 +418,6 @@ fn processing(font: &DebugFont, out: &mut Vec<OverlayItem>, p: &DebugProcessingS
     out.extend(time_items);
 }
 
-#[cfg(test)]
-pub(crate) fn test_processing(
-    font: &DebugFont,
-    status: &DebugProcessingStatus,
-) -> Vec<OverlayItem> {
-    let mut items = Vec::new();
-    processing(font, &mut items, status);
-    items
-}
-
 pub(crate) fn compose(
     font: &Font,
     ascii: Option<&DebugFont>,
@@ -677,7 +663,3 @@ pub(crate) fn compose(
     }
     Ok((out, images))
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/debug_menu_draw/tests.rs"]
-mod tests;

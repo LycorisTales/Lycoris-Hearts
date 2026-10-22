@@ -24,63 +24,12 @@ fn bounded_read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Explicit tables take precedence over the game source and must validate.
-fn prepare(input: &Path, tables: &[PathBuf], game: Option<&Path>) -> io::Result<PreparedSac> {
-    let tables = match tables {
-        [] => lycoris_audio::sac_tables::resolve(None, game)?.tables,
-        [first, second, third] => lycoris_audio::sac_tables::resolve(
-            Some(&[first.clone(), second.clone(), third.clone()]),
-            game,
-        )
-        .and_then(|resolved| match resolved.source {
-            lycoris_audio::sac_tables::TableSource::Setting => Ok(resolved.tables),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                resolved.notes.join("; "),
-            )),
-        })?,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "--tables takes exactly three reference files; otherwise supply --game-path",
-            ));
-        }
-    };
-    PreparedSac::new(Arc::from(bounded_read(input, 128 * 1024 * 1024)?), tables)
-}
-
-pub fn extract_tables(game: &Path, output: &Path) -> io::Result<()> {
-    let payloads = lycoris_audio::sac_tables::extract_payloads(game)?;
-    std::fs::create_dir_all(output)?;
-    let mut created = Vec::new();
-    let result = (|| -> io::Result<()> {
-        for (name, payload) in ["pass1.bin", "idct.bin", "pass3.bin"]
-            .into_iter()
-            .zip(payloads)
-        {
-            let path = output.join(name);
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)?;
-            created.push(path);
-            file.write_all(&payload)?;
-            file.flush()?;
-        }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        // Only remove files this invocation exclusively created.
-        for path in &created {
-            let _ = std::fs::remove_file(path);
-        }
-        return Err(error);
-    }
-    println!(
-        "{}",
-        serde_json::json!({ "tables": created, "source": game })
-    );
-    Ok(())
+/// The built-in decoder tables; nothing is read from a game source.
+fn prepare(input: &Path) -> io::Result<PreparedSac> {
+    PreparedSac::new(
+        Arc::from(bounded_read(input, 128 * 1024 * 1024)?),
+        lycoris_audio::sac_tables::tables()?,
+    )
 }
 
 fn wav_header(bytes: u32) -> io::Result<[u8; 44]> {
@@ -103,14 +52,8 @@ fn wav_header(bytes: u32) -> io::Result<[u8; 44]> {
     Ok(header)
 }
 
-pub fn decode(
-    input: PathBuf,
-    output: PathBuf,
-    tables: Vec<PathBuf>,
-    game_path: Option<PathBuf>,
-    gain: i16,
-) -> io::Result<()> {
-    let asset = prepare(&input, &tables, game_path.as_deref())?;
+pub fn decode(input: PathBuf, output: PathBuf, gain: i16) -> io::Result<()> {
+    let asset = prepare(&input)?;
     let mut decoder = Decoder::new(
         asset.input(),
         asset.tables(),
@@ -176,8 +119,6 @@ pub fn decode(
 
 pub fn play(
     input: PathBuf,
-    tables: Vec<PathBuf>,
-    game_path: Option<PathBuf>,
     gain: i16,
     start_sample: u64,
     mute: bool,
@@ -189,7 +130,7 @@ pub fn play(
             "timeout must be 1..86400 seconds",
         ));
     }
-    let asset = prepare(&input, &tables, game_path.as_deref())?;
+    let asset = prepare(&input)?;
     let mut playback = Playback::start(
         asset,
         PlaybackOptions {

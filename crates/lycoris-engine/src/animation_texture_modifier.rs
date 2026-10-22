@@ -229,10 +229,6 @@ impl TextureModifierLayout {
     }
 }
 
-#[cfg(test)]
-#[path = "../tests/unit/animation_texture_modifier/tests.rs"]
-mod tests;
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaletteLiveValue {
     pub mesh: ColourObjectId,

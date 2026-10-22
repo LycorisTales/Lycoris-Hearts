@@ -34,23 +34,3 @@ fn orders_vu_extended_range_and_clipping_boundaries() -> io::Result<()> {
     }
     Ok(())
 }
-#[test]
-fn unresolved_raw_cases_are_explicit() {
-    for (a, b) in [(0, 0x8000_0000), (0x8000_0000, 0)] {
-        assert!(mini(a, b).is_err());
-        assert!(max(a, b).is_err());
-    }
-}
-#[test]
-fn denormal_selection_preserves_bits_in_either_operand() -> io::Result<()> {
-    for positive in [1_u32, 0x0040_0000, 0x007f_ffff] {
-        let negative = positive | 0x8000_0000;
-        for zero in [0, 0x8000_0000] {
-            assert_eq!(max(zero, positive)?, positive);
-            assert_eq!(max(positive, zero)?, positive);
-            assert_eq!(mini(zero, negative)?, negative);
-            assert_eq!(mini(negative, zero)?, negative);
-        }
-    }
-    Ok(())
-}

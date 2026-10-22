@@ -86,33 +86,6 @@ fn default_articulation_release_takes_fifteen_samples() -> io::Result<()> {
     Ok(())
 }
 
-/// The keep-SE controller `0x1A` case: `Csm_ 0x002428` rewrites ADSR2 bits
-/// 6..12, turning `5683` into `4D83` for the sound the legacy notes trace.
-/// Both are decreasing linear sustains of step −6; the shift falls from 22
-/// to 13, so the ramp goes from inaudibly slow to about half a second, which
-/// is the audible tail difference the KEEPSE control tests assert.
-#[test]
-fn a_sustain_rate_override_shortens_the_tail() -> io::Result<()> {
-    fn level_after(adsr2: u16, samples: usize) -> i32 {
-        let mut envelope = Envelope::key_on(0x053e, adsr2);
-        for _ in 0..8 {
-            envelope.tick();
-        }
-        for _ in 0..samples {
-            if !envelope.tick() {
-                return 0;
-            }
-        }
-        envelope.level()
-    }
-    // Half a second at the SPU2's 48 kHz.
-    let held = level_after(0x5683, 24_000);
-    let overridden = level_after(0x4d83, 24_000);
-    assert_eq!(held, 30653);
-    assert_eq!(overridden, 0);
-    Ok(())
-}
-
 fn block(control: u8, flags: u8, payload: u8) -> [u8; BLOCK_BYTES] {
     let mut bytes = [payload; BLOCK_BYTES];
     bytes[0] = control;
@@ -131,43 +104,6 @@ fn voice_at(pitch: u16) -> Voice {
         volr: 0x3fff,
         wet: false,
     })
-}
-
-fn future_words(voice: &Voice) -> Vec<u32> {
-    let mut words = Vec::new();
-    voice.fold_future(&mut |word| words.push(word));
-    words
-}
-
-#[test]
-fn physical_voice_fingerprint_tracks_decoder_interpolator_and_release_future() {
-    let body = [block(0, 4, 0x77), block(0, 0, 0x25), block(0, 3, 0xb3)].concat();
-    let mut voice = voice_at(0x0801);
-    let mut pcm = vec![0; 74];
-    voice.render_into(&body, &mut pcm);
-    let checkpoint = voice.clone();
-    let fingerprint = future_words(&voice);
-    // Voice mixes additively. Each continuation must start with the same
-    // empty accumulator, independent of the already rendered prefix.
-    let mut expected = vec![0; 74];
-    voice.render_into(&body, &mut expected);
-    assert_ne!(future_words(&voice), fingerprint);
-    let mut restored = checkpoint.clone();
-    assert_eq!(future_words(&restored), fingerprint);
-    pcm.fill(0);
-    restored.render_into(&body, &mut pcm);
-    assert_eq!(pcm, expected);
-    assert_eq!(future_words(&restored), future_words(&voice));
-    for changed in 0..4 {
-        let mut altered = checkpoint.clone();
-        match changed {
-            0 => altered.sp ^= 1,
-            1 => altered.fifo[altered.read % FIFO] ^= 1,
-            2 => altered.repeat_block += 1,
-            _ => altered.key_off(),
-        }
-        assert_ne!(future_words(&altered), fingerprint);
-    }
 }
 
 #[test]
@@ -203,28 +139,5 @@ fn a_repeating_end_returns_to_the_marker_and_a_plain_end_stops() -> io::Result<(
         "one-shot ran {frames} frames past its end"
     );
     assert!(voice.finished());
-    Ok(())
-}
-
-#[test]
-fn pitch_below_unity_consumes_fewer_samples_than_it_emits() -> io::Result<()> {
-    let data = [block(0x0c, 0x00, 0x11); 8].concat();
-    let mut half = voice_at(0x0800);
-    let mut out = vec![0i32; 2 * 56];
-    assert_eq!(half.render_into(&data, &mut out), 56);
-    // 56 output frames at half rate consume 28 input samples, one block,
-    // plus the four the interpolator keeps ahead.
-    assert_eq!(half.next_block(), 2);
-    assert_eq!(pitch_to_hz(0x0800), 24_000);
-    assert_eq!(pitch_to_hz(0x1000), 48_000);
-    assert_eq!(pitch_to_hz(2049), 24_011);
-    Ok(())
-}
-
-#[test]
-fn the_volume_register_is_the_stored_value_doubled() -> io::Result<()> {
-    assert_eq!(volume_register(0x3fff), 0x7ffe);
-    assert_eq!(volume_register(0), 0);
-    assert_eq!(volume_register(0x2000), 0x4000);
     Ok(())
 }

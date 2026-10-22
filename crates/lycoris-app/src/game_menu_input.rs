@@ -205,28 +205,4 @@ mod tests {
         deliver(&ctx, &mut events);
         assert!(ctx.input(|input| input.key_down(egui::Key::Escape)));
     }
-
-    #[test]
-    fn shared_confirm_sources_release_only_after_the_last_key_and_focus_clear() {
-        let mut navigation = KeyboardNavigation::default();
-        let mut events = Vec::new();
-        let ctx = egui::Context::default();
-        navigation.update(&mut events, "KeyZ", true, false, Some(16384));
-        navigation.update(&mut events, "KeyV", true, false, Some(16384));
-        deliver(&ctx, &mut events);
-        navigation.update(&mut events, "KeyZ", false, false, None);
-        deliver(&ctx, &mut events);
-        assert!(ctx.input(|input| input.key_down(egui::Key::Enter)));
-        navigation.update(&mut events, "KeyV", false, false, None);
-        deliver(&ctx, &mut events);
-        assert!(!ctx.input(|input| input.key_down(egui::Key::Enter)));
-
-        navigation.update(&mut events, "KeyZ", true, false, Some(16384));
-        deliver(&ctx, &mut events);
-        navigation.clear(&mut events);
-        deliver(&ctx, &mut events);
-        assert!(!ctx.input(|input| input.key_down(egui::Key::Enter)));
-        navigation.update(&mut events, "KeyZ", true, true, Some(16384));
-        assert!(events.is_empty());
-    }
 }

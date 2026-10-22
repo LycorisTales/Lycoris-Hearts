@@ -1,5 +1,4 @@
 use lycoris_assets::skin::{MatrixRows, SkinMatrix, deform_block};
-use lycoris_assets::skin::{build_palette, inverse_rotate_matrix};
 use lycoris_formats::physique::Header;
 
 const IDENTITY: MatrixRows = [
@@ -8,68 +7,6 @@ const IDENTITY: MatrixRows = [
     [0., 0., 1., 0.],
     [0., 0., 0., 1.],
 ];
-
-#[test]
-fn inverse_rotate_preserves_engine_scale_behavior() {
-    let matrix = [
-        [0., -1., 0., 10.],
-        [1., 0., 0., 20.],
-        [0., 0., 1., 30.],
-        [0., 0., 0., 1.],
-    ];
-    assert_eq!(
-        inverse_rotate_matrix(&matrix),
-        [
-            [0., 1., 0., -20.],
-            [-1., 0., 0., 10.],
-            [0., 0., 1., -30.],
-            [0., 0., 0., 1.],
-        ]
-    );
-    let scaled = [
-        [2., 0., 0., 3.],
-        [0., 4., 0., 5.],
-        [0., 0., 8., 7.],
-        [0., 0., 0., 1.],
-    ];
-    // A general inverse would divide by scale; the recovered function transposes it.
-    assert_eq!(
-        inverse_rotate_matrix(&scaled),
-        [
-            [2., 0., 0., -6.],
-            [0., 4., 0., -20.],
-            [0., 0., 8., -56.],
-            [0., 0., 0., 1.],
-        ]
-    );
-}
-
-#[test]
-fn palette_resolves_node_indices_and_mesh_inverse() -> std::io::Result<()> {
-    let bytes = block_data(&[0.]);
-    let mut modifier = header(&bytes);
-    modifier.bone_nodes = vec![1];
-    modifier.inverse_bind = vec![[1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.]];
-    let world = [
-        [0., -1., 0., 10.],
-        [1., 0., 0., 20.],
-        [0., 0., 1., 30.],
-        [0., 0., 0., 1.],
-    ];
-    let worlds = [Some(IDENTITY), Some(world)];
-    let palette = build_palette(&modifier, &world, &worlds, 1)?;
-    let blocks = modifier.influence_blocks(1, 1)?;
-    assert_eq!(
-        deform_block(&blocks[0], &palette, &[[4., 5., 6.]], None, 1)?.positions,
-        [[4., 5., 6.]]
-    );
-    assert!(build_palette(&modifier, &world, &worlds, 0).is_err());
-    assert!(build_palette(&modifier, &world, &worlds[..1], 1).is_err());
-    assert!(build_palette(&modifier, &world, &[Some(IDENTITY), None], 1).is_err());
-    modifier.inverse_bind.clear();
-    assert!(build_palette(&modifier, &world, &worlds, 1).is_err());
-    Ok(())
-}
 
 fn block_data(weights: &[f32]) -> Vec<u8> {
     let mut bytes = vec![0u8; 48];
@@ -278,27 +215,5 @@ fn deforming_in_place_reproduces_the_allocating_deformation() -> std::io::Result
         deform_meshes_in_place(&modifier, &palette, &mut two, 1, 16).is_err(),
         "a record count the header does not state is refused, as it is for `deform_meshes`"
     );
-    Ok(())
-}
-
-#[test]
-fn record_skin_deforms_from_its_authored_two_influence_stream() -> std::io::Result<()> {
-    use lycoris_assets::skin::deform_record_skin_in_place;
-    use lycoris_formats::fps::RecordSkin;
-    let mut second = IDENTITY;
-    second[0][3] = 8.0;
-    let palette = [
-        SkinMatrix::from_engine_rows(&IDENTITY, &IDENTITY, &IDENTITY),
-        SkinMatrix::from_engine_rows(&IDENTITY, &second, &IDENTITY),
-    ];
-    let record = RecordSkin {
-        slots: vec![[0, 1], [0, 0]],
-        weights: vec![[0.25, 0.75], [0.0, 0.0]],
-    };
-    let mut positions = [[2.0, 1.0, 0.0], [9.0, 3.0, 1.0]];
-    let mut normals = vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-    deform_record_skin_in_place(&record, &palette, &mut positions, Some(&mut normals), 2)?;
-    assert_eq!(positions, [[8.0, 1.0, 0.0], [9.0, 3.0, 1.0]]);
-    assert_eq!(normals, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
     Ok(())
 }

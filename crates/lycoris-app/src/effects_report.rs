@@ -568,7 +568,3 @@ fn quote(value: &str) -> String {
     out.push('"');
     out
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/effects_report/backend_tests.rs"]
-mod backend_tests;

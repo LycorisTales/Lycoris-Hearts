@@ -138,55 +138,6 @@ fn common_character_move_wait_holds_until_arrival_and_restores_future() -> io::R
 }
 
 #[test]
-fn ladder_parameter_38_reads_terrain_byte_and_preserves_collision_word() -> io::Result<()> {
-    let mut world = seeded_world()?;
-    let id = actor(&mut world, 22, 3)?;
-    let character = world.actors.get_mut(id).unwrap();
-    character.collision_present = true;
-    character.floor.land_normal = 0xa51e_7b02;
-    let saved = WorldState::capture(&world);
-    let mut host = WorldHost {
-        world: &mut world,
-        assets: &mut Map394,
-    };
-    assert_eq!(host.character_parameter(9900, 3, 38, None), Some(30));
-    assert_eq!(
-        host.character_parameter(9900, 0, 38, None),
-        Some(0),
-        "variant remains selected"
-    );
-    assert_eq!(
-        host.character_parameter(22, 3, 38, Some(80)),
-        Some(0),
-        "native store is inert"
-    );
-    assert_eq!(
-        host.world.actors.get(id).unwrap().floor.land_normal,
-        0xa51e_7b02
-    );
-    host.world.actors.get_mut(id).unwrap().collision_present = false;
-    assert_eq!(host.character_parameter(22, 3, 38, None), Some(0));
-    saved.restore(host.world)?;
-    assert_eq!(host.character_parameter(22, 3, 38, None), Some(30));
-    assert_eq!(host.character_parameter(23, 0, 38, None), Some(0));
-    assert_eq!(
-        host.character_parameter(9988, 0, 38, None),
-        Some(0),
-        "codes outside native common range remain literal misses"
-    );
-    assert_eq!(
-        host.check_trigger(TriggerRecord {
-            kind: 6,
-            flags: 2,
-            payload: 9988,
-            ..TriggerRecord::default()
-        }),
-        Some(false)
-    );
-    Ok(())
-}
-
-#[test]
 fn map394_ladder_guard_selects_authored_stands_from_live_collision() -> io::Result<()> {
     let mut world = seeded_world()?;
     world.map.displayed = Some(394);

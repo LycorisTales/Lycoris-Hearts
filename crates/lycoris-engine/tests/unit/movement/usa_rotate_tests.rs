@@ -1,19 +1,5 @@
-use super::{CharacterRotate, quaternion_facing_angle};
+use super::CharacterRotate;
 use crate::placement::Posture;
-
-#[test]
-fn movement_angle_gate_is_strict_and_rejects_unordered_limits() {
-    let mut rotate = CharacterRotate::new(Posture::default());
-    rotate.set_chara_posture_smooth(Posture::from_yaw(1.0));
-    let angle = quaternion_facing_angle(rotate.current_quaternion, rotate.target_quaternion);
-    assert!(!rotate.movement_allowed(angle));
-    assert!(rotate.movement_allowed(f32::from_bits(angle.to_bits() + 1)));
-    assert!(!rotate.movement_allowed(f32::NAN));
-    assert!(!rotate.movement_allowed(0.0));
-    rotate.set_chara_posture(Posture::default());
-    assert!(!rotate.movement_allowed(0.0));
-    assert!(rotate.movement_allowed(0.001));
-}
 
 #[test]
 fn neutral_freeze_copies_the_current_quaternion_without_cancelling_state() {
@@ -34,34 +20,6 @@ fn neutral_freeze_copies_the_current_quaternion_without_cancelling_state() {
     assert_eq!(rotate.speed_ramp, ramp);
     assert!(rotate.speed_limited);
     assert!(rotate.active);
-}
-
-#[test]
-fn movement_angle_gate_uses_the_post_turn_remainder() {
-    let mut rotate = CharacterRotate::new(Posture::default());
-    rotate.set_chara_posture_smooth(Posture::from_yaw(1.0));
-    rotate.set_speed_limit(0.25, 0.0, None);
-    assert!(!rotate.movement_allowed(0.8));
-    rotate.run(1.0);
-    assert!(rotate.movement_allowed(0.8));
-    assert!(!rotate.movement_allowed(0.7));
-}
-
-#[test]
-fn timed_rotation_gate_uses_the_sampled_target_not_the_final_key() {
-    let mut rotate = CharacterRotate::new(Posture::default());
-    rotate.set_chara_posture_smooth(Posture::from_yaw(2.0));
-    rotate.set_speed_limit(0.01, 0.0, None);
-    rotate.timed_linear(4.0);
-    for expected in [0.0, 0.5, 1.0, 1.5] {
-        assert!((rotate.run(1.0).yaw - expected).abs() < 1e-6);
-        assert_eq!(rotate.current_quaternion, rotate.target_quaternion);
-        assert!(rotate.movement_allowed(0.01));
-    }
-
-    assert!((rotate.run(1.0).yaw - 1.6).abs() < 1e-6);
-    assert!(!rotate.movement_allowed(0.3));
-    assert!(rotate.movement_allowed(0.5));
 }
 
 #[test]

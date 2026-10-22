@@ -1580,6 +1580,3 @@ pub fn verify_composition(
 #[cfg(test)]
 #[path = "../tests/unit/overlay_pass/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-include!("../tests/unit/overlay_pass/helpers.rs");

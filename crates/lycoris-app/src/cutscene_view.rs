@@ -1897,8 +1897,6 @@ pub struct CutsceneState {
     /// [`Self::load_settings`]; a workspace that never loads them keeps the
     /// defaults and says so.
     pub settings: AppSettings,
-    /// The native picker for the three SAC reference tables, while it is open.
-    tables_picker: Option<crate::source_picker::SourcePicker>,
     /// The dual-language recording mode's second-voice-source picker.
     voice_source_2_picker: Option<crate::source_picker::SourcePicker>,
     /// The editable text of the second voice source path, so a path can be
@@ -2043,7 +2041,6 @@ impl Default for CutsceneState {
             transport_note: None,
             audio: AudioOptions::from_settings(&AudioSettings::default()),
             settings: AppSettings::default(),
-            tables_picker: None,
             voice_source_2_picker: None,
             voice_source_2_text: String::new(),
             overlay_assets: Arc::new(Mutex::new(OverlayAssetState::Idle)),
@@ -3402,15 +3399,9 @@ impl CutsceneState {
         }
     }
 
-    /// The persisted audio settings: the enable, the BGM tables, mute and
-    /// volume, with the one status line that says whether the tables the
-    /// setting names are the ones the receipt identifies.
-    ///
-    /// Tables are loaded from the selected game source. This panel optionally
-    /// selects locally extracted files; [`crate::config::verify_tables`] checks
-    /// their identities before playback can use them.
+    /// The persisted audio settings: the enable, mute, volume and output
+    /// device. The SAC tables are built in, so no row names them.
     fn audio_settings_panel(&mut self, ui: &mut Ui) {
-        self.poll_tables_picker(ui);
         self.poll_voice_source_2_picker(ui);
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
@@ -3458,39 +3449,6 @@ impl CutsceneState {
             "Audio is set up when a session starts, so a change here takes effect at the next Play.",
         );
         changed |= self.dual_language_rows(ui);
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Choose BGM tables…").clicked() {
-                self.open_tables_picker();
-            }
-            if self.settings.audio.tables.is_some() && ui.button("Clear").clicked() {
-                self.settings.audio.tables = None;
-                changed = true;
-            }
-            if self.tables_picker.is_some() {
-                ui.add(egui::Spinner::new());
-            }
-        });
-        let line = self.settings.audio.tables_line();
-        let verified = self
-            .settings
-            .audio
-            .tables
-            .as_ref()
-            .is_some_and(|paths| crate::config::verify_tables(paths).verified());
-        if verified {
-            ui.label(line);
-        } else {
-            ui.colored_label(egui::Color32::LIGHT_YELLOW, line);
-        }
-        if let Some(paths) = self.settings.audio.tables.as_ref() {
-            for (path, identity) in paths.iter().zip(crate::config::SAC_TABLES) {
-                ui.small(format!("{}: {}", identity.label, path.display()));
-            }
-        } else {
-            ui.small(
-                "Pick the three reference tables in sac-decode order: pass1 (4400 bytes), idct (4144) and pass3 (2208). These external reference payloads are supplied separately.",
-            );
-        }
         ui.small(self.settings.status.clone());
         if changed {
             self.settings.save();
@@ -3651,71 +3609,6 @@ impl CutsceneState {
             Err(error) => self
                 .failures
                 .push(format!("second voice source picker: {error}")),
-        }
-    }
-
-    /// Open the native multi-select picker for the three tables.
-    fn open_tables_picker(&mut self) {
-        if self.tables_picker.is_some() {
-            return;
-        }
-        let initial = self
-            .settings
-            .audio
-            .tables
-            .as_ref()
-            .and_then(|paths| paths.first().cloned())
-            .or_else(|| self.source.clone())
-            .unwrap_or_default();
-        match crate::source_picker::SourcePicker::open(
-            &initial,
-            crate::source_picker::SourceKind::AudioTables,
-        ) {
-            Ok(picker) => self.tables_picker = Some(picker),
-            Err(error) => self.failures.push(format!("BGM tables picker: {error}")),
-        }
-    }
-
-    /// Poll the picker. Exactly three files are a set; anything else is a
-    /// stated refusal, because the decoder needs all three in a fixed order.
-    fn poll_tables_picker(&mut self, ui: &Ui) {
-        let Some(result) = self
-            .tables_picker
-            .as_mut()
-            .and_then(crate::source_picker::SourcePicker::poll_many)
-        else {
-            if self.tables_picker.is_some() {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(100));
-            }
-            return;
-        };
-        self.tables_picker = None;
-        match result {
-            Ok(paths) if paths.is_empty() => {}
-            Ok(paths) => match <[PathBuf; 3]>::try_from(paths) {
-                Ok(three) => {
-                    // The dialog returns the selection in the directory's own
-                    // order, which is not the decoder's, so the three are put
-                    // into pass1/idct/pass3 order by their own byte lengths —
-                    // the lengths the receipt records and the reader requires.
-                    let mut three = three;
-                    three.sort_by_key(|path| {
-                        std::fs::metadata(path).map(|data| data.len()).unwrap_or(0)
-                    });
-                    // 2208 < 4144 < 4400: ascending length is pass3, idct,
-                    // pass1, so the decoder's order is the reverse.
-                    three.reverse();
-                    self.settings.audio.tables = Some(three);
-                    self.settings.save();
-                    self.apply_settings();
-                }
-                Err(paths) => self.failures.push(format!(
-                    "BGM tables: {} file(s) were chosen and the decoder needs exactly three (pass1, idct, pass3)",
-                    paths.len()
-                )),
-            },
-            Err(error) => self.failures.push(format!("BGM tables picker: {error}")),
         }
     }
 

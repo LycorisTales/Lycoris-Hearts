@@ -817,31 +817,6 @@ fn parse_voice_spec(text: &str) -> io::Result<(u64, u32)> {
     ))
 }
 
-fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err(invalid("table reference exceeds its declared size"));
-    }
-    Ok(bytes)
-}
-
-/// The three original SAC reference tables, in the `sac-decode` order.
-fn read_sac_tables(tables: &[PathBuf]) -> io::Result<lycoris_formats::sac::decoder::Tables> {
-    use lycoris_formats::sac::{decoder, idct, pass1, pass3};
-    let [first, second, third] = tables else {
-        return Err(invalid("BGM needs the three original SAC table files"));
-    };
-    Ok(decoder::Tables {
-        pass1: pass1::Tables::from_static_reference(&read_bounded(first, 4400)?)?,
-        idct: idct::Tables::from_static_reference(&read_bounded(second, 4144)?)?,
-        pass3: pass3::Tables::from_static_reference(&read_bounded(third, 2208)?)?,
-    })
-}
-
 /// Push finished PCM through the bounded transport into the default device with
 /// every sample muted, and report the same counters `sac-playback-lifecycle`
 /// reports: block cadence, missing frames and matching completion generations.
@@ -987,7 +962,6 @@ pub fn trace_render_audio(
     game_path: PathBuf,
     trace: PathBuf,
     ticks: u64,
-    tables: Vec<PathBuf>,
     voices: Vec<String>,
     output: Option<PathBuf>,
     report: PathBuf,
@@ -1131,13 +1105,7 @@ pub fn trace_render_audio(
     // --- prepare the BGM inputs the schedule can reach ----------------------
     let mut prepared: Vec<(u32, PreparedSac)> = Vec::new();
     let mut music_rows: Vec<Value> = Vec::new();
-    let tables = if tables.is_empty() && wanted_music.is_empty() {
-        None
-    } else if tables.is_empty() {
-        Some(lycoris_audio::sac_tables::from_game(&game_path)?)
-    } else {
-        Some(Arc::new(read_sac_tables(&tables)?))
-    };
+    let tables = lycoris_audio::sac_tables::tables()?;
     for music in &wanted_music {
         let Some(disk) = music_disk_index(*music) else {
             music_rows.push(json!({
@@ -1147,14 +1115,6 @@ pub fn trace_render_audio(
             continue;
         };
         let index = DiskIndex(disk);
-        let Some(tables) = tables.as_ref() else {
-            music_rows.push(json!({
-                "music": music,
-                "disk": disk,
-                "status": "not prepared: SAC reference tables unavailable"
-            }));
-            continue;
-        };
         let size = source.size(index)?;
         if size > 128 * 1024 * 1024 {
             return Err(invalid("a BGM stream exceeds the input budget").into());
@@ -1175,7 +1135,7 @@ pub fn trace_render_audio(
         }));
         prepared.push((
             *music,
-            PreparedSac::new(Arc::from(bytes), Arc::clone(tables))?,
+            PreparedSac::new(Arc::from(bytes), Arc::clone(&tables))?,
         ));
     }
 
@@ -2315,7 +2275,6 @@ pub fn service_run(
     game_path: PathBuf,
     trace: PathBuf,
     ticks: u64,
-    tables: Vec<PathBuf>,
     rate: Option<u32>,
     seek_at: Option<u64>,
     seek_to: Option<u64>,
@@ -2626,12 +2585,7 @@ pub fn service_run(
     }
 
     // --- prepare the BGM inputs --------------------------------------------
-    let configured_tables = match tables.as_slice() {
-        [] => None,
-        [pass1, idct, pass3] => Some([pass1.clone(), idct.clone(), pass3.clone()]),
-        _ => return Err(invalid("BGM needs exactly three SAC table files").into()),
-    };
-    let mut resolved_tables = None;
+    let mut tables = None;
     let mut music_rows: Vec<Value> = Vec::new();
     let mut prepared: Vec<(u32, PreparedSac)> = Vec::new();
     for music in &wanted_music {
@@ -2639,16 +2593,11 @@ pub fn service_run(
             music_rows.push(json!({"music": music, "status": "outside InitMusicList's 134 rows"}));
             continue;
         };
-        // SE/voice-only traces do not need a boot executable or SAC tables.
-        if resolved_tables.is_none() {
-            let resolved =
-                lycoris_audio::sac_tables::resolve(configured_tables.as_ref(), Some(&game_path))?;
-            for note in &resolved.notes {
-                session_rows.push(json!({"status": note, "scope": "SAC table candidate"}));
-            }
-            resolved_tables = Some(resolved);
+        // SE/voice-only traces do not need the SAC tables.
+        if tables.is_none() {
+            tables = Some(lycoris_audio::sac_tables::tables()?);
         }
-        let resolved = resolved_tables
+        let tables = tables
             .as_ref()
             .ok_or_else(|| invalid("SAC tables unavailable"))?;
         let index = DiskIndex(disk);
@@ -2664,12 +2613,11 @@ pub fn service_run(
             "bytes": size,
             "final_sequence": stream.final_sequence(),
             "loop_sequence": stream.loop_entry()?.map(|entry| entry.sequence),
-            "tables": resolved.source.label(),
             "status": "prepared"
         }));
         prepared.push((
             *music,
-            PreparedSac::new(Arc::from(bytes), Arc::clone(&resolved.tables))?,
+            PreparedSac::new(Arc::from(bytes), Arc::clone(tables))?,
         ));
     }
     source.validate_revision(&revision)?;

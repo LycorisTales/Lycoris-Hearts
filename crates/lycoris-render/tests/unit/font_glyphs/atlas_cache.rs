@@ -36,39 +36,6 @@ fn publish(
 }
 
 #[test]
-fn retained_atlas_preserves_pixels_sdf_sources_and_new_publication_keys() -> io::Result<()> {
-    let (tiles, clut) = fixture()?;
-    let mut cache = AtlasCache::default();
-    let original = AtlasRequest {
-        count: 4,
-        columns: 2,
-        cell_scale: [2, 4],
-        ..request(0)
-    };
-    let (reference, sources) = font_page_atlas_scaled(&tiles, &clut, &original, None)?;
-    cache.insert(&tiles, &clut, &original, &reference, &sources);
-    let retained = cache
-        .get(&tiles, &clut, &original)
-        .ok_or_else(|| io::Error::other("atlas not retained"))?;
-    assert_eq!(retained, (reference.clone(), sources.clone()));
-    assert!(Arc::ptr_eq(&reference.pixels, &retained.0.pixels));
-    let changed = AtlasRequest {
-        key: TextureKey {
-            id: 0x1234,
-            revision: 99,
-        },
-        ..original
-    };
-    let (expected, expected_sources) = font_page_atlas_scaled(&tiles, &clut, &changed, None)?;
-    let new_publication = cache
-        .get(&tiles, &clut, &changed)
-        .ok_or_else(|| io::Error::other("equivalent atlas missed"))?;
-    assert_eq!(new_publication, (expected, expected_sources));
-    assert!(Arc::ptr_eq(&reference.pixels, &new_publication.0.pixels));
-    Ok(())
-}
-
-#[test]
 fn atlas_reuse_checks_exact_source_palette_and_request_geometry() -> io::Result<()> {
     let (tiles, clut) = fixture()?;
     let mut cache = AtlasCache::default();

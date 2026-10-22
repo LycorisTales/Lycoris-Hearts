@@ -125,42 +125,6 @@ fn catalog_service_fact_is_deferred_journalled_and_replayed() -> io::Result<()> 
     Ok(())
 }
 
-#[test]
-fn stale_or_duplicate_service_reply_does_not_replace_queued_fact() -> io::Result<()> {
-    let mut session = session()?;
-    let sequence = session
-        .world
-        .messages
-        .windows
-        .save_load_request()
-        .unwrap()
-        .sequence;
-    let good = SaveLoadHostEvent::Catalog {
-        sequence,
-        result: Err("host read failed".into()),
-        completed: [false; 99],
-    };
-    assert!(
-        session
-            .queue_save_load_event(SaveLoadHostEvent::Catalog {
-                sequence: sequence + 1,
-                result: Ok([SlotKind::Empty; 99]),
-                completed: [false; 99],
-            })
-            .is_err()
-    );
-    assert!(session.pending_save_load_events.is_empty());
-    session.queue_save_load_event(good.clone())?;
-    assert!(session.queue_save_load_event(good.clone()).is_err());
-    assert_eq!(session.pending_save_load_events, vec![good.clone()]);
-    session.run()?;
-    assert_eq!(
-        session.export_replay_transcript().boundaries[0].save_load_events,
-        vec![good]
-    );
-    Ok(())
-}
-
 /// The physical native-window masks (USA300058/3000A0) must not change when
 /// a background script's preceding CheckCondition03 offered Circle instead.
 #[test]

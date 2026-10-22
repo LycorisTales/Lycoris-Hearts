@@ -4,19 +4,6 @@ use crate::sac::pass1::VuArithmetic;
 // Exact small-integer structural test only; not a hardware float backend.
 struct ExactTest;
 #[test]
-fn window_bias_uses_supplied_pre_gain_signs() -> io::Result<()> {
-    let window = [-2.0_f32, 2.0, -2.0, 2.0].map(f32::to_bits);
-    let result = crate::sac::window::apply_gain_bias(
-        window,
-        [(-3.0_f32).to_bits(); 4],
-        0xa0,
-        &mut ExactTest,
-    )?;
-    assert_eq!(result, [5.5_f32, -5.5, 5.5, -5.5].map(f32::to_bits));
-    assert!(crate::sac::window::apply_gain_bias(window, [0; 4], 1, &mut ExactTest).is_err());
-    Ok(())
-}
-#[test]
 fn window_ring_wrap_and_coefficient_columns() -> io::Result<()> {
     let history =
         std::array::from_fn(|q| std::array::from_fn(|lane| ((q + lane) as f32).to_bits()));

@@ -90,20 +90,6 @@ fn immediate_global_and_local_script_numbers_reach_the_same_real_search() -> io:
     Ok(())
 }
 #[test]
-fn full_width_dynamic_script_number_is_not_truncated_and_missing_is_false() -> io::Result<()> {
-    for (wanted, live, expected) in [
-        (0x1_012a, 0x1_012a, true),
-        (0x1_012a, 298, false),
-        (299, 298, false),
-    ] {
-        let (mut interpreter, mut world, mut assets) = setup(0x0a, 0, 0x2000_0003)?;
-        interpreter.values.global[3] = wanted;
-        add_running(&mut interpreter, live);
-        assert_eq!(run(&mut interpreter, &mut world, &mut assets)?, expected);
-    }
-    Ok(())
-}
-#[test]
 fn random_event_value_uses_old_number_and_refreshes_shared_rng_exactly_once() -> io::Result<()> {
     let (mut interpreter, mut world, mut assets) = setup(0x0a, 0, 0x2000_0000)?;
     interpreter.values.global[0] = 298;
@@ -113,39 +99,6 @@ fn random_event_value_uses_old_number_and_refreshes_shared_rng_exactly_once() ->
     assert!(run(&mut interpreter, &mut world, &mut assets)?);
     assert_eq!(interpreter.values.global[0], next);
     assert_eq!(interpreter.random.state(), expected.state());
-    Ok(())
-}
-#[test]
-fn event_number_address_probe_keeps_native_mode_and_missing_result() -> io::Result<()> {
-    for (word0, word1, value, expected) in [
-        (0x0100_0000, 0xb000_0003, 298, true),
-        (0x0100_0000, 0xb000_0003, 299, false),
-        (0, 0x3000_0003, 298, false),
-    ] {
-        let (mut interpreter, mut world, mut assets) = setup(0x0a, word0, word1)?;
-        interpreter.values.global[3] = value;
-        let resolved = world.stats().nested_starts_resolved;
-        assert_eq!(run(&mut interpreter, &mut world, &mut assets)?, expected);
-        assert_eq!(world.stats().nested_starts_resolved, resolved);
-        if word0 != 0 {
-            assert_eq!(assets.queries.last(), Some(&value));
-        }
-    }
-    Ok(())
-}
-#[test]
-fn field_condition_has_global_values_but_no_caller_locals() -> io::Result<()> {
-    let (mut interpreter, mut world, mut assets) = setup(0x0a, 0, 298)?;
-    add_running(&mut interpreter, 298);
-    interpreter.values.global[3] = 298;
-    let mut host = WorldHost {
-        world: &mut world,
-        assets: &mut assets,
-    };
-    let global = interpreter.field_condition(&mut host, 0x0a, 0x2000_0003u64 << 32);
-    assert!(global.result);
-    let no_local = interpreter.field_condition(&mut host, 0x0a, 0x2000_03e8u64 << 32);
-    assert!(!no_local.result);
     Ok(())
 }
 

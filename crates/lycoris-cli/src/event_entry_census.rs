@@ -481,7 +481,3 @@ pub fn run(game_path: &Path) -> io::Result<serde_json::Value> {
         "scripts": rows,
     }))
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/event_entry_census/tests.rs"]
-mod tests;

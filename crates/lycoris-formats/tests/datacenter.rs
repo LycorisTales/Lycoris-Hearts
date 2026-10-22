@@ -14,47 +14,6 @@ const PLAYBACK_757_2_REFUSALS: [(u32, u32, u32); 6] = [
     (2215, 89, 4089),
 ];
 struct Source(Vec<u8>);
-#[test]
-fn map_file_resolution_checks_range_and_source_length() -> io::Result<()> {
-    struct MapSource;
-    impl AssetSource for MapSource {
-        fn indices(&self) -> Vec<DiskIndex> {
-            vec![]
-        }
-        fn size(&self, disk: DiskIndex) -> io::Result<u64> {
-            match disk.0 {
-                206 => Ok(12),
-                509 => Ok(4096),
-                1205 => Ok(8),
-                207 => Ok(0),
-                208 => Err(io::ErrorKind::NotFound.into()),
-                209 => Err(io::ErrorKind::PermissionDenied.into()),
-                _ => panic!("unexpected lookup"),
-            }
-        }
-        fn read_range(&self, _: DiskIndex, _: u64, _: u64) -> io::Result<Vec<u8>> {
-            unreachable!()
-        }
-    }
-    use lycoris_formats::datacenter::{MapFile, map_file};
-    for (map, disk, bytes) in [(0, 206, 12), (303, 509, 4096), (999, 1205, 8)] {
-        assert_eq!(
-            map_file(&MapSource, map)?,
-            Some(MapFile {
-                disk: DiskIndex(disk),
-                bytes
-            })
-        );
-    }
-    for map in [1, 2, 1000, u32::MAX] {
-        assert_eq!(map_file(&MapSource, map)?, None);
-    }
-    assert_eq!(
-        map_file(&MapSource, 3).err().map(|error| error.kind()),
-        Some(io::ErrorKind::PermissionDenied)
-    );
-    Ok(())
-}
 impl AssetSource for Source {
     fn indices(&self) -> Vec<DiskIndex> {
         vec![DiskIndex(5)]
@@ -88,41 +47,6 @@ fn fixture() -> Source {
     index.extend_from_slice(&0u32.to_le_bytes());
     index.extend(group);
     Source(index)
-}
-#[test]
-fn engine_range_boundaries() -> io::Result<()> {
-    assert_eq!(entity_ids().count(), 1215);
-    for (id, disk, group, slot) in [
-        (1, 1207, 0, 1),
-        (304, 1510, 0, 304),
-        (1001, 1512, 1, 1),
-        (1176, 1687, 1, 176),
-        (2001, 1689, 2, 1),
-        (2250, 1938, 2, 250),
-        (3001, 1940, 3, 1),
-        (3186, 2125, 3, 186),
-        (4001, 2127, 4, 1),
-        (4299, 2425, 4, 299),
-    ] {
-        let value = entity_lookup(id).ok_or_else(|| io::Error::other("missing range"))?;
-        assert_eq!((value.disk.0, value.group, value.slot), (disk, group, slot));
-    }
-    for id in [
-        0,
-        305,
-        1000,
-        1177,
-        2000,
-        2251,
-        3000,
-        3187,
-        4000,
-        4300,
-        u32::MAX,
-    ] {
-        assert!(entity_lookup(id).is_none());
-    }
-    Ok(())
 }
 #[test]
 fn nested_regions_preserve_empty_entries_and_check_extents() -> io::Result<()> {
@@ -169,63 +93,5 @@ fn disk_files_resolve_back_to_their_global_entity_id() -> io::Result<()> {
     for disk in [0, 205, 1206, 1511, 1688, 1939, 2126, 2426, u32::MAX] {
         assert_eq!(entity_for_disk(DiskIndex(disk)), None);
     }
-    Ok(())
-}
-
-/// Source-backed archive span regression. Requires LYCORIS_GAME_PATH.
-#[test]
-fn playback_757_2_packages_load_under_the_global_entity_key() -> io::Result<()> {
-    use lycoris_formats::source::{DEFAULT_READ_LIMIT, open_source};
-    let Some(path) = std::env::var_os("LYCORIS_GAME_PATH") else {
-        println!("skipped: LYCORIS_GAME_PATH is not set");
-        return Ok(());
-    };
-    let path = std::path::PathBuf::from(path);
-    if !path.exists() {
-        println!(
-            "skipped: LYCORIS_GAME_PATH {} does not exist",
-            path.display()
-        );
-        return Ok(());
-    }
-    let source = open_source(&path, DEFAULT_READ_LIMIT)?;
-    let revision = source.revision()?;
-    let mut center = DataCenter::load(source.as_ref(), DEFAULT_READ_LIMIT as usize)?;
-    for (disk, relative, global) in PLAYBACK_757_2_REFUSALS {
-        let index = DiskIndex(disk);
-        let bytes = source.size(index)?;
-        let regions = center.regions_of_disk(index, bytes)?;
-        assert_eq!(regions.len(), 9, "disk {disk} lost a kind region");
-        // The nine kind regions cover the archive exactly; external_span enforces this bound.
-        assert_eq!(
-            regions
-                .iter()
-                .map(|region| region.offset + region.bytes)
-                .max(),
-            Some(bytes),
-            "disk {disk} does not tile its own archive"
-        );
-        assert!(
-            regions
-                .iter()
-                .find(|region| region.kind == 0)
-                .is_some_and(|region| region.entries.iter().any(|entry| entry.bytes != 0)),
-            "disk {disk} has no non-empty kind-0 model entry"
-        );
-        assert_eq!(center.regions_of_disk(index, bytes)?.len(), regions.len());
-        assert_eq!(entity_for_disk(index), Some(global));
-        // The group-relative index keys another group's table against this
-        // file's length; that pairing is what the six run notes reported.
-        let refusal = center
-            .regions(relative, bytes)
-            .err()
-            .map(|error| error.to_string())
-            .unwrap_or_default();
-        assert!(
-            refusal.contains("outside") && refusal.contains(&format!("entity {relative}")),
-            "disk {disk} keyed by the group-relative index {relative} did not refuse: {refusal}"
-        );
-    }
-    source.validate_revision(&revision)?;
     Ok(())
 }

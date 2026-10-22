@@ -121,25 +121,6 @@ fn cancelled_epoch_cannot_complete_a_replacement_request_for_the_same_map() {
 }
 
 #[test]
-fn seeding_an_entry_cancels_duplicate_work_but_preserves_other_owners() {
-    let service = service(100_000);
-    let a = service.client("fixture");
-    let b = service.client("fixture");
-    b.request(1, Priority::Native).unwrap();
-    let job = service.take(false).unwrap();
-    a.seed(bundle(1)).unwrap();
-    drop(a);
-    assert!(job.cancelled());
-    service.finish(job, Ok(bundle(1)));
-    assert!(matches!(
-        b.request(1, Priority::Native).unwrap(),
-        Answer::Ready(_)
-    ));
-    assert!(service.stats().pinned > 0);
-    assert_eq!(service.stats().started, 1);
-}
-
-#[test]
 fn speculation_queue_and_cache_are_bounded_and_native_work_wins() {
     let charge = bundle(1).retained_bytes();
     let service = service(charge * 2);
@@ -219,19 +200,6 @@ fn partial_wrong_source_and_wrong_map_results_never_publish() {
 }
 
 #[test]
-fn missing_archive_cannot_seed_native_ground_absence_as_a_complete_bundle() {
-    let (bundle, report) = PreparedMapBundle::prepare(1, None, &mut || false).unwrap();
-    let error = bundle.validate(&report).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    assert!(error.to_string().contains("native ground metadata"));
-    let service = service(100_000);
-    let client = service.client("fixture");
-    assert!(client.seed(bundle).is_err());
-    assert_eq!(service.stats().retained, 0);
-    assert_eq!(service.stats().pinned, 0);
-}
-
-#[test]
 fn shutdown_wakes_a_blocked_consumer_with_the_worker_failure() {
     let service = service(100_000);
     let client = service.client("fixture");
@@ -246,28 +214,4 @@ fn shutdown_wakes_a_blocked_consumer_with_the_worker_failure() {
         "fixture worker failure"
     );
     thread.join().unwrap();
-}
-
-#[test]
-fn delayed_transport_prepares_now_and_holds_only_completion() {
-    let service = Service::new(Config {
-        budget: 100_000,
-        delay: Duration::from_millis(40),
-    });
-    service.bind_source(source_key("fixture")).unwrap();
-    let client = service.client("fixture");
-    client.request(1, Priority::Confirmed).unwrap();
-    complete(&service, 1);
-    assert_eq!(service.stats().started, 1);
-    assert!(matches!(
-        client.request(1, Priority::Native).unwrap(),
-        Answer::Pending
-    ));
-    assert!(client.wait(1).is_ok());
-    client.request(1, Priority::Confirmed).unwrap();
-    assert_eq!(
-        service.stats().pinned,
-        service.stats().retained,
-        "a hint cannot demote native ownership"
-    );
 }

@@ -1,10 +1,10 @@
 //! Backend-neutral, bounded movie decoding for the Movies and Cutscenes workspaces.
 //!
 //! The service owns no GPU or audio-device objects. It streams encrypted disc
-//! bytes through `lycoris-movie`, sends only MPEG-2 elementary video to an
-//! isolated decoder process, and publishes timestamped YUV/PCM into bounded
-//! queues. The shell and event adapter remain the owners of presentation and
-//! engine feedback.
+//! bytes through `lycoris-movie`, decodes the MPEG-2 elementary video with the
+//! built-in `lycoris-mpeg2` decoder, and publishes timestamped YUV/PCM into
+//! bounded queues. The shell and event adapter remain the owners of
+//! presentation and engine feedback.
 
 use lycoris_audio::{
     movie_pcm::{Finish as MoviePcmFinish, MOVIE_PCM_TRANSFER_FRAMES, MoviePcmDecoder},
@@ -20,12 +20,10 @@ use lycoris_movie::{
     MovieSelection, PssDemuxer, Timestamp90Khz, resolve_movie,
 };
 use std::{
-    collections::HashMap,
-    ffi::{OsStr, OsString},
     fmt,
-    io::{self, Read, Write},
+    io::{self, Write},
+    ops::ControlFlow,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
@@ -56,12 +54,6 @@ pub const MOVIE_PCM_PRIME_BYTES: u64 = 0x14000;
 pub const MOVIE_SAC_PRIME_BYTES: u64 = 0x4800;
 
 pub const MOVIE_SAC_STREAM_CONTROL: i32 = 32_767;
-const STDERR_CAPTURE_BYTES: usize = 64 * 1024;
-/// Bound for the copy of the decoder's diagnostics carried in `MovieStatus`.
-/// The capture thread keeps at most [`STDERR_CAPTURE_BYTES`]; the reported
-/// status keeps a short prefix so a failing decoder cannot grow the UI string
-/// without bound.
-const STDERR_REPORT_BYTES: usize = 2048;
 const WORKER_POLL: Duration = Duration::from_millis(2);
 const SAC_PENDING_LIMIT: usize = lycoris_formats::sac::INPUT_CHUNK_BYTES + 128 * 1024;
 
@@ -91,7 +83,6 @@ pub enum MoviePhase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MovieFailureStage {
-    Configuration,
     Source,
     Decrypt,
     Demux,
@@ -248,11 +239,11 @@ impl fmt::Display for TimingSummary {
 /// presenter is what paced the movie.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MovieTiming {
-    /// Interval between successive pictures leaving the external decoder.
+    /// Interval between successive pictures leaving the decoder.
     pub decode_interval: TimingSummary,
     /// Colour conversion of one picture, wherever it runs.
     pub convert: TimingSummary,
-    /// Time the decoder's stdout worker waited for a free ready-picture slot.
+    /// Time the video worker waited for a free ready-picture slot.
     /// A large figure here means presentation, not decoding, set the pace.
     pub picture_backpressure: TimingSummary,
     /// Time the single source worker waited for room in the compressed-video
@@ -291,10 +282,8 @@ pub struct MovieStatus {
     pub video_frames_queue: QueueStatus,
     pub audio_blocks_queue: QueueStatus,
     pub seek: SeekReadiness,
-    /// What the external picture decoder was asked to do and what it reported.
-    /// Present from the moment the child is spawned so a report can quote the
-    /// exact command line, its exit status and its bounded diagnostics even
-    /// when another worker observes the broken pipe first.
+    /// Which picture decoder ran and how it ended. Present from the moment
+    /// the video worker starts.
     pub backend: Option<BackendDiagnostics>,
     /// Where this movie's wall time went.
     pub timing: MovieTiming,
@@ -352,28 +341,24 @@ impl fmt::Display for MovieAudioLevel {
     }
 }
 
-/// Bounded record of the external picture-decoder process.
+/// Record of the picture decoder: which decoder ran and how it ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BackendDiagnostics {
-    /// The resolved executable and every argument, space separated.
+    /// [`BUILTIN_DECODER_COMMAND`].
     pub command: String,
-    /// `None` while the child is still running.
-    pub exit_status: Option<String>,
-    /// The child's stderr, truncated to [`STDERR_REPORT_BYTES`].
-    pub stderr: String,
+    /// `None` while the decoder is still running; otherwise "completed",
+    /// "cancelled", "stopped by request" or the failure text.
+    pub outcome: Option<String>,
 }
 
 impl fmt::Display for BackendDiagnostics {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "decoder command: {}", self.command)?;
-        match &self.exit_status {
-            Some(status) => write!(formatter, "; {status}")?,
-            None => write!(formatter, "; running")?,
-        }
-        if !self.stderr.is_empty() {
-            write!(formatter, "; stderr: {}", self.stderr)?;
-        }
-        Ok(())
+        write!(
+            formatter,
+            "decoder: {}; {}",
+            self.command,
+            self.outcome.as_deref().unwrap_or("running")
+        )
     }
 }
 
@@ -392,7 +377,7 @@ pub struct MovieVideoFrame {
     pub width: u16,
     pub height: u16,
     /// Console-IPU converted, opaque pixels, ready for the presentation
-    /// texture. The colour conversion runs on the decoder's own stdout worker:
+    /// texture. The colour conversion runs on the movie video worker:
     /// it is the picture's own cost, and paying it on the UI thread made the
     /// presenter the slowest stage of a movie and stalled the decoder behind
     /// the two ready-picture slots.
@@ -502,7 +487,6 @@ pub trait MovieSourceFactory: Send + Sync {
 pub struct PathMovieSource {
     path: PathBuf,
     read_limit: u64,
-    table_paths: Option<[PathBuf; 3]>,
 }
 
 impl PathMovieSource {
@@ -510,7 +494,6 @@ impl PathMovieSource {
         Self {
             path,
             read_limit: DEFAULT_READ_LIMIT,
-            table_paths: None,
         }
     }
 
@@ -518,16 +501,7 @@ impl PathMovieSource {
     /// [`DEFAULT_READ_LIMIT`].
     #[allow(dead_code)]
     pub fn with_read_limit(path: PathBuf, read_limit: u64) -> Self {
-        Self {
-            path,
-            read_limit,
-            table_paths: None,
-        }
-    }
-
-    pub fn with_sac_table_files(mut self, paths: Option<[PathBuf; 3]>) -> Self {
-        self.table_paths = paths;
-        self
+        Self { path, read_limit }
     }
 
     #[allow(dead_code)]
@@ -545,227 +519,29 @@ impl MovieSourceFactory for PathMovieSource {
         self.path.display().to_string()
     }
 
+    /// The tables are built in, so every path source can decode SAC.
     fn sac_tables(&self) -> io::Result<Arc<decoder::Tables>> {
-        lycoris_audio::sac_tables::resolve(self.table_paths.as_ref(), Some(&self.path))
-            .map(|resolved| resolved.tables)
+        lycoris_audio::sac_tables::tables()
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BackendLocator {
-    Explicit(PathBuf),
-    /// Resolve this executable name with the child process's `PATH`. The
-    /// service does not guess a platform-specific bundled location.
-    SearchPath(OsString),
-}
-
-#[derive(Debug, Clone)]
-enum BackendArguments {
-    Ffmpeg,
-    #[cfg(test)]
-    Helper(Vec<OsString>),
-}
-
-#[derive(Debug, Clone)]
-pub struct ExternalMpeg2Backend {
-    locator: BackendLocator,
-    arguments: BackendArguments,
-}
-
-impl ExternalMpeg2Backend {
-    pub fn explicit(path: PathBuf) -> Result<Self, MovieFailure> {
-        if path.as_os_str().is_empty() {
-            return Err(MovieFailure {
-                stage: MovieFailureStage::Configuration,
-                message: "movie decoder path is empty".to_owned(),
-            });
-        }
-        Ok(Self {
-            locator: BackendLocator::Explicit(path),
-            arguments: BackendArguments::Ffmpeg,
-        })
-    }
-
-    pub fn search_path(program: OsString) -> Result<Self, MovieFailure> {
-        if program.is_empty() {
-            return Err(MovieFailure {
-                stage: MovieFailureStage::Configuration,
-                message: "movie decoder PATH name is empty".to_owned(),
-            });
-        }
-        Ok(Self {
-            locator: BackendLocator::SearchPath(program),
-            arguments: BackendArguments::Ffmpeg,
-        })
-    }
-
-    /// Which locator the user's setting resolved to. `BackendDiagnostics`
-    /// carries the resolved command line, so nothing reads this today.
-    #[allow(dead_code)]
-    pub fn locator(&self) -> &BackendLocator {
-        &self.locator
-    }
-
-    fn executable(&self) -> &OsStr {
-        match &self.locator {
-            BackendLocator::Explicit(path) => path.as_os_str(),
-            BackendLocator::SearchPath(program) => program,
-        }
-    }
-
-    /// The argument list, resolved against this executable's option set. The
-    /// caller both spawns this and records it, so the report and the child
-    /// can never disagree about what was run.
-    fn argument_list(&self) -> Vec<OsString> {
-        match &self.arguments {
-            BackendArguments::Ffmpeg => {
-                // MPEG-2 elementary video is the only child input. Raw planar
-                // output gives the app a fixed `width * height * 3 / 2` frame;
-                // audio never enters the external process.
-                let mut arguments: Vec<OsString> = [
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-nostdin",
-                    // The input format is known, so keep the demuxer's probe
-                    // window small to avoid delaying video behind audio.
-                    // These options preserve decoder frame ordering; buffering
-                    // and low-delay flags can discard or reorder B-pictures.
-                    "-probesize",
-                    "32768",
-                    "-analyzeduration",
-                    "0",
-                    "-f",
-                    "mpegvideo",
-                    "-i",
-                    "pipe:0",
-                    "-map",
-                    "0:v:0",
-                    "-an",
-                    "-sn",
-                    "-dn",
-                ]
-                .iter()
-                .map(OsString::from)
-                .collect();
-                for option in FrameSyncOption::resolve(self.executable()).arguments() {
-                    arguments.push(OsString::from(option));
-                }
-                for option in ["-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1"] {
-                    arguments.push(OsString::from(option));
-                }
-                arguments
-            }
-            #[cfg(test)]
-            BackendArguments::Helper(arguments) => arguments.clone(),
-        }
-    }
-
-    fn command(&self, arguments: &[OsString]) -> Command {
-        let mut command = Command::new(self.executable());
-        command.args(arguments);
-        hide_child_window(&mut command);
-        command
-    }
-}
-
-#[cfg(windows)]
-fn hide_child_window(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    command.creation_flags(0x0800_0000);
-}
-
-#[cfg(not(windows))]
-fn hide_child_window(_command: &mut Command) {}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FrameSyncOption {
-    FpsModePassthrough,
-    VsyncZero,
-}
-
-impl FrameSyncOption {
-    fn arguments(self) -> [&'static str; 2] {
-        match self {
-            Self::FpsModePassthrough => ["-fps_mode", "passthrough"],
-            Self::VsyncZero => ["-vsync", "0"],
-        }
-    }
-
-    /// Ask the executable itself. An FFmpeg invocation with no output file
-    /// rejects the argument list before it opens anything, so this costs one
-    /// short-lived child and never touches the movie source. The answer is
-    /// cached per executable for the life of the process.
-    fn resolve(executable: &OsStr) -> Self {
-        static CACHE: OnceLock<Mutex<HashMap<OsString, FrameSyncOption>>> = OnceLock::new();
-        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Some(cached) = lock(cache).get(executable) {
-            return *cached;
-        }
-        let resolved = Self::probe(executable);
-        lock(cache).insert(executable.to_os_string(), resolved);
-        resolved
-    }
-
-    fn probe(executable: &OsStr) -> Self {
-        let mut command = Command::new(executable);
-        command
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
-            .args(Self::FpsModePassthrough.arguments())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        hide_child_window(&mut command);
-        match command.output() {
-            Ok(output) => Self::classify(&output.stderr),
-            // A missing or unusable executable is reported by the real spawn,
-            // with the configured locator in the message.
-            Err(_) => Self::FpsModePassthrough,
-        }
-    }
-
-    /// FFmpeg reports an unknown option before it reports the missing output
-    /// file, so an accepted `-fps_mode` leaves nothing about that option on
-    /// stderr. Anything else means the option parsed.
-    fn classify(stderr: &[u8]) -> Self {
-        if String::from_utf8_lossy(stderr).contains("Unrecognized option") {
-            Self::VsyncZero
-        } else {
-            Self::FpsModePassthrough
-        }
-    }
-}
-
-fn describe_command(executable: &OsStr, arguments: &[OsString]) -> String {
-    let mut described = executable.to_string_lossy().into_owned();
-    for argument in arguments {
-        described.push(' ');
-        described.push_str(&argument.to_string_lossy());
-    }
-    described
-}
+/// What `BackendDiagnostics::command` records for the built-in decoder.
+pub const BUILTIN_DECODER_COMMAND: &str = "built-in MPEG-2 decoder";
 
 #[derive(Clone)]
 pub struct MovieStartRequest {
     pub owner: MovieOwner,
     pub movie_id: u16,
     pub source: Arc<dyn MovieSourceFactory>,
-    pub backend: ExternalMpeg2Backend,
     pub seek_target: Option<Timestamp90Khz>,
 }
 
 impl MovieStartRequest {
-    pub fn new(
-        owner: MovieOwner,
-        movie_id: u16,
-        source: Arc<dyn MovieSourceFactory>,
-        backend: ExternalMpeg2Backend,
-    ) -> Self {
+    pub fn new(owner: MovieOwner, movie_id: u16, source: Arc<dyn MovieSourceFactory>) -> Self {
         Self {
             owner,
             movie_id,
             source,
-            backend,
             seek_target: None,
         }
     }
@@ -1085,15 +861,13 @@ impl SharedProgress {
     fn record_backend_command(&self, command: String) {
         *lock(&self.backend) = Some(BackendDiagnostics {
             command,
-            exit_status: None,
-            stderr: String::new(),
+            outcome: None,
         });
     }
 
-    fn record_backend_outcome(&self, exit_status: Option<String>, stderr: String) {
+    fn record_backend_outcome(&self, outcome: String) {
         if let Some(backend) = lock(&self.backend).as_mut() {
-            backend.exit_status = exit_status;
-            backend.stderr = stderr;
+            backend.outcome = Some(outcome);
         }
     }
 
@@ -1200,7 +974,6 @@ impl MovieService {
         let (audio_blocks_tx, audio_blocks_rx) =
             tracked_channel::<MovieAudioBlock>(AUDIO_BLOCK_QUEUE_DEPTH);
 
-        let decoder_backend = request.backend.clone();
         let decoder_cancel = Arc::clone(&cancel);
         let decoder_paused = Arc::clone(&paused);
         let decoder_shared = Arc::clone(&shared);
@@ -1208,8 +981,7 @@ impl MovieService {
         let video_thread = thread::Builder::new()
             .name(format!("movie-video-{epoch}"))
             .spawn(move || {
-                let result = run_video_backend(
-                    decoder_backend,
+                let result = run_video_builtin(
                     epoch,
                     seek_target,
                     video_packets_rx,
@@ -2237,318 +2009,253 @@ fn sac_allocation_failure() -> MovieFailure {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_video_backend(
-    backend: ExternalMpeg2Backend,
+/// What happens to one decoded picture, in display order: output index → PTS,
+/// the seek skip, the console-IPU conversion and the bounded, cancellable
+/// send, with the timing histograms and probes.
+struct PicturePublisher<'a> {
     epoch: u64,
     seek_target: Option<Timestamp90Khz>,
-    input: TrackedReceiver<Vec<u8>>,
-    output: TrackedSender<MovieVideoFrame>,
-    cancel: &AtomicBool,
-    paused: &AtomicBool,
-    shared: &Arc<SharedProgress>,
-) -> Result<(), MovieFailure> {
-    let arguments = backend.argument_list();
-    let described = describe_command(backend.executable(), &arguments);
-    shared.record_backend_command(described);
-    let mut command = backend.command(&arguments);
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|error| {
-        shared.record_backend_outcome(Some(format!("not started: {error}")), String::new());
-        MovieFailure {
-            stage: MovieFailureStage::VideoBackend,
-            message: format!(
-                "start movie decoder {}: {error}; configure an explicit executable or PATH lookup",
-                backend.executable().to_string_lossy()
-            ),
+    output: &'a TrackedSender<MovieVideoFrame>,
+    cancel: &'a AtomicBool,
+    paused: &'a AtomicBool,
+    shared: &'a SharedProgress,
+    /// Read from the source's sequence header at the first picture.
+    sequence: Option<MovieSequence>,
+    /// Output index of the next picture.
+    index: u64,
+    /// `None` until the first picture: the wait for it is the decoder's
+    /// start, not one of its frame intervals.
+    previous: Option<Instant>,
+}
+
+impl<'a> PicturePublisher<'a> {
+    fn new(
+        epoch: u64,
+        seek_target: Option<Timestamp90Khz>,
+        output: &'a TrackedSender<MovieVideoFrame>,
+        cancel: &'a AtomicBool,
+        paused: &'a AtomicBool,
+        shared: &'a SharedProgress,
+    ) -> Self {
+        Self {
+            epoch,
+            seek_target,
+            output,
+            cancel,
+            paused,
+            shared,
+            sequence: None,
+            index: 0,
+            previous: None,
         }
-    })?;
-    shared.backend_started.store(true, Ordering::Release);
-    let stdin = child.stdin.take().ok_or_else(|| MovieFailure {
-        stage: MovieFailureStage::VideoBackend,
-        message: "movie decoder did not expose stdin".to_owned(),
-    })?;
-    let stdout = child.stdout.take().ok_or_else(|| MovieFailure {
-        stage: MovieFailureStage::VideoBackend,
-        message: "movie decoder did not expose stdout".to_owned(),
-    })?;
-    let stderr = child.stderr.take().ok_or_else(|| MovieFailure {
-        stage: MovieFailureStage::VideoBackend,
-        message: "movie decoder did not expose stderr".to_owned(),
-    })?;
+    }
 
-    let feeder_cancel = Arc::new(AtomicBool::new(false));
-    let feeder_cancel_worker = Arc::clone(&feeder_cancel);
-    let input_thread = thread::Builder::new()
-        .name(format!("movie-video-input-{epoch}"))
-        .spawn(move || feed_video_input(stdin, input, &feeder_cancel_worker))
-        .map_err(|error| MovieFailure {
-            stage: MovieFailureStage::Worker,
-            message: format!("start movie video-input worker: {error}"),
-        })?;
-
-    let output_cancel = Arc::clone(&feeder_cancel);
-    let output_shared = Arc::new(VideoReaderShared {
-        cancel: output_cancel,
-        paused: AtomicBool::new(paused.load(Ordering::Acquire)),
-    });
-    // The coordinator mirrors the service pause flag into this reader-local
-    // atomic while it also retains ownership of `Child` for a prompt kill.
-    let output_shared_worker = Arc::clone(&output_shared);
-    let decoded = Arc::new(AtomicU64::new(0));
-    let decoded_worker = Arc::clone(&decoded);
-    let timing_worker = Arc::clone(shared);
-    let output_thread = thread::Builder::new()
-        .name(format!("movie-video-output-{epoch}"))
-        .spawn(move || {
-            read_video_output(
-                stdout,
-                epoch,
-                seek_target,
-                output,
-                &output_shared_worker,
-                &decoded_worker,
-                &timing_worker,
+    /// The source publishes its sequence before forwarding video bytes, so
+    /// any decoded picture can use the authoritative clock.
+    fn sequence(&mut self) -> io::Result<MovieSequence> {
+        if let Some(sequence) = self.sequence {
+            return Ok(sequence);
+        }
+        let sequence = lock(&self.shared.video_clock).sequence.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "movie decoder produced a frame before the MPEG sequence header",
             )
-        })
-        .map_err(|error| {
-            feeder_cancel.store(true, Ordering::Release);
-            MovieFailure {
-                stage: MovieFailureStage::Worker,
-                message: format!("start movie video-output worker: {error}"),
-            }
         })?;
-
-    let stderr_capture = Arc::new(Mutex::new(StderrCapture::default()));
-    let stderr_capture_worker = Arc::clone(&stderr_capture);
-    let stderr_thread = thread::Builder::new()
-        .name(format!("movie-video-stderr-{epoch}"))
-        .spawn(move || drain_stderr(stderr, &stderr_capture_worker))
-        .map_err(|error| {
-            feeder_cancel.store(true, Ordering::Release);
-            MovieFailure {
-                stage: MovieFailureStage::Worker,
-                message: format!("start movie stderr worker: {error}"),
-            }
-        })?;
-
-    let status = monitor_child(
-        &mut child,
-        cancel,
-        paused,
-        shared,
-        &decoded,
-        &output_shared,
-        &feeder_cancel,
-    );
-
-    let input_result = join_io_thread(input_thread, "movie decoder stdin");
-    let output_result = join_io_thread(output_thread, "movie decoder stdout");
-    let stderr_result = join_io_thread(stderr_thread, "movie decoder stderr");
-    shared
-        .decoded_frames
-        .store(decoded.load(Ordering::Acquire), Ordering::Release);
-    let diagnostics = lock(&stderr_capture).report();
-    // An owner stop kills the child, so its status is whatever the OS reports
-    // for a terminated process. Say so, rather than leaving a report to read a
-    // deliberate stop as a decoder error.
-    let stopped = shared.requested_stop.load(Ordering::Acquire);
-    shared.record_backend_outcome(
-        match &status {
-            Ok(exit) if stopped => Some(format!("stopped by request, then {exit}")),
-            Ok(exit) => Some(format!("{exit}")),
-            Err(failure) => Some(failure.message.clone()),
-        },
-        diagnostics.clone(),
-    );
-
-    let exit_status = status?;
-    // Only an owner stop/seek/drop suppresses reporting. A cancellation raised
-    // by the source or audio worker because *it* failed must not hide the
-    // decoder's own exit status: the broken stdin pipe reaches that worker
-    // first, so its bounded-queue complaint would otherwise be the only thing
-    // the report ever showed.
-    if shared.requested_stop.load(Ordering::Acquire) {
-        return Ok(());
+        self.sequence = Some(sequence);
+        Ok(sequence)
     }
-    // The exit status is checked before the pipe results. A decoder that
-    // rejects its argument list or fails to decode closes stdin as it dies, so
-    // the feeder's broken-pipe error is downstream of the real cause.
-    if !exit_status.success() {
-        let stderr = lock(&stderr_capture).message();
-        return Err(MovieFailure {
-            stage: MovieFailureStage::VideoBackend,
-            message: format!(
-                "movie decoder exited with {exit_status}: {stderr}; command: {}",
-                shared
-                    .backend_diagnostics()
-                    .map(|backend| backend.command)
-                    .unwrap_or_default()
-            ),
-        });
-    }
-    input_result.map_err(|error| MovieFailure {
-        stage: MovieFailureStage::VideoBackend,
-        message: format!("write movie decoder input: {error}"),
-    })?;
-    output_result.map_err(|error| MovieFailure {
-        stage: MovieFailureStage::VideoOutput,
-        message: format!("read movie decoder output: {error}"),
-    })?;
-    stderr_result.map_err(|error| MovieFailure {
-        stage: MovieFailureStage::VideoBackend,
-        message: format!("read movie decoder diagnostics: {error}"),
-    })?;
-    Ok(())
-}
 
-struct VideoReaderShared {
-    cancel: Arc<AtomicBool>,
-    paused: AtomicBool,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn monitor_child(
-    child: &mut Child,
-    cancel: &AtomicBool,
-    paused: &AtomicBool,
-    shared: &SharedProgress,
-    decoded: &AtomicU64,
-    output_shared: &VideoReaderShared,
-    feeder_cancel: &AtomicBool,
-) -> Result<ExitStatus, MovieFailure> {
-    loop {
-        shared
-            .decoded_frames
-            .store(decoded.load(Ordering::Acquire), Ordering::Release);
-        output_shared
-            .paused
-            .store(paused.load(Ordering::Acquire), Ordering::Release);
-        if cancel.load(Ordering::Acquire) {
-            feeder_cancel.store(true, Ordering::Release);
-            let _ = child.kill();
-            return child.wait().map_err(|error| MovieFailure {
-                stage: MovieFailureStage::VideoBackend,
-                message: format!("wait for cancelled movie decoder: {error}"),
-            });
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) => thread::sleep(WORKER_POLL),
-            Err(error) => {
-                feeder_cancel.store(true, Ordering::Release);
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(MovieFailure {
-                    stage: MovieFailureStage::VideoBackend,
-                    message: format!("query movie decoder status: {error}"),
-                });
-            }
-        }
-    }
-}
-
-fn feed_video_input(
-    mut stdin: impl Write,
-    input: TrackedReceiver<Vec<u8>>,
-    cancel: &AtomicBool,
-) -> io::Result<()> {
-    loop {
-        if cancel.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        match input.try_recv() {
-            Ok(bytes) => stdin.write_all(&bytes)?,
-            Err(TryRecvError::Empty) => thread::sleep(WORKER_POLL),
-            Err(TryRecvError::Disconnected) => {
-                stdin.flush()?;
-                return Ok(());
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn read_video_output(
-    mut stdout: impl Read,
-    epoch: u64,
-    seek_target: Option<Timestamp90Khz>,
-    output: TrackedSender<MovieVideoFrame>,
-    control: &VideoReaderShared,
-    decoded: &AtomicU64,
-    shared: &SharedProgress,
-) -> io::Result<()> {
-    // Wait on decoder output, not the sequence header: an empty or cancelled
-    // decoder must still reach EOF. The source publishes its sequence before
-    // forwarding video bytes, so any output can use the authoritative clock.
-    let mut first_byte = [0_u8; 1];
-    if !read_exact_frame(&mut stdout, &mut first_byte)? {
-        return Ok(());
-    }
-    let movie_sequence = lock(&shared.video_clock).sequence.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "movie decoder produced a frame before the MPEG sequence header",
-        )
-    })?;
-    let frame_bytes = yuv420_frame_bytes(movie_sequence.width, movie_sequence.height)?;
-    let mut stdout = io::Cursor::new(first_byte).chain(stdout);
-    let mut index = 0_u64;
-    // `None` until the first picture: the wait for it is the decoder's start,
-    // not one of its frame intervals.
-    let mut previous: Option<Instant> = None;
-    // One reused plane buffer: a fresh 420 KiB zeroed allocation per picture
-    // was 12 MiB/s of pointless memset at the movie's own rate.
-    let mut bytes = vec![0_u8; frame_bytes];
-    loop {
-        if !read_exact_frame(&mut stdout, &mut bytes)? {
-            return Ok(());
-        }
+    /// Publish one tightly packed planar YUV420 picture of the sequence's
+    /// size. `Break` means the movie was cancelled or the presenter's queue
+    /// went away; nothing after it is published.
+    fn publish(&mut self, yuv420p: &[u8]) -> io::Result<ControlFlow<()>> {
+        let sequence = self.sequence()?;
         let arrived = Instant::now();
-        if let Some(before) = previous.replace(arrived) {
-            shared
+        if let Some(before) = self.previous.replace(arrived) {
+            self.shared
                 .decode_interval
                 .record(arrived.saturating_duration_since(before));
         }
-        let origin = lock(&shared.video_clock)
+        let origin = lock(&self.shared.video_clock)
             .first_pts
             .unwrap_or(Timestamp90Khz(0));
-        let pts = frame_pts(origin, movie_sequence.frame_rate, index)?;
-        index = index
+        let index = self.index;
+        let pts = frame_pts(origin, sequence.frame_rate, index)?;
+        self.index = index
             .checked_add(1)
             .ok_or_else(|| io::Error::other("movie video frame counter overflow"))?;
-        decoded.store(index, Ordering::Release);
-        if seek_target.is_some_and(|target| pts < target) {
-            continue;
+        self.shared
+            .decoded_frames
+            .store(self.index, Ordering::Release);
+        if self.seek_target.is_some_and(|target| pts < target) {
+            return Ok(ControlFlow::Continue(()));
         }
         let converting = Instant::now();
-        let pixels = yuv420_bt601_limited(&bytes, movie_sequence.width, movie_sequence.height)
+        let pixels = yuv420_bt601_limited(yuv420p, sequence.width, sequence.height)
             .map_err(io::Error::other)?;
         let convert_span = converting.elapsed();
-        shared.convert.record(convert_span);
-        trace_decoded_picture(index - 1, convert_span, &pixels);
+        self.shared.convert.record(convert_span);
+        trace_decoded_picture(index, convert_span, &pixels);
         let frame = MovieVideoFrame {
-            epoch,
-            index: index - 1,
+            epoch: self.epoch,
+            index,
             pts,
-            width: movie_sequence.width,
-            height: movie_sequence.height,
+            width: sequence.width,
+            height: sequence.height,
             pixels: pixels.into_boxed_slice(),
         };
 
         let waited = Instant::now();
-        let sent = output.send_until_open(frame, &control.cancel, Some(&control.paused));
+        let sent = self
+            .output
+            .send_until_open(frame, self.cancel, Some(self.paused));
         let backpressure = waited.elapsed();
-        shared.picture_backpressure.record(backpressure);
-        trace_picture_backpressure(index - 1, backpressure);
+        self.shared.picture_backpressure.record(backpressure);
+        trace_picture_backpressure(index, backpressure);
         match sent {
-            Ok(()) => {}
-            Err(SendAbort::Cancelled | SendAbort::Disconnected) => return Ok(()),
+            Ok(()) => Ok(ControlFlow::Continue(())),
+            Err(SendAbort::Cancelled | SendAbort::Disconnected) => Ok(ControlFlow::Break(())),
         }
     }
+}
+
+/// The video worker. The compressed packets the source worker forwards are
+/// pushed straight into `lycoris_mpeg2::Decoder` on this thread, and every
+/// picture it lends goes through the [`PicturePublisher`]. The diagnostics
+/// record [`BUILTIN_DECODER_COMMAND`] and the outcome.
+fn run_video_builtin(
+    epoch: u64,
+    seek_target: Option<Timestamp90Khz>,
+    input: TrackedReceiver<Vec<u8>>,
+    output: TrackedSender<MovieVideoFrame>,
+    cancel: &AtomicBool,
+    paused: &AtomicBool,
+    shared: &SharedProgress,
+) -> Result<(), MovieFailure> {
+    shared.record_backend_command(BUILTIN_DECODER_COMMAND.to_owned());
+    shared.backend_started.store(true, Ordering::Release);
+    let result = decode_builtin(epoch, seek_target, &input, &output, cancel, paused, shared);
+    let stopped = shared.requested_stop.load(Ordering::Acquire);
+    shared.record_backend_outcome(match &result {
+        Ok(()) if stopped => "stopped by request".to_owned(),
+        Ok(()) if cancel.load(Ordering::Acquire) => "cancelled".to_owned(),
+        Ok(()) => "completed".to_owned(),
+        Err(failure) => failure.message.clone(),
+    });
+    // Only an owner stop/seek/drop suppresses a failure report. A
+    // cancellation raised by another worker because *it* failed must not hide
+    // the decoder's own error.
+    if stopped {
+        return Ok(());
+    }
+    result
+}
+
+fn decode_builtin(
+    epoch: u64,
+    seek_target: Option<Timestamp90Khz>,
+    input: &TrackedReceiver<Vec<u8>>,
+    output: &TrackedSender<MovieVideoFrame>,
+    cancel: &AtomicBool,
+    paused: &AtomicBool,
+    shared: &SharedProgress,
+) -> Result<(), MovieFailure> {
+    let mut decoder = lycoris_mpeg2::Decoder::new(lycoris_mpeg2::DecoderLimits::MAIN_LEVEL);
+    let mut publisher = PicturePublisher::new(epoch, seek_target, output, cancel, paused, shared);
+    // A publishing error cannot cross the decoder's `emit` boundary, so it is
+    // parked here and the picture callback answers `Break`.
+    let mut failure: Option<io::Error> = None;
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        // A paused movie decodes nothing more; a picture already being sent
+        // waits inside the publisher's bounded send instead.
+        if paused.load(Ordering::Acquire) {
+            thread::sleep(WORKER_POLL);
+            continue;
+        }
+        let flow = match input.try_recv() {
+            Ok(bytes) => decoder.push(&bytes, &mut |picture| {
+                emit_builtin_picture(&mut publisher, &mut failure, picture)
+            }),
+            Err(TryRecvError::Empty) => {
+                thread::sleep(WORKER_POLL);
+                continue;
+            }
+            // The source worker dropped its sender: either the stream ended
+            // or it failed (and raised `cancel`). Flush the held reference
+            // picture at end of input.
+            Err(TryRecvError::Disconnected) => {
+                if cancel.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                let flow = decoder.finish(&mut |picture| {
+                    emit_builtin_picture(&mut publisher, &mut failure, picture)
+                });
+                return builtin_outcome(flow, failure);
+            }
+        };
+        if !matches!(flow, Ok(ControlFlow::Continue(()))) {
+            return builtin_outcome(flow, failure);
+        }
+    }
+}
+
+/// The decoder's picture callback: cancellation answers `Break` before any
+/// work, and so does a publishing error, which is parked in `failure`.
+fn emit_builtin_picture(
+    publisher: &mut PicturePublisher<'_>,
+    failure: &mut Option<io::Error>,
+    picture: lycoris_mpeg2::Picture<'_>,
+) -> ControlFlow<()> {
+    if publisher.cancel.load(Ordering::Acquire) {
+        return ControlFlow::Break(());
+    }
+    match publish_builtin_picture(publisher, picture) {
+        Ok(flow) => flow,
+        Err(error) => {
+            *failure = Some(error);
+            ControlFlow::Break(())
+        }
+    }
+}
+
+fn publish_builtin_picture(
+    publisher: &mut PicturePublisher<'_>,
+    picture: lycoris_mpeg2::Picture<'_>,
+) -> io::Result<ControlFlow<()>> {
+    let sequence = publisher.sequence()?;
+    if (picture.width, picture.height) != (sequence.width, sequence.height) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "built-in decoder picture is {}x{} but the sequence header is {}x{}",
+                picture.width, picture.height, sequence.width, sequence.height
+            ),
+        ));
+    }
+    publisher.publish(picture.yuv420p)
+}
+
+/// A parked publishing error outranks the decoder's own answer: it is why the
+/// decoder was told to stop. A `DecodeError` is a decoder failure, reported
+/// with its text.
+fn builtin_outcome(
+    flow: Result<ControlFlow<()>, lycoris_mpeg2::DecodeError>,
+    failure: Option<io::Error>,
+) -> Result<(), MovieFailure> {
+    if let Some(error) = failure {
+        return Err(MovieFailure {
+            stage: MovieFailureStage::VideoOutput,
+            message: format!("publish built-in decoder picture: {error}"),
+        });
+    }
+    flow.map(|_| ()).map_err(|error| MovieFailure {
+        stage: MovieFailureStage::VideoBackend,
+        message: format!("{BUILTIN_DECODER_COMMAND}: {error}"),
+    })
 }
 
 /// One decoder-thread row per picture, for the per-frame lag investigation.
@@ -2584,7 +2291,7 @@ fn trace_picture_backpressure(index: u64, waited: Duration) {
 
 /// Write the decrypted MPEG-2 elementary stream the decoder is fed to the file
 /// `LYCORIS_MOVIE_DUMP_M2V` names, so a picture-type/size profile of the movie
-/// can be taken with an external prober instead of guessed at. Diagnostic
+/// can be taken with a stream prober instead of guessed at. Diagnostic
 /// only: it is off unless the variable is set, and it changes nothing the
 /// decoder receives.
 fn dump_video_elementary_stream(data: &[u8]) {
@@ -2639,25 +2346,6 @@ fn yuv420_frame_bytes(width: u16, height: u16) -> io::Result<usize> {
         .ok_or_else(|| io::Error::other("movie YUV frame size overflow"))
 }
 
-fn read_exact_frame(reader: &mut impl Read, output: &mut [u8]) -> io::Result<bool> {
-    let mut read = 0;
-    while read < output.len() {
-        match reader.read(&mut output[read..]) {
-            Ok(0) if read == 0 => return Ok(false),
-            Ok(0) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    format!("movie YUV frame ended at {read}/{} bytes", output.len()),
-                ));
-            }
-            Ok(count) => read += count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(true)
-}
-
 fn frame_pts(origin: Timestamp90Khz, rate: FrameRate, index: u64) -> io::Result<Timestamp90Khz> {
     if rate.numerator == 0 {
         return Err(io::Error::new(
@@ -2679,73 +2367,6 @@ fn frame_pts(origin: Timestamp90Khz, rate: FrameRate, index: u64) -> io::Result<
         .ok_or_else(|| io::Error::other("movie video timestamp overflow"))
 }
 
-#[derive(Default)]
-struct StderrCapture {
-    bytes: Vec<u8>,
-    truncated: bool,
-}
-
-impl StderrCapture {
-    /// The bounded copy carried in `MovieStatus`. Empty means the decoder said
-    /// nothing, which a report distinguishes from a decoder that failed
-    /// silently.
-    fn report(&self) -> String {
-        let mut message = String::from_utf8_lossy(&self.bytes).trim().to_owned();
-        if message.len() > STDERR_REPORT_BYTES {
-            message.truncate(
-                (0..=STDERR_REPORT_BYTES)
-                    .rev()
-                    .find(|index| message.is_char_boundary(*index))
-                    .unwrap_or(0),
-            );
-            message.push_str(" [truncated]");
-        } else if self.truncated {
-            message.push_str(" [truncated]");
-        }
-        message
-    }
-
-    fn message(&self) -> String {
-        let mut message = String::from_utf8_lossy(&self.bytes).trim().to_owned();
-        if self.truncated {
-            message.push_str(" [truncated]");
-        }
-        if message.is_empty() {
-            "no decoder diagnostics".to_owned()
-        } else {
-            message
-        }
-    }
-}
-
-fn drain_stderr(mut stderr: impl Read, capture: &Mutex<StderrCapture>) -> io::Result<()> {
-    let mut chunk = [0_u8; 4096];
-    loop {
-        match stderr.read(&mut chunk) {
-            Ok(0) => return Ok(()),
-            Ok(count) => {
-                let mut capture = lock(capture);
-                let available = STDERR_CAPTURE_BYTES.saturating_sub(capture.bytes.len());
-                let copied = available.min(count);
-                capture.bytes.extend_from_slice(&chunk[..copied]);
-                capture.truncated |= copied != count;
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-fn join_io_thread(worker: JoinHandle<io::Result<()>>, label: &'static str) -> io::Result<()> {
-    match worker.join() {
-        Ok(result) => result,
-        Err(_) => Err(io::Error::other(format!("{label} worker panicked"))),
-    }
-}
-
 #[cfg(test)]
 #[path = "../tests/unit/movie_service/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-include!("../tests/unit/movie_service/helpers.rs");

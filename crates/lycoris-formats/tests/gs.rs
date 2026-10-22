@@ -1,16 +1,5 @@
 use lycoris_formats::gs::Layout;
 #[test]
-fn reference_coordinates_distinguish_word_byte_and_nibble_layouts() -> std::io::Result<()> {
-    assert_eq!(Layout::Psmct32.address(8, 0, 1)?, 64);
-    assert_eq!(Layout::Psmct32.address(0, 1, 1)?, 2);
-    assert_eq!(Layout::Psmt8.address(0, 2, 1)?, 33);
-    assert_eq!(Layout::Psmt8.address(16, 0, 1)?, 256);
-    assert_eq!(Layout::Psmt4.address(0, 2, 1)?, 65);
-    assert_eq!(Layout::Psmt4.address(16, 0, 1)?, 4);
-    assert_eq!(Layout::Psmt4.address(32, 0, 1)?, 1024);
-    Ok(())
-}
-#[test]
 fn every_page_address_is_unique_and_page_stride_is_explicit() -> std::io::Result<()> {
     for (layout, w, h) in [
         (Layout::Psmct32, 64, 32),

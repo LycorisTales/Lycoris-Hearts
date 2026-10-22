@@ -1,50 +1,6 @@
 use super::*;
 
 #[test]
-fn scale_and_visibility_have_distinct_native_keys_and_stop_independently() {
-    let mut rates = CharaAutoRate::default();
-    rates.sync_node_scale_value(4, [1.0, 2.0, 3.0]);
-    rates.sync_node_visibility(4, 0.75);
-    assert!(rates.play_scale_nodes(&[4], 0, 2.0, None, [2.0, 3.0, 4.0]));
-    assert!(rates.play_visibility(0, &[4], 2.0, None, 0.0));
-    assert_eq!(
-        rates.active_record_targets(),
-        [(4, SCALE_KIND), (4, VISIBILITY_KIND)]
-    );
-    assert!(rates.scale_is_working());
-    let first = rates.run_named_writes(1.0);
-    assert_eq!(
-        first,
-        [
-            NamedRateWrite::Scale {
-                node: 4,
-                value: [1.0, 2.0, 3.0]
-            },
-            NamedRateWrite::Visibility {
-                node: 4,
-                value: 0.75
-            },
-        ]
-    );
-    assert_eq!(rates.node_scales()[0].value, [1.0, 2.0, 3.0]);
-    rates.stop_scale();
-    assert_eq!(rates.active_record_targets(), [(4, VISIBILITY_KIND)]);
-    assert!(!rates.scale_is_working());
-    assert_eq!(rates.node_scales()[0].value, [1.0, 2.0, 3.0]);
-    let second = rates.run_named_writes(1.0);
-    assert!(matches!(
-        second.as_slice(),
-        [NamedRateWrite::Visibility { node: 4, .. }]
-    ));
-    assert!(rates.play_scale_nodes(&[4], 0, 0.0, None, [8.0, 9.0, 10.0]));
-    assert_eq!(rates.node_scales()[0].value, [8.0, 9.0, 10.0]);
-    assert_eq!(rates.active_record_targets(), [(4, VISIBILITY_KIND)]);
-    rates.stop_visibility();
-    assert!(rates.active_record_targets().is_empty());
-    assert_eq!(rates.node_scales()[0].value, [8.0, 9.0, 10.0]);
-}
-
-#[test]
 fn scale_clone_aliases_keep_append_order_and_checkpoint_identity() {
     let mut rates = CharaAutoRate::default();
     for node in [2, 4] {

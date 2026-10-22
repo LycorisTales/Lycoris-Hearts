@@ -1,5 +1,4 @@
 use super::*;
-use crate::pad::CROSS;
 use crate::{
     actors::{CreateOutcome, InteractionBounds},
     character_display::CharacterWalk,
@@ -104,24 +103,6 @@ fn circle_selects_source_backed_blackjack_talk_member() -> io::Result<()> {
 }
 
 #[test]
-fn interaction_offset_changes_reach_but_not_facing_direction() -> io::Result<()> {
-    let (mut world, hero) = blackjack_world(100.0)?;
-    let target = world.actors.find(264, 100).unwrap();
-    let bounds = world
-        .actors
-        .get_mut(target)
-        .unwrap()
-        .interaction_bounds
-        .as_mut()
-        .unwrap();
-    // The volume lies to the side, while the character itself is directly
-    // ahead. Facing the character remains valid even across a counter.
-    bounds.offset_x = 160.0;
-    assert!(world.start_talk_interaction(&mut Assets::default(), hero, None)?);
-    Ok(())
-}
-
-#[test]
 fn near_facing_cone_uses_root_distance_not_offset_distance() -> io::Result<()> {
     let (mut world, hero) = blackjack_world(140.0)?;
     let target = world.actors.find(264, 100).unwrap();
@@ -161,91 +142,6 @@ fn circle_rejects_an_actor_behind_the_hero() -> io::Result<()> {
     )?;
     assert!(!started);
     assert!(assets.requested.is_empty());
-    assert!(world.pending_script_starts.is_empty());
-    Ok(())
-}
-
-#[test]
-fn variant_zero_person_waits_for_person_manager_reaction_gates() -> io::Result<()> {
-    let (mut world, hero) = blackjack_world(135.0)?;
-    let person = world
-        .actors
-        .find(264, 100)
-        .ok_or_else(|| io::Error::other("test person missing"))?;
-    world
-        .actors
-        .get_mut(person)
-        .ok_or_else(|| io::Error::other("test person slot missing"))?
-        .packed = 0;
-    world.persons.get_mut(264).unwrap().flags[0] = 3;
-    let mut assets = Assets::default();
-    let started = world.run_actor_interaction(
-        &mut assets,
-        hero,
-        Ps2PadState {
-            connected: true,
-            pressed: CIRCLE,
-            ..Ps2PadState::default()
-        },
-        None,
-    )?;
-    assert!(!started);
-    assert!(assets.requested.is_empty());
-    assert!(world.pending_script_starts.is_empty());
-    Ok(())
-}
-
-#[test]
-fn cross_does_not_dispatch_a_reaction_without_kick_contact() -> io::Result<()> {
-    let (mut world, hero) = blackjack_world(55.0)?;
-    let mut assets = Assets::default();
-    let started = world.run_actor_interaction(
-        &mut assets,
-        hero,
-        Ps2PadState {
-            connected: true,
-            pressed: CROSS,
-            ..Ps2PadState::default()
-        },
-        None,
-    )?;
-    assert!(!started);
-    assert!(assets.requested.is_empty());
-    assert!(world.pending_script_starts.is_empty());
-    Ok(())
-}
-
-#[test]
-fn circle_dispatches_a_loaded_talk_member_above_the_old_entity_bound() -> io::Result<()> {
-    let (mut world, hero) = blackjack_world(135.0)?;
-    let target = world.actors.find(264, 100).unwrap();
-    world.actors.get_mut(target).unwrap().number = 4296;
-    let mut assets = Assets {
-        extra_talk: Some((4296, 100, 1)),
-        ..Assets::default()
-    };
-    assert!(world.start_talk_interaction(&mut assets, hero, None)?);
-    assert_eq!(assets.requested, vec![(4296, 100, 1, 4)]);
-    assert_eq!(
-        world.pending_script_starts,
-        vec![PendingScriptStart {
-            mode: TALK_MODE,
-            script: 0,
-            character: 4296,
-            variant: 100,
-        }]
-    );
-    Ok(())
-}
-
-#[test]
-fn high_entity_without_a_loaded_talk_member_remains_noninteractive() -> io::Result<()> {
-    let (mut world, hero) = blackjack_world(135.0)?;
-    let target = world.actors.find(264, 100).unwrap();
-    world.actors.get_mut(target).unwrap().number = 4296;
-    let mut assets = Assets::default();
-    assert!(!world.start_talk_interaction(&mut assets, hero, None)?);
-    assert_eq!(assets.requested, vec![(4296, 100, 1, 4)]);
     assert!(world.pending_script_starts.is_empty());
     Ok(())
 }

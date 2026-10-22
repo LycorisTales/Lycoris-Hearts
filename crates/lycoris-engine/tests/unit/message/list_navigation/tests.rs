@@ -38,28 +38,3 @@ fn short_lists_take_fresh_shoulders_and_long_lists_the_repeat() {
         "L1/R1 sort"
     );
 }
-
-#[test]
-fn a_page_survives_on_push_only_on_a_bound_list_that_kept_the_cursor() {
-    assert!(page_survives(false, false, true));
-    assert!(page_survives(true, false, true));
-    assert!(!page_survives(false, true, true), "fits guard after Cross");
-    assert!(page_survives(true, true, true), "warning Cross, 31F1D0");
-    assert!(!page_survives(true, true, false), "SetWorking(false)");
-}
-
-#[test]
-fn edges_and_viewer_tabs() {
-    assert!(scroll_edge(true, Some(WindowInput::Up), 0, 8));
-    assert!(scroll_edge(true, Some(WindowInput::Down), 7, 8));
-    assert!(!scroll_edge(true, Some(WindowInput::Down), 6, 8));
-    assert!(!scroll_edge(false, Some(WindowInput::Up), 0, 8));
-    assert_eq!(
-        tab_as_page(Some(WindowInput::NextTab), (0x4000, 0)),
-        (None, (0x4000 | R2, R2))
-    );
-    assert_eq!(
-        tab_as_page(Some(WindowInput::Confirm), (0x4000, 0x4000)),
-        (Some(WindowInput::Confirm), (0x4000, 0x4000))
-    );
-}

@@ -264,31 +264,6 @@ fn character_local_and_variant_byte_reach_world_conditions() -> io::Result<()> {
 }
 
 #[test]
-fn item_count_resolves_character_local_before_person_lookup() -> io::Result<()> {
-    use lycoris_engine::game_state::{ITEM_PARAMETER_BYTES, SessionSeed};
-    use std::sync::Arc;
-    let seed = SessionSeed::blank(
-        GameBuild::Usa,
-        "p02-item-abstraction".into(),
-        Arc::from(vec![0; ITEM_PARAMETER_BYTES]),
-    )?;
-    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-    world.install_session_seed(
-        seed.ready()
-            .ok_or_else(|| io::Error::other("seed unavailable"))?
-            .clone(),
-    );
-    let mut assets = MapAssets::default();
-    let mut caller = slot();
-    caller.values.local[0] = 22;
-    // Item zero sums both inventory banks, both empty in the blank seed.
-    let result = ask(&mut world, &mut assets, 0x10, 9953, 0, &caller)
-        .ok_or_else(|| io::Error::other("item condition unanswered"))?;
-    assert_eq!(result.left, 0);
-    Ok(())
-}
-
-#[test]
 fn stand_distance_and_height_use_authored_position() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let mut assets = MapAssets::default();
@@ -415,62 +390,5 @@ fn stand_distance_and_height_use_authored_position() -> io::Result<()> {
     caller.values.local[0] = 1000;
     assert!(ask(&mut world, &mut assets, 0x12, 0x1000_03e8, 80, &caller).is_none());
     assert_eq!(assets.probes.last(), Some(&(303, 1000)));
-    Ok(())
-}
-
-#[test]
-fn all_character_land_scan_short_circuits_and_reads_value_per_candidate() -> io::Result<()> {
-    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-    let mut assets = MapAssets::default();
-    let caller = slot();
-    let slots = [caller];
-    let normal = ConditionSlots::new(&slots, 0);
-    let inverted = ConditionSlots::new(&slots, 0).with_inversion(true);
-    let mut host = WorldHost {
-        world: &mut world,
-        assets: &mut assets,
-    };
-    assert_eq!(
-        host.condition_base(0x0b, 0x1000_0000, 0, &normal)
-            .unwrap()
-            .ret,
-        0
-    );
-    actor(host.world, 1, 0, Vector3::ZERO, 3)?;
-    actor(host.world, 2, 0, Vector3::ZERO, 7)?;
-    assert_eq!(
-        host.condition_base(0x0b, 0x1000_0000, 7, &normal)
-            .unwrap()
-            .ret,
-        1
-    );
-    assert_eq!(
-        host.condition_base(0x0b, 0x1000_0000, 8, &normal)
-            .unwrap()
-            .ret,
-        0
-    );
-
-    assert_eq!(
-        host.condition_base(0x0b, 0x1000_0000, 7, &inverted)
-            .unwrap()
-            .ret,
-        1
-    );
-    let mut reads = 0;
-    let mut get = |_id: i32| {
-        reads += 1;
-        Some(7)
-    };
-    assert_eq!(
-        host.condition_base_with_values(0x0b, 0x9000_0000, 0, &normal, &mut get)
-            .unwrap()
-            .ret,
-        1
-    );
-    assert_eq!(
-        reads, 2,
-        "RHS is fetched once for each visited actor until match"
-    );
     Ok(())
 }

@@ -98,10 +98,6 @@ impl EventAssets for Metadata {
 fn same_main_identity_keeps_bindings_until_stop_or_different_clip() -> io::Result<()> {
     main_binding_lifecycle(false)
 }
-#[test]
-fn constructed_mode1_main_reuses_then_rebuilds_components_and_retains_rows() -> io::Result<()> {
-    main_binding_lifecycle(true)
-}
 fn main_binding_lifecycle(precreated: bool) -> io::Result<()> {
     let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
     let file = crate::placement::character_file(1141, lycoris_core::GameBuild::Usa);

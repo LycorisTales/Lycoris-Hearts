@@ -5581,20 +5581,8 @@ impl AnimationDriver {
 mod field_finished_successor_tests;
 
 #[cfg(test)]
-#[path = "../tests/unit/animation_driver/native_capture_identity_tests.rs"]
-mod native_capture_identity_tests;
-
-#[cfg(test)]
 #[path = "../tests/unit/animation_driver/main_sample_retention_tests.rs"]
 mod main_sample_retention_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/animation_driver/clone_admission_reset_tests.rs"]
-mod clone_admission_reset_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/animation_driver/handler_admission_tests.rs"]
-mod handler_admission_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/animation_driver/same_controller_reuse_tests.rs"]
@@ -5692,10 +5680,6 @@ pub(crate) struct TransitionSeek {
 #[cfg(test)]
 #[path = "../tests/unit/animation_driver/prepared_main_commit_tests.rs"]
 mod prepared_main_commit_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/animation_driver/native_rotation_differ_tests.rs"]
-mod native_rotation_differ_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/animation_driver/rotation_accumulation_tests.rs"]

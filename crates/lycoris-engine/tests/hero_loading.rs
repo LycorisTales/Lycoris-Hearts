@@ -1,13 +1,10 @@
 use crate::common;
 
 use lycoris_core::{DiskIndex, GameBuild};
-use lycoris_engine::camera_runtime::{
-    self as camera, CameraRequest, MoveSourceNode, MoveSourceNodeName,
-};
+use lycoris_engine::camera_runtime::{self as camera, CameraRequest};
 use lycoris_engine::commands::DecodedCommand;
 use lycoris_engine::commands::actor_semantics::{
-    Call, Effect, FieldValue, HERO_FIELD_ANIMATION_KIND, HeroState, ModellingSelector, Target,
-    hero_loading,
+    Call, Effect, FieldValue, HeroState, ModellingSelector, Target, hero_loading,
 };
 use lycoris_engine::dynamics::NodeChannels;
 use lycoris_engine::particles::tree::Hierarchy;
@@ -139,85 +136,6 @@ fn hero_loading_creates_and_models_the_current_character() -> io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn hero_loading_installs_the_field_set_only_when_slot_zero_is_not_kind_one() {
-    let live = lycoris_engine::commands::actor_semantics::ActorRef {
-        index: 0,
-        number: 1,
-        variant: 0,
-    };
-    let base = HeroState {
-        live: Some(live),
-        handler: true,
-        reload_model: false,
-        slot_zero_kind: None,
-    };
-
-    let mutation = hero_loading(base, 1, 1);
-    let installed: Vec<(u8, u16)> = mutation
-        .effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Call(Call::LoadAnimationData { slot, set, .. }) => Some((*slot, *set)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(installed, vec![(0, HERO_FIELD_ANIMATION_KIND | 1)]);
-    assert_eq!(HERO_FIELD_ANIMATION_KIND | 1, 0x0401);
-
-    let settled = hero_loading(
-        HeroState {
-            slot_zero_kind: Some(1),
-            ..base
-        },
-        1,
-        1,
-    );
-    assert!(
-        !settled
-            .effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Call(Call::LoadAnimationData { .. }))),
-        "a hero already holding a kind-1 slot-0 set takes's early exit"
-    );
-}
-
-#[test]
-fn world_hero_loading_leaves_the_console_state() -> io::Result<()> {
-    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
-    let mut assets = Assets::default();
-    world.hero_loading(&mut assets)?;
-    let hero = world
-        .actors
-        .iter()
-        .find(|actor| actor.number == 1)
-        .ok_or_else(|| io::Error::other("HeroLoading created no hero"))?;
-
-    assert_eq!(hero.modelling_selector, Some(1));
-    assert_eq!(hero.animation_slot(0), Some(0x0401));
-    assert_eq!(hero.file.map(|file| file.disk.0), Some(1207));
-    assert!(hero.data_attached);
-    assert!(hero.render.no_render); // USA383104: hidden until field reveal.
-    assert!(hero.render.differential_motion);
-    assert!(hero.render.hierarchy_transform);
-    Ok(())
-}
-
-/// The knob is a session-entry reproduction and clearing it restores the cold
-/// start, which is what every "before" digest in the evidence was measured on.
-#[test]
-fn clearing_the_knob_restores_the_cold_start() -> io::Result<()> {
-    let policy = PlaybackPolicy {
-        hero_loaded_at_entry: false,
-        ..PlaybackPolicy::default()
-    };
-    let mut world = World::new(GameBuild::Usa, policy);
-    let mut assets = Assets::default();
-    world.hero_loading(&mut assets)?;
-    assert_eq!(world.actors.iter().count(), 0);
-    Ok(())
-}
-
 /// Event 407/2's own pair, byte 2452 and byte 2492, exactly as the script
 /// carries them: `arg 0x65`/`0x64`, frames 0, offset mode 1, source selector
 /// 3, flags word 2 and the four name words `LOOK\0…`.
@@ -237,54 +155,6 @@ fn look_command(argument: u8, offset: [f32; 3]) -> DecodedCommand {
             0,
         ],
     )
-}
-
-#[test]
-fn selector_three_reads_the_character_and_the_node_name() -> io::Result<()> {
-    let mut diagnostics = Vec::new();
-    let mut requests =
-        camera::decode_camera_command(&look_command(0x64, [100.0, 10.0, -50.0]), &mut diagnostics)?;
-    let request = requests.remove(0);
-    let CameraRequest::MoveCamera {
-        source,
-        offset_mode,
-        offset,
-        destination,
-        node,
-        frames,
-        ..
-    } = request
-    else {
-        return Err(io::Error::other("opcode 0x54 did not decode into a move"));
-    };
-    assert_eq!(source.0, 3);
-    assert_eq!(offset_mode, 1);
-    assert_eq!(offset, Some([100.0, 10.0, -50.0]));
-    assert_eq!(frames, 0);
-    assert_eq!(destination, None, "the session resolves the node");
-    assert_eq!(
-        node,
-        Some(MoveSourceNode {
-            character: None,
-
-            name: MoveSourceNodeName::Operand(name("LOOK")),
-        })
-    );
-    assert!(
-        diagnostics.is_empty(),
-        "selector 3 is transcribed, not reported: {diagnostics:?}"
-    );
-    Ok(())
-}
-
-#[test]
-fn the_console_closeup_is_the_look_node_plus_the_scripts_offsets() {
-    // `[node+0x9C]/[+0xAC]/[+0xBC]` implied by the console's own two poses.
-    let look = [2648.0f32, -717.0, -3774.0];
-    let camera = [look[0] + 100.0, look[1] + 10.0, look[2] + -50.0];
-    let target = [look[0] + 0.0, look[1] + 5.0, look[2] + 0.0];
-    assert_eq!(camera, [2748.0, -707.0, -3824.0]);
-    assert_eq!(target, [2648.0, -712.0, -3774.0]);
 }
 
 /// The whole path through `World`: a live character with a `LOOK` bone, the

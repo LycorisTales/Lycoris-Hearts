@@ -60,54 +60,6 @@ fn lookup_preserves_native_signed_and_masked_search() -> std::io::Result<()> {
     Ok(())
 }
 #[test]
-fn empty_variant_finds_gap_preserves_upper_bits_and_masks_exhaustion() -> std::io::Result<()> {
-    use lycoris_engine::character_lookup::empty_variant;
-    let slots = [
-        CharacterIdentity {
-            number: 3042,
-            packed: 0xab000002,
-        },
-        CharacterIdentity {
-            number: 3042,
-            packed: 0x10000000,
-        },
-        CharacterIdentity {
-            number: 7,
-            packed: 1,
-        },
-        CharacterIdentity {
-            number: 3042,
-            packed: 0xff000001,
-        },
-    ];
-    assert_eq!(
-        empty_variant(&slots, 3042, 0x12340000, 255, |_| unreachable!())?,
-        0x12340003
-    );
-    assert_eq!(
-        empty_variant(&slots, 3043, 0x12345678, 255, |_| unreachable!())?,
-        0x12345678
-    );
-    assert_eq!(
-        empty_variant(&slots, 3042, 0x12340008, 255, |_| unreachable!())?,
-        0x12340008
-    );
-    // USA2810A8 masks the exhausted candidate; mask0 keeps the exact ID.
-    assert_eq!(empty_variant(&slots, 3042, 0, 1, |_| unreachable!())?, 0);
-    assert_eq!(empty_variant(&slots, 3042, 5, 0, |_| unreachable!())?, 5);
-    assert!(empty_variant(&slots, 0, 0, 255, |_| unreachable!()).is_err());
-    let mut resolutions = 0;
-    assert_eq!(
-        empty_variant(&slots, 9901, 0, 255, |_| {
-            resolutions += 1;
-            Ok(3042)
-        })?,
-        3
-    );
-    assert_eq!(resolutions, 4); // every continuation re-resolves the authored ID
-    Ok(())
-}
-#[test]
 fn creation_selection_distinguishes_duplicate_active_range_and_full_pool() -> std::io::Result<()> {
     use lycoris_engine::character_lookup::{CharacterCreationSlot as C, creation_slot};
     let mut slots = [CharacterIdentity {

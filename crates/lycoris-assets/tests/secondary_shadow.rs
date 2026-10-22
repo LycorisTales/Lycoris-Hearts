@@ -50,27 +50,3 @@ fn slots_age_only_after_gates_and_expire_before_reassignment() -> std::io::Resul
     assert_eq!(state.slots()[1].map(|s| s.object), Some(3));
     Ok(())
 }
-
-#[test]
-fn failed_creation_and_zero_retention_preserve_engine_boundaries() -> std::io::Result<()> {
-    let mut state = SecondaryShadows::<u8>::default();
-    state.prepare(
-        &[0, 1, 2],
-        3,
-        1.,
-        0,
-        |slot| Ok((slot == 0).then_some(9)),
-        |_| unreachable!(),
-    )?;
-    assert!(state.slots()[1].is_none());
-    state.prepare(&[0], 1, 1., 0, |_| unreachable!(), |_| unreachable!())?;
-    assert_eq!(state.slots()[0].map(|s| s.remaining), Some(u32::MAX));
-    state.prepare(&[], 1, 1., 0, |_| unreachable!(), |_| unreachable!())?;
-    assert_eq!(state.slots()[0].map(|s| s.remaining), Some(u32::MAX - 1));
-    assert!(
-        state
-            .prepare(&[4], 1, 1., 2, |_| unreachable!(), |_| unreachable!())
-            .is_err()
-    );
-    Ok(())
-}

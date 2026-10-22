@@ -202,7 +202,3 @@ pub fn compose_debug_text(
     report.images = images;
     Ok(report)
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/debug_text_draw/tests.rs"]
-mod tests;

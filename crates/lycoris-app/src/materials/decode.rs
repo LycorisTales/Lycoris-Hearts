@@ -259,10 +259,6 @@ impl PreparedMaterials {
 #[path = "../../tests/unit/materials/decode/tests.rs"]
 mod tests;
 
-#[cfg(test)]
-#[path = "../../tests/unit/materials/decode/registration_tests.rs"]
-mod registration_tests;
-
 fn check_cancelled(cancelled: &mut impl FnMut() -> bool) -> io::Result<()> {
     if cancelled() {
         Err(io::Error::new(

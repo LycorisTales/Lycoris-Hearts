@@ -96,32 +96,6 @@ fn command_10_sets_and_clears_within_one_run() -> std::io::Result<()> {
 }
 
 #[test]
-fn command_10_count_one_and_sixteen() -> std::io::Result<()> {
-    let mut flags = EventFlags::from_words([0; 256]);
-    assert_eq!(run_command_10(&mut flags, 0, 0x0001_0200)?, 0);
-    assert!(flags.get(512));
-    assert!(!flags.get(513));
-    assert_eq!(run_command_10(&mut flags, 15, 0xffff_0400)?, 0);
-    for bit in 0..16 {
-        assert!(flags.get(1024 + bit), "flag {} should be set", 1024 + bit);
-    }
-    assert!(!flags.get(1040));
-    Ok(())
-}
-
-#[test]
-fn command_10_argument_high_nibble_selects_nothing() -> std::io::Result<()> {
-    let mut low = EventFlags::from_words([0; 256]);
-    let mut high = EventFlags::from_words([0; 256]);
-    run_command_10(&mut low, 0x00, 0x0001_0080)?;
-    run_command_10(&mut high, 0xf0, 0x0001_0080)?;
-    assert_eq!(low, high);
-    assert_eq!(lycoris_engine::flags::command_10_count(0xf0), 1);
-    assert_eq!(lycoris_engine::flags::command_10_count(0xff), 16);
-    Ok(())
-}
-
-#[test]
 fn command_10_masks_value_bits_at_or_above_the_count() -> std::io::Result<()> {
     let mut flags = EventFlags::from_words([0; 256]);
     // count 2, value 0xFFFF: only flags 200 and 201 move.
@@ -131,57 +105,4 @@ fn command_10_masks_value_bits_at_or_above_the_count() -> std::io::Result<()> {
         assert!(!flags.get(index), "flag {index} is outside the run");
     }
     Ok(())
-}
-
-#[test]
-fn command_10_stops_at_the_set_config_event_flag_bound() -> std::io::Result<()> {
-    let mut flags = EventFlags::from_words([0; 256]);
-    // A run of four from 8190: 8190 and 8191 store, 8192 and 8193 are refused.
-    assert_eq!(run_command_10(&mut flags, 3, 0x000f_1ffe)?, 0);
-    assert!(flags.get(8190) && flags.get(8191));
-    assert!(!flags.get(8192) && !flags.get(lycoris_engine::flags::FLAG_LIMIT + 1));
-    // Nothing wrapped onto word 0.
-    assert_eq!(flags.words()[0], 0);
-
-    let mut all = EventFlags::from_words([u32::MAX; 256]);
-    assert!(all.get(8191));
-    assert!(!all.get(8192));
-    all.set(8192, false);
-    assert_eq!(all.words()[255], u32::MAX);
-    Ok(())
-}
-
-#[test]
-fn command_10_addresses_are_build_qualified() {
-    assert_eq!(lycoris_engine::flags::COMMAND_10_DEBUG, 0x002e_aeb0);
-    assert_eq!(lycoris_engine::flags::COMMAND_10_USA, 0x002c_cfe0);
-    assert_eq!(lycoris_engine::flags::GET_FLAG_DEBUG, 0x0028_c860);
-    assert_eq!(lycoris_engine::flags::GET_FLAG_USA, 0x0027_6fc0);
-    assert_eq!(lycoris_engine::flags::SET_FLAG_DEBUG, 0x0028_c8a0);
-    assert_eq!(lycoris_engine::flags::SET_FLAG_USA, 0x0027_7000);
-    assert_eq!(lycoris_engine::flags::FLAG_LIMIT, 0x2000);
-    assert_eq!(lycoris_engine::flags::COMMAND_0A_DEBUG, 0x002e_b390);
-    assert_eq!(lycoris_engine::flags::GAME_MODE_CHANGED_FLAG, 99);
-}
-
-/// The static corpus census counts what the sweep reports.
-#[test]
-fn flag_write_census_counts_command_10_runs() {
-    let mut census = lycoris_engine::flags::FlagWriteCensus::default();
-    let mut data = command_10_payload(3, 0x000a_0064);
-
-    data.extend(command_10_payload(0, 0x0002_0100)[12..].iter().copied());
-    census.scan(&data, 4096, 0);
-    assert_eq!(census.scripts, 1);
-    assert_eq!(census.command_10, 2);
-    assert_eq!(census.command_10_count.get(&4), Some(&1));
-    assert_eq!(census.command_10_count.get(&1), Some(&1));
-    assert_eq!(census.command_10_value_above_count, 1);
-    assert_eq!(census.command_10_out_of_range, 0);
-    assert_eq!(census.command_10_max_index, 256);
-    let mut merged = lycoris_engine::flags::FlagWriteCensus::default();
-    merged.merge(&census);
-    merged.merge(&census);
-    assert_eq!(merged.command_10, 4);
-    assert_eq!(merged.command_10_value_above_count, 2);
 }

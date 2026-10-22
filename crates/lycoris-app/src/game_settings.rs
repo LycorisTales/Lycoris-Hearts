@@ -722,16 +722,6 @@ impl ControllerProfile {
         let scale = radial / square_edge;
         [x * scale, y * scale]
     }
-    #[cfg(test)]
-    pub(crate) fn axis_value(&self, target: Ps2Axis, raw: &[f32]) -> f32 {
-        let (x, y, index) = match target {
-            Ps2Axis::LeftX => (Ps2Axis::LeftX, Ps2Axis::LeftY, 0),
-            Ps2Axis::LeftY => (Ps2Axis::LeftX, Ps2Axis::LeftY, 1),
-            Ps2Axis::RightX => (Ps2Axis::RightX, Ps2Axis::RightY, 0),
-            Ps2Axis::RightY => (Ps2Axis::RightX, Ps2Axis::RightY, 1),
-        };
-        self.stick_pair(x, y, raw)[index]
-    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

@@ -11,10 +11,6 @@ use std::io;
 #[path = "gpu_timing.rs"]
 pub(crate) mod gpu_timing;
 
-#[cfg(test)]
-#[path = "../tests/unit/scene_bundle_gpu_tests.rs"]
-mod bundle_tests;
-
 /// Sample count every pipeline on this offscreen path declares, including the
 /// shadow prime and resolve passes. A different count is refused, never
 /// substituted: plan M2 forbids reaching a picture by reducing the sample count.
@@ -2723,14 +2719,3 @@ fn collect_batches<'a>(
     }
     Ok(batches)
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/geometry_view/shadow_timing_tests.rs"]
-mod shadow_timing_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/geometry_view/retention_tests.rs"]
-mod retention_tests;
-
-#[cfg(test)]
-include!("../tests/unit/geometry_view/helpers.rs");

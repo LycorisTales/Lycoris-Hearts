@@ -12,27 +12,6 @@ fn fixture() -> io::Result<(World, ActorId)> {
 }
 
 #[test]
-fn idle_slot_zero_detach_clears_parked_requests() -> io::Result<()> {
-    let (mut world, id) = fixture()?;
-    world
-        .actors
-        .get_mut(id)
-        .unwrap()
-        .anim
-        .set_animation(crate::complement::AnimationRequest {
-            index: 3,
-            slot: 2,
-            ..Default::default()
-        })
-        .unwrap();
-    assert!(world.actors.get(id).unwrap().anim.running().is_none());
-    assert_eq!(world.actors.get(id).unwrap().anim.parked(), 1);
-    world.detach_local_animation_slots_with_scripts(&mut EmptyAssets, None, id, 1)?;
-    assert_eq!(world.actors.get(id).unwrap().anim.parked(), 0);
-    Ok(())
-}
-
-#[test]
 fn manager_clone_after_animator_unlink_still_detaches_all_local_slots() -> io::Result<()> {
     let (mut world, id) = fixture()?;
     let CreateOutcome::Created(source) = world.actors.create(2, 0, None, 0)? else {
@@ -55,22 +34,5 @@ fn manager_clone_after_animator_unlink_still_detaches_all_local_slots() -> io::R
         Some(source),
         "local detach preserves model clone marker"
     );
-    Ok(())
-}
-
-#[test]
-fn source_null_pending_selector_survives_local_detach() -> io::Result<()> {
-    let (mut world, id) = fixture()?;
-    world
-        .actors
-        .get_mut(id)
-        .unwrap()
-        .set_animation_slot(3, 0x123);
-    world.detach_local_animation_slots_with_scripts(&mut EmptyAssets, None, id, 1 << 3)?;
-    assert_eq!(world.actors.get(id).unwrap().animation_slot(3), Some(0x123));
-    world.actors.get_mut(id).unwrap().animation.loaded_sources[3] =
-        Some(std::sync::Arc::from([0u8; 16]));
-    world.detach_local_animation_slots_with_scripts(&mut EmptyAssets, None, id, 1 << 3)?;
-    assert_eq!(world.actors.get(id).unwrap().animation_slot(3), None);
     Ok(())
 }

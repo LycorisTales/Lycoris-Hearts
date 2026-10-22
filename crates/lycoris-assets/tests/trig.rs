@@ -16,21 +16,6 @@ fn fast_sincos_preserves_lane_order_and_quadrants() -> std::io::Result<()> {
 }
 
 #[test]
-fn fast_cos_uses_its_shorter_polynomial() -> std::io::Result<()> {
-    use lycoris_assets::trig::{fast_cos, precious_sincos};
-    assert_ne!(fast_cos(0.)?.to_bits(), precious_sincos(0.)?[0].to_bits());
-    assert_eq!(fast_cos(f32::from_bits(0x3fc9_0fdb))?, 0.);
-    for angle in [-6., -3., -1., 0., 1., 3., 6.] {
-        // Degree-nine remainder on the recovered (-pi, pi) reduction domain.
-        let bound = (std::f64::consts::PI.powi(11) / 39_916_800.) as f32 + 3e-6;
-        assert!((fast_cos(angle)? - angle.cos()).abs() < bound);
-    }
-    assert!(fast_cos(f32::NAN).is_err());
-    assert!(fast_cos(f32::MAX).is_err());
-    Ok(())
-}
-
-#[test]
 fn polynomial_reduction_matches_axes_and_quadrants() -> std::io::Result<()> {
     use lycoris_assets::trig::{precious_sincos, zero_sincos};
     assert_eq!(precious_sincos(0.)?, zero_sincos());

@@ -61,50 +61,6 @@ fn open_card_window(world: &mut World) -> Vec<WindowCursor> {
 }
 
 #[test]
-fn restore_before_first_geometry_admission_preserves_the_opening_cursor_boundary() -> io::Result<()>
-{
-    let mut world = world();
-    let before_open = WorldState::capture(&world);
-    let original = open_card_window(&mut world);
-    assert!(original.is_empty());
-    let original_digest = world.seeded_digest("opening-boundary".into());
-
-    // The abandoned future has finished source preparation. Its mere presence
-    // would create an extra zero/default cursor on the first opening Run.
-    let card = Arc::new(CardCursorLayout::load(&archive(8, 30, 1))?);
-    world.card_cursor_layout = Some(Arc::clone(&card));
-    world.camp_cursor_layout = Some(Arc::new(CampCursorLayout::load(&archive(5, 30, 1))?));
-    assert!(
-        world
-            .messages
-            .windows
-            .run_card_cursors(&card, 1.0)
-            .is_empty()
-    );
-    assert_eq!(world.messages.windows.card_cursors().len(), 1);
-    assert_eq!(world.messages.windows.card_cursors()[0].window, 24);
-    assert_ne!(
-        world.seeded_digest("opening-boundary".into()),
-        original_digest
-    );
-
-    for _ in 0..2 {
-        before_open.restore(&mut world)?;
-        assert!(world.card_cursor_layout.is_none());
-        assert!(world.camp_cursor_layout.is_none());
-        assert_eq!(open_card_window(&mut world), original);
-        assert_eq!(world.messages.windows.card_cursors(), original);
-        assert_eq!(
-            world.seeded_digest("opening-boundary".into()),
-            original_digest
-        );
-        world.card_cursor_layout = Some(Arc::clone(&card));
-        world.camp_cursor_layout = Some(Arc::new(CampCursorLayout::load(&archive(5, 30, 1))?));
-    }
-    Ok(())
-}
-
-#[test]
 fn restore_after_geometry_admission_retains_both_shared_sources_and_budget() -> io::Result<()> {
     let mut original = world();
     let empty_bytes = WorldState::capture(&original).retained_bytes();

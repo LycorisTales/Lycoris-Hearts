@@ -198,7 +198,7 @@ impl InitializerAssets {
         )
     }
 
-    /// USA mode6 reflection: source New Game initialization plus the exact
+    /// Mode6 reflection (USA and Japan): source New Game initialization plus the exact
     /// selected carryover domains, then ordinary event500/script1 field entry.
     pub fn from_strong_save(
         &self,
@@ -208,12 +208,6 @@ impl InitializerAssets {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Invalid save data",
-            ));
-        }
-        if self.build != GameBuild::Usa {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Strong From Start is not yet supported for this game source",
             ));
         }
         let (mut seed, _) = self.new_game_executed()?;

@@ -179,6 +179,7 @@ impl PlaybackSession {
     /// Show the current entry state without rewinding or reattaching its
     /// independent music owner. No script, Run or audio clock advances.
     pub fn publish_initial_picture(&mut self) -> io::Result<SeekReport> {
+        self.resolve_deferred_digest();
         if self.tick().0 != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -698,15 +699,23 @@ impl PlaybackSession {
     }
 
     pub(super) fn bgm_current_digest(&self) -> String {
+        // A deferred live digest folds here from the World its Run left:
+        // anything that changes World between Runs resolves it first.
+        let run_digest = match &self.deferred_digest {
+            Some(snapshot_digest) => self
+                .interpreter
+                .signal_digest(self.world.seeded_digest(snapshot_digest.clone())),
+            None => self.last_digest.clone(),
+        };
         let Some(cut) = &self.world.bgm_work else {
-            return self.last_digest.clone();
+            return run_digest;
         };
         if cut.cut.accepted_credit == self.bgm_last_run_credit {
-            return self.last_digest.clone();
+            return run_digest;
         }
         let mut hash = lycoris_core::sha256::Sha256::new();
         hash.update(b"lycoris-held-bgm-cut-v79\0");
-        hash.update(self.last_digest.as_bytes());
+        hash.update(run_digest.as_bytes());
         hash.update(&self.bgm_last_run_credit.to_le_bytes());
         cut.fold_digest(&mut |word| hash.update(&word.to_le_bytes()));
         hash.finish_hex()
@@ -715,6 +724,7 @@ impl PlaybackSession {
     /// Production saves first join the finite source lease and capture its
     /// exact accepted held cut. The caller resumes through the method below.
     pub fn export_replay_transcript_checked(&mut self) -> io::Result<ReplayTranscript> {
+        self.resolve_deferred_digest();
         if let Some(port) = self.bgm_service.clone() {
             let cut = port.freeze(BgmBarrierKind::Save)?;
             port.journal_through(cut.cut.accepted_credit)?;
@@ -736,6 +746,7 @@ impl PlaybackSession {
     /// Absorb the last complete source cut without cloning the replay history.
     /// The host stops its held-clock driver before taking this barrier.
     pub fn freeze_bgm_for_host(&mut self) -> io::Result<()> {
+        self.resolve_deferred_digest();
         if let Some(port) = &self.bgm_service {
             self.world.bgm_work = Some(port.freeze(BgmBarrierKind::Hold)?);
         }

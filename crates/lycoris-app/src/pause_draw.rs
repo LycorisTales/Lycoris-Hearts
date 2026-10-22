@@ -4,7 +4,7 @@
 use crate::live_message::{MAX_OVERLAY_ASSET_BYTES, MAX_PAGE_BYTES, MAX_PAGE_TEXELS};
 use lycoris_core::GameBuild;
 use lycoris_engine::world::pause::PauseSprite;
-use lycoris_formats::{paf, source::AssetSource};
+use lycoris_formats::paf;
 use lycoris_render::{
     blend::{BlendMode, GsAlpha},
     overlay::{ColourScale, OverlayImage, OverlayItem, OverlayKind, Space, TextureKey, TextureRef},
@@ -24,8 +24,8 @@ pub(crate) struct PauseArtwork {
 }
 
 impl PauseArtwork {
-    pub(crate) fn load(source: &dyn AssetSource, build: GameBuild) -> io::Result<Self> {
-        let page = paf::read_system_page(source, build, MAX_OVERLAY_ASSET_BYTES)?;
+    pub(crate) fn load(build: GameBuild) -> io::Result<Self> {
+        let page = paf::read_system_page(build, MAX_OVERLAY_ASSET_BYTES)?;
         // GetTpage(0, ..., TCC=1, TFX=1, CSA=3, PSM=0x24). The original
         // 8-bit page's low nibbles select this sixteen-colour CLUT window.
         let binding = paf::TexturePage::from_word(0x0033_2400).binding(paf::PSMT8H);

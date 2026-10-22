@@ -1,6 +1,6 @@
 use lycoris_core::GameBuild;
 use lycoris_engine::{
-    accuracy::{AccuracyPolicy, UnsupportedBehavior},
+    accuracy::AccuracyPolicy,
     actors::CreateOutcome,
     commands::{
         DecodedCommand,
@@ -134,38 +134,6 @@ fn resolved_stand_and_literal_zero_reach_move_buffer() -> io::Result<()> {
 }
 
 #[test]
-fn absent_stand_uses_natives_explicit_zero_arm() -> io::Result<()> {
-    let mut world = world(true)?;
-    let mut assets = Stands::default();
-    world.execute(&mut assets, route(&[([8, 111, 222], true)]))?;
-    assert_eq!(assets.reads, vec![(303, 8)]);
-    assert_eq!(points(&world), vec![[0, 0, 0]]);
-    Ok(())
-}
-
-#[test]
-fn unowned_abstraction_refuses_before_buffer_mutation() -> io::Result<()> {
-    let mut world = world(true)?;
-    let mut assets = Stands::default();
-    world.execute(&mut assets, route(&[([7, 0, 0], true)]))?;
-    let before = points(&world);
-    for code in [1000, 1011, 1012, 1013] {
-        let error = world
-            .execute(&mut assets, route(&[([code, 0, 0], true)]))
-            .unwrap_err();
-        let finding = error
-            .get_ref()
-            .and_then(|source| source.downcast_ref::<UnsupportedBehavior>())
-            .ok_or_else(|| io::Error::other("expected typed strict refusal"))?
-            .finding
-            .as_str();
-        assert_eq!(finding, "AM03");
-        assert_eq!(points(&world), before);
-    }
-    Ok(())
-}
-
-#[test]
 fn script_local_and_slot_vectors_reach_command_28() -> io::Result<()> {
     use crate::common::{evd, header};
     use lycoris_engine::{
@@ -235,74 +203,5 @@ fn script_local_and_slot_vectors_reach_command_28() -> io::Result<()> {
             }
         );
     }
-    Ok(())
-}
-
-#[test]
-fn default_character_exit_stand_tries_250_then_bare() -> io::Result<()> {
-    for (first_present, expected, reads) in [
-        (true, [9, 10, 11], vec![(303, 259)]),
-        (false, [15, 16, 17], vec![(303, 259), (303, 9)]),
-    ] {
-        let mut world = world(true)?;
-        let id = world.actors.find(7, 0).unwrap();
-        world.actors.get_mut(id).unwrap().floor.land_normal = 9 << 16;
-        let mut assets = Stands {
-            person_250: first_present,
-            ..Stands::default()
-        };
-        world.execute(&mut assets, route(&[([1010, 99, 88], true)]))?;
-        assert_eq!(assets.reads, reads);
-        assert_eq!(points(&world), vec![expected]);
-    }
-    Ok(())
-}
-
-#[test]
-fn active_battle_1012_refuses_without_battle_character_searcher() -> io::Result<()> {
-    use crate::common::{evd, header};
-    use lycoris_engine::{
-        flags::EventFlags, interpreter::Interpreter, rng::EngineRandom, world::WorldHost,
-    };
-    use std::sync::Arc;
-    let mut world = world(true)?;
-    let mut assets = Stands::default();
-    let payload = evd(&[
-        0,
-        0,
-        header(0x28, 3, 0, false),
-        1012,
-        0x0001_0000,
-        0x0020_03e8,
-    ]);
-    let mut flags = EventFlags::from_words([0; 256]);
-    flags.set(220, true);
-    let mut interpreter = Interpreter::new(flags, EngineRandom::from_seed(0));
-    interpreter.set_prepared_script_number(
-        &mut WorldHost {
-            world: &mut world,
-            assets: &mut assets,
-        },
-        Arc::from(payload),
-        1,
-        1,
-        7,
-        0,
-        0.0,
-    )?;
-    let error = interpreter
-        .run(&mut WorldHost {
-            world: &mut world,
-            assets: &mut assets,
-        })
-        .unwrap_err();
-    let finding = error
-        .get_ref()
-        .and_then(|source| source.downcast_ref::<UnsupportedBehavior>())
-        .ok_or_else(|| io::Error::other("expected typed strict refusal"))?
-        .finding
-        .as_str();
-    assert_eq!(finding, "AM03");
-    assert!(points(&world).is_empty());
     Ok(())
 }

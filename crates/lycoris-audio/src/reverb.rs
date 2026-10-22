@@ -1,25 +1,23 @@
 //! Source-qualified libsd presets and a checkpointable SPU2 wet-return core.
 //!
 //! USA libsd 0x0C2C programs the topology; 0x0110 expands its address
-//! halfwords by four. Profiles are read from the caller's actual IRX, never
-//! supplied as replacement room presets. The sample arithmetic is an
+//! halfwords by four. Profiles parse libsd's own tables, built into the code
+//! byte-exact from the USA IRX, never replacement room presets. The sample arithmetic is an
 //! independently written scalar functional model: alternating 24 kHz channel
 //! processing, the documented 39-tap resampling filter, Q15 products, and
 //! saturated work RAM. It follows the primary SPU2 functional reference, not
 //! its host SIMD rounding shortcuts. Physical-console waveform equality has
 //! not been established. See PCSX2's SPU2/Reverb{,Resample}.cpp and the original
 //! hardware research at https://problemkaputt.de/psx-spx.htm#spureverbeffect.
-use lycoris_core::sha256::Sha256;
 use std::{fmt, io, mem::size_of, sync::Arc};
 
-pub const USA_LIBSD_BYTES: usize = 28_661;
 pub const USA_LIBSD_SHA256: &str =
     "d26a8dcd121ff4ded9c819b72864ea7f4e723932cc2eab1b4f0f1c93faad43ef";
 pub const SAMPLE_RATE: u32 = 48_000;
 const MODE_COUNT: usize = 10;
 const MAX_WORK_HALFWORDS: usize = 49_184;
-const WORK_COUNTS_FILE_OFFSET: usize = 0x4B48;
-const PRESETS_FILE_OFFSET: usize = 0x4B70;
+const WORK_COUNTS_OFFSET: usize = 0;
+const PRESETS_OFFSET: usize = MODE_COUNT * 4;
 const PRESET_BYTES: usize = 68;
 const HISTORY: usize = 64;
 const FILTER: [i16; 39] = [
@@ -46,21 +44,13 @@ pub struct QualifiedReverbProfile {
 }
 
 impl QualifiedReverbProfile {
-    /// Full USA Sound_Device_Library identity qualifies these bounded offsets.
-    /// In its ELF, .data begins at address0x4A60/file0x4B10; the size table is
-    /// address0x4A98, presets address0x4AC0. Each preset has a leading u32
-    /// register mask followed by32 raw hardware halfwords (stride68).
-    pub fn from_usa_libsd(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.len() != USA_LIBSD_BYTES {
-            return Err(invalid("USA libsd IRX length is not qualified"));
-        }
-        let mut hasher = Sha256::new();
-        hasher.update(bytes);
-        let identity = hasher.finish();
-        if Sha256::digest_hex(bytes) != USA_LIBSD_SHA256 {
-            return Err(invalid("USA libsd IRX identity is not qualified"));
-        }
-        Self::read_tables(bytes, identity)
+    /// The USA Sound_Device_Library tables, embedded from IRX file
+    /// 0x4B48..0x4E18 (ELF .data address0x4A98 size table, presets
+    /// address0x4AC0). Each preset has a leading u32 register mask followed
+    /// by32 raw hardware halfwords (stride68). The identity stays the full
+    /// IRX SHA-256 those bytes were taken from.
+    pub fn usa_libsd() -> io::Result<Self> {
+        Self::read_tables(&crate::embedded::LIBSD_REVERB_TABLES, usa_libsd_identity())
     }
 
     fn read_tables(bytes: &[u8], identity: [u8; 32]) -> io::Result<Self> {
@@ -82,12 +72,12 @@ impl QualifiedReverbProfile {
             work_halfwords: 0,
         }; MODE_COUNT];
         for (mode, preset) in presets.iter_mut().enumerate() {
-            let halfwords = usize::try_from(word(WORK_COUNTS_FILE_OFFSET + mode * 4)?)
+            let halfwords = usize::try_from(word(WORK_COUNTS_OFFSET + mode * 4)?)
                 .map_err(|_| invalid("libsd workspace count cannot be represented"))?
                 .checked_mul(4)
                 .filter(|count| *count > 0 && *count <= MAX_WORK_HALFWORDS)
                 .ok_or_else(|| invalid("libsd workspace exceeds qualified SPU2 effect memory"))?;
-            let at = PRESETS_FILE_OFFSET + mode * PRESET_BYTES;
+            let at = PRESETS_OFFSET + mode * PRESET_BYTES;
             preset.update_mask = word(at)?;
             preset.work_halfwords = halfwords;
             let raw = bytes
@@ -121,6 +111,15 @@ impl QualifiedReverbProfile {
             .get(usize::from(mode))
             .ok_or_else(|| invalid("libsd effect mode is outside0..9"))
     }
+}
+
+fn usa_libsd_identity() -> [u8; 32] {
+    let hex = USA_LIBSD_SHA256.as_bytes();
+    let nibble = |digit: u8| match digit {
+        b'0'..=b'9' => digit - b'0',
+        _ => digit - b'a' + 10,
+    };
+    std::array::from_fn(|i| (nibble(hex[i * 2]) << 4) | nibble(hex[i * 2 + 1]))
 }
 
 /// Calls at the actual driver hardware-write/clear completion boundaries.

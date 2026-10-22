@@ -1665,7 +1665,12 @@ impl World {
             None
         };
         self.game_mode.menu.tick_animation(sync);
-        self.game_mode.menu.run_idle(pad.held, sync);
+        // The native held word carries the left stick's directions too (see
+        // the Run's pad merge), so steering with the stick ends the idle wait
+        // and retires the scrolling control guide like the buttons do.
+        self.game_mode
+            .menu
+            .run_idle(pad.held | pad.native_direction_bits(), sync);
 
         if let Some(mut personal) = self.game_mode.menu.status_personal {
             personal.run_equipment_work();
@@ -2155,7 +2160,3 @@ impl World {
 #[cfg(test)]
 #[path = "../../tests/unit/world/application_runtime/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "../../tests/unit/world/application_runtime/helpers.rs"]
-mod test_helpers;

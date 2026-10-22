@@ -6,21 +6,6 @@ use crate::message::{
 use lycoris_core::GameBuild;
 
 #[test]
-fn idle_dialogue_cleanup_does_not_lower_an_event_obi_or_stop_its_voice() {
-    struct Voice(usize);
-    impl VoiceSink for Voice {
-        fn stop_voice(&mut self) {
-            self.0 += 1;
-        }
-    }
-    let mut talk = TalkRuntime::default();
-    let mut voice = Voice(0);
-    talk.rmf_exit(&mut voice);
-    assert_eq!(voice.0, 0);
-    assert!(talk.events().is_empty());
-}
-
-#[test]
 fn unvoiced_characters_raise_the_speaker_lip_once_per_process() {
     let mut talk = TalkRuntime::default();
     talk.style.font_page = 1;

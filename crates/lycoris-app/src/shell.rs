@@ -495,11 +495,6 @@ impl Shell {
         self.movies.request_auto_play(movie_id);
     }
 
-    pub fn set_movie_decoder(&mut self, decoder: PathBuf) {
-        self.cutscenes.settings.movie_decoder =
-            crate::config::MovieDecoderSetting::Explicit(decoder);
-    }
-
     pub fn attach_movie_source(&mut self, path: PathBuf) {
         self.source_path = Some(path.clone());
         self.movies.attach_source(path);
@@ -993,19 +988,6 @@ impl Shell {
             .script_movie_active()
             .then(|| self.movies.status_line())
             .flatten();
-        if let Some(choice) = self.movies.take_decoder_choice() {
-            match choice {
-                Ok(path) => {
-                    self.cutscenes.settings.movie_decoder =
-                        crate::config::MovieDecoderSetting::Explicit(path);
-                    self.cutscenes.settings.save();
-                }
-                Err(message) if message != "decoder selection cancelled" => {
-                    self.report_failure(message)
-                }
-                Err(_) => {}
-            }
-        }
         if self.identity.is_none()
             && let Some(identity) = self.movies.source_identity().cloned()
         {
@@ -1895,7 +1877,7 @@ impl Shell {
                     #[cfg(any(debug_assertions, feature = "debug-ui"))]
                     Workspace::Cutscenes => self.cutscenes.inspector(ui),
                     #[cfg(any(debug_assertions, feature = "debug-ui"))]
-                    Workspace::Movies => self.movies.inspector(ui, &mut self.cutscenes.settings),
+                    Workspace::Movies => self.movies.inspector(ui),
                     workspace => {
                         ui.label(workspace.description());
                         ui.weak("No inspector sections for this workspace yet.");
@@ -3024,7 +3006,3 @@ impl Shell {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/shell/tests.rs"]
-mod tests;

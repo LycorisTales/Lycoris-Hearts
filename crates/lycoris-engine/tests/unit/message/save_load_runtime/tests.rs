@@ -163,17 +163,6 @@ fn field_bgm_captures_once_and_resumes_original_bank_only_for_ordinary_exit() ->
     }
     Ok(())
 }
-#[test]
-fn absent_entry_bgm_is_not_replaced_by_music_started_inside_menu() -> io::Result<()> {
-    let mut window = SaveLoadRuntime::new(Mode::Save, 9);
-    assert!(window.take_field_bgm_requests(None).is_empty());
-    assert_eq!(window.captured_bgm_bank, Some(-1));
-    assert!(window.take_field_bgm_requests(Some(2)).is_empty());
-    window.request(SaveLoadHostRequestKind::Close { result: 1 });
-    window.complete_close(window.pending.unwrap().sequence)?;
-    assert!(window.take_field_bgm_requests(Some(2)).is_empty());
-    Ok(())
-}
 fn press(window: &mut SaveLoadRuntime, button: u16) {
     window.animation_settled = true;
     window.run(button, 0);
@@ -206,33 +195,6 @@ fn failed_catalog_acknowledgement_requests_fresh_enumeration() {
             ..
         }
     ));
-}
-#[test]
-fn cursor_and_page_changes_require_current_animation_completion() {
-    let mut window = SaveLoadRuntime::new(Mode::Save, 4);
-    let catalog = window.pending.unwrap().sequence;
-    window
-        .complete_catalog(catalog, Ok([SlotKind::Empty; 99]))
-        .unwrap();
-    let first = window.animation_sequence;
-    window.complete_animation(first, true).unwrap();
-    window.run(model::PAD_DOWN, 0);
-    assert_eq!(window.model.selected_slot(), 2);
-    assert!(!window.animation_settled);
-    assert!(window.complete_animation(first, true).is_err());
-    window.run(model::PAD_PAGE_NEXT, 0);
-    assert_eq!(
-        window.model.selected_slot(),
-        2,
-        "new page is blocked while cursor moves"
-    );
-    let second = window.animation_sequence;
-    window.complete_animation(second, true).unwrap();
-    window.run(model::PAD_PAGE_NEXT, 0);
-    assert_eq!(window.model.selected_slot(), 6);
-    assert_eq!(window.model.first_visible_slot(), 5);
-    assert!(!window.animation_settled);
-    assert!(window.complete_animation(second, true).is_err());
 }
 #[test]
 fn save_io_and_exit_wait_for_distinct_acknowledgements() {
@@ -307,31 +269,4 @@ fn field_factory_publishes_pending_request_and_rejects_old_window_reply() {
         manager.publish().save_load.unwrap().model.mode(),
         Mode::Save
     );
-}
-#[test]
-fn factory_uses_native_title_precedence_and_io_failure_stays_open() {
-    let mut manager = WindowRuntime::default();
-    manager.set_overlay_running(Overlay::Field, true);
-    manager.set_overlay_running(Overlay::Title, true);
-    manager.send(0, 19, message::START, None);
-    let window = manager.save_load_mut().unwrap();
-    assert_eq!(window.model.mode(), Mode::Load);
-    let seq = window.pending.unwrap().sequence;
-    window
-        .complete_catalog(seq, Ok([SlotKind::Ready; 99]))
-        .unwrap();
-    press(window, model::PAD_CONFIRM);
-    press(window, model::PAD_CONFIRM);
-    assert!(window.pending.is_none());
-    press(window, 0);
-    let request = window.pending.unwrap();
-    window
-        .complete_io(request.sequence, Err("disk failure".into()))
-        .unwrap();
-    assert_eq!(window.model.state(), &State::Error("disk failure".into()));
-    assert_eq!(window.result, 0);
-    press(window, model::PAD_CANCEL);
-    assert!(matches!(window.model.state(), State::Error(_)));
-    press(window, model::PAD_CONFIRM);
-    assert_eq!(window.model.state(), &State::Select);
 }

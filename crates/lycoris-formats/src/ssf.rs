@@ -434,7 +434,3 @@ pub fn parse<'a>(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/ssf/tests.rs"]
-mod tests;

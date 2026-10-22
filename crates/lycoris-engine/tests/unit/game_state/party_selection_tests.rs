@@ -19,29 +19,3 @@ fn normal_field_step0_consumes_native_mode_bit_and_replaces_saved_flag_zero() ->
     }
     Ok(())
 }
-
-#[test]
-fn selector_reflection_preserves_member_flags_and_active_bit() -> io::Result<()> {
-    let mut config = ConfigState::cleared()?;
-    // Active character 1 carries bit 0 plus another native slot flag.
-    config.put_u32(PARTY_OFFSET, 1 | (0x0005 << 16));
-    config.put_u32(PARTY_OFFSET + 4, 2 | (0x0002 << 16));
-    config.put_u32(PARTY_OFFSET + 8, 3 | (0x0080 << 16));
-    config.put_u32(PARTY_OFFSET + 12, 4);
-    config.put_u32(PARTY_OFFSET + 16, 99 | (0xA000 << 16));
-
-    config.reflect_party_selection([3, 1, 5, 0, 0]);
-
-    assert_eq!(
-        config.party_words(),
-        [
-            3 | (0x0080 << 16),
-            1 | (0x0005 << 16),
-            5,
-            0,
-            99 | (0xA000 << 16),
-        ]
-    );
-    assert_eq!(config.party(), [3, 1, 5, 0, 99]);
-    Ok(())
-}

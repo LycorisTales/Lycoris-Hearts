@@ -1151,9 +1151,6 @@ pub fn draw(
         child.tab, rows.len(), window, child.selected_row, usage.0, usage.1, items.len() - before));
     Ok(items.len() - before)
 }
-#[cfg(test)]
-#[path = "../tests/unit/camp_items_draw/tests.rs"]
-mod tests;
 
 /// The engine retains every animation pose and the transaction's HP facts.
 /// Rendering is a pure consumer, including PAF458's native early deletion.

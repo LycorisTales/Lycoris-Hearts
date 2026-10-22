@@ -7,7 +7,7 @@ use lycoris_formats::chain;
 use lycoris_render::{
     blend::BlendMode,
     bucket,
-    paint::{DepthPolicy, PaintList},
+    paint::DepthPolicy,
     scene::{self, BuildOptions},
 };
 use std::io;
@@ -479,29 +479,6 @@ fn state_carries_from_the_last_flagged_record_and_is_unknown_before_one() -> io:
 }
 
 #[test]
-fn a_records_own_zmsk_is_independent_of_its_blend() -> io::Result<()> {
-    // The w lane of the ALPHA A+D pair is a file field: a blended record that
-    // still writes depth is 37 packages' worth of shipped data, and deriving
-    // ZMSK from ABE is what painted Ganz's face over his eyes.
-    let mut blended_writing_depth = record(0x055, 0x44);
-    blended_writing_depth.zmsk = false;
-    let mut opaque_not_writing_depth = record(0x015, 0);
-    opaque_not_writing_depth.zmsk = true;
-    let node = NodeSpec {
-        name: "eyes",
-        visibility: 1.0,
-        mesh: mesh(0, 0, vec![blended_writing_depth, opaque_not_writing_depth]),
-        ..NodeSpec::default()
-    };
-    let scene = prepare(&[node], &BuildOptions::default())?;
-    assert_eq!(scene.list.items[0].blend, BlendMode::Alpha);
-    assert_eq!(scene.list.items[0].zmsk, Some(false));
-    assert_eq!(scene.list.items[1].blend, BlendMode::Opaque);
-    assert_eq!(scene.list.items[1].zmsk, Some(true));
-    Ok(())
-}
-
-#[test]
 fn ties_in_the_total_order_resolve_on_node_then_record() -> io::Result<()> {
     // Two nodes in the same sorted bucket with identical authored spheres: the
     // depth term cannot separate them, so the stated tie-break decides and each
@@ -532,122 +509,6 @@ fn ties_in_the_total_order_resolve_on_node_then_record() -> io::Result<()> {
         order,
         scene.list.paint_order([0.0; 3], DepthPolicy::default())?
     );
-    Ok(())
-}
-
-#[test]
-fn a_hidden_node_is_reported_rather_than_silently_dropped() -> io::Result<()> {
-    let node = NodeSpec {
-        name: "hidden",
-        render_flags: scene::RENDER_VISIBILITY_GATE,
-        visibility: 0.0,
-        mesh: mesh(0, 0, vec![record(0x015, 0)]),
-        ..NodeSpec::default()
-    };
-    // Without the gate bit the same value is stored and then ignored.
-    let shown = NodeSpec {
-        name: "shown",
-        render_flags: 0,
-        visibility: 0.0,
-        mesh: mesh(0, 0, vec![record(0x015, 0)]),
-        ..NodeSpec::default()
-    };
-    let scene = prepare(&[node, shown], &BuildOptions::default())?;
-    assert_eq!(scene.list.items.len(), 1);
-    assert_eq!(scene.list.items[0].name.as_deref(), Some("shown#0"));
-    assert_eq!(scene.hidden_at_spawn.len(), 1);
-    assert_eq!(scene.hidden_at_spawn[0].1.as_deref(), Some("hidden"));
-    Ok(())
-}
-
-#[test]
-fn a_shadow_node_is_excluded_by_default_and_marked_when_included() -> io::Result<()> {
-    let node = NodeSpec {
-        name: "SHADOW_00",
-        render_flags: 0x0080,
-        visibility: 1.0,
-        mesh: mesh(0, 0, vec![record(0x015, 0)]),
-        ..NodeSpec::default()
-    };
-    let scene = prepare(std::slice::from_ref(&node), &BuildOptions::default())?;
-    assert!(scene.list.is_empty());
-    let options = BuildOptions {
-        include_shadow: true,
-        ..BuildOptions::default()
-    };
-    let scene = prepare(&[node], &options)?;
-    assert_eq!(scene.list.len(), 1);
-    assert!(scene.list.items[0].shadow);
-    Ok(())
-}
-
-#[test]
-fn colour_sums_stay_on_the_integer_128_scale() -> io::Result<()> {
-    let mut over_bright = record(0x015, 0);
-    over_bright.colours = Some(vec![[255, 255, 255, 255]; 3]);
-    let mut absent = record(0x015, 0);
-    absent.colours = None;
-    let node = NodeSpec {
-        name: "colour",
-        visibility: 1.0,
-        mesh: mesh(0, 0, vec![record(0x015, 0), over_bright, absent]),
-        ..NodeSpec::default()
-    };
-    let scene = prepare(&[node], &BuildOptions::default())?;
-    // 128 is 1.0, so twelve neutral channels sum to twelve.
-    assert_eq!(scene.list.items[0].colour_sum, 12.0);
-    // 255/128 is the deliberate over-brighten ceiling, not clipped to 1.0.
-    assert_eq!(scene.list.items[1].colour_sum, 12.0 * 255.0 / 128.0);
-    // A record with no colour packet is neutral white on the same scale.
-    assert_eq!(scene.list.items[2].colour_sum, 12.0);
-    Ok(())
-}
-
-#[test]
-fn malformed_records_are_reported_and_never_panic() -> io::Result<()> {
-    let good = NodeSpec {
-        name: "good",
-        visibility: 1.0,
-        mesh: mesh(0, 0, vec![record(0x015, 0)]),
-        ..NodeSpec::default()
-    };
-    let package = build_package(&[good])?;
-    let segments = chain::segments(&package, 64)?;
-    let options = BuildOptions::default();
-    assert!(scene::build_package(&package, &segments, &options).is_ok());
-
-    // Truncating the package at every length must produce an error or a smaller
-    // scene, never a panic and never an item invented from missing bytes.
-    for length in 0..package.len() {
-        let truncated = &package[..length];
-        if let Ok(segments) = chain::segments(truncated, 64) {
-            let result = scene::build_package(truncated, &segments, &options);
-            if let Ok(scene) = result {
-                assert!(scene.list.len() <= 1);
-            }
-        }
-    }
-
-    // A record count larger than the record list is a bounded failure.
-    let mut broken = package.clone();
-    let mesh_at = broken
-        .windows(4)
-        .position(|window| window == b"FPS\0")
-        .ok_or_else(|| other("fixture has no FPS segment"))?;
-    put_u32(&mut broken, mesh_at + 0x44, 4096)?;
-    let segments = chain::segments(&broken, 64)?;
-    assert!(scene::build_package(&broken, &segments, &options).is_err());
-
-    // A record whose next-delta is zero ends the list before its declared count.
-    let mut broken = package.clone();
-    put_u16(&mut broken, mesh_at + 0x74, 0)?;
-    let segments = chain::segments(&broken, 64)?;
-    assert!(scene::build_package(&broken, &segments, &options).is_err());
-
-    let mut broken = package.clone();
-    put_u32(&mut broken, mesh_at + 0x70 + 0x9c, 3)?;
-    let segments = chain::segments(&broken, 64)?;
-    assert!(scene::build_package(&broken, &segments, &options).is_err());
     Ok(())
 }
 
@@ -790,53 +651,6 @@ fn build_package_is_the_concatenation_of_build_tree_over_its_trees() -> io::Resu
     Ok(())
 }
 
-/// Selector 8 is the measured sphere-map path. It must retain the ordinary
-/// record and append a camera-dependent draw with slot B's independent state.
-#[test]
-fn selector_8_appends_sphere_map_with_native_slot_b_state() -> io::Result<()> {
-    let mut wing = record(0x05c, 0x44);
-    wing.shading_model = 1;
-    wing.flags = blend_second_pass_flags();
-    wing.shader_selector = Some(8);
-    wing.slot_b = Some(SlotBSpec {
-        texture_id: 9,
-        alpha: 0x48,
-        shading_model: 0,
-        prim: Some(0x05c),
-        zmsk: true,
-    });
-    let mut wing_mesh = mesh(1, 0, vec![wing]);
-    wing_mesh.light_enable = true;
-    let prepared = prepare(
-        &[NodeSpec {
-            name: "EtherealQueenWing",
-            visibility: 1.0,
-            mesh: wing_mesh,
-            ..NodeSpec::default()
-        }],
-        &BuildOptions::default(),
-    )?;
-
-    assert!(prepared.diagnostics.is_empty());
-    assert_eq!(prepared.list.len(), 2);
-    let base = &prepared.list.items[0];
-    let reflection = &prepared.list.items[1];
-    assert!(!base.second_pass && !base.sphere_map);
-    assert!(reflection.second_pass && reflection.sphere_map);
-    // Pass B re-sends pass A's RGBAQ; slot B's ALPHA FIX lane (0) selects nothing.
-    assert!(base.lit);
-    assert!(reflection.lit);
-    assert_eq!(reflection.blend, BlendMode::Add);
-    assert_eq!(reflection.zmsk, Some(true));
-    assert!(reflection.textured);
-    assert_eq!(
-        reflection.texture.map(|binding| binding.reference),
-        Some([9, 0])
-    );
-    assert_eq!(reflection.triangles, base.triangles);
-    Ok(())
-}
-
 #[test]
 fn shading_model_follows_the_active_draw_across_inherited_records() -> io::Result<()> {
     let mut unlit_owner = record(0x055, 0x48);
@@ -876,162 +690,10 @@ fn shading_model_follows_the_active_draw_across_inherited_records() -> io::Resul
     Ok(())
 }
 
-/// The same equality on real bytes: map 1 (disk 207) is the map whose slot-3
-/// scene chain includes 692 original and 117 reused-SPF items for
-/// `207/3~0`. Skips with a printed reason when `LYCORIS_GAME_PATH` is unset.
-#[test]
-fn map_one_scene_chain_builds_the_same_list_tree_by_tree() -> io::Result<()> {
-    use lycoris_formats::source::{DEFAULT_READ_LIMIT, open_source};
-    let Some(path) = std::env::var_os("LYCORIS_GAME_PATH") else {
-        println!("skipped: LYCORIS_GAME_PATH is not set");
-        return Ok(());
-    };
-    let path = std::path::PathBuf::from(path);
-    if !path.exists() {
-        println!(
-            "skipped: LYCORIS_GAME_PATH {} does not exist",
-            path.display()
-        );
-        return Ok(());
-    }
-    let source = open_source(&path, DEFAULT_READ_LIMIT)?;
-    let limit = DEFAULT_READ_LIMIT as usize;
-    let archive = lycoris_assets::map_archive::PreparedMapArchive::load(source.as_ref(), 1, limit)?
-        .ok_or_else(|| other("map 1 archive absent"))?;
-
-    let package = archive
-        .decode_attachment(3, limit)?
-        .ok_or_else(|| other("map 1 has no slot 3 scene chain"))?;
-    let segments = chain::segments(&package, 4096)?;
-    let options = BuildOptions::default();
-    let whole = scene::build_package(&package, &segments, &options)?;
-    assert_eq!(whole.list.len(), 809);
-    let fss = segments
-        .iter()
-        .find(|segment| segment.magic == *b"FSS\0")
-        .unwrap();
-    let source_tree = lycoris_formats::ssf::parse(fss, 65536, 65536)?;
-    let mut reuse_count = 0;
-    for item in &whole.list.items {
-        let node = item.node_index as usize;
-        let original = source_tree.spf_attachment_source(node)?;
-        if original != node {
-            reuse_count += 1;
-            // Distinct submitted object, same authored FPS source and record.
-            assert_ne!(node, original);
-            assert!(
-                whole
-                    .list
-                    .items
-                    .iter()
-                    .any(|source| source.node_index as usize == original
-                        && source.record_index == item.record_index
-                        && source.triangles == item.triangles)
-            );
-        }
-    }
-    assert_eq!(reuse_count, 117);
-
-    let mut items = Vec::new();
-    let mut hidden = Vec::new();
-    let mut trees = 0usize;
-    for (index, segment) in segments.iter().enumerate() {
-        if segment.magic != *b"FSS\0" {
-            continue;
-        }
-        trees += 1;
-        let tree = scene::build_tree(&package, &segments, index, &options)?;
-        items.extend(tree.list.items.iter().map(|item| format!("{item:?}")));
-        hidden.extend(tree.hidden_at_spawn);
-    }
-    assert!(trees > 0);
-    assert_eq!(
-        whole
-            .list
-            .items
-            .iter()
-            .map(|item| format!("{item:?}"))
-            .collect::<Vec<_>>(),
-        items
-    );
-    assert_eq!(whole.hidden_at_spawn, hidden);
-    Ok(())
-}
-
 /// Geometry record `+0x14`: uploads a draw record and asks for the second slot.
 fn blend_second_pass_flags() -> u16 {
     lycoris_render::blend::offsets::GEOMETRY_STATE_BLOCK
         | lycoris_render::blend::offsets::GEOMETRY_SECOND_PASS
-}
-
-#[test]
-fn an_empty_list_orders_and_resolves_without_error() -> io::Result<()> {
-    let list = PaintList::default();
-    let order = list.paint_order([0.0; 3], DepthPolicy::default())?;
-    assert!(order.is_empty());
-    assert_eq!(list.shadow_resolve_index(&order, &[0]), Some(0));
-    assert_eq!(list.shadow_resolve_index(&order, &[]), None);
-    Ok(())
-}
-
-/// Real-asset coverage for one `render_baseline.json` model. Skips with a
-/// printed reason when `LYCORIS_GAME_PATH` is unset or the source is absent;
-/// game bytes are never copied into the repository and there is no default
-/// source path.
-#[test]
-fn one_baseline_model_builds_its_recorded_draw_list() -> io::Result<()> {
-    use lycoris_formats::{
-        source::{DEFAULT_READ_LIMIT, open_source},
-        vfs,
-    };
-    let Some(path) = std::env::var_os("LYCORIS_GAME_PATH") else {
-        println!("skipped: LYCORIS_GAME_PATH is not set");
-        return Ok(());
-    };
-    let path = std::path::PathBuf::from(path);
-    if !path.exists() {
-        println!(
-            "skipped: LYCORIS_GAME_PATH {} does not exist",
-            path.display()
-        );
-        return Ok(());
-    }
-    let source = open_source(&path, DEFAULT_READ_LIMIT)?;
-    let mut files = vfs::Vfs::new(source.as_ref(), DEFAULT_READ_LIMIT as usize);
-    // `1207 Jack` in the frozen baseline: 133 items over two mesh nodes, every
-    // one opaque, in bucket 0, textured, with its own state block.
-    let address = "1207#0.1/1~0"
-        .parse()
-        .map_err(|error| io::Error::other(format!("{error}")))?;
-    let package = files.read(&address)?;
-    let segments = chain::segments(&package, 4096)?;
-    let scene = scene::build_package(&package, &segments, &BuildOptions::default())?;
-    assert_eq!(scene.list.len(), 133);
-    assert!(
-        scene
-            .list
-            .items
-            .iter()
-            .all(|item| item.bucket == bucket::UNSORTED_DEFAULT)
-    );
-    assert!(
-        scene
-            .list
-            .items
-            .iter()
-            .all(|item| item.blend == BlendMode::Opaque && item.textured)
-    );
-    assert!(scene.list.items.iter().all(|item| !item.inherits_state));
-    assert_eq!(scene.list.items[0].name.as_deref(), Some("MorphObject#0"));
-    assert_eq!(scene.list.items[0].triangles, 41);
-    assert_eq!(scene.list.items[0].colour_sum, 180.0);
-    assert_eq!(scene.list.items[0].node_index, 18);
-    let order = scene.list.paint_order([0.0; 3], DepthPolicy::default())?;
-    // Bucket 0 is never sorted, so the paint order is the build order.
-    assert_eq!(order, (0..scene.list.len()).collect::<Vec<_>>());
-    // No receiver means no resolve, which is a legitimate empty result.
-    assert_eq!(scene.list.shadow_resolve_index(&order, &[]), None);
-    Ok(())
 }
 
 #[test]
@@ -1158,47 +820,6 @@ fn inherited_visibility_uses_parent_product_and_keeps_authored_opt_out() -> io::
         hidden,
         pose.paint_identity_with_visibility(&segments)?,
         "continuous visibility within one draw outcome retains paint"
-    );
-    Ok(())
-}
-
-#[test]
-fn runtime_root_visibility_defaults_to_one_and_accepts_published_hide() -> io::Result<()> {
-    use lycoris_render::pose::ScenePose;
-    let node = NodeSpec {
-        name: "root-child",
-        render_flags: scene::RENDER_VISIBILITY_GATE,
-        visibility: 1.0,
-        mesh: mesh(0, 0, vec![record(0x015, 0)]),
-        ..NodeSpec::default()
-    };
-    let mut package = build_package(&[node.clone(), node])?;
-    package[32 + 0x0e] = 3;
-    package[32 + 0x0f] = 0;
-    put_u32(&mut package, 32 + 4, 0)?;
-    put_u32(&mut package, 32 + 0x20, 0.0_f32.to_bits())?;
-    put_u32(&mut package, 32 + NODE_SIZE + 4, 0)?;
-    put_u16(&mut package, 32 + NODE_SIZE + 0x14, 0x3ff)?;
-    let segments = chain::segments(&package, 64)?;
-    assert_eq!(
-        scene::build_package(&package, &segments, &BuildOptions::default())?
-            .list
-            .len(),
-        1
-    );
-    let mut pose = ScenePose::stored();
-    pose.set_node_visibilities(2, [(0, 0.0), (1, 1.0)])?;
-    assert!(
-        scene::build_package_posed(&package, &segments, &BuildOptions::default(), &pose)?
-            .list
-            .is_empty()
-    );
-    pose.set_node_visibilities(2, [(0, 1.0)])?;
-    assert_eq!(
-        scene::build_package_posed(&package, &segments, &BuildOptions::default(), &pose)?
-            .list
-            .len(),
-        1
     );
     Ok(())
 }

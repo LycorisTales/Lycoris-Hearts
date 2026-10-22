@@ -1,22 +1,4 @@
 use super::*;
-#[test]
-fn emitforce_001cc710_shares_fast_rng_and_exclusion_consumes_nothing() {
-    let wind = WorldWind {
-        node: 0,
-        magnitude: 2.,
-        randomness: 3.,
-        direction: [0., -1., 0.],
-        exclusion_mask: 4,
-    };
-    let mut random = ParticleRandom::new(13, 0);
-    let before = random.parts().0.seed();
-    assert_eq!(wind.force(4, &mut random), [0.; 3]);
-    assert_eq!(random.parts().0.seed(), before);
-    let mut reference = ParticleRandom::new(13, 0);
-    let expected = 2. + 3. * reference.unit();
-    assert_eq!(wind.force(0, &mut random), [0., -expected, 0.]);
-    assert_eq!(random.parts().0.seed(), reference.parts().0.seed());
-}
 
 #[test]
 fn create_tree_00252a54_force_owner_retires_independently_and_checkpoint_restores_it()

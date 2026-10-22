@@ -1198,7 +1198,3 @@ fn node_classes(scene: &[u8], limit: usize) -> io::Result<BTreeMap<(usize, u32),
     }
     Ok(classes)
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/map_workspace/tests.rs"]
-mod tests;

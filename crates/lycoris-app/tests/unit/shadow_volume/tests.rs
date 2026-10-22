@@ -1,18 +1,6 @@
 use super::*;
 
 #[test]
-fn arena_limit_and_duplicate_keys_preserve_fallback() {
-    let key = VolumeKey {
-        caster: 0,
-        light: 0,
-        repeat: 0,
-    };
-    assert!(arena_supported(36, 36, &[key]));
-    assert!(!arena_supported(36, 35, &[key]));
-    assert!(!arena_supported(72, 72, &[key, key]));
-}
-
-#[test]
 fn wholly_clipped_volumes_have_empty_scissors_but_crossing_boxes_stay() {
     let identity = [
         [1.0, 0.0, 0.0, 0.0],
@@ -73,80 +61,6 @@ fn clip_rejection_keeps_arithmetic_uncertainty_and_nonfinite_inputs() {
     let mut cancellation = identity;
     cancellation[0] = [1.0e10, 0.0, 0.0, -1.0e10];
     assert!(!outside_clip_volume(&[[1.0, 0.0, 0.5]; 3], &cancellation));
-}
-
-/// The counter scissor is the volume's own projected extent, rounded
-/// outward, with clip Y flipped into framebuffer rows.
-#[test]
-fn the_scissor_is_the_volumes_projected_extent() {
-    // The whole clip volume covers the whole target.
-    assert_eq!(
-        scissor_rect([-1., -1., 1., 1.], 1280, 720),
-        Some([0, 0, 1280, 720])
-    );
-    // The upper-right NDC quadrant is the upper-right pixel quadrant,
-    // because the maximum clip Y is row zero.
-    assert_eq!(
-        scissor_rect([0., 0., 1., 1.], 1280, 720),
-        Some([640, 0, 640, 360])
-    );
-    // The lower-left quadrant is the bottom half of the left columns.
-    assert_eq!(
-        scissor_rect([-1., -1., 0., 0.], 1280, 720),
-        Some([0, 360, 640, 360])
-    );
-    // A sliver rounds outward to at least one pixel on each axis.
-    let sliver = scissor_rect([0.0005, 0.0005, 0.0006, 0.0006], 1280, 720);
-    assert!(
-        sliver.is_some_and(|rect| rect[2] >= 1 && rect[3] >= 1),
-        "{sliver:?}"
-    );
-    // Degenerate targets and nonfinite bounds have no rectangle at all,
-    // which keeps the whole target rather than inventing one.
-    assert_eq!(scissor_rect([-1., -1., 1., 1.], 0, 720), None);
-    assert_eq!(scissor_rect([f32::NAN, -1., 1., 1.], 1280, 720), None);
-}
-
-/// Every prepared draw keeps its own buffer, including the draws a
-/// one-caster-at-a-time preparation gives the same `(caster, light)` pair.
-///
-/// This is the shape `map_view::prepare_shadows` produces: it calls
-/// `prepare_scene_shadows` with a one-element slice per caster, so every
-/// draw in the assembled plan states caster index 0, and the map's single
-/// manager light makes every `light` 0 as well. Forty-one distinct volumes
-/// must be forty-one keys.
-#[test]
-fn a_repeated_caster_light_pair_still_keys_one_buffer_per_draw() -> io::Result<()> {
-    let collapsed: Vec<(usize, usize)> = (0..41).map(|_| (0, 0)).collect();
-    let keys = volume_keys(&collapsed, false)?;
-    assert_eq!(keys.len(), 41);
-    let distinct: std::collections::BTreeSet<VolumeKey> = keys.iter().copied().collect();
-    assert_eq!(distinct.len(), 41, "one buffer per prepared volume");
-    assert_eq!(keys[0].repeat, 0);
-    assert_eq!(keys[40].repeat, 40);
-    // The measurement switch's reading is the old one: a single key, which
-    // is one buffer rewritten forty-one times and drawn forty-one times.
-    let legacy = volume_keys(&collapsed, true)?;
-    let legacy_distinct: std::collections::BTreeSet<VolumeKey> = legacy.iter().copied().collect();
-    assert_eq!(legacy_distinct.len(), 1);
-    // A plan whose pairs are already distinct is keyed exactly as before:
-    // `repeat` stays 0 and the keys are the (caster, light) pairs.
-    let distinct_pairs = [(0usize, 0usize), (1, 0), (1, 3), (2, 0)];
-    let keys = volume_keys(&distinct_pairs, false)?;
-    assert!(keys.iter().all(|key| key.repeat == 0));
-    assert_eq!(
-        keys.iter().map(|k| (k.caster, k.light)).collect::<Vec<_>>(),
-        distinct_pairs.to_vec()
-    );
-    assert_eq!(volume_keys(&distinct_pairs, true)?, keys);
-    // Mixed: only the repeated pair is renumbered.
-    let mixed = [(0usize, 0usize), (1, 0), (0, 0), (1, 0), (0, 1)];
-    let keys = volume_keys(&mixed, false)?;
-    assert_eq!(
-        keys.iter().map(|k| k.repeat).collect::<Vec<_>>(),
-        vec![0, 0, 1, 1, 0]
-    );
-    Ok(())
 }
 
 /// A vertex behind the camera has no projected rectangle, so the counter

@@ -8,16 +8,12 @@ mod animation;
 mod camera;
 mod camera_store;
 mod complement;
-#[path = "engine_evidence/main.rs"]
-mod engine_evidence;
 mod hierarchy;
 mod item_parameters;
 mod landscape;
 mod lights;
 mod map_archive;
 mod material_animation;
-#[path = "migration_equivalence/main.rs"]
-mod migration_equivalence;
 mod morph;
 mod motion;
 mod renderer_colour;

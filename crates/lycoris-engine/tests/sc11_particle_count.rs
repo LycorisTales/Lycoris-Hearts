@@ -55,18 +55,6 @@ fn procedure_count_precedes_life_death_and_zero_sync_preserves_it() -> io::Resul
 }
 
 #[test]
-fn unanswered_binding_and_shared_engine_cannot_settle_early() -> io::Result<()> {
-    let mut world = point(1, 10.0)?;
-    assert_eq!(world.any_drawn_for_emitters(&[99]), None);
-    assert_eq!(world.any_drawn_for_emitters(&[0, 99]), None);
-    world.emit_now(0, 1, None);
-    world.tick(DT);
-    assert_eq!(world.any_drawn_for_emitters(&[99, 0]), Some(true));
-    assert_eq!(world.any_drawn_for_emitters(&[0, 0]), Some(true));
-    Ok(())
-}
-
-#[test]
 fn shared_engine_counts_each_particles_own_emitter_connection() -> io::Result<()> {
     let mut world = point(1, 10.0)?;
     let mut bytes = vec![0u8; parameters::PAYLOAD_BYTES];

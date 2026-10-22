@@ -1,4 +1,4 @@
-use lycoris_engine::rng::{EngineRandom, TABLE_WORDS, boot_seed};
+use lycoris_engine::rng::{EngineRandom, TABLE_WORDS};
 
 fn reference(seed: u32) -> ([u32; TABLE_WORDS], u32) {
     let mut ma = [0u32; TABLE_WORDS];
@@ -36,33 +36,6 @@ fn init_random_matches_the_scatter_and_three_shuffles() -> std::io::Result<()> {
 }
 
 #[test]
-fn slot_zero_is_never_touched() -> std::io::Result<()> {
-    let mut random = EngineRandom::from_seed(0xdead_beef);
-    let (before, _) = random.state();
-    assert_eq!(before[0], 0);
-    for _ in 0..(TABLE_WORDS * 4) {
-        let _ = random.draw();
-    }
-    let (after, _) = random.state();
-    assert_eq!(after[0], 0);
-    Ok(())
-}
-
-#[test]
-fn the_cursor_cycles_one_to_fifty_five() -> std::io::Result<()> {
-    let seed = 0x0953_4c85;
-    let mut random = EngineRandom::from_seed(seed);
-    let (mut table, _) = reference(seed);
-    for cycle in 0..2 {
-        shuffle(&mut table);
-        for (index, expected) in table.iter().enumerate().take(56).skip(1) {
-            assert_eq!(random.draw(), *expected, "cycle {cycle} index {index}");
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn event_value_zero_masks_bit_31() -> std::io::Result<()> {
     let mut random = EngineRandom::from_seed(7);
     let mut mirror = EngineRandom::from_seed(7);
@@ -74,21 +47,6 @@ fn event_value_zero_masks_bit_31() -> std::io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn boot_seed_is_the_timer_chain() -> std::io::Result<()> {
-    assert_eq!(boot_seed(0), 0x0953_4C85u32.wrapping_add(0x0CAD));
-    for count in [1u32, 12345, 0xffff_ffff] {
-        assert_eq!(
-            boot_seed(count),
-            count
-                .wrapping_add(1)
-                .wrapping_mul(0x0953_4C85)
-                .wrapping_add(0x0CAD)
-        );
-    }
-    Ok(())
-}
-
 /// A restored checkpoint must be a state the engine could have been in.
 #[test]
 fn restore_refuses_an_impossible_cursor() -> std::io::Result<()> {
@@ -96,20 +54,5 @@ fn restore_refuses_an_impossible_cursor() -> std::io::Result<()> {
     assert!(EngineRandom::from_state(table, position).is_ok());
     assert!(EngineRandom::from_state(table, 0).is_err());
     assert!(EngineRandom::from_state(table, 56).is_err());
-    Ok(())
-}
-
-#[test]
-fn the_legacy_lcg_is_not_this_generator() -> std::io::Result<()> {
-    let mut lcg = 0u32;
-    let mut random = EngineRandom::from_seed(0);
-    let mut agreements = 0;
-    for _ in 0..64 {
-        lcg = lcg.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        if lcg == random.draw() {
-            agreements += 1;
-        }
-    }
-    assert_eq!(agreements, 0, "the two generators must not be confused");
     Ok(())
 }

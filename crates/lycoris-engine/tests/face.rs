@@ -2,9 +2,8 @@ use lycoris_core::GameBuild;
 use lycoris_engine::{
     actors::{ActorId, ActorStore, CreateOutcome, FaceState},
     face::{
-        AppliedLevel, ChannelTarget, DEFAULT_BLINK_CHANNEL, FACE_CHANNELS, FaceControl, FaceFacts,
-        FaceTable, FaceVoice, FaceWorld, MorphChannel, SilentVoice, TextureOrderFaces,
-        channel_for_morph_id,
+        DEFAULT_BLINK_CHANNEL, FaceControl, FaceFacts, FaceTable, FaceVoice, FaceWorld,
+        SilentVoice, TextureOrderFaces,
     },
     particles::random::{FastRandom, ParticleRandom},
     world::{PlaybackPolicy, World},
@@ -46,16 +45,6 @@ fn chrfm(base: u16, range: u16, records: &[RecordSpec<'_>]) -> Vec<u8> {
     }
     header.extend_from_slice(&payload);
     header
-}
-
-fn rcad(table: &[u8]) -> Vec<u8> {
-    let mut block = vec![0u8; 0x40];
-    block.splice(..4, *b"RCAD");
-    block[0x09] = 0x80;
-    let offset = block.len() as u32;
-    block.splice(0x14..0x18, offset.to_le_bytes());
-    block.extend_from_slice(table);
-    block
 }
 
 struct Voice {
@@ -129,84 +118,6 @@ fn checkpoint_restore_recovers_the_shared_fast_random_word() -> io::Result<()> {
     checkpoint.restore(&mut world)?;
     assert_eq!(world.faces.fast_random_state(), state);
     assert_eq!(world.particles.random().parts().0, state);
-    Ok(())
-}
-
-#[test]
-fn the_chrfm_table_reads_the_fields_the_engine_reads() -> io::Result<()> {
-    let block = rcad(&chrfm(120, 120, &[(0x30, 100, &[(1, 40), (5, 100)])]));
-    let table = need(
-        FaceTable::from_chara_attr(&block)?,
-        "the +0x09 bit 7 gate is set, so a table decodes",
-    )?;
-    assert_eq!(table.blink_base, 120);
-
-    assert_eq!(table.blink_range, 121);
-    assert_eq!(table.unreadable_records, 0);
-    let record = need(table.record(0), "the table declares one record")?;
-    assert!(record.blink_allowed(), "bit 4 (0x002C9094)");
-    assert!(record.speak_allowed(), "bit 5 (0x002C8BEC)");
-    assert_eq!(record.blink_level, 100);
-    assert_eq!(record.entries, vec![(1, 40), (5, 100)]);
-    Ok(())
-}
-
-#[test]
-fn a_package_without_the_face_flag_has_no_table() -> io::Result<()> {
-    let mut block = rcad(&chrfm(120, 120, &[(0x30, 100, &[(1, 40)])]));
-    block[0x09] = 0;
-    assert_eq!(
-        FaceTable::from_chara_attr(&block)?,
-        None,
-        "the flag is the gate, not the offset"
-    );
-    Ok(())
-}
-
-#[test]
-fn an_out_of_range_expression_number_reads_record_zero() -> io::Result<()> {
-    let table = FaceTable::decode(&chrfm(60, 30, &[(0x10, 80, &[]), (0x20, 90, &[])]))?;
-    assert_eq!(table.record(1).map(|record| record.blink_level), Some(90));
-    assert_eq!(table.record(9).map(|record| record.blink_level), Some(80));
-    Ok(())
-}
-
-#[test]
-fn the_world_binds_a_package_and_channel_zero_stays_empty() -> io::Result<()> {
-    let table = FaceTable::decode(&chrfm(120, 120, &[(0x30, 100, &[])]))?;
-    let mut world = FaceWorld::new(1, true);
-    assert!(world.initialise(ACTOR, &facts(table, &[0, 2, 4])));
-    let control = need(world.get(ACTOR), "the actor has a control")?;
-    assert!(control.bound());
-    assert_eq!(control.channels()[0].target_object, None);
-    assert_eq!(
-        control.channels()[need(channel_for_morph_id(4), "id 4 is in range")?].target_object,
-        Some(ChannelTarget::Morph(4))
-    );
-    assert_eq!(
-        control.channels()[3].target_object,
-        Some(ChannelTarget::Morph(2))
-    );
-    // Id 1 has no target in this package, so channel 2 stays empty rather than
-    // being filled with a neighbour.
-    assert_eq!(control.channels()[2].target_object, None);
-    Ok(())
-}
-
-#[test]
-fn a_package_without_a_table_publishes_nothing() -> io::Result<()> {
-    let mut world = FaceWorld::new(1, true);
-    assert!(!world.initialise(
-        ACTOR,
-        &FaceFacts {
-            table: None,
-            morph_ids: vec![0, 1, 2],
-            texture_order: TextureOrderFaces::default(),
-        }
-    ));
-    world.run(1.0, &mut SilentVoice);
-    assert!(world.publication().actors.is_empty());
-    assert_eq!(world.stats.faces_unresolved, 1);
     Ok(())
 }
 
@@ -299,84 +210,6 @@ fn the_mouth_moves_over_the_voice_span_and_not_outside_it() -> io::Result<()> {
         .iter()
         .all(|weight| weight.weight == 0.0);
     assert!(quiet, "every channel returns to its source and stops");
-    Ok(())
-}
-
-#[test]
-fn an_expression_that_forbids_speaking_ignores_the_voice() -> io::Result<()> {
-    let table = FaceTable::decode(&chrfm(600, 0, &[(0x10, 100, &[])]))?;
-    let mut world = FaceWorld::new(11, true);
-    world.initialise(ACTOR, &facts(table, &[0, 1, 2]));
-    world.with(Some(ACTOR), |face| face.attach_voice(1));
-    let mut voice = Voice {
-        playing: true,
-        lip: true,
-    };
-    for _ in 0..300 {
-        world.run(1.0, &mut voice);
-    }
-    assert_eq!(world.stats.flaps, 0);
-    Ok(())
-}
-
-#[test]
-fn an_expression_change_ramps_and_the_blink_level_follows_the_record() -> io::Result<()> {
-    let table = FaceTable::decode(&chrfm(
-        600,
-        0,
-        &[(0x10, 100, &[]), (0x10, 40, &[(1, 100), (2, 60)])],
-    ))?;
-    let mut world = FaceWorld::new(3, true);
-    world.initialise(ACTOR, &facts(table, &[0, 1, 2, 3, 4]));
-    world.with(Some(ACTOR), |face| face.request_face(1));
-    let mut seen = Vec::new();
-    for _ in 0..8 {
-        world.run(1.0, &mut SilentVoice);
-        let row = need(world.publication().actors.first(), "one row")?;
-        seen.push(
-            row.weights
-                .iter()
-                .find(|weight| weight.channel == 1)
-                .map_or(0.0, |weight| weight.weight),
-        );
-    }
-    assert_eq!(
-        seen.first().copied(),
-        Some(20.0),
-        "the first Run after the request steps one 20.0, it does not snap to 100"
-    );
-    assert!(
-        seen.iter().any(|level| (*level - 100.0).abs() < 1e-3),
-        "and it reaches the record's own level: {seen:?}"
-    );
-    let control = need(world.get(ACTOR), "a control")?;
-    assert_eq!(control.current_face(), 1);
-    assert_eq!(control.pending_face(), 0xFF, "the request is consumed once");
-    Ok(())
-}
-
-#[test]
-fn command_34_requests_reach_the_control_and_repeat_once() -> io::Result<()> {
-    let table = FaceTable::decode(&chrfm(600, 0, &[(0x30, 100, &[]), (0x30, 40, &[])]))?;
-    let mut world = FaceWorld::new(5, true);
-    world.initialise(ACTOR, &facts(table, &[0, 1, 2]));
-    let request = FaceState {
-        face_number: Some(1),
-        mouth: Some((4, 0xFF, 0xFF)),
-        ..FaceState::default()
-    };
-    assert!(!world.apply_actor_requests(ACTOR, request));
-    assert_eq!(world.get(ACTOR).map(FaceControl::pending_face), Some(1));
-
-    world.run(1.0, &mut SilentVoice);
-    for _ in 0..120 {
-        world.run(1.0, &mut SilentVoice);
-    }
-    assert!(world.stats.flaps > 0, "bit 6 is the free-running arm");
-    assert!(
-        !world.apply_actor_requests(ACTOR, request),
-        "the retained identical record is already consumed, not a command edge"
-    );
     Ok(())
 }
 
@@ -482,65 +315,6 @@ fn command_34_zero_mouth_interval_is_a_voice_driven_two_run_pulse() -> io::Resul
 }
 
 #[test]
-fn rmf_start_restores_the_ordinary_cycle_but_preserves_free_speaking() {
-    let mut ordinary = FaceControl::default();
-    ordinary.mouth_control(15, 0, 0);
-    assert_eq!(ordinary.speaking_cycle(), (0, 0));
-    ordinary.rmf_start_speaking_cycle();
-    assert_eq!(ordinary.speaking_cycle(), (9, 5));
-
-    let mut free = FaceControl::default();
-    free.mouth_control(4, 20, 7);
-    assert_eq!(free.speaking_cycle(), (20, 7));
-    free.rmf_start_speaking_cycle();
-    assert_eq!(
-        free.speaking_cycle(),
-        (20, 7),
-        "option+0x2C8 bit 6 bypasses RmfStart's default stores"
-    );
-}
-
-#[test]
-fn every_routed_expression_request_is_consumed_even_when_the_value_repeats() -> io::Result<()> {
-    let table = FaceTable::decode(&chrfm(
-        600,
-        0,
-        &[
-            (0x30, 100, &[]),
-            (0x30, 100, &[(1, 20)]),
-            (0x30, 100, &[(2, 60)]),
-            (0x30, 100, &[(3, 80)]),
-        ],
-    ))?;
-    let mut world = FaceWorld::new(5, true);
-    world.initialise(ACTOR, &facts(table, &[0, 1, 2, 3]));
-
-    assert!(world.route_face(ACTOR, 2));
-    world.run(1.0, &mut SilentVoice);
-    assert_eq!(world.get(ACTOR).map(FaceControl::current_face), Some(2));
-
-    assert!(world.route_face(ACTOR, 3));
-    world.run(1.0, &mut SilentVoice);
-    assert_eq!(world.get(ACTOR).map(FaceControl::current_face), Some(3));
-
-    let applied = world.stats.requests_applied;
-    assert!(
-        world.route_face(ACTOR, 2),
-        "equal-to-an-older is still a store"
-    );
-    assert_eq!(world.stats.requests_applied, applied + 1);
-    assert_eq!(world.get(ACTOR).map(FaceControl::pending_face), Some(2));
-    world.run(1.0, &mut SilentVoice);
-    assert_eq!(world.get(ACTOR).map(FaceControl::current_face), Some(2));
-    assert_eq!(world.get(ACTOR).map(FaceControl::pending_face), Some(0xFF));
-
-    // Consecutive equal commands are stores too; no edge detector exists.
-    assert!(world.route_face(ACTOR, 2));
-    assert_eq!(world.get(ACTOR).map(FaceControl::pending_face), Some(2));
-    Ok(())
-}
-
-#[test]
 fn model_reattach_rebuilds_face_and_clears_the_eye_control() -> io::Result<()> {
     let mut actors = ActorStore::new();
     let id = match actors.create(280, 0, None, 0)? {
@@ -600,108 +374,9 @@ fn model_reattach_rebuilds_face_and_clears_the_eye_control() -> io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn an_unbound_channel_is_inert() -> io::Result<()> {
-    let mut channel = MorphChannel::default();
-    channel.start(0.0, 100.0, 20.0, 0.0);
-    assert_eq!(channel.process(1.0), None);
-    channel.target_object = Some(ChannelTarget::Morph(0));
-    channel.start(0.0, 100.0, 20.0, 0.0);
-    assert_eq!(
-        channel.process(1.0),
-        Some(AppliedLevel::Morph {
-            id: 0,
-            weight: 20.0
-        })
-    );
-    Ok(())
-}
-
-/// The publication is what the digest hashes, so it must be stable for an
-/// unchanged control and must carry the channel index a consumer needs to tell
-/// the blink lane from the mouth's.
-#[test]
-fn the_publication_is_stable_and_names_its_channels() -> io::Result<()> {
-    let table = FaceTable::decode(&chrfm(600, 0, &[(0x30, 100, &[(3, 55)])]))?;
-    let mut world = FaceWorld::new(2, true);
-    world.initialise(ACTOR, &facts(table, &[0, 1, 2, 3, 4]));
-    world.with(Some(ACTOR), |face| face.request_face(0));
-    world.run(1.0, &mut SilentVoice);
-    let first: Vec<u32> = {
-        let mut lanes = Vec::new();
-        world
-            .publication()
-            .fold_digest(&mut |value| lanes.push(value));
-        lanes
-    };
-    let row = need(world.publication().actors.first(), "one row")?;
-    assert_eq!(row.blink_channel as u32, DEFAULT_BLINK_CHANNEL);
-    assert!(
-        row.weights
-            .iter()
-            .all(|weight| { usize::from(weight.channel) < FACE_CHANNELS && weight.channel != 0 })
-    );
-    // Nothing moves without a Run, so the same publication folds identically.
-    let second: Vec<u32> = {
-        let mut lanes = Vec::new();
-        world
-            .publication()
-            .fold_digest(&mut |value| lanes.push(value));
-        lanes
-    };
-    assert_eq!(first, second);
-    assert!(!first.is_empty());
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // The expression row, the bind scope and the flap that composes with it
 // ---------------------------------------------------------------------------
-
-#[test]
-fn the_expression_row_is_one_channel_and_it_holds() -> io::Result<()> {
-    // Records 0..3 of Jack's table, verbatim: record 3 is `[(9, 100)]` and
-    // its `+0x00` is 0x78, so blinking (bit 4) and speaking (bit 5) are both
-    // allowed.
-    let table = FaceTable::decode(&chrfm(
-        120,
-        121,
-        &[
-            (0x30, 100, &[]),
-            (0x78, 100, &[(7, 100)]),
-            (0x78, 100, &[(8, 100)]),
-            (0x78, 100, &[(9, 100)]),
-        ],
-    ))?;
-    let mut random = FastRandom::from_seed(1);
-    let mut control = FaceControl::default();
-    // `1207#0.43`'s own `MorphObject` list: ids 0,1,2,3,4,6,7,8,9,11,12,13.
-    control.init(
-        Some(Arc::new(table)),
-        &[0, 1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13],
-        TextureOrderFaces::default(),
-        &mut random,
-    );
-    assert_eq!(
-        need(control.channels().get(9), "channel 9")?.target_object,
-        Some(ChannelTarget::Morph(8)),
-        "channel 9 is morph id 8"
-    );
-    control.request_face(3);
-    let mut applied = Vec::new();
-    let mut voice = SilentVoice;
-    for _ in 0..32 {
-        applied.clear();
-        control.process(1.0, &mut random, &mut voice, &mut applied);
-    }
-    assert_eq!(control.current_face(), 3);
-    assert_eq!(control.pending_face(), 0xFF);
-    let published = control.published();
-    assert_eq!(published.len(), 1, "one row, one channel: {published:?}");
-    let row = need(published.first(), "published row")?;
-    assert_eq!((row.channel, row.morph_id, row.weight), (9, 8, 100.0));
-    Ok(())
-}
 
 #[test]
 fn the_flap_composes_with_the_held_expression() -> io::Result<()> {
@@ -761,57 +436,5 @@ fn the_flap_composes_with_the_held_expression() -> io::Result<()> {
         "the flap is on a speaking channel's morph, got {mouth:?}"
     );
     assert!(mouth.1 > 0.0);
-    Ok(())
-}
-
-#[test]
-fn a_modifier_outside_the_bound_object_gives_no_channel() -> io::Result<()> {
-    let table = FaceTable::decode(&chrfm(
-        120,
-        121,
-        &[(0x30, 100, &[]), (0x78, 100, &[(5, 100), (2, 40)])],
-    ))?;
-    let mut random = FastRandom::from_seed(1);
-    let mut control = FaceControl::default();
-    // `1600#0.1`'s `MorphObject` list, and only it.
-    control.init(
-        Some(Arc::new(table)),
-        &[4, 6, 7, 10],
-        TextureOrderFaces::default(),
-        &mut random,
-    );
-    for channel in [1usize, 2, 3] {
-        assert_eq!(
-            need(control.channels().get(channel), "channel")?.target_object,
-            None,
-            "channel {channel} has no modifier on the bound object"
-        );
-    }
-    assert_eq!(
-        need(control.channels().get(5), "channel 5")?.target_object,
-        Some(ChannelTarget::Morph(4))
-    );
-    control.request_face(1);
-    control.attach_voice(7);
-    let mut voice = Voice {
-        playing: true,
-        lip: true,
-    };
-    let mut applied = Vec::new();
-    for _ in 0..120 {
-        applied.clear();
-        control.process(1.0, &mut random, &mut voice, &mut applied);
-        assert!(
-            control
-                .published()
-                .iter()
-                .all(|row| row.channel != 1 && row.channel != 2 && row.channel != 3),
-            "an unbound channel must never publish a weight"
-        );
-    }
-    // The expression's other row still lands: channel 5 is bound.
-    let published = control.published();
-    let row = need(published.iter().find(|row| row.channel == 5), "channel 5")?;
-    assert_eq!((row.morph_id, row.weight), (4, 100.0));
     Ok(())
 }

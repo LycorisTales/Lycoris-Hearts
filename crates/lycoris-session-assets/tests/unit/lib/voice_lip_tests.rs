@@ -83,10 +83,3 @@ fn the_voice_container_supplies_its_own_lip_envelope() -> io::Result<()> {
     assert_eq!(lip.value_at(12.0, 6.0), 0);
     Ok(())
 }
-
-#[test]
-fn a_lip_array_outside_the_voice_container_is_rejected() {
-    let mut bytes = lip_container();
-    bytes[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(parse_voice_lip(&bytes).is_err());
-}

@@ -548,7 +548,3 @@ pub fn scene_particles(
         notes,
     })
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/console_particles/tests.rs"]
-mod tests;

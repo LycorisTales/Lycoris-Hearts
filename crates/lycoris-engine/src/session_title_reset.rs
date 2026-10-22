@@ -1,4 +1,4 @@
-//! Same-MainLoop continuation of USA ResetParameter(reason1).
+//! Same-MainLoop continuation of ResetParameter(reason1) (USA and Japan).
 //! Immutable sources warm while the host runs the native Enix-logo route.
 //! OpeningTitleInit383800 admits script256 at the next recorded real Run;
 //! it never republishes an initial picture or replaces the running clocks.
@@ -19,17 +19,18 @@ impl PlaybackSession {
     /// Prepare title resources without changing the completed World or Tick.
     /// The app's logo/fade owner can wait for this genuine source admission.
     pub fn prepare_native_title_after_reset(&mut self) -> io::Result<()> {
+        self.resolve_deferred_digest();
         let receipt = self.world.native_title_reset().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "there is no unconsumed native title reset",
             )
         })?;
-        if self.world.build != GameBuild::Usa || !receipt.continues_through_logo() {
+        if !receipt.continues_through_logo() {
             return Err(crate::accuracy::UnsupportedBehavior::new(
                 "SC03",
                 format!(
-                    "native title continuation covers USA Reset1's Enix-logo route; reason {} with game-mode tag {} is CTitle's MemoryCardLoadField route",
+                    "native title continuation covers Reset1's Enix-logo route; reason {} with game-mode tag {} is CTitle's MemoryCardLoadField route",
                     receipt.reason, receipt.game_mode_tag
                 ),
                 self.tick().0,
@@ -79,6 +80,7 @@ impl PlaybackSession {
     /// Host-observed save availability is admitted with OpeningTitleInit.
     /// This latch is journaled at the following Run for seek/portable replay.
     pub fn start_native_title_after_reset(&mut self, save_available: bool) -> io::Result<()> {
+        self.resolve_deferred_digest();
         if self.pending_title_after_reset.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

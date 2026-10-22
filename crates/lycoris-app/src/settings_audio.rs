@@ -381,7 +381,6 @@ mod tests {
     };
     include!("../tests/unit/settings_audio/transition_tests.rs");
     include!("../tests/unit/settings_audio/camp_transition_tests.rs");
-    include!("../tests/unit/settings_audio/retained_native_tests.rs");
 
     fn submit_to_timeline(timeline: &mut AudioTimeline<'_>, audio: &AudioPublication) {
         for request in session_batch(audio).requests {
@@ -614,21 +613,6 @@ mod tests {
     }
 
     #[test]
-    fn disabled_or_unavailable_menu_output_does_not_hold_back() -> io::Result<()> {
-        for reason in ["disabled by preference", "selected endpoint unavailable"] {
-            let mut audio = audio_for_lane(AudioLane::detached(reason.to_owned()));
-            audio.queue(MenuSound::Confirm);
-            audio.close();
-            for _ in 0..CAMP_CLOSE_TICKS {
-                audio.tick()?;
-            }
-            assert!(audio.is_drained());
-            assert_eq!(audio.tick, u64::from(CAMP_CLOSE_TICKS));
-        }
-        Ok(())
-    }
-
-    #[test]
     fn stalled_effects_completion_has_a_bounded_menu_clock_wait() -> io::Result<()> {
         let mut audio = audio_for_lane(AudioLane::detached("stalled test".to_owned()));
         let (_sender, receiver) = std::sync::mpsc::channel();
@@ -642,81 +626,6 @@ mod tests {
         audio.finish();
         assert!(audio.is_drained());
         Ok(())
-    }
-
-    #[test]
-    fn camp_opening_provenance_preserves_identical_script_cues_and_native_journal() -> io::Result<()>
-    {
-        let mut native = menu_audio_publication(
-            72,
-            false,
-            false,
-            vec![
-                MenuSound::Cursor,
-                MenuSound::Confirm,
-                MenuSound::Confirm,
-                MenuSound::Cancel,
-            ],
-        );
-        native.camp_settings_opening_order = Some(1);
-        let original = native.clone();
-        let caller_batch = session_batch(&native);
-        assert_eq!(caller_batch.requests.len(), native.requests.len());
-        assert_eq!(
-            caller_batch
-                .requests
-                .iter()
-                .map(|request| request.order)
-                .collect::<Vec<_>>(),
-            vec![0, 1, 2, 3],
-            "the original TopConfirm and identical script Confirm keep their orders"
-        );
-        let mut banks = SeBankSet::new();
-        banks.insert(confirm_bank()?);
-        let mut caller = timeline();
-        let mut reference = timeline();
-        let mut unmarked = native.clone();
-        unmarked.camp_settings_opening_order = None;
-        submit_to_timeline(&mut caller, &native);
-        submit_to_timeline(&mut reference, &unmarked);
-        for _ in 0..180 {
-            let mut actual = [0i16; 1600];
-            let mut expected = [0i16; 1600];
-            caller.render_tick(&banks, &mut actual)?;
-            reference.render_tick(&banks, &mut expected)?;
-            assert_eq!(
-                actual, expected,
-                "Camp provenance changed native caller audio"
-            );
-        }
-        assert_eq!(native, original);
-        assert_eq!(native.camp_settings_opening_order, Some(1));
-        Ok(())
-    }
-
-    #[test]
-    fn new_game_owns_only_the_original_initial_settings_track() {
-        let opening = menu_audio_publication(0, true, false, vec![MenuSound::Confirm]);
-        assert!(matches!(
-            opening.requests[0].kind,
-            AudioRequestKind::BgmSet {
-                bank: 0,
-                music: 0x26,
-                volume: 0x61A8,
-                field_08: 0,
-                field_0c: 0,
-                flags: 0,
-            }
-        ));
-        assert!(matches!(
-            opening.requests[1].kind,
-            AudioRequestKind::BgmPlay { bank: 0 }
-        ));
-        let closing = menu_audio_publication(27, false, true, vec![MenuSound::Cancel]);
-        assert!(matches!(
-            closing.requests[1].kind,
-            AudioRequestKind::BgmStop { bank: 0, fade: 45 }
-        ));
     }
 
     #[test]

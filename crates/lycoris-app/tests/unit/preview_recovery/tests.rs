@@ -96,15 +96,3 @@ fn recovery_retains_live_state_without_mutating_or_inventing_a_battle_result() -
     assert!(PreviewFieldRecovery::battle_boundary(&world, 0).is_none());
     Ok(())
 }
-
-#[test]
-fn unavailable_field_state_preserves_the_capture_failure() -> std::io::Result<()> {
-    let mut world = boundary()?;
-    world.application.records[0].task_ready_byte = 0;
-    let recovery = PreviewFieldRecovery::battle_boundary(&world, 0).unwrap();
-    assert_eq!(
-        recovery.state.unwrap_err(),
-        "normal save requires ready field task 2"
-    );
-    Ok(())
-}

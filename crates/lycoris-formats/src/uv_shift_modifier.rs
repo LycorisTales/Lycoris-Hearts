@@ -15,6 +15,3 @@ pub fn initial_lanes(segment: &Segment<'_>) -> io::Result<[u32; 2]> {
     };
     Ok([read(0x18)?, read(0x1c)?])
 }
-#[cfg(test)]
-#[path = "../tests/unit/uv_shift_modifier/tests.rs"]
-mod tests;

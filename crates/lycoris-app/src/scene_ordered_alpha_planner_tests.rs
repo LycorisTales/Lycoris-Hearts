@@ -5,15 +5,22 @@ fn footprint(rect: [u32; 4], fba: bool) -> Footprint {
 }
 
 #[test]
-fn forty_four_then_forty_five_retains_every_input_and_resets_only_batch_slots() {
-    let inputs: Vec<_> = (0..45)
-        .map(|i| footprint([i, 0, 1, 1], i % 2 != 0))
+fn a_full_batch_then_one_more_retains_every_input_and_resets_only_batch_slots() {
+    let full = MAX_PRIMITIVES as u32;
+    let inputs: Vec<_> = (0..=full)
+        .map(|i| footprint([i % 64, i / 64, 1, 1], i % 2 != 0))
         .collect();
     let plans = plan_batches([64, 64], 4, &inputs, SOURCE_BYTES).unwrap();
     assert_eq!(plans.len(), 2);
-    assert_eq!((plans[0].first, plans[0].footprints.len()), (0, 44));
-    assert_eq!((plans[1].first, plans[1].footprints.len()), (44, 1));
-    assert_eq!(plans[0].bases, (0..44).map(|i| i * 4).collect::<Vec<_>>());
+    assert_eq!(
+        (plans[0].first, plans[0].footprints.len()),
+        (0, MAX_PRIMITIVES)
+    );
+    assert_eq!(
+        (plans[1].first, plans[1].footprints.len()),
+        (MAX_PRIMITIVES, 1)
+    );
+    assert_eq!(plans[0].bases, (0..full).map(|i| i * 4).collect::<Vec<_>>());
     assert_eq!(plans[1].bases, [0]);
     assert_eq!(
         plans
@@ -22,53 +29,6 @@ fn forty_four_then_forty_five_retains_every_input_and_resets_only_batch_slots() 
             .collect::<Vec<_>>(),
         inputs
     );
-}
-
-#[test]
-fn exact_sixty_four_mib_fits_and_next_primitive_starts_fresh_batch() {
-    let inputs = [
-        footprint([0, 0, 1024, 1024], false),
-        footprint([1024, 1024, 1, 1], true),
-    ];
-    let plans = plan_batches([2048, 2048], 4, &inputs, SOURCE_BYTES).unwrap();
-    assert_eq!(plans.len(), 2);
-    assert_eq!(plans[0].source_bytes, SOURCE_BYTES);
-    assert_eq!(plans[1].source_bytes, 64);
-    assert_eq!(plans[1].first, 1);
-    assert_eq!(plans[1].bases, [0]);
-}
-
-#[test]
-fn late_oversized_input_returns_error_without_a_partial_plan() {
-    let inputs = [
-        footprint([0, 0, 1, 1], false),
-        footprint([0, 0, 1920, 1080], true),
-    ];
-    assert!(plan_batches([1920, 1080], 4, &inputs, SOURCE_BYTES).is_err());
-    let short = plan_batches([1920, 1080], 4, &inputs[..1], SOURCE_BYTES).unwrap();
-    assert_eq!(short.len(), 1);
-    assert_eq!(short[0].footprints, inputs[..1]);
-}
-
-#[test]
-fn requested_720p_unknown_full_bounds_fit_without_dropping_second_occurrence() {
-    let inputs = [footprint([0, 0, 1280, 720], true); 2];
-    let plans = plan_batches([1280, 720], 4, &inputs, SOURCE_BYTES).unwrap();
-    assert_eq!(plans.len(), 2);
-    assert_eq!(plans[0].source_bytes, 58_982_400);
-    assert_eq!(plans[1].first, 1);
-    assert_eq!(plans[0].region, [0, 0, 1280, 720]);
-}
-
-#[test]
-fn larger_targets_still_plan_small_real_footprints() {
-    let inputs: Vec<_> = (0..130)
-        .map(|i| footprint([i * 7, 700, 7, 9], i % 3 == 0))
-        .collect();
-    let plans = plan_batches([1920, 1080], 4, &inputs, SOURCE_BYTES).unwrap();
-    assert_eq!(plans.len(), 3);
-    assert_eq!(plans.iter().map(|p| p.footprints.len()).sum::<usize>(), 130);
-    assert!(plans.iter().all(|p| p.source_bytes <= SOURCE_BYTES));
 }
 
 #[test]

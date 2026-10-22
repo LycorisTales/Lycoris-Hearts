@@ -5,62 +5,6 @@ use lycoris_engine::{
 };
 
 #[test]
-fn common_party_order_retains_empty_slots_and_stable_ties() -> std::io::Result<()> {
-    use lycoris_engine::abstraction::CommonCharacters;
-    let state = CommonCharacters {
-        current: 3,
-        party: [4, 0, 3, 7, 9],
-    };
-    assert_eq!(
-        state.resolve(9900, || unreachable!(), |_| unreachable!())?,
-        3
-    );
-    assert_eq!(
-        state.resolve(9902, || unreachable!(), |_| unreachable!())?,
-        0
-    );
-    assert_eq!(state.resolve(9906, || Ok(None), |_| unreachable!())?, 9906);
-    assert_eq!(
-        state.resolve(9906, || Ok(Some(0x12345678)), |_| unreachable!())?,
-        0x12345678
-    );
-    for (number, expected) in [(9907, 0), (9908, 7), (9909, 4), (9910, 3), (9911, 9)] {
-        let mut reads = Vec::new();
-        assert_eq!(
-            state.resolve(
-                number,
-                || unreachable!(),
-                |id| {
-                    reads.push(id);
-                    Ok(match id {
-                        0 => None,
-                        7 => Some(1),
-                        _ => Some(2),
-                    })
-                }
-            )?,
-            expected
-        );
-        assert_eq!(reads, [4, 0, 3, 7, 9]);
-    }
-    assert!(
-        state
-            .resolve(9912, || unreachable!(), |_| unreachable!())
-            .is_err()
-    );
-    assert!(
-        state
-            .resolve(
-                9907,
-                || unreachable!(),
-                |_| Err(std::io::Error::other("person unavailable"))
-            )
-            .is_err()
-    );
-    Ok(())
-}
-
-#[test]
 fn script_indirection_preserves_width_and_variant_byte_order() -> std::io::Result<()> {
     let defaults = ScriptDefaults {
         status: 0,

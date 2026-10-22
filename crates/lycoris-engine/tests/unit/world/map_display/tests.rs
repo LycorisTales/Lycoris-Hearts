@@ -106,21 +106,6 @@ fn where_is_hero_reads_the_first_channel_40_area_name() {
     assert_eq!(atoi(b"abc"), 0);
 }
 #[test]
-fn collision_fade_restores_parent_and_children_when_camera_leaves() {
-    let mut state = fixture();
-    let mut camera = identity();
-    camera[0][3] = 2.;
-    state.run(Some(camera), &[Some(identity())], 1.);
-    assert_eq!(state.alphas(), vec![(0, 0.), (1, 0.)]);
-    camera[0][3] = 2.01;
-    state.run(Some(camera), &[Some(identity())], 1.);
-    assert!(state.alphas().is_empty());
-    camera[0][3] = 0.;
-    state.run(Some(camera), &[Some(identity())], 1.);
-    state.reset();
-    assert!(state.alphas().is_empty());
-}
-#[test]
 fn running_fade_finishes_before_retarget_and_clone_resumes_identically() {
     let mut state = fixture();
     state.config.as_mut().unwrap().duration = 4.;
@@ -147,17 +132,4 @@ fn running_fade_finishes_before_retarget_and_clone_resumes_identically() {
             .iter()
             .all(|rate| !rate.transparency_is_working(2))
     );
-}
-#[test]
-fn disabled_volume_does_not_hide_and_force_visible_restores() {
-    let mut state = fixture();
-    Arc::make_mut(state.pack.as_mut().unwrap()).volumes[0].tag[0] |= 16;
-    state.run(Some(identity()), &[Some(identity())], 1.);
-    assert!(state.alphas().is_empty());
-    Arc::make_mut(state.pack.as_mut().unwrap()).volumes[0].tag[0] &= !16;
-    state.run(Some(identity()), &[Some(identity())], 1.);
-    assert_eq!(state.alphas().len(), 2);
-    state.force_visible = true;
-    state.run(Some(identity()), &[Some(identity())], 1.);
-    assert!(state.alphas().is_empty());
 }

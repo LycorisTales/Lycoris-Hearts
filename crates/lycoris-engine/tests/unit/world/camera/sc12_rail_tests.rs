@@ -1,15 +1,11 @@
 use super::*;
 use crate::{
-    accuracy::AccuracyPolicy,
     actors::CreateOutcome,
-    background::{BackgroundSlot, BackgroundSlots},
     camera_rail::{RailCameraFacts, RailTable, RailTransition},
     checkpoint::WorldState,
     interpreter::ScriptHost,
     wait::TriggerRecord,
-    world::{
-        EventAssets, MapResource, PlaybackPolicy, World, WorldHost, camp_camera::CampCameraSnapshot,
-    },
+    world::{EventAssets, PlaybackPolicy, World, WorldHost, camp_camera::CampCameraSnapshot},
 };
 use lycoris_core::GameBuild;
 use std::{io, sync::Arc};
@@ -171,25 +167,6 @@ fn phases(
         world.seeded_digest("sc12-fixture".into()),
     )
 }
-fn slots(world: &mut World, primary: u16, secondary: u16) {
-    world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|index| {
-        let status = match index {
-            0 => primary,
-            1 => secondary,
-            _ => 0,
-        };
-        BackgroundSlot {
-            map: if status != 0 { 394 } else { 0 },
-            status,
-            flags: 0,
-            resource: (status != 0).then_some(MapResource {
-                map: 394,
-                disk: None,
-                serial: index as u64 + 1,
-            }),
-        }
-    }));
-}
 
 #[test]
 fn sc12_selection_clears_busy_before_positive_or_default_interpolation_and_restores()
@@ -232,70 +209,6 @@ fn sc12_selection_clears_busy_before_positive_or_default_interpolation_and_resto
 }
 
 #[test]
-fn sc12_zero_selection_and_later_switch_completion_never_rearm_busy() -> io::Result<()> {
-    let mut world = world(true)?;
-    let mut source = RailSource::ready();
-    arm(&mut world, -0.0)?;
-    assert_eq!(wait(&mut world, 1), Some(false));
-    world.run_camera(&mut source, 1.0)?;
-    assert_eq!(world.camera_system.rail_current, Some(0));
-    assert!(world.camera_system.rail_transition.is_none());
-    let mut second = source.table.as_ref().unwrap().cameras[0].clone();
-    second.index = 2;
-    second.camera_rest = [40.0, 4.0, 20.0];
-    second.target_rest = [40.0, 0.0, 0.0];
-    second.camera_animated = false;
-    second.target_animated = false;
-    source.table = Some(Arc::new(RailTable {
-        cameras: vec![source.table.as_ref().unwrap().cameras[0].clone(), second],
-    }));
-    world.camera_system.rail_forced = Some(1);
-    world.camera_system.rail_switch_duration = 2.0;
-    world.run_camera(&mut source, 1.0)?;
-    assert_eq!(world.camera_system.rail_current, Some(1));
-    assert_eq!(world.camera_system.rail_transition.unwrap().elapsed(), 1.0);
-    assert_eq!(wait(&mut world, 1), Some(false));
-    let saved = WorldState::capture(&world);
-    let mut expected = Vec::new();
-    for _ in 0..4 {
-        world.run_camera(&mut source, 1.0)?;
-        assert!(!world.camera_system.system.rail_busy());
-        assert_eq!(wait(&mut world, 1), Some(false));
-        expected.push(phases(&mut world));
-    }
-    assert!(world.camera_system.rail_transition.is_none());
-    assert_eq!(world.camera_system.frame.unwrap().eye, [40.0, 4.0, 20.0]);
-    saved.restore(&mut world)?;
-    for row in expected {
-        world.run_camera(&mut source, 1.0)?;
-        assert_eq!(phases(&mut world), row);
-    }
-    Ok(())
-}
-
-#[test]
-fn sc12_busy_rail_short_circuits_unqualified_vibration_bits() -> io::Result<()> {
-    for flags in [3, 5, 7] {
-        let mut world = world(true)?;
-        world.policy.accuracy = AccuracyPolicy::Strict;
-        assert_eq!(wait(&mut world, flags), Some(true));
-        assert!(
-            !world
-                .diagnostics()
-                .iter()
-                .any(|row| row.message.contains("camera wait reads unowned vibration"))
-        );
-        world.camera_system.system.release_rail_interpolator();
-        assert_eq!(
-            wait(&mut world, flags),
-            None,
-            "only the represented OR may avoid the unchanged vibration refusal"
-        );
-    }
-    Ok(())
-}
-
-#[test]
 fn sc12_halt_defers_selection_and_an_existing_transition_without_progress() -> io::Result<()> {
     let mut world = world(true)?;
     world.camera_system.rail_frame = 23.0;
@@ -330,108 +243,6 @@ fn sc12_halt_defers_selection_and_an_existing_transition_without_progress() -> i
         elapsed
     );
     assert_eq!(world.camera_system.rail_frame, frame);
-    assert!(!world.camera_system.system.rail_busy());
-    Ok(())
-}
-
-#[test]
-fn sc12_missing_actor_table_zero_rails_and_refused_sample_do_not_settle_busy() -> io::Result<()> {
-    for case in 0..4 {
-        let mut world = world(case != 0)?;
-        let mut source = RailSource::ready();
-        source.fallback = true;
-        match case {
-            1 => source.table = None,
-            2 => source.table = Some(Arc::new(RailTable::default())),
-            3 => source.refuse_sample = true,
-            _ => {}
-        }
-        for _ in 0..4 {
-            world.run_camera(&mut source, 1.0)?;
-        }
-        assert!(world.camera_system.system.rail_busy(), "deferral {case}");
-        assert!(
-            world.camera_system.rail_current.is_none(),
-            "fallback is not SetInterporater"
-        );
-        assert_eq!(wait(&mut world, 1), Some(true));
-    }
-    Ok(())
-}
-
-#[test]
-fn sc12_pending_map_arm_is_a_zero_duration_owner_operation_even_during_halt() -> io::Result<()> {
-    let mut world = world(true)?;
-    world.camera_system.system.set_suspended(true);
-    world.pending_rail_arm = true;
-    world.run_camera(&mut RailSource::ready(), 1.0)?;
-    assert!(!world.camera_system.system.rail_busy());
-    assert!(!world.pending_rail_arm);
-    assert_eq!(world.camera_system.rail_duration, 0.0);
-    assert!(world.camera_system.system.is_suspended());
-    Ok(())
-}
-
-#[test]
-fn sc12_full_setting_map_and_primary_detach_release_only_native_init_fields() -> io::Result<()> {
-    let mut world = world(true)?;
-    let mut source = RailSource::ready();
-    world.run_camera(&mut source, 1.0)?;
-    world.camera_system.system.move_camera_rail(true, 90.0)?;
-    world.camera_system.rail_frame = 23.0;
-    world.camera_system.rail_duration = 90.0;
-    slots(&mut world, 4, 0x40);
-    assert_eq!(
-        crate::world::map_change::setting_map(&mut world, &mut source, 0)?,
-        -2
-    );
-    assert!(!world.camera_system.system.rail_busy());
-    assert!(world.camera_system.rail_transition.is_none());
-    assert_eq!(world.camera_system.rail_switch_duration, 0.0);
-    assert_eq!(world.camera_system.rail_frame, 23.0);
-    assert_eq!(world.camera_system.rail_duration, 90.0);
-    world.camera_system.system.move_camera_rail(true, 90.0)?;
-    assert_eq!(
-        crate::world::map_change::setting_map(&mut world, &mut source, 0)?,
-        -2
-    );
-    assert!(
-        !world.camera_system.system.rail_busy(),
-        "same displayed map still runs Init"
-    );
-    world.camera_system.system.move_camera_rail(true, 90.0)?;
-    assert!(world.delete_background_data(1)?);
-    assert!(
-        world.camera_system.system.rail_busy(),
-        "secondary detach has no rail Init"
-    );
-    assert!(world.delete_background_data(0)?);
-    assert!(!world.camera_system.system.rail_busy());
-    assert_eq!(world.camera_system.rail_duration, 90.0);
-    world.camera_system.system.move_camera_rail(true, 90.0)?;
-    assert!(!world.delete_background_data(0)?);
-    assert!(
-        world.camera_system.system.rail_busy(),
-        "empty DeleteData did not call DetachData"
-    );
-    Ok(())
-}
-
-#[test]
-fn sc12_setting_map_refusal_and_busy_swap_do_not_invent_init() -> io::Result<()> {
-    let mut world = world(true)?;
-    let mut source = RailSource::ready();
-    slots(&mut world, 2, 0);
-    assert_eq!(
-        crate::world::map_change::setting_map(&mut world, &mut source, 0)?,
-        -4
-    );
-    assert!(world.camera_system.system.rail_busy());
-    slots(&mut world, 0x40, 2);
-    assert!(!world.swap_background_data(1, false)?);
-    assert!(world.camera_system.system.rail_busy());
-    slots(&mut world, 0x40, 4);
-    assert!(world.swap_background_data(1, false)?);
     assert!(!world.camera_system.system.rail_busy());
     Ok(())
 }

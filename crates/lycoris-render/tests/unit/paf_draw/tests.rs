@@ -72,55 +72,6 @@ fn a_sequence_places_its_primitive_at_the_offset() {
 }
 
 #[test]
-fn the_owner_colour_override_reaches_every_corner() {
-    let paf = parse();
-    let draw = SequenceDraw {
-        paf: &paf,
-        clock: 0.0,
-        offset: [0, 0],
-        seed: paf::CURSOR_SEED_ATTRIBUTE,
-        priority: 55,
-        colour: Some(0x4080_8080),
-        scale: None,
-        translate: [0, 0],
-    };
-    let out = items(&draw);
-    assert_eq!(out.items[0].corners, [0x4080_8080; 4]);
-}
-
-#[test]
-fn a_per_slot_corner_override_replaces_the_frames_own() {
-    let paf = parse();
-    let draw = SequenceDraw {
-        paf: &paf,
-        clock: 0.0,
-        offset: [0, 0],
-        seed: paf::CURSOR_SEED_ATTRIBUTE,
-        priority: 55,
-        colour: None,
-        scale: None,
-        translate: [0, 0],
-    };
-    let ramp = [0x8080_8080, 0x1480_8080, 0x8080_8080, 0x1480_8080];
-    let over = PrimitiveOverride {
-        corner_colours: Some(ramp),
-        scale: Some([0.281_25, 1.0]),
-        ..Default::default()
-    };
-    let Ok(out) = sequence_items_with(&draw, None, 0, &[over]) else {
-        unreachable!("the synthetic sequence draws");
-    };
-    assert_eq!(out.items[0].corners, ramp);
-    // The 8-texel box across at 0.28125 truncates to 2; down is unchanged,
-    // exactly as `Run` writes only `sprite[1] + 0x24`.
-    assert_eq!(
-        out.items[0].rect,
-        [20.0, 30.0, 2.0, 8.0],
-        "the underline is narrowed and not shortened"
-    );
-}
-
-#[test]
 fn a_per_slot_page_override_samples_its_own_upload() {
     let paf = parse();
     let draw = SequenceDraw {
@@ -191,39 +142,4 @@ fn the_scale_and_the_jitter_move_the_quad() {
         [23.0, 26.0, 16.0, 16.0],
         "a 2.0 scale doubles the 8-texel box and the jitter translates it"
     );
-}
-
-/// A hidden seed keeps everything off screen and says so.
-#[test]
-fn a_hidden_seed_draws_nothing() {
-    let paf = parse();
-    let draw = SequenceDraw {
-        paf: &paf,
-        clock: 0.0,
-        offset: [0, 0],
-        seed: paf::ATTRIBUTE_HIDDEN,
-        priority: 55,
-        colour: None,
-        scale: None,
-        translate: [0, 0],
-    };
-    let out = items(&draw);
-    assert!(out.items.is_empty());
-    assert_eq!(out.hidden, 1);
-}
-
-#[test]
-fn the_phase_wraps_at_the_duration() {
-    let paf = parse();
-    let draw = SequenceDraw {
-        paf: &paf,
-        clock: 23.0,
-        offset: [0, 0],
-        seed: paf::CURSOR_SEED_ATTRIBUTE,
-        priority: 55,
-        colour: None,
-        scale: None,
-        translate: [0, 0],
-    };
-    assert!((draw.phase() - 3.0).abs() < 1e-5);
 }

@@ -4027,8 +4027,4 @@ fn prepare_placement(
 mod tests;
 
 #[cfg(test)]
-#[path = "../tests/unit/picture_worker/admission_trace_tests.rs"]
-mod admission_trace_tests;
-
-#[cfg(test)]
 include!("../tests/unit/picture_worker/helpers.rs");

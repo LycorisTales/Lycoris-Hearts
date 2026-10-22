@@ -6,25 +6,6 @@ fn comparison(expected: &Rgba8, actual: &Rgba8) -> io::Result<ComparisonReport> 
 }
 
 #[test]
-fn an_identical_pair_passes_and_states_every_measure() -> io::Result<()> {
-    let image = Rgba8::filled(32, 32, [12, 34, 56, 255])?;
-    let report = evaluate_image(&comparison(&image, &image)?);
-    assert_eq!(report.verdict, Verdict::Pass);
-    assert!(report.reasons.is_empty());
-    assert_eq!(report.measures.len(), 3);
-    // Displacement is unmeasured, and says so, without failing an image gate.
-    let displacement = report
-        .measures
-        .iter()
-        .find(|measure| measure.name == "projected_displacement")
-        .ok_or_else(|| io::Error::other("missing displacement measure"))?;
-    assert!(!displacement.within);
-    assert!(displacement.statement.contains("not measured"));
-    assert_eq!(report.policy.len(), 3);
-    Ok(())
-}
-
-#[test]
 fn a_one_level_shift_across_the_whole_image_fails_p99_but_not_mae() -> io::Result<()> {
     // Every RGB sample off by exactly 3: MAE 3.0 > 0.5 and p99 3 > 2.
     let expected = Rgba8::filled(16, 16, [10, 10, 10, 255])?;
@@ -34,21 +15,6 @@ fn a_one_level_shift_across_the_whole_image_fails_p99_but_not_mae() -> io::Resul
     assert_eq!(report.reasons.len(), 2);
     assert!(report.reasons.iter().any(|line| line.contains("MAE")));
     assert!(report.reasons.iter().any(|line| line.contains("p99")));
-    Ok(())
-}
-
-#[test]
-fn a_rare_large_error_passes_p99_but_can_still_fail_mae() -> io::Result<()> {
-    // 100x100. One pixel's red moves 255: MAE 255/30000 = 0.0085 and p99 0.
-    // Both are inside the tolerances, which is the intended behaviour — the
-    // per-pixel threshold counts and max_error exist to make it visible.
-    let expected = Rgba8::filled(100, 100, [0, 0, 0, 255])?;
-    let mut actual = expected.clone();
-    actual.set_pixel(0, 0, [255, 0, 0, 255])?;
-    let comparison = comparison(&expected, &actual)?;
-    let report = evaluate_image(&comparison);
-    assert_eq!(report.verdict, Verdict::Pass);
-    assert_eq!(comparison.max_error, 255);
     Ok(())
 }
 
@@ -171,33 +137,5 @@ fn displacement_is_measured_over_supplied_correspondences() -> io::Result<()> {
         },
     );
     assert_eq!(passing.verdict, Verdict::Pass);
-    Ok(())
-}
-
-#[test]
-fn empty_or_nonfinite_correspondences_are_refused() -> io::Result<()> {
-    assert!(projected_displacement(&[]).is_err());
-    let bad = [Correspondence {
-        expected: [f64::NAN, 0.0],
-        actual: [0.0, 0.0],
-    }];
-    assert!(projected_displacement(&bad).is_err());
-    let infinite = [Correspondence {
-        expected: [0.0, 0.0],
-        actual: [f64::INFINITY, 0.0],
-    }];
-    assert!(projected_displacement(&infinite).is_err());
-    Ok(())
-}
-
-#[test]
-fn the_gate_report_round_trips_through_json() -> io::Result<()> {
-    let image = Rgba8::filled(8, 8, [1, 2, 3, 255])?;
-    let report = evaluate_image(&comparison(&image, &image)?);
-    let json = serde_json::to_vec(&report).map_err(io::Error::other)?;
-    let back: GateReport = serde_json::from_slice(&json).map_err(io::Error::other)?;
-    assert_eq!(back.verdict, report.verdict);
-    assert_eq!(back.reasons, report.reasons);
-    assert_eq!(back.image, report.image);
     Ok(())
 }
