@@ -125,6 +125,9 @@ struct Packs {
 #[derive(Default)]
 struct Report {
     packages: u64,
+    /// Kind-0 entries with no `Kods` table, where `GetKodsAddress` (USA
+    /// 0x304DD0) finds no package slot at all.
+    absent_packages: u64,
     packages_with_tree: u64,
     packages_with_modifiers: u64,
     packages_with_packs: u64,
@@ -255,6 +258,7 @@ impl Report {
         let profile = "debug attach modifier data (morph), (reflect), (RGBA); prepare modifier/get need data pointer block walk; attach texture for the FISP container";
         let structure = serde_json::json!({
             "packages": self.packages,
+            "absent_packages": self.absent_packages,
             "packages_with_tree": self.packages_with_tree,
             "packages_with_modifiers": self.packages_with_modifiers,
             "packages_with_sprite_packs": self.packages_with_packs,
@@ -660,6 +664,10 @@ pub fn corpus_check(game_path: &Path, output: Option<&Path>) -> Result<(), Box<d
                 };
                 let package = match package {
                     Ok(package) => package,
+                    Err(error) if vfs::is_absent(&error) => {
+                        report.absent_packages += 1;
+                        continue;
+                    }
                     Err(error) => {
                         report.fail(&address, None, None, error.to_string());
                         continue;

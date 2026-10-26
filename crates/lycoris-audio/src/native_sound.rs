@@ -94,6 +94,10 @@ struct SoundLane {
     /// qualified by this map, not by a repeated packed EE identity.
     handles: BTreeMap<i32, usize>,
     pending_events: Vec<VoiceEvent>,
+    /// File sources (bank, alias) whose admission answered "no body": the
+    /// GetSoundDatas failure of USA2A9148/2A9174. Held only while a queued
+    /// Play still names one; that Play retires with no handle.
+    absent_files: Vec<(i32, u32)>,
 }
 
 impl SoundLane {
@@ -129,6 +133,7 @@ impl SoundLane {
             ],
             handles: BTreeMap::new(),
             pending_events: Vec::new(),
+            absent_files: Vec::new(),
         };
         for core in &mut lane.cores {
             // Csm Init4068/4070 ->39E0: HALL, depth zero until the native
@@ -274,10 +279,43 @@ impl SoundLane {
 
     fn prepared(&self, request: NativeSePlay) -> bool {
         if request.bank < 0 {
-            self.banks.file_index(request.bank, request.id).is_some()
+            self.banks.file_index(request.bank, request.id).is_some() || self.absent_file(request)
         } else {
             self.banks.index_of_slot(request.bank).is_some()
         }
+    }
+
+    /// A selected body always wins; the mark answers only a source with none.
+    fn absent_file(&self, request: NativeSePlay) -> bool {
+        request.bank < 0
+            && self.banks.file_index(request.bank, request.id).is_none()
+            && self.absent_files.contains(&(request.bank, request.id))
+    }
+
+    fn mark_absent(&mut self, bank: i32, alias: u32) -> io::Result<()> {
+        if !matches!(bank, -3..=-1) {
+            return Err(invalid("only a file sound source can be absent"));
+        }
+        if self.absent_files.contains(&(bank, alias)) {
+            return Ok(());
+        }
+        if self.absent_files.len() >= SE_ADMIN_ROWS {
+            return Err(invalid(
+                "absent native file sources exceed their administration domain",
+            ));
+        }
+        self.absent_files.push((bank, alias));
+        Ok(())
+    }
+
+    /// Absent marks live only while a queued Play still names them, the way
+    /// a file incarnation is reserved only for its pending attempt.
+    fn retain_absent(&mut self, deferred: &[DeferredPlay]) {
+        self.absent_files.retain(|&(bank, alias)| {
+            deferred
+                .iter()
+                .any(|play| play.request.bank == bank && play.request.id == alias)
+        });
     }
 
     fn finish_preparation(&mut self, request: NativeSePlay) {
@@ -291,7 +329,7 @@ impl SoundLane {
     }
 
     fn play(&mut self, request: NativeSePlay, native_handle: i32) -> io::Result<bool> {
-        if !self.prepared(request) {
+        if !self.prepared(request) || self.absent_file(request) {
             return Ok(false);
         }
         // Allocation refusal is also a genuine request attempt. It must not
@@ -393,6 +431,7 @@ impl SoundLane {
             + self.bindings.capacity() * mem::size_of::<Binding>()
             + self.pending_events.capacity() * mem::size_of::<VoiceEvent>()
             + self.handles.len() * (mem::size_of::<(i32, usize)>() + 32)
+            + self.absent_files.capacity() * mem::size_of::<(i32, u32)>()
     }
     fn fold_future(&self, word: &mut dyn FnMut(u32)) {
         self.banks.fold_future(word);
@@ -429,6 +468,16 @@ impl SoundLane {
         for event in &self.pending_events {
             fold_event(*event, word);
         }
+        // Folded only when present, so every digest without an absent file
+        // source keeps its existing value.
+        if !self.absent_files.is_empty() {
+            word(0x4142_534e);
+            word(self.absent_files.len() as u32);
+            for &(bank, alias) in &self.absent_files {
+                word(bank as u32);
+                word(alias);
+            }
+        }
     }
 
     fn validate_bindings(&self) -> io::Result<()> {
@@ -442,6 +491,14 @@ impl SoundLane {
                         .iter()
                         .any(|old| old.index == binding.index)
             })
+            || self.absent_files.len() > SE_ADMIN_ROWS
+            || self
+                .absent_files
+                .iter()
+                .enumerate()
+                .any(|(ordinal, entry)| {
+                    !matches!(entry.0, -3..=-1) || self.absent_files[..ordinal].contains(entry)
+                })
         {
             return Err(invalid(
                 "native sound bank reservations exceed their retained domain",
@@ -761,6 +818,16 @@ impl NativeSoundDriver {
         Ok(())
     }
     fn accept_play(&mut self, admin: u64, request: NativeSePlay) -> io::Result<NativeSoundReceipt> {
+        if self.primary.absent_file(request) {
+            // USA PlaySe2DE4B8 returns -1 when GetSoundDatas fails, before
+            // PlayFileSE allocates a handle or Csd sees an RPC; _CbPlaySe
+            // 2F14DC then leaves the page unvoiced. Retire the EE row with no
+            // handle and consume no native identity in either lane.
+            return Ok(NativeSoundReceipt::Play {
+                admin,
+                handle: None,
+            });
+        }
         let handle = if self.handle_counter >= 0x00ff_ffff {
             0x10
         } else {
@@ -1042,6 +1109,10 @@ impl NativeSoundWork for NativeSoundDriver {
                 ));
             }
             next.pending_map_bank = Some(admission.clone());
+        } else if admission.is_absent() {
+            // No body to upload: only the primary lane decides whether a Play
+            // reaches Csd, so the mark is held there alone.
+            next.primary.mark_absent(admission.slot, admission.alias)?;
         } else {
             next.primary.bind(admission, false, &next.deferred_plays)?;
             if let Some(lane) = &mut next.secondary {
@@ -1059,6 +1130,19 @@ impl NativeSoundWork for NativeSoundDriver {
         // bytes, source identities, and actual ReadyData RPCs are not ignored.
         admission.validate()?;
         self.validate()?;
+        if admission.slot < 0 && !admission.is_absent() {
+            // A file source that cannot be held (slot or byte budget) leaves
+            // its queued Play waiting forever. Answer it as the absent source
+            // GetSoundDatas reports (USA2A9148/2A9174): that Play retires with
+            // no handle. The caller publishes the original error as SC17.
+            let mut next = self.clone();
+            next.primary.mark_absent(admission.slot, admission.alias)?;
+            next.validate()?;
+            return Ok(Some(NativeSoundBankRecovery {
+                next: Arc::new(next),
+                action: "drop the unbindable file source; its queued Play retires silently",
+            }));
+        }
         if admission.slot != 8 {
             return Ok(None);
         }
@@ -1131,6 +1215,9 @@ impl NativeSoundWork for NativeSoundDriver {
             .ok_or_else(|| invalid("native frame wake debt overflow"))?;
         let mut writes = Vec::new();
         next.run_wakes(credit, 0, &mut writes, &mut receipts)?;
+        // Every Play a mark answered has retired at this credit's wakes. A
+        // later Play of the same alias asks its preparation again.
+        next.primary.retain_absent(&next.deferred_plays);
         let mut pcm = Vec::with_capacity(800);
         let mut alternate = next.secondary.as_ref().map(|_| Vec::with_capacity(800));
         for sample in 0..800 {

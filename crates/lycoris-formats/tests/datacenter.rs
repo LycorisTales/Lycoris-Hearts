@@ -77,6 +77,100 @@ fn nested_regions_preserve_empty_entries_and_check_extents() -> io::Result<()> {
     Ok(())
 }
 
+/// A datacenter whose group 0 is `pointers` (entity 1 owns slots 10..=19)
+/// followed by `payload`.
+fn centre(pointers: &[u32], payload: &[Vec<u8>]) -> io::Result<DataCenter> {
+    let mut group = kods(pointers);
+    group.extend(payload.concat());
+    let mut index = kods(&[u32::MAX, u32::MAX, 0]);
+    index.extend_from_slice(b"SLZ\0");
+    index.extend_from_slice(&(group.len() as u32).to_le_bytes());
+    index.extend_from_slice(&(group.len() as u32).to_le_bytes());
+    index.extend_from_slice(&0u32.to_le_bytes());
+    index.extend(group);
+    DataCenter::load(&Source(index), 4096)
+}
+/// Entity 1's slots 10..=19 with `live` from slot 10 and sentinels after.
+fn slots(live: &[u32]) -> Vec<u32> {
+    let mut pointers = vec![u32::MAX; 10];
+    pointers.extend_from_slice(live);
+    pointers.resize(20, u32::MAX);
+    pointers
+}
+fn entries(region: &lycoris_formats::datacenter::Region) -> Vec<(usize, u64, u64)> {
+    region
+        .entries
+        .iter()
+        .map(|entry| (entry.slot, entry.offset, entry.bytes))
+        .collect()
+}
+/// `GetKodsAddress` (USA 0x304DFC..0x304E10) answers -1 for a slot at or past
+/// the count. ReMiX's groups 3 and 4 stop short of their last entities' entry
+/// tables (entities 3186 and 4297); those kinds have no entries, the entity
+/// still reads.
+#[test]
+fn entry_tables_past_the_group_count_are_absent() -> io::Result<()> {
+    let header = kods(&[0, 4, 8, 8, 8, 8, 8, 8, 8, 8]);
+    let kind0 = kods(&[0, 0, 4]);
+    // Slots 10 and 11 only: kind 1's entry table (slot 12) is past the count.
+    let mut center = centre(
+        &[vec![u32::MAX; 10], vec![0, 48]].concat(),
+        &[header, kind0],
+    )?;
+    let regions = center.regions(1, 8)?;
+    assert_eq!(regions.len(), 9);
+    assert_eq!(entries(&regions[0]), [(0, 0, 0), (1, 0, 4)]);
+    assert_eq!((regions[1].offset, regions[1].bytes), (4, 4));
+    assert!(regions[1].entries.is_empty());
+    Ok(())
+}
+/// `GetCharacterFileIndex` (USA 0x2A9D60..0x2A9D74) gives up on an empty kind
+/// before it reads the kind's entry table. ReMiX entity 59 has a table for its
+/// empty kind 5 whose entry spans 85 sectors; it is never read.
+#[test]
+fn an_empty_kind_has_no_entries_whatever_table_it_names() -> io::Result<()> {
+    let header = kods(&[0, 4, 4, 4, 4, 4, 4, 4, 4, 4]);
+    let kind0 = kods(&[0, 0, 4]);
+    let kind1 = kods(&[0, 0, 100, 100]);
+    let mut center = centre(&slots(&[0, 48, 68]), &[header, kind0, kind1])?;
+    let regions = center.regions(1, 4)?;
+    assert_eq!(entries(&regions[0]), [(0, 0, 0), (1, 0, 4)]);
+    assert_eq!(regions[1].bytes, 0);
+    assert!(regions[1].entries.is_empty());
+    Ok(())
+}
+/// `GetCharacterFileDatas` (USA 0x2A9DD0) bounds no entry, and
+/// `GetKodsDataOffset` (0x304BB0..0x304BB4) sizes one from the next slot
+/// unchecked. An entry that would read past the file (a sentinel end, a
+/// backwards end, an end past the file) is absent alone; one that leaves its
+/// kind but stays in the file is read where it lies. ReMiX entity 182's kind 5
+/// ends with a sentinel slot after its last end.
+#[test]
+fn entries_past_the_file_fail_alone() -> io::Result<()> {
+    // Kind 0: 0..8, kind 1: 8..12, kind 2: 12..16 in a 16-byte file.
+    let header = kods(&[0, 8, 12, 16, 16, 16, 16, 16, 16, 16]);
+    let kind0 = kods(&[0, 0, 2, 4, 6, 8, 8, u32::MAX]);
+    let kind1 = kods(&[0, 4, 2, 6, 12, u32::MAX]);
+    let mut center = centre(&slots(&[0, 48, 88]), &[header, kind0, kind1])?;
+    let regions = center.regions(1, 16)?;
+    assert_eq!(
+        entries(&regions[0]),
+        [
+            (0, 0, 0),
+            (1, 0, 2),
+            (2, 2, 2),
+            (3, 4, 2),
+            (4, 6, 2),
+            (5, 8, 0)
+        ]
+    );
+    // 0..4 reads; 4..2 runs backwards; 2..6 leaves kind 1 but not the file;
+    // 6..12 ends past the file; 12..sentinel never ends.
+    assert_eq!(entries(&regions[1]), [(0, 8, 4), (2, 10, 4)]);
+    assert_eq!((regions[2].offset, regions[2].bytes), (12, 4));
+    assert!(regions[2].entries.is_empty());
+    Ok(())
+}
 #[test]
 fn disk_files_resolve_back_to_their_global_entity_id() -> io::Result<()> {
     for id in entity_ids() {

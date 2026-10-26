@@ -4712,8 +4712,10 @@ impl PlaybackSession {
             let result = self.run_once_inner();
             if result.is_err() {
                 // Nothing rolls a failed Preview Run back, so World may differ
-                // from the tick a deferred digest belongs to.
+                // from the tick a deferred digest belongs to, and the guards
+                // the failure latched must not refuse the next Run.
                 self.deferred_digest = None;
+                self.world.release_failed_run_guards();
                 self.abort_native_bgm_run()?;
             } else {
                 self.finish_native_bgm_run()?;
@@ -5147,6 +5149,7 @@ impl PlaybackSession {
             format!("{phase:?} phase: {error}"),
             self.world.tick(),
         );
+        self.world.release_failed_run_guards();
         self.world
             .accuracy_limitation(fault, "rest of the phase skipped for this Run")
     }
@@ -5212,19 +5215,33 @@ impl PlaybackSession {
         {
             let pending: Vec<_> = self.world.audio.pending_sound_banks().collect();
             for request in pending {
-                let admission = self
+                let admission = match self
                     .assets
-                    .prepare_sound_bank(request.kind(), request.alias)?
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::NotFound,
+                    .prepare_sound_bank(request.kind(), request.alias)
+                {
+                    Ok(admission) => admission,
+                    // Preview: an unreadable source loads nothing, like an
+                    // absent one, and the Run goes on.
+                    Err(error) if self.preview_recovers(&error) => {
+                        let fault = crate::accuracy::UnsupportedBehavior::new(
+                            "RC04",
                             format!(
-                                "battle sound source {}/{} was not admitted",
+                                "battle sound source {}/{}: {error}",
                                 request.kind(),
                                 request.alias
                             ),
-                        )
-                    })?;
+                            self.world.tick(),
+                        );
+                        self.world
+                            .accuracy_limitation(fault, "sound bank skipped")?;
+                        None
+                    }
+                    Err(error) => return Err(error),
+                };
+                let Some(admission) = admission else {
+                    self.world.audio.abandon_sound_bank(request);
+                    continue;
+                };
                 self.world.audio.admit_sound_bank_with_count(
                     request,
                     admission.content_digest,

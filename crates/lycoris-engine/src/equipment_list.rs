@@ -488,6 +488,17 @@ impl<T: Clone + PartialEq> EquipmentSlots<T> {
 }
 
 impl<T> EquipmentSlots<T> {
+    /// Preview recovery after a Run stopped part-way: a list whose failure
+    /// latched retries on its next use, and a list lost while it was borrowed
+    /// leaves its slot empty instead of refusing every later access. Strict
+    /// rolls the whole Run back and never needs this.
+    pub fn release_failures(&mut self) {
+        for list in self.slots.iter_mut().flatten() {
+            list.failed = false;
+        }
+        self.borrowed = [false; 196];
+    }
+
     pub fn is_pristine(&self) -> bool {
         self.attach_fade_bits == 0
             && self.delete_fade_bits == 0

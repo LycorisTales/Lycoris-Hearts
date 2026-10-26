@@ -5170,6 +5170,15 @@ impl World {
         Ok(())
     }
 
+    /// Preview recovery after a phase or Run stopped part-way. Strict rolls
+    /// the whole Run back; Preview keeps what ran, so the per-Run guards a
+    /// failure latches are released here and the next Run retries instead of
+    /// refusing forever (a latched character manager freezes every actor).
+    pub(crate) fn release_failed_run_guards(&mut self) {
+        self.actors.finish_manager_run();
+        self.equipment_lists.release_failures();
+    }
+
     pub(crate) fn note(
         &mut self,
         severity: Severity,

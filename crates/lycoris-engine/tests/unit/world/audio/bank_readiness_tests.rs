@@ -31,6 +31,20 @@ fn unload_and_reload_rejects_a_completion_from_the_old_incarnation() {
 }
 
 #[test]
+fn an_absent_source_ends_the_load_with_nothing_prepared() {
+    let mut state = AudioState::default();
+    state.apply(&AudioRequestKind::LoadBank {
+        slot: 2,
+        alias: 10001,
+    });
+    let absent = state.pending_sound_banks().next().unwrap();
+    assert!(state.abandon_sound_bank(absent));
+    assert!(!state.sound_bank_loading(), "nothing waits on the load");
+    assert!(state.prepared_battle_banks[1].is_none());
+    assert!(!state.abandon_sound_bank(absent), "only once");
+}
+
+#[test]
 fn readiness_and_admitted_content_survive_checkpoint_and_change_digest() {
     let mut state = AudioState::default();
     state.apply(&AudioRequestKind::LoadBank { slot: 9, alias: 25 });

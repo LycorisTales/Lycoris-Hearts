@@ -121,12 +121,12 @@ impl AutoRateModelLayout {
                     .try_into()
                     .unwrap();
                 let child = u32::from_le_bytes(raw) as usize;
-                if child >= hierarchy.parents.len() || hierarchy.parents[child] != Some(local) {
-                    return Err(io::Error::other(format!(
-                        "FSS child array disagrees with parent graph: local={local} child={child} parent={:?} offset={} child_base={child_base} count={count}",
-                        hierarchy.parents.get(child),
-                        node.offset
-                    )));
+                // GetChildArray 24D4D0 hands the list to the walk as it is; the
+                // child's own parent word is never compared with it, so a
+                // modded tree whose list and parent words disagree still walks
+                // its list. An index past the node array names no node.
+                if child >= hierarchy.parents.len() {
+                    continue;
                 }
                 children.push((base + child) as u32);
             }

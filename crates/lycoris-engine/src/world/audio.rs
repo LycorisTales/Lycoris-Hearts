@@ -1000,6 +1000,23 @@ impl AudioState {
         true
     }
 
+    /// End a request whose source answered nothing: `GetSoundDatas`
+    /// (2A9148/2A9174) returns -1 for an absent or zero-sized source and
+    /// `LoadEventSeFile` (2DE6A4) then returns before loading any bank. The
+    /// slot holds no prepared bank and nothing waits on this load.
+    pub fn abandon_sound_bank(&mut self, request: SoundBankRequest) -> bool {
+        let pending = match request.slot {
+            1..=7 => &mut self.pending_battle_banks[(request.slot - 1) as usize],
+            9 => &mut self.pending_event_bank,
+            _ => return false,
+        };
+        if *pending != Some(request) {
+            return false;
+        }
+        *pending = None;
+        true
+    }
+
     /// Release of a source also invalidates its outstanding completion.
     pub fn unload_sound_bank(&mut self, slot: i32) -> bool {
         if matches!(slot, 1 | 9)

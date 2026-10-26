@@ -85,6 +85,17 @@ impl FromStr for Address {
     }
 }
 
+/// Whether `error` is [`Vfs::read`]'s answer for an address the engine finds
+/// nothing at (no kind region, no entry, no internal slot) rather than data it
+/// cannot read.
+pub fn is_absent(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::InvalidInput
+        && matches!(
+            error.to_string().as_str(),
+            "missing datacenter region" | "missing datacenter entry" | "missing internal Kods slot"
+        )
+}
+
 /// Owns datacenter preparation for one source. Caller validates source revisions
 /// around preparation; never invoke from simulation or audio callbacks.
 pub struct Vfs<'a> {
@@ -165,6 +176,14 @@ impl<'a> Vfs<'a> {
         for step in &address.steps {
             match *step {
                 Step::Internal(slot) => {
+                    // `GetKodsAddress` (USA 0x304DD0..0x304DF4) answers -1 for
+                    // a buffer without the `Kods` magic, as for an empty slot.
+                    // ReMiX entity 12's model entries 3 and 5 start mid-way
+                    // through other bytes (its packer rounded the entry
+                    // offsets down to a sector), so they hold no table.
+                    if data.get(..4) != Some(b"Kods") {
+                        return Err(invalid("missing internal Kods slot"));
+                    }
                     let start = Kods::parse(&data, 0)?
                         .internal_address(slot)?
                         .ok_or_else(|| invalid("missing internal Kods slot"))?;

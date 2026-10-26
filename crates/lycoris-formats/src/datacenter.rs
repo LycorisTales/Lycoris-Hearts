@@ -202,6 +202,10 @@ impl DataCenter {
         Ok(Some(entries.raw(usize::from(list), true)? as u16))
     }
 
+    /// The nine kind regions of `entity`'s file and the entries
+    /// `GetCharacterFileDatas` (USA 0x2A9DD0) can load from each. A kind that
+    /// does not fit the file is an error for the whole entity (a wrong
+    /// file/entity pairing); one entry the file cannot hold is absent alone.
     pub fn regions(&mut self, entity: u32, file_bytes: u64) -> io::Result<Vec<Region>> {
         let location =
             entity_lookup(entity).ok_or_else(|| invalid("entity outside engine ranges"))?;
@@ -229,12 +233,30 @@ impl DataCenter {
                 continue;
             };
             let mut entries = Vec::new();
-            if let Some(base) = outer.internal_address(slot + kind + 1)? {
-                let entries_header = Kods::parse(blob, base)?;
+            // `GetCharacterFileIndex` (USA 0x2A9B90) sizes the kind before it
+            // looks at the kind's entry table: `GetKodsDataOffset` answers -2
+            // for an empty kind (0x304BD8..0x304BE4) and the lookup gives up
+            // there (0x2A9D60..0x2A9D74). An empty kind has no loadable entry,
+            // whatever table a packer left for it (ReMiX entity 59's kind 5).
+            // The entry table itself is `GetKodsAddress`'s answer (0x2A9D94),
+            // so a slot past the group table's count, a pointer past the
+            // group, or a table `GetKodsDataOffset` refuses (0x304AC4..0x304AF4)
+            // leaves this kind without entries and the other kinds untouched.
+            if span.start != span.end
+                && let Ok(Some(base)) = outer.internal_address(slot + kind + 1)
+                && let Ok(entries_header) = Kods::parse(blob, base)
+            {
+                // `GetCharacterFileDatas` (0x2A9DD0) adds the entry's offset to
+                // the kind's (0x2A9E40..0x2A9E58) and bounds neither, so an
+                // entry may lie anywhere in the file. One whose end slot is a
+                // sentinel or runs backwards (`GetKodsDataOffset` checks
+                // neither, 0x304BB0..0x304BB4, and the size wraps), or that
+                // ends past the file, reads bytes the file does not hold. That
+                // entry alone is absent (ReMiX entity 182's kind 5 ends with a
+                // sentinel after its terminator).
+                let room = file_bytes.saturating_sub(span.start);
                 for entry in 0..entries_header.count.saturating_sub(1) {
-                    if let Some(item) =
-                        entries_header.external_span(entry, span.end - span.start)?
-                    {
+                    if let Ok(Some(item)) = entries_header.external_span(entry, room) {
                         entries.push(Entry {
                             slot: entry,
                             offset: span.start + item.start,

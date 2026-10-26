@@ -59,6 +59,9 @@ fn counts(map: &BTreeMap<u16, usize>) -> BTreeMap<String, usize> {
 struct Report {
     packages: usize,
     packages_by_origin: BTreeMap<&'static str, usize>,
+    /// SLZ/SLE members whose stream outruns their buffer: decoded from bytes
+    /// the console never loaded (`slz::stream_runs_past`), so not checked.
+    streams_past_buffer: usize,
     fps_segments: usize,
     texture_entries: usize,
     texture_kinds: BTreeMap<i16, usize>,
@@ -273,6 +276,7 @@ impl Report {
             "alpha_scale": "GS stored bytes; 0x80 is 1.0 and no host expansion was applied",
             "packages": self.packages,
             "packages_by_origin": self.packages_by_origin,
+            "streams_past_buffer": self.streams_past_buffer,
             "failures": self.failure_count,
             "failure_rows_listed": self.failures.len(),
             "failure_detail": self.failures,
@@ -355,6 +359,10 @@ fn scan(report: &mut Report, origin: &'static str, address: &str, data: &[u8], d
         return;
     }
     if matches!(data.get(..3), Some(b"SLZ") | Some(b"SLE")) {
+        if slz::stream_runs_past(data, SLZ_BLOCK_LIMIT) {
+            report.streams_past_buffer += 1;
+            return;
+        }
         match slz::decode_chain(data, DECODE_LIMIT, SLZ_BLOCK_LIMIT) {
             Ok(blocks) => {
                 for (index, block) in blocks.iter().enumerate() {

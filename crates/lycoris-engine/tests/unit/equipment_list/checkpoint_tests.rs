@@ -71,3 +71,24 @@ fn equipment_world_checkpoint_retains_two_slots_pending_failure_and_generations(
     assert_eq!(world.seeded_digest("equipment-checkpoint".into()), digest);
     Ok(())
 }
+
+#[test]
+fn preview_recovery_releases_latched_equipment_and_manager_guards() -> io::Result<()> {
+    let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
+    world.equipment_lists.character_created(195, 1)?;
+    world.equipment_lists.get_mut(195).unwrap().failed = true;
+    // A list taken for a callback and lost when the phase failed.
+    world.equipment_lists.character_created(194, 2)?;
+    drop(world.equipment_lists.take(194)?);
+    assert!(world.equipment_lists.require_available(194).is_err());
+    world.actors.begin_manager_run()?;
+    world.actors.fail_manager_run();
+    assert!(world.actors.begin_manager_run().is_err());
+
+    world.release_failed_run_guards();
+    assert!(!world.equipment_lists.get(195).unwrap().failed());
+    world.equipment_lists.require_available(194)?;
+    world.actors.begin_manager_run()?;
+    world.actors.finish_manager_run();
+    Ok(())
+}

@@ -254,12 +254,40 @@ pub fn bank_content_sha256(bytes: &Arc<Vec<u8>>) -> [u8; 32] {
 }
 
 impl NativeSoundBankAdmission {
+    /// A file source (PlaySe banks -1/-2/-3) whose datacenter entry has no
+    /// body. USA GetSoundDatas returns -1 both when GetKodsIndexFromAlias finds
+    /// no alias (2A9148) and when GetKodsDataOffset sizes the slot as zero
+    /// (2A9174), and PlaySe then returns -1 before any CSoundManager call
+    /// (2DE4B8): no Csd RPC, no handle, nothing sounds. The admission carries
+    /// that answer so the queued Play can retire silently.
+    pub fn absent(slot: i32, kind: u8, alias: u32) -> Self {
+        let bytes: Arc<Vec<u8>> = Arc::new(Vec::new());
+        Self {
+            slot,
+            kind,
+            alias,
+            content_sha256: lycoris_formats::sac::work::hash(&bytes),
+            bytes,
+            vocal: None,
+            alternate: None,
+        }
+    }
+
+    /// The source answered "no body" (see [`Self::absent`]).
+    pub fn is_absent(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
     pub fn validate(&self) -> io::Result<()> {
         self.validate_with_hashes(&BANK_CONTENT_HASHES)
     }
 
     fn validate_with_hashes(&self, hashes: &BankContentHashCache) -> io::Result<()> {
-        if self.bytes.is_empty()
+        // Only a file source can be absent; a resident, map or keep bank
+        // with no body has no native ReadyData equivalent.
+        let absent_outside_file = self.bytes.is_empty()
+            && (!matches!(self.slot, -3..=-1) || self.vocal.is_some() || self.alternate.is_some());
+        if absent_outside_file
             || self.bytes.len() > SOUND_BANK_LIMIT
             || !matches!(self.slot, -3..=9)
         {

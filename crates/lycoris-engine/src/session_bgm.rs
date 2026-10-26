@@ -387,15 +387,29 @@ impl PlaybackSession {
         }
         let mut sound_prepared = Vec::with_capacity(sound_keys.len());
         for (slot, kind, alias) in sound_keys {
-            sound_prepared.push(
-                self.assets
-                    .prepare_native_sound_bank(slot, kind, alias)?
-                    .ok_or_else(|| {
-                        self.bgm_dependency(format!(
-                            "native sound source {slot}/{kind}/{alias} has no qualified preparation"
-                        ))
-                    })?,
-            );
+            let reason = match self.assets.prepare_native_sound_bank(slot, kind, alias) {
+                Ok(Some(admission)) => {
+                    sound_prepared.push(admission);
+                    continue;
+                }
+                Ok(None) if !self.preview_skips_sound_banks() => {
+                    return Err(self.bgm_dependency(format!(
+                        "native sound source {slot}/{kind}/{alias} has no qualified preparation"
+                    )));
+                }
+                Err(error) if !self.preview_skips_sound_banks() => return Err(error),
+                Ok(None) => "has no qualified preparation".to_owned(),
+                Err(error) => format!("preparation failed: {error}"),
+            };
+            self.skip_native_sound_bank(slot, kind, alias, &reason)?;
+            if matches!(slot, -3..=-1) {
+                // The queued Play still needs its answer, or it would wait
+                // (and ask again) every Run. Without a body it retires
+                // silently, as a GetSoundDatas failure does.
+                sound_prepared.push(crate::native_sound::NativeSoundBankAdmission::absent(
+                    slot, kind, alias,
+                ));
+            }
         }
         self.replay_bgm_held_credits()?;
         if let Some(cost) = &mut cost {
@@ -412,7 +426,13 @@ impl PlaybackSession {
             port.bind_prepared(admission)?;
         }
         for admission in sound_prepared {
-            port.bind_sound_bank(admission)?;
+            let (slot, kind, alias) = (admission.slot, admission.kind, admission.alias);
+            if let Err(error) = port.bind_sound_bank(admission) {
+                if !self.preview_skips_sound_banks() {
+                    return Err(error);
+                }
+                self.skip_native_sound_bank(slot, kind, alias, &format!("bind failed: {error}"))?;
+            }
         }
         let tick = self
             .tick()
@@ -627,6 +647,32 @@ impl PlaybackSession {
     pub(super) fn bgm_dependency(&self, detail: String) -> io::Error {
         crate::accuracy::UnsupportedBehavior::new("SC17", detail, self.tick().0.saturating_add(1))
             .into_error()
+    }
+
+    /// Preview carries on without a sound bank it cannot prepare or bind, so
+    /// one source never fails every Run; Strict keeps the dependency a stop.
+    fn preview_skips_sound_banks(&self) -> bool {
+        self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Preview
+    }
+
+    /// The form names the source and a stable reason (no tick), so the
+    /// preview counter reports one source once rather than on every Run.
+    fn skip_native_sound_bank(
+        &mut self,
+        slot: i32,
+        kind: u8,
+        alias: u32,
+        reason: &str,
+    ) -> io::Result<()> {
+        let tick = self.tick().0.saturating_add(1);
+        self.world.accuracy_limitation(
+            crate::accuracy::UnsupportedBehavior::new(
+                "RC04",
+                format!("native sound source {slot}/{kind}/{alias} {reason}"),
+                tick,
+            ),
+            "sound bank skipped",
+        )
     }
 
     pub(super) fn export_bgm_credits(&self) -> Vec<BgmCreditSpan> {
@@ -896,3 +942,7 @@ mod late_producer_tests;
 #[cfg(test)]
 #[path = "../tests/unit/session/title_sound_observation_tests.rs"]
 mod title_sound_observation_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/session/bgm_sound_bank_skip_tests.rs"]
+mod sound_bank_skip_tests;

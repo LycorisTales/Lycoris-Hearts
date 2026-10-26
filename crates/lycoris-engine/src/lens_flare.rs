@@ -116,16 +116,25 @@ pub fn owners_from_package(package: &[u8]) -> io::Result<Vec<LensFlareOwner>> {
             let Some(target) = node.referenced_segment(&segments)? else {
                 continue;
             };
+            // CreateTree (23D318..23D748) reads the element records straight
+            // from the loaded package, so a record that runs past its own
+            // segment continues into the bytes after it; a ReMiX tree has
+            // one. Records past the package's end, or an element type no
+            // layout exists for, name nothing to build: that node gets no
+            // flare and the rest of the tree still loads.
             let payload = segments
                 .get(target)
-                .and_then(|segment| segment.data.get(16..))
+                .and_then(|segment| package.get(segment.offset.checked_add(16)?..))
                 .ok_or_else(|| invalid("lens flare segment outside package"))?;
+            let Ok(definition) = lens_flare::parse(payload) else {
+                continue;
+            };
             owners.push(LensFlareOwner {
                 id: ColourObjectId {
                     tree_offset: tree_segment.offset,
                     node: index,
                 },
-                definition: Arc::new(lens_flare::parse(payload)?),
+                definition: Arc::new(definition),
             });
         }
     }

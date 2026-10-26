@@ -2210,6 +2210,14 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
                         })();
                         match result {
                             Ok(row) => rows.push(row),
+                            // No `Kods` table in the entry: `GetKodsAddress`
+                            // (USA 0x304DD0) finds no package slot there.
+                            Err(e)
+                                if e.downcast_ref::<std::io::Error>()
+                                    .is_some_and(lycoris_formats::vfs::is_absent) =>
+                            {
+                                rows.push(serde_json::json!({"address":path,"status":"absent"}));
+                            }
                             Err(e) => {
                                 failures += 1;
                                 rows.push(serde_json::json!({"address":path,"status":"error","error":e.to_string()}));

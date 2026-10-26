@@ -570,5 +570,92 @@ fn map_readydata_replacement_preserves_keyed_tail_until_exact_selection() -> io:
     Ok(())
 }
 
+#[test]
+fn absent_file_source_retires_its_play_silently_without_a_native_handle() -> io::Result<()> {
+    // Kind-3 alias 0 is a zero-sized slot in the ReMiX voice table; USA
+    // GetSoundDatas fails it, and PlaySe returns before any Csd RPC.
+    let missing = play(-1, 0);
+    let ask = |admin: u64, serial: u64| {
+        (
+            serial,
+            NativeSoundCommand::Play {
+                admin,
+                request: missing,
+            },
+        )
+    };
+    let waiting = driver(true)?.advance(&credit(1), &[ask(300, 1)])?;
+    assert!(waiting.receipts.is_empty());
+    assert_eq!(waiting.next.pending_bank_demands(), [missing]);
+    let absent = NativeSoundBankAdmission::absent(-1, 3, 0);
+    let answered = waiting.next.bind_bank(&absent)?;
+    assert!(answered.bank_prepared(missing));
+    assert!(answered.pending_bank_demands().is_empty());
+    let retired = answered.advance(&credit(2), &[ask(301, 2)])?;
+    assert_eq!(
+        retired.receipts,
+        [
+            (
+                1,
+                NativeSoundReceipt::Play {
+                    admin: 300,
+                    handle: None
+                }
+            ),
+            (
+                2,
+                NativeSoundReceipt::Play {
+                    admin: 301,
+                    handle: None
+                }
+            ),
+        ]
+    );
+    // Nothing reached either lane: both outputs equal an idle driver's.
+    let idle = driver(true)?
+        .advance(&credit(1), &[])?
+        .next
+        .advance(&credit(2), &[])?;
+    assert_eq!(retired.output.sha256, idle.output.sha256);
+    assert_eq!(
+        retired.output.alternate_sha256,
+        idle.output.alternate_sha256
+    );
+    assert_eq!(
+        (retired.output.sounding_se, retired.output.sounding_voice),
+        (0, 0)
+    );
+    // No native handle was consumed, and the mark left with its Plays: a
+    // later request asks its preparation again.
+    let keep = bank(0, 0, [0x77, 0x25, 0xb3]);
+    let next = retired.next.bind_bank(&keep)?.advance(
+        &credit(3),
+        &[(
+            3,
+            NativeSoundCommand::Play {
+                admin: 302,
+                request: play(0, 0),
+            },
+        )],
+    )?;
+    assert_eq!(
+        next.receipts,
+        [(
+            3,
+            NativeSoundReceipt::Play {
+                admin: 302,
+                handle: Some(16)
+            }
+        )]
+    );
+    let again = next.next.advance(&credit(4), &[ask(303, 4)])?;
+    assert!(again.receipts.is_empty());
+    assert_eq!(again.next.pending_bank_demands(), [missing]);
+    // Only a file source has an absent form.
+    let resident = NativeSoundBankAdmission { slot: 1, ..absent };
+    assert!(driver(false)?.bind_bank(&resident).is_err());
+    Ok(())
+}
+
 #[path = "bank_identity_tests.rs"]
 mod bank_identity_tests;

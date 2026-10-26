@@ -51,15 +51,19 @@ impl Cache {
             .find(|entry| entry.kind == u32::from(kind))
             .ok_or_else(|| io::Error::other("combat sound kind has no index descriptor"))?;
         let table = self.index.as_ref().unwrap().table(entry)?;
+        // USA GetSoundDatas returns -1 for a zero-sized slot (2A9174) exactly
+        // as for an absent alias (2A9148); LoadEventSeFile and
+        // LoadBattleVoiceFile then load nothing. Both are "no source" here.
         let range = table
             .slot_of(alias)
             .ok()
             .map(|slot| table.span(slot, source.size(table.disk())?))
             .transpose()?
-            .flatten();
+            .flatten()
+            .filter(|range| range.end > range.start);
         let admission = if let Some(range) = range {
             let size = range.end - range.start;
-            if size == 0 || size > super::VOICE_BODY_LIMIT {
+            if size > super::VOICE_BODY_LIMIT {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "combat sound-bank extent exceeds source bounds",

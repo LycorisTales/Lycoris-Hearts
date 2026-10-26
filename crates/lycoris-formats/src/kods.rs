@@ -84,8 +84,17 @@ impl<'a> Kods<'a> {
     }
     /// `GetKodsAddress` (USA `0x304DD0`): the table end plus `raw << shift`
     /// (`0x304E80`..`0x304E90`, `0x304EE0`..`0x304EF0`), with no bound of any
-    /// kind on the pointer it returns. `None` is the sentinel slot.
+    /// kind on the pointer it returns. `None` is the sentinel slot, and a slot
+    /// number at or past the count: `0x304DFC`..`0x304E10` compares the number
+    /// with the count and answers -1, the sentinel's answer, without reading
+    /// the table. A packer that leaves trailing sentinel slots out of the count
+    /// (ReMiX's datacenter groups 3 and 4 end eight and two slots short) leaves
+    /// those slots absent; the bytes after the table are payload, never more
+    /// pointers.
     fn unbounded_address(&self, index: usize) -> io::Result<Option<u64>> {
+        if index >= self.count {
+            return Ok(None);
+        }
         let raw = self.raw(index, false)?;
         if raw == self.sentinel() {
             return Ok(None);
@@ -103,7 +112,8 @@ impl<'a> Kods<'a> {
     /// with nothing behind it, which is what a packer writes for a trailing
     /// empty slot. A pointer past the end addresses bytes this buffer does not
     /// hold; reading them is undefined on the console too, so the slot that
-    /// asks for one is refused. Other slots are never affected.
+    /// asks for one is refused. Other slots are never affected. A slot number
+    /// at or past the count is absent, like a sentinel slot.
     pub fn internal_address(&self, index: usize) -> io::Result<Option<usize>> {
         let Some(address) = self.unbounded_address(index)? else {
             return Ok(None);

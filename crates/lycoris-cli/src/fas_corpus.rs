@@ -38,6 +38,9 @@ struct ResidualId {
 struct Report {
     packages: usize,
     packages_by_origin: BTreeMap<&'static str, usize>,
+    /// SLZ/SLE members whose stream outruns their buffer: decoded from bytes
+    /// the console never loaded (`slz::stream_runs_past`), so not checked.
+    streams_past_buffer: usize,
     tracks: usize,
     script_only_tracks: usize,
     channels: usize,
@@ -189,6 +192,7 @@ impl Report {
             "layout_profile": "debug create controllers and per-class AttachControlPoints; key window is the leading window, spare blocks are engine-unread",
             "packages": self.packages,
             "packages_by_origin": self.packages_by_origin,
+            "streams_past_buffer": self.streams_past_buffer,
             "tracks": self.tracks,
             "script_only_tracks": self.script_only_tracks,
             "channels": self.channels,
@@ -267,6 +271,10 @@ fn scan(report: &mut Report, origin: &'static str, address: &str, data: &[u8], d
         return;
     }
     if matches!(data.get(..3), Some(b"SLZ") | Some(b"SLE")) {
+        if slz::stream_runs_past(data, SLZ_BLOCK_LIMIT) {
+            report.streams_past_buffer += 1;
+            return;
+        }
         match slz::decode_chain(data, DECODE_LIMIT, SLZ_BLOCK_LIMIT) {
             Ok(blocks) => {
                 for (index, block) in blocks.iter().enumerate() {

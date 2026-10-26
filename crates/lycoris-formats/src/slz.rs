@@ -134,6 +134,42 @@ pub fn decode_payload(
     }
     Ok(out)
 }
+/// Whether a block of the chain at the start of `data` (at most `max_blocks`
+/// of them) declares more stream than `data` holds: its header, its
+/// `compressed_size` bytes, or the block its `next_delta` names lies past the
+/// end. The console decoders take no input length (`CDecompress::Decode`, USA
+/// 0x12B480, hands `DecodeLZWord` 0x12A440, `DecodeLZRun` or `DecodeLZOnly`
+/// a source pointer; `DecodeLZWord` stops only on its zero-distance token,
+/// 0x12A49C..0x12A4A0), and `CFileObject::LoadFile` (0x304850) reads exactly
+/// the bytes asked for and leaves what follows them unwritten (it zeroes only
+/// the first 0x40 bytes of its allocation, 0x3048E0..0x3048E8), so such a block
+/// decodes bytes that were never loaded: undefined on the console. A block
+/// without the magic is a different fault and answers false.
+pub fn stream_runs_past(data: &[u8], max_blocks: usize) -> bool {
+    let mut offset = 0usize;
+    for _ in 0..max_blocks {
+        let Some(tail) = data.get(offset..).filter(|tail| tail.len() >= 16) else {
+            return true;
+        };
+        let Ok(header) = Header::parse(tail) else {
+            return false;
+        };
+        if 16 + u64::from(header.compressed_size) > tail.len() as u64 {
+            return true;
+        }
+        if header.next_delta == 0 {
+            return false;
+        }
+        let Some(next) = usize::try_from(header.next_delta)
+            .ok()
+            .and_then(|delta| offset.checked_add(delta))
+        else {
+            return true;
+        };
+        offset = next;
+    }
+    false
+}
 pub fn decode_chain(
     data: &[u8],
     output_limit: usize,

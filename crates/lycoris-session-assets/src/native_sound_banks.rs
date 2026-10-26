@@ -84,7 +84,24 @@ impl Cache {
         };
         let Some(original) = original else {
             source.validate_revision(&revision)?;
-            return Ok(None);
+            if !matches!(slot, -3..=-1) {
+                return Ok(None);
+            }
+            // PlaySe banks -1/-2/-3 read their body per request. USA
+            // GetSoundDatas answers -1 for an alias the kind's table lacks
+            // (2A9148) and for one whose slot sizes to zero (2A9174); PlaySe
+            // then returns before any sound RPC (2DE4B8). That is a definite
+            // answer, not a missing preparation: admit it as an absent source.
+            let admission = NativeSoundBankAdmission::absent(slot, kind, alias);
+            admission.validate()?;
+            while self.banks.len() >= 64 {
+                let Some(old) = self.banks.keys().next().cloned() else {
+                    break;
+                };
+                self.banks.remove(&old);
+            }
+            self.banks.insert(key, admission.clone());
+            return Ok(Some(admission));
         };
         let spoken =
             matches!(kind, 0 | 4) && matches!(slot, 1..=7) || matches!(kind, 1..=3) && slot < 0;
@@ -255,7 +272,14 @@ fn read_indexed(
         return Ok(None);
     };
     let size = span.end - span.start;
-    if size == 0 || size > SOUND_BANK_LIMIT as u64 {
+    // GetKodsDataOffset sizes slot i from slot i+1, so a slot that shares its
+    // successor's offset has size zero. USA GetSoundDatas tests that size
+    // (2A9174) and returns -1 exactly as for an absent alias (2A9148): no
+    // CFileObject load, no SPU upload. Treat it as no body, not as an error.
+    if size == 0 {
+        return Ok(None);
+    }
+    if size > SOUND_BANK_LIMIT as u64 {
         return Err(invalid("native indexed sound extent exceeds source bounds"));
     }
     let bytes = source.read_range(table.disk(), span.start, size)?;
@@ -270,3 +294,7 @@ fn read_indexed(
 fn invalid(detail: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, detail)
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/native_sound_banks/tests.rs"]
+mod tests;

@@ -1,7 +1,7 @@
 use lycoris_core::DiskIndex;
 use lycoris_formats::{
     source::AssetSource,
-    vfs::{Address, Step, Vfs},
+    vfs::{Address, Step, Vfs, is_absent},
 };
 use std::io;
 struct Source(Vec<u8>);
@@ -67,5 +67,25 @@ fn internal_decode_and_segment_selection() -> io::Result<()> {
     assert!(vfs.read(&"1/0~1".parse()?).is_err());
     assert!(vfs.read(&"1/0~0:1".parse()?).is_err());
     assert!(Vfs::new(&source, 1).read(&"1".parse()?).is_err());
+    Ok(())
+}
+/// `GetKodsAddress` (USA 0x304DD0..0x304DF4) answers -1 for a buffer without
+/// the `Kods` magic, as for an empty slot: a model entry that holds no table
+/// (ReMiX entity 12's entries 3 and 5) has nothing at any slot.
+#[test]
+fn internal_slot_of_a_buffer_without_a_table_is_absent() -> io::Result<()> {
+    let source = Source(b"\xd4\x50\x08\xc0 not a table".to_vec());
+    let error = Vfs::new(&source, 4096)
+        .read(&"1/1~0".parse()?)
+        .err()
+        .ok_or_else(|| io::Error::other("a buffer without a table answered a slot"))?;
+    assert!(is_absent(&error), "{error}");
+    // A short read is no table either.
+    let short = Source(b"Ko".to_vec());
+    let error = Vfs::new(&short, 4096)
+        .read(&"1/0".parse()?)
+        .err()
+        .ok_or_else(|| io::Error::other("two bytes answered a slot"))?;
+    assert!(is_absent(&error), "{error}");
     Ok(())
 }

@@ -1,4 +1,4 @@
-use lycoris_formats::slz::{decode_chain, decode_payload, decrypt, encrypt};
+use lycoris_formats::slz::{decode_chain, decode_payload, decrypt, encrypt, stream_runs_past};
 fn block(mode: u8, raw: u32, payload: &[u8], delta: u32) -> Vec<u8> {
     let mut b = b"SLZ".to_vec();
     b.push(mode);
@@ -49,6 +49,23 @@ fn relative_chain_links_and_aggregate_limit() -> std::io::Result<()> {
     assert!(decode_chain(&block(0, 1, b"a", 1), 6, 3).is_err());
     assert!(decode_chain(&block(0, 1, b"a", u32::MAX), 6, 3).is_err());
     Ok(())
+}
+/// The console decoders take no input length (`CDecompress::Decode`, USA
+/// 0x12B480), so a block whose stream outruns its buffer decodes bytes that
+/// were never loaded. ReMiX entity 12's model entry ends 24 bytes into its
+/// last member's stream.
+#[test]
+fn streams_past_their_buffer_are_flagged_per_chain() {
+    let bytes = [block(0, 1, b"a", 17), block(0, 3, b"def", 0)].concat();
+    assert!(!stream_runs_past(&bytes, 2));
+    assert!(stream_runs_past(&bytes[..bytes.len() - 1], 2));
+    // Only the blocks asked about count.
+    assert!(!stream_runs_past(&bytes[..bytes.len() - 1], 1));
+    // A header cut short, or a link past the end, outruns the buffer too.
+    assert!(stream_runs_past(&bytes[..20], 2));
+    assert!(stream_runs_past(&block(0, 1, b"a", 64), 2));
+    // Not a block at all is a different fault.
+    assert!(!stream_runs_past(b"Kods and more than sixteen bytes", 2));
 }
 #[test]
 fn encryption_wrap_and_encrypted_chain() -> std::io::Result<()> {

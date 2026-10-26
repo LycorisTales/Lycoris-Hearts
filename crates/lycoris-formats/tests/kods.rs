@@ -23,7 +23,31 @@ fn internal_sparse_aliases_and_second_table() -> std::io::Result<()> {
     assert_eq!(k.internal_address(2)?, Some(27));
     assert_eq!(k.internal_address(3)?, Some(31));
     assert_eq!(k.raw(3, true)?, 10);
-    assert!(k.internal_address(4).is_err());
+    // Past the count is absent, as `GetKodsAddress` answers (see below).
+    assert_eq!(k.internal_address(4)?, None);
+    assert!(k.raw(4, false).is_err());
+    Ok(())
+}
+/// `GetKodsAddress` (USA 0x304DFC..0x304E10) compares the slot number with the
+/// count and answers -1, a sentinel's answer, without reading the table. A
+/// packer that drops trailing sentinel slots from the count (ReMiX's group 3
+/// stops at entity 3186's second slot) leaves the rest absent, not unreadable:
+/// what follows the table is payload, here another table's magic.
+#[test]
+fn slots_past_the_count_are_absent_like_sentinels() -> std::io::Result<()> {
+    let mut bytes = table(0x0012_0002, &[0, 1]);
+    bytes.extend(table(0x0012_0001, &[0xffff]));
+    let k = Kods::parse(&bytes, 0)?;
+    assert_eq!(k.internal_address(0)?, Some(12));
+    assert_eq!(k.internal_address(1)?, Some(16));
+    for slot in 2..10 {
+        assert_eq!(k.internal_address(slot)?, None, "slot {slot}");
+    }
+    assert!(k.raw(2, false).is_err());
+    assert_eq!(
+        expect(&k.internal_slices()?),
+        [(0, 12, 4, 0), (1, 16, 6, 1)]
+    );
     Ok(())
 }
 #[test]

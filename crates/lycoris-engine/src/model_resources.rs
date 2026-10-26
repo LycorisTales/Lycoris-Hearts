@@ -591,8 +591,9 @@ impl<L: Locator> DevelopmentOwner for PacketOwner<'_, L> {
     }
     fn decode_auxiliary(&mut self, member: u8) -> io::Result<()> {
         let data = match self.member(member)? {
-            Some(block) => decoded(&block)?,
-            None => None,
+            // As in `begin_decode`, a stream past the packet loads nothing.
+            Some(block) if !slz::stream_runs_past(&block, 1) => decoded(&block)?,
+            _ => None,
         };
         match member {
             0 => self.node.attributes = data,
@@ -637,6 +638,13 @@ impl<L: Locator> DevelopmentOwner for PacketOwner<'_, L> {
             return Ok(false);
         };
         if !matches!(block.get(..3), Some(b"SLZ") | Some(b"SLE")) {
+            return Ok(false);
+        }
+        // A stream that outruns the packet decodes bytes the console never
+        // loaded (see `slz::stream_runs_past`): undefined, so this member
+        // alone loads nothing, the console's own path for a member without a
+        // decodable header (0x2AC374..0x2AC3AC, 0x2AC4BC..0x2AC4F0).
+        if slz::stream_runs_past(&block, 1) {
             return Ok(false);
         }
         if split {
